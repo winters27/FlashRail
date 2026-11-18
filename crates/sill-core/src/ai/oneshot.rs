@@ -10,9 +10,8 @@
 //!
 //! Nothing here exists until it is called, and nothing outlives the call.
 
+use std::path::Path;
 use std::time::Duration;
-
-use tauri::Manager;
 
 use super::openai::Message;
 use super::provider::{Provider, Wire};
@@ -31,14 +30,19 @@ pub(crate) const NOT_SPOKEN_YET: &str = "Sill cannot speak to that one yet. Reac
 /// answer somewhere a person is looking, and nothing there is a bug they
 /// would report.
 pub async fn complete(
-    app: &tauri::AppHandle,
+    core: &'static crate::core::Core,
     provider: &Provider,
     system: &str,
     user: &str,
 ) -> Result<String, String> {
     let answer = match provider.wire {
-        Wire::OpenAi => over_http(app, provider, system, user).await?,
-        Wire::ClaudeCode => through_the_cli(app, provider, system, user).await?,
+        Wire::OpenAi => over_http(core, provider, system, user).await?,
+        Wire::ClaudeCode => {
+            let binary = super::claude_code::locate().ok_or_else(|| {
+                "Claude Code is not installed, or not somewhere Sill can find it.".to_string()
+            })?;
+            through_the_cli(core, &binary, provider, system, user).await?
+        }
         Wire::Anthropic => return Err(NOT_SPOKEN_YET.to_string()),
     };
 
@@ -60,8 +64,8 @@ fn messages(system: &str, user: &str) -> Vec<Message> {
 /// No tools, which is the whole difference from the chat's loop: a request
 /// with no tools cannot come back asking to read a file, so there is no loop
 /// to run and no card to raise.
-async fn over_http(
-    app: &tauri::AppHandle,
+pub async fn over_http(
+    core: &'static crate::core::Core,
     provider: &Provider,
     system: &str,
     user: &str,
@@ -71,10 +75,8 @@ async fn over_http(
         .build()
         .map_err(|err| format!("could not prepare the request: {err}"))?;
 
-    // Read and dropped on one line, as the chat does: a managed state guard
-    // held across an await makes the future not `Send`.
-    let since = app.state::<super::approval::Halt>().mark();
-    let give_up = || app.state::<super::approval::Halt>().stopped(since);
+    let since = core.halt.mark();
+    let give_up = || core.halt.stopped(since);
 
     let said = super::openai::ask(
         &client,
@@ -107,57 +109,48 @@ fn cli_arguments(provider: &Provider, system: &str) -> Vec<String> {
     args
 }
 
-/// Through the Claude Code binary on this machine.
+/// Through the Claude Code binary on this machine, `binary`.
 ///
 /// The same spawn the chat performs, minus everything that makes a chat a
 /// chat: no session id, no MCP config, no window told anything. Text events
 /// are collected and returned once the turn is over.
-async fn through_the_cli(
-    app: &tauri::AppHandle,
+///
+/// A helper the core starts in the session job only: it ends with Sill, and
+/// what it starts is its own to manage.
+pub async fn through_the_cli(
+    core: &'static crate::core::Core,
+    binary: &Path,
     provider: &Provider,
     system: &str,
     user: &str,
 ) -> Result<String, String> {
     use super::claude_code::Event;
+    use crate::helper::{Io, Spec};
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-
-    let binary = super::claude_code::locate().ok_or_else(|| {
-        "Claude Code is not installed, or not somewhere Sill can find it.".to_string()
-    })?;
-
-    let data_dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|err| format!("no data directory: {err}"))?;
 
     // The reason is in `claude_code.rs`: a session that is not bare runs the
     // hooks and servers of wherever it starts, so it starts nowhere.
-    let working = super::claude_code::neutral_directory(&data_dir);
+    let working = super::claude_code::neutral_directory(core.paths.data_dir());
     std::fs::create_dir_all(&working)
         .map_err(|err| format!("could not make a place to run from: {err}"))?;
 
-    let mut command = tokio::process::Command::new(&binary);
+    let mut command = Spec::new(binary);
     command
         .args(cli_arguments(provider, system))
         .current_dir(&working)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null());
+        .stdin(Io::Piped)
+        .stdout(Io::Piped)
+        .stderr(Io::Null)
+        // No console window, or a black box flashes every time a key is
+        // pressed over a paragraph.
+        .creation_flags(crate::helper::CREATE_NO_WINDOW);
 
     for (name, value) in super::claude_code::environment(provider) {
         command.env(name, value);
     }
 
-    #[cfg(windows)]
-    {
-        // No console window, or a black box flashes every time a key is
-        // pressed over a paragraph.
-        const NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(NO_WINDOW);
-    }
-
-    let mut child = command
-        .spawn()
+    let mut child = core
+        .spawn_helper_async(&command, None)
         .map_err(|err| format!("could not start Claude Code: {err}"))?;
 
     // The text goes in on stdin, so its length is nobody's problem and
@@ -167,8 +160,8 @@ async fn through_the_cli(
         drop(stdin);
     }
 
-    let since = app.state::<super::approval::Halt>().mark();
-    let give_up = || app.state::<super::approval::Halt>().stopped(since);
+    let since = core.halt.mark();
+    let give_up = || core.halt.stopped(since);
 
     let mut text = String::new();
     let mut failure = None;

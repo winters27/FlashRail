@@ -2,4 +2,5 @@
 
 pub mod approval;
 pub mod mcp;
+pub mod oneshot;
 pub mod searching;
