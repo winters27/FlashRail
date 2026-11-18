@@ -13,8 +13,9 @@
  * requirement.
  *
  * Imports: the supervisor (`sill-native.exe`, from `crates/sill-supervisor`) imports, at load time or
- * delayed, only kernel32, ntdll, user32, advapi32, bcryptprimitives, the C runtime and the
- * `api-ms-win-*` sets, so it never maps what GPUI maps and stays about 1 MB at rest.
+ * delayed, only kernel32, ntdll, user32, advapi32, bcryptprimitives, the C runtime, its
+ * `api-ms-win-crt-*` sets and the core sets named in `SUPERVISOR_CORE_SETS`, so it never maps what
+ * GPUI maps and stays about 1 MB at rest.
  *
  * The executables come from cargo's own report (`--message-format=json`), never from a folder
  * listing, so a stale exe in `target` is never what gets checked. Both cargo runs reuse what
@@ -47,7 +48,13 @@ const SUPERVISOR_DLLS = new Set([
   "vcruntime140_1.dll",
   "ucrtbase.dll",
 ]);
-const SUPERVISOR_DLL_SETS = /^api-ms-win-(core|crt)-[a-z0-9-]+\.dll$/;
+/**
+ * The CRT's API sets, and the core sets measured in the supervisor's imports, by name. Not every
+ * `api-ms-win-core-*`: `-winrt-*` and `-com-*` map combase, which the list exists to keep out.
+ */
+const SUPERVISOR_DLL_SETS = /^api-ms-win-crt-[a-z0-9-]+\.dll$/;
+const SUPERVISOR_CORE_SETS = new Set(["api-ms-win-core-synch-l1-2-0.dll"]);
+const supervisorMay = (dll) => SUPERVISOR_DLLS.has(dll) || SUPERVISOR_CORE_SETS.has(dll) || SUPERVISOR_DLL_SETS.test(dll);
 
 let failures = 0;
 const fail = (what, why) => {
@@ -213,7 +220,10 @@ function selfTest() {
   const checks = [
     ["finds notepad's imports, user32 among them", names.includes("user32.dll")],
     ["finds notepad's delay imports", delayed.length > 0],
-    ["finds an import outside the supervisor's list", names.some((n) => !SUPERVISOR_DLLS.has(n) && !SUPERVISOR_DLL_SETS.test(n))],
+    ["finds an import outside the supervisor's list", names.some((n) => !supervisorMay(n))],
+    ["refuses RoInitialize's set, which maps combase", !supervisorMay("api-ms-win-core-winrt-l1-1-0.dll")],
+    ["refuses a COM set", !supervisorMay("api-ms-win-core-com-l1-1-0.dll")],
+    ["allows the measured synch set and a CRT set", supervisorMay("api-ms-win-core-synch-l1-2-0.dll") && supervisorMay("api-ms-win-crt-runtime-l1-1-0.dll")],
     ["finds notepad's manifest", res.filter((r) => r.type === RT_MANIFEST).length === 1],
     ["finds notepad's icon groups", res.some((r) => r.type === RT_ICON_GROUP)],
     ["reads notepad's CompanyName", version && /Microsoft/.test(versionInfo(version.data).strings.CompanyName ?? "")],
@@ -338,7 +348,7 @@ if (supervisor) {
   const delayed = [...new Set(found.delayed)];
   const outside = [...names, ...delayed.map((d) => `${d} (delayed)`)].filter((n) => {
     const dll = n.replace(" (delayed)", "");
-    return !SUPERVISOR_DLLS.has(dll) && !SUPERVISOR_DLL_SETS.test(dll);
+    return !supervisorMay(dll);
   });
   if (names.length === 0) fail(supervisor.exe, "no imports read at all");
   if (outside.length) fail(supervisor.exe, `imports outside the supervisor's list: ${outside.join(", ")}`);
