@@ -202,7 +202,7 @@ apply, plus a few things that have actually gone wrong here:
   smaller, show the number and say how you took it.
 - Summing `WorkingSetSize` across a process tree over-counts shared
   pages badly. Private working set is the honest figure.
-- Some tests live in `src-tauri/tests/` because a `#[cfg(test)]` module
+- Some tests live in `crates/sill-core/tests/` because a `#[cfg(test)]` module
   in the library that constructs a `dyn Action` aborts the whole
   `cargo test --lib` run at load, naming nothing.
 - Most source files here are CRLF. Match the file you are editing.

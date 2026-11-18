@@ -5,7 +5,7 @@ Sill speaks MCP in both directions.
 - **As a server.** Sill's own tools are available to any MCP client on this
   machine, which is what lets `claude -p` and an editor look at the index, the
   clipboard, the windows and the screen. Nothing on this page is about that
-  half; `src-tauri/src/ai/mcp/` documents it.
+  half; `crates/sill-core/src/ai/mcp/` documents it.
 - **As a client**, which is this page. A server you already have contributes
   its tools to Sill's action panel, so a file found by search offers an action
   the server added, beside everything Sill itself can do to a file.

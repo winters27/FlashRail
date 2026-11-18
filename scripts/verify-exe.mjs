@@ -307,6 +307,8 @@ const nativeExes = exes.filter((e) => e.pkg === "sill-native");
 if (!app) fail("sill-native", "cargo reported no app binary");
 if (!supervisor) fail("sill-supervisor", "cargo reported no supervisor binary named sill-native");
 if (!nativeExes.some((e) => e.test)) fail("sill-native", "cargo reported no test executable");
+const coreTests = exes.filter((e) => e.pkg === "sill-core" && e.test && e.kind === "test");
+if (coreTests.length === 0) fail("sill-core", "cargo reported no tests/ executable");
 
 for (const e of exes) {
   const buf = readFileSync(e.exe);

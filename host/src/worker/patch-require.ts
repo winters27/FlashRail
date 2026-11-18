@@ -48,7 +48,7 @@ const DECLINED: Record<string, string> = {
  * later; a throw names the missing symbol at the moment it is touched.
  *
  * **The first line is the whole message the launcher shows.** `headline` in
- * `src-tauri/src/exthost/mod.rs` takes the first non-empty line of a crash and
+ * `crates/sill-core/src/exthost/mod.rs` takes the first non-empty line of a crash and
  * draws that in the chin, so the sentence somebody reads has to fit on one
  * line and mean something alone. Everything after it is for the log, which is
  * where there is room for a reason.

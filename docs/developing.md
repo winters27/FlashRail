@@ -128,7 +128,7 @@ has real windows and a real clipboard.
 
 | Path | What is there |
 | --- | --- |
-| `src-tauri/src` | Rust. Search, actions, clipboard, snippets, dictation, AI, system control |
+| `crates/sill-core/src` | Rust. Search, actions, clipboard, snippets, dictation, AI, system control |
 | `src` | Svelte. The launcher, settings, chat, and the preview routes |
 | `host` | The Node process that runs Raycast-compatible extensions ([README](../host/README.md)) |
 | `scripts` | Build, verify, measurement and screenshot scripts |

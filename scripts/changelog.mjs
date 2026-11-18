@@ -66,6 +66,12 @@ function defaultRange() {
  * `git diff --stat` away.
  */
 function area(path) {
+  // The brain is `crates/sill-core`; the `src-tauri` lines below still name
+  // the history from before it moved there.
+  const core = path.match(/^crates\/sill-core\/src\/([^/]+)/);
+  if (core) return `rust: ${core[1].replace(/\.rs$/, "")}`;
+  if (path.startsWith("crates/sill-core/tests/")) return "rust: tests";
+  if (path.startsWith("crates/")) return "rust: crate";
   const rust = path.match(/^src-tauri\/src\/([^/]+)/);
   if (rust) return `rust: ${rust[1].replace(/\.rs$/, "")}`;
   if (path.startsWith("src-tauri/tests/")) return "rust: tests";

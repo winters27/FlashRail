@@ -409,7 +409,11 @@ export const NATIVE_MIN_FILES = {
   "crates/sill-supervisor/src": 1,
 };
 /** Test-only source that lives under `src/`. */
-const TEST_ONLY = new Set(["crates/sill-supervisor/src/bin/sill-fake-app.rs"]);
+const TEST_ONLY = new Set([
+  "crates/sill-supervisor/src/bin/sill-fake-app.rs",
+  // Under `src/` and compiled only for tests: `lib.rs` declares `#[cfg(test)] mod suite;`.
+  "crates/sill-core/src/suite/real_tasks.rs",
+]);
 /**
  * Sites a later step converts, each `{ file, rule, until }` with `rule` "exit"
  * or "current_exe". Empty until C1 moves the brain in with the sites it names.
@@ -736,7 +740,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   if (process.argv.includes("--write-frozen-reads")) {
     const path = join(root, FROZEN_READS);
     const record = existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : {};
-    const next = { note: record.note ?? "", reads: frozenMentions(frozenFiles()), retired: record.retired ?? [] };
+    // `crateReads` is the Rust crates' own list, which verify-source.mjs checks; it is kept as it is.
+    const next = { note: record.note ?? "", reads: frozenMentions(frozenFiles()), retired: record.retired ?? [], crateReads: record.crateReads ?? [] };
     writeFileSync(path, `${JSON.stringify(next, null, 2)}\n`);
     console.log(`${FROZEN_READS}: ${next.reads.length} paths into the frozen trees`);
   } else {

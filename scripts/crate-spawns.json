@@ -1,0 +1,31 @@
+{
+  "about": "Every place a crate in sill-core's Windows dependency graph starts a process, read from the crates' own sources. Sill starts its processes from its own code; each Sill call that reaches a compiled entry below is converted or removed before the spawn scan allows only Sill's own spawn functions.",
+  "read": {
+    "on": "2026-11-17",
+    "graph": "cargo metadata --format-version 1 --locked --offline --filter-platform x86_64-pc-windows-msvc, normal edges from sill-core: 442 crates",
+    "searched": "each crate's src/ for Command::new(, CreateProcessW(, CreateProcessA(, CreateProcessAsUserW(, ShellExecuteW(, ShellExecuteExW(, ShellExecuteA( and WinExec("
+  },
+  "compiled": [
+    { "crate": "tauri", "version": "2.11.5", "at": "src/process.rs:83", "call": "Command::new(current_exe).spawn() in tauri::process::restart", "reachedFrom": ["crates/sill-core/src/commands/update.rs:52 (app.restart())"] },
+    { "crate": "tauri-plugin-updater", "version": "2.11.0", "at": "src/updater.rs:863", "call": "ShellExecuteW, running the downloaded installer", "reachedFrom": ["crates/sill-core/src/commands/update.rs (install_update)"] },
+    { "crate": "open", "version": "5.4.2", "at": "src/windows.rs:317", "call": "ShellExecuteExW in that_detached", "reachedFrom": ["tauri_plugin_opener::open_url and open_path with no program: crates/sill-core/src/actions/mod.rs:3823, :3870, :4638; commands/diagnostics.rs:191; commands/launch.rs:261; commands/system.rs:38, :49, :1548; commands/search.rs:1983; quicklinks/commands.rs:108, :109; settings_catalog.rs:492; reach.rs:228, :229"] },
+    { "crate": "open", "version": "5.4.2", "at": "src/windows.rs:347", "call": "ShellExecuteExW in with_detached", "reachedFrom": ["tauri_plugin_opener::open_url and open_path with a program: crates/sill-core/src/reach.rs:228, :229"] },
+    { "crate": "tauri-plugin-opener", "version": "2.5.4", "at": "src/reveal_item_in_dir.rs:164", "call": "ShellExecuteExW", "reachedFrom": [] },
+    { "crate": "tauri-runtime-wry", "version": "2.11.4", "at": "src/dialog/windows.rs:64", "call": "ShellExecuteW, a link in Tauri's own missing-WebView2 dialog", "reachedFrom": [] },
+    { "crate": "tokio", "version": "1.53.1", "at": "src/process/mod.rs", "call": "tokio::process::Command, a wrapper over std's Command", "reachedFrom": ["every tokio::process::Command::new in crates/sill-core"] }
+  ],
+  "notCompiled": [
+    { "crate": "open", "version": "5.4.2", "at": "src/windows.rs:21, :75, :84, :100, :186", "why": "the feature shellexecute-on-windows is on, which compiles the ShellExecuteExW paths instead" },
+    { "crate": "transcribe-rs", "version": "0.3.12", "at": "src/whisperfile.rs:248", "why": "the whisperfile feature is off" },
+    { "crate": "tauri", "version": "2.11.5", "at": "src/process.rs:118", "why": "macOS only" },
+    { "crate": "tauri-plugin-updater", "version": "2.11.0", "at": "src/updater.rs:1184, :1205, :1221, :1236, :1259, :1376", "why": "Linux and macOS only" },
+    { "crate": "rfd", "version": "0.16.0", "at": "src/backend/linux/zenity.rs:41", "why": "Linux only" },
+    { "crate": "auto-launch", "version": "0.5.0", "at": "src/macos.rs:195", "why": "macOS only" },
+    { "crate": "tauri-macros", "version": "2.6.3", "at": "src/command/wrapper.rs:565, :570", "why": "a proc-macro crate: runs in the compiler, never in Sill" },
+    { "crate": "tauri-utils", "version": "2.9.3", "at": "src/build.rs:62", "why": "build-time code for tauri-build" },
+    { "crate": "cargo_metadata", "version": "0.19.2", "at": "src/lib.rs:1050", "why": "build-time dependency of tauri-build" },
+    { "crate": "native-tls", "version": "0.2.18", "at": "src/test.rs:182, :649", "why": "the crate's own tests" },
+    { "crate": "windows-implement", "version": "0.60.2", "at": "src/tests.rs:30", "why": "a proc-macro crate's own tests" },
+    { "crate": "tempfile", "version": "3.27.0", "at": "src/lib.rs:99", "why": "a doc comment" }
+  ]
+}

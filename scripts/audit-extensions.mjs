@@ -2,7 +2,7 @@
  * Runs every command a store audit installed, and collects what the host could
  * not answer.
  *
- * The other half of `src-tauri/tests/store_audit.rs`. That test installs the
+ * The other half of `crates/sill-core/tests/store_audit.rs`. That test installs the
  * most-installed extensions and stops at the bundle, because whether an
  * extension *installs* is a fact about the store and whether it *runs* is a
  * fact about the host. This is the second question.

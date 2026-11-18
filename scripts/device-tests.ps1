@@ -325,7 +325,7 @@ function Test-NodeReported {
     # False" printed underneath the word PASS.
     #
     # So it asks what Sill asks, the way Sill asks it. `look_for_node` in
-    # `src-tauri/src/host.rs` runs `node --version` first, deliberately, because
+    # `crates/sill-core/src/host.rs` runs `node --version` first, deliberately, because
     # `PATHEXT`, shims and store aliases make walking PATH by hand wrong; then
     # it falls back to the two ordinary install locations, because a desktop
     # application does not inherit a shell's PATH. A `node` a lookup finds and

@@ -278,7 +278,7 @@ function announceDropdown() {
 /**
  * Every Raycast icon name the window has a drawing for.
  *
- * Read out of `src-tauri/src/exthost/icons.rs`, which is the file that owns
+ * Read out of `crates/sill-core/src/exthost/icons.rs`, which is the file that owns
  * the map: the Svelte component mirrors it and `verify:source` holds the two
  * together, so either would answer, and the owner is the one to ask.
  *
@@ -287,7 +287,7 @@ function announceDropdown() {
  * otherwise report every icon in the store as missing.
  */
 function marksSillDraws() {
-  const text = readFileSync(join(root, "src-tauri", "src", "exthost", "icons.rs"), "utf8");
+  const text = readFileSync(join(root, "crates", "sill-core", "src", "exthost", "icons.rs"), "utf8");
   const table = text.split("pub const MARKS")[1] ?? "";
   const names = new Set([...table.matchAll(/\("([A-Za-z0-9]+)",\s*"/g)].map((m) => m[1]));
 
@@ -413,7 +413,7 @@ let hud = null;
  *
  * The guard against that living here is not this file, which cannot see Rust.
  * It is `every_method_the_host_calls_is_answered_or_declared_missing` in
- * `src-tauri/tests/exthost.rs`, which reads the host's own source and dispatches
+ * `crates/sill-core/tests/exthost.rs`, which reads the host's own source and dispatches
  * every method it finds. **Adding a case here is not evidence of anything.**
  */
 function serveApi(method, params) {

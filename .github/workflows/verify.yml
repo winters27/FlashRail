@@ -154,8 +154,11 @@ jobs:
       # was a bare `setInterval` in a component that hiding a window does not
       # destroy. See `docs/budgets.md` for where each row runs.
 
-      # The ranking cost was logged here on every run. Its test is
-      # src-tauri/tests/budgets.rs, which nothing builds until the brain's
-      # tests move into crates/sill-core; the step comes back with them as
-      # `cargo test --workspace --locked --all-features --test budgets
-      # ranking -- --nocapture`.
+      # The ranking cost, in the log of every run rather than only the runs
+      # that break. The budget on an agent is loose on purpose, so the number
+      # underneath it is the thing worth watching: a build that starts
+      # answering a keystroke in twice what it did is worth seeing before it
+      # crosses anything. Already compiled by the verify step, so it costs a
+      # second.
+      - name: Ranking cost, recorded every run
+        run: cargo test --workspace --locked --all-features --test budgets ranking -- --nocapture

@@ -42,11 +42,11 @@ with no test failures is almost always this.
 **Most files are CRLF.** Match the file you are editing, or the diff
 becomes the whole file.
 
-**Tests that build a `dyn Action` go in `src-tauri/tests/`.** A
+**Tests that build a `dyn Action` go in `crates/sill-core/tests/`.** A
 `#[cfg(test)]` module in the library that constructs one aborts the
 entire `cargo test --lib` run at load, naming nothing.
 
-**Nothing in `src-tauri/tests/` is built by `--lib`.** A signature
+**Nothing in `crates/sill-core/tests/` is built by `--lib`.** A signature
 change leaves those files calling something that no longer exists, and
 the quick loop stays green while a full run does not compile. This is
 why `verify:rust:fast` runs `cargo check --all-targets` first.

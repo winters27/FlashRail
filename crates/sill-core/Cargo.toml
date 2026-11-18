@@ -17,6 +17,14 @@ categories = ["gui"]
 # doctest has none of its own to record.
 doctest = false
 
+# The MCP bridge as a process of its own, so `tests/mcp_bridge.rs` starts the
+# real thing an MCP client starts. It answers only `--mcp`, and nothing
+# installs it.
+[[bin]]
+name = "sill-mcp-bridge"
+path = "src/bin/sill-mcp-bridge.rs"
+test = false
+
 # Unused until Tauri leaves this crate: kept so `embed-resource`,
 # which the lock reaches only through `tauri-winres`, stays at its locked
 # version for sill-native's build script.
@@ -24,6 +32,9 @@ doctest = false
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+# Sill's own program and identity, shared with the supervisor; the supervisor
+# never depends on the brain.
+sill-supervisor = { path = "../sill-supervisor" }
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }

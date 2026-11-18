@@ -7,6 +7,8 @@
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join, extname, sep } from "node:path";
 import { spawnSync } from "node:child_process";
+import { mkdtempSync as makeScratch, rmSync as removeScratch, writeFileSync as writeScratch } from "node:fs";
+import { tmpdir as scratchRoot } from "node:os";
 
 import { SOURCE, TAURI_POINTER, read, source, tauriVersion } from "./versions.mjs";
 import { selfTests, workspaceProblems } from "./workspace-rules.mjs";
@@ -256,6 +258,59 @@ function* sources(dir) {
     if (stat.isDirectory()) yield* sources(path);
     else if (READ.has(extname(name))) yield path;
   }
+}
+
+/*
+ * Where the brain is, and every path a rule below names.
+ *
+ * The brain moved from `src-tauri/src` to `crates/sill-core/src` in one
+ * commit. A rule that names a file keeps passing after the file moves when
+ * something lets it: `if (existsSync(WHERE))` turns the rule off, and a walk
+ * over a folder that now holds one file reads one file. So every path a rule
+ * names goes through `pin`, which fails when the path is not there, and every
+ * walk of the brain goes through `walked`, which fails when the folder holds
+ * fewer files than its floor. The count of pinned paths is checked at the end.
+ */
+const CORE_CRATE = "crates/sill-core";
+const CORE_SRC = `${CORE_CRATE}/src`;
+
+/** Distinct paths the rules named and found. */
+const PINNED = new Set();
+
+function pin(path, report = fail) {
+  if (existsSync(path)) PINNED.add(path);
+  else {
+    report(
+      path,
+      null,
+      "a rule in scripts/verify-source.mjs names this path and it is not there; " +
+        "when a file moves, the rule's path moves with it in the same commit",
+    );
+  }
+  return path;
+}
+
+/**
+ * The fewest files a walk may find before it is reading nothing.
+ *
+ * Under the true counts when the brain moved (232 and 296) by enough for whole
+ * modules to be deleted, and far above the one file `src-tauri/src` holds now.
+ */
+const WALK_FLOOR = { [CORE_SRC]: 200, [CORE_CRATE]: 240 };
+
+function walked(root, floor = WALK_FLOOR[root], report = fail) {
+  const files = existsSync(root) ? [...sources(root)] : [];
+  if (floor === undefined) {
+    report(root, null, "is walked by a rule and has no floor in WALK_FLOOR");
+  } else if (files.length < floor) {
+    report(
+      root,
+      null,
+      `holds ${files.length} file(s) and its floor is ${floor}, so a rule walking it is checking ` +
+        "next to nothing; a folder that moved takes its walks with it",
+    );
+  }
+  return files;
 }
 
 console.log("checking source for damage that compiles");
@@ -816,7 +871,7 @@ for (const file of sources(".")) {
  * found by the feature failing rather than by reading, so the rule is written
  * down instead.
  */
-for (const file of sources("src-tauri/src")) {
+for (const file of walked(CORE_SRC)) {
   if (file.endsWith("action.rs")) continue;
 
   const text = readFileSync(file, "utf8");
@@ -846,7 +901,7 @@ for (const file of sources("src-tauri/src")) {
  * Rust has `sleep::wake(` within the fifteen lines above it. Waking a window
  * that never slept is one COM call that changes nothing.
  */
-for (const file of sources("src-tauri/src")) {
+for (const file of walked(CORE_SRC)) {
   if (file.endsWith("sleep.rs")) continue;
 
   const text = readFileSync(file, "utf8");
@@ -878,7 +933,7 @@ for (const file of sources("src-tauri/src")) {
  * the call site is held here rather than in a test.
  */
 {
-  const sleepFile = "src-tauri/src/sleep.rs";
+  const sleepFile = pin("crates/sill-core/src/sleep.rs");
   const sleepSource = readFileSync(sleepFile, "utf8");
 
   // The Windows one. The other is a stub taking `_label`, with nothing to ask.
@@ -952,7 +1007,7 @@ for (const file of sources("scripts")) {
  * `CHROME + rows * ROW` only restates the formula.
  */
 const THEME = "src/lib/theme/theme.css";
-const PREFS = "src-tauri/src/preferences.rs";
+const PREFS = pin("crates/sill-core/src/preferences.rs");
 const css = readFileSync(THEME, "utf8").match(/--row-height:\s*([\d.]+)px/);
 const rust = readFileSync(PREFS, "utf8").match(/const ROW: f64 = ([\d.]+)/);
 
@@ -981,7 +1036,7 @@ else if (Number(css[1]) !== Number(rust[1])) {
  * halves keep working.
  */
 {
-  const BUNDLE = "src-tauri/src/bundle.rs";
+  const BUNDLE = pin("crates/sill-core/src/bundle.rs");
   const BUDGETS = "docs/budgets.md";
 
   const table = readFileSync(BUDGETS, "utf8");
@@ -1111,7 +1166,7 @@ else if (Number(css[1]) !== Number(rust[1])) {
  */
 {
   const WORKER = "host/src/worker/worker.ts";
-  const INSTALL = "src-tauri/src/extension_install.rs";
+  const INSTALL = pin("crates/sill-core/src/extension_install.rs");
 
   const said = readFileSync(WORKER, "utf8").match(/raycastVersion:\s*"([\d.]+)"/);
   const declared = readFileSync(INSTALL, "utf8").match(
@@ -1142,7 +1197,7 @@ else if (Number(css[1]) !== Number(rust[1])) {
  * compiles and passes every test.
  */
 {
-  const LAUNCH = "src-tauri/src/commands/launch.rs";
+  const LAUNCH = pin("crates/sill-core/src/commands/launch.rs");
   const text = readFileSync(LAUNCH, "utf8");
   const table = text.slice(text.indexOf("fn builtin_needs"));
   const gate = table.slice(0, table.indexOf("\n}"));
@@ -1262,9 +1317,9 @@ else if (Number(css[1]) !== Number(rust[1])) {
     return spans;
   };
 
-  for (const file of sources("src-tauri/src")) {
+  for (const file of walked(CORE_SRC)) {
     const text = readFileSync(file, "utf8");
-    const relative = file.replace(/\\/g, "/").replace("src-tauri/src/", "");
+    const relative = file.replace(/\\/g, "/").replace(`${CORE_SRC}/`, "");
     const allowed = ALLOWED[relative] ?? [];
     const locals = perThread(text);
 
@@ -1293,56 +1348,14 @@ else if (Number(css[1]) !== Number(rust[1])) {
 }
 
 /*
- * Nothing is read from disk before Sill answers its own hotkey.
- *
- * The number somebody feels on a cold start is "how long until the key
- * works", and setup used to do seven synchronous reads before stamping that:
- * the ranking history, the index cache, last run's file index, the snippets
- * and the quicklinks. None of them is needed for the key. They are what the
- * first search reads, and the first search happens after somebody has already
- * pressed it.
- *
- * Preferences are the exception and always will be: the hotkey to register is
- * written in them.
+ * Retired: "nothing is read from disk before Sill answers its own hotkey". It
+ * read `.setup(` and `timings.ready(since_start)` out of `run()` in `lib.rs`,
+ * and `run()` left with the move: the Tauri app is frozen at v0.4.8, and
+ * `v0.4.8:src-tauri/src/lib.rs` keeps it. The property comes back as a
+ * source-order rule over `sill_native::run()` once that starts the brain:
+ * `Core::start` only after `Timings::ready`, and none of the seven reads
+ * inside `Core::build`. Named in RETIRED at the end of this file.
  */
-{
-  const LIB = "src-tauri/src/lib.rs";
-  const text = readFileSync(LIB, "utf8");
-
-  const stamp = text.indexOf("timings.ready(since_start)");
-  const setup = text.lastIndexOf(".setup(", stamp);
-
-  if (stamp < 0 || setup < 0) {
-    fail(LIB, 1, "the startup path no longer has a `setup` and a `ready` stamp to check between");
-  } else {
-    const before = text.slice(setup, stamp);
-
-    // Named one at a time rather than matched by shape, because the point is
-    // the list: adding a read here should be a decision somebody makes and
-    // writes down, not something that happens.
-    const reads = [
-      "Frecency::load",
-      "registry::load_cache",
-      "catalog.warm",
-      "reload_snippets",
-      "reload_quicklinks",
-      "snippets::store::load",
-      "quicklinks::store::load",
-    ];
-
-    for (const read of reads) {
-      const at = before.indexOf(read);
-      if (at < 0) continue;
-
-      fail(
-        LIB,
-        lineOf(text, setup + at),
-        `${read} runs before the hotkey is answered, so a cold start waits ` +
-          "for a file nothing needs yet",
-      );
-    }
-  }
-}
 
 /*
  * Every kind of row Rust can produce has a heading of its own.
@@ -1402,7 +1415,7 @@ else if (Number(css[1]) !== Number(rust[1])) {
   ];
 
   const looked = [
-    ...sources("src-tauri/src"),
+    ...walked(CORE_SRC),
     ...BUILDERS.filter((one) => existsSync(one)),
   ];
 
@@ -1450,7 +1463,7 @@ else if (Number(css[1]) !== Number(rust[1])) {
     "src/routes/+page.svelte",
   ];
 
-  for (const file of [...sources("src-tauri/src"), ...BUILDERS.filter((one) => existsSync(one))]) {
+  for (const file of [...walked(CORE_SRC), ...BUILDERS.filter((one) => existsSync(one))]) {
     const text = readFileSync(file, "utf8");
 
     for (const found of text.matchAll(/\bmode:\s*"([a-z][a-z-]*)"/g)) {
@@ -1486,10 +1499,10 @@ else if (Number(css[1]) !== Number(rust[1])) {
  *   an `#[ignore]` probe somebody runs by hand.
  */
 {
-  const OWNS_RULES = "src-tauri/src/privacy.rs";
-  const DECLARES_RULES = "src-tauri/src/clipboard/monitor.rs";
+  const OWNS_RULES = pin("crates/sill-core/src/privacy.rs");
+  const DECLARES_RULES = pin("crates/sill-core/src/clipboard/monitor.rs");
 
-  for (const file of sources("src-tauri")) {
+  for (const file of walked(CORE_CRATE)) {
     if (extname(file) !== ".rs") continue;
 
     const text = readFileSync(file, "utf8");
@@ -1512,7 +1525,7 @@ else if (Number(css[1]) !== Number(rust[1])) {
     // Where the test code starts, if there is any. A `#[cfg(test)]` module is
     // the last thing in a Rust file by convention here, and a file under
     // `tests/` is all test code.
-    const tests = normal.includes("src-tauri/tests/")
+    const tests = normal.includes(`${CORE_CRATE}/tests/`)
       ? 0
       : (text.indexOf("#[cfg(test)]") + 1 || text.length + 1) - 1;
 
@@ -1538,7 +1551,7 @@ else if (Number(css[1]) !== Number(rust[1])) {
  * the panel: Enter on a window, on a process, on a program's volume, on a
  * calculator answer, on what is playing. Each of those is a string written in
  * TypeScript that has to match a string written in Rust, with nothing making
- * them match. Rename one in `src-tauri/src/actions` and the window still
+ * them match. Rename one in `crates/sill-core/src/actions` and the window still
  * compiles,
  * still passes `svelte-check`, and answers "no such action" the first time
  * somebody presses the key.
@@ -1548,7 +1561,7 @@ else if (Number(css[1]) !== Number(rust[1])) {
  */
 {
   const PAGE = "src/routes/+page.svelte";
-  const ACTIONS = "src-tauri/src/actions";
+  const ACTIONS = pin("crates/sill-core/src/actions");
   const text = readFileSync(PAGE, "utf8");
   // Every file in the directory rather than `mod.rs` alone. Actions live
   // in submodules too, and one that moved into a file of its own read here
@@ -1593,7 +1606,7 @@ else if (Number(css[1]) !== Number(rust[1])) {
  * recording path failed nothing. So the file is held to the choice directly.
  */
 {
-  const STORE = "src-tauri/src/notes.rs";
+  const STORE = pin("crates/sill-core/src/notes.rs");
   const text = readFileSync(STORE, "utf8");
 
   if (!text.includes("json_store::load_list(")) {
@@ -1627,7 +1640,7 @@ else if (Number(css[1]) !== Number(rust[1])) {
  * eventually uses. What it catches is a row arriving with no Enter at all.
  */
 {
-  const RECORDS = "src-tauri/src/registry.rs";
+  const RECORDS = pin("crates/sill-core/src/registry.rs");
   const PAGE = "src/routes/+page.svelte";
   const rust = readFileSync(RECORDS, "utf8");
   const page = readFileSync(PAGE, "utf8");
@@ -1765,7 +1778,7 @@ else if (Number(css[1]) !== Number(rust[1])) {
  * that happens to be correct today.
  */
 {
-  for (const file of ["src-tauri/src/lib.rs", "src-tauri/src/bindings.rs"]) {
+  for (const file of [pin("crates/sill-core/src/lib.rs"), pin("crates/sill-core/src/bindings.rs")]) {
     const text = readFileSync(file, "utf8");
     const registrations = Array.from(text.matchAll(/\.on_shortcut\(/g));
 
@@ -1805,7 +1818,7 @@ else if (Number(css[1]) !== Number(rust[1])) {
   const withdrawn = new Set();
   const reported = [];
 
-  for (const file of sources("src-tauri/src")) {
+  for (const file of walked(CORE_SRC)) {
     // `status.rs` builds the one id that is not a plain name, and owns the
     // call that withdraws it, so reading it here would only find itself.
     if (extname(file) !== ".rs" || file.endsWith("status.rs")) continue;
@@ -2019,7 +2032,7 @@ for (const file of sources("src/lib/components/settings")) {
  * test fixture is allowed to contain whatever spacing it is testing the
  * handling of. Both are skipped, which leaves prose meant for a person.
  */
-for (const file of sources("src-tauri/src")) {
+for (const file of walked(CORE_SRC)) {
   const text = readFileSync(file, "utf8");
 
   text.split("\n").forEach((line, at) => {
@@ -2080,7 +2093,7 @@ for (const file of sources("src-tauri/src")) {
   for (const [what, pattern] of ONCE) {
     const found = [];
 
-    for (const file of sources("src-tauri/src")) {
+    for (const file of walked(CORE_SRC)) {
       if (extname(file) !== ".rs") continue;
 
       const text = readFileSync(file, "utf8");
@@ -2097,7 +2110,7 @@ for (const file of sources("src-tauri/src")) {
 
     if (found.length !== 1) {
       fail(
-        "src-tauri/src/actions/mod.rs",
+        pin("crates/sill-core/src/actions/mod.rs"),
         null,
         `${what} has ${found.length} call sites (${found.join(", ") || "none"}), ` +
           "and it must have exactly one, inside the arm of `once_answered` that " +
@@ -2131,7 +2144,7 @@ for (const file of sources("src-tauri/src")) {
 {
   const OPENS = /tauri_plugin_opener::open_(?:url|path)\(/g;
 
-  for (const file of sources("src-tauri/src")) {
+  for (const file of walked(CORE_SRC)) {
     const text = readFileSync(file, "utf8");
 
     for (const found of text.matchAll(OPENS)) {
@@ -2175,7 +2188,7 @@ for (const file of sources("src-tauri/src")) {
  * checkable only by reading it. This reads it.
  */
 {
-  const DOOR = "src-tauri/src/outside.rs";
+  const DOOR = pin("crates/sill-core/src/outside.rs");
   const text = readFileSync(DOOR, "utf8");
 
   const performs = [...text.matchAll(/\.perform\(/g)];
@@ -2227,7 +2240,7 @@ for (const file of sources("src-tauri/src")) {
  * function is checkable only by reading it. This reads it.
  */
 {
-  const DOOR = "src-tauri/src/ai/tools.rs";
+  const DOOR = pin("crates/sill-core/src/ai/tools.rs");
   const text = readFileSync(DOOR, "utf8");
 
   const performs = [...text.matchAll(/\.perform\(/g)];
@@ -2282,7 +2295,7 @@ for (const file of sources("src-tauri/src")) {
  * them agree.
  */
 {
-  const CATALOGUE = "src-tauri/src/ai/tools.rs";
+  const CATALOGUE = pin("crates/sill-core/src/ai/tools.rs");
   const WORDS = "src/lib/chat/verbs.ts";
   const rust = readFileSync(CATALOGUE, "utf8");
   const words = readFileSync(WORDS, "utf8");
@@ -2337,8 +2350,8 @@ for (const file of sources("src-tauri/src")) {
  * frontend and are somebody else's item.
  */
 {
-  const CORE = "src-tauri/src/automation.rs";
-  const DOOR = "src-tauri/src/commands/automation.rs";
+  const CORE = pin("crates/sill-core/src/automation.rs");
+  const DOOR = pin("crates/sill-core/src/commands/automation.rs");
   const FRONT = "src/lib/automations.ts";
 
   const core = readFileSync(CORE, "utf8");
@@ -2363,7 +2376,7 @@ for (const file of sources("src-tauri/src")) {
    * autosave sweep, or a watcher on the file. Both are a thread woken on an
    * idle machine for a prototype that is switched off.
    */
-  const QUIET = [CORE, "src-tauri/src/timers.rs", "src-tauri/src/notes.rs"];
+  const QUIET = [CORE, pin("crates/sill-core/src/timers.rs"), pin("crates/sill-core/src/notes.rs")];
 
   for (const file of QUIET) {
     const text = readFileSync(file, "utf8");
@@ -2472,8 +2485,8 @@ for (const file of sources("src-tauri/src")) {
  * at the top of that file about why there is nothing resident.
  */
 {
-  const CORE = "src-tauri/src/controls.rs";
-  const DOOR = "src-tauri/src/commands/search.rs";
+  const CORE = pin("crates/sill-core/src/controls.rs");
+  const DOOR = pin("crates/sill-core/src/commands/search.rs");
 
   const core = readFileSync(CORE, "utf8");
   const door = readFileSync(DOOR, "utf8");
@@ -2661,7 +2674,7 @@ for (const file of sources("src-tauri/src")) {
  */
 {
   const SKIP_ROW = /<!--\s*not a setting:/;
-  const CATALOGUE = "src-tauri/src/settings_index.rs";
+  const CATALOGUE = pin("crates/sill-core/src/settings_index.rs");
   const catalogue = readFileSync(CATALOGUE, "utf8");
 
   /** The `PANELS` list in Rust, which is what a catalogue entry may name. */
@@ -2887,8 +2900,8 @@ for (const file of sources("src-tauri/src")) {
  * instead of being computed and dropped.
  */
 {
-  const WHERE = "src-tauri/src/commands/settings.rs";
-  const OWNER = "src-tauri/src/preferences.rs";
+  const WHERE = pin("crates/sill-core/src/commands/settings.rs");
+  const OWNER = pin("crates/sill-core/src/preferences.rs");
   const owner = readFileSync(OWNER, "utf8");
   const acts = readFileSync(WHERE, "utf8");
 
@@ -2952,7 +2965,7 @@ for (const file of sources("src-tauri/src")) {
  * `Redo::between(&prefs, &prefs)` is empty for every save ever made.
  */
 {
-  const WHERE = "src-tauri/src/commands/settings.rs";
+  const WHERE = pin("crates/sill-core/src/commands/settings.rs");
   const acts = readFileSync(WHERE, "utf8");
   const at = acts.indexOf("pub(crate) async fn set_preferences(");
 
@@ -3009,7 +3022,7 @@ for (const file of sources("src-tauri/src")) {
  * change nothing.
  */
 {
-  const WHERE = "src-tauri/src/preferences.rs";
+  const WHERE = pin("crates/sill-core/src/preferences.rs");
   const text = readFileSync(WHERE, "utf8");
   const struct = text.match(/pub struct Sources \{([\s\S]*?)\n\}/)?.[1];
   const at = text.indexOf("fn scanned(&self)");
@@ -3068,9 +3081,9 @@ for (const file of sources("src-tauri/src")) {
  * Sill was restarted.
  */
 {
-  const WHERE = "src-tauri/src/host.rs";
+  const WHERE = pin("crates/sill-core/src/host.rs");
 
-  if (existsSync(WHERE)) {
+  if (PINNED.has(WHERE)) {
     const text = readFileSync(WHERE, "utf8");
     const at = text.indexOf("pub(crate) async fn host_of(");
 
@@ -3172,9 +3185,9 @@ for (const file of sources("src-tauri/src")) {
  * tests while being handed a `summon_taken` that is always false.
  */
 {
-  const WHERE = "src-tauri/src/commands/settings.rs";
+  const WHERE = pin("crates/sill-core/src/commands/settings.rs");
 
-  if (existsSync(WHERE)) {
+  if (PINNED.has(WHERE)) {
     const text = readFileSync(WHERE, "utf8");
     const at = text.indexOf("pub(crate) async fn welcome(");
 
@@ -3220,10 +3233,10 @@ for (const file of sources("src-tauri/src")) {
  * two are checked against each other rather than both being trusted.
  */
 {
-  const WHERE = "src-tauri/src/lib.rs";
-  const CATALOGUE = "src-tauri/src/settings_index.rs";
+  const WHERE = pin("crates/sill-core/src/lib.rs");
+  const CATALOGUE = pin("crates/sill-core/src/settings_index.rs");
 
-  if (existsSync(WHERE) && existsSync(CATALOGUE)) {
+  if (PINNED.has(WHERE) && PINNED.has(CATALOGUE)) {
     const named = /const SUMMON_SECTION: &str = "([^"]+)";/.exec(readFileSync(WHERE, "utf8"));
 
     if (!named) {
@@ -3273,9 +3286,9 @@ for (const file of sources("src-tauri/src")) {
  * `is_elsewhere` with a closure returning false failed no test at all.
  */
 {
-  const WATCHED = "src-tauri/src/previews.rs";
+  const WATCHED = pin("crates/sill-core/src/previews.rs");
 
-  if (existsSync(WATCHED)) {
+  if (PINNED.has(WATCHED)) {
     const text = readFileSync(WATCHED, "utf8");
     const at = text.indexOf("fn look_at(");
 
@@ -3328,10 +3341,10 @@ for (const file of sources("src-tauri/src")) {
  * the build until it is.
  */
 {
-  const LIST = "src-tauri/src/leavings.rs";
-  const HOOKS = "src-tauri/installer/hooks.nsh";
+  const LIST = pin("crates/sill-core/src/leavings.rs");
+  const HOOKS = pin("packaging/hooks.nsh");
 
-  if (existsSync(LIST) && existsSync(HOOKS)) {
+  if (PINNED.has(LIST) && PINNED.has(HOOKS)) {
     const list = readFileSync(LIST, "utf8");
     const hooks = readFileSync(HOOKS, "utf8");
 
@@ -3439,9 +3452,9 @@ for (const file of sources("src-tauri/src")) {
  * in this codebase.
  */
 {
-  const SEARCH = "src-tauri/src/commands/search.rs";
+  const SEARCH = pin("crates/sill-core/src/commands/search.rs");
 
-  if (existsSync(SEARCH)) {
+  if (PINNED.has(SEARCH)) {
     const text = readFileSync(SEARCH, "utf8");
     const at = text.indexOf("pub(crate) async fn search_commands(");
 
@@ -3497,9 +3510,9 @@ for (const file of sources("src-tauri/src")) {
  * the only place that can hold it.
  */
 {
-  const LINK = "src-tauri/src/ai/mcp/link.rs";
+  const LINK = pin("crates/sill-core/src/ai/mcp/link.rs");
 
-  if (existsSync(LINK)) {
+  if (PINNED.has(LINK)) {
     const text = readFileSync(LINK, "utf8");
     const at = text.indexOf("fn same_secret(");
 
@@ -3563,9 +3576,9 @@ for (const file of sources("src-tauri/src")) {
  * call the body.
  */
 {
-  const WATCHED = "src-tauri/src/clipboard/monitor.rs";
+  const WATCHED = pin("crates/sill-core/src/clipboard/monitor.rs");
 
-  if (existsSync(WATCHED)) {
+  if (PINNED.has(WATCHED)) {
     const text = readFileSync(WATCHED, "utf8");
     const at = text.indexOf("fn after_recording(");
 
@@ -3693,7 +3706,7 @@ if (tracked.status !== 0) {
  * that would go stale the moment a fifth one is added.
  */
 {
-  const GRANTS = "src-tauri/src/exthost/grants.rs";
+  const GRANTS = pin("crates/sill-core/src/exthost/grants.rs");
   const text = readFileSync(GRANTS, "utf8");
 
   // Each `fn` in the file with its body, cut at the next one. Crude and
@@ -3748,7 +3761,7 @@ if (tracked.status !== 0) {
 {
   const REMOVES = /crate::store::install::uninstall\(/g;
 
-  for (const file of sources("src-tauri/src")) {
+  for (const file of walked(CORE_SRC)) {
     const text = readFileSync(file, "utf8");
 
     for (const found of text.matchAll(REMOVES)) {
@@ -4089,8 +4102,8 @@ if (tracked.status !== 0) {
  * enums live and a page is a third copy.
  */
 {
-  const KINDS = "src-tauri/src/object.rs";
-  const CAPABILITIES = "src-tauri/src/action.rs";
+  const KINDS = pin("crates/sill-core/src/object.rs");
+  const CAPABILITIES = pin("crates/sill-core/src/action.rs");
   const TYPES = "host/src/sill/index.ts";
 
   const types = readFileSync(TYPES, "utf8");
@@ -4192,17 +4205,17 @@ if (tracked.status !== 0) {
 {
   const hops = [
     [
-      "src-tauri/src/actions/extension.rs",
+      pin("crates/sill-core/src/actions/extension.rs"),
       /open_extension_command\(ctx, &record, &self\.title, Some\(object\)\)/,
       "`Contributed::run` no longer hands over what it was run on",
     ],
     [
-      "src-tauri/src/actions/mod.rs",
+      pin("crates/sill-core/src/actions/mod.rs"),
       /opts\.on = on\.cloned\(\);/,
       "`open_extension_command` no longer puts it on the load options",
     ],
     [
-      "src-tauri/src/exthost/manager.rs",
+      pin("crates/sill-core/src/exthost/manager.rs"),
       /pub on: Option<crate::object::Object>,/,
       "`LoadOptions` has no field to carry it",
     ],
@@ -4248,7 +4261,7 @@ if (tracked.status !== 0) {
  * shape, and the thing that makes them agree is that there is one funnel.
  */
 {
-  const LIB = "src-tauri/src/lib.rs";
+  const LIB = pin("crates/sill-core/src/lib.rs");
   const text = readFileSync(LIB, "utf8");
 
   const funnel = text.match(/pub\(crate\) async fn adopt_commands\([\s\S]*?\n\}/)?.[0];
@@ -4303,9 +4316,9 @@ if (tracked.status !== 0) {
  * timing half; this holds the half a clock cannot see.
  */
 {
-  const CORE = "src-tauri/src/actions/mcp.rs";
-  const DOOR = "src-tauri/src/commands/mcp.rs";
-  const CLIENT = "src-tauri/src/ai/mcp/client.rs";
+  const CORE = pin("crates/sill-core/src/actions/mcp.rs");
+  const DOOR = pin("crates/sill-core/src/commands/mcp.rs");
+  const CLIENT = pin("crates/sill-core/src/ai/mcp/client.rs");
 
   const core = readFileSync(CORE, "utf8");
 
@@ -4363,7 +4376,7 @@ if (tracked.status !== 0) {
    * be a server started for a reason nobody chose, which is the whole of what
    * "nothing at rest" means here.
    */
-  for (const found of sources("src-tauri/src")) {
+  for (const found of walked(CORE_SRC)) {
     const file = found.replace(/\\/g, "/");
     if (file === CORE || file === DOOR || file === CLIENT) continue;
     if (!file.endsWith(".rs")) continue;
@@ -4390,7 +4403,7 @@ if (tracked.status !== 0) {
    * holds `.contribute(` to `adopt_commands`; this holds the MCP builder to it
    * too, so the funnel cannot be left half filled.
    */
-  const lib = readFileSync("src-tauri/src/lib.rs", "utf8");
+  const lib = readFileSync(pin("crates/sill-core/src/lib.rs"), "utf8");
   const funnel = lib.match(/pub\(crate\) async fn adopt_commands\([\s\S]*?\n\}/)?.[0];
 
   for (const found of lib.matchAll(/actions::mcp::contributed\(/g)) {
@@ -4402,7 +4415,7 @@ if (tracked.status !== 0) {
     if (inside) continue;
 
     fail(
-      "src-tauri/src/lib.rs",
+      pin("crates/sill-core/src/lib.rs"),
       lineOf(lib, found.index),
       "what MCP servers contribute is built outside `adopt_commands`, so it " +
         "is not rebuilt together with what extensions contribute",
@@ -4411,7 +4424,7 @@ if (tracked.status !== 0) {
 
   if (funnel !== undefined && !/actions::mcp::contributed\(/.test(funnel)) {
     fail(
-      "src-tauri/src/lib.rs",
+      pin("crates/sill-core/src/lib.rs"),
       null,
       "`adopt_commands` no longer builds what MCP servers contribute, so a " +
         "rescan silently takes every MCP action out of the action panel",
@@ -4425,11 +4438,11 @@ if (tracked.status !== 0) {
    * configured when Sill started until something else happened to trigger a
    * rescan, which for most people is never.
    */
-  const settings = readFileSync("src-tauri/src/commands/settings.rs", "utf8");
+  const settings = readFileSync(pin("crates/sill-core/src/commands/settings.rs"), "utf8");
 
   if (!/previous\.mcp != prefs\.mcp[\s\S]{0,200}readopt_commands\(&app\)/.test(settings)) {
     fail(
-      "src-tauri/src/commands/settings.rs",
+      pin("crates/sill-core/src/commands/settings.rs"),
       null,
       "saving a changed set of MCP servers does not rebuild the action panel, " +
         "so a server somebody just added contributes nothing until a restart",
@@ -4838,7 +4851,7 @@ if (tracked.status !== 0) {
  * every test, and reads as a helpful convenience.
  */
 {
-  const EXTENSIONS = "src-tauri/src/commands/extensions.rs";
+  const EXTENSIONS = pin("crates/sill-core/src/commands/extensions.rs");
   const text = readFileSync(EXTENSIONS, "utf8");
   const from = text.indexOf("pub(crate) async fn pick_files");
 
@@ -4899,7 +4912,7 @@ if (tracked.status !== 0) {
  * none of them is a name that silently letters itself.
  */
 {
-  const RUST = "src-tauri/src/exthost/icons.rs";
+  const RUST = pin("crates/sill-core/src/exthost/icons.rs");
   const TABLE = "src/lib/components/marks.ts";
   const DRAWS = "src/lib/components/ExtIcon.svelte";
 
@@ -5129,7 +5142,7 @@ if (tracked.status !== 0) {
 {
   const ICON = "src/lib/components/SettingsIcon.svelte";
   const TABLE = "src/lib/components/glyphs.ts";
-  const INDEX = "src-tauri/src/settings_index.rs";
+  const INDEX = pin("crates/sill-core/src/settings_index.rs");
   const text = readFileSync(ICON, "utf8");
 
   const list = readFileSync(INDEX, "utf8").match(/PANELS: &\[&str\] = &\[([\s\S]*?)\];/);
@@ -5215,7 +5228,7 @@ if (tracked.status !== 0) {
  * exemption is beside the row and reads as a claim rather than a loophole.
  */
 {
-  const INDEX = "src-tauri/src/settings_index.rs";
+  const INDEX = pin("crates/sill-core/src/settings_index.rs");
   const index = readFileSync(INDEX, "utf8");
   const entries = [...index.matchAll(/\b[sm]\(\s*"([a-z]+)",\s*"[^"]+",\s*"([^"]+)",/g)].map((m) => ({
     panel: m[1],
@@ -5306,7 +5319,7 @@ if (tracked.status !== 0) {
  */
 {
   const ICON = "src/lib/components/SettingsIcon.svelte";
-  const INDEX = "src-tauri/src/settings_index.rs";
+  const INDEX = pin("crates/sill-core/src/settings_index.rs");
   const icon = readFileSync(ICON, "utf8");
   const names = new Set(
     [
@@ -5315,7 +5328,7 @@ if (tracked.status !== 0) {
   );
 
   const asked = new Set();
-  for (const file of [...sources("src-tauri/src"), ...sources("src/lib")]) {
+  for (const file of [...walked(CORE_SRC), ...sources("src/lib")]) {
     const text = readFileSync(file, "utf8");
     for (const found of text.matchAll(/"mark:([a-z-]+)"/g)) {
       asked.add(found[1]);
@@ -5462,6 +5475,165 @@ if (tracked.status !== 0) {
       .map(([what, n]) => `${n} ${what}`)
       .join(", ")}; ${tests.ran} self-tests`,
   );
+}
+
+/*
+ * Rust that reads into a frozen tree is on the list of such reads.
+ *
+ * `src-tauri` and `src` are frozen at v0.4.8 and will be deleted, so every file
+ * the brain compiles in or reads from them is a tie that has to be cut first,
+ * and `scripts/frozen-reads.json` names each one with the condition that ends it.
+ * The brain reaches the repository only through `SILL_WORKSPACE_ROOT`, so a
+ * read is that constant followed by a path into either tree: in
+ * `concat!(env!("SILL_WORKSPACE_ROOT"), "/src-tauri/...")` or as
+ * `workspace_root().join("src-tauri")`.
+ */
+{
+  const RECORD = pin("scripts/frozen-reads.json");
+  const record = existsSync(RECORD) ? JSON.parse(readFileSync(RECORD, "utf8")) : [];
+
+  // Each entry as text, whatever shape the file gives it, so a read is
+  // listed when one entry names both the reading file and the frozen path.
+  const entries = Array.isArray(record)
+    ? record
+    : Object.entries(record).flatMap(([key, value]) => (Array.isArray(value) ? value : [[key, value]]));
+  const texts = entries.map((entry) => JSON.stringify(entry));
+  const listed = (reader, target) =>
+    texts.some((text) => text.includes(JSON.stringify(reader)) && text.includes(JSON.stringify(target)));
+
+  const READS = [
+    /env!\("SILL_WORKSPACE_ROOT"\)\s*,\s*"\/?((?:src-tauri|src)\/[^"]*)"/g,
+    /workspace_root\(\)\s*\.join\("((?:src-tauri|src)(?:\/[^"]*)?)"\)/g,
+  ];
+  const found = (line) => READS.flatMap((pattern) => [...line.matchAll(pattern)].map((m) => m[1]));
+
+  if (found('include_str!(concat!(env!("SILL_WORKSPACE_ROOT"), "/src-tauri/tauri.conf.json"))')[0] !== "src-tauri/tauri.conf.json") {
+    fail("scripts/verify-source.mjs", null, "the frozen-read scan no longer sees an include into src-tauri (self-test)");
+  }
+
+  for (const file of walked(CORE_CRATE)) {
+    if (extname(file) !== ".rs") continue;
+    const reader = file.split(sep).join("/");
+    readFileSync(file, "utf8")
+      .split("\n")
+      .forEach((line, at) => {
+        if (/^\s*(\/\/|\*|\/\*)/.test(line)) return;
+        for (const target of found(line)) {
+          if (listed(reader, target)) continue;
+          fail(
+            reader,
+            at + 1,
+            `reads ${target}, in a tree frozen at v0.4.8, and scripts/frozen-reads.json does not ` +
+              "list it with the condition that ends it",
+          );
+        }
+      });
+  }
+}
+
+/*
+ * Every separate test binary of the brain says why it is separate.
+ *
+ * Each file directly under `tests/` is its own executable, and that is the
+ * point for these: a system-wide hook, a wall-clock budget, a real window, a
+ * spawned exe or a whole-machine read must not share a process with anything
+ * else. Merging two of them into one binary still compiles and still passes,
+ * and quietly gives up the isolation one of them existed for. So the list in
+ * `crates/sill-core/tests/README.md` and the binaries on disk must be the same
+ * set.
+ */
+{
+  const TESTS = pin(`${CORE_CRATE}/tests`);
+  const README = pin(`${CORE_CRATE}/tests/README.md`);
+
+  const binaries = new Set();
+  for (const name of existsSync(TESTS) ? readdirSync(TESTS) : []) {
+    const path = join(TESTS, name);
+    if (statSync(path).isDirectory()) {
+      if (existsSync(join(path, "main.rs"))) binaries.add(name);
+    } else if (name.endsWith(".rs")) {
+      binaries.add(name.slice(0, -".rs".length));
+    }
+  }
+
+  const text = existsSync(README) ? readFileSync(README, "utf8") : "";
+  const from = text.indexOf("## Binaries");
+  const to = text.indexOf("## Process-wide statics");
+  const section = from >= 0 && to > from ? text.slice(from, to) : "";
+  const listed = new Map(
+    [...section.matchAll(/^\| `([a-z_]+)` \| ([^|\r\n]+) \|/gm)].map((m) => [m[1], m[2].trim()]),
+  );
+
+  if (binaries.size < 15) {
+    fail(TESTS, null, `only ${binaries.size} test binaries found, so this is reading the wrong folder`);
+  }
+
+  for (const binary of binaries) {
+    if (!listed.has(binary)) {
+      fail(README, null, `tests/${binary} is a test binary of its own and no row says why`);
+    }
+  }
+
+  for (const [binary, why] of listed) {
+    if (!binaries.has(binary)) {
+      fail(
+        README,
+        null,
+        `lists \`${binary}\`, which is not a test binary any more; a binary merged into ` +
+          "another gives up the isolation its row names",
+      );
+    } else if (why.length < 12) {
+      fail(README, null, `\`${binary}\`'s reason is "${why}", which says nothing`);
+    }
+  }
+}
+
+/*
+ * The pins that ran, and the helpers refusing what they exist to refuse.
+ *
+ * A rule that stops reading its file checks nothing and stays green, so the
+ * number of distinct paths the rules named and found is compared with the
+ * number written here. Adding or retiring a rule changes PINS_EXPECTED in the
+ * same commit; a retired rule is named in RETIRED with where its property
+ * went.
+ */
+{
+  const PINS_EXPECTED = 40;
+  const RETIRED = [
+    "the cold-start rule: its anchors were in the Tauri app's run(), which left with the move; " +
+      "it comes back over sill_native::run()",
+  ];
+
+  console.log(`  ${PINNED.size} pinned paths read; ${RETIRED.length} rule(s) retired: ${RETIRED.join("; ")}`);
+
+  if (PINNED.size !== PINS_EXPECTED) {
+    fail(
+      "scripts/verify-source.mjs",
+      null,
+      `${PINNED.size} pinned paths were read and PINS_EXPECTED is ${PINS_EXPECTED}. A rule that ` +
+        "stopped reading its file checks nothing; a rule added or retired changes the number here",
+    );
+  }
+
+  const scratch = makeScratch(join(scratchRoot(), "sill-verify-source-"));
+  try {
+    writeScratch(join(scratch, "only.rs"), "");
+    const said = [];
+    const report = (...args) => said.push(args);
+
+    walked(scratch, 2, report);
+    if (said.length !== 1) {
+      fail("scripts/verify-source.mjs", null, "walked() let a one-file folder pass a floor of two (self-test)");
+    }
+
+    said.length = 0;
+    pin(join(scratch, "gone.rs"), report);
+    if (said.length !== 1 || PINNED.has(join(scratch, "gone.rs"))) {
+      fail("scripts/verify-source.mjs", null, "pin() accepted a path that is not there (self-test)");
+    }
+  } finally {
+    removeScratch(scratch, { recursive: true, force: true });
+  }
 }
 
 console.log(

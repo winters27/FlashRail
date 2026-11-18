@@ -412,7 +412,7 @@ above.
 | `Detail` | A markdown page, with an optional metadata panel beside it |
 | `Form` | A form. The fields it supports are in the component table below |
 | `Grid` | A grid of tiles, with sections, an empty view and a picker beside the search field. A tile draws a picture, a built-in icon, an emoji, or a `{ color }` swatch, wrapped in `{ value, tooltip }` or not |
-| `Icon` | Every name round-trips. Which names have a mark is decided in `src-tauri/src/exthost/icons.rs` and nowhere else; anything with no mark gets a lettered tile |
+| `Icon` | Every name round-trips. Which names have a mark is decided in `crates/sill-core/src/exthost/icons.rs` and nowhere else; anything with no mark gets a lettered tile |
 | `Image` | `Image.Mask` only |
 | `Keyboard` | `Keyboard.Shortcut.Common` only. A `cmd` modifier is drawn and matched as Ctrl |
 | `LaunchType` | The two launch kinds, for an entry point that branches on how it was started |
@@ -571,7 +571,7 @@ URI, which the window keeps for the rest of the session. Until the answer is
 back the tile is reserved and empty rather than lettered; a name Rust has no
 picture for letters itself.
 
-A name is looked up in one table, `src-tauri/src/exthost/icons.rs`. Several
+A name is looked up in one table, `crates/sill-core/src/exthost/icons.rs`. Several
 names are one picture there, because they are: `Icon.Cog` and `Icon.Gear` are
 the same drawing, and so are `Icon.Warning` and `Icon.ExclamationMark`. A name
 that table does not carry draws the first letter of the name on a tile, which
@@ -651,7 +651,7 @@ invents missing features is worse than no report, because the next reader
 builds something that is already there.
 
 `the_view_gate_stub_answers_everything_rust_answers` in
-`src-tauri/tests/exthost.rs` is what stops that. It dispatches every method the
+`crates/sill-core/tests/exthost.rs` is what stops that. It dispatches every method the
 host can call against the real implementation and fails if Rust answers one the
 runner's table has no case for. Its sibling guards the opposite direction,
 which is the one that shipped a bug.
@@ -666,6 +666,6 @@ names the store's extensions were measured asking for, which is a real answer
 to a real question and the wrong place to stop: an extension is written
 against the whole vocabulary, so the next one installed brings back the
 letters. All 469 names Raycast publishes now have a mark, and
-`src-tauri/src/exthost/icons.rs` is the list. A relative path into an
+`crates/sill-core/src/exthost/icons.rs` is the list. A relative path into an
 extension's own assets is read through Rust by session, so the letter tile is
 now only for a picture that is genuinely not there.
