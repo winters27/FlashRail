@@ -89,6 +89,15 @@ fn wsl_on_this_machine_lists_its_distributions() {
     }
 }
 
+/// Starts a helper with no supervisor around it, as this suite has none.
+#[cfg(windows)]
+fn alone(
+    spec: &crate::helper::Spec,
+    tree: Option<&crate::job::Job>,
+) -> Result<crate::helper::Helper, crate::helper::SpawnError> {
+    crate::helper::spawn_helper(None, tree, spec)
+}
+
 /// The rows this machine would actually offer, and what one costs.
 ///
 /// `available` used to start `wsl.exe`, which measured 50 to 105 ms here. It
@@ -100,11 +109,11 @@ fn wsl_on_this_machine_lists_its_distributions() {
 #[cfg(windows)]
 fn the_profiles_this_machine_offers() {
     let began = std::time::Instant::now();
-    let found = crate::terminals::available();
+    let found = crate::terminals::available(&alone);
     let cold = began.elapsed();
 
     let began = std::time::Instant::now();
-    let again = crate::terminals::available();
+    let again = crate::terminals::available(&alone);
     let warm = began.elapsed();
 
     println!("{} profiles, {cold:?} cold, {warm:?} warm", found.len());
@@ -161,7 +170,7 @@ fn the_registry_says_what_wsl_says() {
 
     let mut spoken =
         crate::terminals::distributions_in(&crate::terminals::console_text(&out.stdout));
-    let mut listed: Vec<String> = crate::terminals::available()
+    let mut listed: Vec<String> = crate::terminals::available(&alone)
         .into_iter()
         .filter(|one| one.distribution)
         .map(|one| one.name)

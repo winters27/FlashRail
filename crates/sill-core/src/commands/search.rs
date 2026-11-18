@@ -243,7 +243,7 @@ pub(crate) async fn search_commands(
      * arguing with them.
      */
     let profiles = crate::terminals::matched(&query, || {
-        crate::terminals::now(&app.state::<crate::state::Fresh<Vec<crate::terminals::Profile>>>())
+        crate::terminals::now(crate::core::of(&app))
     });
 
     splice_suggestions(

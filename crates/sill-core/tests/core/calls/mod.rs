@@ -21,4 +21,5 @@ pub mod selection;
 pub mod state;
 pub mod status;
 pub mod system;
+pub mod terminals;
 pub mod windowing;

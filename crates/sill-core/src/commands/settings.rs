@@ -1149,10 +1149,13 @@ pub(crate) async fn welcome(
 /// file and runs `wsl.exe`, and neither is work to do because somebody typed a
 /// letter.
 #[tauri::command]
-pub(crate) async fn terminal_profiles() -> Vec<crate::terminals::Profile> {
-    tokio::task::spawn_blocking(crate::terminals::available)
-        .await
-        .unwrap_or_default()
+pub(crate) async fn terminal_profiles(app: AppHandle) -> Vec<crate::terminals::Profile> {
+    let core = crate::core::of(&app);
+    tokio::task::spawn_blocking(move || {
+        crate::terminals::available(&|spec, tree| core.spawn_helper(spec, tree))
+    })
+    .await
+    .unwrap_or_default()
 }
 
 #[cfg(test)]

@@ -262,11 +262,12 @@ pub fn console_text(bytes: &[u8]) -> String {
 
 /// Every profile this machine offers, Windows Terminal's and WSL's.
 ///
-/// Reads two files and runs one program, so it is asked for when somebody
-/// opens the list rather than on a keystroke. A machine with neither answers
-/// with nothing, which is the correct answer rather than an error.
+/// Reads two files and may run one program, started by `start` (the core's
+/// `spawn_helper` in the app), so it is asked for when somebody opens the
+/// list rather than on a keystroke. A machine with neither answers with
+/// nothing, which is the correct answer rather than an error.
 #[cfg(windows)]
-pub fn available() -> Vec<Profile> {
+pub fn available(start: crate::bounded::Start<'_>) -> Vec<Profile> {
     let mut found = settings_file()
         .and_then(|path| std::fs::read_to_string(path).ok())
         .map(|text| profiles_in(&text))
@@ -278,7 +279,7 @@ pub fn available() -> Vec<Profile> {
         .map(|one| one.name.to_ascii_lowercase())
         .collect();
 
-    for distribution in installed_distributions() {
+    for distribution in installed_distributions(start) {
         if known.contains(&distribution.to_ascii_lowercase()) {
             continue;
         }
@@ -294,7 +295,7 @@ pub fn available() -> Vec<Profile> {
 }
 
 #[cfg(not(windows))]
-pub fn available() -> Vec<Profile> {
+pub fn available(_start: crate::bounded::Start<'_>) -> Vec<Profile> {
     Vec::new()
 }
 
@@ -337,21 +338,30 @@ fn settings_file() -> Option<std::path::PathBuf> {
 /// no WSL pays one failed registry open rather than starting a program to be
 /// told the same thing.
 #[cfg(windows)]
-fn installed_distributions() -> Vec<String> {
+fn installed_distributions(start: crate::bounded::Start<'_>) -> Vec<String> {
     let known = distributions_in_registry();
     if !known.is_empty() {
         return known;
     }
 
-    let Ok(out) = std::process::Command::new("wsl.exe")
+    let mut listing = crate::helper::Spec::new("wsl.exe");
+    listing
         .args(["-l", "-q"])
-        .output()
+        .stdout(crate::helper::Io::Piped)
+        .creation_flags(crate::helper::CREATE_NO_WINDOW);
+    let Ok(out) = start(&listing, None)
+        .map_err(std::io::Error::from)
+        .and_then(|helper| helper.wait_with_output(WSL_PATIENCE))
     else {
         return Vec::new();
     };
 
     distributions_in(&console_text(&out.stdout))
 }
+
+/// How long `wsl.exe -l -q` is given before it is ended and WSL counts as absent.
+#[cfg(windows)]
+const WSL_PATIENCE: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Where WSL records what is installed.
 #[cfg(windows)]
@@ -543,9 +553,10 @@ pub fn opening(profile: &Profile) -> (&'static str, Vec<String>) {
 /// typing. Small enough to hold: eight profiles on this machine.
 pub const FRESH_FOR: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// The profiles, read at most once every [`FRESH_FOR`].
-pub fn now(held: &crate::state::Fresh<Vec<Profile>>) -> Vec<Profile> {
-    held.get(available)
+/// The profiles, read at most once every [`FRESH_FOR`] and held by the core.
+pub fn now(core: &'static crate::core::Core) -> Vec<Profile> {
+    core.fresh_terminals
+        .get(|| available(&|spec, tree| core.spawn_helper(spec, tree)))
 }
 
 #[cfg(test)]
