@@ -5,6 +5,45 @@ use sill_core::exthost::UiEvent;
 
 use crate::support::{core_in, EndsHost};
 
+/// Node is the runtime the repository ships, and with none shipped the one on the
+/// `PATH`, found by running it once and then remembered.
+#[test]
+fn node() {
+    let _alone = crate::support::SPAWNING
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+
+    let shipped = sill_core::paths::workspace_root()
+        .join("resources")
+        .join("node")
+        .join("node.exe");
+    assert_eq!(
+        sill_core::host::node(built.core),
+        Some(shipped),
+        "a development core runs extensions on the runtime the repository fetched"
+    );
+
+    // Nothing shipped: the search runs `node --version`, once.
+    let asked = std::sync::Mutex::new(Vec::new());
+    let remembered = std::sync::Mutex::new(None);
+    let start = |spec: &sill_core::helper::Spec| {
+        asked.lock().unwrap().push(spec.program().to_os_string());
+        built.core.spawn_helper(spec, None)
+    };
+    let found = sill_core::host::node_exe(&remembered, None, &start);
+    let again = sill_core::host::node_exe(&remembered, None, &start);
+
+    assert_eq!(found, Some(std::path::PathBuf::from("node")), "the PATH's Node answers");
+    assert_eq!(again, found);
+    assert_eq!(
+        *asked.lock().unwrap(),
+        vec![std::ffi::OsString::from("node")],
+        "one process to find it, and none to be told it again"
+    );
+}
+
 /// A launcher put away for good closes every loaded view, and says so before the view is gone.
 #[test]
 fn release_views() {

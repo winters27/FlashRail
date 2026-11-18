@@ -171,7 +171,9 @@ async fn a_real_extension_installs_from_the_store() {
     );
 
     // ------------------------------------------------------------ step two
-    let node = sill_core::host::node_exe(&std::sync::Mutex::new(None), None)
+    let node = sill_core::host::node_exe(&std::sync::Mutex::new(None), None, &|spec| {
+        sill_core::helper::spawn_helper(None, None, spec)
+    })
         .expect("this test needs Node on PATH");
     // `finish_placing` rather than `finish`, because it is what the store and
     // the update row both call. A test that exercised the npm fallback instead

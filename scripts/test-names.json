@@ -5493,6 +5493,7 @@
         "calls::exthost::grants::allow_together",
         "calls::exthost::grants::announce",
         "calls::exthost::grants::for_extension",
+        "calls::host::node",
         "calls::host::release_views",
         "calls::host_bridge::applications",
         "calls::host_bridge::default_application",

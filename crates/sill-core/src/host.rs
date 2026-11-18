@@ -11,6 +11,7 @@ use tauri::AppHandle;
 
 use crate::core::Core;
 use crate::exthost::{ExtHost, UiEvent};
+use crate::helper::{Helper, SpawnError, Spec, CREATE_NO_WINDOW};
 use crate::paths::Paths;
 use crate::state::{data_dir, HostState};
 
@@ -104,15 +105,20 @@ pub(crate) fn bundled_node(paths: &Paths) -> Option<PathBuf> {
 /// and takes the slot rather than the whole `HostState`, because that is the
 /// dependency it actually has. A test can then hand it an empty one instead of
 /// standing up an extension host to ask a question about a file path.
+///
+/// `start` starts the one helper the search may need, `node --version`: the
+/// core's [`Core::spawn_helper`] in Sill, so it runs inside the job that ends
+/// it with Sill.
 pub fn node_exe(
     remembered: &std::sync::Mutex<Option<PathBuf>>,
     bundled: Option<PathBuf>,
+    start: &dyn Fn(&Spec) -> Result<Helper, SpawnError>,
 ) -> Option<PathBuf> {
     if let Some(known) = remembered.lock().ok().and_then(|held| held.clone()) {
         return Some(known);
     }
 
-    let found = look_for_node(bundled);
+    let found = look_for_node(bundled, start);
 
     if let Some(path) = found.as_ref() {
         if let Ok(mut held) = remembered.lock() {
@@ -124,8 +130,10 @@ pub fn node_exe(
 }
 
 /// The core's Node interpreter: the remembered answer, or the bundled runtime, or the machine's.
-pub fn node(core: &Core) -> Option<PathBuf> {
-    node_exe(&core.host.node, bundled_node(&core.paths))
+pub fn node(core: &'static Core) -> Option<PathBuf> {
+    node_exe(&core.host.node, bundled_node(&core.paths), &|spec| {
+        core.spawn_helper(spec, None)
+    })
 }
 
 /// The bundled runtime first, then whatever the machine has.
@@ -133,13 +141,16 @@ pub fn node(core: &Core) -> Option<PathBuf> {
 /// The order is the point. A system Node is only a fallback for a build whose
 /// runtime went missing, and a person who put a newer Node on their PATH has
 /// not asked for Sill's extensions to run on it.
-fn look_for_node(bundled: Option<PathBuf>) -> Option<PathBuf> {
+fn look_for_node(
+    bundled: Option<PathBuf>,
+    start: &dyn Fn(&Spec) -> Result<Helper, SpawnError>,
+) -> Option<PathBuf> {
     if let Some(shipped) = bundled {
         crate::say!("extension runtime: {} (bundled)", shipped.display());
         return Some(shipped);
     }
 
-    if which("node").is_some() {
+    if which("node", start).is_some() {
         crate::say!("extension runtime: node on the PATH (no bundled runtime found)");
         return Some(PathBuf::from("node"));
     }
@@ -158,26 +169,25 @@ fn look_for_node(bundled: Option<PathBuf>) -> Option<PathBuf> {
 /// Asked by running it rather than by walking `PATH` by hand: `PATHEXT`,
 /// shims, and the store aliases all make the second one wrong in ways that
 /// only show up on somebody else's computer.
-fn which(program: &str) -> Option<()> {
-    use std::process::{Command, Stdio};
+///
+/// A program that has not answered within [`WHICH_WITHIN`] is ended and
+/// counts as not found.
+fn which(program: &str, start: &dyn Fn(&Spec) -> Result<Helper, SpawnError>) -> Option<()> {
+    let mut spec = Spec::new(program);
+    // Every stream on the null device, and no console window: without the
+    // flag every check flashes one up.
+    spec.arg("--version").creation_flags(CREATE_NO_WINDOW);
 
-    let mut command = Command::new(program);
-    command
-        .arg("--version")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        // No console window. Without this every check flashes one up.
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
-
-    command.status().ok().filter(|it| it.success()).map(|_| ())
+    let helper = start(&spec).ok()?;
+    helper
+        .wait_with_output(WHICH_WITHIN)
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|_| ())
 }
+
+/// How long `node --version` may take to answer.
+const WHICH_WITHIN: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Where the extension host bundle is.
 ///
@@ -682,6 +692,18 @@ mod finding_node {
     use std::path::PathBuf;
     use std::sync::Mutex;
 
+    use crate::helper::{Helper, SpawnError, Spec};
+
+    /// Starts nothing: a search that reaches for a process fails the case.
+    fn no_process(spec: &Spec) -> Result<Helper, SpawnError> {
+        panic!("looked for Node by starting {:?}", spec.program())
+    }
+
+    /// Starts the helper as a program with no supervisor does.
+    fn started(spec: &Spec) -> Result<Helper, SpawnError> {
+        crate::helper::spawn_helper(None, None, spec)
+    }
+
     /// A remembered answer is handed back, and no process is started.
     ///
     /// Seeded with a path that is plainly not Node: getting it back is only
@@ -693,7 +715,7 @@ mod finding_node {
         let state = Mutex::new(Some(sentinel.clone()));
 
         assert_eq!(
-            super::node_exe(&state, None),
+            super::node_exe(&state, None, &no_process),
             Some(sentinel),
             "the remembered answer was not used, so every caller pays a process"
         );
@@ -708,7 +730,7 @@ mod finding_node {
 ode
 ode.exe");
 
-        let found = super::node_exe(&state, Some(shipped.clone()));
+        let found = super::node_exe(&state, Some(shipped.clone()), &no_process);
         assert_eq!(found, Some(shipped.clone()), "the bundled runtime was passed over");
         assert_eq!(state.lock().expect("not poisoned").clone(), Some(shipped));
     }
@@ -724,7 +746,7 @@ ode.exe");
     fn the_slot_ends_up_holding_exactly_what_was_answered() {
         let state = Mutex::new(None);
 
-        let found = super::node_exe(&state, None);
+        let found = super::node_exe(&state, None, &started);
         let remembered = state.lock().expect("not poisoned").clone();
 
         assert_eq!(
@@ -745,7 +767,7 @@ ode.exe");
         let state = Mutex::new(None);
 
         let first = std::time::Instant::now();
-        let found = super::node_exe(&state, None);
+        let found = super::node_exe(&state, None, &started);
         let looking = first.elapsed();
 
         assert!(
@@ -754,7 +776,7 @@ ode.exe");
         );
 
         let again = std::time::Instant::now();
-        let _ = super::node_exe(&state, None);
+        let _ = super::node_exe(&state, None, &started);
         let remembering = again.elapsed();
 
         eprintln!("looking took {looking:?}, remembering took {remembering:?}");

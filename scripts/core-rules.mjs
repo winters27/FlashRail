@@ -198,7 +198,6 @@ export const PENDING = [
   { file: "crates/sill-core/src/extension_install.rs", rule: "command", count: 1 },
   { file: "crates/sill-core/src/exthost/mod.rs", rule: "command", count: 1 },
   { file: "crates/sill-core/src/files.rs", rule: "command", count: 2 },
-  { file: "crates/sill-core/src/host.rs", rule: "command", count: 1 },
   { file: "crates/sill-core/src/job.rs", rule: "command", count: 1 },
   { file: "crates/sill-core/src/quicklinks/commands.rs", rule: "command", count: 1 },
   { file: "crates/sill-core/src/settings_catalog.rs", rule: "command", count: 1 },
