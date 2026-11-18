@@ -1232,16 +1232,29 @@ pub(crate) async fn install_piper_voice(
     app: tauri::AppHandle,
     voice: String,
 ) -> Result<(), String> {
-    use tauri::Emitter;
-
-    let reporting = app.clone();
-    crate::tts::piper::install(crate::core::of(&app), &voice, move |fraction, stage| {
-        let _ = reporting.emit(
-            "sill://tts-download",
-            serde_json::json!({ "fraction": fraction, "stage": stage }),
-        );
+    let core = crate::core::of(&app);
+    crate::tts::piper::install(core, &voice, move |fraction, stage| {
+        core.bus.publish::<VoiceDownload>(VoiceDownloading {
+            fraction,
+            stage: stage.to_string(),
+        });
     })
     .await
+}
+
+/// A voice being downloaded moved on: how much of it is here, and what is happening.
+pub struct VoiceDownload;
+
+impl crate::bus::Event for VoiceDownload {
+    const NAME: &'static str = "sill://tts-download";
+    type Payload = VoiceDownloading;
+}
+
+/// Where a voice download has got to, from 0 to 1, and the stage it is in.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct VoiceDownloading {
+    pub fraction: f64,
+    pub stage: String,
 }
 
 #[tauri::command]

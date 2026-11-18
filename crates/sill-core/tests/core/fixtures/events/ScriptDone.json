@@ -1,0 +1,10 @@
+{
+  "job": "job-1",
+  "title": "Backup",
+  "stdout": "copied 3 files",
+  "stderr": "",
+  "code": 0,
+  "ended": "finished",
+  "truncated": false,
+  "tookMs": 120
+}

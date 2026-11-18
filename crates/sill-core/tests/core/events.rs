@@ -65,6 +65,30 @@ fn every_event() -> Vec<Sample> {
                 ..Default::default()
             },
         ),
+        sample::<sill_core::commands::settings::PreferencesChanged>(
+            "PreferencesChanged",
+            sill_core::preferences::Preferences::default(),
+        ),
+        sample::<sill_core::commands::scripts::ScriptDone>(
+            "ScriptDone",
+            sill_core::commands::scripts::Finished {
+                job: "job-1".to_string(),
+                title: "Backup".to_string(),
+                stdout: "copied 3 files".to_string(),
+                stderr: String::new(),
+                code: Some(0),
+                ended: sill_core::shell::Ended::Finished,
+                truncated: false,
+                took_ms: 120,
+            },
+        ),
+        sample::<sill_core::commands::system::VoiceDownload>(
+            "VoiceDownload",
+            sill_core::commands::system::VoiceDownloading {
+                fraction: 0.5,
+                stage: "voice".to_string(),
+            },
+        ),
         sample::<sill_core::commands::store::StoreInstall>(
             "StoreInstall",
             sill_core::extension_install::Progress::Building {

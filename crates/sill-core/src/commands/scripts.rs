@@ -18,11 +18,17 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Manager, State};
 
 use crate::shell::{Ended, Stop};
 
-const DONE: &str = "sill://script-done";
+/// A script started from the launcher finished, whichever way it ended.
+pub struct ScriptDone;
+
+impl crate::bus::Event for ScriptDone {
+    const NAME: &'static str = "sill://script-done";
+    type Payload = Finished;
+}
 
 /// Every script running right now, by job.
 ///
@@ -188,7 +194,7 @@ pub(crate) async fn run_script(
             },
         };
 
-        let _ = app.emit(DONE, finished);
+        crate::core::of(&app).bus.publish::<ScriptDone>(finished);
     });
 
     Ok(job)

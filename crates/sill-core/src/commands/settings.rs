@@ -61,6 +61,14 @@ fn convert_clipboard_pictures(app: &AppHandle, history: &clipboard::monitor::Cli
     }
 }
 
+/// The preferences were saved: the whole set, as saved.
+pub struct PreferencesChanged;
+
+impl crate::bus::Event for PreferencesChanged {
+    const NAME: &'static str = "sill://preferences-changed";
+    type Payload = preferences::Preferences;
+}
+
 #[tauri::command]
 pub(crate) async fn get_preferences(
     state: State<'_, PrefsState>,
@@ -330,7 +338,9 @@ pub(crate) async fn set_preferences(
     }
 
     // The launcher window re-reads whatever it renders from.
-    let _ = app.emit("sill://preferences-changed", &prefs);
+    crate::core::of(&app)
+        .bus
+        .publish::<PreferencesChanged>(prefs);
     Ok(())
 }
 
