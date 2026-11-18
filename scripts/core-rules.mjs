@@ -21,12 +21,14 @@
  *
  * Each rule is a function over text, handed its planted fault by `selfTests`.
  */
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 const root = resolve(import.meta.dirname, "..");
 const THIS = "scripts/core-rules.mjs";
 export const LAUNCHES = "scripts/launches.json";
+export const CRATE_SPAWNS = "scripts/crate-spawns.json";
 const HELPER = "crates/sill-core/src/helper.rs";
 const THREADS = "crates/sill-core/src/threads.rs";
 
@@ -362,6 +364,47 @@ export function listedFiles(launches, exists) {
 }
 
 /** The rules over the real tree, and how many files each walk read. */
+/** A lock's packages, `name version source` sorted one per line: what changes when the graph does. */
+export function lockPackages(lockText) {
+  const rows = [];
+  let current = null;
+  for (const raw of lockText.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (line === "[[package]]") {
+      current = {};
+      rows.push(current);
+    } else if (line.startsWith("[")) {
+      current = null;
+    } else if (current) {
+      const field = line.match(/^(name|version|source) = "([^"]*)"$/);
+      if (field) current[field[1]] = field[2];
+    }
+  }
+  return rows.map((one) => `${one.name} ${one.version} ${one.source ?? ""}`).sort().join("\n");
+}
+
+/**
+ * `scripts/crate-spawns.json` was read from the crates of one lock, and says so by the sha256 of
+ * that lock's packages. A lock that adds, drops or moves a crate fails here until the record is
+ * read again, so a spawning crate cannot enter without the record knowing.
+ */
+export function crateSpawnsCurrent(lockText, record) {
+  const want = record?.read?.lockPackagesSha256;
+  const now = createHash("sha256").update(lockPackages(lockText)).digest("hex");
+  if (!want) return [problem(CRATE_SPAWNS, null, "has no read.lockPackagesSha256, so nothing says which lock it was read from")];
+  if (want !== now) {
+    return [
+      problem(
+        CRATE_SPAWNS,
+        null,
+        `was read from a lock whose packages hash to ${want.slice(0, 12)}, and Cargo.lock's hash to ${now.slice(0, 12)}: ` +
+          `search the changed crates' sources as read.searched says, update the record, and set read.lockPackagesSha256 to ${now}`,
+      ),
+    ];
+  }
+  return [];
+}
+
 export function coreProblems() {
   const found = [];
   const launches = JSON.parse(readText(LAUNCHES));
@@ -379,6 +422,7 @@ export function coreProblems() {
   found.push(...tauriApp(brain.map((path) => ({ path, text: readText(path) }))));
   found.push(...supervisorRules(supervisor.map((path) => ({ path, text: readText(path) })), launches));
   found.push(...listedFiles(launches, (path) => existsSync(join(root, path))));
+  found.push(...crateSpawnsCurrent(readText("Cargo.lock"), JSON.parse(readText(CRATE_SPAWNS))));
   counts["crates/sill-native"] = app.length;
   counts["crates/sill-supervisor"] = supervisor.length;
   return { problems: found, counts };
@@ -400,6 +444,14 @@ export function selfTests() {
   };
   const person = "pub fn spawn_person() { let c = std::process::Command::new(p); }\n";
   const rs = (path, text) => [{ path, text }];
+
+  const lockA = '[[package]]\nname = "a"\nversion = "1.0.0"\n\n[[package]]\nname = "b"\nversion = "2.0.0"\n';
+  const lockB = lockA.replace('"2.0.0"', '"2.1.0"');
+  const readAt = (text) => ({ read: { lockPackagesSha256: createHash("sha256").update(lockPackages(text)).digest("hex") } });
+  expect("crate spawns read from this lock", crateSpawnsCurrent(lockA, readAt(lockA)), false);
+  expect("crate spawns read from this lock with CRLF", crateSpawnsCurrent(lockA.replace(/\n/g, "\r\n"), readAt(lockA)), false);
+  expect("crate spawns read from another lock", crateSpawnsCurrent(lockB, readAt(lockA)), true);
+  expect("crate spawns with no lock stamp", crateSpawnsCurrent(lockA, { read: {} }), true);
 
   expect("Command::new inside spawn_person", startRules(rs(HELPER, person), launches, []), false);
   expect("std Command::new elsewhere", startRules(rs("crates/sill-core/src/x.rs", "fn f() { std::process::Command::new(\"a\"); }"), launches, []), true);
