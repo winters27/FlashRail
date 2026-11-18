@@ -281,10 +281,11 @@ pub(crate) async fn set_preferences(
     }
 
     // Read when focus is lost rather than wired once, so this one takes
-    // effect now instead of at the next start. See `DismissOnBlur`.
-    if let Some(blur) = app.try_state::<crate::DismissOnBlur>() {
-        blur.set(prefs.hotkey.dismiss_on_blur);
-    }
+    // effect now instead of at the next start. The only writer of the
+    // setting; see `summon::DismissOnBlur`.
+    crate::core::of(&app)
+        .dismiss_on_blur
+        .set(prefs.hotkey.dismiss_on_blur);
 
     // The theme belongs in this condition, not only in the call: the acrylic
     // sheet is tinted from the theme's canvas colour (see `Theme::tint`), so

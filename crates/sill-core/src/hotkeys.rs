@@ -162,10 +162,13 @@ pub fn dispatch(app: &AppHandle, target: Target) {
     std::thread::spawn(move || crate::say!("hotkey {said}"));
     match target {
         Target::Summon => {
-            std::thread::spawn(move || crate::summon::toggle_main(&app));
+            let pressed_at = std::time::Instant::now();
+            std::thread::spawn(move || {
+                crate::summon::toggle_main(crate::core::of(&app), pressed_at)
+            });
         }
         Target::Switcher => {
-            std::thread::spawn(move || crate::summon::show_switcher(&app));
+            std::thread::spawn(move || crate::summon::show_switcher(crate::core::of(&app)));
         }
         Target::Capture => {
             tauri::async_runtime::spawn(async move {

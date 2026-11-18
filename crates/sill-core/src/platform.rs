@@ -143,6 +143,10 @@ pub trait Platform: Send + Sync {
         sink: Sink,
         ready: &mut dyn FnMut(CaptureFormat, MicrophoneEnd),
     ) -> Result<(), PlatformError>;
+
+    /// Presses Ctrl+V into whatever has the keyboard. Answers whether the
+    /// keystrokes were sent; nothing says whether the window took them.
+    fn paste(&self) -> bool;
 }
 
 /// Ends a [`Platform::record_microphone`] wait. Called once, from any thread.
@@ -176,6 +180,8 @@ pub enum PlatformCall {
     WatchClipboard,
     /// A recording was asked of this microphone, `None` the default.
     RecordMicrophone(Option<String>),
+    /// Ctrl+V was pressed into whatever had the keyboard.
+    Paste,
 }
 
 /// What [`FakePlatform`]'s microphones are and hear.
@@ -532,5 +538,10 @@ impl Platform for FakePlatform {
         let _ = ended.recv();
         self.recording.fetch_sub(1, Ordering::SeqCst);
         Ok(())
+    }
+
+    fn paste(&self) -> bool {
+        self.record(PlatformCall::Paste);
+        true
     }
 }

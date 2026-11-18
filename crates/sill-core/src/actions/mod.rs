@@ -614,7 +614,7 @@ impl Action for RunBuiltin {
                     return Ok(Outcome::done("Nothing is open to close"));
                 }
 
-                crate::dismiss_main(app);
+                crate::dismiss_main(ctx.core);
 
                 let asked = app.clone();
                 let agreed = tokio::task::spawn_blocking(move || {
@@ -649,7 +649,7 @@ impl Action for RunBuiltin {
             }
             // The launcher goes away first, or the confetti lands on it.
             "confetti" => {
-                crate::dismiss_main(app);
+                crate::dismiss_main(ctx.core);
                 crate::commands::system::throw_confetti(app.clone()).await?;
                 return Ok(Outcome::done("Confetti"));
             }
@@ -657,7 +657,7 @@ impl Action for RunBuiltin {
             // dictation started here has to land in whatever was in front of
             // it, not in Sill.
             "dictate" => {
-                crate::dismiss_main(app);
+                crate::dismiss_main(ctx.core);
                 let service = app.state::<crate::dictation::service::DictationService>();
                 service.start(app).map_err(String::from)?;
             }
@@ -685,7 +685,7 @@ impl Action for RunBuiltin {
             "install-extension" => {
                 use tauri_plugin_dialog::DialogExt;
 
-                crate::dismiss_main(app);
+                crate::dismiss_main(ctx.core);
 
                 let chosen = app
                     .dialog()
@@ -768,7 +768,7 @@ impl Action for RunBuiltin {
                     return Err("Nothing has been dictated yet".to_string());
                 };
                 let outcome = copy_with_undo(ctx, &entry.text, "Copied the last transcript")?;
-                crate::dismiss_main(app);
+                crate::dismiss_main(ctx.core);
                 return Ok(outcome);
             }
             other => return Err(format!("unknown Sill command: {other}")),
@@ -877,7 +877,7 @@ impl Action for ToggleSystem {
          */
         let switches = ctx.app().state::<crate::state::Fresh<crate::system::Live>>();
         if crate::system::toggle_state(&object.target, &crate::system::live(&switches)).is_none() {
-            crate::dismiss_main(&ctx.app());
+            crate::dismiss_main(ctx.core);
         }
 
         Ok(Outcome::done(said))
@@ -1435,7 +1435,7 @@ impl Action for UninstallApp {
 
         // The uninstaller owns the screen from here, and it is somebody else's
         // window with somebody else's buttons on it.
-        crate::dismiss_main(&ctx.app());
+        crate::dismiss_main(ctx.core);
 
         Ok(Outcome::done(format!(
             "Opened the uninstaller for {}",
@@ -1484,14 +1484,27 @@ pub(crate) const EMPTY_RECYCLE_BIN: &str = "system.recycle-bin.empty";
 /// them has to name what is about to go: "permanently delete 3.7 GB in 412
 /// items" is a different sentence every time it is asked, and a question that
 /// cannot say what it is about is a question nobody can answer properly.
-async fn once_answered(
+pub async fn once_answered(
     ctx: &ActionCtx,
     about: crate::system::Irreversible,
     question: String,
 ) -> Result<Outcome, String> {
+    once_answered_by(ctx, about, question, move |core| about.apply(core)).await
+}
+
+/// [`once_answered`], with what the answer does handed in.
+///
+/// So the asking can be run without doing the thing asked about: a case that
+/// answered a real question would shut the machine down or empty its bin.
+pub async fn once_answered_by(
+    ctx: &ActionCtx,
+    about: crate::system::Irreversible,
+    question: String,
+    apply: impl FnOnce(&'static crate::core::Core) -> Result<String, String> + Send + 'static,
+) -> Result<Outcome, String> {
     use crate::system::Press;
 
-    match ctx.app().state::<crate::system::Asked>().press(about) {
+    match ctx.core.asked.press(about) {
         // A press that came too soon is the repeat of a held key rather than
         // an answer, and repeating the question is the whole of the response
         // to it: nothing has changed, and the question is still open.
@@ -1503,13 +1516,13 @@ async fn once_answered(
             // takes, and an action that blocks the runtime while it runs takes
             // every other answer down with it.
             let core = ctx.core;
-            let said = tokio::task::spawn_blocking(move || about.apply(core))
+            let said = tokio::task::spawn_blocking(move || apply(core))
                 .await
                 .map_err(|err| format!("that could not be started: {err}"))??;
 
             // The screen is about to belong to a sign-in prompt or to nothing
             // at all. Sitting on top of it until then helps nobody.
-            crate::dismiss_main(&ctx.app());
+            crate::dismiss_main(ctx.core);
 
             Ok(Outcome::done(said))
         }
@@ -1647,7 +1660,7 @@ impl Action for PasteSnippet {
         // No undo. The text has already gone into somebody else's window, and
         // sending Ctrl+Z on their behalf would be a guess about an
         // application Sill knows nothing about.
-        crate::dictation::paste::deliver(&ctx.app());
+        crate::dictation::paste::deliver(ctx.core);
         Ok(Outcome::done(format!("Pasted {}", object.title)))
     }
 }
@@ -1696,7 +1709,7 @@ impl Action for PasteEmoji {
         // No undo. It has gone into somebody else's window, and sending Ctrl+Z
         // on their behalf would be a guess about an application Sill knows
         // nothing about.
-        crate::dictation::paste::deliver(&ctx.app());
+        crate::dictation::paste::deliver(ctx.core);
         Ok(Outcome::done(format!("Pasted {}", object.target)))
     }
 }
@@ -1740,7 +1753,7 @@ impl Action for OpenQuicklink {
             String::new(),
         )?;
 
-        crate::dismiss_main(&ctx.app());
+        crate::dismiss_main(ctx.core);
         Ok(Outcome::done(format!("Opened {}", object.title)))
     }
 }
@@ -1794,7 +1807,7 @@ impl Action for CopyAnswer {
             }
         }
 
-        crate::dismiss_main(&ctx.app());
+        crate::dismiss_main(ctx.core);
         Ok(outcome)
     }
 }
@@ -2339,7 +2352,7 @@ impl Action for RevealInFolder {
         )
         .map_err(|err| format!("could not open the folder: {err}"))?;
 
-        crate::dismiss_main(&ctx.app());
+        crate::dismiss_main(ctx.core);
         Ok(Outcome::done("Opened the folder"))
     }
 }
@@ -3793,7 +3806,7 @@ impl Action for SearchWeb {
         tauri_plugin_opener::open_url(url, None::<&str>)
             .map_err(|err| format!("Could not open the search: {err}"))?;
 
-        crate::dismiss_main(&ctx.app());
+        crate::dismiss_main(ctx.core);
         Ok(Outcome::done(format!("Searched for {}", object.target)))
     }
 }
@@ -3840,7 +3853,7 @@ impl Action for OpenUrl {
         tauri_plugin_opener::open_url(address, None::<&str>)
             .map_err(|err| format!("Could not open that address: {err}"))?;
 
-        crate::dismiss_main(&ctx.app());
+        crate::dismiss_main(ctx.core);
 
         // No undo. Opening a page is not a change to anything Sill could put
         // back, and closing whatever the browser did with it is not Sill's to
@@ -4246,7 +4259,7 @@ impl Action for CopyFontName {
 
     async fn run(&self, ctx: &ActionCtx, object: &Object) -> Result<Outcome, String> {
         let outcome = copy_with_undo(ctx, &object.target, &format!("Copied {}", object.target))?;
-        crate::dismiss_main(&ctx.app());
+        crate::dismiss_main(ctx.core);
         Ok(outcome)
     }
 }
@@ -4300,7 +4313,7 @@ impl Action for SetDisplayMode {
         .map_err(|err| format!("could not change the display: {err}"))??;
 
         // The launcher goes away so the question is what is on screen.
-        crate::dismiss_main(&ctx.app());
+        crate::dismiss_main(ctx.core);
 
         let asked = ctx.app().clone();
         let question = said.clone();
@@ -4612,7 +4625,7 @@ impl Action for LookUpFile {
         )
         .map_err(|err| format!("could not open that: {err}"))?;
 
-        crate::dismiss_main(&ctx.app());
+        crate::dismiss_main(ctx.core);
 
         Ok(Outcome::done(format!("Looking up {name} by its checksum")))
     }
@@ -5107,7 +5120,7 @@ impl Action for ShowReminder {
         };
 
         crate::summon::show_actions(
-            &ctx.app(),
+            ctx.core,
             &[Object {
                 kind: ObjectKind::Text,
                 id: format!("reminder:{message}"),

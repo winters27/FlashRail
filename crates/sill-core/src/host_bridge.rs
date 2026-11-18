@@ -42,9 +42,7 @@ impl SillBridge {
     /// frontmost when an extension runs, so anything typed or pasted from one
     /// would otherwise arrive in the launcher rather than in the work.
     fn step_aside(&self) {
-        if let Some(window) = self.app().get_webview_window("main") {
-            crate::summon::hide(&window);
-        }
+        crate::summon::dismiss(self.core, crate::presenter::Dismiss::Restore);
     }
 
     fn write(&self, clip: &Clip) -> Result<(), String> {
@@ -112,7 +110,7 @@ impl Bridge for SillBridge {
 
     fn clipboard_paste(&self, clip: &Clip) -> Result<(), String> {
         self.write(clip)?;
-        crate::dictation::paste::deliver(self.app());
+        crate::dictation::paste::deliver(self.core);
         Ok(())
     }
 

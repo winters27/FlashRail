@@ -353,7 +353,7 @@ pub(crate) async fn fire(app: &AppHandle, binding: &Binding) {
      * `ActionRegistry::perform` like every other panel entry.
      */
     if matches!(wanted(&binding.action), Wanted::Panel) {
-        crate::summon::show_actions(app, &objects);
+        crate::summon::show_actions(crate::core::of(app), &objects);
 
         // Nothing was pasted and nothing was meant to be kept: reading a text
         // selection left Sill's own copy on the clipboard, and the person's

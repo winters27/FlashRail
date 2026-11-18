@@ -31,6 +31,8 @@
     { "name": "sill://switcher", "becomes": "Summon::Switcher" },
     { "name": "sill://act-on", "becomes": "Summon::ActOn" },
     { "name": "sill://welcome", "becomes": "Summon::Welcome" },
+    { "name": "sill://shown", "becomes": "the presenter's own: whatever shows a window knows it did" },
+    { "name": "sill://hidden", "becomes": "the presenter's own: whatever hides a window knows it did" },
     { "name": "snippets:expand", "becomes": "a direct call into the core" }
   ]
 }

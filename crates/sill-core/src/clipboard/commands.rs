@@ -1,7 +1,7 @@
 //! The command layer for clipboard history.
 
 use base64::Engine;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, State};
 
 use crate::clipboard::kind::Kind;
 use crate::clipboard::monitor::{now_seconds, Clipboard};
@@ -75,7 +75,7 @@ pub fn clipboard_search(
 #[tauri::command]
 pub fn clipboard_entry(
     clipboard: State<'_, Clipboard>,
-    icons: State<'_, crate::icons::Icons>,
+    app: tauri::AppHandle,
     id: i64,
 ) -> Result<Option<Detail>, String> {
     // The window asks for exactly the row it is showing, once, as the
@@ -104,7 +104,7 @@ pub fn clipboard_entry(
     let app_icon = entry
         .app_path
         .as_deref()
-        .and_then(|path| icons.data_uri(path));
+        .and_then(|path| crate::core::of(&app).icons.data_uri(path));
 
     Ok(Some(Detail {
         entry,
@@ -160,14 +160,9 @@ pub async fn clipboard_paste(
         return Ok(());
     }
 
-    if let Some(window) = app.get_webview_window("main") {
-        crate::summon::hide(&window);
-    }
-
-    // The same settle the dictation paste needs: writing and immediately
-    // pasting races the target application's read of the clipboard.
-    std::thread::sleep(std::time::Duration::from_millis(60));
-    crate::dictation::paste::chord();
+    // The same step aside and settle the dictation paste needs: writing and
+    // immediately pasting races the target application's read of the clipboard.
+    crate::dictation::paste::deliver(crate::core::of(&app));
     Ok(())
 }
 

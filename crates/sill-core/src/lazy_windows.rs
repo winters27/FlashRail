@@ -237,7 +237,7 @@ pub fn hide(app: &AppHandle, label: &str) {
     };
 
     let _ = window.hide();
-    crate::sleep::sleep_soon(&window);
+    crate::sleep::sleep_soon(crate::core::of(app));
 }
 
 #[cfg(test)]

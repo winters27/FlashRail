@@ -242,7 +242,7 @@ pub fn hide(app: &AppHandle) -> Result<()> {
         // demand and never closed, so without this it stays awake for the rest
         // of the session after one dictation. See `lazy_windows::hide`, which
         // is the same thing where the failure does not need reporting.
-        crate::sleep::sleep_soon(&window);
+        crate::sleep::sleep_soon(crate::core::of(app));
     }
     Ok(())
 }

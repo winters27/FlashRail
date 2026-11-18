@@ -6,7 +6,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::registry::Frecency;
 use crate::state::{data_dir, RegistryState};
-use crate::{icons, log, summon};
+use crate::{log, summon};
 
 /// Rescans every enabled source.
 ///
@@ -26,7 +26,7 @@ pub(crate) fn rebuild_index(app: AppHandle) {
 /// page's business, not Rust's.
 #[tauri::command]
 pub(crate) fn summon_with(app: AppHandle, command: Option<String>) {
-    summon::show_with(&app, command);
+    summon::show_with(crate::core::of(&app), command);
 }
 
 /// Opens the log in whatever reads a text file.
@@ -67,13 +67,9 @@ pub(crate) async fn clear_usage_history(registry: State<'_, RegistryState>) -> R
 /// machine has hundreds of Start Menu entries and only a handful are ever on
 /// screen. Results are cached, misses included.
 #[tauri::command]
-pub(crate) async fn app_icon(
-    icons: State<'_, icons::Icons>,
-    path: String,
-) -> Result<Option<String>, String> {
-    // A `Result` because the command takes a borrowed `State`, and Tauri
-    // requires that of any async command that does. Nothing here fails.
-    Ok(icons.data_uri(&path))
+pub(crate) async fn app_icon(app: AppHandle, path: String) -> Result<Option<String>, String> {
+    // Nothing here fails; the `Result` is the shape the window already reads.
+    Ok(crate::core::of(&app).icons.data_uri(&path))
 }
 
 /// Closes Sill entirely.
@@ -88,7 +84,10 @@ pub(crate) fn quit_app(app: AppHandle) {
 /// Puts the launcher away. Bound to Escape in the UI.
 #[tauri::command]
 pub(crate) fn dismiss(window: tauri::WebviewWindow) {
-    summon::hide(&window);
+    summon::dismiss(
+        crate::core::of(window.app_handle()),
+        crate::presenter::Dismiss::Restore,
+    );
 }
 
 /// Puts the picking overlay over every screen.
@@ -143,7 +142,7 @@ pub(crate) async fn begin_capture(app: AppHandle) -> Result<(), String> {
     // somebody is after; a screenshot of Sill is a screenshot like any other.
     // The overlay is about to take the keyboard, which would otherwise read
     // as clicking away.
-    crate::keep_main_through_capture(&app);
+    crate::keep_main_through_capture(crate::core::of(&app));
 
     window
         .set_position(tauri::PhysicalPosition::new(left, top))
@@ -183,7 +182,7 @@ pub(crate) async fn begin_capture(app: AppHandle) -> Result<(), String> {
         // by an elevated window in front did nothing and said nothing, while
         // the summon key in the same moment explained itself. Same rule, same
         // report.
-        crate::summon::report_capture_focus(&window, took);
+        crate::summon::report_capture_focus(crate::core::of(&app), took);
     }
 
     Ok(())
@@ -305,7 +304,7 @@ pub(crate) fn serve_frozen(app: &AppHandle, asker: &str) -> tauri::http::Respons
 async fn take_overlay_down(app: &AppHandle) {
     forget_frozen(app);
     crate::lazy_windows::hide(app, "capture");
-    crate::capture_over(app);
+    crate::capture_over(crate::core::of(app));
 
     let Some(handle) = app
         .get_webview_window("capture")
@@ -387,7 +386,7 @@ pub(crate) async fn cancel_capture(app: AppHandle) -> Result<(), String> {
     forget_choice(&app);
     forget_frozen(&app);
     crate::lazy_windows::hide(&app, "capture");
-    crate::capture_over(&app);
+    crate::capture_over(crate::core::of(&app));
 
     Ok(())
 }
@@ -668,7 +667,7 @@ async fn after_capture(app: &AppHandle, shot: crate::capture::Shot) -> Result<()
                     handle.0 as *mut core::ffi::c_void,
                 ));
 
-                crate::summon::report_capture_focus(&window, took);
+                crate::summon::report_capture_focus(crate::core::of(&app), took);
             }
         }
     }
@@ -919,7 +918,7 @@ pub(crate) async fn open_markup(app: AppHandle, entry: i64) -> Result<(), String
 
     let window = crate::lazy_windows::ensure(&app, "markup")?;
 
-    crate::dismiss_main(&app);
+    crate::dismiss_main(crate::core::of(&app));
 
     // Told after the picture is in place, so a window that is already open
     // swaps to the new one rather than showing the last.
@@ -1434,7 +1433,7 @@ pub(crate) async fn weather_now(app: tauri::AppHandle) -> Result<crate::weather:
 
     // Refused when nothing is on screen: this is a network call, and a
     // reading nobody can see is work done for nobody.
-    if !crate::summon::anything_visible(&app) {
+    if !crate::summon::anything_visible(crate::core::of(&app)) {
         return Err("Nothing is on screen to show the weather in.".to_string());
     }
 

@@ -101,6 +101,16 @@ pub struct Core {
     /// is logged; everything that reads the history then says it is not
     /// running.
     pub clipboard_history: Option<crate::clipboard::monitor::Clipboard>,
+    /// The icons extracted for rows, kept in the data folder between runs.
+    pub icons: crate::icons::Icons,
+    /// The question an irreversible row asked, waiting for its second press.
+    pub asked: crate::system::Asked,
+    /// The documents every application remembers opening, from the last reading.
+    pub fresh_jumplists: crate::state::Fresh<Vec<crate::jumplists::Recent>>,
+    /// Whether clicking away dismisses the launcher, and what holds it on screen.
+    pub dismiss_on_blur: crate::summon::DismissOnBlur,
+    /// The launcher's dismissals, its pending release, and its icon writes.
+    pub launcher: crate::summon::Launcher,
     /// Set once by the app at start; absent where no supervisor runs.
     session_job: OnceLock<SessionJob>,
     started: AtomicBool,
@@ -140,6 +150,22 @@ impl Core {
             expander.set_hyper(read.hyper.key);
             expander.set_hotkeys(crate::hotkeys::from_prefs(&read));
         }
+        let dismiss_on_blur = {
+            let wanted = prefs
+                .inner
+                .try_lock()
+                .map(|read| read.hotkey.dismiss_on_blur)
+                .unwrap_or(true);
+            // Opening devtools takes focus, which would dismiss the launcher
+            // the instant somebody tried to inspect it. Read from the
+            // environment once, for the whole run.
+            let forced_off = std::env::var_os("SILL_NO_AUTOHIDE").is_some();
+            if forced_off {
+                println!("[sill] SILL_NO_AUTOHIDE set: the launcher will not dismiss on focus loss");
+            }
+            crate::summon::DismissOnBlur::new(wanted, forced_off)
+        };
+        let icons = crate::icons::Icons::new(Some(config.paths.data_dir().join("icons.json")));
         let core = Core {
             paths: config.paths,
             bus: Bus::new(),
@@ -166,6 +192,11 @@ impl Core {
             updates: crate::update::Updates::default(),
             whisper: crate::dictation::server::WhisperServer::new(),
             clipboard_history,
+            icons,
+            asked: crate::system::Asked::default(),
+            fresh_jumplists: crate::state::Fresh::new(crate::jumplists::FRESH_FOR),
+            dismiss_on_blur,
+            launcher: crate::summon::Launcher::new(),
             session_job: OnceLock::new(),
             started: AtomicBool::new(false),
             stopping: AtomicBool::new(false),

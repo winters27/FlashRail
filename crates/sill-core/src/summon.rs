@@ -3,12 +3,22 @@
 //! A launcher is judged on this more than on anything else it does. It has to
 //! appear instantly, take the keyboard, and on dismissal leave the focus
 //! exactly where it was, so using it never costs the user their place.
+//!
+//! The brain's half is here: what a summon asks the presenter for, what has
+//! to happen however the launcher goes away, and whether clicking away
+//! dismisses it. Drawing, hiding and handing the focus back are the
+//! presenter's, reached only through [`crate::presenter::Shell`].
 
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::time::Instant;
 
-use tauri::{Emitter, Manager, WebviewWindow};
+use tauri::WebviewWindow;
 
+use crate::core::Core;
 use crate::preferences::Backdrop;
+use crate::presenter::{Dismiss, Summon};
 
 #[cfg(windows)]
 use windows::Win32::{
@@ -346,26 +356,25 @@ const CAPTURE_FOREGROUND_TROUBLE: &str = "capture-foreground";
 
 /// Says out loud that the launcher is up but has not got the keyboard.
 #[cfg(windows)]
-fn report_focus(window: &WebviewWindow, took_focus: bool) {
-    let app = window.app_handle();
-
+fn report_focus(core: &'static Core, took_focus: bool) {
     match focus_message(took_focus, "the launcher") {
-        Some(message) => crate::status::report(crate::core::of(app), FOREGROUND_TROUBLE, message, None),
-        None => crate::status::resolved(crate::core::of(app), FOREGROUND_TROUBLE),
+        Some(message) => crate::status::report(core, FOREGROUND_TROUBLE, message, None),
+        None => crate::status::resolved(core, FOREGROUND_TROUBLE),
     }
 }
+
+#[cfg(not(windows))]
+fn report_focus(_core: &'static Core, _took_focus: bool) {}
 
 /// The same, for the window a screenshot key puts up.
 ///
 /// The screenshot key is blocked by exactly the rule the summon key is, and
 /// until now it was the one of the two that failed without a word.
 #[cfg(windows)]
-pub(crate) fn report_capture_focus(window: &WebviewWindow, took_focus: bool) {
-    let app = window.app_handle();
-
+pub(crate) fn report_capture_focus(core: &'static Core, took_focus: bool) {
     match focus_message(took_focus, "the capture overlay") {
-        Some(message) => crate::status::report(crate::core::of(app), CAPTURE_FOREGROUND_TROUBLE, message, None),
-        None => crate::status::resolved(crate::core::of(app), CAPTURE_FOREGROUND_TROUBLE),
+        Some(message) => crate::status::report(core, CAPTURE_FOREGROUND_TROUBLE, message, None),
+        None => crate::status::resolved(core, CAPTURE_FOREGROUND_TROUBLE),
     }
 }
 
@@ -460,36 +469,193 @@ fn presenting() -> bool {
     state == QUNS_BUSY || state == QUNS_RUNNING_D3D_FULL_SCREEN || state == QUNS_PRESENTATION_MODE
 }
 
-/// Shows the launcher and takes the keyboard.
-pub fn show(window: &WebviewWindow) {
+/// The launcher's comings and goings, as the brain keeps them.
+///
+/// Two counts, because they answer two different questions. The dismissal
+/// count says whether a loss of focus is still news: every dismissal advances
+/// it before anything that could take the focus away, so a deactivation
+/// stamped before a dismissal is recognised as that dismissal's own and does
+/// nothing, and one dismissal runs [`went_away`] once. The sleep count says
+/// whether a pending release of the extension views still stands: arming it
+/// and every summon advance it, so only the newest timer acts.
+#[derive(Default)]
+pub struct Launcher {
+    dismissals: AtomicU64,
+    sleeps: AtomicU64,
+    went: AtomicU64,
+    /// The icon cache being written, and whether another write was asked for meanwhile.
+    saving: AtomicBool,
+    again: AtomicBool,
+    /// The hold a capture overlay takes while it has the keyboard.
+    capture: Mutex<Option<Hold<'static>>>,
+}
+
+impl Launcher {
+    pub fn new() -> Launcher {
+        Launcher::default()
+    }
+
+    /// The dismissal count now, stamped by the presenter when the launcher
+    /// loses the focus and handed back to [`blurred`].
+    pub fn stamp(&self) -> u64 {
+        self.dismissals.load(Ordering::SeqCst)
+    }
+
+    /// Counts a dismissal. Called first by every dismissal, before anything
+    /// that can deactivate the window.
+    pub fn advance(&self) -> u64 {
+        self.dismissals.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    /// How many times [`went_away`] has run in this process.
+    pub fn went_away_count(&self) -> u64 {
+        self.went.load(Ordering::SeqCst)
+    }
+
+    /// Claims the next sleep: the timer that holds the returned number is the newest.
+    pub(crate) fn arm(&self) -> u64 {
+        self.sleeps.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    /// Whether the sleep armed as `armed` is still the newest.
+    pub(crate) fn still_armed(&self, armed: u64) -> bool {
+        self.sleeps.load(Ordering::SeqCst) == armed
+    }
+
+    /// Disarms any pending sleep: the launcher is coming back.
+    fn disarm(&self) {
+        self.sleeps.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Takes the capture's hold, replacing one already taken rather than
+    /// adding to it, so one [`Launcher::release_capture`] always lets go.
+    pub(crate) fn hold_for_capture(&self, blur: &'static DismissOnBlur) {
+        let previous = self
+            .capture
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .replace(blur.hold(Holder::Capture));
+        drop(previous);
+    }
+
+    /// Lets go of the capture's hold, if one is taken.
+    pub(crate) fn release_capture(&self) {
+        let hold = self.capture.lock().unwrap_or_else(|p| p.into_inner()).take();
+        drop(hold);
+    }
+}
+
+/// Who is holding the launcher on screen through a loss of focus.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Holder {
+    /// A capture overlay has the keyboard; a screenshot of Sill is a screenshot like any other.
+    Capture,
+    /// An extension's file picker, for the session that opened it.
+    Picker(String),
+}
+
+/// Whether clicking away dismisses the launcher, asked at the moment it does.
+///
+/// Its own value rather than a read of the preferences, because the answer is
+/// needed by the blur guard, which runs on the UI thread and must not wait on
+/// the preferences' async lock. Three things decide it: what the setting says,
+/// whether the environment turned it off for this run (`SILL_NO_AUTOHIDE`, so
+/// devtools can take the focus without the launcher vanishing), and whether
+/// anything is holding the launcher on screen.
+///
+/// ## The holds
+///
+/// Taking a screenshot used to dismiss the launcher first, "or it is in the
+/// picture". That was the wrong way round: a picture with Sill in it is a
+/// picture somebody chose to take with Sill open, and the one screenshot it
+/// made impossible was a screenshot of Sill itself. The overlay takes the
+/// keyboard, which reads as clicking away, so the capture holds the launcher
+/// for as long as the overlay is up and lets go when it hides. An extension's
+/// file picker does the same while its dialog is up.
+///
+/// A hold is a guard, keyed by its holder, and dropping it lets go. Nothing
+/// but the settings save writes the setting: a holder that switched the
+/// setting off and on again would switch dismissal on for somebody who had
+/// turned it off.
+pub struct DismissOnBlur {
+    wanted: AtomicBool,
+    forced_off: bool,
+    holds: Mutex<BTreeMap<Holder, usize>>,
+}
+
+impl DismissOnBlur {
+    /// `wanted` from the preferences; `forced_off` from the environment, for the whole run.
+    pub fn new(wanted: bool, forced_off: bool) -> DismissOnBlur {
+        DismissOnBlur {
+            wanted: AtomicBool::new(wanted),
+            forced_off,
+            holds: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    /// The preference changed. Its only writer is the settings save.
+    pub fn set(&self, yes: bool) {
+        self.wanted.store(yes, Ordering::SeqCst);
+    }
+
+    /// What the preference says, whatever holds it.
+    pub fn wanted(&self) -> bool {
+        self.wanted.load(Ordering::SeqCst)
+    }
+
+    /// Holds the launcher on screen through losses of focus until the guard is dropped.
+    pub fn hold(&self, holder: Holder) -> Hold<'_> {
+        let mut holds = self.holds.lock().unwrap_or_else(|p| p.into_inner());
+        *holds.entry(holder.clone()).or_insert(0) += 1;
+        Hold { blur: self, holder }
+    }
+
+    /// Whether anything holds the launcher on screen.
+    pub fn held(&self) -> bool {
+        !self.holds.lock().unwrap_or_else(|p| p.into_inner()).is_empty()
+    }
+
+    /// Whether losing focus right now should dismiss the launcher.
+    pub fn dismisses(&self) -> bool {
+        !self.forced_off && self.wanted() && !self.held()
+    }
+}
+
+/// One hold on the launcher; dropping it lets go.
+pub struct Hold<'a> {
+    blur: &'a DismissOnBlur,
+    holder: Holder,
+}
+
+impl Drop for Hold<'_> {
+    fn drop(&mut self) {
+        let mut holds = self.blur.holds.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(count) = holds.get_mut(&self.holder) {
+            *count -= 1;
+            if *count == 0 {
+                holds.remove(&self.holder);
+            }
+        }
+    }
+}
+
+/// What the brain does as the launcher is about to be shown.
+///
+/// Called by the presenter before it places and shows the window, then
+/// [`shown`] once it is up. In this order: the summon's timer starts, the
+/// window in front is remembered for the dismissal to hand back, any pending
+/// release of the extension views is disarmed, and the window list is read
+/// behind.
+pub fn show(core: &'static Core) {
     // Before anything, so what is measured is what somebody waited for rather
     // than what was left after the parts that were easy to instrument.
-    let timings = window.app_handle().try_state::<crate::timing::Timings>();
-    if let Some(timings) = timings.as_deref() {
-        timings.summon_began();
-    }
+    core.timings.summon_began();
 
+    // Before the window is placed, because placing by the active window needs
+    // the window that was active a moment ago.
     remember_foreground();
 
-    /*
-     * Placed before it is shown, so it appears where it belongs rather than
-     * appearing and then moving. After `remember_foreground`, because placing
-     * by the active window needs the window that was active a moment ago.
-     */
-    if let Some(placement) = window
-        .app_handle()
-        .try_state::<crate::placement::Placement>()
-    {
-        crate::placement::centre_for_summon(window, placement.get());
-    }
-
-    // Before the window goes up, so the renderer is awake by the time there is
-    // something to paint. Ordinarily there is nothing to wake and this costs a
-    // disarmed timer.
-    crate::sleep::wake(window);
-
-    let _ = window.show();
-    let _ = window.set_focus();
+    core.launcher.disarm();
 
     /*
      * The window list, read while somebody is deciding what to type.
@@ -502,39 +668,18 @@ pub fn show(window: &WebviewWindow) {
      *
      * Off this thread: it is the one about to paint.
      */
-    crate::windowing::refresh_behind(crate::core::of(window.app_handle()));
+    crate::windowing::refresh_behind(core);
+}
 
-    // Tauri exposes an HWND from its own pinned `windows` version, which is a
-    // different type to ours even though the value is identical. The raw
-    // pointer is the common ground.
-    #[cfg(windows)]
-    if let Ok(handle) = window.hwnd() {
-        let took_focus = force_foreground(HWND(handle.0 as *mut core::ffi::c_void));
+/// The launcher is up, and `took_focus` says whether it got the keyboard.
+pub fn shown(core: &'static Core, took_focus: bool) {
+    // A launcher that is on screen without the keyboard is the failure this
+    // whole file exists to prevent, and until now it happened in silence.
+    report_focus(core, took_focus);
 
-        // A launcher that is on screen without the keyboard is the failure this
-        // whole file exists to prevent, and until now it happened in silence.
-        report_focus(window, took_focus);
-    }
-
-    /*
-     * Window focus is not the same as focus inside the page.
-     *
-     * The window can be foreground and still have nothing in the document
-     * focused, which leaves the user typing into nowhere and unable to move
-     * the selection until they click. The page has to put focus back in the
-     * search field on every summon, not just once at startup while the window
-     * is still hidden.
-     */
-    // Carrying the label, for the reason `sleep::sleep_soon` explains about
-    // the other half of this pair: an emit reaches every window, so the page
-    // has to be able to tell whether it is the one being talked about.
-    let _ = window.emit("sill://shown", window.label());
-
-    // The window is up and the page has been told. The other half of the
-    // number comes back from the page, because only it knows when it painted.
-    if let Some(timings) = timings.as_deref() {
-        timings.summon_shown();
-    }
+    // The other half of the number comes back from the view, because only it
+    // knows when it painted.
+    core.timings.summon_shown();
 }
 
 /// Shows the launcher already in the window switcher.
@@ -543,101 +688,107 @@ pub fn show(window: &WebviewWindow) {
 /// somewhere, and a second press meaning "put it away" would make holding the
 /// key to look through the list impossible.
 ///
-/// The event goes out after the window is up, and the page decides what the
-/// switcher looks like. Rust knows which windows exist; it has no business
-/// knowing which screen the launcher is showing.
-pub fn show_switcher(app: &tauri::AppHandle) {
-    let Some(window) = app.get_webview_window("main") else {
-        return;
-    };
-
-    show(&window);
-    let _ = window.emit("sill://switcher", ());
+/// The presenter decides what the switcher looks like. The brain knows which
+/// windows exist; it has no business knowing which screen the launcher is
+/// showing.
+pub fn show_switcher(core: &'static Core) {
+    core.shell.summon(Summon::Switcher);
 }
 
 /// Shows the launcher with the action panel open on what was selected.
 ///
-/// The same shape as `show_switcher`: Rust decides what is there, the page
-/// decides what that looks like. Rust has already read Explorer or pressed
-/// Ctrl+C by the time this is called, which is the part that had to happen
-/// while something else was in front.
+/// The same shape as `show_switcher`: the brain decides what is there, the
+/// presenter decides what that looks like. Explorer has already been read or
+/// Ctrl+C pressed by the time this is called, which is the part that had to
+/// happen while something else was in front.
 ///
 /// Nothing is shown for an empty list. A launcher that appears to say "there
 /// was nothing selected" has taken the screen away from whatever the person
 /// was doing to tell them their key did nothing, and the log already says so.
-pub fn show_actions(app: &tauri::AppHandle, objects: &[crate::object::Object]) {
+pub fn show_actions(core: &'static Core, objects: &[crate::object::Object]) {
     if objects.is_empty() {
         return;
     }
 
-    let Some(window) = app.get_webview_window("main") else {
-        return;
-    };
-
-    show(&window);
-    let _ = window.emit("sill://act-on", objects);
+    core.shell.summon(Summon::ActOn(objects.to_vec()));
 }
 
 /// Shows the launcher, optionally asking it to run something on arrival.
 ///
-/// The same shape as `show_switcher`: Rust puts the window up and says what
-/// was asked for, and the page decides what that looks like. A tray entry that
-/// summoned the launcher and then left the user to type the command name again
-/// would not be worth having.
+/// The same shape as `show_switcher`: the brain asks for the window and says
+/// what was asked for, and the presenter decides what that looks like. A tray
+/// entry that summoned the launcher and then left the user to type the
+/// command name again would not be worth having.
 ///
 /// Always shows rather than toggling. Choosing "Clipboard History" from a menu
 /// means "put that on screen", never "put the launcher away".
-pub fn show_with(app: &tauri::AppHandle, command: Option<String>) {
-    let Some(window) = app.get_webview_window("main") else {
-        return;
-    };
-
-    show(&window);
-
-    if let Some(id) = command {
-        let _ = window.emit("sill://run", id);
-    }
+pub fn show_with(core: &'static Core, command: Option<String>) {
+    core.shell.summon(match command {
+        Some(id) => Summon::Run(id),
+        None => Summon::Show {
+            pressed_at: Instant::now(),
+        },
+    });
 }
 
 /// Shows the launcher on the welcome, the first time Sill runs here.
 ///
-/// The same shape as `show_switcher`: Rust puts the window up and says what it
-/// was opened for, and the page decides what that looks like.
-///
-/// The event is not the only way the page finds out, and it must not be. Tauri
-/// creates this window before the `setup` hook runs, so the page may still be
-/// loading and have no listener yet when this fires. It asks on mount as well,
-/// and `FirstRun` hands the welcome to whichever of the two arrives after the
-/// summon key has been registered.
-pub fn show_welcome(app: &tauri::AppHandle) {
-    let Some(window) = app.get_webview_window("main") else {
-        return;
-    };
-
-    show(&window);
-    let _ = window.emit("sill://welcome", ());
+/// The request is not the only way the view finds out, and it must not be.
+/// The view may still be loading when this is asked. It asks on its own as
+/// well, and `FirstRun` hands the welcome to whichever of the two arrives
+/// after the summon key has been registered.
+pub fn show_welcome(core: &'static Core) {
+    core.shell.summon(Summon::Welcome);
 }
 
-/// Hides the launcher and returns focus.
-pub fn hide(window: &WebviewWindow) {
-    let _ = window.hide();
-    restore_foreground();
-    went_away(window);
+/// Puts the launcher away from the brain's side, and returns the focus.
+///
+/// In this order, and from any thread: the dismissal is counted first, so a
+/// loss of focus the hide causes is recognised as this dismissal's own; then
+/// what has to happen however the launcher went away, its file writes behind;
+/// then one request to the presenter, which hides the window and, unless the
+/// focus already went somewhere the person chose, hands it back to the window
+/// that had it. Nothing here waits for the presenter.
+pub fn dismiss(core: &'static Core, how: Dismiss) {
+    core.launcher.advance();
+    went_away(core);
+    core.shell.dismiss(how);
+}
+
+/// The launcher lost the focus; whether that dismisses it.
+///
+/// `stamped` is the dismissal count the presenter read at the loss of focus.
+/// A dismissal since then makes it stale, so the hide that dismissal sent is
+/// never answered with a second dismissal. Otherwise, when clicking away
+/// dismisses, this one is counted and the launcher has gone away, and the
+/// answer is true: the presenter hides it and hands nothing back, because the
+/// focus is already where the person put it.
+pub fn blurred(core: &'static Core, stamped: u64) -> bool {
+    if core.launcher.stamp() != stamped || !core.dismiss_on_blur.dismisses() {
+        return false;
+    }
+
+    core.launcher.advance();
+    went_away(core);
+    true
 }
 
 /// Everything that has to happen however the launcher went away.
 ///
-/// Two routes reach it and they differ in what they may do first. Dismissing
-/// puts back whatever was in front; losing focus must not, because focus has
-/// already gone somewhere the user picked. What the two have in common is
-/// here, so a third route cannot quietly do half of it.
-pub fn went_away(window: &WebviewWindow) {
+/// Every route reaches it: a dismissal the brain starts, and one the view
+/// starts (Escape, a launch, the summon key, clicking away). Handing the focus
+/// back is not here, because it is the presenter's, after the hide, and only
+/// when the focus did not already go somewhere the person picked. What the
+/// routes have in common is here, so another route cannot quietly do half of
+/// it. Its writes run behind, so a caller on the UI thread never waits on the
+/// disk.
+pub fn went_away(core: &'static Core) {
+    core.launcher.went.fetch_add(1, Ordering::SeqCst);
+
     // A question the launcher asked belongs to whoever was looking at the row.
     // The window has gone, so nobody is answering it: leaving it open would
     // mean coming back and pressing Enter once was enough to restart a machine.
-    if let Some(asked) = window.app_handle().try_state::<crate::system::Asked>() {
-        asked.forget();
-    }
+    core.asked.forget();
 
     /*
      * The documents read out of every jump list on the machine.
@@ -656,32 +807,44 @@ pub fn went_away(window: &WebviewWindow) {
      * strings, against a settings file that has to be read and parsed to get
      * them back.
      */
-    if let Some(held) = window
-        .app_handle()
-        .try_state::<crate::state::Fresh<Vec<crate::jumplists::Recent>>>()
-    {
-        held.forget();
-    }
+    core.fresh_jumplists.forget();
 
-    // Arms a timer rather than suspending now: coming straight back is the
+    // Arms a timer rather than letting go now: coming straight back is the
     // ordinary way this is used, and that path must stay free.
-    crate::sleep::sleep_soon(window);
+    crate::sleep::sleep_soon(core);
+
+    save_icons(core);
 }
 
-/// Summons or dismisses, depending on what the window is doing now.
+/// Writes the icons extracted since the last time, behind the caller.
 ///
-/// Visibility alone is not enough: the window can be visible but behind
-/// something else, and in that case the user pressing the hotkey means "bring
-/// it here", not "put it away".
-pub fn toggle(window: &WebviewWindow) {
-    let visible = window.is_visible().unwrap_or(false);
-    let focused = window.is_focused().unwrap_or(false);
-
-    if visible && focused {
-        hide(window);
-    } else {
-        show(window);
+/// This is the moment nobody is waiting for anything: the launcher has just
+/// gone away. Writing on every insert instead would mean a megabyte of base64
+/// written while somebody scrolls a list. One write at a time: a write asked
+/// for while one runs is done once more after it, so two writers never share
+/// the staging file.
+fn save_icons(core: &'static Core) {
+    let launcher = &core.launcher;
+    launcher.again.store(true, Ordering::SeqCst);
+    if launcher.saving.swap(true, Ordering::SeqCst) {
+        return;
     }
+
+    core.threads.handle().spawn_blocking(move || loop {
+        launcher.again.store(false, Ordering::SeqCst);
+        core.icons.save();
+        launcher.saving.store(false, Ordering::SeqCst);
+
+        // Asked again while that one ran, and nobody else has taken it up.
+        if !launcher.again.load(Ordering::SeqCst) || launcher.saving.swap(true, Ordering::SeqCst) {
+            break;
+        }
+    });
+}
+
+/// Whether the icon cache is being written now.
+pub fn saving_icons(core: &Core) -> bool {
+    core.launcher.saving.load(Ordering::SeqCst)
 }
 
 /// Whether any of Sill's windows is on screen.
@@ -695,17 +858,18 @@ pub fn toggle(window: &WebviewWindow) {
 /// Every window rather than the launcher alone: a widget can be pinned in
 /// the launcher's chin and shown on the board, and a reading is worth taking
 /// if anything is showing it.
-pub fn anything_visible(app: &tauri::AppHandle) -> bool {
-    app.webview_windows()
-        .values()
-        .any(|window| window.is_visible().unwrap_or(false))
+pub fn anything_visible(core: &'static Core) -> bool {
+    core.shell.anything_visible()
 }
 
-/// Convenience for handlers that only have the app handle.
-pub fn toggle_main(app: &tauri::AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
-        toggle(&window);
-    }
+/// The summon key or the tray: show, or put away if shown and focused.
+///
+/// The presenter decides which, from what the window is doing when the
+/// request arrives: visibility alone is not enough, because the window can be
+/// visible but behind something else, and then the key means "bring it
+/// here". `pressed_at` is stamped by whoever saw the key or the click.
+pub fn toggle_main(core: &'static Core, pressed_at: Instant) {
+    core.shell.summon(Summon::Toggle { pressed_at });
 }
 
 #[cfg(all(test, windows))]
@@ -810,5 +974,38 @@ mod tests {
     #[test]
     fn a_failure_with_no_nameable_cause_stays_out_of_the_surface() {
         assert_eq!(blocked_by(false, || false, || false), None);
+    }
+}
+
+#[cfg(test)]
+mod dismissal {
+    use super::{DismissOnBlur, Holder};
+
+    #[test]
+    fn a_hold_outranks_the_setting_until_it_is_released() {
+        let blur = DismissOnBlur::new(true, false);
+        assert!(blur.dismisses());
+        let hold = blur.hold(Holder::Capture);
+        assert!(!blur.dismisses(), "the overlay taking focus is not clicking away");
+        drop(hold);
+        assert!(blur.dismisses());
+    }
+
+    #[test]
+    fn releasing_does_not_switch_the_setting_on() {
+        let blur = DismissOnBlur::new(false, false);
+        drop(blur.hold(Holder::Picker("session".to_string())));
+        assert!(!blur.dismisses());
+        assert!(!blur.wanted());
+    }
+
+    /// Whether clicking away dismisses is answered now, not at startup.
+    #[test]
+    fn the_dismissal_setting_is_read_after_it_changes() {
+        let blur = DismissOnBlur::new(true, false);
+        assert!(blur.dismisses());
+
+        blur.set(false);
+        assert!(!blur.dismisses(), "turning it off still needs a restart");
     }
 }

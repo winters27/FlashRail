@@ -926,7 +926,7 @@ mod windows_impl {
             let app = app.clone();
 
             std::thread::spawn(move || {
-                crate::summon::show_with(&app, None);
+                crate::summon::show_with(crate::core::of(&app), None);
             });
         }
     }

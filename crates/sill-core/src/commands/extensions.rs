@@ -307,8 +307,10 @@ anything else in the window to make dialogs appear.
 
 The main window closes when it loses focus, and a dialog takes focus. Without
 this the picker would appear, the launcher would vanish behind it, and pressing
-Open would answer a form that had already been closed. The setting is put back
-whatever happens, including when the dialog is dismissed with nothing chosen.
+Open would answer a form that had already been closed. The picker holds the
+launcher for as long as the dialog is up and lets go whatever happens,
+including when the dialog is dismissed with nothing chosen; the setting itself
+is left as the person set it.
 */
 #[tauri::command]
 pub(crate) async fn pick_files(
@@ -318,19 +320,18 @@ pub(crate) async fn pick_files(
     directories: bool,
     multiple: bool,
 ) -> Result<Vec<String>, String> {
-    use tauri::Manager;
     use tauri_plugin_dialog::DialogExt;
 
     if crate::host::extension_of(&state, &session).await.is_none() {
         return Err("that picker does not belong to a running extension".to_string());
     }
 
-    // Absent in a test harness, and its absence is not a reason to refuse: the
-    // window that would have been dismissed is not there either.
-    let blur = app.try_state::<crate::DismissOnBlur>();
-    if let Some(blur) = &blur {
-        blur.set(false);
-    }
+    // Held while the dialog is up, and let go when this returns, however it
+    // returns. The setting itself is never written here: switching it off and
+    // back on turned dismissal on for somebody who had turned it off.
+    let _held = crate::core::of(&app)
+        .dismiss_on_blur
+        .hold(crate::summon::Holder::Picker(session.clone()));
 
     let dialog = app.dialog().file().set_title(if directories {
         "Choose a folder"
@@ -344,10 +345,6 @@ pub(crate) async fn pick_files(
         (false, true) => dialog.blocking_pick_files(),
         (false, false) => dialog.blocking_pick_file().map(|one| vec![one]),
     };
-
-    if let Some(blur) = &blur {
-        blur.set(true);
-    }
 
     // Nothing chosen is an empty list rather than an error. Somebody opened the
     // dialog and changed their mind, which is an ordinary thing to do, and a

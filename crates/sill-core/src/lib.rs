@@ -579,7 +579,7 @@ fn register_switcher_shortcut(app: &AppHandle, accelerator: &str) {
         .global_shortcut()
         .on_shortcut(accelerator, move |_, _, event| {
             if event.state() == tauri_plugin_global_shortcut::ShortcutState::Pressed {
-                summon::show_switcher(&handle);
+                summon::show_switcher(crate::core::of(&handle));
             }
         });
 
@@ -832,7 +832,10 @@ pub(crate) fn apply_tray(app: &AppHandle, enabled: bool) {
                 };
 
                 match button {
-                    MouseButton::Left => summon::toggle_main(tray.app_handle()),
+                    MouseButton::Left => summon::toggle_main(
+                        crate::core::of(tray.app_handle()),
+                        std::time::Instant::now(),
+                    ),
                     MouseButton::Right => show_tray_menu(tray.app_handle(), position),
                     MouseButton::Middle => {}
                 }
@@ -1291,75 +1294,6 @@ impl FirstRun {
     }
 }
 
-/// Whether clicking away dismisses the launcher, asked at the moment it does.
-///
-/// Its own flag rather than a read of the preferences, because the answer is
-/// needed inside a window event handler, which is synchronous, and the
-/// preferences live behind an async lock. Two atomic bools are the whole of
-/// what that handler needs to know: what the setting says, and whether a
-/// capture is holding the launcher on screen regardless.
-///
-/// ## The hold
-///
-/// Taking a screenshot used to dismiss the launcher first, "or it is in the
-/// picture". That was the wrong way round: a picture with Sill in it is a
-/// picture somebody chose to take with Sill open, and the one screenshot it
-/// made impossible was a screenshot of Sill itself. The overlay takes the
-/// keyboard, which reads as clicking away, so the capture holds the launcher
-/// for as long as the overlay is up and lets go when it hides.
-#[derive(Default)]
-pub struct DismissOnBlur {
-    wanted: std::sync::atomic::AtomicBool,
-    held: std::sync::atomic::AtomicBool,
-}
-
-impl DismissOnBlur {
-    pub(crate) fn set(&self, yes: bool) {
-        self.wanted.store(yes, std::sync::atomic::Ordering::Relaxed);
-    }
-
-    /// A capture surface is about to take the keyboard; the launcher stays.
-    pub(crate) fn hold(&self) {
-        self.held.store(true, std::sync::atomic::Ordering::Relaxed);
-    }
-
-    /// The capture surface has gone; clicking away dismisses again.
-    pub(crate) fn release(&self) {
-        self.held.store(false, std::sync::atomic::Ordering::Relaxed);
-    }
-
-    /// Whether losing focus right now should dismiss the launcher.
-    fn dismisses(&self) -> bool {
-        self.wanted.load(std::sync::atomic::Ordering::Relaxed)
-            && !self.held.load(std::sync::atomic::Ordering::Relaxed)
-    }
-}
-
-#[cfg(test)]
-mod dismissal {
-    use super::DismissOnBlur;
-
-    #[test]
-    fn a_hold_outranks_the_setting_until_it_is_released() {
-        let blur = DismissOnBlur::default();
-        blur.set(true);
-        assert!(blur.dismisses());
-        blur.hold();
-        assert!(!blur.dismisses(), "the overlay taking focus is not clicking away");
-        blur.release();
-        assert!(blur.dismisses());
-    }
-
-    #[test]
-    fn releasing_does_not_switch_the_setting_on() {
-        let blur = DismissOnBlur::default();
-        blur.set(false);
-        blur.hold();
-        blur.release();
-        assert!(!blur.dismisses());
-    }
-}
-
 /// The settings panel holding the row that sets the summon key.
 ///
 /// It has moved twice. `P1-11` wrote `general`; `P5-06` moved every hotkey
@@ -1436,7 +1370,7 @@ fn register_summon_shortcut(app: &AppHandle, accelerator: &str) {
             // Fires on both press and release; acting on both would toggle twice
             // and leave the window exactly as it was.
             if event.state() == tauri_plugin_global_shortcut::ShortcutState::Pressed {
-                summon::toggle_main(&handle);
+                summon::toggle_main(crate::core::of(&handle), std::time::Instant::now());
 
                 /*
                  * After the window, never before it.
@@ -1485,58 +1419,6 @@ fn register_summon_shortcut(app: &AppHandle, accelerator: &str) {
     }
 }
 
-/// Dismisses the launcher when it loses focus.
-///
-/// Clicking away is a dismissal, the same as Escape. Without this the window
-/// would sit on top of whatever the user switched to, which is the single most
-/// irritating thing an always-on-top launcher can do.
-fn watch_focus(app: &AppHandle, dismiss_on_blur: bool) {
-    // Opening devtools takes focus, which would dismiss the launcher the
-    // instant you tried to inspect it. This makes debugging possible without
-    // changing what a real user gets.
-    if std::env::var_os("SILL_NO_AUTOHIDE").is_some() {
-        println!("[sill] SILL_NO_AUTOHIDE set: the launcher will not dismiss on focus loss");
-        return;
-    }
-
-    let Some(window) = app.get_webview_window("main") else {
-        return;
-    };
-
-    /*
-     * Wired whatever the setting says, and the setting read when focus is
-     * actually lost.
-     *
-     * `on_window_event` adds a handler rather than replacing one, so this
-     * cannot be re-wired on save: turning the setting off and on again would
-     * leave two handlers, and each further save another. Baking the preference
-     * into whether the handler exists is what made this the one setting that
-     * needed a restart, and it is the setting somebody most wants to try both
-     * ways before deciding.
-     */
-    let wanted = DismissOnBlur::default();
-    wanted.set(dismiss_on_blur);
-    app.manage(wanted);
-
-    let handle = window.clone();
-    window.on_window_event(move |event| {
-        if let tauri::WindowEvent::Focused(false) = event {
-            if !handle.app_handle().state::<DismissOnBlur>().dismisses() {
-                return;
-            }
-
-            // Focus is already gone, so the previous window must not be
-            // restored on top of whatever the user just clicked. Everything
-            // else `summon::hide` does still applies, and letting the renderer
-            // sleep is part of it: dismissing by clicking away is the ordinary
-            // way this window goes, so a dismissal that skipped it would mean
-            // the launcher almost never slept.
-            let _ = handle.hide();
-            summon::went_away(&handle);
-        }
-    });
-}
-
 /// Puts the OS material behind every window that floats over the desktop.
 ///
 /// Both of them, and it has to be both. The launcher and the tray menu are the
@@ -1560,70 +1442,30 @@ pub(crate) fn apply_backdrops(
     }
 }
 
-/// Makes the tray menu dismiss when it loses focus.
-///
-/// A menu is expected to go away when you click elsewhere, and this one is a
-/// real window, so nothing gives it that for free. Unconditional, unlike the
-/// launcher's own dismissal: `dismiss_on_blur` is a preference about the
-/// launcher, and a context menu that stayed on top of everything until it was
-/// clicked would be a bug rather than a setting.
-///
-/// Wired once at startup rather than on each showing, because
-/// `on_window_event` registers a handler rather than replacing one.
-pub(crate) fn autohide_tray_menu(app: &AppHandle) {
-    let Some(window) = app.get_webview_window("traymenu") else {
-        return;
-    };
-
-    let handle = window.clone();
-    window.on_window_event(move |event| {
-        if let tauri::WindowEvent::Focused(false) = event {
-            let _ = handle.hide();
-            crate::sleep::sleep_soon(&handle);
-        }
-    });
-}
-
 /// Hides the launcher, so whatever was in front of it comes back.
 ///
 /// Used by the built-ins that act on another application: a dictation started
 /// from the launcher would otherwise be pasted into the launcher.
-pub(crate) fn dismiss_main(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
-        summon::hide(&window);
-    }
+pub fn dismiss_main(core: &'static core::Core) {
+    summon::dismiss(core, presenter::Dismiss::Restore);
 }
 
 /// Keeps the launcher on screen while a capture surface has the keyboard.
 ///
-/// Called just before the overlay is shown. See `DismissOnBlur` for why the
-/// launcher stays in the picture rather than getting out of it.
-pub(crate) fn keep_main_through_capture(app: &AppHandle) {
-    if let Some(blur) = app.try_state::<DismissOnBlur>() {
-        blur.hold();
-    }
+/// Called just before the overlay is shown. See `summon::DismissOnBlur` for
+/// why the launcher stays in the picture rather than getting out of it. A
+/// second call before the overlay comes down replaces the first hold, so one
+/// [`capture_over`] always lets go.
+pub fn keep_main_through_capture(core: &'static core::Core) {
+    core.launcher.hold_for_capture(&core.dismiss_on_blur);
 }
 
-/// The capture surface has gone: clicking away dismisses the launcher again,
-/// and if the launcher stayed on screen it gets the keyboard back, so the
-/// next keystroke goes where the eye is.
-pub(crate) fn capture_over(app: &AppHandle) {
-    if let Some(blur) = app.try_state::<DismissOnBlur>() {
-        blur.release();
-    }
-    let Some(window) = app.get_webview_window("main") else {
-        return;
-    };
-    if !window.is_visible().unwrap_or(false) {
-        return;
-    }
-    let _ = window.set_focus();
-    #[cfg(windows)]
-    if let Ok(handle) = window.hwnd() {
-        summon::force_foreground(windows::Win32::Foundation::HWND(
-            handle.0 as *mut ::core::ffi::c_void,
-        ));
-    }
+/// The capture surface has gone: if the launcher stayed on screen it gets
+/// the keyboard back, so the next keystroke goes where the eye is, and then
+/// clicking away dismisses it again.
+pub fn capture_over(core: &'static core::Core) {
+    core.shell.refocus_launcher();
+    core.launcher.release_capture();
 }
 
 /// Everything the launcher's first question needs, in place before there is a
@@ -1835,7 +1677,7 @@ fn manage_before_windows(app: &tauri::App) {
 
 #[cfg(test)]
 mod tests {
-    use super::{DismissOnBlur, FirstRun, HotkeyConflicts};
+    use super::{FirstRun, HotkeyConflicts};
 
     /**
     The welcome is not answered before the summon key has been asked for.
@@ -1926,21 +1768,5 @@ mod tests {
             taken,
             vec!["Alt+Space".to_string(), "Ctrl+Alt+W".to_string()]
         );
-    }
-
-    /// Whether clicking away dismisses is answered now, not at startup.
-    ///
-    /// The window event handler is wired once and reads this, because
-    /// `on_window_event` adds handlers rather than replacing them. Wiring it
-    /// per save would dismiss the launcher once per time the setting had ever
-    /// been switched on.
-    #[test]
-    fn the_dismissal_setting_is_read_after_it_changes() {
-        let blur = DismissOnBlur::default();
-        blur.set(true);
-        assert!(blur.dismisses());
-
-        blur.set(false);
-        assert!(!blur.dismisses(), "turning it off still needs a restart");
     }
 }

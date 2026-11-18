@@ -446,15 +446,11 @@ const RELEASE_WITHIN: std::time::Duration = std::time::Duration::from_secs(5);
 /// Lets go of the views once the launcher has been put away for good.
 ///
 /// Called from the sleep timer, at the moment a dismissal has stood long
-/// enough that the renderer is about to be suspended. That is the honest
-/// signal for this: a view exists to be looked at, and Sill has just concluded
-/// that nobody is going to.
+/// enough. That is the honest signal for this: a view exists to be looked at,
+/// and Sill has just concluded that nobody is going to.
 ///
-/// Blocking, deliberately, on a thread that is only sleeping anyway. The
-/// caller suspends the renderer next, and a suspended renderer is a poor place
-/// to send an event: at best the message waits until the window is summoned,
-/// and at worst evaluating it is what wakes the renderer back up, which would
-/// undo the saving the sleep exists for.
+/// Blocking, with a bound, so the window is told its view has gone before
+/// anything else is put away; the timer calls it where blocking is allowed.
 pub fn release_views(core: &'static Core) {
     let (done, finished) = std::sync::mpsc::channel();
 

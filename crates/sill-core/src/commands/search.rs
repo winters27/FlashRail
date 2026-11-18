@@ -277,9 +277,7 @@ pub(crate) async fn search_commands(
     let opened = crate::jumplists::matched(
         &query,
         || {
-            crate::jumplists::now(
-                &app.state::<crate::state::Fresh<Vec<crate::jumplists::Recent>>>(),
-            )
+            crate::jumplists::now(&crate::core::of(&app).fresh_jumplists)
         },
         |path| std::fs::metadata(path).ok().map(|found| found.is_dir()),
     );

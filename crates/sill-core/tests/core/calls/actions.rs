@@ -259,3 +259,51 @@ fn open_extension_command() {
         Some("Second Thoughts needs API Key before it can run. Set it in Settings, under Extensions.")
     );
 }
+
+/// An irreversible row asks first; only a second press after a pause does it, and
+/// then the launcher is put away.
+#[test]
+fn once_answered() {
+    use sill_core::presenter::{Call, Dismiss};
+    use sill_core::system::Irreversible;
+
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let core = built.core;
+    let ctx = ActionCtx::new(core);
+    let runtime = core.threads.handle();
+
+    let asked = runtime.block_on(sill_core::actions::once_answered(
+        &ctx,
+        Irreversible::EmptyRecycleBin,
+        "Empty the recycle bin? Press again to confirm.".to_string(),
+    ))
+    .expect("asking does not fail");
+    assert_eq!(asked.message, "Empty the recycle bin? Press again to confirm.");
+    assert!(built.shell.calls().is_empty(), "a question keeps the launcher up to be answered");
+
+    // Asked long enough ago to be answered, as a second press after a pause is.
+    core.asked.pressed_at(
+        Irreversible::EmptyRecycleBin,
+        std::time::Instant::now() - std::time::Duration::from_secs(2),
+    );
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let saw = done.clone();
+    let answered = runtime.block_on(sill_core::actions::once_answered_by(
+        &ctx,
+        Irreversible::EmptyRecycleBin,
+        "Empty the recycle bin? Press again to confirm.".to_string(),
+        move |_| {
+            saw.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok("Emptied.".to_string())
+        },
+    ))
+    .expect("the answer is done");
+    assert!(done.load(std::sync::atomic::Ordering::SeqCst), "the second press did it");
+    assert_eq!(answered.message, "Emptied.");
+    assert_eq!(
+        built.shell.calls(),
+        vec![Call::Dismiss(Dismiss::Restore)],
+        "and then the launcher got out of the way"
+    );
+}

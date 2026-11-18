@@ -269,7 +269,7 @@ pub(crate) async fn perform_builtin(
             // It said "paste injection is not built yet" and only copied,
             // which was honest at the time and is no longer true: the same
             // synthetic input dictation has always used does this.
-            crate::dictation::paste::deliver(&app);
+            crate::dictation::paste::deliver(crate::core::of(&app));
             Ok("Pasted".to_string())
         }
 

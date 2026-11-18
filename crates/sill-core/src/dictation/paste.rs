@@ -12,6 +12,8 @@
 ///
 /// Whether Windows took the keystrokes. It refuses synthetic input to an
 /// elevated window when Sill is not elevated, and says nothing else.
+///
+/// The real platform's `Platform::paste` is this; the brain asks the platform.
 pub fn chord() -> bool {
     #[cfg(windows)]
     return crate::input::ctrl(crate::input::VK_V);
@@ -38,15 +40,14 @@ const SETTLE: std::time::Duration = std::time::Duration::from_millis(60);
 ///
 /// The launcher has to go first. Sill is frontmost while any of those run, so
 /// pasting without stepping aside delivers the text into the search field.
-pub fn deliver(app: &tauri::AppHandle) {
-    use tauri::Manager;
-
-    if let Some(window) = app.get_webview_window("main") {
-        crate::summon::hide(&window);
-    }
+///
+/// The dismissal is a request the presenter carries out on its own thread,
+/// hide then hand back the focus; the settle below is longer than that takes.
+pub fn deliver(core: &'static crate::core::Core) {
+    crate::summon::dismiss(core, crate::presenter::Dismiss::Restore);
 
     std::thread::sleep(SETTLE);
-    chord();
+    core.platform.paste();
 }
 
 /// The window a dictation pastes into: whatever was in front when it began.

@@ -193,7 +193,6 @@ export const PENDING = [
   { file: "crates/sill-core/src/dictation/hotkey.rs", rule: "thread", count: 1 },
   { file: "crates/sill-core/src/hooks.rs", rule: "thread", count: 2 },
   { file: "crates/sill-core/src/hotkeys.rs", rule: "thread", count: 5 },
-  { file: "crates/sill-core/src/sleep.rs", rule: "thread", count: 1 },
   { file: "crates/sill-core/src/snippets/expander.rs", rule: "thread", count: 3 },
 ];
 

@@ -927,38 +927,6 @@ for (const file of walked(CORE_SRC)) {
   });
 }
 
-/*
- * The exemption list is consulted, not merely present.
- *
- * `NEVER_SUSPENDED` names the windows whose renderer is never made invisible,
- * and a unit test pins what is in it. Neither notices if `suspend` stops
- * asking: the list still reads correctly, the test still passes, and the
- * window it protects goes straight back to being shown over a renderer that
- * paints nothing. That was tried, and the suite stayed green, which is why
- * the call site is held here rather than in a test.
- */
-{
-  const sleepFile = pin("crates/sill-core/src/sleep.rs");
-  const sleepSource = readFileSync(sleepFile, "utf8");
-
-  // The Windows one. The other is a stub taking `_label`, with nothing to ask.
-  const opens = sleepSource.indexOf("fn suspend(label: &str");
-  const closes = sleepSource.indexOf("\n}\n", opens);
-  const body = sleepSource.slice(opens, closes === -1 ? sleepSource.length : closes);
-
-  if (opens === -1) {
-    fail(sleepFile, 1, "`fn suspend` is gone, so the check below holds nothing");
-  } else if (!body.includes("may_suspend(label)")) {
-    fail(
-      sleepFile,
-      lineOf(sleepSource, opens),
-      "`suspend` no longer asks `may_suspend`, so the windows `NEVER_SUSPENDED` " +
-        "exempts have their renderers made invisible again; the dictation panel " +
-        "never takes focus, so nothing else about showing it would repaint it",
-    );
-  }
-}
-
 for (const file of sources("scripts")) {
   const text = readFileSync(file, "utf8");
 
@@ -1293,7 +1261,6 @@ else if (Number(css[1]) !== Number(rust[1])) {
      */
     "commands/store.rs": ["WATCHING"],
     "everything_ipc.rs": ["QUERIES"],
-    "sleep.rs": ["GENERATIONS"],
   };
 
   const held = /^\s*static\s+([A-Z][A-Z0-9_]*)\s*:/gm;
@@ -5655,10 +5622,12 @@ if (tracked.status !== 0) {
  * went.
  */
 {
-  const PINS_EXPECTED = 40;
+  const PINS_EXPECTED = 39;
   const RETIRED = [
     "the cold-start rule: its anchors were in the Tauri app's run(), which left with the move; " +
       "it comes back over sill_native::run()",
+    "the renderer-exemption rule (`suspend` asks `may_suspend`): the renderer timer it guarded " +
+      "left sleep.rs with the webview, and whatever draws the dictation panel keeps it painted",
   ];
 
   console.log(`  ${PINNED.size} pinned paths read; ${RETIRED.length} rule(s) retired: ${RETIRED.join("; ")}`);

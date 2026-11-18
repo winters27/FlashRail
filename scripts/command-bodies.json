@@ -344,6 +344,7 @@
     "windowing::refresh_behind": "crates/sill-core/src/windowing.rs:1111"
   },
   "deleted": {
-    "commands::store::drop": "Never a service: the staging guard's drop inside store_install reads no state, and was listed because the reader runs a body to the next header, which took in the command's lookup of the host's Node. That lookup is now crate::host::node on the core; store_install itself is a command and converts with the commands."
+    "commands::store::drop": "Never a service: the staging guard's drop inside store_install reads no state, and was listed because the reader runs a body to the next header, which took in the command's lookup of the host's Node. That lookup is now crate::host::node on the core; store_install itself is a command and converts with the commands.",
+    "watch_focus": "The focus handler wired on the launcher's webview. Whatever draws the launcher wires its own loss of focus and asks summon::blurred, which holds the brain's half of it (the dismissal count and DismissOnBlur, built by Core::build from the preference and SILL_NO_AUTOHIDE), with its case calls::summon::blurred."
   }
 }

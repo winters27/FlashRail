@@ -457,6 +457,6 @@ pub fn paste_snippet_filled(
         .write_text(expansion.text)
         .map_err(|err| format!("Could not copy the snippet: {err}"))?;
 
-    crate::dictation::paste::deliver(&app);
+    crate::dictation::paste::deliver(crate::core::of(&app));
     Ok("Pasted".to_string())
 }

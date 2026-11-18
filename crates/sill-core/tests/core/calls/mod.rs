@@ -21,10 +21,60 @@ pub mod host;
 pub mod host_bridge;
 pub mod selection;
 pub mod shell;
+pub mod sleep;
 pub mod state;
 pub mod status;
+pub mod summon;
 pub mod system;
 pub mod terminals;
 pub mod tts;
 pub mod update;
 pub mod windowing;
+
+use sill_core::presenter::Call;
+use sill_core::summon::Holder;
+
+/// The crate root's: a capture overlay holds the launcher on screen, once however
+/// often it asks.
+#[test]
+fn keep_main_through_capture() {
+    let temp = crate::support::data_dir();
+    let built = crate::support::core_in(temp.path());
+    let core = built.core;
+
+    sill_core::keep_main_through_capture(core);
+    sill_core::keep_main_through_capture(core);
+    assert!(core.dismiss_on_blur.held(), "the overlay taking the keyboard is not clicking away");
+    assert!(!core.dismiss_on_blur.dismisses());
+    assert!(core.dismiss_on_blur.wanted(), "the setting is left as it was");
+
+    sill_core::capture_over(core);
+    assert!(
+        core.dismiss_on_blur.dismisses(),
+        "a second hold replaced the first, so one end lets go"
+    );
+}
+
+/// The crate root's: the overlay is down, the launcher gets the keyboard back and
+/// clicking away dismisses it again.
+#[test]
+fn capture_over() {
+    let temp = crate::support::data_dir();
+    let built = crate::support::core_in(temp.path());
+    let core = built.core;
+
+    let picker = core.dismiss_on_blur.hold(Holder::Picker("session".to_string()));
+    sill_core::keep_main_through_capture(core);
+    sill_core::capture_over(core);
+
+    assert_eq!(built.shell.calls(), vec![Call::RefocusLauncher]);
+    assert!(core.dismiss_on_blur.held(), "another holder's hold is not the capture's to let go");
+    drop(picker);
+    assert!(core.dismiss_on_blur.dismisses());
+
+    sill_core::capture_over(core);
+    assert!(
+        core.dismiss_on_blur.dismisses(),
+        "an end with no capture holding lets go of nothing it did not take"
+    );
+}
