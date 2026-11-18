@@ -91,27 +91,24 @@ impl Default for TtsSettings {
 /// The dispatch is here rather than in the caller so the action, the binding
 /// and anything else that ever wants a voice all get the same answer about
 /// which one is in use.
-pub async fn aloud(app: &tauri::AppHandle, text: &str) -> Result<(), String> {
+pub async fn aloud(core: &'static crate::core::Core, text: &str) -> Result<(), String> {
     let text = text.trim();
 
     if text.is_empty() {
         return Err("There is nothing to read".to_string());
     }
 
-    let settings = settings_of(app).await;
+    let settings = settings_of(core).await;
 
     match settings.engine {
-        Engine::System => {
-            use tauri::Manager;
-            app.state::<sapi::Sapi>().aloud(text)
-        }
+        Engine::System => core.sapi.aloud(core, text),
         Engine::Http => {
             let wav = http::speak(&settings, text).await?;
-            play_bytes(app, &wav)
+            play_bytes(core, &wav)
         }
         Engine::Piper => {
-            let wav = piper::speak(app, &settings.piper_voice, text).await?;
-            play_bytes(app, &wav)
+            let wav = piper::speak(core, &settings.piper_voice, text).await?;
+            play_bytes(core, &wav)
         }
     }
 }
@@ -121,10 +118,8 @@ pub async fn aloud(app: &tauri::AppHandle, text: &str) -> Result<(), String> {
 /// Both halves, every time, and deliberately: the engine can be changed while
 /// something is still being said, and a stop that only reached the current
 /// setting would leave the previous one talking with no way to quiet it.
-pub fn stop(app: &tauri::AppHandle) -> Result<(), String> {
-    use tauri::Manager;
-
-    let said = app.state::<sapi::Sapi>().stop();
+pub fn stop(core: &'static crate::core::Core) -> Result<(), String> {
+    let said = core.sapi.stop();
     stop_playback();
     said
 }
@@ -135,14 +130,8 @@ pub fn stop(app: &tauri::AppHandle) -> Result<(), String> {
 /// it is called from a runtime thread**, and every caller here is an async
 /// command, so the first version of this took the whole feature down rather
 /// than only the button that happened to find it.
-async fn settings_of(app: &tauri::AppHandle) -> TtsSettings {
-    use tauri::Manager;
-
-    let Some(prefs) = app.try_state::<crate::state::PrefsState>() else {
-        return TtsSettings::default();
-    };
-
-    let settings = prefs.inner.lock().await.tts.clone();
+pub async fn settings_of(core: &'static crate::core::Core) -> TtsSettings {
+    let settings = core.prefs.inner.lock().await.tts.clone();
     settings
 }
 
@@ -151,12 +140,12 @@ async fn settings_of(app: &tauri::AppHandle) -> TtsSettings {
 /// One file, overwritten. `PlaySoundW` holds the file open while it plays, so
 /// the previous sound is stopped before the next is written rather than
 /// writing over something Windows is reading.
-fn spoken_path(app: &tauri::AppHandle) -> std::path::PathBuf {
-    crate::state::data_dir(app).join("spoken.wav")
+fn spoken_path(core: &crate::core::Core) -> std::path::PathBuf {
+    core.paths.data_dir().join("spoken.wav")
 }
 
 /// Writes a clip and plays it, replacing whatever was playing.
-pub fn play_bytes(app: &tauri::AppHandle, wav: &[u8]) -> Result<(), String> {
+pub fn play_bytes(core: &crate::core::Core, wav: &[u8]) -> Result<(), String> {
     if !looks_like_wav(wav) {
         // Worth naming rather than playing silence. Every provider here is
         // asked for WAV, so anything else means the request was answered by
@@ -165,7 +154,7 @@ pub fn play_bytes(app: &tauri::AppHandle, wav: &[u8]) -> Result<(), String> {
         return Err("the voice answered with something that is not a WAV".to_string());
     }
 
-    let path = spoken_path(app);
+    let path = spoken_path(core);
 
     stop_playback();
     std::fs::write(&path, wav).map_err(|err| format!("could not write the clip: {err}"))?;

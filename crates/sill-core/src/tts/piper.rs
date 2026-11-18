@@ -27,7 +27,7 @@
 
 use std::path::PathBuf;
 
-use tauri::AppHandle;
+use crate::core::Core;
 
 /// The voice offered first.
 ///
@@ -112,19 +112,19 @@ pub fn voice(id: &str) -> Option<&'static Voice> {
     VOICES.iter().find(|voice| voice.id == id)
 }
 
-/// Where the engine and its voices live: `<app data>/piper/`.
-pub fn home(app: &AppHandle) -> PathBuf {
-    crate::state::data_dir(app).join("piper")
+/// Where the engine and its voices live: `<data folder>/piper/`.
+pub fn home(core: &Core) -> PathBuf {
+    core.paths.data_dir().join("piper")
 }
 
 /// The executable, once it has been unpacked.
-pub fn exe(app: &AppHandle) -> PathBuf {
-    home(app).join("piper").join("piper.exe")
+pub fn exe(core: &Core) -> PathBuf {
+    home(core).join("piper").join("piper.exe")
 }
 
 /// Where one voice's two files live.
-fn voice_files(app: &AppHandle, id: &str) -> (PathBuf, PathBuf) {
-    let dir = home(app).join("voices");
+fn voice_files(core: &Core, id: &str) -> (PathBuf, PathBuf) {
+    let dir = home(core).join("voices");
     (
         dir.join(format!("{id}.onnx")),
         dir.join(format!("{id}.onnx.json")),
@@ -135,9 +135,9 @@ fn voice_files(app: &AppHandle, id: &str) -> (PathBuf, PathBuf) {
 ///
 /// Both halves, because either alone cannot speak, and a half-finished
 /// download that reports itself installed is a button that does nothing.
-pub fn is_installed(app: &AppHandle, id: &str) -> bool {
-    let (model, config) = voice_files(app, id);
-    exe(app).is_file() && model.is_file() && config.is_file()
+pub fn is_installed(core: &Core, id: &str) -> bool {
+    let (model, config) = voice_files(core, id);
+    exe(core).is_file() && model.is_file() && config.is_file()
 }
 
 /// Where the Windows build of Piper is fetched from.
@@ -165,18 +165,18 @@ pub fn voice_urls(voice: &Voice) -> (String, String) {
 /// Progress is reported as a fraction of the whole job rather than per file,
 /// since three bars in a row for one button is three chances to look stalled.
 pub async fn install(
-    app: &AppHandle,
+    core: &Core,
     voice_id: &str,
     mut progress: impl FnMut(f64, &str),
 ) -> Result<(), String> {
     let voice = voice(voice_id).ok_or_else(|| format!("no such voice: {voice_id}"))?;
-    let dir = home(app);
+    let dir = home(core);
     std::fs::create_dir_all(dir.join("voices"))
         .map_err(|err| format!("could not make room for the voice: {err}"))?;
 
     let client = crate::dictation::fetch::client();
 
-    if !exe(app).is_file() {
+    if !exe(core).is_file() {
         let archive = dir.join(".piper.zip.partial");
         progress(0.0, "Fetching the speech engine");
 
@@ -198,13 +198,13 @@ pub async fn install(
         let _ = std::fs::remove_file(&archive);
         unpacked?;
 
-        if !exe(app).is_file() {
+        if !exe(core).is_file() {
             return Err("the speech engine archive did not contain piper.exe".to_string());
         }
     }
 
     let (model_url, config_url) = voice_urls(voice);
-    let (model, config) = voice_files(app, voice_id);
+    let (model, config) = voice_files(core, voice_id);
 
     progress(0.7, "Downloading the voice");
     crate::dictation::fetch::download_to(&client, &model_url, &model, |done, total| {
@@ -272,8 +272,8 @@ fn unpack(archive: &std::path::Path, into: &std::path::Path) -> Result<(), Strin
 }
 
 /// Removes a downloaded voice. The engine is left alone.
-pub fn remove(app: &AppHandle, voice_id: &str) -> Result<bool, String> {
-    let (model, config) = voice_files(app, voice_id);
+pub fn remove(core: &Core, voice_id: &str) -> Result<bool, String> {
+    let (model, config) = voice_files(core, voice_id);
     let had = model.is_file();
 
     for path in [model, config] {
@@ -287,23 +287,22 @@ pub fn remove(app: &AppHandle, voice_id: &str) -> Result<bool, String> {
 }
 
 /// Turns text into a WAV clip by running Piper over it.
-pub async fn speak(app: &AppHandle, voice_id: &str, text: &str) -> Result<Vec<u8>, String> {
-    if !is_installed(app, voice_id) {
+pub async fn speak(core: &'static Core, voice_id: &str, text: &str) -> Result<Vec<u8>, String> {
+    if !is_installed(core, voice_id) {
         return Err(format!(
             "The {voice_id} voice is not downloaded yet. Get it in Settings under Speech."
         ));
     }
 
-    let exe = exe(app);
-    let (model, _) = voice_files(app, voice_id);
-    let out = home(app).join("out.wav");
+    let exe = exe(core);
+    let (model, _) = voice_files(core, voice_id);
+    let out = home(core).join("out.wav");
     let text = text.to_string();
     let out_for_task = out.clone();
 
     // Off the async runtime: this is a subprocess that takes as long as the
     // text is long.
-    let core = crate::core::of(app);
-    tauri::async_runtime::spawn_blocking(move || {
+    core.threads.handle().spawn_blocking(move || {
         let start = |spec: &crate::helper::Spec, tree: Option<&crate::job::Job>| {
             core.spawn_helper(spec, tree)
         };

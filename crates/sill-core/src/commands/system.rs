@@ -1203,14 +1203,14 @@ pub(crate) fn piper_voices(app: tauri::AppHandle) -> Vec<VoiceStatus> {
             // The engine is fetched once and shared, so only the first
             // download pays for it. Saying "82 MB" beside every voice after
             // the first would be a number nobody is going to be charged.
-            let engine_too = !crate::tts::piper::exe(&app).is_file();
+            let engine_too = !crate::tts::piper::exe(crate::core::of(&app)).is_file();
 
             VoiceStatus {
                 id: voice.id.to_string(),
                 label: voice.label.to_string(),
                 locale: voice.locale.to_string(),
                 note: voice.note.to_string(),
-                installed: crate::tts::piper::is_installed(&app, voice.id),
+                installed: crate::tts::piper::is_installed(crate::core::of(&app), voice.id),
                 bytes: crate::tts::piper::VOICE_BYTES
                     + if engine_too {
                         crate::tts::piper::ENGINE_BYTES
@@ -1235,7 +1235,7 @@ pub(crate) async fn install_piper_voice(
     use tauri::Emitter;
 
     let reporting = app.clone();
-    crate::tts::piper::install(&app, &voice, move |fraction, stage| {
+    crate::tts::piper::install(crate::core::of(&app), &voice, move |fraction, stage| {
         let _ = reporting.emit(
             "sill://tts-download",
             serde_json::json!({ "fraction": fraction, "stage": stage }),
@@ -1246,14 +1246,14 @@ pub(crate) async fn install_piper_voice(
 
 #[tauri::command]
 pub(crate) fn remove_piper_voice(app: tauri::AppHandle, voice: String) -> Result<bool, String> {
-    crate::tts::piper::remove(&app, &voice)
+    crate::tts::piper::remove(crate::core::of(&app), &voice)
 }
 
 /// Says something in whichever voice is set up, for the settings panel's
 /// preview button.
 #[tauri::command]
 pub(crate) async fn speak_sample(app: tauri::AppHandle, text: String) -> Result<(), String> {
-    crate::tts::aloud(&app, &text).await
+    crate::tts::aloud(crate::core::of(&app), &text).await
 }
 
 /// Speaks in one downloaded voice, whether or not it is the chosen one.
@@ -1267,8 +1267,9 @@ pub(crate) async fn speak_piper_sample(
     voice: String,
     text: String,
 ) -> Result<(), String> {
-    let wav = crate::tts::piper::speak(&app, &voice, &text).await?;
-    crate::tts::play_bytes(&app, &wav)
+    let core = crate::core::of(&app);
+    let wav = crate::tts::piper::speak(core, &voice, &text).await?;
+    crate::tts::play_bytes(core, &wav)
 }
 
 /// What Sill has done this run, newest first.

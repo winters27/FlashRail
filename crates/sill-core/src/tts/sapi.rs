@@ -27,6 +27,13 @@ use std::sync::Mutex;
 enum Say {
     Aloud(String),
     Stop,
+    /// Sill is stopping: the thread ends.
+    Done,
+}
+
+/// The text worth reading, or `None` for whitespace.
+fn worth_reading(text: &str) -> Option<&str> {
+    Some(text.trim()).filter(|text| !text.is_empty())
 }
 
 /// The voice, and the one thread allowed to touch it.
@@ -42,11 +49,18 @@ impl Sapi {
     /// Interrupting is the right default for a launcher: reading is asked for
     /// on one thing at a time, and queueing would mean a second request is
     /// heard after a paragraph nobody is still waiting for.
-    pub fn aloud(&self, text: &str) -> Result<(), String> {
-        let text = text.trim();
-
-        if text.is_empty() {
+    ///
+    /// The first thing said starts the voice's thread in the core's register.
+    pub fn aloud(&self, core: &'static crate::core::Core, text: &str) -> Result<(), String> {
+        let Some(text) = worth_reading(text) else {
             return Err("There is nothing to read".to_string());
+        };
+
+        {
+            let mut held = self.to_voice.lock().map_err(|_| POISONED)?;
+            if held.is_none() {
+                *held = Some(start(core)?);
+            }
         }
 
         self.send(Say::Aloud(text.to_string()))
@@ -67,13 +81,9 @@ impl Sapi {
         self.send(Say::Stop)
     }
 
-    /// Hands one instruction to the thread, starting it if this is the first.
+    /// Hands one instruction to the thread, which has been started.
     fn send(&self, what: Say) -> Result<(), String> {
         let mut held = self.to_voice.lock().map_err(|_| POISONED)?;
-
-        if held.is_none() {
-            *held = Some(start()?);
-        }
 
         let Some(sender) = held.as_ref() else {
             return Err("the voice could not be started".to_string());
@@ -93,9 +103,12 @@ impl Sapi {
 
 const POISONED: &str = "the voice is in an unknown state";
 
-/// Starts the thread that owns the voice.
+/// Starts the thread that owns the voice, in the core's register.
+///
+/// A quit hands it [`Say::Done`], so it ends within the bound even while it
+/// waits for the next thing to say.
 #[cfg(windows)]
-fn start() -> Result<Sender<Say>, String> {
+fn start(core: &'static crate::core::Core) -> Result<Sender<Say>, String> {
     use windows::core::HSTRING;
     use windows::Win32::Media::Speech::{
         ISpVoice, SpVoice, SPF_ASYNC, SPF_IS_NOT_XML, SPF_PURGEBEFORESPEAK,
@@ -106,10 +119,14 @@ fn start() -> Result<Sender<Say>, String> {
 
     let (tx, rx) = channel::<Say>();
     let (ready, started) = channel::<Result<(), String>>();
+    let wake = tx.clone();
 
-    std::thread::Builder::new()
-        .name("sill-speech".into())
-        .spawn(move || {
+    core.threads
+        .spawn("sill-speech", crate::threads::Writes::No, move |stop| {
+            stop.on_raise(move || {
+                let _ = wake.send(Say::Done);
+            });
+
             // SAFETY: this thread initialises its own apartment, creates the
             // voice in it, and never lets the interface leave.
             let made = unsafe {
@@ -159,6 +176,7 @@ fn start() -> Result<Sender<Say>, String> {
                             )
                         }
                     }
+                    Say::Done => return,
                 };
 
                 if let Err(err) = said {
@@ -179,7 +197,7 @@ fn start() -> Result<Sender<Say>, String> {
 }
 
 #[cfg(not(windows))]
-fn start() -> Result<Sender<Say>, String> {
+fn start(_core: &'static crate::core::Core) -> Result<Sender<Say>, String> {
     Err("reading aloud needs Windows".to_string())
 }
 
@@ -191,14 +209,13 @@ mod tests {
     /// starting a voice to say nothing.
     #[test]
     fn there_is_nothing_to_read_in_blank_text() {
-        let speech = Sapi::default();
-
         for blank in ["", "   ", "\n\t "] {
             assert!(
-                speech.aloud(blank).is_err(),
+                worth_reading(blank).is_none(),
                 "{blank:?} should not be worth speaking"
             );
         }
+        assert_eq!(worth_reading("  read me "), Some("read me"));
     }
 
     /// Stopping before anything has been said must not start a voice.
