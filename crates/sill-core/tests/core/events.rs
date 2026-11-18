@@ -137,6 +137,7 @@ fn every_event() -> Vec<Sample> {
                 id: "toast-1".to_string(),
             },
         ),
+        sample::<sill_core::RegistryUpdated>("RegistryUpdated", 1234),
         sample::<StatusChanged>(
             "StatusChanged",
             vec![Trouble {

@@ -141,6 +141,14 @@ pub(crate) fn log_level(detailed: bool) -> log::Level {
     }
 }
 
+/// The index was replaced: by the cached one at start (0), or by a scan (its entry count).
+pub struct RegistryUpdated;
+
+impl bus::Event for RegistryUpdated {
+    const NAME: &'static str = "sill://registry-updated";
+    type Payload = usize;
+}
+
 /// Reads the installed command index and the saved ranking history.
 ///
 /// A missing index is normal on a fresh checkout: nothing has been built yet,
@@ -230,7 +238,7 @@ fn load_registry(app: &tauri::App, handle: &AppHandle) {
 
             adopt_commands(&handle, &state, cached, Some(aliases.clone())).await;
 
-            let _ = handle.emit("sill://registry-updated", 0);
+            crate::core::of(&handle).bus.publish::<RegistryUpdated>(0);
         }
 
         // The scan then rebuilds the index from scratch and replaces it
@@ -278,9 +286,7 @@ fn load_registry(app: &tauri::App, handle: &AppHandle) {
          * results and nothing re-asks on its own, so without this the user
          * keeps looking at the older list until they happen to type.
          */
-        if let Err(err) = handle.emit("sill://registry-updated", total) {
-            crate::say!("could not announce the updated registry: {err}");
-        }
+        crate::core::of(&handle).bus.publish::<RegistryUpdated>(total);
     });
 }
 
@@ -1153,7 +1159,7 @@ pub(crate) fn reload_index(app: &AppHandle) {
                 let total = fresh.len();
                 adopt_commands(&handle, &state, fresh, None).await;
                 println!("[sill] reindexed {total} entries");
-                let _ = handle.emit("sill://registry-updated", total);
+                crate::core::of(&handle).bus.publish::<RegistryUpdated>(total);
             }
 
             state.scanning.store(false, Ordering::Release);
