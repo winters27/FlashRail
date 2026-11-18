@@ -881,6 +881,26 @@ fn a_pipe_thread_that_cannot_start_stops_the_relay_it_left_running() {
     c.finish();
 }
 
+#[test]
+fn helpers_that_come_and_go_leave_no_packets_on_the_port() {
+    let mut c = Case::new("c58").with("SILL_FAKE_HELPERS", "brief:50");
+    let sup = c.start(&[]);
+    c.wait_line("fake-app.log", &["app1: brief helpers ended=50"], CAP);
+    assert_eq!(c.peer(&["exit0"]), 0);
+    assert_eq!(c.exit_of(sup, CAP), Some(0));
+    let line = c
+        .lines("supervisor.log")
+        .into_iter()
+        .find(|(_, l)| l.contains("gen=1: job zero reached=true"))
+        .expect("the job emptied")
+        .1;
+    let packets = number_after(&line, "ms, ");
+    // Each process that enters a job tied to the port queues about four packets until they are
+    // read: 50 helpers would leave about 200 for the app's whole life.
+    assert!(packets <= 4, "{line}");
+    c.finish();
+}
+
 fn relaunch_after(tag: &str, action: &str, code: &str) {
     let mut c = Case::new(tag)
         .relaunching()

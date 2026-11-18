@@ -5835,6 +5835,7 @@
         "code_76_relaunches_once_and_replays",
         "exit_zero_with_an_unacknowledged_forward_starts_a_fresh_app",
         "helpers_in_the_job_die_and_launches_live",
+        "helpers_that_come_and_go_leave_no_packets_on_the_port",
         "logoff_reaches_both_hidden_windows_app_first",
         "logoff_reaches_both_hidden_windows_supervisor_first",
         "mcp_beside_a_supervisor_forwards_nothing",

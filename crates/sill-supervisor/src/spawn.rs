@@ -1,12 +1,14 @@
 //! One app process and its session job.
 //!
 //! Every spawn gets a new job, named `{id}-sij-<supervisor pid>-<random>` with a DACL for the
-//! current user only, kill-on-close, silent breakaway, and associated with the supervisor's one
-//! completion port under the generation's number. The app is created inside it by the
+//! current user only, kill-on-close and silent breakaway. The app is created inside it by the
 //! job list attribute, with a handle list naming only its two pipe ends and the job. After the
-//! app exits, `TerminateJobObject`, then the completion port's `JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO`
-//! (5 s), then one count read. A completion port is not a waitable object, so a short-lived
-//! thread reads it and sets an event the main thread's pumping wait includes.
+//! app exits, the job is tied to the supervisor's one completion port under the generation's
+//! number, `TerminateJobObject`, then the port's `JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO` (5 s) unless
+//! the job is already empty, then one count read. Tied only then, so the helpers an app starts
+//! and ends leave no packets queued for its whole life. A completion port is not a waitable
+//! object, so a short-lived thread reads it and sets an event the main thread's pumping wait
+//! includes.
 
 use std::collections::hash_map::RandomState;
 use std::ffi::c_void;
@@ -151,25 +153,52 @@ pub fn create_job(gen: u32) -> windows::core::Result<(H, String)> {
             JobObjectExtendedLimitInformation,
             &info as *const _ as *const c_void,
             std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-        )
-        .and_then(|_| {
-            let assoc = JOBOBJECT_ASSOCIATE_COMPLETION_PORT {
-                CompletionKey: gen as usize as *mut c_void,
-                CompletionPort: port(),
-            };
-            SetInformationJobObject(
-                job,
-                JobObjectAssociateCompletionPortInformation,
-                &assoc as *const _ as *const c_void,
-                std::mem::size_of::<JOBOBJECT_ASSOCIATE_COMPLETION_PORT>() as u32,
-            )
-        });
+        );
         if let Err(e) = set {
+            H::of(job).close();
+            return Err(e);
+        }
+        // The port is tied to the job only in `end_job`; it is made here so a port that cannot be
+        // made fails the spawn, not the end.
+        if port().is_invalid() {
+            let e = windows::core::Error::from_thread();
             H::of(job).close();
             return Err(e);
         }
         Ok((H::of(job), name))
     }
+}
+
+/// Ties job `gen` to the port. Done only when the job is ended: while a job is tied, every
+/// process that enters or leaves it queues a packet that holds kernel memory until it is read,
+/// and nothing reads the port while the app runs.
+fn tie_to_port(job: &H, gen: u32) -> windows::core::Result<()> {
+    let assoc = JOBOBJECT_ASSOCIATE_COMPLETION_PORT {
+        CompletionKey: gen as usize as *mut c_void,
+        CompletionPort: port(),
+    };
+    unsafe {
+        SetInformationJobObject(
+            job.get(),
+            JobObjectAssociateCompletionPortInformation,
+            &assoc as *const _ as *const c_void,
+            std::mem::size_of::<JOBOBJECT_ASSOCIATE_COMPLETION_PORT>() as u32,
+        )
+    }
+}
+
+fn active_processes(job: &H) -> u32 {
+    let mut acc = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+    unsafe {
+        let _ = QueryInformationJobObject(
+            Some(job.get()),
+            JobObjectBasicAccountingInformation,
+            &mut acc as *mut _ as *mut c_void,
+            std::mem::size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
+            None,
+        );
+    }
+    acc.ActiveProcesses
 }
 
 /// Creates the app of generation `gen` inside its new session job, then writes `Hello` and the
@@ -322,14 +351,62 @@ unsafe fn create_in_job(
     r
 }
 
-/// Ends job `gen` and waits for its active count to reach 0 through the port alone: no
-/// polling. A timeout is logged and the next step goes ahead: a process `TerminateJobObject` ended
-/// runs no more user code.
+/// Ties job `gen` to the port, ends it, and waits for its active count to reach 0 through the
+/// port alone: no polling. A job already empty once tied is not waited for: the count reached 0
+/// before the tie, so no packet says so. A timeout is logged and the next step goes ahead: a
+/// process `TerminateJobObject` ended runs no more user code.
 pub fn end_job(job: H, gen: u32, pid: u32) {
     let t = Instant::now();
+    let tied = tie_to_port(&job, gen);
     unsafe {
         let _ = TerminateJobObject(job.get(), 1);
     }
+    let (reached, packets) = match tied {
+        Err(e) => {
+            log::line(&format!(
+                "gen={gen}: the job could not be tied to the port ({}): its end is not waited for",
+                hresult(&e)
+            ));
+            (false, 0)
+        }
+        Ok(()) if active_processes(&job) == 0 => (true, 0),
+        Ok(()) => wait_for_zero(gen),
+    };
+    // Whatever else is queued (a zero that came after the tie, the exits of the end) is read now,
+    // so nothing stays on the port between apps.
+    let packets = packets + drain_port();
+    log::line(&format!(
+        "gen={gen}: job zero reached={reached} active={} after {} ms, {packets} port packets read",
+        active_processes(&job),
+        t.elapsed().as_millis()
+    ));
+    job.close();
+    // `app.pid` is deleted once that app's job is empty, and only if it is that app's.
+    let path = sup().ident.app_pid_path();
+    if let Ok(text) = std::fs::read_to_string(&path) {
+        if AppPid::parse(&text).is_some_and(|p| p.pid == pid) {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
+/// Reads every packet already queued on the port, without waiting; how many.
+fn drain_port() -> usize {
+    let mut packets = 0;
+    loop {
+        let (mut msg, mut key, mut ov) = (0u32, 0usize, std::ptr::null_mut::<OVERLAPPED>());
+        let ok = unsafe { GetQueuedCompletionStatus(port(), &mut msg, &mut key, &mut ov, 0) };
+        if ok.is_err() {
+            return packets;
+        }
+        packets += 1;
+    }
+}
+
+/// Reads the port until job `gen`'s `JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO` (bounded). A completion
+/// port is not waitable, so a short-lived thread reads it and sets an event the main thread's
+/// pumping wait includes. Whether it came, and how many packets were read.
+fn wait_for_zero(gen: u32) -> (bool, usize) {
     let zero = unsafe { CreateEventW(None, true, false, None) }
         .map(H::of)
         .unwrap_or(H(0));
@@ -338,10 +415,11 @@ pub fn end_job(job: H, gen: u32, pid: u32) {
         .name("job-zero".into())
         .spawn(move || {
             let deadline = Instant::now() + JOB_ZERO_BOUND;
+            let mut packets = 0usize;
             loop {
                 let left = deadline.saturating_duration_since(Instant::now());
                 if left.is_zero() {
-                    return;
+                    return packets;
                 }
                 let (mut msg, mut key, mut ov) = (0u32, 0usize, std::ptr::null_mut::<OVERLAPPED>());
                 let ok = unsafe {
@@ -354,50 +432,29 @@ pub fn end_job(job: H, gen: u32, pid: u32) {
                     )
                 };
                 if ok.is_err() {
-                    return;
+                    return packets;
                 }
+                packets += 1;
                 if key == gen as usize && msg == JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO {
                     unsafe {
                         let _ = SetEvent(zero.get());
                     }
-                    return;
+                    return packets;
                 }
             }
         });
-    let reached = match waiter {
+    let (reached, packets) = match waiter {
         Ok(handle) => {
             let woke = wait_pumping(
                 &[zero.get()],
                 Some(JOB_ZERO_BOUND + Duration::from_millis(500)),
                 false,
             );
-            let _ = handle.join();
-            woke == Wake::Handle(0)
+            let packets = handle.join().unwrap_or(0);
+            (woke == Wake::Handle(0), packets)
         }
-        Err(_) => false,
+        Err(_) => (false, 0),
     };
     zero.close();
-    let mut acc = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
-    unsafe {
-        let _ = QueryInformationJobObject(
-            Some(job.get()),
-            JobObjectBasicAccountingInformation,
-            &mut acc as *mut _ as *mut c_void,
-            std::mem::size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
-            None,
-        );
-    }
-    log::line(&format!(
-        "gen={gen}: job zero reached={reached} active={} after {} ms",
-        acc.ActiveProcesses,
-        t.elapsed().as_millis()
-    ));
-    job.close();
-    // `app.pid` is deleted once that app's job is empty, and only if it is that app's.
-    let path = sup().ident.app_pid_path();
-    if let Ok(text) = std::fs::read_to_string(&path) {
-        if AppPid::parse(&text).is_some_and(|p| p.pid == pid) {
-            let _ = std::fs::remove_file(&path);
-        }
-    }
+    (reached, packets)
 }

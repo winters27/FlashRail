@@ -11,7 +11,7 @@
 //! | `SILL_FAKE_STALL=1` | read `Hello`, then never read the forward pipe again |
 //! | `SILL_FAKE_HANDLE_MS` | sleep this long in each forward before acknowledging it |
 //! | `SILL_FAKE_PANIC=reader` or `writer` | the reader panics on its first `Forward`, the writer on its first `Ack` |
-//! | `SILL_FAKE_HELPERS` | comma list of `tree`, `session`, `writer`, `person` |
+//! | `SILL_FAKE_HELPERS` | comma list of `tree`, `session`, `writer`, `person`, and `brief:<n>` (n helpers in the session job, each exiting at once, one after another) |
 //! | `SILL_FAKE_QUIT_BODY_MS` | the quit body writes `quit-body.log` every 10 ms for this long |
 //! | `SILL_FAKE_IGNORE_PIPE=1` | a broken forward pipe is logged and ignored |
 //! | `SILL_FAKE_LEAK_PIPE=1` | the acknowledgement pipe's write end stays inheritable and a helper inside the job holds it |
@@ -227,6 +227,7 @@ fn helper(mode: &str) -> ! {
             append("writer.log", "writer", "write");
             std::thread::sleep(Duration::from_millis(10));
         },
+        "brief" => self_exit(0),
         _ => {}
     }
     loop {
@@ -808,6 +809,25 @@ fn alive(pid: u32) -> bool {
     }
 }
 
+/// `n` helpers in the session job, one after another, each exiting at once: the job's process
+/// count goes up and down `n` times while the app lives.
+fn brief_helpers(me: &std::path::Path, session: HANDLE, n: u32) {
+    let mut ended = 0;
+    for _ in 0..n {
+        if let Ok(pi) =
+            unsafe { create(me, &["--helper".into(), "brief".into()], &[session], false) }
+        {
+            unsafe {
+                let _ = WaitForSingleObject(pi.hProcess, 10_000);
+                let _ = windows::Win32::Foundation::CloseHandle(pi.hThread);
+                let _ = windows::Win32::Foundation::CloseHandle(pi.hProcess);
+            }
+            ended += 1;
+        }
+    }
+    log(&format!("brief helpers ended={ended}"));
+}
+
 fn tree_job() -> Option<HANDLE> {
     unsafe {
         let j = CreateJobObjectW(None, PCWSTR::null()).ok()?;
@@ -831,6 +851,13 @@ fn start_helpers(session: HANDLE, leak: bool) {
     let me = exe();
     let list = env("SILL_FAKE_HELPERS").unwrap_or_default();
     for kind in list.split(',').filter(|k| !k.is_empty()) {
+        if let Some(n) = kind
+            .strip_prefix("brief:")
+            .and_then(|n| n.parse::<u32>().ok())
+        {
+            brief_helpers(&me, session, n);
+            continue;
+        }
         let result = unsafe {
             match kind {
                 "tree" => tree_job()
