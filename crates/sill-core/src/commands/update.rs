@@ -16,7 +16,7 @@ use crate::update::{self, UpdateState};
 /// appeared.
 #[tauri::command]
 pub(crate) fn update_state(app: AppHandle) -> UpdateState {
-    update::state(&app)
+    update::state(crate::core::of(&app))
 }
 
 /// Asks whether there is a newer Sill.

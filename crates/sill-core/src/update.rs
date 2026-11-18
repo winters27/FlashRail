@@ -30,8 +30,10 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
 use tauri_plugin_updater::UpdaterExt;
+
+use crate::core::Core;
 
 /// How long an answer is good for.
 ///
@@ -190,16 +192,23 @@ impl Updates {
 /// rule exists for messages about one window, like `sill://hidden`; this is a
 /// fact about the application and the launcher and the settings window both
 /// want it.
-fn announce(app: &AppHandle, progress: Progress) {
-    let updates = app.state::<Updates>();
-    if updates.set(progress.clone()) {
-        let _ = app.emit("sill://update-changed", progress);
+pub fn announce(core: &Core, progress: Progress) {
+    if core.updates.set(progress.clone()) {
+        core.bus.publish::<UpdateChanged>(progress);
     }
 }
 
-/// The running version, as the manifest declares it.
-pub fn current(app: &AppHandle) -> String {
-    app.package_info().version.to_string()
+/// Where the check for a newer Sill has got to changed.
+pub struct UpdateChanged;
+
+impl crate::bus::Event for UpdateChanged {
+    const NAME: &'static str = "sill://update-changed";
+    type Payload = Progress;
+}
+
+/// The running version: the workspace's, which is the one the installer carries.
+pub fn current() -> String {
+    env!("CARGO_PKG_VERSION").to_string()
 }
 
 /// Asks whether there is a newer Sill, unless one was asked for recently.
@@ -221,21 +230,21 @@ pub async fn check(app: AppHandle, force: bool) {
         Err(why) => {
             // No endpoint configured, which is what a development build looks
             // like. Worth saying in settings and worth saying nowhere else.
-            announce(&app, Progress::Failed { why: why.to_string() });
+            announce(crate::core::of(&app), Progress::Failed { why: why.to_string() });
             return;
         }
     };
 
     match updater.check().await {
         Ok(Some(found)) => announce(
-            &app,
+            crate::core::of(&app),
             Progress::Available {
                 version: found.version.clone(),
                 notes: found.body.clone(),
             },
         ),
-        Ok(None) => announce(&app, Progress::UpToDate),
-        Err(why) => announce(&app, Progress::Failed { why: why.to_string() }),
+        Ok(None) => announce(crate::core::of(&app), Progress::UpToDate),
+        Err(why) => announce(crate::core::of(&app), Progress::Failed { why: why.to_string() }),
     }
 }
 
@@ -260,7 +269,7 @@ pub async fn install(app: AppHandle) -> Result<(), String> {
     // to be able to put the offer back exactly as it was.
     let notes = found.body.clone();
     announce(
-        &app,
+        crate::core::of(&app),
         Progress::Downloading {
             version: version.clone(),
             percent: None,
@@ -286,7 +295,7 @@ pub async fn install(app: AppHandle) -> Result<(), String> {
                     }
                 });
                 announce(
-                    &progress_app,
+                    crate::core::of(&progress_app),
                     Progress::Downloading {
                         version: progress_version.clone(),
                         percent,
@@ -303,7 +312,7 @@ pub async fn install(app: AppHandle) -> Result<(), String> {
             // down, which on Windows it usually does. Saying so is still
             // right: the state a window would draw between the two is "ready",
             // never "still downloading".
-            announce(&app, Progress::Ready { version });
+            announce(crate::core::of(&app), Progress::Ready { version });
             Ok(())
         }
         Err(why) => {
@@ -323,18 +332,18 @@ pub async fn install(app: AppHandle) -> Result<(), String> {
              * still installable, so the state says so and the reason goes back
              * to the caller, which is the one that has somewhere to put it.
              */
-            announce(&app, Progress::Available { version, notes });
+            announce(crate::core::of(&app), Progress::Available { version, notes });
             Err(why.to_string())
         }
     }
 }
 
 /// The state, for a window that has just opened and wants to draw.
-pub fn state(app: &AppHandle) -> UpdateState {
-    let (progress, checked_recently) = app.state::<Updates>().read();
+pub fn state(core: &Core) -> UpdateState {
+    let (progress, checked_recently) = core.updates.read();
     UpdateState {
         progress,
-        current: current(app),
+        current: current(),
         checked_recently,
     }
 }

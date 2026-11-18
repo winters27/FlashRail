@@ -5530,6 +5530,8 @@
         "calls::tts::piper::run",
         "calls::tts::settings_of",
         "calls::tts::stop",
+        "calls::update::announce",
+        "calls::update::state",
         "calls::windowing::recent_records",
         "calls::windowing::refresh_behind",
         "core_build::a_start_racing_the_shutdown_starts_nothing",

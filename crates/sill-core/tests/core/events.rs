@@ -76,6 +76,13 @@ fn every_event() -> Vec<Sample> {
                 section: Some("general".to_string()),
             }],
         ),
+        sample::<sill_core::update::UpdateChanged>(
+            "UpdateChanged",
+            sill_core::update::Progress::Downloading {
+                version: "0.4.9".to_string(),
+                percent: Some(42),
+            },
+        ),
     ]
 }
 

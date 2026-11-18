@@ -6,7 +6,8 @@
     { "name": "clipboard:skipped", "type": "ClipboardSkipped", "file": "crates/sill-core/src/clipboard/monitor.rs", "class": "change" },
     { "name": "dictation:setup", "type": "DictationSetup", "file": "crates/sill-core/src/dictation/models.rs", "class": "change" },
     { "name": "sill://ui", "type": "ExtensionUi", "file": "crates/sill-core/src/host.rs", "class": "change" },
-    { "name": "sill://status-changed", "type": "StatusChanged", "file": "crates/sill-core/src/status.rs", "class": "change" }
+    { "name": "sill://status-changed", "type": "StatusChanged", "file": "crates/sill-core/src/status.rs", "class": "change" },
+    { "name": "sill://update-changed", "type": "UpdateChanged", "file": "crates/sill-core/src/update.rs", "class": "change" }
   ],
   "intents": [
     { "name": "sill://run", "becomes": "Summon::Run" },
