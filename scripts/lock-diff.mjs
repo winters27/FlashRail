@@ -6,7 +6,8 @@
  * moved seven `icu_*` crates, `toml`, `yoke` and `zerovec` without a word. So
  * every (name, version) that leaves the lock must be named in
  * `scripts/lock-moves.json` with its reason; Tauri's crates, `wry`, `tao`,
- * `webview2-com*` and the `windows` crates may not move at all; an unchanged
+ * `webview2-com*` and the `windows` crates may not move at all, and a new
+ * version of one beside them is allowed only as a listed `additions` entry; an unchanged
  * (name, version) may not change its source or checksum; and a `[patch]` that
  * matched nothing, which cargo reports only as a warning while it quietly
  * builds the registry copy, fails here.
@@ -98,9 +99,12 @@ export function compare(before, after, moves) {
     if (!allowed) found.push(`${name} left the lock, and scripts/lock-moves.json does not name it`);
   }
 
+  const additions = moves.additions ?? [];
   for (const [name, one] of now) {
     if (was.has(name)) continue;
-    if (isProtected(one.name)) found.push(`${name} entered the lock; ${one.name} never moves on this plan's steps`);
+    if (!isProtected(one.name)) continue;
+    if (additions.some((entry) => entry.name === one.name && entry.to === one.version)) continue;
+    found.push(`${name} entered the lock; ${one.name} never moves on this plan's steps, and scripts/lock-moves.json lists no addition of it`);
   }
 
   if (after.patchUnused) {
@@ -157,6 +161,7 @@ export function selfTests() {
     ["an unlisted move", compare(base, lock([["serde", "1.0.1", reg, "ab"], ["windows", "0.62.2", reg, "bb"], ["sill", "0.4.8"]]), none), true],
     ["a listed move", compare(base, lock([["serde", "1.0.1", reg, "ab"], ["windows", "0.62.2", reg, "bb"], ["sill", "0.4.8"]]), { ...none, moves: [{ name: "serde", from: "1.0.0", to: "1.0.1", reason: "x" }] }), false],
     ["a protected crate added", compare(base, lock([...base.packages.map((one) => [one.name, one.version, one.source, one.checksum]), ["windows", "0.63.0", reg, "dd"]]), none), true],
+    ["a listed protected addition", compare(base, lock([...base.packages.map((one) => [one.name, one.version, one.source, one.checksum]), ["windows", "0.63.0", reg, "dd"]]), { ...none, additions: [{ name: "windows", to: "0.63.0", reason: "x" }] }), false],
     ["a protected move, even listed", compare(base, lock([["serde", "1.0.0", reg, "aa"], ["windows", "0.63.0", reg, "dd"], ["sill", "0.4.8"]]), { ...none, moves: [{ name: "windows", from: "0.62.2", to: "0.63.0", reason: "x" }] }), true],
     ["a checksum change", compare(base, lock([["serde", "1.0.0", reg, "zz"], ["windows", "0.62.2", reg, "bb"], ["sill", "0.4.8"]]), none), true],
     ["a listed rename", compare(base, lock([["serde", "1.0.0", reg, "aa"], ["windows", "0.62.2", reg, "bb"], ["sill-core", "0.4.8"]]), { ...none, renames: [{ name: "sill", from: "sill", to: "sill-core", reason: "x" }] }), false],

@@ -1,8 +1,8 @@
 {
   "roots": ["sill-native", "sill-supervisor"],
   "minimums": {
-    "sill-native": 1,
-    "sill-supervisor": 1
+    "sill-native": 419,
+    "sill-supervisor": 14
   },
   "pending": {
     "sill-core": "depends on Tauri until Tauri leaves the brain; it moves into roots then"

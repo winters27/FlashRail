@@ -3,9 +3,50 @@ name = "sill-native"
 version.workspace = true
 edition = "2021"
 license = "AGPL-3.0-only"
+description = "Sill's native front end, the GPUI program the supervisor starts"
 publish = false
 
-# Empty until S0.4 builds the native app here; a workspace member has to
-# exist for any cargo command to run.
 [lib]
 doctest = false
+
+# The app. The supervisor (crates/sill-supervisor, bin sill-native) is the program people start;
+# this one runs under it.
+[[bin]]
+name = "sill-app"
+path = "src/main.rs"
+test = false
+
+# Built and run by every `cargo test`, where it prints a skip line unless SILL_REAL_WINDOW=1, so it
+# never rots unchecked. Not `test = false` and no `required-features`: either would leave it
+# out of `cargo test --workspace` and `--all-targets`.
+[[test]]
+name = "real_window"
+path = "tests/real_window/main.rs"
+harness = false
+
+[dependencies]
+# GPUI, pinned exactly. gpui-pre and gpui-pre-windows resolve to the hash-pinned copies in
+# vendor/ through the root [patch.crates-io] (vendor/gpui.json); a caret here would let a
+# resolve move the layers above them away from the versions those copies were made for.
+gpui-kit = "=0.10.0"
+gpui-base = "=0.10.0"
+gpui-component = "=0.10.0"
+gpui-kit-assets = "=0.10.0"
+gpui-pre = "=0.3.12"
+sill-supervisor = { path = "../sill-supervisor" }
+windows = { version = "0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_DirectWrite",
+    "Win32_System_Com",
+    "Win32_System_Environment",
+    "Win32_System_Ole",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
+# Named directly for `#[implement]` in the accessibility provider, at the version the
+# `windows` crate itself uses, so the two are one type.
+windows-core = "0.62.2"
+
+[build-dependencies]
+# The resource compiler driver tauri-build used, at the version already in the lock.
+embed-resource = "=3.0.11"

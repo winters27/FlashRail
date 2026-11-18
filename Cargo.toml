@@ -41,3 +41,11 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+
+# The two GPUI crates Sill modifies, as hash-pinned copies of their published files plus the hunks
+# vendor/gpui.json records. In the same commit as sill-native's exact pins, so the lock
+# never names the registry copies; scripts/lock-diff.mjs fails on [[patch.unused]] and on either
+# crate coming from anywhere but vendor/.
+[patch.crates-io]
+gpui-pre = { path = "vendor/gpui-pre" }
+gpui-pre-windows = { path = "vendor/gpui-pre-windows" }

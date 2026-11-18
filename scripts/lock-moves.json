@@ -7,6 +7,29 @@
       "reason": "the root package becomes the workspace member crates/sill-core; its version and dependencies are unchanged"
     }
   ],
-  "moves": [],
-  "removals": []
+  "moves": [
+    { "name": "icu_collections", "from": "2.3.0", "to": "2.4.0", "reason": "gpui-pre 0.3.12 needs icu_segmenter ^2.3, which resolves to 2.4.0 and pins its icu_* siblings with ~2.4.0" },
+    { "name": "icu_locale_core", "from": "2.3.0", "to": "2.4.0", "reason": "required ^2.4.0 by icu_locale_fallback, icu_properties and icu_provider 2.4.0 (GPUI's icu_segmenter)" },
+    { "name": "icu_normalizer", "from": "2.3.0", "to": "2.4.0", "reason": "one icu_* 2.4 family with GPUI's icu_segmenter 2.4.0" },
+    { "name": "icu_normalizer_data", "from": "2.3.0", "to": "2.4.0", "reason": "required ~2.4.0 by icu_normalizer 2.4.0" },
+    { "name": "icu_properties", "from": "2.3.0", "to": "2.4.0", "reason": "required ~2.4.0 by icu_normalizer 2.4.0" },
+    { "name": "icu_properties_data", "from": "2.3.0", "to": "2.4.0", "reason": "required ~2.4.0 by icu_properties 2.4.0" },
+    { "name": "icu_provider", "from": "2.3.1", "to": "2.4.0", "reason": "required ^2.4.0 by icu_normalizer, icu_properties and icu_segmenter 2.4.0" },
+    { "name": "proc-macro-crate", "from": "2.0.2", "to": "2.0.0", "reason": "cargo's choice for glib-macros' ^2.0 once toml_datetime moves to 0.6.11 (2.0.0 takes toml_edit ^0.20.2)" },
+    { "name": "tinystr", "from": "0.8.4", "to": "0.8.5", "reason": "required ^0.8.5 by icu_locale_core 2.4.0" },
+    { "name": "toml", "from": "0.8.2", "to": "0.8.23", "reason": "required ^0.8.8 by cbindgen 0.28 (gpui-pre-apple's build dependency) and rust-i18n-support 4.2.4" },
+    { "name": "toml_datetime", "from": "0.6.3", "to": "0.6.11", "reason": "required ^0.6.11 by toml 0.8.23 and toml_edit 0.22.27" },
+    { "name": "yoke", "from": "0.8.3", "to": "0.8.4", "reason": "required ^0.8.4 by icu_collections, icu_provider and zerovec at their 2.4 and 0.11.9 versions" },
+    { "name": "yoke-derive", "from": "0.8.2", "to": "0.8.4", "reason": "required ^0.8.4 by yoke 0.8.4" },
+    { "name": "zerovec", "from": "0.11.8", "to": "0.11.9", "reason": "required ^0.11.9 by the icu_* 2.4.0 crates and tinystr 0.8.5" },
+    { "name": "zerovec-derive", "from": "0.11.6", "to": "0.11.7", "reason": "required by zerovec 0.11.9" }
+  ],
+  "removals": [],
+  "additions": [
+    { "name": "windows", "to": "0.57.0", "reason": "sysinfo 0.31.4 in GPUI's tree; windows 0.62.2, which Sill and Tauri use, is unchanged" },
+    { "name": "windows", "to": "0.58.0", "reason": "gpui-base 0.10.0 and gpui-component 0.10.0; windows 0.62.2 is unchanged" },
+    { "name": "windows-core", "to": "0.57.0", "reason": "windows 0.57.0's own core; windows-core 0.62.2 is unchanged" },
+    { "name": "windows-core", "to": "0.58.0", "reason": "windows 0.58.0's own core; windows-core 0.62.2 is unchanged" },
+    { "name": "tauri-winrt-notification", "to": "0.8.1", "reason": "notify-rust 4.18.2 under gpui-pre-linux, GPUI's Linux backend; never built for Windows, and deps-gate walks the Windows build only" }
+  ]
 }

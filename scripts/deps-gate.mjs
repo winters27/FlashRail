@@ -4,7 +4,7 @@
  * One convenient dependency is enough to pull Tauri back into a crate that is
  * meant to be free of it, and `cargo tree -i` cannot say so: it exits 101
  * both when the crate is absent and on a typo. So this walks the resolve graph
- * `cargo metadata` prints, over normal and build edges with every feature on,
+ * `cargo metadata` prints for the Windows target, over normal and build edges with every feature on,
  * from each root in `scripts/deps-gate.json`, and fails on any package named
  * `tauri` or `tauri-*` (`tauri-utils` and `tauri-macros` included, which
  * reach none of the others), `tao`, `wry` or `webview2-com*`.
@@ -123,7 +123,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   console.log(`deps-gate: ${compiler}`);
 
   const config = JSON.parse(readFileSync(join(root, "scripts", "deps-gate.json"), "utf8"));
-  const run = spawnSync("cargo", ["metadata", "--format-version", "1", "--locked", "--all-features"], {
+  // Only the edges the Windows build compiles: the lock also lists every other platform's
+  // dependencies, such as GPUI's Linux backend, which this app never builds.
+  const run = spawnSync("cargo", ["metadata", "--format-version", "1", "--locked", "--all-features", "--filter-platform", "x86_64-pc-windows-msvc"], {
     cwd: root,
     encoding: "utf8",
     maxBuffer: 512 * 1024 * 1024,
