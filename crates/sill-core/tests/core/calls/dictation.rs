@@ -2,6 +2,7 @@
 
 pub mod capture;
 pub mod engine;
+pub mod engine_update;
 pub mod history;
 pub mod models;
 pub mod panel;

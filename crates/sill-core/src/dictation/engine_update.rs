@@ -234,8 +234,8 @@ impl EngineUpdates {
 
 /// Whether dictation runs on the server Sill starts, which is the only case
 /// where the engine is Sill's business.
-fn runs_locally(app: &AppHandle) -> bool {
-    let settings = app.state::<DictationService>().settings();
+pub fn runs_locally(core: &crate::core::Core) -> bool {
+    let settings = core.dictation.settings();
     let pointed_elsewhere = settings
         .provider
         .base_url
@@ -249,9 +249,8 @@ fn runs_locally(app: &AppHandle) -> bool {
 
 /// The token the store uses, when there is one, which lifts GitHub's limit
 /// from sixty requests an hour to five thousand.
-async fn github_token(app: &AppHandle) -> Option<String> {
-    let held = app.try_state::<crate::state::PrefsState>()?.inner.clone();
-    let prefs = held.lock().await;
+pub async fn github_token(core: &crate::core::Core) -> Option<String> {
+    let prefs = core.prefs.inner.lock().await;
     prefs
         .store
         .github_token
@@ -268,7 +267,7 @@ pub async fn check(app: &AppHandle, force: bool) -> EngineStanding {
     let updates = app.state::<EngineUpdates>();
 
     let root = engine::engines_dir(crate::core::of(app));
-    if !runs_locally(app) || updates.active(app).is_none() {
+    if !runs_locally(crate::core::of(app)) || updates.active(app).is_none() {
         return updates.standing(app);
     }
     if !force && updates.known(&root).is_fresh(crate::state::now_seconds()) {
@@ -279,7 +278,7 @@ pub async fn check(app: &AppHandle, force: bool) -> EngineStanding {
         return updates.standing(app);
     };
 
-    let token = github_token(app).await;
+    let token = github_token(crate::core::of(app)).await;
     let asked = upstream::latest(&fetch::client(), token.as_deref()).await;
 
     let mut known = updates.known(&root);
@@ -484,7 +483,7 @@ pub async fn setup(app: &AppHandle, model_id: &str) -> Result<()> {
 /// build that went in.
 async fn install_first(app: &AppHandle, updates: &EngineUpdates) -> Result<Build> {
     let root = engine::engines_dir(crate::core::of(app));
-    let token = github_token(app).await;
+    let token = github_token(crate::core::of(app)).await;
 
     let mut candidates = Vec::new();
     match upstream::latest(&fetch::client(), token.as_deref()).await {

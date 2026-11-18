@@ -5502,6 +5502,8 @@
         "calls::commands::extension_updates::quiesce",
         "calls::dictation::capture::start",
         "calls::dictation::engine::probe",
+        "calls::dictation::engine_update::github_token",
+        "calls::dictation::engine_update::runs_locally",
         "calls::dictation::history::record",
         "calls::dictation::models::publish",
         "calls::dictation::panel::publish_bands",
