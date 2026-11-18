@@ -4706,7 +4706,9 @@ impl Action for RunScript {
         // launcher's own path, so the two cannot answer it differently.
         let plan = crate::scripts::plan(&script, &allowed)?;
 
+        let core = ctx.core;
         let ran = crate::shell::run(
+            &|spec, tree| core.spawn_helper_async(spec, tree),
             &crate::shell::Setup::new(script.shell, &object.target)
                 .with(&args)
                 .in_folder(&plan.directory)

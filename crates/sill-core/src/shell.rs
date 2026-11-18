@@ -36,7 +36,6 @@
 //! letting an elevated run wear the same word as one that finished.
 
 use std::path::Path;
-use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -551,7 +550,9 @@ async fn elevated(_setup: &Setup<'_>, _started: Instant) -> Result<Ran, String> 
 /// zero. What a test has to be able to assert is the line itself, and the
 /// other half of that line's safety is what is **not** on it, which is every
 /// environment value.
-fn built(setup: &Setup<'_>) -> tokio::process::Command {
+fn built(setup: &Setup<'_>) -> crate::helper::Spec {
+    use crate::helper::Io;
+
     let (shell, target, args) = (setup.shell, setup.target, setup.args);
     let (program, mut argv) = shell.invocation(target);
 
@@ -561,12 +562,12 @@ fn built(setup: &Setup<'_>) -> tokio::process::Command {
         argv.extend_from_slice(args);
     }
 
-    let mut command = tokio::process::Command::new(&program);
+    let mut command = crate::helper::Spec::new(&program);
     command
         .args(&argv)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stdin(Io::Null)
+        .stdout(Io::Piped)
+        .stderr(Io::Piped)
         .kill_on_drop(true);
 
     if let Some(dir) = setup.cwd {
@@ -586,27 +587,24 @@ fn built(setup: &Setup<'_>) -> tokio::process::Command {
      * for every other program and exactly right for cmd under `/s`, which
      * wants one already-quoted string and strips the outer pair itself.
      */
-    #[cfg(windows)]
     if shell == Shell::Cmd {
-        use std::os::windows::process::CommandExt as _;
-        command.as_std_mut().raw_arg(cmd_line(target, args));
+        command.raw_arg(cmd_line(target, args));
     }
 
-    // There is no cmd here, so this only has to compile and stay coherent.
-    #[cfg(not(windows))]
-    if shell == Shell::Cmd {
-        command.arg(target).args(args);
-    }
-
-    // tokio's Command carries this itself on Windows, so no trait is needed.
-    #[cfg(windows)]
     command.creation_flags(NO_WINDOW);
 
     command
 }
 
 /// Runs one thing and waits for it, within the limits above.
-pub async fn run(setup: &Setup<'_>, stop: &Stop) -> Result<Ran, String> {
+///
+/// Started by `start` (the core's `spawn_helper_async` in the app, which adds
+/// the session job) inside a tree job of its own.
+pub async fn run(
+    start: crate::helper::StartAsync<'_>,
+    setup: &Setup<'_>,
+    stop: &Stop,
+) -> Result<Ran, String> {
     let started = Instant::now();
     somewhere_to_run(setup.cwd)?;
 
@@ -618,14 +616,7 @@ pub async fn run(setup: &Setup<'_>, stop: &Stop) -> Result<Ran, String> {
     }
 
     let program = setup.shell.invocation(setup.target).0;
-    let mut command = built(setup);
-
-    let mut child = command.spawn().map_err(|err| {
-        // Naming the program matters: "the system cannot find the file" about
-        // an unnamed thing sends somebody looking at their own script when
-        // what is missing is python.
-        format!("{program} could not be started: {err}")
-    })?;
+    let command = built(setup);
 
     /*
      * Everything it starts dies with it.
@@ -634,14 +625,17 @@ pub async fn run(setup: &Setup<'_>, stop: &Stop) -> Result<Ran, String> {
      * version of this proved it: a deadline fired on time and the call still
      * took thirty seconds, because the grandchild was alive and holding the
      * pipe. A job object is the kernel answering the question properly, and
-     * `whisper-server` already needed the same guarantee.
+     * `whisper-server` already needed the same guarantee. The script is
+     * created inside it.
      */
     let job = crate::job::Job::new();
 
-    #[cfg(windows)]
-    if let (Some(job), Some(handle)) = (job.as_ref(), child.raw_handle()) {
-        job.adopt_raw(handle);
-    }
+    let mut child = start(&command, job.as_ref()).map_err(|err| {
+        // Naming the program matters: "the system cannot find the file" about
+        // an unnamed thing sends somebody looking at their own script when
+        // what is missing is python.
+        format!("{program} could not be started: {err}")
+    })?;
 
     let out = child.stdout.take().ok_or("no stdout")?;
     let err = child.stderr.take().ok_or("no stderr")?;
@@ -668,7 +662,8 @@ pub async fn run(setup: &Setup<'_>, stop: &Stop) -> Result<Ran, String> {
 
     let (ended, code) = tokio::select! {
         status = child.wait() => match status {
-            Ok(status) => (Ended::Finished, status.code()),
+            // The exit code as std reads it on Windows: the 32 bits, signed.
+            Ok(status) => (Ended::Finished, Some(status.code() as i32)),
             Err(err) => return Err(format!("waiting for {program} failed: {err}")),
         },
         _ = tokio::time::sleep(setup.timeout) => {
@@ -714,6 +709,14 @@ mod tests {
 
     fn quick() -> Duration {
         Duration::from_secs(10)
+    }
+
+    /// The runner with no supervisor around it, as these tests have none.
+    async fn run(setup: &Setup<'_>, stop: &Stop) -> Result<Ran, String> {
+        let alone = |spec: &crate::helper::Spec, tree: Option<&crate::job::Job>| {
+            crate::helper::spawn_helper_async(None, tree, spec)
+        };
+        super::run(&alone, setup, stop).await
     }
 
     /**
@@ -809,14 +812,17 @@ mod tests {
     mod what_the_command_is_built_as {
         use super::*;
 
+        /// The program and every argument after it, the raw one last, as the
+        /// command line carries them.
         fn parts(setup: &Setup<'_>) -> (String, Vec<String>) {
             let command = built(setup);
-            let inner = command.as_std();
 
             (
-                inner.get_program().to_string_lossy().to_string(),
-                inner
-                    .get_args()
+                command.program().to_string_lossy().to_string(),
+                command
+                    .arguments()
+                    .iter()
+                    .chain(command.raw_arguments())
                     .map(|one| one.to_string_lossy().to_string())
                     .collect(),
             )
@@ -824,12 +830,12 @@ mod tests {
 
         fn variables(setup: &Setup<'_>) -> Vec<(String, String)> {
             built(setup)
-                .as_std()
-                .get_envs()
+                .environment()
+                .iter()
                 .map(|(name, value)| {
                     (
                         name.to_string_lossy().to_string(),
-                        value.unwrap_or_default().to_string_lossy().to_string(),
+                        value.clone().unwrap_or_default().to_string_lossy().to_string(),
                     )
                 })
                 .collect()
@@ -901,7 +907,7 @@ mod tests {
             let setup = Setup::new(Shell::Cmd, "go.bat").in_folder(folder);
 
             assert_eq!(
-                built(&setup).as_std().get_current_dir(),
+                built(&setup).dir(),
                 Some(Path::new(r"C:\a folder\")),
             );
 

@@ -142,9 +142,11 @@ pub(crate) async fn run_script(
 
     let running = job.clone();
     let title = script.title.clone();
+    let core = crate::core::of(&app);
 
     tauri::async_runtime::spawn(async move {
         let ran = crate::shell::run(
+            &|spec, tree| core.spawn_helper_async(spec, tree),
             &crate::shell::Setup::new(script.shell, &path)
                 .with(&args)
                 .in_folder(&plan.directory)

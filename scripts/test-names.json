@@ -5513,6 +5513,7 @@
         "calls::host_bridge::write",
         "calls::selection::finish",
         "calls::selection::take",
+        "calls::shell::run",
         "calls::state::remember_destination",
         "calls::status::refresh",
         "calls::status::report",
