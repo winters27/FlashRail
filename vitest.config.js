@@ -31,7 +31,7 @@ export default defineConfig({
         test: {
           name: "logic",
           include: ["src/**/*.test.ts"],
-          // verbs.test.ts reads src-tauri/src/ai/tools.rs, which C1 moves. The
+          // verbs.test.ts reads src-tauri/src/ai/tools.rs, which moved to the brain. The
           // TS-to-Rust tool check stays in verify:source; the cross-read is
           // recorded as retired in scripts/frozen-reads.json.
           exclude: ["src/**/*.svelte.test.ts", "src/lib/chat/verbs.test.ts"],

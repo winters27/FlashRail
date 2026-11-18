@@ -376,7 +376,7 @@ const text = [
   ...embedded,
 ].join("\n");
 
-if (!existsSync(APACHE_FROM)) fail(`${APACHE_FROM} is missing (vendored at S0.3)`);
+if (!existsSync(APACHE_FROM)) fail(`${APACHE_FROM} is missing (scripts/vendor-gpui.mjs writes it)`);
 const apache = existsSync(APACHE_FROM) ? readFileSync(APACHE_FROM, "utf8").replace(/\r\n/g, "\n") : "";
 if (apache && !/Apache License\s+Version 2\.0, January 2004/.test(apache)) fail(`${APACHE_FROM} is not the Apache License 2.0`);
 

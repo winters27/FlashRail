@@ -12,7 +12,7 @@
  *   node scripts/find-fxc.mjs --compile    compiles every entry point GPUI's build.rs compiles,
  *                                          with the same arguments, into a temporary folder
  *   node scripts/find-fxc.mjs --github-env appends GPUI_FXC_PATH=<path> to $GITHUB_ENV (for the
- *                                          release workflow, from SHIP)
+ *                                          release workflow, once it builds the native app)
  */
 import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";

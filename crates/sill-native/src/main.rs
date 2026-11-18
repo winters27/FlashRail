@@ -9,13 +9,14 @@ use sill_supervisor::{code, flags, program, self_exit};
 fn main() {
     let first = std::env::args_os().nth(1);
     if std::env::args_os().skip(1).any(|a| a == "--mcp") {
-        // The MCP bridge lives in the brain, which joins this program at L1.1. Refused rather than
+        // The MCP bridge lives in the brain, which this program does not hold yet. Refused rather than
         // handed to the supervisor, whose own --mcp starts this program again: that would loop.
         eprintln!("Sill: --mcp is not answered by this build yet");
         self_exit(code::REFUSED);
     }
     if first.as_deref() == Some(std::ffi::OsStr::new(flags::APP)) {
-        // The pipes and the job the supervisor passes after --app are read from L1.1 (link.rs).
+        // The pipes and the job the supervisor passes after --app are not read yet: nothing here
+        // speaks the link to the supervisor.
         match sill_native::run() {
             Ok(()) => self_exit(code::QUIT),
             Err(e) => {

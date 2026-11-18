@@ -265,7 +265,7 @@ function metadata(cwd, extra) {
   });
 }
 
-/** No two workspace binaries share a name, and none is called `sill` before SHIP. */
+/** No two workspace binaries share a name, and none is called `sill` before the release rename. */
 export function binaries(meta) {
   const found = [];
   const seen = new Map();
@@ -275,7 +275,7 @@ export function binaries(meta) {
     for (const target of pkg.targets) {
       if (!target.kind.includes("bin")) continue;
       if (target.name === "sill") {
-        found.push(problem(where, null, "builds a binary named sill, v0.4.8's name, which the supervisor takes only at SHIP"));
+        found.push(problem(where, null, "builds a binary named sill, v0.4.8's name, which the supervisor takes only when the native app is renamed for release"));
       }
       if (seen.has(target.name)) {
         found.push(
@@ -416,8 +416,8 @@ const TEST_ONLY = new Set([
   "crates/sill-core/src/suite/real_tasks.rs",
 ]);
 /**
- * Sites a later step converts, each `{ file, rule, until }` with `rule` "exit"
- * or "current_exe". Empty until C1 moves the brain in with the sites it names.
+ * Sites still to be converted, each `{ file, rule, until }` with `rule` "exit"
+ * or "current_exe". Empty: the brain moved in with none.
  */
 export const NATIVE_PENDING = [];
 
@@ -464,10 +464,10 @@ export function nativeSource(files) {
 /*
  * Every path a script names inside the frozen trees is listed.
  *
- * `src-tauri` and `src` are frozen at v0.4.8 and C1 moves most of what they
- * hold. A script reading a moved file reads nothing, and the rules that guard
+ * `src-tauri` and `src` are frozen at v0.4.8, and what they hold moves out of
+ * them. A script reading a moved file reads nothing, and the rules that guard
  * a missing file with `existsSync` would switch off without a word, so the
- * list is what C1's audit starts from.
+ * list is where an audit of each move starts.
  */
 export function frozenMentions(files) {
   const out = new Map();

@@ -120,7 +120,7 @@ fn fonts(out_dir: &Path) {
         "npm run fonts",
         required,
     );
-    // Inter's Latin subset only, until L1 maps `appearance.font`.
+    // Inter's Latin subset only, until the app maps `appearance.font`.
     mask_font(
         &root.join("node_modules/@fontsource-variable/inter/files/inter-latin-wght-normal.woff2"),
         &out_dir.join("inter.woff2.masked"),

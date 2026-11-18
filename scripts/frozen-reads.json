@@ -214,7 +214,7 @@
     {
       "file": "src/lib/chat/verbs.test.ts",
       "path": "src-tauri/src/ai/tools.rs",
-      "reason": "vitest leaves this test out by name from S0.2, because C1 moves the Rust catalogue it reads; the TS-to-Rust tool check stays in verify:source"
+      "reason": "vitest leaves this test out by name, because the Rust catalogue it reads moved to the brain; the TS-to-Rust tool check stays in verify:source"
     }
   ],
   "crateReads": [

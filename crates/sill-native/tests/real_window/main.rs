@@ -4,7 +4,7 @@
 //! passes, so a type error here still turns `npm run verify` red without a window ever
 //! opening on a build agent. `npm run verify:native-real` runs it with `SILL_REAL_WINDOW=1`.
 //! `--list` and `--list --ignored` answer in libtest's format, which `scripts/test-names.mjs`
-//! reads. The cases arrive from L1.1.
+//! reads. It holds no cases yet.
 
 /// Every case: its name as `--list` prints it, and its body, which panics to fail.
 const CASES: &[(&str, fn())] = &[];

@@ -1,9 +1,9 @@
 //! Sill's native front end: the GPUI program the supervisor starts with `--app`.
 //!
-//! At this stage it is the skeleton S0.4 proves: the main thread put in the single-threaded
-//! apartment, GPUI on it, the interface fonts registered, the theme's background made clear, and
-//! one hidden window titled "Sill", the shell the launcher will draw into. The brain, the link to
-//! the supervisor and every view arrive from L1.1.
+//! At this stage it is a skeleton: the main thread put in the single-threaded apartment, GPUI on
+//! it, the interface fonts registered, the theme's background made clear, and one hidden window
+//! titled "Sill", the shell the launcher will draw into. The brain, the link to the supervisor and
+//! every view are not here yet.
 
 pub mod fonts;
 pub mod launch;
@@ -90,7 +90,7 @@ pub fn run() -> Result<(), StartError> {
 
 /// The theme the launcher draws with at this stage: Satoshi when it loaded, and a clear background,
 /// because gpui-component's root paints the theme's background under the view and the launcher's
-/// backdrop (L1.1) has to show through it.
+/// backdrop has to show through it.
 fn dress(cx: &mut App, satoshi: bool) {
     let theme = gpui_kit::component::Theme::global_mut(cx);
     if satoshi {
@@ -100,7 +100,7 @@ fn dress(cx: &mut App, satoshi: bool) {
 }
 
 /// The window the launcher will draw into: a borderless tool window, clear, hidden, unfocused,
-/// titled "Sill". Size and place are L1.1's; this is the spike's launcher size, centred.
+/// titled "Sill". The size is the spike's launcher size, centred, until the launcher sets its own.
 pub fn launcher_options(cx: &App) -> WindowOptions {
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
@@ -131,7 +131,7 @@ fn open_launcher(cx: &mut App) -> Result<(), StartError> {
         .map_err(|e| StartError::Window(e.to_string()))
 }
 
-/// The launcher's view until L1.2 gives it content: nothing drawn.
+/// The launcher's view until it has content: nothing drawn.
 pub struct LauncherShell;
 
 impl Render for LauncherShell {

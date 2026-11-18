@@ -1,5 +1,5 @@
-//! A stand-in for `sill-app.exe`, for `tests/lifecycle.rs` only. It speaks the frames like
-//! the real app (L1.1) and, on command, ends in every way the supervisor must survive. Tests copy it
+//! A stand-in for `sill-app.exe`, for `tests/lifecycle.rs` only. It speaks the frames as the
+//! real app is to and, on command, ends in every way the supervisor must survive. Tests copy it
 //! into a per-case folder as `sill-app.exe` and steer it with `SILL_FAKE_*` variables, which
 //! pass through the supervisor because a spawned app inherits its environment.
 //!

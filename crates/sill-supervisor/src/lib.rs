@@ -30,14 +30,15 @@ use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
 /// The identifier v0.4.8 uses. The single-instance names are built from it, so a v0.4.8 peer and a
 /// native peer find each other.
 pub const IDENTIFIER: &str = "app.winters.sill";
-/// The supervisor's file name: the one program Sill is to the outside. `sill.exe` from SHIP.
+/// The supervisor's file name: the one program Sill is to the outside. `sill.exe` once the native
+/// app is renamed for release.
 pub const PROGRAM_FILE: &str = "sill-native.exe";
 /// The app's file name. Named only inside this crate and in `crates/sill-native/Cargo.toml`.
 pub const APP_PROGRAM_FILE: &str = "sill-app.exe";
 /// Both exes carry this; the app refuses a `Hello` that carries another one.
 pub const BUILD: &str = env!("SILL_BUILD_ID");
 /// How long a quit may take: the orphan wait, the stop path's wait and the app's
-/// watchdog. 10 s until L1.1 measures the quit.
+/// watchdog. 10 s until the real app's quit is measured.
 pub const QUIT_BOUND: Duration = Duration::from_secs(10);
 /// How long a peer waits while the mutex is held and no window answers, counted only between its
 /// sends. An answer of 2 (the supervisor is closing) starts it again from zero.

@@ -29,8 +29,8 @@ concurrency:
 jobs:
   verify:
     runs-on: windows-latest
-    # 120 while S0's two measuring pushes record a cold build; the commit after
-    # S0.4's push sets it from the measured cold time plus half.
+    # 120 until a cold build of the workspace has been timed on CI; then it is
+    # the measured cold time plus half.
     timeout-minutes: 120
     steps:
       # The whole history, so lock-diff can judge every lock change since the
