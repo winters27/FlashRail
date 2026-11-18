@@ -121,6 +121,10 @@ pub struct Core {
     pub frozen: crate::commands::system::Frozen,
     /// Whoever is waiting for the capture overlay to hand a rectangle back.
     pub choosing: crate::commands::system::Choosing,
+    /// The picture the markup window is working on.
+    pub marking: crate::commands::system::Marking,
+    /// The picture the pin window is showing.
+    pub pinning: crate::commands::system::Pinning,
     /// Set once by the app at start; absent where no supervisor runs.
     session_job: OnceLock<SessionJob>,
     started: AtomicBool,
@@ -224,6 +228,8 @@ impl Core {
             privacy,
             frozen: crate::commands::system::Frozen::default(),
             choosing: crate::commands::system::Choosing::default(),
+            marking: crate::commands::system::Marking::default(),
+            pinning: crate::commands::system::Pinning::default(),
             session_job: OnceLock::new(),
             started: AtomicBool::new(false),
             stopping: AtomicBool::new(false),

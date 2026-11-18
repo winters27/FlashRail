@@ -99,6 +99,8 @@ pub trait Platform: Send + Sync {
     fn set_clipboard_text(&self, text: &str) -> Result<(), PlatformError>;
     /// Puts formatted text on the clipboard, with the plain text beside it.
     fn set_clipboard_html(&self, html: &str, plain: &str) -> Result<(), PlatformError>;
+    /// Puts a picture on the clipboard in place of whatever was there.
+    fn set_clipboard_image(&self, image: &ClipboardImage) -> Result<(), PlatformError>;
     /// Empties the clipboard.
     fn clear_clipboard(&self) -> Result<(), PlatformError>;
     /// The clipboard's change count, which rises with every change by anybody.
@@ -198,6 +200,7 @@ pub enum PlatformCall {
     WriteRunApproved(Vec<u8>),
     SetClipboardText(String),
     SetClipboardHtml { html: String, plain: String },
+    SetClipboardImage(ClipboardImage),
     ClearClipboard,
     /// A wait for clipboard changes began.
     WatchClipboard,
@@ -509,6 +512,15 @@ impl Platform for FakePlatform {
             plain: plain.to_string(),
         });
         self.change_clipboard(Some(plain.to_string()), Some(html.to_string()));
+        Ok(())
+    }
+
+    fn set_clipboard_image(&self, image: &ClipboardImage) -> Result<(), PlatformError> {
+        self.record(PlatformCall::SetClipboardImage(image.clone()));
+        self.replace_clipboard(FakeClipboard {
+            image: Some(image.clone()),
+            ..FakeClipboard::default()
+        });
         Ok(())
     }
 

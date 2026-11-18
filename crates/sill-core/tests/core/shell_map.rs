@@ -371,3 +371,144 @@ fn the_overlay_is_put_away_and_the_launcher_refocused() {
     assert!(core.dismiss_on_blur.dismisses());
     assert!(core.frozen.0.lock().unwrap().is_none());
 }
+
+/// A 3 by 2 picture as a PNG.
+fn a_png() -> Vec<u8> {
+    sill_core::capture::Shot {
+        pixels: [0, 0, 0, 255].repeat(6),
+        width: 3,
+        height: 2,
+    }
+    .to_png()
+    .expect("a PNG")
+}
+
+fn as_data_uri(png: &[u8]) -> String {
+    use base64::Engine;
+    format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(png)
+    )
+}
+
+/// A picture from the history opens in the editor with the launcher put away
+/// first; a presenter that cannot draw the editor is asked before anything else.
+#[test]
+fn a_history_picture_opens_the_editor_after_the_launcher_goes() {
+    use sill_core::clipboard::kind::Kind;
+    use sill_core::clipboard::store::Recording;
+
+    let (_temp, built) = built();
+    let core = built.core;
+    let store = core.clipboard_history.as_ref().expect("the history opens").store();
+    let id = store
+        .record(Recording {
+            hash: "picture",
+            kind: Kind::Image,
+            text: "",
+            html: None,
+            app: None,
+            app_path: None,
+            bytes: 0,
+            now: 1_700_000_000,
+        })
+        .expect("a row");
+    store.put_blob(id, &a_png()).expect("its picture");
+    drop(store);
+
+    assert_eq!(
+        sill_core::commands::system::mark_up(core, id),
+        Err("the Markup window is not drawn natively yet".to_string())
+    );
+    assert_eq!(built.shell.calls(), vec![Call::CanOpen(Window::Markup)]);
+    assert!(core.marking.0.lock().unwrap().is_none());
+
+    built.shell.clear();
+    built.shell.draws(Window::Markup);
+    sill_core::commands::system::mark_up(core, id).expect("drawn");
+    assert_eq!(
+        built.shell.calls(),
+        vec![
+            Call::CanOpen(Window::Markup),
+            Call::Dismiss(Dismiss::Restore),
+            Call::Open(Window::Markup, "markup".to_string()),
+        ]
+    );
+    assert_eq!(core.marking.0.lock().unwrap().clone(), Some(a_png()));
+}
+
+/// Finishing and cancelling both put the editor away and keep nothing of the picture.
+#[test]
+fn the_editor_is_put_away_when_finished_or_cancelled() {
+    let (_temp, built) = built();
+    let core = built.core;
+
+    *core.marking.0.lock().unwrap() = Some(a_png());
+    let said = sill_core::commands::system::finish_marking(core, &as_data_uri(&a_png()));
+    assert_eq!(said, Ok("Copied a marked-up 3x2 picture".to_string()));
+    assert_eq!(built.shell.calls(), vec![Call::PutAway(Window::Markup)]);
+    assert!(core.marking.0.lock().unwrap().is_none());
+
+    built.shell.clear();
+    *core.marking.0.lock().unwrap() = Some(a_png());
+    sill_core::commands::system::cancel_marking(core);
+    assert_eq!(built.shell.calls(), vec![Call::PutAway(Window::Markup)]);
+    assert!(core.marking.0.lock().unwrap().is_none());
+}
+
+/// A pin opens on its picture and is sized from it at a bounded scale, and
+/// closing it puts it away; one that cannot be drawn keeps nothing.
+#[test]
+fn a_pin_opens_on_its_picture_and_is_put_away() {
+    use sill_core::commands::system::PinFit;
+
+    let (_temp, built) = built();
+    let core = built.core;
+    let picture = as_data_uri(&a_png());
+
+    assert_eq!(
+        sill_core::commands::system::pin(core, &picture),
+        Err("could not show the pin: the Pin window is not drawn natively yet".to_string())
+    );
+    assert!(core.pinning.0.lock().unwrap().is_none());
+
+    built.shell.draws(Window::Pin);
+    sill_core::commands::system::pin(core, &picture).expect("drawn");
+    let fit = |scale| sill_core::commands::system::fit_pin(core, scale).expect("a pin");
+    assert_eq!(fit(1.0), PinFit { scale: 1.0, width: 3, height: 2 });
+    assert_eq!(fit(1.5), PinFit { scale: 1.5, width: 5, height: 3 });
+    assert_eq!(fit(9.0), PinFit { scale: 2.0, width: 6, height: 4 });
+    assert_eq!(fit(0.0), PinFit { scale: 0.25, width: 1, height: 1 });
+
+    sill_core::commands::system::unpin(core);
+    assert_eq!(
+        built.shell.calls(),
+        vec![
+            Call::Open(Window::Pin, "pin".to_string()),
+            Call::Open(Window::Pin, "pin".to_string()),
+            Call::PutAway(Window::Pin),
+        ]
+    );
+    assert_eq!(
+        sill_core::commands::system::fit_pin(core, 1.0),
+        Err("there is no pin".to_string())
+    );
+}
+
+/// Confetti opens over the launcher's screen and is put away once it has fallen.
+#[test]
+fn confetti_opens_and_is_put_away_once_fallen() {
+    let (_temp, built) = built();
+    built.shell.draws(Window::Confetti);
+
+    sill_core::commands::system::confetti(built.core).expect("drawn");
+    sill_core::commands::system::confetti_fallen(built.core);
+    assert_eq!(
+        built.shell.calls(),
+        vec![
+            Call::LauncherHwnd,
+            Call::Open(Window::Confetti, "confetti".to_string()),
+            Call::PutAway(Window::Confetti),
+        ]
+    );
+}

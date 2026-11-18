@@ -35,6 +35,9 @@
     { "name": "sill://hidden", "becomes": "the presenter's own: whatever hides a window knows it did" },
     { "name": "sill://settings-section", "becomes": "the route of Shell::open(Window::Settings)" },
     { "name": "sill://note", "becomes": "the route of Shell::open(Window::Note)" },
+    { "name": "sill://markup", "becomes": "Shell::open(Window::Markup), which an open editor takes as reading its picture again" },
+    { "name": "sill://pin", "becomes": "Shell::open(Window::Pin), which an open pin takes as reading its picture again" },
+    { "name": "sill://confetti", "becomes": "Shell::open(Window::Confetti): the confetti falls as it opens" },
     { "name": "snippets:expand", "becomes": "a direct call into the core" }
   ]
 }

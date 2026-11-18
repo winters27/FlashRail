@@ -77,7 +77,7 @@ pub fn ensure(app: &AppHandle, label: &str) -> Result<WebviewWindow, String> {
                     if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                         api.prevent_close();
                         hide(&app, "markup");
-                        crate::commands::system::forget_marking(&app);
+                        crate::commands::system::forget_marking(crate::core::of(&app));
                     }
                 });
                 window

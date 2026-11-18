@@ -72,6 +72,77 @@ fn forget_choice() {
     assert_eq!(sill_core::commands::system::overlay_purpose(core), Purpose::Copy);
 }
 
+/// Two pixels of blue 10, green 20, red 30, with no alpha.
+fn two_pixels() -> sill_core::capture::Shot {
+    sill_core::capture::Shot {
+        pixels: [10, 20, 30, 0].repeat(2),
+        width: 2,
+        height: 1,
+    }
+}
+
+/// A picture always reaches the clipboard, opaque and red first; the editor
+/// opens on it when the setting says so and a presenter can draw it, and
+/// otherwise nothing of it is kept.
+#[test]
+fn after_capture() {
+    use sill_core::platform::{ClipboardImage, PlatformCall};
+
+    let copied = PlatformCall::SetClipboardImage(ClipboardImage {
+        width: 2,
+        height: 1,
+        rgba: [30, 20, 10, 255].repeat(2),
+    });
+
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let core = built.core;
+    let after = |shot| {
+        core.threads
+            .handle()
+            .block_on(sill_core::commands::system::after_capture(core, shot))
+    };
+
+    after(two_pixels()).expect("copied, with nothing to edit it in");
+    assert_eq!(built.platform.calls(), vec![copied.clone()]);
+    assert_eq!(built.shell.calls(), vec![Call::Open(Window::Markup, "markup".to_string())]);
+    assert!(core.marking.0.lock().unwrap().is_none(), "no editor, so nothing is held for one");
+
+    built.shell.draws(Window::Markup);
+    after(two_pixels()).expect("copied and opened");
+    let held = core.marking.0.lock().unwrap().clone().expect("held for the editor");
+    let (_, width, height) = sill_core::ocr::bgra_from_png(&held).expect("a PNG");
+    assert_eq!((width, height), (2, 1));
+
+    let copying = crate::support::data_dir();
+    std::fs::write(
+        copying.path().join("preferences.json"),
+        r#"{ "screenshot": { "after": "copy" } }"#,
+    )
+    .expect("the preferences");
+    let only = core_in(copying.path());
+    only.shell.draws(Window::Markup);
+    only.core
+        .threads
+        .handle()
+        .block_on(sill_core::commands::system::after_capture(only.core, two_pixels()))
+        .expect("copied");
+    assert_eq!(only.platform.calls(), vec![copied]);
+    assert!(only.shell.calls().is_empty(), "the editor is not asked for");
+    assert!(only.core.marking.0.lock().unwrap().is_none());
+}
+
+/// The picture held for the editor is dropped.
+#[test]
+fn forget_marking() {
+    let temp = crate::support::data_dir();
+    let core = core_in(temp.path()).core;
+    *core.marking.0.lock().unwrap() = Some(vec![1, 2, 3]);
+
+    sill_core::commands::system::forget_marking(core);
+    assert!(core.marking.0.lock().unwrap().is_none());
+}
+
 /// The overlay goes up for the purpose and the rectangle handed back is the
 /// answer; a presenter that cannot draw it leaves nobody waiting.
 #[test]

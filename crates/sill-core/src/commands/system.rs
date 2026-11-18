@@ -2,7 +2,7 @@
 
 use crate::reload_index;
 
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Manager, State};
 
 use crate::registry::Frecency;
 use crate::state::{data_dir, RegistryState};
@@ -340,7 +340,7 @@ pub(crate) async fn capture_window(app: AppHandle, id: isize) -> Result<String, 
         found.title
     };
 
-    after_capture(&app, shot).await?;
+    after_capture(core, shot).await?;
     Ok(format!("Copied {named}, {size}"))
 }
 
@@ -365,7 +365,7 @@ pub(crate) async fn capture_display(app: AppHandle, index: usize) -> Result<Stri
     .map_err(|err| format!("the capture failed: {err}"))??;
 
     let size = format!("{}x{}", shot.width, shot.height);
-    after_capture(&app, shot).await?;
+    after_capture(core, shot).await?;
 
     Ok(format!("Copied display {}, {size}", index + 1))
 }
@@ -597,7 +597,7 @@ pub(crate) async fn capture_area(
     };
 
     let size = format!("{}x{}", shot.width, shot.height);
-    after_capture(&app, shot).await?;
+    after_capture(core, shot).await?;
 
     Ok(format!("Copied a {size} picture"))
 }
@@ -619,7 +619,7 @@ pub(crate) async fn capture_screen(app: AppHandle) -> Result<String, String> {
     .map_err(|err| format!("the capture failed: {err}"))??;
 
     let size = format!("{}x{}", shot.width, shot.height);
-    after_capture(&app, shot).await?;
+    after_capture(core, shot).await?;
 
     Ok(format!("Copied a {size} picture"))
 }
@@ -631,43 +631,32 @@ pub(crate) async fn capture_screen(app: AppHandle) -> Result<String, String> {
 /// a setting, because somebody who marks up most of what they take should not
 /// have to ask for it every time, and somebody who never does should not have
 /// a window appear.
-async fn after_capture(app: &AppHandle, shot: crate::capture::Shot) -> Result<(), String> {
+///
+/// The editor reads its picture once it is up (`markup_image`), so the picture
+/// is in place before it is asked for; a presenter that cannot draw it leaves
+/// the picture on the clipboard and drops the copy held for the editor.
+pub async fn after_capture(
+    core: &'static crate::core::Core,
+    shot: crate::capture::Shot,
+) -> Result<(), String> {
     let png = shot.to_png()?;
-    put_image_on_clipboard(app, shot)?;
+    put_image_on_clipboard(core, shot)?;
 
-    let wanted = {
-        let prefs = app.state::<crate::state::PrefsState>();
-        let held = prefs.inner.lock().await;
-        held.screenshot.after
-    };
+    let wanted = core.prefs.inner.lock().await.screenshot.after;
 
     if wanted == crate::preferences::AfterCapture::Edit {
         // Straight from the picture rather than back out of the clipboard: the
         // history writes on its own thread and reading it back would be a race
         // with a listener.
-        {
-            let pending = app.state::<Marking>();
-            let mut held = pending
-                .0
-                .lock()
-                .map_err(|_| "markup slot poisoned".to_string())?;
-            *held = Some(png);
-        }
+        *core
+            .marking
+            .0
+            .lock()
+            .map_err(|_| "markup slot poisoned".to_string())? = Some(png);
 
-        if let Ok(window) = crate::lazy_windows::ensure(&app, "markup") {
-            let _ = window.emit("sill://markup", ());
-            crate::sleep::wake(&window);
-            let _ = window.show();
-            let _ = window.set_focus();
-
-            #[cfg(windows)]
-            if let Ok(handle) = window.hwnd() {
-                let took = crate::summon::force_foreground(windows::Win32::Foundation::HWND(
-                    handle.0 as *mut core::ffi::c_void,
-                ));
-
-                crate::summon::report_capture_focus(crate::core::of(&app), took);
-            }
+        if let Err(refused) = core.shell.open(crate::presenter::Window::Markup, "markup") {
+            forget_marking(core);
+            crate::say!("the picture was copied, and not opened for marking up: {refused}");
         }
     }
 
@@ -680,25 +669,25 @@ async fn after_capture(app: &AppHandle, shot: crate::capture::Shot) -> Result<()
 /// pictures, already prunes them and already knows how to show one, so a
 /// second store of screenshots would be a second thing to manage and a second
 /// place for them to pile up.
-fn put_image_on_clipboard(app: &AppHandle, shot: crate::capture::Shot) -> Result<(), String> {
-    use tauri_plugin_clipboard_manager::ClipboardExt;
-
-    // Rgba, which is what the clipboard plugin wants, and what the history
-    // stores. The same swap `to_png` does.
+fn put_image_on_clipboard(
+    core: &'static crate::core::Core,
+    shot: crate::capture::Shot,
+) -> Result<(), String> {
+    // Rgba, which is what the clipboard holds a picture as, and what the
+    // history stores. The same swap `to_png` does.
     let mut rgba = shot.pixels;
     for pixel in rgba.chunks_exact_mut(4) {
         pixel.swap(0, 2);
         pixel[3] = 255;
     }
 
-    crate::selection::traced("capture image", || {
-        app.clipboard().write_image(&tauri::image::Image::new(
-            &rgba,
-            shot.width as u32,
-            shot.height as u32,
-        ))
-    })
-    .map_err(|err| format!("could not put that picture on the clipboard: {err}"))
+    let image = crate::platform::ClipboardImage {
+        width: shot.width.max(0) as usize,
+        height: shot.height.max(0) as usize,
+        rgba,
+    };
+    crate::selection::traced("capture image", || core.platform.set_clipboard_image(&image))
+        .map_err(|err| format!("could not put that picture on the clipboard: {err}"))
 }
 
 /// The picture the markup window is currently working on.
@@ -709,14 +698,14 @@ fn put_image_on_clipboard(app: &AppHandle, shot: crate::capture::Shot) -> Result
 /// One at a time on purpose: there is one markup window, so a second request
 /// replaces the first rather than queueing behind it.
 #[derive(Default)]
-pub(crate) struct Marking(pub std::sync::Mutex<Option<Vec<u8>>>);
+pub struct Marking(pub std::sync::Mutex<Option<Vec<u8>>>);
 
 /// A pinned picture, and the size the window has to be to hold it.
 ///
 /// The size is carried rather than worked out each time it is wanted. Scaling
 /// happens a step per notch of the wheel, and decoding a whole-screen PNG for
 /// its two dimensions is thirty megabytes allocated and thrown away per notch.
-pub(crate) struct Pinned {
+pub struct Pinned {
     pub png: Vec<u8>,
     pub width: i32,
     pub height: i32,
@@ -728,7 +717,7 @@ pub(crate) struct Pinned {
 /// it, so sharing would mean the next markup replaced a picture somebody had
 /// deliberately left on their screen.
 #[derive(Default)]
-pub(crate) struct Pinning(pub std::sync::Mutex<Option<Pinned>>);
+pub struct Pinning(pub std::sync::Mutex<Option<Pinned>>);
 
 /// How small and how large a pinned picture may be scaled.
 ///
@@ -738,47 +727,41 @@ pub(crate) struct Pinning(pub std::sync::Mutex<Option<Pinned>>);
 const PIN_SCALE: std::ops::RangeInclusive<f64> = 0.25..=2.0;
 
 /// Leaves a picture floating over everything until it is closed.
-///
-/// Sized and placed here rather than in the page. The window then needs no
-/// permission to size itself, which is the whole of what `capabilities/pin.json`
-/// does not have to grant, and the arithmetic sits beside the picture's real
-/// dimensions rather than behind a round trip.
 #[tauri::command]
 pub(crate) async fn pin_shot(app: AppHandle, png: String) -> Result<(), String> {
-    let bytes = png_bytes(&png)?;
+    pin(crate::core::of(&app), &png)
+}
+
+/// Holds a picture for the pin window and asks for it.
+///
+/// The window reads its picture once it is up (`pin_image`) and takes its
+/// size from [`fit_pin`] at a scale of one, so the arithmetic sits beside the
+/// picture's real dimensions. A presenter that cannot draw the pin drops the
+/// picture again: it is a picture of somebody's screen.
+pub fn pin(core: &'static crate::core::Core, png: &str) -> Result<(), String> {
+    let bytes = png_bytes(png)?;
     // The header only. It is read before anything is shown, so a picture that
     // cannot be read fails here rather than as an empty window, and reading
     // the header rather than the frame means the pixels are never decoded on
     // this side at all: the window itself is the thing that draws them.
     let (width, height) = png_size(&bytes)?;
 
-    {
-        let pending = app.state::<Pinning>();
-        let mut held = pending
-            .0
-            .lock()
-            .map_err(|_| "pin slot poisoned".to_string())?;
-        *held = Some(Pinned {
-            png: bytes,
-            width,
-            height,
-        });
-    }
+    *core
+        .pinning
+        .0
+        .lock()
+        .map_err(|_| "pin slot poisoned".to_string())? = Some(Pinned {
+        png: bytes,
+        width,
+        height,
+    });
 
-    let window = crate::lazy_windows::ensure(&app, "pin")?;
-    let _ = window.emit("sill://pin", ());
-
-    size_pin(&window, width, height, 1.0)?;
-
-    // Woken before it is shown, for the reason `begin_capture` gives at
-    // length: a renderer made invisible does not paint and does not take
-    // input, and a window shown over one is a rectangle nothing can close.
-    crate::sleep::wake(&window);
-    window
-        .show()
-        .map_err(|err| format!("could not show the pin: {err}"))?;
-
-    Ok(())
+    core.shell
+        .open(crate::presenter::Window::Pin, "pin")
+        .map_err(|refused| {
+            forget_pin(core);
+            format!("could not show the pin: {refused}")
+        })
 }
 
 /// How big a PNG is, without decoding a pixel of it.
@@ -796,26 +779,50 @@ fn png_size(bytes: &[u8]) -> Result<(i32, i32), String> {
     Ok((info.width as i32, info.height as i32))
 }
 
-/// Makes the pin window the size of its picture, at a scale.
+/// The scale a pin is drawn at, and the size its window takes for it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PinFit {
+    /// The scale applied, which is the one asked for kept within bounds.
+    pub scale: f64,
+    /// Physical pixels, so a picture pins at one to one on the display it
+    /// came from. Logical pixels would shrink it by the scale factor on a 150%
+    /// screen, which is exactly the display somebody notices it on.
+    pub width: u32,
+    pub height: u32,
+}
+
+/// The size the pin window takes for its picture at a scale.
 ///
-/// Signed dimensions because that is what the decoder answers with, and the
-/// conversion is where a negative or a zero would otherwise become an enormous
-/// unsigned number and ask Windows for a window the size of the address space.
-fn size_pin(
-    window: &tauri::WebviewWindow,
-    width: i32,
-    height: i32,
-    scale: f64,
-) -> Result<(), String> {
+/// The two numbers are read, not the picture: this is asked once per notch
+/// of the wheel. Signed dimensions because that is what the decoder answers
+/// with, and the conversion is where a negative or a zero would otherwise
+/// become an enormous unsigned number and ask Windows for a window the size
+/// of the address space.
+pub fn fit_pin(core: &'static crate::core::Core, scale: f64) -> Result<PinFit, String> {
+    let (width, height) = core
+        .pinning
+        .0
+        .lock()
+        .map_err(|_| "pin slot poisoned".to_string())?
+        .as_ref()
+        .map(|pinned| (pinned.width, pinned.height))
+        .ok_or_else(|| "there is no pin".to_string())?;
+
     let scale = scale.clamp(*PIN_SCALE.start(), *PIN_SCALE.end());
     let sized = |side: i32| ((side.max(1) as f64) * scale).round().max(1.0) as u32;
 
-    // Physical pixels, so a picture pins at one to one on the display it came
-    // from. Logical pixels would shrink it by the scale factor on a 150%
-    // screen, which is exactly the display somebody notices it on.
-    window
-        .set_size(tauri::PhysicalSize::new(sized(width), sized(height)))
-        .map_err(|err| format!("could not size the pin: {err}"))
+    Ok(PinFit {
+        scale,
+        width: sized(width),
+        height: sized(height),
+    })
+}
+
+/// Drops the pinned picture.
+fn forget_pin(core: &'static crate::core::Core) {
+    if let Ok(mut held) = core.pinning.0.lock() {
+        *held = None;
+    }
 }
 
 /// The picture the pin window should be showing, as a data URI.
@@ -823,8 +830,8 @@ fn size_pin(
 pub(crate) async fn pin_image(app: AppHandle) -> Result<Option<String>, String> {
     use base64::Engine;
 
-    let pending = app.state::<Pinning>();
-    let held = pending
+    let held = crate::core::of(&app)
+        .pinning
         .0
         .lock()
         .map_err(|_| "pin slot poisoned".to_string())?;
@@ -840,44 +847,26 @@ pub(crate) async fn pin_image(app: AppHandle) -> Result<Option<String>, String> 
 /// Scales the pinned picture, and the window with it.
 #[tauri::command]
 pub(crate) async fn scale_pin(app: AppHandle, scale: f64) -> Result<f64, String> {
-    // The two numbers, not the picture. This runs once per notch of the wheel.
-    let (width, height) = {
-        let pending = app.state::<Pinning>();
-        let held = pending
-            .0
-            .lock()
-            .map_err(|_| "pin slot poisoned".to_string())?;
-        held.as_ref()
-            .map(|pinned| (pinned.width, pinned.height))
-            .ok_or_else(|| "there is no pin".to_string())?
-    };
-
-    let window = app
-        .get_webview_window("pin")
-        .ok_or_else(|| "there is no pin window".to_string())?;
-
-    let clamped = scale.clamp(*PIN_SCALE.start(), *PIN_SCALE.end());
-    size_pin(&window, width, height, clamped)?;
-
     // Answered rather than assumed, so the page draws at the scale that was
-    // actually applied instead of the one it asked for and was refused.
-    Ok(clamped)
+    // actually applied instead of the one it asked for and was refused. The
+    // window's size for it is whatever draws the pin's to apply.
+    fit_pin(crate::core::of(&app), scale).map(|fit| fit.scale)
 }
 
 /// Takes the pin off the screen and gives its picture back.
 #[tauri::command]
 pub(crate) async fn close_pin(app: AppHandle) -> Result<(), String> {
-    crate::lazy_windows::hide(&app, "pin");
-
-    // The same reason `forget_marking` exists: this is a picture of somebody's
-    // screen, and on this desk a whole-screen capture is a 3640x2241 PNG.
-    if let Some(pending) = app.try_state::<Pinning>() {
-        if let Ok(mut held) = pending.0.lock() {
-            *held = None;
-        }
-    }
-
+    unpin(crate::core::of(&app));
     Ok(())
+}
+
+/// Puts the pin window away and drops its picture.
+///
+/// The same reason `forget_marking` exists: this is a picture of somebody's
+/// screen, and on this desk a whole-screen capture is a 3640x2241 PNG.
+pub fn unpin(core: &'static crate::core::Core) {
+    drop(core.shell.put_away(crate::presenter::Window::Pin));
+    forget_pin(core);
 }
 
 /// The row number of the last picture copied.
@@ -896,9 +885,27 @@ pub(crate) async fn last_image_entry(app: AppHandle) -> Result<Option<i64>, Stri
 /// Opens the markup window on a picture from the clipboard history.
 #[tauri::command]
 pub(crate) async fn open_markup(app: AppHandle, entry: i64) -> Result<(), String> {
-    let clipboard = app
-        .try_state::<crate::clipboard::monitor::Clipboard>()
+    mark_up(crate::core::of(&app), entry)
+}
+
+/// Puts a picture from the clipboard history in the markup window.
+///
+/// The launcher is put away before the editor is asked for, so the focus it
+/// hands back cannot land after the editor has taken it. The picture is in
+/// place before the ask, so an editor already open swaps to the new one
+/// rather than showing the last. A presenter that cannot draw the editor is
+/// asked before anything is read or put away.
+pub fn mark_up(core: &'static crate::core::Core, entry: i64) -> Result<(), String> {
+    use crate::presenter::{NotNative, Window};
+
+    let clipboard = core
+        .clipboard_history
+        .as_ref()
         .ok_or_else(|| "clipboard history is not running".to_string())?;
+
+    if !core.shell.can_open(Window::Markup) {
+        return Err(NotNative(Window::Markup).to_string());
+    }
 
     let png = clipboard
         .store()
@@ -906,37 +913,18 @@ pub(crate) async fn open_markup(app: AppHandle, entry: i64) -> Result<(), String
         .map_err(|err| format!("could not read that entry: {err}"))?
         .ok_or_else(|| "there is no picture on that row".to_string())?;
 
-    {
-        let pending = app.state::<Marking>();
-        let mut held = pending
-            .0
-            .lock()
-            .map_err(|_| "markup slot poisoned".to_string())?;
-        *held = Some(png);
-    }
+    *core
+        .marking
+        .0
+        .lock()
+        .map_err(|_| "markup slot poisoned".to_string())? = Some(png);
 
-    let window = crate::lazy_windows::ensure(&app, "markup")?;
+    crate::dismiss_main(core);
 
-    crate::dismiss_main(crate::core::of(&app));
-
-    // Told after the picture is in place, so a window that is already open
-    // swaps to the new one rather than showing the last.
-    let _ = window.emit("sill://markup", ());
-
-    crate::sleep::wake(&window);
-    window
-        .show()
-        .map_err(|err| format!("could not show the markup window: {err}"))?;
-    let _ = window.set_focus();
-
-    #[cfg(windows)]
-    if let Ok(handle) = window.hwnd() {
-        crate::summon::force_foreground(windows::Win32::Foundation::HWND(
-            handle.0 as *mut core::ffi::c_void,
-        ));
-    }
-
-    Ok(())
+    core.shell.open(Window::Markup, "markup").map_err(|refused| {
+        forget_marking(core);
+        format!("could not show the markup window: {refused}")
+    })
 }
 
 /// The picture the markup window should be showing.
@@ -947,8 +935,8 @@ pub(crate) async fn open_markup(app: AppHandle, entry: i64) -> Result<(), String
 pub(crate) async fn markup_image(app: AppHandle) -> Result<Option<String>, String> {
     use base64::Engine;
 
-    let pending = app.state::<Marking>();
-    let held = pending
+    let held = crate::core::of(&app)
+        .marking
         .0
         .lock()
         .map_err(|_| "markup slot poisoned".to_string())?;
@@ -1133,7 +1121,13 @@ pub(crate) async fn upload_markup(app: AppHandle, png: String) -> Result<String,
 /// Takes the marked-up picture back, and puts it on the clipboard.
 #[tauri::command]
 pub(crate) async fn finish_markup(app: AppHandle, png: String) -> Result<String, String> {
-    let bytes = png_bytes(&png)?;
+    finish_marking(crate::core::of(&app), &png)
+}
+
+/// Puts the marked-up picture on the clipboard, puts the editor away and
+/// drops the picture it was holding.
+pub fn finish_marking(core: &'static crate::core::Core, png: &str) -> Result<String, String> {
+    let bytes = png_bytes(png)?;
 
     // Back through the same decode the recogniser uses, so the clipboard gets
     // real pixels rather than a file the plugin would have to parse.
@@ -1145,15 +1139,15 @@ pub(crate) async fn finish_markup(app: AppHandle, png: String) -> Result<String,
         height,
     };
 
-    put_image_on_clipboard(&app, shot)?;
+    put_image_on_clipboard(core, shot)?;
 
-    crate::lazy_windows::hide(&app, "markup");
+    drop(core.shell.put_away(crate::presenter::Window::Markup));
 
     // The same tidy-up cancelling does, and for the same reason. Only
     // cancelling did it, so finishing a markup left a full screenshot in
     // memory for the rest of the run: on this machine that is a 2560 by 1440
     // PNG, and it is a picture of somebody's screen.
-    forget_marking(&app);
+    forget_marking(core);
 
     Ok(format!("Copied a marked-up {width}x{height} picture"))
 }
@@ -1161,23 +1155,26 @@ pub(crate) async fn finish_markup(app: AppHandle, png: String) -> Result<String,
 /// Drops the picture waiting to be marked up.
 ///
 /// It is a picture of somebody's screen and nothing needs it once the window
-/// is gone. One function because both ways out of that window have to do it
+/// is gone. One function because every way out of that window has to do it
 /// and only one of them did.
-pub(crate) fn forget_marking(app: &AppHandle) {
-    if let Some(pending) = app.try_state::<Marking>() {
-        if let Ok(mut held) = pending.0.lock() {
-            *held = None;
-        }
+pub fn forget_marking(core: &'static crate::core::Core) {
+    if let Ok(mut held) = core.marking.0.lock() {
+        *held = None;
     }
 }
 
 /// Closes the markup window without keeping anything.
 #[tauri::command]
 pub(crate) async fn cancel_markup(app: AppHandle) -> Result<(), String> {
-    crate::lazy_windows::hide(&app, "markup");
-    forget_marking(&app);
-
+    cancel_marking(crate::core::of(&app));
     Ok(())
+}
+
+/// Puts the editor away and drops its picture: closing it, however it is
+/// asked for, is cancelling.
+pub fn cancel_marking(core: &'static crate::core::Core) {
+    drop(core.shell.put_away(crate::presenter::Window::Markup));
+    forget_marking(core);
 }
 
 /// Which downloaded voices are present, for the Speech settings panel.
@@ -1375,42 +1372,37 @@ fn monitor_of(_hwnd: isize) -> Option<(i32, i32, i32, i32)> {
 }
 
 /// Throws confetti over the screen the launcher is on.
-///
-/// The window is sized to that one screen in physical pixels, the way the
-/// capture overlay is sized to its own, shown, and told to start. It asks to
-/// be put away itself once every piece has fallen off the bottom.
 #[tauri::command]
 pub(crate) async fn throw_confetti(app: AppHandle) -> Result<(), String> {
-    let window = crate::lazy_windows::ensure(&app, "confetti")?;
+    confetti(crate::core::of(&app))
+}
 
-    let (left, top, width, height) = launcher_screen(crate::core::of(&app));
+/// Asks for the confetti window, which starts falling as it opens.
+///
+/// Whatever draws it covers [`launcher_screen`] in physical pixels, the way
+/// the capture overlay covers its own, and puts it away once every piece has
+/// fallen off the bottom ([`confetti_fallen`]).
+pub fn confetti(core: &'static crate::core::Core) -> Result<(), String> {
+    let (_, _, width, height) = launcher_screen(core);
     if width <= 0 || height <= 0 {
         return Err("no screens were found".to_string());
     }
 
-    window
-        .set_position(tauri::PhysicalPosition::new(left, top))
-        .map_err(|err| format!("could not place the confetti: {err}"))?;
-    window
-        .set_size(tauri::PhysicalSize::new(width as u32, height as u32))
-        .map_err(|err| format!("could not size the confetti: {err}"))?;
-
-    crate::sleep::wake(&window);
-    window
-        .show()
-        .map_err(|err| format!("could not show the confetti: {err}"))?;
-
-    // To that window and no other: `emit` reaches every window, and the
-    // launcher has no use for this.
-    app.emit_to("confetti", "sill://confetti", ())
-        .map_err(|err| format!("could not start the confetti: {err}"))
+    core.shell
+        .open(crate::presenter::Window::Confetti, "confetti")
+        .map_err(|refused| format!("could not show the confetti: {refused}"))
 }
 
 /// The confetti window putting itself away once the last piece has fallen.
 #[tauri::command]
 pub(crate) async fn finish_confetti(app: AppHandle) -> Result<(), String> {
-    crate::lazy_windows::hide(&app, "confetti");
+    confetti_fallen(crate::core::of(&app));
     Ok(())
+}
+
+/// The last piece has fallen: the confetti window is put away.
+pub fn confetti_fallen(core: &'static crate::core::Core) {
+    drop(core.shell.put_away(crate::presenter::Window::Confetti));
 }
 
 /// The cities the world clock shows, each with the name the widget's own
