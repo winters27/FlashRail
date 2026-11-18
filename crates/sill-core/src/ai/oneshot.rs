@@ -115,8 +115,7 @@ fn cli_arguments(provider: &Provider, system: &str) -> Vec<String> {
 /// chat: no session id, no MCP config, no window told anything. Text events
 /// are collected and returned once the turn is over.
 ///
-/// A helper the core starts in the session job only: it ends with Sill, and
-/// what it starts is its own to manage.
+/// Started by `claude_code::start`, as the chat's turn is.
 pub async fn through_the_cli(
     core: &'static crate::core::Core,
     binary: &Path,
@@ -125,7 +124,6 @@ pub async fn through_the_cli(
     user: &str,
 ) -> Result<String, String> {
     use super::claude_code::Event;
-    use crate::helper::{Io, Spec};
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
     // The reason is in `claude_code.rs`: a session that is not bare runs the
@@ -134,24 +132,13 @@ pub async fn through_the_cli(
     std::fs::create_dir_all(&working)
         .map_err(|err| format!("could not make a place to run from: {err}"))?;
 
-    let mut command = Spec::new(binary);
-    command
-        .args(cli_arguments(provider, system))
-        .current_dir(&working)
-        .stdin(Io::Piped)
-        .stdout(Io::Piped)
-        .stderr(Io::Null)
-        // No console window, or a black box flashes every time a key is
-        // pressed over a paragraph.
-        .creation_flags(crate::helper::CREATE_NO_WINDOW);
-
-    for (name, value) in super::claude_code::environment(provider) {
-        command.env(name, value);
-    }
-
-    let mut child = core
-        .spawn_helper_async(&command, None)
-        .map_err(|err| format!("could not start Claude Code: {err}"))?;
+    let mut child = super::claude_code::start(
+        core,
+        binary,
+        cli_arguments(provider, system),
+        &working,
+        provider,
+    )?;
 
     // The text goes in on stdin, so its length is nobody's problem and
     // nothing has to be quoted.

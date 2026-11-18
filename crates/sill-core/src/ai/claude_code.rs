@@ -396,6 +396,40 @@ pub fn environment(provider: &Provider) -> Vec<(String, String)> {
     env
 }
 
+/// Starts the binary for one turn: in `working`, with `arguments` and the
+/// provider's [`environment`], its input and output piped, no window.
+///
+/// The chat and the one-shot both start it here. A helper the core starts
+/// in the session job only: it ends with Sill, and what it starts of its own
+/// (its tools, its MCP servers) is its to manage.
+pub fn start(
+    core: &'static crate::core::Core,
+    binary: &Path,
+    arguments: Vec<String>,
+    working: &Path,
+    provider: &Provider,
+) -> Result<crate::helper::AsyncHelper, String> {
+    use crate::helper::{Io, Spec};
+
+    let mut command = Spec::new(binary);
+    command
+        .args(arguments)
+        .current_dir(working)
+        .stdin(Io::Piped)
+        .stdout(Io::Piped)
+        .stderr(Io::Null)
+        // No console window. Without this a black box flashes on screen every
+        // time somebody asks a question.
+        .creation_flags(crate::helper::CREATE_NO_WINDOW);
+
+    for (name, value) in environment(provider) {
+        command.env(name, value);
+    }
+
+    core.spawn_helper_async(&command, None)
+        .map_err(|err| format!("could not start Claude Code: {err}"))
+}
+
 /// Where the binary is, if it is anywhere.
 ///
 /// `PATH` first, then the places the two documented installers put it. Not an

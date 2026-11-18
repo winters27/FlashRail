@@ -187,7 +187,6 @@ export const MIN_FILES = {
  * the register). The count is exact.
  */
 export const PENDING = [
-  { file: "crates/sill-core/src/ai/chat.rs", rule: "command", count: 1 },
   { file: "crates/sill-core/src/dictation/engine.rs", rule: "command", count: 1 },
   { file: "crates/sill-core/src/dictation/server.rs", rule: "command", count: 2 },
   { file: "crates/sill-core/src/tts/piper.rs", rule: "command", count: 1 },

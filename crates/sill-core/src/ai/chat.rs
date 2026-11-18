@@ -1302,37 +1302,21 @@ async fn through_the_cli(
 
     let chat = app.state::<Chat>();
 
-    let mut command = tokio::process::Command::new(&binary);
-    command
-        .args(super::claude_code::arguments(
+    // The reason for the folder is in `claude_code.rs`: a session that is not
+    // bare runs the hooks and servers of wherever it starts.
+    let mut child = super::claude_code::start(
+        crate::core::of(app),
+        &binary,
+        super::claude_code::arguments(
             chat.session().as_deref(),
             Some(&provider.model)
                 .filter(|m| !m.is_empty())
                 .map(|m| m.as_str()),
             tools.as_ref().map(super::mcp::Config::path),
-        ))
-        // The reason is in `claude_code.rs`: a session that is not bare runs
-        // the hooks and servers of wherever it starts.
-        .current_dir(&working)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null());
-
-    for (name, value) in super::claude_code::environment(provider) {
-        command.env(name, value);
-    }
-
-    #[cfg(windows)]
-    {
-        // No console window. Without this a black box flashes on screen every
-        // time somebody asks a question.
-        const NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(NO_WINDOW);
-    }
-
-    let mut child = command
-        .spawn()
-        .map_err(|err| format!("could not start Claude Code: {err}"))?;
+        ),
+        &working,
+        provider,
+    )?;
 
     // The question goes in on stdin, so a long one cannot run into a
     // command-line length limit and nothing has to be quoted.
