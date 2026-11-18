@@ -190,8 +190,8 @@ pub fn available() -> bool {
 /// is an enhancement, and a launcher that refuses to search commands because a
 /// third-party indexer is missing would be worse than one that quietly offers
 /// less.
-pub fn search(query: &str, limit: usize) -> Vec<FileHit> {
-    search_with(query, limit, false, false, false)
+pub fn search(core: &'static crate::core::Core, query: &str, limit: usize) -> Vec<FileHit> {
+    search_with(core, query, limit, false, false, false)
 }
 
 /// Narrows a query to a set of folders, using Everything's own syntax.
@@ -223,6 +223,7 @@ pub fn scope(query: &str, folders: &[String]) -> String {
 
 /// A search with the user's match settings applied.
 pub fn search_with(
+    core: &'static crate::core::Core,
     query: &str,
     limit: usize,
     match_path: bool,
@@ -256,14 +257,14 @@ pub fn search_with(
         // Any answer is final, including an empty one. See
         // `search_newest_answered` for why an empty answer is not a reason to
         // ask the command-line client the same question.
-        answered_or_client(ipc::search_newest_answered(query, limit, flags), || {
-            search_via_client(query, limit, match_case, regex)
+        answered_or_client(ipc::search_newest_answered(core, query, limit, flags), || {
+            search_via_client(core, query, limit, match_case, regex)
         })
     }
 
     #[cfg(not(windows))]
     {
-        search_via_client(query, limit, match_case, regex)
+        search_via_client(core, query, limit, match_case, regex)
     }
 }
 
@@ -290,14 +291,22 @@ const CLIENT_PATIENCE: std::time::Duration = std::time::Duration::from_millis(15
 ///
 /// Reached only when Everything could not be asked directly; see
 /// `everything_ipc::search_newest_answered`.
-fn search_via_client(query: &str, limit: usize, match_case: bool, regex: bool) -> Vec<FileHit> {
-    use std::io::Read;
-
+///
+/// A helper the core starts, inside the session job, read through
+/// `wait_with_output`: a client still running at [`CLIENT_PATIENCE`] is ended
+/// and answers nothing.
+fn search_via_client(
+    core: &'static crate::core::Core,
+    query: &str,
+    limit: usize,
+    match_case: bool,
+    regex: bool,
+) -> Vec<FileHit> {
     let Some(client) = client() else {
         return Vec::new();
     };
 
-    let mut command = std::process::Command::new(client);
+    let mut command = crate::helper::Spec::new(client);
     command
         .args([
             "-n",
@@ -307,9 +316,7 @@ fn search_via_client(query: &str, limit: usize, match_case: bool, regex: bool) -
             "-p",
             "-attributes",
         ])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null());
+        .stdout(crate::helper::Io::Piped);
 
     // The same match settings the direct path applies. Matching the path is
     // already on, through `-p`.
@@ -323,37 +330,18 @@ fn search_via_client(query: &str, limit: usize, match_case: bool, regex: bool) -
 
     // A console program started from a windowed one gets a console window of
     // its own unless told otherwise, and this runs on a keystroke.
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
+    command.creation_flags(crate::helper::CREATE_NO_WINDOW);
 
-    let Ok(mut child) = command.spawn() else {
+    let Ok(said) = core
+        .spawn_helper(&command, None)
+        .map_err(std::io::Error::from)
+        .and_then(|client| client.wait_with_output(CLIENT_PATIENCE))
+    else {
         return Vec::new();
     };
-
-    // Read on a thread so the wait can be bounded, and the client killed if it
-    // runs past it, rather than left to finish on its own.
-    let stdout = child.stdout.take();
-    let (sent, answer) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        if let Some(mut out) = stdout {
-            let _ = out.read_to_end(&mut bytes);
-        }
-        let _ = sent.send(bytes);
-    });
-
-    let Ok(bytes) = answer.recv_timeout(CLIENT_PATIENCE) else {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Vec::new();
-    };
-    let _ = child.wait();
 
     // Everything's output is not guaranteed UTF-8 on every locale.
-    let text = String::from_utf8_lossy(&bytes);
+    let text = String::from_utf8_lossy(&said.stdout);
 
     text.lines().filter_map(parse_line).take(limit).collect()
 }

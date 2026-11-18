@@ -1,5 +1,28 @@
 //! File search against the real Everything instance.
 
+/// One core for the binary, built on the fakes in a folder under the target
+/// folder: a search starts its thread in a core's register.
+fn core() -> &'static sill_core::core::Core {
+    static CORE: std::sync::OnceLock<&'static sill_core::core::Core> = std::sync::OnceLock::new();
+    CORE.get_or_init(|| {
+        let data = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("files-core-{}", std::process::id()));
+        std::fs::create_dir_all(&data).expect("a data folder");
+        let paths = sill_core::paths::Paths::new(
+            data.clone(),
+            sill_core::paths::Install::Development,
+            &data,
+            &sill_core::paths::workspace_root(),
+        );
+        sill_core::core::Core::build(
+            sill_core::core::Config { paths },
+            std::sync::Arc::new(sill_core::presenter::FakeShell::new()),
+            std::sync::Arc::new(sill_core::platform::FakePlatform::new()),
+        )
+        .expect("a core builds on the fakes")
+    })
+}
+
 #[test]
 #[cfg(windows)]
 fn everything_ipc_returns_results() {
@@ -9,7 +32,7 @@ fn everything_ipc_returns_results() {
     }
 
     let start = std::time::Instant::now();
-    let hits = sill_core::everything_ipc::search("*.md", 20);
+    let hits = sill_core::everything_ipc::search(core(), "*.md", 20);
     let elapsed = start.elapsed();
 
     eprintln!("IPC returned {} hits in {:?}", hits.len(), elapsed);
@@ -48,13 +71,13 @@ fn ipc_is_faster_than_spawning_the_client() {
     }
 
     // Warm both paths first so this measures the query, not first-use setup.
-    let _ = sill_core::everything_ipc::search("*.txt", 5);
-    let _ = sill_core::files::search("*.txt", 5);
+    let _ = sill_core::everything_ipc::search(core(), "*.txt", 5);
+    let _ = sill_core::files::search(core(), "*.txt", 5);
 
     let ipc = {
         let start = std::time::Instant::now();
         for _ in 0..5 {
-            let _ = sill_core::everything_ipc::search("*.txt", 20);
+            let _ = sill_core::everything_ipc::search(core(), "*.txt", 20);
         }
         start.elapsed() / 5
     };
@@ -76,7 +99,7 @@ fn a_directory_is_marked_as_one() {
         return;
     }
 
-    let hits = sill_core::everything_ipc::search("folder:Windows", 10);
+    let hits = sill_core::everything_ipc::search(core(), "folder:Windows", 10);
     if hits.is_empty() {
         return;
     }

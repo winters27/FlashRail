@@ -381,7 +381,7 @@ pub async fn run(app: &AppHandle, name: &str, args: &Value) -> Value {
 
     match name {
         "search_sill" => search_sill(app, &text("query")).await,
-        "find_files" => find_files(&text("query")),
+        "find_files" => find_files(crate::core::of(app), &text("query")),
         "search_web" => super::searching::run(app, &text("query")).await,
         "read_file" => read_file(app, &text("path")).await,
         "list_directory" => list_directory(app, &text("path")).await,
@@ -450,7 +450,7 @@ fn kind_of(mode: &str) -> &'static str {
         .unwrap_or("result")
 }
 
-fn find_files(query: &str) -> Value {
+fn find_files(core: &'static crate::core::Core, query: &str) -> Value {
     if query.is_empty() {
         return json!({ "error": "Give it something to search for." });
     }
@@ -461,7 +461,7 @@ fn find_files(query: &str) -> Value {
         });
     }
 
-    let found: Vec<Value> = crate::files::search(query, MOST_ROWS)
+    let found: Vec<Value> = crate::files::search(core, query, MOST_ROWS)
         .into_iter()
         .map(|hit| json!({ "name": hit.name, "path": hit.path, "folder": hit.is_dir }))
         .collect();

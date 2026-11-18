@@ -5496,6 +5496,7 @@
         "calls::commands::diagnostics::gather",
         "calls::commands::extension_updates::quiesce",
         "calls::dictation::history::record",
+        "calls::everything_ipc::search_newest_answered",
         "calls::exthost::grants::allow",
         "calls::exthost::grants::allow_together",
         "calls::exthost::grants::announce",

@@ -1511,7 +1511,8 @@ pub(crate) async fn search_elsewhere(
     let (files, pages, tabs) = tokio::join!(
         async {
             let _timing = clock.timing("files");
-            matching_files(&query, files_settings, catalog, traces, &searching, token).await
+            let core = crate::core::of(&app);
+            matching_files(core, &query, files_settings, catalog, traces, &searching, token).await
         },
         async {
             let _timing = clock.timing("browser pages");
@@ -1532,6 +1533,7 @@ pub(crate) async fn search_elsewhere(
 
 /// Files matching a query, from Sill's index and from Everything.
 async fn matching_files(
+    core: &'static crate::core::Core,
     query: &str,
     settings: crate::preferences::FileSearch,
     catalog: std::sync::Arc<crate::catalog::Catalog>,
@@ -1659,6 +1661,7 @@ async fn matching_files(
     let scoped = files::scope(&query, &settings.only_in);
     let theirs = tokio::task::spawn_blocking(move || {
         files::search_with(
+            core,
             &scoped,
             wanted,
             settings.match_path,

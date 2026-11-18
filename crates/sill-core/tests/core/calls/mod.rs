@@ -14,6 +14,7 @@ pub mod apps;
 pub mod clipboard;
 pub mod commands;
 pub mod dictation;
+pub mod everything_ipc;
 pub mod exthost;
 pub mod host;
 pub mod host_bridge;

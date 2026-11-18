@@ -66,6 +66,8 @@ pub struct Core {
     pub fresh_media: crate::state::Fresh<Option<crate::media::NowPlaying>>,
     /// The terminal profiles this machine offers, from the last reading.
     pub fresh_terminals: crate::state::Fresh<Vec<crate::terminals::Profile>>,
+    /// File search through Everything: the thread that asks it, once a search has started it.
+    pub everything: crate::everything_ipc::Everything,
     /// The AI's approval cards waiting on somebody.
     pub approval: crate::ai::approval::Pending,
     /// Whether the AI turn in flight has been told to stop.
@@ -143,6 +145,7 @@ impl Core {
             fresh_volume: crate::state::Fresh::new(crate::app_volume::FRESH_FOR),
             fresh_media: crate::state::Fresh::new(crate::media::FRESH_FOR),
             fresh_terminals: crate::state::Fresh::new(crate::terminals::FRESH_FOR),
+            everything: crate::everything_ipc::Everything::new(),
             approval: crate::ai::approval::Pending::new(),
             halt: crate::ai::approval::Halt::new(),
             activity: crate::activity::Activity::default(),

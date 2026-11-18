@@ -96,16 +96,29 @@ thread_local! {
 /// arrives. See [`newest`].
 type Job = (String, usize, u32, bool, Sender<Vec<FileHit>>);
 
-/// The channel into the thread that owns the reply window.
-static QUERIES: OnceLock<Option<Sender<Job>>> = OnceLock::new();
+/// The channel into the thread that owns the reply window, held by the core.
+///
+/// Made by the first search: with Everything running, that search starts the
+/// thread in the core's register; without it, nothing is started and every
+/// later search answers nothing the same way.
+#[derive(Default)]
+pub struct Everything {
+    queries: OnceLock<Option<Sender<Job>>>,
+}
+
+impl Everything {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
 
 /// Runs a search, or returns nothing if Everything is not available.
 ///
 /// File search is an enhancement: a launcher that refused to work because a
 /// third-party indexer is missing would be worse than one that quietly offers
 /// less.
-pub fn search(query: &str, limit: usize) -> Vec<FileHit> {
-    search_with(query, limit, 0)
+pub fn search(core: &'static crate::core::Core, query: &str, limit: usize) -> Vec<FileHit> {
+    search_with(core, query, limit, 0)
 }
 
 /**
@@ -121,13 +134,23 @@ distinction is the whole point: "only the newest matters" is true of somebody
 typing and false of two unrelated callers, and the worker is shared. Two tests
 running in parallel found that immediately.
 */
-pub fn search_newest(query: &str, limit: usize, flags: u32) -> Vec<FileHit> {
-    ask(query, limit, flags, true)
+pub fn search_newest(
+    core: &'static crate::core::Core,
+    query: &str,
+    limit: usize,
+    flags: u32,
+) -> Vec<FileHit> {
+    ask(core, query, limit, flags, true)
 }
 
 /// A search with Everything's own match flags applied.
-pub fn search_with(query: &str, limit: usize, flags: u32) -> Vec<FileHit> {
-    ask(query, limit, flags, false)
+pub fn search_with(
+    core: &'static crate::core::Core,
+    query: &str,
+    limit: usize,
+    flags: u32,
+) -> Vec<FileHit> {
+    ask(core, query, limit, flags, false)
 }
 
 /**
@@ -141,22 +164,43 @@ the question: the fallback spawned Everything's command-line client once for
 every superseded keystroke and every query that matched nothing. Only an
 Everything that is not there at all is a reason to try something else.
 */
-pub fn search_newest_answered(query: &str, limit: usize, flags: u32) -> Option<Vec<FileHit>> {
-    ask_answered(query, limit, flags, true)
+pub fn search_newest_answered(
+    core: &'static crate::core::Core,
+    query: &str,
+    limit: usize,
+    flags: u32,
+) -> Option<Vec<FileHit>> {
+    ask_answered(core, query, limit, flags, true)
 }
 
-fn ask(query: &str, limit: usize, flags: u32, supersedable: bool) -> Vec<FileHit> {
-    ask_answered(query, limit, flags, supersedable).unwrap_or_default()
+fn ask(
+    core: &'static crate::core::Core,
+    query: &str,
+    limit: usize,
+    flags: u32,
+    supersedable: bool,
+) -> Vec<FileHit> {
+    ask_answered(core, query, limit, flags, supersedable).unwrap_or_default()
 }
 
-fn ask_answered(query: &str, limit: usize, flags: u32, supersedable: bool) -> Option<Vec<FileHit>> {
+fn ask_answered(
+    core: &'static crate::core::Core,
+    query: &str,
+    limit: usize,
+    flags: u32,
+    supersedable: bool,
+) -> Option<Vec<FileHit>> {
     let query = query.trim();
     if query.is_empty() {
         return Some(Vec::new());
     }
 
     // Not running: the one case a caller with a fallback should use it.
-    let sender = QUERIES.get_or_init(start_worker).as_ref()?;
+    let sender = core
+        .everything
+        .queries
+        .get_or_init(|| start_worker(core))
+        .as_ref()?;
 
     let (reply_tx, reply_rx) = mpsc::channel();
     sender
@@ -185,14 +229,24 @@ fn everything_window() -> Option<HWND> {
 }
 
 /// Starts the thread that owns the reply window, if Everything is present.
-fn start_worker() -> Option<Sender<Job>> {
+///
+/// In the core's register. A quit wakes its wait with a query nobody is owed
+/// an answer to, and the window goes with the thread.
+fn start_worker(core: &'static crate::core::Core) -> Option<Sender<Job>> {
     everything_window()?;
 
     let (tx, rx) = mpsc::channel::<Job>();
+    let wake = tx.clone();
 
-    std::thread::Builder::new()
-        .name("sill-everything".into())
-        .spawn(move || {
+    let started = core.threads.spawn(
+        "sill-everything",
+        crate::threads::Writes::No,
+        move |stop| {
+            stop.on_raise(move || {
+                let (nobody, _) = mpsc::channel();
+                let _ = wake.send((String::new(), 0, 0, true, nobody));
+            });
+
             let Some(window) = create_reply_window() else {
                 trace!("could not create the reply window");
                 return;
@@ -201,11 +255,19 @@ fn start_worker() -> Option<Sender<Job>> {
 
             while let Ok(job) = rx.recv() {
                 let (query, limit, flags, _, reply) = newest(job, &rx);
+                if stop.requested() {
+                    let _ = reply.send(Vec::new());
+                    return;
+                }
                 let hits = run_query(window, &query, limit, flags);
                 let _ = reply.send(hits);
             }
-        })
-        .ok()?;
+        },
+    );
+    if let Err(err) = started {
+        crate::say!("file search through Everything did not start: {err}");
+        return None;
+    }
 
     Some(tx)
 }
