@@ -29,6 +29,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
+import { withoutTestItems } from "./core-rules.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 
@@ -422,11 +423,6 @@ export const NATIVE_PENDING = [];
 
 /** Line comments blanked to spaces, so offsets still land and prose is not code. */
 const code = (text) => text.replace(/\/\/[^\n]*/g, (comment) => " ".repeat(comment.length));
-/** The text before the first `#[cfg(test)]`, where the unit tests begin by this repo's layout. */
-const beforeTests = (text) => {
-  const at = text.search(/^\s*#\[cfg\(test\)\]/m);
-  return at === -1 ? text : text.slice(0, at);
-};
 
 export function nativeSource(files) {
   const found = [];
@@ -436,7 +432,7 @@ export function nativeSource(files) {
     const isTest = /^crates\/[^/]+\/tests\//.test(path) || TEST_ONLY.has(path);
 
     if (path.endsWith(".rs") && /^crates\/[^/]+\/src\//.test(path) && !isTest) {
-      const body = code(beforeTests(text));
+      const body = code(withoutTestItems(text));
       for (const hit of body.matchAll(/\bstd::process::exit\b|\bprocess::exit\s*\(|\bExitProcess\b/g)) {
         if (pending(path, "exit")) continue;
         found.push(
@@ -709,6 +705,9 @@ export function selfTests() {
   expect("exits: ExitProcess", rs("crates/sill-supervisor/src/main.rs", "unsafe { ExitProcess(0) }"), true);
   expect("exits: a comment is prose", rs("crates/sill-native/src/lib.rs", "// not std::process::exit, see self_exit\nfn f() {}"), false);
   expect("exits: unit tests may", rs("crates/sill-native/src/lib.rs", "fn f() {}\n#[cfg(test)]\nmod tests { fn t() { std::process::exit(0) } }"), false);
+  expect("exits: after an early #[cfg(test)] mod;", rs("crates/sill-core/src/lib.rs", "pub mod a;\n#[cfg(test)]\nmod suite;\npub fn quit() { std::process::exit(1) }"), true);
+  expect("exits: after a test module", rs("crates/sill-core/src/lib.rs", "#[cfg(test)]\nmod tests { fn t() {} }\npub fn quit() { std::process::exit(1) }"), true);
+  expect("exits: after a test module with a brace in a string", rs("crates/sill-core/src/lib.rs", '#[cfg(test)]\nmod tests { fn t() { let s = "{"; } }\npub fn quit() { std::process::exit(1) }'), true);
   expect("own program: current_exe outside the supervisor", rs("crates/sill-native/src/main.rs", "let me = std::env::current_exe();"), true);
   expect("own program: current_exe in the supervisor", rs("crates/sill-supervisor/src/lib.rs", "let me = std::env::current_exe();"), false);
   expect(`own program: ${APP} in sill-native's source`, rs("crates/sill-native/src/main.rs", `// starts ${APP}.exe`), true);

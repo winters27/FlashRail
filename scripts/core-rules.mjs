@@ -116,16 +116,45 @@ export function code(text) {
   return out.join("");
 }
 
+
 /**
- * The text before the first `#[cfg(test)]` module, where this repository's unit tests begin.
+ * Every `#[cfg(test)]` (or `#[cfg(all(test, ...))]`) item blanked to spaces, and the rest of the file kept:
+ * the attribute, any attributes after it, and the item to its `;` (`mod
+ * suite;`) or to the brace that closes its first `{`. Braces, brackets and
+ * semicolons are read outside strings and comments, from `code`.
  *
- * Only a module: a `#[cfg(test)]` on one item (a test-only helper function)
- * is followed by more of the file's real code, and cutting there would hide it.
+ * Item by item, never "everything after the first marker": `lib.rs` declares
+ * `#[cfg(test)] mod suite;` near its top, and the real code follows it.
  */
-export const beforeTests = (text) => {
-  const at = text.search(/^[ \t]*#\[cfg\((?:all\()?test[^\n]*\][ \t]*\r?\n[ \t]*(?:pub(?:\([^)]*\))?[ \t]+)?mod\b/m);
-  return at === -1 ? text : text.slice(0, at);
-};
+export function withoutTestItems(text) {
+  const lexed = code(text);
+  const out = text.split("");
+  const attribute = /#\[cfg\(\s*(?:all\(\s*)?test\b[^\]]*\]/g;
+  for (let hit = attribute.exec(lexed); hit; hit = attribute.exec(lexed)) {
+    let end = lexed.length;
+    let depth = 0;
+    for (let k = hit.index + hit[0].length; k < lexed.length; k += 1) {
+      const c = lexed[k];
+      if (c === "(" || c === "[") depth += 1;
+      else if (c === ")" || c === "]") depth -= 1;
+      else if (c === ";" && depth === 0) {
+        end = k + 1;
+        break;
+      } else if (c === "{" && depth === 0) {
+        let braces = 0;
+        for (; k < lexed.length; k += 1) {
+          if (lexed[k] === "{") braces += 1;
+          else if (lexed[k] === "}" && --braces === 0) break;
+        }
+        end = Math.min(k + 1, lexed.length);
+        break;
+      }
+    }
+    for (let k = hit.index; k < end; k += 1) if (out[k] !== "\n") out[k] = " ";
+    attribute.lastIndex = Math.max(attribute.lastIndex, end);
+  }
+  return out.join("");
+}
 
 /** The span of `fn name`'s body, by brace count from its first `{`, or null. */
 export function fnBody(text, name) {
@@ -258,7 +287,7 @@ export function startRules(files, launches, pending = PENDING) {
     }
 
     if (path.startsWith("crates/sill-core/src/") && path !== THREADS && !path.startsWith("crates/sill-core/src/suite/")) {
-      const threads = [...code(beforeTests(text)).matchAll(THREAD)];
+      const threads = [...code(withoutTestItems(text)).matchAll(THREAD)];
       const owedThreads = pendingCount(path, "thread");
       if (owedThreads !== undefined) {
         if (threads.length !== owedThreads) {
@@ -397,6 +426,8 @@ export function selfTests() {
   expect("thread::Builder in threads.rs", startRules(rs(THREADS, "fn f() { std::thread::Builder::new(); }"), launches, []), false);
   expect("thread::spawn in a unit test", startRules(rs("crates/sill-core/src/x.rs", "fn f() {}\n#[cfg(test)]\nmod tests { fn t() { std::thread::spawn(|| {}); } }"), launches, []), false);
   expect("thread::Builder after a test-only item", startRules(rs("crates/sill-core/src/x.rs", "#[cfg(test)]\npub fn for_test() {}\nfn f() { std::thread::Builder::new(); }\n"), launches, []), true);
+  expect("thread::spawn after an early #[cfg(test)] mod;", startRules(rs("crates/sill-core/src/x.rs", "#[cfg(test)]\nmod suite;\nfn f() { std::thread::spawn(|| {}); }\n"), launches, []), true);
+  expect("thread::spawn in a cfg(all(test, ...)) module", startRules(rs("crates/sill-core/src/x.rs", "fn f() {}\n#[cfg(all(test, windows))]\nmod tests { fn t() { std::thread::spawn(|| {}); } }"), launches, []), false);
   expect("thread::scope outside the register", startRules(rs("crates/sill-core/src/x.rs", "fn f() { std::thread::scope(|s| {}); }"), launches, []), true);
   expect("thread::spawn imported by name", startRules(rs("crates/sill-core/src/x.rs", "use std::thread::{sleep, spawn};\n"), launches, []), true);
   expect("supervisor start in an unlisted file", supervisorRules(rs("crates/sill-supervisor/src/x.rs", "CreateProcessW(a)"), launches), true);
