@@ -181,7 +181,7 @@ impl DictationService {
         if settings.sound_enabled && !muted {
             crate::dictation::sound::play(app, sound::Cue::Start);
         }
-        panel::show(app, PanelStatus::Listening)?;
+        panel::show(crate::core::of(app), PanelStatus::Listening)?;
         self.cancel_armed.store(false, Ordering::SeqCst);
         *active = Some(ActiveRecording {
             session,
@@ -220,7 +220,7 @@ impl DictationService {
         // silence is worse.
         if is_silent(&clip.samples) {
             crate::say!("discarded a silent recording");
-            let _ = panel::hide(app);
+            let _ = panel::hide(crate::core::of(app));
             return Ok(());
         }
 
@@ -230,13 +230,13 @@ impl DictationService {
             clip.sample_rate,
             settings.provider_id
         );
-        panel::show(app, PanelStatus::Transcribing)?;
+        panel::show(crate::core::of(app), PanelStatus::Transcribing)?;
 
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
             crate::say!("transcription task started");
             let outcome = transcribe_and_deliver(&app, clip, settings, context, target).await;
-            let _ = panel::hide(&app);
+            let _ = panel::hide(crate::core::of(&app));
             match &outcome {
                 Ok(()) => crate::say!("transcription task finished"),
                 Err(e) => crate::say!("transcription task failed: {e}"),
@@ -259,7 +259,7 @@ impl DictationService {
             && self.is_listening()
             && !self.cancel_armed.swap(true, Ordering::SeqCst)
         {
-            let _ = panel::show(app, PanelStatus::Confirming);
+            let _ = panel::show(crate::core::of(app), PanelStatus::Confirming);
             return;
         }
 
@@ -275,7 +275,7 @@ impl DictationService {
             // Dropping the session ends the stream; the samples go with it.
             drop(recording.session);
         }
-        let _ = panel::hide(app);
+        let _ = panel::hide(crate::core::of(app));
     }
 
     /// Installs the keyboard hook and starts consuming its actions.
@@ -342,7 +342,7 @@ impl DictationService {
                         // The hook believes a dictation is running; without
                         // this it would keep swallowing Enter and Esc.
                         HotkeyListener::clear_listening();
-                        let _ = panel::hide(&app);
+                        let _ = panel::hide(crate::core::of(&app));
                     }
                 }
             })
@@ -646,9 +646,9 @@ fn deliver(
                 // the difference between a paste that failed and one that
                 // looks like the dictation did.
                 crate::say!("the paste was refused; the transcript is on the clipboard");
-                let _ = panel::show(app, PanelStatus::Copied);
+                let _ = panel::show(crate::core::of(app), PanelStatus::Copied);
                 std::thread::sleep(COPIED_DWELL);
-                let _ = panel::hide(app);
+                let _ = panel::hide(crate::core::of(app));
             }
         }
         OutputMode::Clipboard => {
@@ -656,15 +656,15 @@ fn deliver(
             crate::say!("copied to clipboard");
             // Without this nothing visible happens and a dictation that
             // worked looks exactly like one that failed.
-            let _ = panel::show(app, PanelStatus::Copied);
+            let _ = panel::show(crate::core::of(app), PanelStatus::Copied);
             std::thread::sleep(COPIED_DWELL);
-            let _ = panel::hide(app);
+            let _ = panel::hide(crate::core::of(app));
         }
         OutputMode::None => {
             crate::say!("kept in history only");
-            let _ = panel::show(app, PanelStatus::Copied);
+            let _ = panel::show(crate::core::of(app), PanelStatus::Copied);
             std::thread::sleep(COPIED_DWELL);
-            let _ = panel::hide(app);
+            let _ = panel::hide(crate::core::of(app));
         }
     }
     Ok(())

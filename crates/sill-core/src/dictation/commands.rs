@@ -98,10 +98,9 @@ pub fn get_dictation_settings(state: State<'_, DictationService>) -> DictationSe
 /// See `PanelState`: without this the first dictation after launch shows an
 /// empty pill, because the status event outran the route's listener.
 #[tauri::command]
-pub fn get_dictation_panel_status(
-    state: State<'_, crate::dictation::panel::PanelState>,
-) -> Option<String> {
-    state
+pub fn get_dictation_panel_status(app: AppHandle) -> Option<String> {
+    crate::core::of(&app)
+        .dictation_panel
         .0
         .lock()
         .ok()

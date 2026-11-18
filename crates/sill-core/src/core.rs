@@ -113,6 +113,8 @@ pub struct Core {
     pub launcher: crate::summon::Launcher,
     /// Which screen the launcher appears on, readable without waiting.
     pub placement: crate::placement::Placement,
+    /// What the dictation panel shows, for a panel drawn after it was told.
+    pub dictation_panel: crate::dictation::panel::PanelState,
     /// Set once by the app at start; absent where no supervisor runs.
     session_job: OnceLock<SessionJob>,
     started: AtomicBool,
@@ -206,6 +208,7 @@ impl Core {
             dismiss_on_blur,
             launcher: crate::summon::Launcher::new(),
             placement,
+            dictation_panel: crate::dictation::panel::PanelState::default(),
             session_job: OnceLock::new(),
             started: AtomicBool::new(false),
             stopping: AtomicBool::new(false),

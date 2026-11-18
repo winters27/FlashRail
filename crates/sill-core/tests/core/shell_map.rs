@@ -199,6 +199,21 @@ fn settings_open_at_their_section() {
 }
 
 #[test]
+fn the_dictation_panel_opens_on_its_route() {
+    let (_temp, built) = built();
+    built.shell.draws(Window::Dictation);
+    sill_core::dictation::panel::show(
+        built.core,
+        sill_core::dictation::panel::PanelStatus::Listening,
+    )
+    .expect("drawn");
+    assert_eq!(
+        built.shell.calls(),
+        vec![Call::Open(Window::Dictation, "dictation".to_string())]
+    );
+}
+
+#[test]
 fn the_ai_window_opens_on_its_route() {
     let (_temp, built) = built();
     built.shell.draws(Window::Ask);
