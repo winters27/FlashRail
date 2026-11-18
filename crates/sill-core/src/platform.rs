@@ -12,9 +12,15 @@
 //! The clipboard is here for the same reason: it is the person's, one per
 //! session, and a test that wrote to the real one would overwrite whatever
 //! they last copied. [`FakePlatform`] keeps a clipboard of its own.
+//!
+//! So is the microphone: a test must never record the room.
+//! [`FakePlatform`] has microphones of its own, which hear what a test says.
 
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::Mutex;
+
+use crate::dictation::capture::Sink;
+use crate::dictation::models::{AudioInputDevice, CaptureFormat};
 
 /// A registered hotkey, as the platform numbers it.
 pub type HotkeyId = u32;
@@ -121,7 +127,26 @@ pub trait Platform: Send + Sync {
         ready: &mut dyn FnMut(ClipboardUnwatch),
         changed: &mut dyn FnMut(),
     ) -> Result<(), PlatformError>;
+
+    /// The microphones that can be recorded from, the default one marked.
+    fn microphones(&self) -> Result<Vec<AudioInputDevice>, PlatformError>;
+    /// Records from `device`, the default microphone with `None`, until the
+    /// end handed to `ready` is called from any thread.
+    ///
+    /// Waits on the calling thread, which holds the open device; every buffer
+    /// goes to `sink` from the device's own thread. `ready` runs once, with
+    /// the format opened, after recording has begun; an `Err` returned
+    /// before it ran is a device that could not be opened.
+    fn record_microphone(
+        &self,
+        device: Option<&str>,
+        sink: Sink,
+        ready: &mut dyn FnMut(CaptureFormat, MicrophoneEnd),
+    ) -> Result<(), PlatformError>;
 }
+
+/// Ends a [`Platform::record_microphone`] wait. Called once, from any thread.
+pub type MicrophoneEnd = Box<dyn FnOnce() + Send>;
 
 /// A picture as the clipboard holds it: four bytes per pixel, red, green, blue, alpha, row by row.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -149,6 +174,34 @@ pub enum PlatformCall {
     ClearClipboard,
     /// A wait for clipboard changes began.
     WatchClipboard,
+    /// A recording was asked of this microphone, `None` the default.
+    RecordMicrophone(Option<String>),
+}
+
+/// What [`FakePlatform`]'s microphones are and hear.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FakeMicrophone {
+    pub devices: Vec<AudioInputDevice>,
+    /// The format every recording opens with.
+    pub format: CaptureFormat,
+    /// Interleaved samples each recording hears as it begins.
+    pub hears: Vec<f32>,
+    /// Makes every recording fail to open, saying this.
+    pub refuses: Option<String>,
+}
+
+impl Default for FakeMicrophone {
+    fn default() -> Self {
+        FakeMicrophone {
+            devices: Vec::new(),
+            format: CaptureFormat {
+                sample_rate: crate::dictation::resample::TARGET_RATE,
+                channels: 1,
+            },
+            hears: Vec::new(),
+            refuses: None,
+        }
+    }
 }
 
 /// What [`FakePlatform`]'s clipboard holds.
@@ -174,6 +227,9 @@ pub struct FakePlatform {
     clipboard: Mutex<FakeClipboard>,
     /// Each clipboard wait in progress, by number: `true` is a change, `false` its end.
     watchers: Mutex<Vec<(u64, Sender<bool>)>>,
+    microphone: Mutex<FakeMicrophone>,
+    /// Recordings in progress.
+    recording: std::sync::atomic::AtomicUsize,
     events: Mutex<Option<Receiver<PlatformEvent>>>,
     raise: Sender<PlatformEvent>,
 }
@@ -190,6 +246,8 @@ impl Default for FakePlatform {
             run: Mutex::new(RunEntry::default()),
             clipboard: Mutex::new(FakeClipboard::default()),
             watchers: Mutex::new(Vec::new()),
+            microphone: Mutex::new(FakeMicrophone::default()),
+            recording: std::sync::atomic::AtomicUsize::new(0),
             events: Mutex::new(Some(events)),
             raise,
         }
@@ -253,6 +311,16 @@ impl FakePlatform {
     /// How many clipboard waits are in progress.
     pub fn watching_clipboard(&self) -> usize {
         self.watchers.lock().unwrap_or_else(|p| p.into_inner()).len()
+    }
+
+    /// Sets the microphones, their format, what they hear and whether they open.
+    pub fn set_microphone(&self, microphone: FakeMicrophone) {
+        *self.microphone.lock().unwrap_or_else(|p| p.into_inner()) = microphone;
+    }
+
+    /// How many recordings are in progress.
+    pub fn recording(&self) -> usize {
+        self.recording.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     fn change_clipboard(&self, text: Option<String>, html: Option<String>) {
@@ -423,6 +491,46 @@ impl Platform for FakePlatform {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .retain(|(other, _)| *other != id);
+        Ok(())
+    }
+
+    fn microphones(&self) -> Result<Vec<AudioInputDevice>, PlatformError> {
+        Ok(self
+            .microphone
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .devices
+            .clone())
+    }
+
+    fn record_microphone(
+        &self,
+        device: Option<&str>,
+        sink: Sink,
+        ready: &mut dyn FnMut(CaptureFormat, MicrophoneEnd),
+    ) -> Result<(), PlatformError> {
+        use std::sync::atomic::Ordering;
+
+        self.record(PlatformCall::RecordMicrophone(device.map(str::to_string)));
+        let microphone = self
+            .microphone
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        if let Some(refused) = microphone.refuses {
+            return Err(PlatformError(refused));
+        }
+        self.recording.fetch_add(1, Ordering::SeqCst);
+        let (end, ended) = std::sync::mpsc::channel::<()>();
+        ready(
+            microphone.format,
+            Box::new(move || {
+                let _ = end.send(());
+            }),
+        );
+        sink.push(microphone.hears.iter().copied());
+        let _ = ended.recv();
+        self.recording.fetch_sub(1, Ordering::SeqCst);
         Ok(())
     }
 }

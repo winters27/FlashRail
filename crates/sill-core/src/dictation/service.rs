@@ -168,7 +168,8 @@ impl DictationService {
             .flatten();
         let target = crate::dictation::paste::Target::now();
 
-        let session = CaptureSession::start(microphone(&settings).as_deref())?;
+        let core = crate::core::of(app);
+        let session = CaptureSession::start(core, microphone(core, &settings).as_deref())?;
 
         // Muted before the start cue, or the cue mutes itself.
         let muted = settings.mute_while_recording && crate::dictation::audio::mute(true);
@@ -650,12 +651,12 @@ fn now_seconds() -> i64 {
 /// `None` follows the system default. Otherwise the first entry in the
 /// priority list that is actually present wins, which is what makes a headset
 /// take over the moment it is plugged in and hand back when it is not.
-fn microphone(settings: &DictationSettings) -> Option<String> {
+fn microphone(core: &crate::core::Core, settings: &DictationSettings) -> Option<String> {
     if settings.use_system_microphone {
         return None;
     }
 
-    let present = crate::dictation::capture::list_input_devices().unwrap_or_default();
+    let present = crate::dictation::capture::microphones(core).unwrap_or_default();
     settings
         .device_priority
         .iter()

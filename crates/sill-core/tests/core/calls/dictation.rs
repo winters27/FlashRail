@@ -1,5 +1,6 @@
 //! `dictation`: the services of the dictation modules.
 
+pub mod capture;
 pub mod engine;
 pub mod history;
 pub mod server;

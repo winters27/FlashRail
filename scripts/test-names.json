@@ -5499,6 +5499,7 @@
         "calls::clipboard::monitor::watch",
         "calls::commands::diagnostics::gather",
         "calls::commands::extension_updates::quiesce",
+        "calls::dictation::capture::start",
         "calls::dictation::engine::probe",
         "calls::dictation::history::record",
         "calls::dictation::server::ensure",

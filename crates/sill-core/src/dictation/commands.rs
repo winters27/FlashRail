@@ -5,7 +5,7 @@
 //! module's error to the string the frontend shows.
 
 use crate::dictation::assets::{self, WhisperModel};
-use crate::dictation::capture::list_input_devices;
+use crate::dictation::capture::microphones;
 use crate::dictation::engine_update::{self, EngineStanding, EngineUpdates};
 use crate::dictation::history;
 use crate::dictation::models::{
@@ -17,8 +17,8 @@ use tauri::{AppHandle, State};
 
 /// Every microphone the user could choose in settings.
 #[tauri::command]
-pub fn list_audio_input_devices() -> Result<Vec<AudioInputDevice>, String> {
-    Ok(list_input_devices()?)
+pub fn list_audio_input_devices(app: AppHandle) -> Result<Vec<AudioInputDevice>, String> {
+    Ok(microphones(crate::core::of(&app))?)
 }
 
 /// Pushes the settings tab's state down to Rust and re-arms the trigger.

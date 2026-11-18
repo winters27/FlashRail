@@ -2,17 +2,19 @@
 //! signal steps that turn whatever the device hands back into the mono clip
 //! the rest of the pipeline expects.
 //!
-//! `cpal::Stream` is `!Send`, so it can never live in `AppState` alongside
-//! the rest of the dictation state. A capture therefore owns a thread: that
-//! thread builds the stream, holds it for the whole recording, and drops it
-//! on stop. Everything crossing the thread boundary is the shared sample
-//! buffer and a one-shot stop signal.
+//! The device itself is the platform's ([`crate::platform::Platform`]), so
+//! no test ever records the room; [`system`] is the half the real platform
+//! answers with. An open input stream cannot move between threads, so a
+//! recording owns a thread of the register: it opens the device, holds it
+//! for the whole recording, and lets go on stop. Everything crossing the
+//! thread boundary is the shared sample buffer and the end of the wait.
 
+use crate::core::Core;
 use crate::dictation::error::DictationError;
 use crate::dictation::models::{AudioInputDevice, CaptureFormat, SupportedRange};
 use crate::dictation::resample::TARGET_RATE;
-use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{FromSample, Sample, SampleFormat, SizedSample};
+use crate::platform::MicrophoneEnd;
+use crate::threads::Writes;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
@@ -110,31 +112,61 @@ pub fn smooth_level(previous: f32, peak: f32) -> f32 {
     (previous + (peak - previous) * rate).clamp(0.0, 1.0)
 }
 
-/// Every microphone the default host can see.
-pub fn list_input_devices() -> Result<Vec<AudioInputDevice>, DictationError> {
-    let host = cpal::default_host();
-    let default_id = host.default_input_device().and_then(|d| d.id().ok());
+/// Every microphone the platform can record from.
+pub fn microphones(core: &Core) -> Result<Vec<AudioInputDevice>, DictationError> {
+    core.platform
+        .microphones()
+        .map_err(|e| DictationError::Other(e.to_string()))
+}
 
-    let devices = host
-        .input_devices()
-        .map_err(|e| DictationError::Other(format!("Could not enumerate microphones: {e}")))?;
+/// Where a recording's samples go, from whatever thread the device delivers them on.
+#[derive(Clone, Default)]
+pub struct Sink {
+    buffer: Arc<Mutex<Vec<f32>>>,
+    /// Smoothed input level, written here and read by the panel. An atomic
+    /// rather than a lock because the device's callback must never wait on
+    /// anything but the buffer.
+    level: Arc<AtomicU32>,
+}
 
-    Ok(devices
-        .filter_map(|device| {
-            // A device that cannot report an id cannot be selected later, so
-            // listing it would only offer the user a dead entry.
-            let id = device.id().ok()?;
-            let name = device
-                .description()
-                .map(|d| d.name().to_string())
-                .unwrap_or_else(|_| id.to_string());
-            Some(AudioInputDevice {
-                is_default: default_id.as_ref() == Some(&id),
-                id: id.to_string(),
-                name,
-            })
-        })
-        .collect())
+impl Sink {
+    /// Appends one buffer of interleaved samples and moves the level toward its peak.
+    ///
+    /// One pass: store and track the peak, so the meter costs nothing beyond
+    /// what capture already does.
+    pub fn push(&self, samples: impl IntoIterator<Item = f32>) {
+        let samples = samples.into_iter();
+        let mut peak = 0.0f32;
+        if let Ok(mut buffer) = self.buffer.lock() {
+            buffer.reserve(samples.size_hint().0);
+            for value in samples {
+                peak = peak.max(value.abs());
+                buffer.push(value);
+            }
+        }
+        let previous = f32::from_bits(self.level.load(Ordering::Relaxed));
+        self.level
+            .store(smooth_level(previous, peak).to_bits(), Ordering::Relaxed);
+    }
+}
+
+/// The end of a recording's wait, called by whichever of the session and a quit comes first.
+#[derive(Clone, Default)]
+struct Ending(Arc<Mutex<Option<MicrophoneEnd>>>);
+
+impl Ending {
+    fn set(&self, end: MicrophoneEnd) {
+        if let Ok(mut slot) = self.0.lock() {
+            *slot = Some(end);
+        }
+    }
+
+    fn end(&self) {
+        let end = self.0.lock().ok().and_then(|mut slot| slot.take());
+        if let Some(end) = end {
+            end();
+        }
+    }
 }
 
 /// Audio captured from a single recording, already mixed to mono but still
@@ -150,19 +182,190 @@ pub struct CapturedClip {
 ///
 /// [`stop`]: CaptureSession::stop
 pub struct CaptureSession {
-    stop_tx: mpsc::Sender<()>,
-    worker: std::thread::JoinHandle<()>,
-    buffer: Arc<Mutex<Vec<f32>>>,
-    /// Smoothed input level, written by the audio callback and read by the
-    /// panel. An atomic rather than a lock because the callback must never
-    /// wait on anything.
-    level: Arc<AtomicU32>,
+    ending: Ending,
+    /// Disconnects when the recording thread has let the device go.
+    finished: mpsc::Receiver<()>,
+    sink: Sink,
     format: CaptureFormat,
 }
 
+/// The recording thread's name.
+const RECORDER: &str = "sill-microphone";
+
 impl CaptureSession {
-    /// Opens `device_id` (or the default microphone) and starts recording.
-    pub fn start(device_id: Option<&str>) -> Result<Self, DictationError> {
+    /// Opens `device_id` (or the default microphone) through the core's
+    /// platform and starts recording, on a thread of the core's register
+    /// that a quit ends.
+    pub fn start(core: &Core, device_id: Option<&str>) -> Result<Self, DictationError> {
+        let sink = Sink::default();
+        let ending = Ending::default();
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let (finished_tx, finished) = mpsc::channel::<()>();
+
+        let platform = Arc::clone(&core.platform);
+        let device = device_id.map(str::to_string);
+        let (thread_sink, thread_ending) = (sink.clone(), ending.clone());
+        core.threads
+            .spawn(RECORDER, Writes::No, move |stop| {
+                // Dropped as the thread ends, however it ends.
+                let _finished = finished_tx;
+                let opened = ready_tx.clone();
+                let recorded = platform.record_microphone(
+                    device.as_deref(),
+                    thread_sink,
+                    &mut |format, end| {
+                        thread_ending.set(end);
+                        let quit = thread_ending.clone();
+                        stop.on_raise(move || quit.end());
+                        let _ = opened.send(Ok(format));
+                    },
+                );
+                if let Err(err) = recorded {
+                    let _ = ready_tx.send(Err(DictationError::Other(err.to_string())));
+                }
+            })
+            .map_err(|e| DictationError::Other(format!("Could not start recording: {e}")))?;
+
+        match ready_rx.recv() {
+            Ok(Ok(format)) => {
+                crate::say!(
+                    "[dictation] capturing at {} Hz / {} ch; resampling {}",
+                    format.sample_rate,
+                    format.channels,
+                    if format.sample_rate == TARGET_RATE {
+                        "not needed"
+                    } else {
+                        "required"
+                    }
+                );
+                Ok(Self {
+                    ending,
+                    finished,
+                    sink,
+                    format,
+                })
+            }
+            Ok(Err(e)) => Err(e),
+            // The thread ended without reporting, which only happens if it
+            // panicked while opening the device.
+            Err(_) => Err(DictationError::Other(
+                "Microphone capture thread stopped before it started".to_string(),
+            )),
+        }
+    }
+
+    /// Ends the recording and returns the captured mono audio.
+    pub fn stop(self) -> CapturedClip {
+        self.ending.end();
+        // Every buffer is in once the device has been let go.
+        let _ = self.finished.recv();
+
+        let interleaved = match self.sink.buffer.lock() {
+            Ok(mut guard) => std::mem::take(&mut *guard),
+            // A poisoned lock means the audio callback panicked. The
+            // recording is lost, but reporting an empty clip degrades to
+            // "nothing was said" rather than taking the app down.
+            Err(poisoned) => std::mem::take(&mut *poisoned.into_inner()),
+        };
+
+        CapturedClip {
+            samples: downmix_to_mono(&interleaved, self.format.channels),
+            sample_rate: self.format.sample_rate,
+        }
+    }
+
+    pub fn format(&self) -> CaptureFormat {
+        self.format
+    }
+
+    /// Current smoothed input level, 0.0 to 1.0, for the panel's meter.
+    pub fn level(&self) -> f32 {
+        f32::from_bits(self.sink.level.load(Ordering::Relaxed))
+    }
+
+    /// A handle to the level alone, so the meter pump can read it without
+    /// holding the lock the session itself lives behind.
+    pub fn level_handle(&self) -> Arc<AtomicU32> {
+        Arc::clone(&self.sink.level)
+    }
+
+    /// A closure yielding the most recent window of mono audio, for the
+    /// waveform's transform.
+    ///
+    /// Returned as a closure over the shared buffer rather than a method,
+    /// because the meter runs on its own thread and must not borrow the
+    /// session (which the service keeps behind a lock for the whole
+    /// recording). Reading the tail of what has already been captured avoids
+    /// a second copy on the audio callback's path.
+    pub fn window_handle(&self, frames: usize) -> impl Fn() -> Vec<f32> + Send + 'static {
+        let buffer = Arc::clone(&self.sink.buffer);
+        let channels = self.format.channels;
+        // Sized by the caller: the transform's window grows with the device
+        // rate, and handing over less would silently zero-pad it.
+        let wanted = frames * channels.max(1) as usize;
+        move || {
+            let Ok(samples) = buffer.lock() else {
+                return Vec::new();
+            };
+            let tail = &samples[samples.len().saturating_sub(wanted)..];
+            downmix_to_mono(tail, channels)
+        }
+    }
+}
+
+impl Drop for CaptureSession {
+    /// Ends the recording; the samples go with the session.
+    fn drop(&mut self) {
+        self.ending.end();
+    }
+}
+
+/// The real microphones, through cpal: what the real platform answers with.
+pub mod system {
+    use super::{choose_capture_format, Sink};
+    use crate::dictation::error::DictationError;
+    use crate::dictation::models::{AudioInputDevice, CaptureFormat, SupportedRange};
+    use crate::platform::MicrophoneEnd;
+    use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+    use cpal::{FromSample, Sample, SampleFormat, SizedSample};
+
+    /// Every microphone the default host can see.
+    pub fn list_input_devices() -> Result<Vec<AudioInputDevice>, DictationError> {
+        let host = cpal::default_host();
+        let default_id = host.default_input_device().and_then(|d| d.id().ok());
+
+        let devices = host
+            .input_devices()
+            .map_err(|e| DictationError::Other(format!("Could not enumerate microphones: {e}")))?;
+
+        Ok(devices
+            .filter_map(|device| {
+                // A device that cannot report an id cannot be selected later, so
+                // listing it would only offer the user a dead entry.
+                let id = device.id().ok()?;
+                let name = device
+                    .description()
+                    .map(|d| d.name().to_string())
+                    .unwrap_or_else(|_| id.to_string());
+                Some(AudioInputDevice {
+                    is_default: default_id.as_ref() == Some(&id),
+                    id: id.to_string(),
+                    name,
+                })
+            })
+            .collect())
+    }
+
+    /// Records from `device_id` (or the default microphone) on the calling
+    /// thread, as `Platform::record_microphone` does.
+    ///
+    /// The stream is built, played and dropped on this thread, because it
+    /// cannot move to another.
+    pub fn record(
+        device_id: Option<&str>,
+        sink: Sink,
+        ready: &mut dyn FnMut(CaptureFormat, MicrophoneEnd),
+    ) -> Result<(), DictationError> {
         let device = resolve_device(device_id)?;
 
         let supported: Vec<SupportedRange> = device
@@ -185,205 +388,111 @@ impl CaptureSession {
 
         let format = choose_capture_format(&supported, default_format);
         let sample_format = default_config.sample_format();
-        crate::say!(
-            "[dictation] capturing at {} Hz / {} ch ({:?}); resampling {}",
-            format.sample_rate,
-            format.channels,
-            sample_format,
-            if format.sample_rate == TARGET_RATE {
-                "not needed"
-            } else {
-                "required"
-            }
-        );
+        crate::say!("[dictation] the microphone's samples are {sample_format:?}");
 
-        let buffer = Arc::new(Mutex::new(Vec::new()));
-        let level = Arc::new(AtomicU32::new(0));
-        let (stop_tx, stop_rx) = mpsc::channel();
-        let (ready_tx, ready_rx) = mpsc::channel();
-
-        let thread_buffer = Arc::clone(&buffer);
-        let thread_level = Arc::clone(&level);
         let config = cpal::StreamConfig {
             channels: format.channels,
             sample_rate: format.sample_rate,
             buffer_size: cpal::BufferSize::Default,
         };
+        let stream = build_input_stream(&device, &config, sample_format, sink)?;
+        stream
+            .play()
+            .map_err(|e| DictationError::Other(format!("Could not start the microphone: {e}")))?;
 
-        // The stream is built, played, and dropped entirely inside this
-        // thread because it is `!Send`.
-        let worker = std::thread::spawn(move || {
-            let stream =
-                build_input_stream(&device, &config, sample_format, thread_buffer, thread_level);
-            let stream = match stream {
-                Ok(stream) => match stream.play() {
-                    Ok(()) => {
-                        let _ = ready_tx.send(Ok(()));
-                        stream
-                    }
-                    Err(e) => {
-                        let _ = ready_tx.send(Err(DictationError::Other(format!(
-                            "Could not start the microphone: {e}"
-                        ))));
-                        return;
-                    }
-                },
-                Err(e) => {
-                    let _ = ready_tx.send(Err(e));
-                    return;
-                }
-            };
-
-            // Block until `stop` (or the session being dropped) closes the
-            // channel, then drop the stream to end the recording.
-            let _ = stop_rx.recv();
-            drop(stream);
-        });
-
-        match ready_rx.recv() {
-            Ok(Ok(())) => Ok(Self {
-                stop_tx,
-                worker,
-                buffer,
-                level,
-                format,
+        // Block until the end is called, then drop the stream to end the
+        // recording.
+        let (end, ended) = std::sync::mpsc::channel::<()>();
+        ready(
+            format,
+            Box::new(move || {
+                let _ = end.send(());
             }),
-            Ok(Err(e)) => Err(e),
-            // The worker died without reporting, which only happens if it
-            // panicked while opening the device.
-            Err(_) => Err(DictationError::Other(
-                "Microphone capture thread stopped before it started".to_string(),
-            )),
+        );
+        let _ = ended.recv();
+        drop(stream);
+        Ok(())
+    }
+
+    fn resolve_device(device_id: Option<&str>) -> Result<cpal::Device, DictationError> {
+        let host = cpal::default_host();
+        match device_id {
+            Some(id) => {
+                let parsed = id.parse::<cpal::DeviceId>().map_err(|e| {
+                    DictationError::Validation(format!("Invalid microphone id '{id}': {e}"))
+                })?;
+                host.device_by_id(&parsed).ok_or_else(|| {
+                    DictationError::NotFound(format!("Microphone '{id}' is not connected"))
+                })
+            }
+            None => host
+                .default_input_device()
+                .ok_or_else(|| DictationError::NotFound("No microphone is available".to_string())),
         }
     }
 
-    /// Ends the recording and returns the captured mono audio.
-    pub fn stop(self) -> CapturedClip {
-        let _ = self.stop_tx.send(());
-        let _ = self.worker.join();
-
-        let interleaved = match self.buffer.lock() {
-            Ok(mut guard) => std::mem::take(&mut *guard),
-            // A poisoned lock means the audio callback panicked. The
-            // recording is lost, but reporting an empty clip degrades to
-            // "nothing was said" rather than taking the app down.
-            Err(poisoned) => std::mem::take(&mut *poisoned.into_inner()),
-        };
-
-        CapturedClip {
-            samples: downmix_to_mono(&interleaved, self.format.channels),
-            sample_rate: self.format.sample_rate,
+    fn build_input_stream(
+        device: &cpal::Device,
+        config: &cpal::StreamConfig,
+        sample_format: SampleFormat,
+        sink: Sink,
+    ) -> Result<cpal::Stream, DictationError> {
+        match sample_format {
+            SampleFormat::F32 => typed_input_stream::<f32>(device, config, sink),
+            SampleFormat::I16 => typed_input_stream::<i16>(device, config, sink),
+            SampleFormat::I32 => typed_input_stream::<i32>(device, config, sink),
+            SampleFormat::I8 => typed_input_stream::<i8>(device, config, sink),
+            SampleFormat::U8 => typed_input_stream::<u8>(device, config, sink),
+            SampleFormat::U16 => typed_input_stream::<u16>(device, config, sink),
+            other => Err(DictationError::Other(format!(
+                "Microphone reports the unsupported sample format {other:?}"
+            ))),
         }
     }
 
-    pub fn format(&self) -> CaptureFormat {
-        self.format
-    }
-
-    /// Current smoothed input level, 0.0 to 1.0, for the panel's meter.
-    pub fn level(&self) -> f32 {
-        f32::from_bits(self.level.load(Ordering::Relaxed))
-    }
-
-    /// A handle to the level alone, so the meter pump can read it without
-    /// holding the lock the session itself lives behind.
-    pub fn level_handle(&self) -> Arc<AtomicU32> {
-        Arc::clone(&self.level)
-    }
-
-    /// A closure yielding the most recent window of mono audio, for the
-    /// waveform's transform.
-    ///
-    /// Returned as a closure over the shared buffer rather than a method,
-    /// because the meter runs on its own thread and must not borrow the
-    /// session (which the service keeps behind a lock for the whole
-    /// recording). Reading the tail of what has already been captured avoids
-    /// a second copy on the audio callback's path.
-    pub fn window_handle(&self, frames: usize) -> impl Fn() -> Vec<f32> + Send + 'static {
-        let buffer = Arc::clone(&self.buffer);
-        let channels = self.format.channels;
-        // Sized by the caller: the transform's window grows with the device
-        // rate, and handing over less would silently zero-pad it.
-        let wanted = frames * channels.max(1) as usize;
-        move || {
-            let Ok(samples) = buffer.lock() else {
-                return Vec::new();
-            };
-            let tail = &samples[samples.len().saturating_sub(wanted)..];
-            downmix_to_mono(tail, channels)
-        }
+    fn typed_input_stream<T>(
+        device: &cpal::Device,
+        config: &cpal::StreamConfig,
+        sink: Sink,
+    ) -> Result<cpal::Stream, DictationError>
+    where
+        T: SizedSample + Send + 'static,
+        f32: FromSample<T>,
+    {
+        device
+            .build_input_stream::<T, _, _>(
+                *config,
+                move |data: &[T], _| sink.push(data.iter().map(|&sample| f32::from_sample(sample))),
+                |e| crate::say!("[dictation] microphone stream error: {e}"),
+                None,
+            )
+            .map_err(|e| DictationError::Other(format!("Could not open the microphone: {e}")))
     }
 }
 
-fn resolve_device(device_id: Option<&str>) -> Result<cpal::Device, DictationError> {
-    let host = cpal::default_host();
-    match device_id {
-        Some(id) => {
-            let parsed = id.parse::<cpal::DeviceId>().map_err(|e| {
-                DictationError::Validation(format!("Invalid microphone id '{id}': {e}"))
-            })?;
-            host.device_by_id(&parsed).ok_or_else(|| {
-                DictationError::NotFound(format!("Microphone '{id}' is not connected"))
-            })
-        }
-        None => host
-            .default_input_device()
-            .ok_or_else(|| DictationError::NotFound("No microphone is available".to_string())),
+/// Records `length` from the default microphone through [`system`], for the probes that mean to.
+#[cfg(test)]
+pub(crate) fn record_from_the_default_microphone(length: std::time::Duration) -> CapturedClip {
+    let sink = Sink::default();
+    let (opened, format) = mpsc::channel();
+    let recorder = sink.clone();
+    let worker = std::thread::spawn(move || {
+        system::record(None, recorder, &mut |format, end| {
+            let _ = opened.send((format, end));
+        })
+    });
+    let (format, end) = format.recv().expect("the microphone opens");
+    std::thread::sleep(length);
+    end();
+    worker
+        .join()
+        .expect("the recording thread")
+        .expect("the recording");
+    let interleaved = std::mem::take(&mut *sink.buffer.lock().unwrap());
+    CapturedClip {
+        samples: downmix_to_mono(&interleaved, format.channels),
+        sample_rate: format.sample_rate,
     }
-}
-
-fn build_input_stream(
-    device: &cpal::Device,
-    config: &cpal::StreamConfig,
-    sample_format: SampleFormat,
-    buffer: Arc<Mutex<Vec<f32>>>,
-    level: Arc<AtomicU32>,
-) -> Result<cpal::Stream, DictationError> {
-    match sample_format {
-        SampleFormat::F32 => typed_input_stream::<f32>(device, config, buffer, level),
-        SampleFormat::I16 => typed_input_stream::<i16>(device, config, buffer, level),
-        SampleFormat::I32 => typed_input_stream::<i32>(device, config, buffer, level),
-        SampleFormat::I8 => typed_input_stream::<i8>(device, config, buffer, level),
-        SampleFormat::U8 => typed_input_stream::<u8>(device, config, buffer, level),
-        SampleFormat::U16 => typed_input_stream::<u16>(device, config, buffer, level),
-        other => Err(DictationError::Other(format!(
-            "Microphone reports the unsupported sample format {other:?}"
-        ))),
-    }
-}
-
-fn typed_input_stream<T>(
-    device: &cpal::Device,
-    config: &cpal::StreamConfig,
-    buffer: Arc<Mutex<Vec<f32>>>,
-    level: Arc<AtomicU32>,
-) -> Result<cpal::Stream, DictationError>
-where
-    T: SizedSample + Send + 'static,
-    f32: FromSample<T>,
-{
-    device
-        .build_input_stream::<T, _, _>(
-            *config,
-            move |data: &[T], _| {
-                // One pass: convert, track the buffer's peak, and store, so
-                // the meter costs nothing beyond what capture already does.
-                let mut peak = 0.0f32;
-                if let Ok(mut samples) = buffer.lock() {
-                    samples.reserve(data.len());
-                    for &sample in data {
-                        let value = f32::from_sample(sample);
-                        peak = peak.max(value.abs());
-                        samples.push(value);
-                    }
-                }
-                let previous = f32::from_bits(level.load(Ordering::Relaxed));
-                level.store(smooth_level(previous, peak).to_bits(), Ordering::Relaxed);
-            },
-            |e| crate::say!("[dictation] microphone stream error: {e}"),
-            None,
-        )
-        .map_err(|e| DictationError::Other(format!("Could not open the microphone: {e}")))
 }
 
 #[cfg(test)]
@@ -626,7 +735,7 @@ mod tests {
     fn probe_reports_device_formats() {
         use cpal::traits::{DeviceTrait, HostTrait};
 
-        let devices = list_input_devices().expect("enumerate microphones");
+        let devices = system::list_input_devices().expect("enumerate microphones");
         println!("\n{} input device(s):", devices.len());
         for device in &devices {
             println!(
@@ -693,18 +802,14 @@ mod tests {
     #[test]
     #[ignore = "opens the microphone and records audio"]
     fn probe_records_two_seconds() {
-        let session = CaptureSession::start(None).expect("start capture");
-        let format = session.format();
-        std::thread::sleep(std::time::Duration::from_secs(2));
-        let clip = session.stop();
+        let clip = record_from_the_default_microphone(std::time::Duration::from_secs(2));
 
         let seconds = clip.samples.len() as f32 / clip.sample_rate as f32;
         println!(
-            "\ncaptured {} mono samples at {} Hz ({:.2}s, opened as {} ch)",
+            "\ncaptured {} mono samples at {} Hz ({:.2}s)",
             clip.samples.len(),
             clip.sample_rate,
-            seconds,
-            format.channels
+            seconds
         );
         println!("peak amplitude : {:.4}", peak_amplitude(&clip.samples));
         println!(

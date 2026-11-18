@@ -209,7 +209,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "opens the microphone and calls a paid API"]
     async fn probe_transcribes_a_live_recording() {
-        use crate::dictation::capture::CaptureSession;
+        use crate::dictation::capture::record_from_the_default_microphone;
         use crate::dictation::provider::ProviderConfig;
         use crate::dictation::providers::{transcription_request, TranscribeOptions};
         use crate::dictation::{resample, wav};
@@ -242,17 +242,13 @@ mod tests {
         println!("\nPOST {}", request.url);
 
         println!("Recording {seconds}s. Speak now.");
-        let session = CaptureSession::start(None).expect("open the microphone");
-        let format = session.format();
         let capture_started = Instant::now();
-        std::thread::sleep(std::time::Duration::from_secs(seconds));
-        let clip = session.stop();
+        let clip = record_from_the_default_microphone(std::time::Duration::from_secs(seconds));
         println!(
-            "  captured {} mono samples at {} Hz in {:.1}s (device gave {} ch)",
+            "  captured {} mono samples at {} Hz in {:.1}s",
             clip.samples.len(),
             clip.sample_rate,
-            capture_started.elapsed().as_secs_f32(),
-            format.channels
+            capture_started.elapsed().as_secs_f32()
         );
         assert!(
             !crate::dictation::capture::is_silent(&clip.samples),
