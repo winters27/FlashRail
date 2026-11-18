@@ -235,6 +235,12 @@
       "path": "src-tauri/tauri.conf.json",
       "ends": "when the frozen front end goes",
       "reason": "two tests hold the identifier and the shipped resources to the frozen app's while tauri.conf.json exists"
+    },
+    {
+      "file": "crates/sill-native/build.rs",
+      "path": "src/lib/theme/fonts/Satoshi-Variable.woff2",
+      "ends": "when the interface fonts move out of the frozen front end",
+      "reason": "the build script masks Satoshi into the native app from the file the frozen front end's font fetch writes"
     }
   ]
 }

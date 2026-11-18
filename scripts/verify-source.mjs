@@ -274,6 +274,8 @@ function* sources(dir) {
  */
 const CORE_CRATE = "crates/sill-core";
 const CORE_SRC = `${CORE_CRATE}/src`;
+const NATIVE_CRATE = "crates/sill-native";
+const SUPERVISOR_CRATE = "crates/sill-supervisor";
 
 /** Distinct paths the rules named and found. */
 const PINNED = new Set();
@@ -296,8 +298,10 @@ function pin(path, report = fail) {
  *
  * Under the true counts when the brain moved (232 and 296) by enough for whole
  * modules to be deleted, and far above the one file `src-tauri/src` holds now.
+ * The two native crates' floors sit under their counts when the frozen-read
+ * scan began walking them (9 and 20 files).
  */
-const WALK_FLOOR = { [CORE_SRC]: 200, [CORE_CRATE]: 240 };
+const WALK_FLOOR = { [CORE_SRC]: 200, [CORE_CRATE]: 240, [NATIVE_CRATE]: 7, [SUPERVISOR_CRATE]: 16 };
 
 function walked(root, floor = WALK_FLOOR[root], report = fail) {
   const files = existsSync(root) ? [...sources(root)] : [];
@@ -5514,8 +5518,14 @@ if (tracked.status !== 0) {
  * and `scripts/frozen-reads.json` names each one with the condition that ends it.
  * The brain reaches the repository only through `SILL_WORKSPACE_ROOT`, so a
  * read is that constant followed by a path into either tree: in
- * `concat!(env!("SILL_WORKSPACE_ROOT"), "/src-tauri/...")` or as
- * `workspace_root().join("src-tauri")`.
+ * `concat!(env!("SILL_WORKSPACE_ROOT"), "/src-tauri/...")`, as
+ * `workspace_root().join("src-tauri")` or `dev_root().join(...)` (which
+ * returns it), or, in a file that reads `env::var("SILL_WORKSPACE_ROOT")` (a
+ * build script), as any `.join("src/...")`.
+ *
+ * Matched over each file's whole text with comment lines blanked, never line
+ * by line: rustfmt wraps a chain over 60 characters, putting `.join(...)` on
+ * the line after `workspace_root()`.
  */
 {
   const RECORD = pin("scripts/frozen-reads.json");
@@ -5532,31 +5542,49 @@ if (tracked.status !== 0) {
 
   const READS = [
     /env!\("SILL_WORKSPACE_ROOT"\)\s*,\s*"\/?((?:src-tauri|src)\/[^"]*)"/g,
-    /workspace_root\(\)\s*\.join\("((?:src-tauri|src)(?:\/[^"]*)?)"\)/g,
+    /(?:workspace_root|dev_root)\(\)\s*\.join\("((?:src-tauri|src)(?:\/[^"]*)?)"\)/g,
   ];
-  const found = (line) => READS.flatMap((pattern) => [...line.matchAll(pattern)].map((m) => m[1]));
+  const BUILD_READ = /\.join\(\s*"((?:src-tauri|src)\/[^"]*)"\s*\)/g;
+  // `(target, offset)` of every read in one file's text, comment lines blanked first.
+  const found = (text) => {
+    const body = text
+      .split("\n")
+      .map((line) => (/^\s*(\/\/|\*|\/\*)/.test(line) ? " ".repeat(line.length) : line))
+      .join("\n");
+    const patterns = /env::var\("SILL_WORKSPACE_ROOT"\)/.test(body) ? [...READS, BUILD_READ] : READS;
+    return patterns.flatMap((pattern) => [...body.matchAll(pattern)].map((m) => ({ target: m[1], at: m.index })));
+  };
+  const targets = (text) => found(text).map((one) => one.target).join(", ");
 
-  if (found('include_str!(concat!(env!("SILL_WORKSPACE_ROOT"), "/src-tauri/tauri.conf.json"))')[0] !== "src-tauri/tauri.conf.json") {
+  if (targets('include_str!(concat!(env!("SILL_WORKSPACE_ROOT"), "/src-tauri/tauri.conf.json"))') !== "src-tauri/tauri.conf.json") {
     fail("scripts/verify-source.mjs", null, "the frozen-read scan no longer sees an include into src-tauri (self-test)");
   }
+  if (targets('let p = crate::paths::workspace_root()\n    .join("src-tauri/tauri.conf.json");') !== "src-tauri/tauri.conf.json") {
+    fail("scripts/verify-source.mjs", null, "the frozen-read scan no longer sees a read rustfmt split over two lines (self-test)");
+  }
+  if (targets('let p = host::dev_root()\n    .join("src-tauri/tauri.conf.json");') !== "src-tauri/tauri.conf.json") {
+    fail("scripts/verify-source.mjs", null, "the frozen-read scan no longer sees a read through dev_root() (self-test)");
+  }
+  if (targets('let root = PathBuf::from(env::var("SILL_WORKSPACE_ROOT").unwrap());\nroot.join("src-tauri/tauri.conf.json");') !== "src-tauri/tauri.conf.json") {
+    fail("scripts/verify-source.mjs", null, "the frozen-read scan no longer sees a build script's read (self-test)");
+  }
+  if (targets('// workspace_root().join("src-tauri/tauri.conf.json")\nlet n = 1;') !== "") {
+    fail("scripts/verify-source.mjs", null, "the frozen-read scan reads a comment as a read (self-test)");
+  }
 
-  for (const file of walked(CORE_CRATE)) {
+  for (const file of [...walked(CORE_CRATE), ...walked(NATIVE_CRATE), ...walked(SUPERVISOR_CRATE)]) {
     if (extname(file) !== ".rs") continue;
     const reader = file.split(sep).join("/");
-    readFileSync(file, "utf8")
-      .split("\n")
-      .forEach((line, at) => {
-        if (/^\s*(\/\/|\*|\/\*)/.test(line)) return;
-        for (const target of found(line)) {
-          if (listed(reader, target)) continue;
-          fail(
-            reader,
-            at + 1,
-            `reads ${target}, in a tree frozen at v0.4.8, and scripts/frozen-reads.json does not ` +
-              "list it with the condition that ends it",
-          );
-        }
-      });
+    const text = readFileSync(file, "utf8");
+    for (const { target, at } of found(text)) {
+      if (listed(reader, target)) continue;
+      fail(
+        reader,
+        text.slice(0, at).split("\n").length,
+        `reads ${target}, in a tree frozen at v0.4.8, and scripts/frozen-reads.json does not ` +
+          "list it with the condition that ends it",
+      );
+    }
   }
 }
 
