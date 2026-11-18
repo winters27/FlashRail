@@ -1,6 +1,7 @@
 {
   "budgetGB": 10,
   "marginGB": 5,
+  "cargoJobs": 2,
   "targets": [
     "target",
     "src-tauri/target",
