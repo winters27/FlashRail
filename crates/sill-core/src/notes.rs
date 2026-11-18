@@ -350,7 +350,7 @@ impl Notes {
          */
         if !was_broken && broken.exists() {
             crate::status::report(
-                app,
+                crate::core::of(app),
                 UNREADABLE,
                 format!(
                     "Sill could not read your notes, so it has kept the file as {} \
@@ -367,7 +367,7 @@ impl Notes {
         // outlives the fault is a surface that stops meaning anything, and
         // this one is reported on a load that happens once a session, so
         // without this it would still be on screen a week later.
-        crate::status::resolved(app, UNREADABLE);
+        crate::status::resolved(crate::core::of(app), UNREADABLE);
     }
 
     /// Writes the whole file.

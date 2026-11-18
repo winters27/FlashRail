@@ -350,8 +350,8 @@ fn report_focus(window: &WebviewWindow, took_focus: bool) {
     let app = window.app_handle();
 
     match focus_message(took_focus, "the launcher") {
-        Some(message) => crate::status::report(app, FOREGROUND_TROUBLE, message, None),
-        None => crate::status::resolved(app, FOREGROUND_TROUBLE),
+        Some(message) => crate::status::report(crate::core::of(app), FOREGROUND_TROUBLE, message, None),
+        None => crate::status::resolved(crate::core::of(app), FOREGROUND_TROUBLE),
     }
 }
 
@@ -364,8 +364,8 @@ pub(crate) fn report_capture_focus(window: &WebviewWindow, took_focus: bool) {
     let app = window.app_handle();
 
     match focus_message(took_focus, "the capture overlay") {
-        Some(message) => crate::status::report(app, CAPTURE_FOREGROUND_TROUBLE, message, None),
-        None => crate::status::resolved(app, CAPTURE_FOREGROUND_TROUBLE),
+        Some(message) => crate::status::report(crate::core::of(app), CAPTURE_FOREGROUND_TROUBLE, message, None),
+        None => crate::status::resolved(crate::core::of(app), CAPTURE_FOREGROUND_TROUBLE),
     }
 }
 

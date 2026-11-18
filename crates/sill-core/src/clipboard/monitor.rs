@@ -854,9 +854,9 @@ fn capture_with(
         if bytes <= MAX_IMAGE_BYTES {
             match crate::clipboard::write::encode_png(&image) {
                 Some(png) => match store.put_blob(id, &png) {
-                    Ok(()) => crate::status::resolved(app, IMAGE_TROUBLE),
+                    Ok(()) => crate::status::resolved(crate::core::of(app), IMAGE_TROUBLE),
                     Err(err) => crate::status::report(
-                        app,
+                        crate::core::of(app),
                         IMAGE_TROUBLE,
                         format!(
                             "Sill is keeping copied images as their size only, because the \
@@ -866,7 +866,7 @@ fn capture_with(
                     ),
                 },
                 None => crate::status::report(
-                    app,
+                    crate::core::of(app),
                     IMAGE_TROUBLE,
                     "Sill could not encode a copied image, so its entry has no picture behind it.",
                     Some("clipboard"),

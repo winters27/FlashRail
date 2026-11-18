@@ -40,10 +40,10 @@ fn convert_clipboard_pictures(app: &AppHandle, history: &clipboard::monitor::Cli
                     if on { "locked" } else { "unlocked" }
                 );
             }
-            crate::status::resolved(app, LOCK_TROUBLE);
+            crate::status::resolved(crate::core::of(app), LOCK_TROUBLE);
         }
         Ok((_, failed)) => crate::status::report(
-            app,
+            crate::core::of(app),
             LOCK_TROUBLE,
             format!(
                 "{failed} pictures in the clipboard history were copied under a different \
@@ -53,7 +53,7 @@ fn convert_clipboard_pictures(app: &AppHandle, history: &clipboard::monitor::Cli
             Some("clipboard"),
         ),
         Err(err) => crate::status::report(
-            app,
+            crate::core::of(app),
             LOCK_TROUBLE,
             format!("Sill could not change how stored pictures are kept: {err}"),
             Some("clipboard"),
@@ -602,7 +602,7 @@ pub(crate) struct Unreadable {
 #[tauri::command]
 pub(crate) async fn note_unreadable(app: AppHandle, failed: Unreadable) {
     crate::status::unreadable(
-        &app,
+        crate::core::of(&app),
         failed.surface,
         &failed.what,
         &failed.reason,
@@ -619,7 +619,7 @@ pub(crate) async fn note_unreadable(app: AppHandle, failed: Unreadable) {
 /// Rust already holds.
 #[tauri::command]
 pub(crate) async fn forget_unreadable(app: AppHandle, surface: crate::status::Surface) {
-    crate::status::readable_again(&app, surface);
+    crate::status::readable_again(crate::core::of(&app), surface);
 }
 
 /// Gives a command a name of the user's own, or takes one away.

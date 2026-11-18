@@ -1831,11 +1831,15 @@ else if (Number(css[1]) !== Number(rust[1])) {
 
     const text = readFileSync(file, "utf8");
 
-    for (const at of text.matchAll(/status::resolved\(\s*&?[\w.]+\s*,\s*([^,)\r\n]+)/g)) {
+    // The first argument is the core, or `crate::core::of(..)` in code still
+    // written against Tauri.
+    const first = String.raw`(?:&?[\w.]+|crate::core::of\(\s*&?[\w.]+\s*\))`;
+
+    for (const at of text.matchAll(new RegExp(String.raw`status::resolved\(\s*${first}\s*,\s*([^,)\r\n]+)`, "g"))) {
       withdrawn.add(at[1].trim());
     }
 
-    for (const at of text.matchAll(/status::report\(\s*&?[\w.]+\s*,\s*([^,\r\n]+),/g)) {
+    for (const at of text.matchAll(new RegExp(String.raw`status::report\(\s*${first}\s*,\s*([^,\r\n]+),`, "g"))) {
       const id = at[1].trim();
       const line = lineOf(text, at.index);
 

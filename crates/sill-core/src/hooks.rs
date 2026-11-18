@@ -242,12 +242,12 @@ mod windows_impl {
             };
 
             if back {
-                crate::status::resolved(&app, SNIPPET_HOOK_TROUBLE);
+                crate::status::resolved(crate::core::of(&app), SNIPPET_HOOK_TROUBLE);
                 return;
             }
 
             crate::status::report(
-                &app,
+                crate::core::of(&app),
                 SNIPPET_HOOK_TROUBLE,
                 "Windows will not let Sill watch the keyboard, so snippet keywords, the \
                  hyper key and the double-tap shortcut do nothing. Restarting Sill usually \
@@ -303,12 +303,12 @@ mod windows_impl {
             crate::apply_dictation(&app, &settings, paused);
 
             if HotkeyListener::state().installed {
-                crate::status::resolved(&app, DICTATION_HOOK_TROUBLE);
+                crate::status::resolved(crate::core::of(&app), DICTATION_HOOK_TROUBLE);
                 return;
             }
 
             crate::status::report(
-                &app,
+                crate::core::of(&app),
                 DICTATION_HOOK_TROUBLE,
                 "Windows will not let Sill watch the keyboard, so the dictation shortcut \
                  does nothing. Restarting Sill usually fixes it.",

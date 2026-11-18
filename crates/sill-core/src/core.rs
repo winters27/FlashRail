@@ -56,6 +56,8 @@ pub struct Core {
     pub shell: Arc<dyn Shell>,
     pub platform: Arc<dyn Platform>,
     pub threads: Threads,
+    /// Everything that is quietly not working, for whoever can show it.
+    pub status: crate::status::Status,
     /// Set once by the app at start; absent where no supervisor runs.
     session_job: OnceLock<SessionJob>,
     started: AtomicBool,
@@ -75,6 +77,7 @@ impl Core {
             shell,
             platform,
             threads: Threads::new()?,
+            status: crate::status::Status::default(),
             session_job: OnceLock::new(),
             started: AtomicBool::new(false),
             stopped: OnceLock::new(),
@@ -136,31 +139,54 @@ impl Core {
     }
 
     /// Starts a helper inside the session job and, when given, its own tree job.
-    pub fn spawn_helper(&self, spec: &Spec, tree: Option<&Job>) -> Result<Helper, SpawnError> {
+    pub fn spawn_helper(
+        &'static self,
+        spec: &Spec,
+        tree: Option<&Job>,
+    ) -> Result<Helper, SpawnError> {
         let spawned = crate::helper::spawn_helper(self.session_job(), tree, spec);
-        if let Err(err) = &spawned {
-            self.helper_refused(spec, err);
-        }
+        self.helper_started(spec, spawned.as_ref().err());
         spawned
     }
 
     /// The same, for a helper whose pipes and exit are awaited on the runtime.
     pub fn spawn_helper_async(
-        &self,
+        &'static self,
         spec: &Spec,
         tree: Option<&Job>,
     ) -> Result<AsyncHelper, SpawnError> {
         let spawned = crate::helper::spawn_helper_async(self.session_job(), tree, spec);
-        if let Err(err) = &spawned {
-            self.helper_refused(spec, err);
-        }
+        self.helper_started(spec, spawned.as_ref().err());
         spawned
     }
 
-    fn helper_refused(&self, spec: &Spec, err: &SpawnError) {
-        crate::say!(
-            "could not start {}: {err}",
-            std::path::Path::new(spec.program()).display()
-        );
+    /// Reports a helper its jobs refused, and withdraws the report once one starts.
+    ///
+    /// A refused job list means nothing ran, and every later helper will be
+    /// refused the same way, so it is a trouble a person can read rather than
+    /// a log line; any other failure is the program's own, and is the caller's
+    /// to report.
+    fn helper_started(&'static self, spec: &Spec, err: Option<&SpawnError>) {
+        match err {
+            None => crate::status::resolved(self, HELPER_JOB_TROUBLE),
+            Some(err) if err.jobs => crate::status::report(
+                self,
+                HELPER_JOB_TROUBLE,
+                format!(
+                    "Sill could not start {} inside the job that ends it with Sill, so it \
+                     did not run: {}",
+                    std::path::Path::new(spec.program()).display(),
+                    err.error
+                ),
+                None,
+            ),
+            Some(err) => crate::say!(
+                "could not start {}: {err}",
+                std::path::Path::new(spec.program()).display()
+            ),
+        }
     }
 }
+
+/// The trouble a refused job list raises.
+const HELPER_JOB_TROUBLE: &str = "helper-job";

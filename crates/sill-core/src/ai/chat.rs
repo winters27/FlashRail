@@ -843,9 +843,9 @@ impl Chat {
     /// nothing connects that to the disk having been full an hour earlier.
     pub fn save(&self, app: &tauri::AppHandle) {
         match self.write_to(&crate::state::data_dir(app)) {
-            Ok(()) => crate::status::resolved(app, TROUBLE),
+            Ok(()) => crate::status::resolved(crate::core::of(app), TROUBLE),
             Err(err) => crate::status::report(
-                app,
+                crate::core::of(app),
                 TROUBLE,
                 format!(
                     "Sill could not save your conversations, so anything said since it \

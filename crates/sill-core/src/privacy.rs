@@ -162,7 +162,7 @@ pub const REPORT: &str = "privacy";
 pub fn report(app: &tauri::AppHandle, paused: bool) {
     if paused {
         crate::status::report(
-            app,
+            crate::core::of(app),
             REPORT,
             "Private mode is on. The clipboard history, dictation and screen \
              capture are all paused until it is switched off."
@@ -170,7 +170,7 @@ pub fn report(app: &tauri::AppHandle, paused: bool) {
             Some("general"),
         );
     } else {
-        crate::status::resolved(app, REPORT);
+        crate::status::resolved(crate::core::of(app), REPORT);
     }
 }
 

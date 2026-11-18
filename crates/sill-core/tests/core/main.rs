@@ -5,6 +5,7 @@
 //! own, listed in `tests/README.md`, so it cannot leak into another case.
 
 mod bus;
+mod calls;
 mod core_build;
 mod helper;
 mod paths;

@@ -608,7 +608,7 @@ pub(crate) fn apply_autostart(app: &AppHandle, enabled: bool) {
 
     match manager.is_enabled() {
         Ok(current) if current == enabled => {
-            status::resolved(app, AUTOSTART_TROUBLE);
+            status::resolved(crate::core::of(app), AUTOSTART_TROUBLE);
             return;
         }
         // Logged and not reported. The write below is attempted anyway and its
@@ -634,9 +634,9 @@ pub(crate) fn apply_autostart(app: &AppHandle, enabled: bool) {
      * Nothing about that morning suggests a setting is the reason.
      */
     match result {
-        Ok(()) => status::resolved(app, AUTOSTART_TROUBLE),
+        Ok(()) => status::resolved(crate::core::of(app), AUTOSTART_TROUBLE),
         Err(err) => status::report(
-            app,
+            crate::core::of(app),
             AUTOSTART_TROUBLE,
             format!(
                 "Sill could not change whether it opens at login, so it will not \
@@ -778,18 +778,18 @@ pub(crate) fn apply_tray(app: &AppHandle, enabled: bool) {
         app.remove_tray_by_id(TRAY_ID);
         // Turning it off is not a failure to create it, and leaving the report
         // standing would mark the row that had just been used correctly.
-        status::resolved(app, TRAY_TROUBLE);
+        status::resolved(crate::core::of(app), TRAY_TROUBLE);
         return;
     }
 
     if app.tray_by_id(TRAY_ID).is_some() {
-        status::resolved(app, TRAY_TROUBLE);
+        status::resolved(crate::core::of(app), TRAY_TROUBLE);
         return;
     }
 
     let Some(icon) = app.default_window_icon().cloned() else {
         status::report(
-            app,
+            crate::core::of(app),
             TRAY_TROUBLE,
             "Sill has no bundled icon, so there is nothing to put in the notification area.",
             Some("general"),
@@ -844,14 +844,14 @@ pub(crate) fn apply_tray(app: &AppHandle, enabled: bool) {
      */
     match build() {
         Ok(()) => {
-            status::resolved(app, TRAY_TROUBLE);
+            status::resolved(crate::core::of(app), TRAY_TROUBLE);
             // The icon was built with its own tooltip, so anything already
             // wrong has just been painted over. Turning the tray on must not
             // be what silences the rest of the surface.
-            status::refresh(app);
+            status::refresh(crate::core::of(app));
         }
         Err(err) => status::report(
-            app,
+            crate::core::of(app),
             TRAY_TROUBLE,
             format!("Sill could not create its notification area icon: {err}"),
             Some("general"),
@@ -1394,7 +1394,7 @@ fn report_summon_trouble(app: &AppHandle, summon: &str, first_run: bool) {
      * than one thing wrong.
      */
     status::report(
-        app,
+        crate::core::of(app),
         "summon-hotkey",
         format!(
             "{summon} is taken by another application, so there is no way to summon Sill. \
@@ -1449,7 +1449,7 @@ fn register_summon_shortcut(app: &AppHandle, accelerator: &str) {
             // startup check reported, so it withdraws it. Without this the
             // tray would keep saying Sill cannot be summoned by the key that
             // had just summoned it.
-            status::resolved(app, "summon-hotkey");
+            status::resolved(crate::core::of(app), "summon-hotkey");
             /*
              * In the log rather than only on a console, unlike the failure
              * below, which was already there.

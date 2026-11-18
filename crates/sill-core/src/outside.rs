@@ -175,7 +175,7 @@ async fn run(app: &AppHandle, ask: Ask) {
         Ok(outcome) => {
             crate::say!("[outside] {}", outcome.message);
             // Whatever was last refused is no longer the news.
-            crate::status::resolved(app, REFUSED);
+            crate::status::resolved(crate::core::of(app), REFUSED);
         }
         Err(why) => refuse(app, why),
     }
@@ -243,7 +243,7 @@ fn shown(target: &str) -> String {
 
 /// Says why nothing happened, somewhere it can be read afterwards.
 fn refuse(app: &AppHandle, why: impl Into<String>) {
-    crate::status::report(app, REFUSED, why, None);
+    crate::status::report(crate::core::of(app), REFUSED, why, None);
 }
 
 #[cfg(test)]

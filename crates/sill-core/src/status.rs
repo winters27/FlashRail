@@ -33,7 +33,8 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager};
+
+use crate::core::Core;
 
 /// Something Sill tried to do for the user and could not.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -170,9 +171,9 @@ impl Surface {
 /// `report` call in the tree passes a plain name and `verify-source` can check
 /// each one against the `resolved` that withdraws it. A window's whole group
 /// is withdrawn together, by that window, when it is about to ask again.
-pub fn unreadable(app: &AppHandle, surface: Surface, what: &str, reason: &str, section: &str) {
+pub fn unreadable(core: &'static Core, surface: Surface, what: &str, reason: &str, section: &str) {
     report(
-        app,
+        core,
         &format!("{}{what}", surface.prefix()),
         format!(
             "Sill could not read {what}, so what is shown for it is empty rather than \
@@ -186,8 +187,8 @@ pub fn unreadable(app: &AppHandle, surface: Surface, what: &str, reason: &str, s
 }
 
 /// Forgets what one window last failed to read.
-pub fn readable_again(app: &AppHandle, surface: Surface) {
-    resolved_group(app, &surface.prefix());
+pub fn readable_again(core: &'static Core, surface: Surface) {
+    resolved_group(core, &surface.prefix());
 }
 
 /// Records a failure, logs it, and tells anything showing them.
@@ -197,29 +198,19 @@ pub fn readable_again(app: &AppHandle, surface: Surface) {
 /// timestamp and an ordering, which is what a bug report needs; the surface is
 /// what the user needs. Doing both from one call is what stops the two from
 /// drifting apart the way they did for the summon key.
-pub fn report(app: &AppHandle, id: &str, message: impl Into<String>, section: Option<&str>) {
+pub fn report(core: &'static Core, id: &str, message: impl Into<String>, section: Option<&str>) {
     let message = message.into();
     crate::say!("{message}");
 
-    // Absent in the tests that drive a command without a full application, and
-    // before `setup` manages it. Logging has already happened either way.
-    let Some(status) = app.try_state::<Status>() else {
-        return;
-    };
-
-    if status.note(id, message, section) {
-        announce(app, &status.all());
+    if core.status.note(id, message, section) {
+        announce(core, &core.status.all());
     }
 }
 
 /// Says a thing that was failing is working again.
-pub fn resolved(app: &AppHandle, id: &str) {
-    let Some(status) = app.try_state::<Status>() else {
-        return;
-    };
-
-    if status.clear(id) {
-        announce(app, &status.all());
+pub fn resolved(core: &'static Core, id: &str) {
+    if core.status.clear(id) {
+        announce(core, &core.status.all());
     }
 }
 
@@ -229,23 +220,23 @@ pub fn resolved(app: &AppHandle, id: &str) {
 /// reported before it existed. Creating it is one of the things that can fail
 /// here, and turning it back on afterwards must not be the act that hides the
 /// rest.
-pub fn refresh(app: &AppHandle) {
-    let Some(status) = app.try_state::<Status>() else {
-        return;
-    };
-
-    announce(app, &status.all());
+pub fn refresh(core: &'static Core) {
+    announce(core, &core.status.all());
 }
 
 /// Withdraws a whole group, for the window that re-reads all of it at once.
-pub fn resolved_group(app: &AppHandle, prefix: &str) {
-    let Some(status) = app.try_state::<Status>() else {
-        return;
-    };
-
-    if status.clear_group(prefix) {
-        announce(app, &status.all());
+pub fn resolved_group(core: &'static Core, prefix: &str) {
+    if core.status.clear_group(prefix) {
+        announce(core, &core.status.all());
     }
+}
+
+/// The set changed: what is wrong now, in a stable order.
+pub struct StatusChanged;
+
+impl crate::bus::Event for StatusChanged {
+    const NAME: &'static str = "sill://status-changed";
+    type Payload = Vec<Trouble>;
 }
 
 /// Puts the current state where somebody will meet it.
@@ -256,16 +247,18 @@ pub fn resolved_group(app: &AppHandle, prefix: &str) {
 /// which is for the person who is not looking: the tray is the only sign Sill
 /// is running at all, so it is where a launcher that seems fine but is not
 /// gets to say so without interrupting anybody.
-fn announce(app: &AppHandle, troubles: &[Trouble]) {
-    let _ = app.emit("sill://status-changed", troubles);
+fn announce(core: &'static Core, troubles: &[Trouble]) {
+    core.bus.publish::<StatusChanged>(troubles.to_vec());
 
-    let Some(tray) = app.tray_by_id(crate::TRAY_ID) else {
+    // The tray lives on the UI thread, and a report can come from any thread.
+    let line = tooltip(troubles);
+    core.shell.run_on_main(Box::new(move || {
         // No tray, which is itself one of the things that can go wrong here.
         // The settings surface is the one that still works then.
-        return;
-    };
-
-    let _ = tray.set_tooltip(Some(&tooltip(troubles)));
+        if core.platform.tray_exists() {
+            core.platform.set_tray_tooltip(&line);
+        }
+    }));
 }
 
 /// The one line the tray gets.

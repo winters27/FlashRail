@@ -131,9 +131,9 @@ impl Granted {
          * failed write is why it keeps appearing.
          */
         match crate::json_store::save_atomic(&path, &*held, &SCHEMA) {
-            Ok(()) => crate::status::resolved(&self.app, TROUBLE),
+            Ok(()) => crate::status::resolved(crate::core::of(&self.app), TROUBLE),
             Err(err) => crate::status::report(
-                &self.app,
+                crate::core::of(&self.app),
                 TROUBLE,
                 format!(
                     "Sill could not save which extensions you have allowed, so it \

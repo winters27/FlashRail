@@ -223,9 +223,9 @@ impl Ledger {
     /// Writes it out and reports it when that does not work.
     pub fn save(&self, app: &tauri::AppHandle) {
         match self.write_to(&crate::state::data_dir(app)) {
-            Ok(()) => crate::status::resolved(app, TROUBLE),
+            Ok(()) => crate::status::resolved(crate::core::of(app), TROUBLE),
             Err(err) => crate::status::report(
-                app,
+                crate::core::of(app),
                 TROUBLE,
                 format!("Sill could not save what AI Chat has cost, so the totals in Settings will be behind: {err}"),
                 Some("ai"),
