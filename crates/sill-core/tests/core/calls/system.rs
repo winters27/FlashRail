@@ -13,6 +13,9 @@ use crate::support::core_in;
 /// answers come from stand-in commands in the case's folder.
 #[test]
 fn ask_windows() {
+    let _alone = crate::support::SPAWNING
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
     let temp = crate::support::data_dir();
     let built = core_in(temp.path());
 

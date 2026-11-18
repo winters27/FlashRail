@@ -8,6 +8,10 @@ use crate::support::core_in;
 /// new reading of the machine is held there for the next query.
 #[test]
 fn now() {
+    // Reading the machine starts wsl.exe where the registry has no list.
+    let _alone = crate::support::SPAWNING
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
     let temp = crate::support::data_dir();
     let built = core_in(temp.path());
 

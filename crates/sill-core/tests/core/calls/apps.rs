@@ -6,6 +6,9 @@ use crate::support::core_in;
 /// handed with no window of its own, and what it prints becomes the rows.
 #[test]
 fn scan_apps_folder() {
+    let _alone = crate::support::SPAWNING
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
     let temp = crate::support::data_dir();
     let built = core_in(temp.path());
 
