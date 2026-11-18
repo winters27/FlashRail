@@ -2844,9 +2844,42 @@
         "launch::tests::the_new_command_line_quotes_the_program_and_keeps_the_tail"
       ]
     },
+    "sill-native/test/fonts": {
+      "ignored": [],
+      "run": [
+        "satoshi_loads_from_the_embedded_bytes_at_exact_weights"
+      ]
+    },
     "sill-native/test/real_window": {
       "ignored": [],
       "run": []
+    },
+    "sill-native/test/vsync_park": {
+      "ignored": [],
+      "run": [
+        "a_device_removed_while_parked_is_recovered",
+        "a_display_change_asks_every_window_for_a_frame",
+        "a_dpi_change_asks_for_a_frame",
+        "a_hidden_window_that_wants_a_frame_leaves_the_thread_parked",
+        "a_lost_device_is_recovered_before_the_frame_is_asked_for",
+        "a_request_soon_after_a_frame_waits_for_the_vblank",
+        "a_request_while_parked_after_a_rest_draws_at_once_without_a_vblank",
+        "a_show_by_position_asks_for_a_frame_and_a_plain_move_does_not",
+        "a_window_is_drawable_only_shown_unminimised_unlocked_and_with_the_display_on",
+        "an_idle_window_parks_the_thread_and_nothing_is_drawn",
+        "every_request_and_park_is_counted_by_its_cause",
+        "message_numbers_match_the_windows_crate",
+        "pointer_input_asks_for_a_frame_and_keys_do_not",
+        "restore_and_maximise_ask_for_a_frame_and_minimise_does_not",
+        "resume_asks_every_window_for_a_frame_and_suspend_does_not",
+        "show_window_asks_for_a_frame_and_hide_does_not",
+        "stopping_a_parked_thread_ends_it_without_a_frame",
+        "the_display_turning_off_hides_and_on_or_dimmed_shows",
+        "the_first_demand_after_a_rest_is_answered_at_once",
+        "the_loop_ends_when_the_window_list_is_gone",
+        "the_session_lock_hides_and_the_unlock_shows_and_asks_for_a_frame",
+        "the_thread_parks_unless_a_drawable_window_wants_a_frame"
+      ]
     },
     "sill-supervisor/lib/sill_supervisor": {
       "ignored": [],
