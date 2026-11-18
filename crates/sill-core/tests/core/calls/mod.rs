@@ -11,6 +11,7 @@ pub mod actions;
 pub mod activity;
 pub mod ai;
 pub mod dictation;
+pub mod host_bridge;
 pub mod selection;
 pub mod state;
 pub mod status;

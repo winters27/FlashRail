@@ -11,18 +11,29 @@
 use std::sync::Arc;
 
 use tauri::{AppHandle, Manager};
-use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
+use crate::core::Core;
 use crate::exthost::{Alert, AppInfo, Bridge, Clip};
 
 pub struct SillBridge {
-    app: AppHandle,
+    core: &'static Core,
 }
 
 impl SillBridge {
-    pub fn new(app: AppHandle) -> Arc<Self> {
-        Arc::new(Self { app })
+    pub fn new(core: &'static Core) -> Arc<Self> {
+        Arc::new(Self { core })
+    }
+
+    /// The Tauri app, for a method still written against Tauri.
+    ///
+    /// Never run, for the reason `ActionCtx::app` gives: a bridge for code
+    /// still written against Tauri gets its core through `core::of`, which is
+    /// unreachable, and one built on a core alone is built by a call case of
+    /// a method that no longer comes here. It leaves with the last method that
+    /// calls it.
+    fn app(&self) -> &AppHandle {
+        unreachable!("an extension bridge method still written against Tauri ran on a core")
     }
 
     /// Puts the launcher away so an action lands where the user was.
@@ -31,12 +42,13 @@ impl SillBridge {
     /// frontmost when an extension runs, so anything typed or pasted from one
     /// would otherwise arrive in the launcher rather than in the work.
     fn step_aside(&self) {
-        if let Some(window) = self.app.get_webview_window("main") {
+        if let Some(window) = self.app().get_webview_window("main") {
             crate::summon::hide(&window);
         }
     }
 
     fn write(&self, clip: &Clip) -> Result<(), String> {
+        let platform = self.core.platform.as_ref();
         let put = || -> Result<(), String> {
             // HTML first when both are present, because it carries the plain
             // text alongside it and writing them separately would leave
@@ -44,7 +56,7 @@ impl SillBridge {
             if let Some(html) = clip.html.as_deref() {
                 let plain = clip.text.as_deref().unwrap_or(html);
                 return crate::selection::traced("extension write", || {
-                    self.app.clipboard().write_html(html, Some(plain))
+                    platform.set_clipboard_html(html, plain)
                 })
                 .map_err(|err| format!("could not copy: {err}"));
             }
@@ -53,7 +65,7 @@ impl SillBridge {
                 .as_text()
                 .ok_or_else(|| "that copy carried nothing to put on the clipboard".to_string())?;
 
-            crate::selection::traced("extension write", || self.app.clipboard().write_text(text))
+            crate::selection::traced("extension write", || platform.set_clipboard_text(text))
                 .map_err(|err| format!("could not copy: {err}"))
         };
 
@@ -63,7 +75,7 @@ impl SillBridge {
         // reservation is taken back if the write fails, so it cannot swallow
         // the person's next real copy.
         if clip.concealed {
-            return match self.app.try_state::<crate::clipboard::monitor::Clipboard>() {
+            return match &self.core.clipboard_history {
                 Some(history) => history.own_write(put),
                 None => put(),
             };
@@ -82,7 +94,7 @@ impl Bridge for SillBridge {
         // A clipboard holding an image, or nothing, is not an error. It is an
         // ordinary state, and an extension asking what is there should be told
         // "no text" rather than handed a failure to explain.
-        let text = self.app.clipboard().read_text().ok();
+        let text = self.core.platform.clipboard_text().ok().flatten();
 
         Ok(Clip {
             text,
@@ -94,13 +106,13 @@ impl Bridge for SillBridge {
         // The one place Sill empties the clipboard, and only because an
         // extension asked for exactly that. Traced like every other write, so
         // an emptied clipboard can be laid at the extension's door.
-        crate::selection::traced("extension clear", || self.app.clipboard().clear())
+        crate::selection::traced("extension clear", || self.core.platform.clear_clipboard())
             .map_err(|err| format!("could not clear the clipboard: {err}"))
     }
 
     fn clipboard_paste(&self, clip: &Clip) -> Result<(), String> {
         self.write(clip)?;
-        crate::dictation::paste::deliver(&self.app);
+        crate::dictation::paste::deliver(self.app());
         Ok(())
     }
 
@@ -120,7 +132,7 @@ impl Bridge for SillBridge {
         // action would have acted on. Borrowed and given straight back: the
         // copy Sill's Ctrl+C leaves behind must not stay on the person's
         // clipboard, and the history must not record it.
-        let held = crate::selection::Held::take(crate::core::of(&self.app));
+        let held = crate::selection::Held::take(self.core);
         let text = held.capture();
         held.give_back();
         Ok(text)
@@ -134,16 +146,12 @@ impl Bridge for SillBridge {
         // Named from the index where the index knows it, so an extension sees
         // "Visual Studio Code" rather than "Code.exe". Falling back to the
         // file name is still better than nothing.
-        let name = self
-            .app
-            .try_state::<crate::RegistryState>()
-            .and_then(|state| named(&state.index(), &program))
-            .unwrap_or_else(|| {
-                std::path::Path::new(&program)
-                    .file_stem()
-                    .map(|stem| stem.to_string_lossy().to_string())
-                    .unwrap_or_else(|| program.clone())
-            });
+        let name = named(&self.core.registry.index(), &program).unwrap_or_else(|| {
+            std::path::Path::new(&program)
+                .file_stem()
+                .map(|stem| stem.to_string_lossy().to_string())
+                .unwrap_or_else(|| program.clone())
+        });
 
         Ok(Some(AppInfo {
             name,
@@ -157,14 +165,9 @@ impl Bridge for SillBridge {
         // scanned. A scan is a PowerShell round trip and a few thousand
         // filesystem calls, and an extension asking what is installed must not
         // be able to cost that whenever it likes.
-        let state = self
-            .app
-            .try_state::<crate::RegistryState>()
-            .ok_or_else(|| "the application index is not ready yet".to_string())?;
-
         // A snapshot, so an extension asking what is installed can never be
         // told the index is busy: there is nothing to be busy with.
-        let index = state.index();
+        let index = self.core.registry.index();
 
         Ok(index
             .commands
@@ -202,7 +205,7 @@ impl Bridge for SillBridge {
         // worker thread: the extension is awaiting an answer and there is
         // nothing to do until a person gives one.
         Ok(self
-            .app
+            .app()
             .dialog()
             .message(alert.message.clone().unwrap_or_default())
             .title(&alert.title)
