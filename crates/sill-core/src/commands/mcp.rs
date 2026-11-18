@@ -27,6 +27,7 @@ working on.
 */
 #[tauri::command]
 pub(crate) async fn mcp_tools(
+    app: tauri::AppHandle,
     name: String,
     command: String,
     args: Vec<String>,
@@ -38,7 +39,8 @@ pub(crate) async fn mcp_tools(
     // The form as it is on screen rather than what was last saved, because the
     // whole reason to press this is to find out whether what was just typed
     // works before saving it.
-    client::tools(Program {
+    let core = crate::core::of(&app);
+    client::tools(&|spec, tree| core.spawn_helper_async(spec, tree), Program {
         name: if name.trim().is_empty() {
             "That server"
         } else {

@@ -44,7 +44,6 @@ protocol would be a great deal of surface answering questions nothing here
 asks, and the parts of MCP that matter to a launcher are the two methods below.
 */
 
-use std::process::Stdio;
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -105,6 +104,8 @@ pub struct Tool {
 /// that opens a process and both public entry points go through it; naming the
 /// pieces is what stops a caller passing the deadline where the method goes.
 struct Exchange<'a> {
+    /// Starts the server: the core's `spawn_helper_async` in the app.
+    start: crate::helper::StartAsync<'a>,
     program: Program<'a>,
     method: &'static str,
     params: Value,
@@ -117,8 +118,12 @@ struct Exchange<'a> {
 /// action and cannot be expected to have read the server's source. **This is
 /// the only place a server is started by anything other than somebody running
 /// one of its actions**, and it is started because a person pressed Check.
-pub async fn tools(program: Program<'_>) -> Result<Vec<Tool>, String> {
+pub async fn tools(
+    start: crate::helper::StartAsync<'_>,
+    program: Program<'_>,
+) -> Result<Vec<Tool>, String> {
     let answered = talk(Exchange {
+        start,
         program,
         method: "tools/list",
         params: json!({}),
@@ -164,8 +169,14 @@ pub async fn tools(program: Program<'_>) -> Result<Vec<Tool>, String> {
 /// A server that sets `isError` is an error here. It is the server saying the
 /// call did not work, and an action that reports success over the top of that
 /// would be lying to the person who pressed the row.
-pub async fn call(program: Program<'_>, tool: &str, arguments: Value) -> Result<String, String> {
+pub async fn call(
+    start: crate::helper::StartAsync<'_>,
+    program: Program<'_>,
+    tool: &str,
+    arguments: Value,
+) -> Result<String, String> {
     let answered = talk(Exchange {
+        start,
         program,
         method: "tools/call",
         params: json!({ "name": tool, "arguments": arguments }),
@@ -227,27 +238,15 @@ fn said(result: &Value) -> String {
 /// the return, which is what makes "a configured server that nobody is using
 /// costs nothing" a fact about the code rather than a promise.
 async fn talk(exchange: Exchange<'_>) -> Result<Value, String> {
+    use crate::helper::{Io, Spec};
+
     let Exchange {
+        start,
         program,
         method,
         params,
         patience,
     } = exchange;
-
-    let mut child = tokio::process::Command::new(program.command)
-        .args(program.args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        // Kept separate and never read. A server that logs to stderr is
-        // ordinary; a server whose stderr Sill piped and then ignored would
-        // stop the moment that pipe filled, which is a hang with no cause
-        // anybody could find. Inherited would put its logs in Sill's console.
-        .stderr(Stdio::null())
-        // Every way out of this function, including the timeout below and a
-        // panic, ends the process. There is no path that leaks one.
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|err| format!("could not start {}: {err}", program.name))?;
 
     /*
      * The tree, not the process.
@@ -256,15 +255,28 @@ async fn talk(exchange: Exchange<'_>) -> Result<Value, String> {
      * one, and `kill_on_drop` ends only the child Sill holds. The job object
      * is the same primitive `bounded.rs` uses on npm and for the same reason:
      * closing the last handle to it is what the kernel takes as the signal to
-     * terminate everything inside.
+     * terminate everything inside. The server is created inside it.
      *
-     * Held for the length of this function and dropped with it.
+     * Held for the length of this function and dropped with it, after the
+     * server, which is declared below it.
      */
-    let _job = crate::job::Job::new();
-    #[cfg(windows)]
-    if let (Some(job), Some(handle)) = (&_job, child.raw_handle()) {
-        job.adopt_raw(handle);
-    }
+    let job = crate::job::Job::new();
+
+    let mut server = Spec::new(program.command);
+    server
+        .args(program.args)
+        .stdin(Io::Piped)
+        .stdout(Io::Piped)
+        // Kept separate and never read. A server that logs to stderr is
+        // ordinary; a server whose stderr Sill piped and then ignored would
+        // stop the moment that pipe filled, which is a hang with no cause
+        // anybody could find. Inherited would put its logs in Sill's console.
+        .stderr(Io::Null)
+        // Every way out of this function, including the timeout below and a
+        // panic, ends the process. There is no path that leaks one.
+        .kill_on_drop(true);
+    let mut child = start(&server, job.as_ref())
+        .map_err(|err| format!("could not start {}: {err}", program.name))?;
 
     let mut writing = child
         .stdin
@@ -350,7 +362,10 @@ fn request(id: u64, method: &str, params: Value) -> Value {
 }
 
 /// Writes one message, on its own line.
-async fn say(writing: &mut tokio::process::ChildStdin, message: Value) -> Result<(), String> {
+async fn say(
+    writing: &mut (impl tokio::io::AsyncWrite + Unpin),
+    message: Value,
+) -> Result<(), String> {
     let mut written =
         serde_json::to_vec(&message).map_err(|err| format!("could not write a message: {err}"))?;
     written.push(b'\n');
@@ -562,7 +577,10 @@ mod tests {
     async fn a_command_that_is_not_there_fails_at_once() {
         let started = std::time::Instant::now();
 
-        let refused = tools(Program {
+        let alone = |spec: &crate::helper::Spec, tree: Option<&crate::job::Job>| {
+            crate::helper::spawn_helper_async(None, tree, spec)
+        };
+        let refused = tools(&alone, Program {
             name: "ghost",
             command: "sill-no-such-program-exists",
             args: &[],
@@ -601,7 +619,11 @@ mod tests {
     async fn a_server_that_never_answers_is_given_up_on_and_ended() {
         let started = std::time::Instant::now();
 
+        let alone = |spec: &crate::helper::Spec, tree: Option<&crate::job::Job>| {
+            crate::helper::spawn_helper_async(None, tree, spec)
+        };
         let refused = talk(Exchange {
+            start: &alone,
             program: Program {
                 name: "silent",
                 command: "cmd",

@@ -512,6 +512,12 @@ pub struct AsyncHelper {
     kill_on_drop: bool,
 }
 
+/// The function a caller hands down to start an [`AsyncHelper`], with the
+/// tree job it goes in: the core's `spawn_helper_async` in the app, and
+/// [`spawn_helper_async`] with no session job where no supervisor runs.
+pub type StartAsync<'a> =
+    &'a (dyn Fn(&Spec, Option<&Job>) -> Result<AsyncHelper, SpawnError> + Send + Sync);
+
 /// Starts a helper as [`spawn_helper`] does, its pipes on the current tokio runtime.
 ///
 /// Must be called from inside the runtime: tokio registers each pipe end

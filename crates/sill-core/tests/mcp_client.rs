@@ -23,6 +23,14 @@ use std::path::PathBuf;
 
 use sill_core::ai::mcp::client::{self, Program};
 
+/// Starts the server with no supervisor around it, as these tests have none.
+fn alone(
+    spec: &sill_core::helper::Spec,
+    tree: Option<&sill_core::job::Job>,
+) -> Result<sill_core::helper::AsyncHelper, sill_core::helper::SpawnError> {
+    sill_core::helper::spawn_helper_async(None, tree, spec)
+}
+
 /// A real MCP server, written where it can be started.
 ///
 /// The awkward parts of the protocol are deliberately all here, because a
@@ -189,7 +197,7 @@ fn a_real_server_is_asked_what_it_can_do() {
     let args = on(&dir);
 
     let offered = runtime
-        .block_on(client::tools(Program {
+        .block_on(client::tools(&alone, Program {
             name: "fixture",
             command: "node",
             args: &args,
@@ -215,6 +223,7 @@ fn a_real_tool_is_called_and_answers() {
 
     let said = runtime
         .block_on(client::call(
+            &alone,
             Program {
                 name: "fixture",
                 command: "node",
@@ -242,6 +251,7 @@ fn a_tool_that_says_it_failed_is_a_failure() {
 
     let refused = runtime
         .block_on(client::call(
+            &alone,
             Program {
                 name: "fixture",
                 command: "node",
@@ -264,6 +274,7 @@ fn a_tool_the_server_does_not_have_is_refused_by_name() {
 
     let refused = runtime
         .block_on(client::call(
+            &alone,
             Program {
                 name: "fixture",
                 command: "node",
@@ -314,6 +325,7 @@ fn the_server_does_not_outlive_the_call() {
 
     let said = runtime
         .block_on(client::call(
+            &alone,
             Program {
                 name: "fixture",
                 command: "node",

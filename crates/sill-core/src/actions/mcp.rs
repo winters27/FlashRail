@@ -194,7 +194,9 @@ impl Action for Contributed {
             );
         }
 
+        let core = ctx.core;
         let said = crate::ai::mcp::client::call(
+            &|spec, tree| core.spawn_helper_async(spec, tree),
             crate::ai::mcp::client::Program {
                 name: &server.name,
                 command: &server.command,

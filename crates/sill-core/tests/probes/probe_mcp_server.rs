@@ -18,6 +18,14 @@ use std::time::Instant;
 
 use sill_core::ai::mcp::client::{self, Program};
 
+/// Starts the server with no supervisor around it, as a probe has none.
+fn alone(
+    spec: &sill_core::helper::Spec,
+    tree: Option<&sill_core::job::Job>,
+) -> Result<sill_core::helper::AsyncHelper, sill_core::helper::SpawnError> {
+    sill_core::helper::spawn_helper_async(None, tree, spec)
+}
+
 /// Where the server is pointed. Its own scratch directory, never anything real.
 fn scratch() -> std::path::PathBuf {
     let dir = std::env::temp_dir().join("sill-mcp-probe");
@@ -55,7 +63,7 @@ fn probe_mcp_real_filesystem_server() {
 
     let started = Instant::now();
     let offered = runtime
-        .block_on(client::tools(program))
+        .block_on(client::tools(&alone, program))
         .expect("the server lists its tools");
     println!("tools/list took {:?}", started.elapsed());
 
@@ -71,6 +79,7 @@ fn probe_mcp_real_filesystem_server() {
     let started = Instant::now();
     let said = runtime
         .block_on(client::call(
+            &alone,
             program,
             "read_text_file",
             serde_json::json!({ "path": dir.join("notes.md").to_string_lossy() }),
@@ -83,7 +92,7 @@ fn probe_mcp_real_filesystem_server() {
 
     // And a tool it does not have is refused rather than hung on.
     let refused = runtime
-        .block_on(client::call(program, "make_coffee", serde_json::json!({})))
+        .block_on(client::call(&alone, program, "make_coffee", serde_json::json!({})))
         .expect_err("there is no such tool");
     println!("a tool it does not have: {refused}");
 }
@@ -133,6 +142,7 @@ fn probe_mcp_direct_entry_point() {
         let started = Instant::now();
         let said = runtime
             .block_on(client::call(
+                &alone,
                 program,
                 "read_text_file",
                 serde_json::json!({ "path": dir.join("notes.md").to_string_lossy() }),
