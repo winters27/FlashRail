@@ -19,13 +19,12 @@ pub mod storage;
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::process::Stdio;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
-use tokio::process::{Child, Command};
+use crate::helper::{AsyncHelper, Io, SpawnError, Spec, CREATE_NO_WINDOW};
 use tokio_util::codec::{FramedRead, FramedWrite};
 
 pub use api::{ApiLayer, UiEvent};
@@ -67,8 +66,8 @@ pub struct ExtHost {
     manager: ManagerClient,
     api: Arc<ApiLayer>,
     sessions: Arc<Mutex<HashMap<String, Session>>>,
-    /// Kept so the host process is killed when this is dropped.
-    _child: Child,
+    /// Kept so the host process is ended when this is dropped.
+    _child: AsyncHelper,
     /**
     False once the host's stream has ended, which is how a dead one is known.
 
@@ -79,7 +78,7 @@ pub struct ExtHost {
     stayed broken until five idle minutes or a restart of Sill.**
 
     The stream ending is the signal rather than waiting on the process,
-    because the `Child` is owned here to be killed on drop and cannot also be
+    because the helper is owned here to be ended on drop and cannot also be
     awaited elsewhere. It closes when the process goes, which is the same
     moment for this purpose.
     */
@@ -92,43 +91,38 @@ impl ExtHost {
     /// `node_exe` is the interpreter and `host_js` the bundled artifact. The
     /// host refuses to run on a TTY, so stdio must be piped.
     ///
-    /// Async purely to encode a requirement: `tokio::process` registers the
-    /// child with the reactor, so this must run inside a Tokio runtime. It was
-    /// previously sync, which compiled fine and then panicked at startup with
-    /// "there is no reactor running" because Tauri's `setup` hook is not in
-    /// one. Making it async moves that mistake to compile time.
+    /// Async purely to encode a requirement: the helper's pipes are registered
+    /// with the reactor, so this must run inside a Tokio runtime, and an async
+    /// function cannot be called outside one by mistake.
     ///
-    /// The API layer is built by the caller and outlives the host process.
+    /// `start` starts the host as a helper: the core's `spawn_helper_async`
+    /// in Sill, inside the session job only, since a host that outlived Sill
+    /// would hold every extension's worker with it.
     ///
-    /// It owns `LocalStorage`, which is a file on disk and must survive an
-    /// idle shutdown: an extension that saved a token before lunch has to
-    /// still have it afterwards, and it would not if the store were created
+    /// The API layer is built by the caller, over a `LocalStorage` that
+    /// outlives the host process: it is a file on disk and must survive an
+    /// idle shutdown, since an extension that saved a token before lunch has
+    /// to still have it afterwards, and it would not if the store were created
     /// alongside each new Node process.
     pub async fn spawn(
         node_exe: &Path,
         host_js: &Path,
         api: Arc<ApiLayer>,
+        start: &(dyn Fn(&Spec) -> Result<AsyncHelper, SpawnError> + Sync),
     ) -> std::io::Result<Self> {
-        let mut command = Command::new(node_exe);
-        command
-            .arg(host_js)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
+        let mut spec = Spec::new(node_exe);
+        spec.arg(host_js)
+            .stdin(Io::Piped)
+            .stdout(Io::Piped)
+            .stderr(Io::Piped)
+            .kill_on_drop(true)
             // Node is the extension host and is never looked at directly: all
             // three of its streams are piped here. Without this it opens a
             // console window, so running an extension flashes one up over
             // whatever the person was doing.
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            command.creation_flags(CREATE_NO_WINDOW);
-        }
+            .creation_flags(CREATE_NO_WINDOW);
 
-        let mut child = command.spawn()?;
+        let mut child = start(&spec)?;
 
         let stdin = child.stdin.take().expect("stdin was piped");
         let stdout = child.stdout.take().expect("stdout was piped");
@@ -609,7 +603,7 @@ impl ExtHost {
     /// `None` once the child has been reaped, which for this type means never
     /// in practice: it is held until the host is dropped.
     pub fn child_id(&self) -> Option<u32> {
-        self._child.id()
+        Some(self._child.id())
     }
 
     /// Whether the host is still answering.

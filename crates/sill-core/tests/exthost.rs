@@ -26,6 +26,13 @@ fn host_js() -> PathBuf {
     repo_root().join("host").join("dist").join("host.js")
 }
 
+/// Starts the host as a helper of a program with no supervisor.
+fn started(
+    spec: &sill_core::helper::Spec,
+) -> Result<sill_core::helper::AsyncHelper, sill_core::helper::SpawnError> {
+    sill_core::helper::spawn_helper_async(None, None, spec)
+}
+
 fn fixture() -> PathBuf {
     repo_root()
         .join("host")
@@ -77,7 +84,7 @@ async fn runs_a_raycast_extension_end_to_end() {
 
     let (tx, mut events) = mpsc::unbounded_channel();
 
-    let exthost = ExtHost::spawn(&PathBuf::from("node"), &host, layer(tx).0)
+    let exthost = ExtHost::spawn(&PathBuf::from("node"), &host, layer(tx).0, &started)
         .await
         .expect("spawned the host");
 
@@ -878,7 +885,7 @@ async fn a_module_refused_while_loading_reaches_the_window() {
     let (tx, mut events) = mpsc::unbounded_channel();
     let (layer, _bridge, permits) = refusing(tx);
 
-    let exthost = ExtHost::spawn(&PathBuf::from("node"), &host, layer)
+    let exthost = ExtHost::spawn(&PathBuf::from("node"), &host, layer, &started)
         .await
         .expect("spawned the host");
 
@@ -1049,7 +1056,7 @@ async fn a_host_that_dies_is_not_handed_out_again() {
 
     let (tx, _events) = mpsc::unbounded_channel();
 
-    let exthost = ExtHost::spawn(&PathBuf::from("node"), &host, layer(tx).0)
+    let exthost = ExtHost::spawn(&PathBuf::from("node"), &host, layer(tx).0, &started)
         .await
         .expect("spawned the host");
 

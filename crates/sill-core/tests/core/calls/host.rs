@@ -44,6 +44,52 @@ fn node() {
     );
 }
 
+/// The extension host is a helper inside the session job, so it cannot outlive Sill.
+#[test]
+fn the_host_runs_in_the_session_job() {
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::System::JobObjects::IsProcessInJob;
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+
+    let _alone = crate::support::SPAWNING
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let core = built.core;
+    let session = sill_core::job::SessionJob::create(&crate::support::unique("host-session"))
+        .expect("a session job");
+    let job = HANDLE(session.as_raw_handle());
+    assert!(core.set_session_job(session).is_ok());
+
+    crate::support::within(
+        core,
+        "the command to open",
+        sill_core::actions::open_extension_command(
+            &ActionCtx::new(core),
+            &crate::support::fixture_command("list-command.js", "fixture"),
+            "Fixture",
+            None,
+        ),
+    )
+    .expect("the command opens");
+    let _ends = EndsHost(core);
+    let host = crate::support::within(core, "the host", sill_core::host::running_host(&core.host))
+        .expect("the host is running");
+    let pid = host.child_id().expect("the host has a process id");
+
+    let mut inside = windows::core::BOOL(0);
+    // SAFETY: a process handle opened and closed here, a job handle the core
+    // holds for the life of the process, and one out-parameter.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+            .expect("the host process opens");
+        IsProcessInJob(process, Some(job), &mut inside).expect("IsProcessInJob answers");
+        let _ = CloseHandle(process);
+    }
+    assert!(inside.as_bool(), "the extension host started outside the session job");
+}
+
 /// A launcher put away for good closes every loaded view, and says so before the view is gone.
 #[test]
 fn release_views() {

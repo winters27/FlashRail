@@ -5496,6 +5496,7 @@
         "calls::exthost::grants::for_extension",
         "calls::host::node",
         "calls::host::release_views",
+        "calls::host::the_host_runs_in_the_session_job",
         "calls::host_bridge::applications",
         "calls::host_bridge::default_application",
         "calls::host_bridge::write",

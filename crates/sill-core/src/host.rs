@@ -339,9 +339,11 @@ pub(crate) async fn host_of(core: &'static Core) -> Result<Arc<ExtHost>, String>
         crate::exthost::grants::Granted::new(core),
         core.timings.clone(),
     ));
-    let host = ExtHost::spawn(&node, &state.host_js, api)
-        .await
-        .map_err(|err| format!("could not start the extension host: {err}"))?;
+    let host = ExtHost::spawn(&node, &state.host_js, api, &|spec| {
+        core.spawn_helper_async(spec, None)
+    })
+    .await
+    .map_err(|err| format!("could not start the extension host: {err}"))?;
 
     let host = Arc::new(host);
     *slot = Some(host.clone());
