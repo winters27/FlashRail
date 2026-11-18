@@ -29,7 +29,9 @@ import {
 import { tmpdir } from "node:os";
 import { join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
-import { withoutTestItems } from "./core-rules.mjs";
+// `code` blanks comments and the insides of strings by scanning, so a `//` inside a string
+// (a URL) does not hide the code after it.
+import { code, withoutTestItems } from "./core-rules.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 
@@ -421,8 +423,6 @@ const TEST_ONLY = new Set([
  */
 export const NATIVE_PENDING = [];
 
-/** Line comments blanked to spaces, so offsets still land and prose is not code. */
-const code = (text) => text.replace(/\/\/[^\n]*/g, (comment) => " ".repeat(comment.length));
 
 export function nativeSource(files) {
   const found = [];
@@ -703,7 +703,8 @@ export function selfTests() {
   const rs = (path, text) => nativeSource([{ path, text }]);
   expect("exits: std::process::exit", rs("crates/sill-native/src/lib.rs", "fn f() { std::process::exit(1) }"), true);
   expect("exits: ExitProcess", rs("crates/sill-supervisor/src/main.rs", "unsafe { ExitProcess(0) }"), true);
-  expect("exits: a comment is prose", rs("crates/sill-native/src/lib.rs", "// not std::process::exit, see self_exit\nfn f() {}"), false);
+  expect("exits: after a // inside a string", rs("crates/sill-native/src/lib.rs", 'fn f() { let u = "https://x"; std::process::exit(1) }'), true);
+  expect("exits: a comment is prose",rs("crates/sill-native/src/lib.rs", "// not std::process::exit, see self_exit\nfn f() {}"), false);
   expect("exits: unit tests may", rs("crates/sill-native/src/lib.rs", "fn f() {}\n#[cfg(test)]\nmod tests { fn t() { std::process::exit(0) } }"), false);
   expect("exits: after an early #[cfg(test)] mod;", rs("crates/sill-core/src/lib.rs", "pub mod a;\n#[cfg(test)]\nmod suite;\npub fn quit() { std::process::exit(1) }"), true);
   expect("exits: after a test module", rs("crates/sill-core/src/lib.rs", "#[cfg(test)]\nmod tests { fn t() {} }\npub fn quit() { std::process::exit(1) }"), true);
