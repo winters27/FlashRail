@@ -37,7 +37,9 @@
 //! wrong; it is pure functions over rectangles, tested without a desktop.
 
 use serde::{Deserialize, Serialize};
-use tauri::Manager;
+
+use crate::core::Core;
+use crate::threads::Writes;
 
 /// A rectangle in virtual-screen coordinates.
 ///
@@ -1052,8 +1054,8 @@ pub use platform::{
 /// findable by the time anybody has finished typing its name.
 pub const FRESH_FOR: std::time::Duration = std::time::Duration::from_millis(1000);
 
-/// The cache these rows live in, named once so three signatures agree.
-type Windows = crate::state::Fresh<Vec<crate::registry::CommandRecord>>;
+/// The cache these rows live in: the core's `fresh_records`.
+pub type Windows = crate::state::Fresh<Vec<crate::registry::CommandRecord>>;
 
 /**
 The open windows as launcher rows, from the last reading taken.
@@ -1078,15 +1080,11 @@ value is that the first row is the window you were just in, and a second-old
 Z-order is exactly the thing it must not show. It enumerates on a blocking
 thread of its own.
 */
-pub fn recent_records(app: &tauri::AppHandle) -> Vec<crate::registry::CommandRecord> {
-    let Some(windows) = app.try_state::<Windows>() else {
-        return Vec::new();
-    };
-
-    let (held, stale) = windows.held();
+pub fn recent_records(core: &'static Core) -> Vec<crate::registry::CommandRecord> {
+    let (held, stale) = core.fresh_records.held();
 
     if stale {
-        refresh_behind(app);
+        refresh_behind(core);
     }
 
     held.unwrap_or_default()
@@ -1108,27 +1106,23 @@ land before it returns.
 Nothing runs while Sill is closed. A reading is taken when the launcher is
 shown and while somebody is typing into it, and at no other time.
 */
-pub fn refresh_behind(app: &tauri::AppHandle) {
-    let Some(windows) = app.try_state::<Windows>() else {
-        return;
-    };
-
+pub fn refresh_behind(core: &'static Core) {
     // Nobody else is taking one, and now nothing else will until this ends.
-    let Some(taking) = windows.claim() else {
+    let Some(taking) = core.fresh_records.claim() else {
         return;
     };
 
-    let app = app.clone();
-    std::thread::spawn(move || {
+    // A refused start drops the claim with the body, so the next ask tries again.
+    let started = core.threads.spawn("sill-window-list", Writes::No, move |_| {
         // Held for the whole reading, and lowered however this ends.
         let _taking = taking;
 
-        let reading = records();
-
-        if let Some(windows) = app.try_state::<Windows>() {
-            windows.renew(reading);
-        }
+        core.fresh_records.renew(records());
     });
+
+    if let Err(err) = started {
+        crate::say!("the open windows were not read: {err}");
+    }
 }
 
 /**

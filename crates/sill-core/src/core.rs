@@ -58,6 +58,8 @@ pub struct Core {
     pub threads: Threads,
     /// The person's preferences, read from the data folder.
     pub prefs: crate::state::PrefsState,
+    /// The open windows as launcher rows, from the last reading.
+    pub fresh_records: crate::windowing::Windows,
     /// What this run has done, and what of it can be taken back.
     pub activity: crate::activity::Activity,
     /// Everything a search can find, and how often each thing was chosen.
@@ -97,6 +99,7 @@ impl Core {
             platform,
             threads: Threads::new()?,
             prefs,
+            fresh_records: crate::state::Fresh::new(crate::windowing::FRESH_FOR),
             activity: crate::activity::Activity::default(),
             registry: crate::state::RegistryState::new(),
             status: crate::status::Status::default(),

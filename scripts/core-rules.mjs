@@ -233,7 +233,6 @@ export const PENDING = [
   { file: "crates/sill-core/src/snippets/expander.rs", rule: "thread", count: 3 },
   { file: "crates/sill-core/src/system.rs", rule: "thread", count: 1 },
   { file: "crates/sill-core/src/tts/sapi.rs", rule: "thread", count: 1 },
-  { file: "crates/sill-core/src/windowing.rs", rule: "thread", count: 1 },
 ];
 
 const START = /\bCommand::new\s*\(/g;

@@ -105,7 +105,7 @@ pub(crate) async fn search_commands(
     let windows = if query.trim().is_empty() {
         Vec::new()
     } else {
-        windowing::recent_records(&app)
+        windowing::recent_records(crate::core::of(&app))
     };
 
     // Chained, not collected: both sides are borrowed and nothing is copied.

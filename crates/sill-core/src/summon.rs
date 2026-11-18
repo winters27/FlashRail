@@ -502,7 +502,7 @@ pub fn show(window: &WebviewWindow) {
      *
      * Off this thread: it is the one about to paint.
      */
-    crate::windowing::refresh_behind(&window.app_handle().clone());
+    crate::windowing::refresh_behind(crate::core::of(window.app_handle()));
 
     // Tauri exposes an HWND from its own pinned `windows` version, which is a
     // different type to ours even though the value is identical. The raw
