@@ -7,4 +7,5 @@
 //! that passed.
 
 pub mod activity;
+pub mod state;
 pub mod status;

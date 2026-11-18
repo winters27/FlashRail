@@ -1843,6 +1843,7 @@ fn busy(catalog: &CatalogState) -> bool {
 /// something else entirely while it did; see the `Absent` arm below.
 #[tauri::command]
 pub(crate) async fn start_file_search(
+    app: tauri::AppHandle,
     state: State<'_, PrefsState>,
     catalog: State<'_, CatalogState>,
 ) -> Result<String, String> {
@@ -1883,7 +1884,7 @@ pub(crate) async fn start_file_search(
                 prefs.files.indexed_roots()
             };
 
-            catalog.rebuild(roots);
+            catalog.rebuild(&crate::core::of(&app).threads, roots);
             Ok("Reading your files. This happens once.".to_string())
         }
     }
@@ -1910,6 +1911,7 @@ pub(crate) async fn list_drives(
 /// believed when it drew itself.
 #[tauri::command]
 pub(crate) async fn index_folder(
+    app: tauri::AppHandle,
     state: State<'_, PrefsState>,
     catalog: State<'_, CatalogState>,
     watching: State<'_, crate::state::Watching>,
@@ -1967,8 +1969,9 @@ pub(crate) async fn index_folder(
     // the list held at startup, so a folder added here was walked once and
     // then never noticed again, and a folder removed went on waking the
     // index up.
-    watching.re_root(catalog.inner().clone(), indexed.clone());
-    catalog.rebuild(indexed);
+    let threads = &crate::core::of(&app).threads;
+    watching.re_root(threads, catalog.inner().clone(), indexed.clone());
+    catalog.rebuild(threads, indexed);
 
     Ok(roots.roots)
 }

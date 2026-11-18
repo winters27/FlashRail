@@ -170,7 +170,7 @@ impl Action for ResetRanking {
             ranking.path.clone()
         });
 
-        crate::state::save_ranking_soon(&path, text);
+        crate::state::save_ranking_soon(crate::core::of(&ctx.app), &path, text);
 
         Ok(Outcome::done(format!(
             "{} is ranked as though it had never been opened.",

@@ -9,7 +9,9 @@ use std::sync::Arc;
 
 use tauri::{AppHandle, Manager};
 
+use crate::core::Core;
 use crate::exthost::ExtHost;
+use crate::threads::{Threads, Writes};
 use crate::preferences;
 use crate::registry::{CommandRecord, Frecency};
 
@@ -230,7 +232,7 @@ impl CatalogState {
     ///
     /// Falls back to a full rebuild when the catalog says a patch is not the
     /// right answer, which is when enough of it is dead to be worth reclaiming.
-    pub(crate) fn patch(&self, changed: Vec<PathBuf>, roots: Vec<PathBuf>) {
+    pub(crate) fn patch(&self, threads: &'static Threads, changed: Vec<PathBuf>, roots: Vec<PathBuf>) {
         let mut added = Vec::new();
         let mut removed = Vec::new();
 
@@ -278,7 +280,7 @@ impl CatalogState {
                 // Either nothing to do, or the index has enough dead slots
                 // that a walk should reclaim them.
                 if !added.is_empty() || !removed.is_empty() {
-                    self.rebuild(roots);
+                    self.rebuild(threads, roots);
                 }
             }
         }
@@ -297,7 +299,7 @@ impl CatalogState {
     /// nothing would ask again until something else changed. Twenty seconds
     /// of a rebuild is a long window to be invisible in on a machine where a
     /// build is writing files.
-    pub(crate) fn rebuild(&self, roots: Vec<PathBuf>) {
+    pub(crate) fn rebuild(&self, threads: &'static Threads, roots: Vec<PathBuf>) {
         use std::sync::atomic::Ordering;
 
         if self
@@ -318,7 +320,7 @@ impl CatalogState {
         let cache = self.cache.clone();
         let cost = self.cost.clone();
 
-        std::thread::spawn(move || loop {
+        let started = threads.spawn("sill-file-index", Writes::Yes, move |stop| loop {
             let started = std::time::Instant::now();
             let catalog = crate::catalog::Catalog::build(&roots);
             cost.store(started.elapsed().as_millis() as u64, Ordering::Release);
@@ -342,12 +344,19 @@ impl CatalogState {
                 }
             }
 
-            if !take_repeat(&again, &building) {
+            // A quit is not a reason to walk again: what changed is read at
+            // the next start, from the disk.
+            if stop.requested() || !take_repeat(&again, &building) {
                 return;
             }
 
             crate::say!("file index: something changed while walking, going again");
         });
+
+        if let Err(err) = started {
+            self.building.store(false, Ordering::Release);
+            crate::say!("file index: not rebuilt: {err}");
+        }
     }
 }
 
@@ -484,7 +493,7 @@ impl Watching {
     ///
     /// The old watcher is dropped before the new one starts, so the two never
     /// both report the same change.
-    pub(crate) fn re_root(&self, state: CatalogState, roots: Vec<PathBuf>) {
+    pub(crate) fn re_root(&self, threads: &'static Threads, state: CatalogState, roots: Vec<PathBuf>) {
         // Recovered rather than propagated: a poisoned lock here would mean
         // never watching anything again for the life of the process, and the
         // worst it can hold is a watcher that is about to be replaced.
@@ -500,7 +509,7 @@ impl Watching {
             return;
         }
 
-        *held = CatalogWatcher::start(state, roots);
+        *held = CatalogWatcher::start(threads, state, roots);
     }
 }
 
@@ -509,6 +518,8 @@ pub(crate) struct CatalogWatcher {
     // and a watcher is only `Send`. Nothing ever locks it: the field exists to
     // keep the watcher alive, and dropping it is what stops the watching.
     _watcher: std::sync::Mutex<Box<dyn notify::Watcher + Send>>,
+    /// The sender a stop wakes the watching thread through.
+    wake: Arc<std::sync::Mutex<Option<std::sync::mpsc::Sender<Vec<PathBuf>>>>>,
 }
 
 impl CatalogWatcher {
@@ -517,7 +528,11 @@ impl CatalogWatcher {
     /// Failing to watch is not fatal and is not worth stopping over. The index
     /// is still built once at startup and can still be rebuilt by hand; all
     /// that is lost is noticing changes on its own.
-    pub(crate) fn start(state: CatalogState, roots: Vec<PathBuf>) -> Option<Self> {
+    pub(crate) fn start(
+        threads: &'static Threads,
+        state: CatalogState,
+        roots: Vec<PathBuf>,
+    ) -> Option<Self> {
         use notify::{RecursiveMode, Watcher};
 
         if roots.is_empty() {
@@ -528,6 +543,12 @@ impl CatalogWatcher {
         let watched = roots.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         let cost = state.cost.clone();
+
+        // The stop's way in. An empty change list wakes the thread, which then
+        // finds its stop raised; the slot is emptied when the watcher goes, so
+        // this sender never keeps the channel open past it.
+        let wake = Arc::new(std::sync::Mutex::new(Some(tx.clone())));
+        let waker = wake.clone();
 
         let mut watcher =
             notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
@@ -564,8 +585,14 @@ impl CatalogWatcher {
             }
         }
 
-        std::thread::spawn(move || {
+        let started = threads.spawn("sill-file-watch", Writes::Yes, move |stop| {
             use std::sync::atomic::Ordering;
+
+            stop.on_raise(move || {
+                if let Some(tx) = waker.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                    let _ = tx.send(Vec::new());
+                }
+            });
 
             // Starts as if a rebuild just happened, because one did: the
             // caller walks once at startup. Starting the wait in the past
@@ -575,6 +602,10 @@ impl CatalogWatcher {
             let mut last = std::time::Instant::now();
 
             while let Ok(first) = rx.recv() {
+                if stop.requested() {
+                    return;
+                }
+
                 // Drain whatever else arrived while things settle. Checking
                 // out a branch writes a thousand files and should cost one
                 // patch, not a thousand.
@@ -585,6 +616,9 @@ impl CatalogWatcher {
                 let mut changed: std::collections::HashSet<PathBuf> = first.into_iter().collect();
 
                 while let Ok(more) = rx.recv_timeout(SETTLE) {
+                    if stop.requested() {
+                        return;
+                    }
                     changed.extend(more);
                 }
 
@@ -597,7 +631,9 @@ impl CatalogWatcher {
                 ));
 
                 if let Some(wait) = quiet.checked_sub(last.elapsed()) {
-                    std::thread::sleep(wait);
+                    if stop.wait_until(std::time::Instant::now() + wait) {
+                        return;
+                    }
 
                     // Taken rather than dropped. These used to be thrown away
                     // because the rebuild about to happen would have seen them
@@ -608,13 +644,27 @@ impl CatalogWatcher {
                 }
 
                 last = std::time::Instant::now();
-                state.patch(changed.into_iter().collect(), roots.clone());
+                state.patch(threads, changed.into_iter().collect(), roots.clone());
             }
         });
 
+        if let Err(err) = started {
+            crate::say!("file index: not watching: {err}");
+            return None;
+        }
+
         Some(Self {
             _watcher: std::sync::Mutex::new(Box::new(watcher)),
+            wake,
         })
+    }
+}
+
+impl Drop for CatalogWatcher {
+    /// Gives up the stop's sender before the watcher's own goes with the
+    /// field, so the channel closes and the thread ends with the watcher.
+    fn drop(&mut self) {
+        self.wake.lock().unwrap_or_else(|e| e.into_inner()).take();
     }
 }
 
@@ -641,7 +691,7 @@ installed or a snippet is edited; the ranking changes on **every launch**. One
 to record that somebody opened a calculator.
 */
 #[derive(Clone)]
-pub(crate) struct RegistryState {
+pub struct RegistryState {
     /// Everything a search can find. Replaced wholesale by a scan.
     pub(crate) index: Arc<arc_swap::ArcSwap<Index>>,
     /// What ranking weights by, and where it is kept.
@@ -715,13 +765,33 @@ impl Drop for FirstScan {
 }
 
 impl RegistryState {
+    /// Empty but for Sill's own settings, and still waiting for its first scan.
+    ///
+    /// The settings are a `const` table and cannot change while Sill runs, so
+    /// they are here rather than filled in later. `first_scan` is true from
+    /// the start: something can ask before the scan begins, and the honest
+    /// answer then is "still reading" rather than "nothing here".
+    pub(crate) fn new() -> Self {
+        Self {
+            index: Arc::new(arc_swap::ArcSwap::from_pointee(Index {
+                own_settings: crate::settings_index::records(),
+                ..Default::default()
+            })),
+            ranking: Arc::new(arc_swap::ArcSwap::default()),
+            recording: Arc::new(std::sync::Mutex::new(())),
+            scanning: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            rescan: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            first_scan: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        }
+    }
+
     /// A snapshot of everything searchable. Cheap, and never blocks.
     pub(crate) fn index(&self) -> arc_swap::Guard<Arc<Index>> {
         self.index.load()
     }
 
     /// A snapshot of the ranking state. Cheap, and never blocks.
-    pub(crate) fn ranking(&self) -> arc_swap::Guard<Arc<Ranking>> {
+    pub fn ranking(&self) -> arc_swap::Guard<Arc<Ranking>> {
         self.ranking.load()
     }
 
@@ -847,8 +917,8 @@ impl Claim {
 
 /// What ranking weights by.
 #[derive(Clone, Default)]
-pub(crate) struct Ranking {
-    pub(crate) frecency: Frecency,
+pub struct Ranking {
+    pub frecency: Frecency,
     /// Where it is written. Set once, at startup, and carried here so a
     /// caller holding a snapshot needs nothing else to save it.
     pub(crate) path: PathBuf,
@@ -928,7 +998,7 @@ pub(crate) fn now_seconds() -> i64 {
 ///
 /// Its own prefix so these never collide with a command id, and so the ones
 /// worth offering again can be found without walking everything ever launched.
-pub(crate) const MOVED_TO: &str = "moved-to:";
+pub const MOVED_TO: &str = "moved-to:";
 
 /**
 Writes the ranking history without holding anything up.
@@ -941,7 +1011,7 @@ nobody's problem. It used to happen on the lock a search takes.
 Losing a launch's ranking is not worth failing the launch over, which is why
 this reports and returns rather than propagating.
 */
-pub(crate) fn save_ranking_soon(path: &std::path::Path, text: Option<String>) {
+pub(crate) fn save_ranking_soon(core: &Core, path: &std::path::Path, text: Option<String>) {
     let Some(text) = text else {
         crate::say!("could not serialise the ranking history");
         return;
@@ -949,7 +1019,7 @@ pub(crate) fn save_ranking_soon(path: &std::path::Path, text: Option<String>) {
 
     let path = path.to_path_buf();
 
-    tauri::async_runtime::spawn_blocking(move || {
+    core.threads.handle().spawn_blocking(move || {
         if let Err(err) = Frecency::write(&path, &text) {
             crate::say!("could not save frecency: {err}");
         }
@@ -969,16 +1039,16 @@ could disagree with the first.
 Call it **after** the move rather than before, so a destination that turned out
 to be refused is not learned as one somebody uses.
 */
-pub(crate) fn remember_destination(app: &AppHandle, folder: &str) {
+pub fn remember_destination(core: &Core, folder: &str) {
     let now = now_seconds();
     let key = format!("{MOVED_TO}{folder}");
 
-    let (path, text) = app.state::<RegistryState>().record(move |ranking| {
+    let (path, text) = core.registry.record(move |ranking| {
         ranking.frecency.record(&key, now);
         ranking.path.clone()
     });
 
-    save_ranking_soon(&path, text);
+    save_ranking_soon(core, &path, text);
 }
 
 pub(crate) fn data_dir(app: &AppHandle) -> PathBuf {
@@ -1274,6 +1344,7 @@ mod tests {
         std::fs::write(two.join("bravo-note.txt"), "two").expect("a file");
 
         let state = CatalogState::default();
+        let threads: &'static Threads = Box::leak(Box::new(Threads::new().expect("a runtime")));
 
         let settle = |state: &CatalogState| {
             // Bounded, so a walk that never finishes fails the test rather
@@ -1291,7 +1362,7 @@ mod tests {
             panic!("the walk never finished");
         };
 
-        state.rebuild(vec![one.clone()]);
+        state.rebuild(threads, vec![one.clone()]);
         settle(&state);
 
         let found = state.inner.load().search("alpha-note", 10, &[]);
@@ -1299,7 +1370,7 @@ mod tests {
         assert!(state.inner.load().search("bravo-note", 10, &[]).is_empty());
 
         // The same state, no restart, a different list of folders.
-        state.rebuild(vec![two.clone()]);
+        state.rebuild(threads, vec![two.clone()]);
         settle(&state);
 
         let found = state.inner.load().search("bravo-note", 10, &[]);

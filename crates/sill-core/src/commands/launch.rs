@@ -66,7 +66,7 @@ pub(crate) async fn launch_command(
             ranking.path.clone()
         });
 
-        save_ranking_soon(&path, text);
+        save_ranking_soon(crate::core::of(&app), &path, text);
     }
 
     let object = Object::from_record(&record)
@@ -553,6 +553,7 @@ pub(crate) async fn undo_action(
 /// genuinely are not launches; what they share is only that they count.
 #[tauri::command]
 pub(crate) async fn record_use(
+    app: AppHandle,
     state: State<'_, RegistryState>,
     id: String,
     query: Option<String>,
@@ -579,7 +580,7 @@ pub(crate) async fn record_use(
         ranking.path.clone()
     });
 
-    save_ranking_soon(&path, text);
+    save_ranking_soon(crate::core::of(&app), &path, text);
 
     Ok(())
 }

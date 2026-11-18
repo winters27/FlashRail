@@ -4509,7 +4509,7 @@ impl Action for MoveFile {
 
         // After the move, so a folder that refused is not learned as one
         // somebody uses. The next move offers it first.
-        crate::state::remember_destination(&ctx.app, &folder);
+        crate::state::remember_destination(crate::core::of(&ctx.app), &folder);
 
         Ok(Outcome::undoable(
             format!("Moved {name} to {}", crate::files_ops::name_of(&into)),

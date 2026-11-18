@@ -323,8 +323,9 @@ pub(crate) async fn set_preferences(
             app.try_state::<crate::state::CatalogState>(),
             app.try_state::<crate::state::Watching>(),
         ) {
-            watching.re_root(catalog.inner().clone(), roots.clone());
-            catalog.rebuild(roots);
+            let threads = &crate::core::of(&app).threads;
+            watching.re_root(threads, catalog.inner().clone(), roots.clone());
+            catalog.rebuild(threads, roots);
         }
     }
 
