@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 
+use crate::core::Core;
 use crate::dictation::error::{DictationError, Result};
 
 /// Entries kept. Beyond this the file is trimmed on the next write.
@@ -98,11 +99,16 @@ impl Range {
 }
 
 pub fn path(app: &AppHandle) -> Result<PathBuf> {
-    Ok(app
-        .path()
-        .app_data_dir()
-        .map_err(|e| DictationError::Platform(format!("app data dir: {e}")))?
-        .join("dictation-history.jsonl"))
+    Ok(file_in(
+        &app.path()
+            .app_data_dir()
+            .map_err(|e| DictationError::Platform(format!("app data dir: {e}")))?,
+    ))
+}
+
+/// The history file in a data folder.
+pub fn file_in(data_dir: &Path) -> PathBuf {
+    data_dir.join("dictation-history.jsonl")
 }
 
 /// Words in a transcript.
@@ -115,12 +121,9 @@ pub fn count_words(text: &str) -> usize {
 
 /// Appends one entry, trimming the file when it has grown well past the cap
 /// or when the retention policy has something to drop.
-pub fn record(app: &AppHandle, entry: &Entry) -> Result<()> {
-    let retain_days = app
-        .try_state::<crate::dictation::service::DictationService>()
-        .map(|service| service.settings().retain_days)
-        .unwrap_or(0);
-    let file = path(app)?;
+pub fn record(core: &Core, entry: &Entry) -> Result<()> {
+    let retain_days = core.dictation.settings().retain_days;
+    let file = file_in(core.paths.data_dir());
     if let Some(parent) = file.parent() {
         std::fs::create_dir_all(parent)?;
     }

@@ -62,6 +62,8 @@ pub struct Core {
     pub registry: crate::state::RegistryState,
     /// Everything that is quietly not working, for whoever can show it.
     pub status: crate::status::Status,
+    /// Dictation's settings and the recording in progress.
+    pub dictation: crate::dictation::service::DictationService,
     /// Set once by the app at start; absent where no supervisor runs.
     session_job: OnceLock<SessionJob>,
     started: AtomicBool,
@@ -89,6 +91,7 @@ impl Core {
             activity: crate::activity::Activity::default(),
             registry: crate::state::RegistryState::new(),
             status: crate::status::Status::default(),
+            dictation: crate::dictation::service::DictationService::new(),
             session_job: OnceLock::new(),
             started: AtomicBool::new(false),
             stopping: AtomicBool::new(false),

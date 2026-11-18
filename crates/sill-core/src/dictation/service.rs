@@ -600,7 +600,7 @@ fn deliver(
             },
             app: context,
         };
-        if let Err(err) = crate::dictation::history::record(app, &entry) {
+        if let Err(err) = crate::dictation::history::record(crate::core::of(app), &entry) {
             crate::say!("could not record the transcript: {err}");
         }
         let _ = app.emit("dictation:recorded", &entry);
