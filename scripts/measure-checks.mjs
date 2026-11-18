@@ -30,7 +30,7 @@ import { describe } from "./machine.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const RECORDS = join(ROOT, "docs", "measurements");
-const MANIFEST = ["--manifest-path", join("src-tauri", "Cargo.toml")];
+const MANIFEST = ["--workspace", "--locked", "--all-features"];
 
 const release = process.argv.includes("--release");
 const build = release ? "release" : "debug";

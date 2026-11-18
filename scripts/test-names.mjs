@@ -30,7 +30,7 @@ import { dirname, join, resolve } from 'node:path';
 
 const ROOT = resolve(import.meta.dirname, '..');
 const RECORD = join(ROOT, 'scripts', 'test-names.json');
-const CARGO_ARGS = ['test', '--manifest-path', 'src-tauri/Cargo.toml', '--locked', '--no-run', '--message-format=json'];
+const CARGO_ARGS = ['test', '--workspace', '--locked', '--all-features', '--no-run', '--message-format=json'];
 // A library's test target carries its crate types as its kinds (src-tauri's
 // is staticlib, cdylib and rlib); every one of them is the same test binary.
 const LIB_KINDS = new Set(['lib', 'rlib', 'dylib', 'cdylib', 'staticlib', 'proc-macro']);

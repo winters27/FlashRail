@@ -7,9 +7,10 @@
  * bar come from the same line the frontend does.
  *
  * The rest cannot point at anything. Cargo will not read a version out of
- * another file, and neither will npm, so `src-tauri/Cargo.toml` and
- * `host/package.json` carry copies, and three lock files carry copies of
- * those. They are kept honest by a check rather than by memory, because the
+ * another file, and neither will npm, so the root `Cargo.toml`, whose
+ * `[workspace.package]` version every crate takes, and `host/package.json`
+ * carry copies, and the lock files carry copies of those. They are kept
+ * honest by a check rather than by memory, because the
  * failure is silent and asymmetric: `CARGO_PKG_VERSION` is in the log header,
  * the MCP handshake and the store's User-Agent, while Settings reads
  * `package_info().version`, which comes from the Tauri config. Two of those
@@ -33,7 +34,7 @@ export const TAURI_POINTER = "../package.json";
 const path = (file) => join(root, file);
 
 /**
- * The `[[package]]` block for this crate in a lock file.
+ * The `[[package]]` block for a workspace crate in a lock file.
  *
  * By name, because `Cargo.lock` holds six hundred packages and four of them
  * are also at 0.1.0. Anchored on the block rather than on the line, since a
@@ -44,7 +45,8 @@ const path = (file) => join(root, file);
  * clone, LF on the Linux one somebody will eventually run this from. A `\n`
  * here matched nothing on the machine it was written on.
  */
-const CARGO_LOCK_ENTRY = /(\[\[package\]\]\r?\nname = "sill"\r?\nversion = ")([^"]+)(")/;
+const lockEntry = (name) =>
+  new RegExp(`(\\[\\[package\\]\\]\\r?\\nname = "${name}"\\r?\\nversion = ")([^"]+)(")`);
 
 /*
  * A copy that has to agree, in the order somebody would edit them.
@@ -55,17 +57,17 @@ const CARGO_LOCK_ENTRY = /(\[\[package\]\]\r?\nname = "sill"\r?\nversion = ")([^
  */
 const COPIES = [
   {
-    file: "src-tauri/Cargo.toml",
-    what: "the crate version, which is `CARGO_PKG_VERSION` in the log and the User-Agent",
+    file: "Cargo.toml",
+    what: "the workspace version every crate takes, which is `CARGO_PKG_VERSION` in the log and the User-Agent",
     read: (text) => text.match(/^version = "([^"]+)"$/m)?.[1] ?? null,
     write: (text, version) => text.replace(/^version = "[^"]+"$/m, `version = "${version}"`),
   },
-  {
-    file: "src-tauri/Cargo.lock",
-    what: "the lock file's copy of the crate version",
-    read: (text) => text.match(CARGO_LOCK_ENTRY)?.[2] ?? null,
-    write: (text, version) => text.replace(CARGO_LOCK_ENTRY, `$1${version}$3`),
-  },
+  ...["sill-core", "sill-native", "sill-supervisor"].map((name) => ({
+    file: "Cargo.lock",
+    what: `the lock file's copy of ${name}'s version`,
+    read: (text) => text.match(lockEntry(name))?.[2] ?? null,
+    write: (text, version) => text.replace(lockEntry(name), `$1${version}$3`),
+  })),
   {
     file: "host/package.json",
     what: "the extension host, which ships inside the same installer",

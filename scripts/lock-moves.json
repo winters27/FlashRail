@@ -1,0 +1,12 @@
+{
+  "renames": [
+    {
+      "name": "sill",
+      "from": "sill",
+      "to": "sill-core",
+      "reason": "the root package becomes the workspace member crates/sill-core; its version and dependencies are unchanged"
+    }
+  ],
+  "moves": [],
+  "removals": []
+}

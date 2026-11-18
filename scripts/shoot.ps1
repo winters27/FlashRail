@@ -5,7 +5,7 @@ Takes the README's screenshots from a running Sill, over a generated backdrop.
     pwsh -File scripts/shoot.ps1 -Only hero   # one of them
 
 Requires `docs/media/raw/backdrop.png`, which `python scripts/shoot-compose.py
-backdrop` writes, and a built `src-tauri/target/debug/sill.exe` (or pass -Exe).
+backdrop` writes, and a built `target/debug/sill-native.exe` (or pass -Exe).
 The primary display must be at 100 percent scale, or the captured pixels are
 not the pixels on screen.
 
@@ -19,7 +19,7 @@ Raw captures land in `docs/media/raw/` and are meant to be looked at before
 they are committed. The shoot runs against a real install.
 #>
 param(
-  [string]$Exe = (Join-Path $PSScriptRoot "..\src-tauri\target\debug\sill.exe"),
+  [string]$Exe = (Join-Path $PSScriptRoot "..\target\debug\sill-native.exe"),
   [string]$Out = (Join-Path $PSScriptRoot "..\docs\media\raw"),
   [string[]]$Only = @(),
   # Whose remembered permissions to set aside for the run, and put back after.

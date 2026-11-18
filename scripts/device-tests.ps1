@@ -56,7 +56,7 @@ public class Sill {
 
 if ($RecordCosts) { . (Join-Path $PSScriptRoot "record-measurement.ps1") }
 
-$script:Exe = Join-Path $PSScriptRoot "..\src-tauri\target\release\sill.exe" | Resolve-Path -ErrorAction SilentlyContinue
+$script:Exe = Join-Path $PSScriptRoot "..\target\release\sill-native.exe" | Resolve-Path -ErrorAction SilentlyContinue
 $script:Data = Join-Path $env:APPDATA "app.winters.sill"
 $script:Log = Join-Path $script:Data "sill.log"
 $script:Results = @()

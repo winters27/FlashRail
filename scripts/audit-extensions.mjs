@@ -34,7 +34,7 @@ if (!existsSync(manifestPath)) {
   console.error(
     `No manifest at ${manifestPath}.\n` +
       "Run the installer first:\n" +
-      "  cargo test --manifest-path src-tauri/Cargo.toml --test store_audit -- --ignored --nocapture",
+      "  cargo test --workspace --locked --all-features --test store_audit -- --ignored --nocapture",
   );
   process.exit(1);
 }

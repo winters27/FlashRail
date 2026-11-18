@@ -59,11 +59,11 @@ $ErrorActionPreference = 'Stop'
 if ($Record) { . (Join-Path $PSScriptRoot 'record-measurement.ps1') }
 
 if (-not $Exe) {
-    $Exe = Join-Path $PSScriptRoot '..\src-tauri\target\release\sill.exe'
+    $Exe = Join-Path $PSScriptRoot '..\target\release\sill-native.exe'
 }
 
 if (-not (Test-Path $Exe)) {
-    throw "No binary at $Exe. Build it first: cargo build --release --manifest-path src-tauri/Cargo.toml"
+    throw "No binary at $Exe. Build it first: cargo build --release --workspace --locked --all-features"
 }
 
 # A second Sill is turned away by the single-instance plugin and exits, so the

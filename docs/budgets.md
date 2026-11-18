@@ -255,7 +255,7 @@ Anything quotable here is reproducible. The probes are ignored tests, so they
 never run in a build and never slow one down.
 
 ```bash
-cargo test --release --manifest-path src-tauri/Cargo.toml --test budgets measured -- --ignored --nocapture
+cargo test --release --workspace --locked --all-features --test budgets measured -- --ignored --nocapture
 ```
 
 ```powershell
@@ -279,11 +279,11 @@ widgets are pinned each add work that is supposed to be there, and a
 measurement of a machine nobody has is not worth taking.
 
 ```bash
-ROOT="C:/Users/you" cargo test --release --manifest-path src-tauri/Cargo.toml --test probe_catalog -- --ignored --nocapture
+ROOT="C:/Users/you" cargo test --release --workspace --locked --all-features --test probe_catalog -- --ignored --nocapture
 ```
 
 ```bash
-INDEX="$APPDATA/app.winters.sill/index-cache.json" cargo test --release --manifest-path src-tauri/Cargo.toml --test compare_ranking -- --ignored --nocapture
+INDEX="$APPDATA/app.winters.sill/index-cache.json" cargo test --release --workspace --locked --all-features --test compare_ranking -- --ignored --nocapture
 ```
 
 What one extension costs, against a real host and the real protocol. Build the

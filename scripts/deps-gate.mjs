@@ -1,0 +1,161 @@
+/**
+ * The native crates cannot reach Tauri or WebView2.
+ *
+ * One convenient dependency is enough to pull Tauri back into a crate that is
+ * meant to be free of it, and `cargo tree -i` cannot say so: it exits 101
+ * both when the crate is absent and on a typo. So this walks the resolve graph
+ * `cargo metadata` prints, over normal and build edges with every feature on,
+ * from each root in `scripts/deps-gate.json`, and fails on any package named
+ * `tauri` or `tauri-*` (`tauri-utils` and `tauri-macros` included, which
+ * reach none of the others), `tao`, `wry` or `webview2-com*`.
+ *
+ * `sill-core` still depends on Tauri until C3 removes it, so it waits in the
+ * file's `pending` with that reason; C3 moves it into `roots`, where it also
+ * may not reach GPUI.
+ *
+ * It first checks the compiler. rust-toolchain.toml names an exact release;
+ * this catches a different build reaching the PATH (a cargo run outside the
+ * repository's root, an override, a toolchain file edited without this line).
+ * `TESTED_RUSTC` is the build the code was tested on; moving to another is a
+ * change to this line and to rust-toolchain.toml together.
+ *
+ * Run: node scripts/deps-gate.mjs
+ */
+import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+
+const root = resolve(import.meta.dirname, "..");
+
+export const TESTED_RUSTC = "rustc 1.99.1 (58cf8f9c3 2026-10-13)";
+
+export function forbidden(name) {
+  return name === "tauri" || name.startsWith("tauri-") || name === "tao" || name === "wry" || name.startsWith("webview2-com");
+}
+
+/** Walks one root; returns how many packages it reached and the forbidden ones, each with its path. */
+export function walk(meta, rootName, extra = [], allow = []) {
+  const byId = new Map(meta.packages.map((one) => [one.id, one]));
+  const nodes = new Map(meta.resolve.nodes.map((one) => [one.id, one]));
+  const start = meta.packages.find((one) => one.name === rootName && meta.workspace_members.includes(one.id));
+  if (!start) return { reached: 0, hits: [`${rootName} is not a workspace member`] };
+
+  const parent = new Map([[start.id, null]]);
+  const queue = [start.id];
+  while (queue.length) {
+    const id = queue.shift();
+    for (const dep of nodes.get(id)?.deps ?? []) {
+      const kinds = dep.dep_kinds ?? [];
+      if (!kinds.some((kind) => kind.kind === null || kind.kind === "build")) continue;
+      if (parent.has(dep.pkg)) continue;
+      parent.set(dep.pkg, id);
+      queue.push(dep.pkg);
+    }
+  }
+
+  const hits = [];
+  for (const id of parent.keys()) {
+    const name = byId.get(id)?.name ?? id;
+    if (!forbidden(name) && !extra.includes(name)) continue;
+    if (allow.some((entry) => entry.root === rootName && entry.name === name)) continue;
+    const chain = [];
+    for (let at = id; at !== null; at = parent.get(at)) chain.unshift(byId.get(at)?.name ?? at);
+    hits.push(`${rootName} reaches ${name}: ${chain.join(" -> ")}`);
+  }
+  return { reached: parent.size, hits };
+}
+
+/**
+ * A walk that reached fewer packages than its root's committed minimum read the
+ * graph wrong (an edge kind renamed, say) and checked almost nothing. `reached`
+ * counts the root itself, so a minimum of 1 can never fail: the minimum is set
+ * from a measured count once the crate has dependencies.
+ */
+export function tooFew(reached, minimum) {
+  return reached < minimum;
+}
+
+/** The self-tests: one per name class, a normal `tauri-utils` among them, a dev edge that is not followed, and a walk under its minimum. */
+export function selfTests() {
+  const meta = (edges) => {
+    const names = [...new Set(edges.flat().filter((one) => typeof one === "string"))];
+    return {
+      packages: names.map((name) => ({ id: name, name })),
+      workspace_members: ["root"],
+      resolve: {
+        nodes: names.map((name) => ({
+          id: name,
+          deps: edges.filter(([from]) => from === name).map(([, to, kind]) => ({ pkg: to, dep_kinds: [{ kind }] })),
+        })),
+      },
+    };
+  };
+  const cases = [
+    ["tauri", meta([["root", "a", null], ["a", "tauri", null]]), [], true],
+    ["tauri-utils as a normal dependency", meta([["root", "tauri-utils", null]]), [], true],
+    ["tao through a build edge", meta([["root", "b", "build"], ["b", "tao", null]]), [], true],
+    ["wry", meta([["root", "wry", null]]), [], true],
+    ["webview2-com-sys", meta([["root", "webview2-com-sys", null]]), [], true],
+    ["a dev edge is not followed", meta([["root", "wry", "dev"]]), [], false],
+    ["gpui-kit where it is also forbidden", meta([["root", "x", null], ["x", "gpui-kit", null]]), ["gpui-kit"], true],
+    ["clean", meta([["root", "serde", null]]), [], false],
+  ];
+  const missed = cases.filter(([, graph, extra, want]) => (walk(graph, "root", extra).hits.length > 0) !== want).map(([name]) => name);
+  const small = walk(meta([["root", "a", null]]), "root").reached;
+  if (!tooFew(small, small + 1) || tooFew(small, small)) missed.push("a walk under its committed minimum");
+  return missed;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const missed = selfTests();
+  if (missed.length) {
+    for (const name of missed) console.error(`  deps-gate self-test "${name}" got the wrong answer`);
+    process.exit(1);
+  }
+
+  const rustc = spawnSync("rustc", ["--version"], { cwd: root, encoding: "utf8" });
+  const compiler = (rustc.stdout ?? "").trim();
+  if (rustc.status !== 0 || compiler !== TESTED_RUSTC) {
+    console.error(`  the compiler is "${compiler || (rustc.stderr ?? String(rustc.error)).trim()}"; this tree is tested on ${TESTED_RUSTC}`);
+    process.exit(1);
+  }
+  console.log(`deps-gate: ${compiler}`);
+
+  const config = JSON.parse(readFileSync(join(root, "scripts", "deps-gate.json"), "utf8"));
+  const run = spawnSync("cargo", ["metadata", "--format-version", "1", "--locked", "--all-features"], {
+    cwd: root,
+    encoding: "utf8",
+    maxBuffer: 512 * 1024 * 1024,
+  });
+  if (run.status !== 0) {
+    console.error(`  cargo metadata failed: ${(run.stderr ?? String(run.error)).trim()}`);
+    process.exit(1);
+  }
+  const meta = JSON.parse(run.stdout);
+
+  let failed = 0;
+  for (const name of config.roots) {
+    const { reached, hits } = walk(meta, name, config.alsoForbidden?.[name] ?? [], config.allow ?? []);
+    const minimum = config.minimums?.[name];
+    if (minimum === undefined) {
+      console.error(`  ${name}: scripts/deps-gate.json has no minimum for it`);
+      failed += 1;
+    } else if (tooFew(reached, minimum)) {
+      console.error(`  ${name}: the walk reached ${reached} packages, fewer than its committed ${minimum}, so it checked almost nothing`);
+      failed += 1;
+    }
+    for (const hit of hits) {
+      console.error(`  ${hit}`);
+      failed += 1;
+    }
+    console.log(`deps-gate: ${name} reaches ${reached} packages`);
+  }
+  for (const [name, reason] of Object.entries(config.pending ?? {})) console.log(`deps-gate: ${name} not walked yet: ${reason}`);
+
+  if (failed) {
+    console.error(`\n${failed} dependency problem(s)`);
+    process.exit(1);
+  }
+  console.log("dependency gate passed");
+}

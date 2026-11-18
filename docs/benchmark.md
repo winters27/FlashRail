@@ -36,9 +36,9 @@ hardware happens to run it, and a reader gets the same answer.
 Take these yourself:
 
 ```bash
-cargo test --release --manifest-path src-tauri/Cargo.toml --test budgets measured -- --ignored --nocapture
-cargo test --manifest-path src-tauri/Cargo.toml --test budgets
-cargo test --manifest-path src-tauri/Cargo.toml --lib five_hundred_summons_leave_nothing_behind
+cargo test --release --workspace --locked --all-features --test budgets measured -- --ignored --nocapture
+cargo test --workspace --locked --all-features --test budgets
+cargo test --workspace --locked --all-features --lib five_hundred_summons_leave_nothing_behind
 node scripts/verify-source.mjs
 ```
 

@@ -1,0 +1,211 @@
+/**
+ * The lock moves only where a commit says it does.
+ *
+ * Adding a crate re-resolves the graph, and cargo is free to move a shared
+ * crate to a newer version on the way: adding GPUI to a copy of this lock
+ * moved seven `icu_*` crates, `toml`, `yoke` and `zerovec` without a word. So
+ * every (name, version) that leaves the lock must be named in
+ * `scripts/lock-moves.json` with its reason; Tauri's crates, `wry`, `tao`,
+ * `webview2-com*` and the `windows` crates may not move at all; an unchanged
+ * (name, version) may not change its source or checksum; and a `[patch]` that
+ * matched nothing, which cargo reports only as a warning while it quietly
+ * builds the registry copy, fails here.
+ *
+ * The comparison is against HEAD's lock when the working lock differs from it
+ * (a change not yet committed), else against HEAD~1's (the commit itself, as
+ * CI sees it, which is why the checkout fetches two commits). Before the
+ * workspace the lock lived at `src-tauri/Cargo.lock`, and history is read
+ * there when the root has none.
+ *
+ * Run: node scripts/lock-diff.mjs
+ */
+import { spawnSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+
+const root = resolve(import.meta.dirname, "..");
+
+/** Names whose (name, version) set never changes on this plan's steps. */
+export function isProtected(name) {
+  return (
+    name.startsWith("tauri") ||
+    name === "wry" ||
+    name === "tao" ||
+    name.startsWith("webview2-com") ||
+    name === "windows" ||
+    name === "windows-core" ||
+    name === "windows-future"
+  );
+}
+
+/** The `[[package]]` blocks of a lock, and whether it has `[[patch.unused]]`. */
+export function parseLock(text) {
+  const packages = [];
+  let patchUnused = false;
+  let current = null;
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (line === "[[package]]") {
+      current = {};
+      packages.push(current);
+      continue;
+    }
+    if (line.startsWith("[[patch.unused]]")) {
+      patchUnused = true;
+      current = null;
+      continue;
+    }
+    if (line.startsWith("[")) {
+      current = null;
+      continue;
+    }
+    if (!current) continue;
+    const field = line.match(/^(name|version|source|checksum) = "([^"]*)"$/);
+    if (field) current[field[1]] = field[2];
+  }
+  return { packages, patchUnused };
+}
+
+/** Every change from `before` to `after` that `moves` does not allow. */
+export function compare(before, after, moves) {
+  const key = (one) => `${one.name} ${one.version}`;
+  const was = new Map(before.packages.map((one) => [key(one), one]));
+  const now = new Map(after.packages.map((one) => [key(one), one]));
+  const renames = moves.renames ?? [];
+  const moved = moves.moves ?? [];
+  const removals = moves.removals ?? [];
+  const found = [];
+
+  for (const [name, one] of was) {
+    const still = now.get(name);
+    if (still) {
+      if ((one.source ?? "") !== (still.source ?? "")) {
+        found.push(`${name} changed its source from ${one.source ?? "a path"} to ${still.source ?? "a path"}`);
+      } else if ((one.checksum ?? "") !== (still.checksum ?? "")) {
+        found.push(`${name} changed its checksum, so the same version is now different bytes`);
+      }
+      continue;
+    }
+    if (isProtected(one.name)) {
+      found.push(`${name} left the lock; ${one.name} never moves on this plan's steps`);
+      continue;
+    }
+    const allowed =
+      removals.some((entry) => entry.name === one.name && entry.from === one.version) ||
+      moved.some((entry) => entry.name === one.name && entry.from === one.version && now.has(`${one.name} ${entry.to}`)) ||
+      renames.some((entry) => entry.from === one.name && now.has(`${entry.to} ${one.version}`));
+    if (!allowed) found.push(`${name} left the lock, and scripts/lock-moves.json does not name it`);
+  }
+
+  for (const [name, one] of now) {
+    if (was.has(name)) continue;
+    if (isProtected(one.name)) found.push(`${name} entered the lock; ${one.name} never moves on this plan's steps`);
+  }
+
+  if (after.patchUnused) {
+    found.push("Cargo.lock has [[patch.unused]]: a [patch] entry matched nothing, so cargo builds the registry copy instead");
+  }
+
+  return found;
+}
+
+/** The vendored crates' versions out of `vendor/gpui.json`, whichever shape its `crates` takes. */
+export function vendoredVersions(record) {
+  const crates = record.crates ?? [];
+  if (Array.isArray(crates)) return crates.map((one) => ({ name: one.name ?? one.crate, version: one.version }));
+  return Object.entries(crates).map(([name, one]) => ({ name, version: one.version }));
+}
+
+/** Once the lock names a vendored crate, it is the path copy at the recorded version, never the registry's. */
+export function vendored(after, record) {
+  const found = [];
+  for (const { name, version } of record) {
+    for (const one of after.packages.filter((entry) => entry.name === name)) {
+      if (one.source) {
+        found.push(`${name} ${one.version} comes from ${one.source}, not from vendor/, so the hunks are not in the build`);
+      } else if (one.version !== version) {
+        found.push(`${name} is ${one.version} in the lock and ${version} in vendor/gpui.json`);
+      }
+    }
+  }
+  return found;
+}
+
+function git(args) {
+  return spawnSync("git", args, { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+}
+
+/** The lock at a revision: the root's, or before the workspace existed, the frozen app's. */
+function lockAt(rev) {
+  for (const path of ["Cargo.lock", "src-tauri/Cargo.lock"]) {
+    const shown = git(["show", `${rev}:${path}`]);
+    if (shown.status === 0) return { text: shown.stdout, where: `${rev}:${path}` };
+  }
+  return null;
+}
+
+/** Each rule handed the fault it exists for; any that misses fails the run. */
+export function selfTests() {
+  const lock = (rows, unused = false) => ({ packages: rows.map(([name, version, source, checksum]) => ({ name, version, source, checksum })), patchUnused: unused });
+  const reg = "registry+https://github.com/rust-lang/crates.io-index";
+  const base = lock([["serde", "1.0.0", reg, "aa"], ["windows", "0.62.2", reg, "bb"], ["sill", "0.4.8"]]);
+  const none = { renames: [], moves: [], removals: [] };
+  const cases = [
+    ["unchanged", compare(base, base, none), false],
+    ["a crate added", compare(base, lock([...base.packages.map((one) => [one.name, one.version, one.source, one.checksum]), ["gpui-kit", "0.10.0", reg, "cc"]]), none), false],
+    ["an unlisted move", compare(base, lock([["serde", "1.0.1", reg, "ab"], ["windows", "0.62.2", reg, "bb"], ["sill", "0.4.8"]]), none), true],
+    ["a listed move", compare(base, lock([["serde", "1.0.1", reg, "ab"], ["windows", "0.62.2", reg, "bb"], ["sill", "0.4.8"]]), { ...none, moves: [{ name: "serde", from: "1.0.0", to: "1.0.1", reason: "x" }] }), false],
+    ["a protected crate added", compare(base, lock([...base.packages.map((one) => [one.name, one.version, one.source, one.checksum]), ["windows", "0.63.0", reg, "dd"]]), none), true],
+    ["a protected move, even listed", compare(base, lock([["serde", "1.0.0", reg, "aa"], ["windows", "0.63.0", reg, "dd"], ["sill", "0.4.8"]]), { ...none, moves: [{ name: "windows", from: "0.62.2", to: "0.63.0", reason: "x" }] }), true],
+    ["a checksum change", compare(base, lock([["serde", "1.0.0", reg, "zz"], ["windows", "0.62.2", reg, "bb"], ["sill", "0.4.8"]]), none), true],
+    ["a listed rename", compare(base, lock([["serde", "1.0.0", reg, "aa"], ["windows", "0.62.2", reg, "bb"], ["sill-core", "0.4.8"]]), { ...none, renames: [{ name: "sill", from: "sill", to: "sill-core", reason: "x" }] }), false],
+    ["an unlisted rename", compare(base, lock([["serde", "1.0.0", reg, "aa"], ["windows", "0.62.2", reg, "bb"], ["sill-core", "0.4.8"]]), none), true],
+    ["patch.unused", compare(base, lock(base.packages.map((one) => [one.name, one.version, one.source, one.checksum]), true), none), true],
+    ["vendored from the registry", vendored(lock([["gpui-pre", "0.3.12", reg, "ee"]]), [{ name: "gpui-pre", version: "0.3.12" }]), true],
+    ["vendored at another version", vendored(lock([["gpui-pre", "0.3.13"]]), [{ name: "gpui-pre", version: "0.3.12" }]), true],
+    ["vendored as recorded", vendored(lock([["gpui-pre", "0.3.12"]]), [{ name: "gpui-pre", version: "0.3.12" }]), false],
+  ];
+  return cases.filter(([, problems, want]) => (want ? problems.length === 0 : problems.length !== 0)).map(([name]) => name);
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const missed = selfTests();
+  if (missed.length) {
+    for (const name of missed) console.error(`  lock-diff self-test "${name}" got the wrong answer`);
+    process.exit(1);
+  }
+
+  const working = readFileSync(join(root, "Cargo.lock"), "utf8");
+  const head = lockAt("HEAD");
+  const flat = (text) => text.replace(/\r\n/g, "\n");
+  const base = head && flat(head.text) !== flat(working) ? head : lockAt("HEAD~1");
+  if (!base) {
+    console.error("  lock-diff: no earlier lock to compare with (a shallow clone needs fetch-depth 2)");
+    process.exit(1);
+  }
+
+  const before = parseLock(base.text);
+  const after = parseLock(working);
+  const moves = JSON.parse(readFileSync(join(root, "scripts", "lock-moves.json"), "utf8"));
+  const problems = compare(before, after, moves);
+
+  const record = join(root, "vendor", "gpui.json");
+  if (existsSync(record)) problems.push(...vendored(after, vendoredVersions(JSON.parse(readFileSync(record, "utf8")))));
+
+  const keys = (lock) => new Set(lock.packages.map((one) => `${one.name} ${one.version}`));
+  const was = keys(before);
+  const now = keys(after);
+  const added = [...now].filter((one) => !was.has(one));
+  const removed = [...was].filter((one) => !now.has(one));
+  console.log(`lock-diff: ${base.where} against the working Cargo.lock: ${was.size} packages before, ${now.size} after, ${added.length} added, ${removed.length} removed`);
+  for (const one of removed) console.log(`  removed ${one}`);
+  for (const one of added) console.log(`  added ${one}`);
+
+  if (problems.length) {
+    for (const one of problems) console.error(`  ${one}`);
+    console.error(`\n${problems.length} lock problem(s)`);
+    process.exit(1);
+  }
+  console.log("lock diff passed");
+}

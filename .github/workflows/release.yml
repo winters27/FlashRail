@@ -44,6 +44,18 @@ jobs:
       WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
 
     steps:
+      # No release until the native app ships. v0.4.8 stays the latest
+      # release while the native app is built, so a tag or a rehearsal stops
+      # here, in seconds, before anything is compiled or drafted. A job added
+      # to this file needs `needs: release`, which verify:source checks, so it
+      # waits on this step instead of running beside it. The step goes when
+      # the native app's first release is cut.
+      - name: No release until the native app ships
+        shell: bash
+        run: |
+          echo "no release until the native app ships: v0.4.8 stays the latest release until then"
+          exit 1
+
       - uses: actions/checkout@v4
 
       - uses: actions/setup-node@v4
@@ -62,7 +74,6 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri
           cache-on-failure: true
 
       # Everything cheap happens before anything expensive. A tag that does not

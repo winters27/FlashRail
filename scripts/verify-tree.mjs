@@ -17,6 +17,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
+import { treeProblems } from "./workspace-rules.mjs";
+
 const root = resolve(import.meta.dirname, "..");
 const hostJs = join(root, "host", "dist", "host.js");
 const fixture = join(root, "host", "test", "fixture", "list-command.js");
@@ -181,6 +183,16 @@ assert(
 
 // The second item has no actions, which must read as absent, not as a crash.
 assert(tree.slot(items[1], "actions") === undefined, "an item without actions has no slot");
+
+// ---- what git tracks and ignores ----
+// The other tree in this script's name: the one git holds. resources/node/
+// must never be tracked, .claude/build-slot.json must be, and the rest of
+// .claude/ stays ignored at every depth. Planted versions run in verify:source.
+{
+  const problems = treeProblems();
+  assert(problems.length === 0, `git tracks and ignores what it should (${problems.length} problem(s))`);
+  for (const one of problems) console.log(`     ${one.file}  ${one.what}`);
+}
 
 console.log(failures === 0 ? "\ntree verification passed" : `\n${failures} failure(s)`);
 process.exit(failures === 0 ? 0 : 1);

@@ -63,7 +63,7 @@
   pwsh -File scripts/measure-network.ps1 -Minutes 25
 #>
 param(
-    [string]$Exe = 'src-tauri/target/release/sill.exe',
+    [string]$Exe = 'target/release/sill-native.exe',
     [int]$Minutes = 25,
     [int]$EverySeconds = 5,
     [int]$SettleSeconds = 45,

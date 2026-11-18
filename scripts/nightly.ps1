@@ -54,7 +54,7 @@
   pwsh -File scripts/nightly.ps1 -Quick
 #>
 param(
-    [string]$Exe = 'src-tauri/target/release/sill.exe',
+    [string]$Exe = 'target/release/sill-native.exe',
     [string]$Out = '',
     [switch]$Quick
 )

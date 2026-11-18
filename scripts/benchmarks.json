@@ -43,7 +43,7 @@
       "what": "Ranking one keystroke, 1,500 entries",
       "budget": "20 ms release, 60 ms debug",
       "runs": "anywhere",
-      "how": "cargo test --release --manifest-path src-tauri/Cargo.toml --test budgets measured -- --ignored --nocapture",
+      "how": "cargo test --release --workspace --locked --all-features --test budgets measured -- --ignored --nocapture",
       "recordedBy": "scripts/measure-checks.mjs"
     },
     {
@@ -52,7 +52,7 @@
       "what": "Ranking cost as the corpus grows",
       "budget": "at most 40x for 8x the entries",
       "runs": "anywhere",
-      "how": "cargo test --manifest-path src-tauri/Cargo.toml --test budgets",
+      "how": "cargo test --workspace --locked --all-features --test budgets",
       "recordedBy": "scripts/measure-checks.mjs"
     },
     {
@@ -61,7 +61,7 @@
       "what": "What a summon leaves behind, over 500 of them",
       "budget": "no growth",
       "runs": "anywhere",
-      "how": "cargo test --manifest-path src-tauri/Cargo.toml --lib five_hundred_summons_leave_nothing_behind",
+      "how": "cargo test --workspace --locked --all-features --lib five_hundred_summons_leave_nothing_behind",
       "recordedBy": "scripts/measure-checks.mjs"
     },
     {

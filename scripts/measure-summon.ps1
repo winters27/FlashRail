@@ -32,10 +32,10 @@
 
 .EXAMPLE
   pwsh -File scripts/measure-summon.ps1
-  pwsh -File scripts/measure-summon.ps1 -Exe src-tauri/target/debug/sill.exe
+  pwsh -File scripts/measure-summon.ps1 -Exe target/debug/sill-native.exe
 #>
 param(
-    [string]$Exe = 'src-tauri/target/release/sill.exe',
+    [string]$Exe = 'target/release/sill-native.exe',
     [int]$Times = 8,
     # Measured at around 30 ms on a warm machine, then given room. Generous on
     # purpose: a budget tight enough to fail on a busy machine is a budget

@@ -1,0 +1,384 @@
+{
+  "note": "Every path a script under scripts/ names inside src-tauri/ or src/, the trees frozen at v0.4.8. The audit of reads into the frozen trees starts from this list. Regenerate with node scripts/workspace-rules.mjs --write-frozen-reads; verify:source fails on a path missing from it, or listed and no longer named.",
+  "reads": [
+    {
+      "file": "scripts/audit-api.mjs",
+      "path": "src/lib/components"
+    },
+    {
+      "file": "scripts/audit-api.mjs",
+      "path": "src/lib/exthost"
+    },
+    {
+      "file": "scripts/audit-api.mjs",
+      "path": "src/routes/+page.svelte"
+    },
+    {
+      "file": "scripts/audit-extensions.mjs",
+      "path": "src-tauri/tests/store_audit.rs"
+    },
+    {
+      "file": "scripts/changelog.mjs",
+      "path": "src-tauri/"
+    },
+    {
+      "file": "scripts/changelog.mjs",
+      "path": "src-tauri/tests/"
+    },
+    {
+      "file": "scripts/fetch-fonts.mjs",
+      "path": "src/lib/theme/fonts/Satoshi-Variable.woff2"
+    },
+    {
+      "file": "scripts/lock-diff.mjs",
+      "path": "src-tauri/Cargo.lock"
+    },
+    {
+      "file": "scripts/run-extension.mjs",
+      "path": "src-tauri/src/exthost/icons.rs"
+    },
+    {
+      "file": "scripts/run-extension.mjs",
+      "path": "src-tauri/tests/exthost.rs"
+    },
+    {
+      "file": "scripts/run-extension.mjs",
+      "path": "src/lib/exthost/actions.ts"
+    },
+    {
+      "file": "scripts/run-extension.mjs",
+      "path": "src/lib/exthost/present.ts"
+    },
+    {
+      "file": "scripts/run-extension.mjs",
+      "path": "src/lib/exthost/search.ts"
+    },
+    {
+      "file": "scripts/run-extension.mjs",
+      "path": "src/lib/exthost/tree.ts"
+    },
+    {
+      "file": "scripts/vendor-phosphor.mjs",
+      "path": "src/lib/components/glyphs.ts"
+    },
+    {
+      "file": "scripts/verify-bundle.mjs",
+      "path": "src-tauri"
+    },
+    {
+      "file": "scripts/verify-bundle.mjs",
+      "path": "src/lib/theme/fonts/Satoshi-Variable.woff2"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src-tauri"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src-tauri/installer/hooks.nsh"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src-tauri/src"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src-tauri/src/"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src-tauri/src/action.rs"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src-tauri/src/actions"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src-tauri/src/actions/extension.rs"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src-tauri/src/actions/mcp.rs"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src-tauri/src/actions/mod.rs"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src-tauri/src/ai/mcp/client.rs"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src-tauri/src/ai/mcp/link.rs"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src-tauri/src/ai/tools.rs"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src-tauri/src/automation.rs"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src-tauri/src/bindings.rs"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src-tauri/src/bundle.rs"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src-tauri/src/clipboard/monitor.rs"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src-tauri/src/commands/automation.rs"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src-tauri/src/commands/extensions.rs"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src-tauri/src/commands/launch.rs"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src-tauri/src/commands/mcp.rs"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src-tauri/src/commands/search.rs"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src-tauri/src/commands/settings.rs"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src-tauri/src/controls.rs"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src-tauri/src/extension_install.rs"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src-tauri/src/exthost/grants.rs"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src-tauri/src/exthost/icons.rs"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src-tauri/src/exthost/manager.rs"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src-tauri/src/host.rs"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src-tauri/src/leavings.rs"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src-tauri/src/lib.rs"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src-tauri/src/notes.rs"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src-tauri/src/object.rs"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src-tauri/src/outside.rs"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src-tauri/src/preferences.rs"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src-tauri/src/previews.rs"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src-tauri/src/privacy.rs"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src-tauri/src/registry.rs"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src-tauri/src/settings_index.rs"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src-tauri/src/sleep.rs"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src-tauri/src/timers.rs"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src-tauri/tauri.conf.json"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src-tauri/tests/"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src/lib"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src/lib/"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src/lib/automations.ts"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src/lib/chat/verbs.ts"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src/lib/components/ExtIcon.svelte"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src/lib/components/Footer.svelte"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src/lib/components/FormView.svelte"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src/lib/components/glyphs.ts"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src/lib/components/KeySheet.svelte"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src/lib/components/marks.ts"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src/lib/components/settings"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src/lib/components/settings/DictationPanel.svelte"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src/lib/components/SettingsIcon.svelte"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src/lib/components/Welcome.svelte"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src/lib/conversations.ts"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src/lib/exthost/commands.ts"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src/lib/list.ts"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src/lib/panel.ts"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src/lib/results.ts"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src/lib/theme/theme.css"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src/lib/visible.ts"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src/lib/widgets"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src/lib/widgets/Board.svelte"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src/routes"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src/routes/+page.svelte"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src/routes/ask/+page.svelte"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src/routes/preview/"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src/routes/preview/gallery/+page.svelte"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src/routes/settings/+page.svelte"
+    },
+    {
+      "file": "scripts/verify-source.mjs",
+      "path": "src/routes/traymenu/+page.svelte"
+    },
+    {
+      "file": "scripts/verify-tree.mjs",
+      "path": "src/lib/exthost/tree.ts"
+    },
+    {
+      "file": "scripts/versions.mjs",
+      "path": "src-tauri/tauri.conf.json"
+    },
+    {
+      "file": "scripts/windows-signing.mjs",
+      "path": "src-tauri/tauri.conf.json"
+    }
+  ],
+  "retired": [
+    {
+      "file": "src/lib/chat/verbs.test.ts",
+      "path": "src-tauri/src/ai/tools.rs",
+      "reason": "vitest leaves this test out by name from S0.2, because C1 moves the Rust catalogue it reads; the TS-to-Rust tool check stays in verify:source"
+    }
+  ]
+}

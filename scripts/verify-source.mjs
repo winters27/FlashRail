@@ -9,6 +9,7 @@ import { join, extname, sep } from "node:path";
 import { spawnSync } from "node:child_process";
 
 import { SOURCE, TAURI_POINTER, read, source, tauriVersion } from "./versions.mjs";
+import { selfTests, workspaceProblems } from "./workspace-rules.mjs";
 
 const SKIP = new Set([
   "node_modules",
@@ -5438,6 +5439,29 @@ if (tracked.status !== 0) {
       }
     }
   }
+}
+
+/*
+ * The workspace's own rules: the layout before the workspace, the
+ * manifests and cargo's warnings about them, the release
+ * guard, no `-p` on a cargo line, the native crates' exits and
+ * own-program rules and the list of paths the scripts name in
+ * the frozen trees. They live in `workspace-rules.mjs` as functions
+ * over text, and each one's planted fault runs here as well, so a rule that
+ * stops finding its fault fails the run instead of passing it.
+ */
+{
+  const { problems, counts } = workspaceProblems();
+  for (const one of problems) fail(one.file, one.line, one.what);
+
+  const tests = selfTests();
+  for (const one of tests.problems) fail(one.file, one.line, one.what);
+
+  console.log(
+    `workspace rules: ${Object.entries(counts)
+      .map(([what, n]) => `${n} ${what}`)
+      .join(", ")}; ${tests.ran} self-tests`,
+  );
 }
 
 console.log(
