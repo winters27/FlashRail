@@ -92,17 +92,49 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.`;
 
-/** Crates that carry assets under a licence other than their own: the notice NOTICE must name, and the file whose text ships. */
+/** Crates that carry assets under a licence other than their own: the NOTICE section heading that names them, and the file whose text ships. */
 const EMBEDS = {
   "gpui-kit-assets": {
-    notice: "Lucide",
+    notice: "Lucide and Feather icons, via gpui-kit-assets",
     what: "the Lucide icon set (ISC), some of whose icons derive from Feather (MIT)",
     file: "LICENSE-LUCIDE",
   },
 };
 
-/** Sections `resources/NOTICE` must carry for the native build. */
-const NOTICES = ["GPUI", "Zed Industries", "gpui-kit", "Longbridge", "Lucide", "Feather", "THIRD-PARTY.txt"];
+/**
+ * Sections `resources/NOTICE` must carry for the native build: each heading as a whole line, and
+ * inside that section (up to the next rule of dashes) each of its lines, the copyright first.
+ */
+const NOTICES = [
+  { heading: "GPUI (gpui-pre and gpui-pre-windows in vendor/, and the gpui-pre-* crates", lines: ["Copyright 2022 - 2025 Zed Industries, Inc.", "LICENSE-APACHE-2.0.txt"] },
+  { heading: "gpui-kit, gpui-base and gpui-component", lines: ["GPUI Kit and GPUI Component, by Longbridge", "LICENSE-APACHE-2.0.txt"] },
+  { heading: "Lucide and Feather icons, via gpui-kit-assets", lines: ["Copyright (c) 2026 Lucide Icons and Contributors", "Copyright (c) 2013-present Cole Bemis"] },
+  { heading: "Every other Rust crate the native build ships", lines: ["THIRD-PARTY.txt"] },
+];
+
+/** The text of the NOTICE section under `heading` (a whole line), up to the next rule, or null. */
+export function noticeSection(notice, heading) {
+  const lines = notice.replace(/\r\n/g, "\n").split("\n");
+  const at = lines.indexOf(heading);
+  if (at === -1) return null;
+  const end = lines.findIndex((line, k) => k > at && /^-{10,}$/.test(line));
+  // Joined with spaces, so a line the file wraps still matches.
+  return lines.slice(at + 1, end === -1 ? lines.length : end).join(" ").replace(/\s+/g, " ");
+}
+
+/** What the NOTICE lacks of `NOTICES`, one line each. */
+export function noticeGaps(notice, wanted = NOTICES) {
+  const gaps = [];
+  for (const { heading, lines } of wanted) {
+    const body = noticeSection(notice, heading);
+    if (body === null) {
+      gaps.push(`resources/NOTICE has no section headed "${heading}"`);
+      continue;
+    }
+    for (const line of lines) if (!body.includes(line)) gaps.push(`resources/NOTICE's section "${heading}" lacks "${line}"`);
+  }
+  return gaps;
+}
 
 let failures = 0;
 const fail = (why) => {
@@ -254,6 +286,17 @@ function selfTest() {
   }
   if (run([crate("mpl", "MPL-2.0")]).sources.length !== 1) fail('self-test "an MPL-2.0 crate says where its source is"');
 
+  const want = [{ heading: "Icons, via kit", lines: ["Copyright (c) 2026 Icon Makers"] }];
+  const rule = "-".repeat(20);
+  const sections = [
+    ["a NOTICE with the section and its copyright", `A\n\nIcons, via kit\n\nCarries icons, Copyright (c) 2026 Icon\nMakers.\n${rule}\nB\n`, 0],
+    ["a NOTICE naming the words only in another section", `Other\n\nIcons, via kit are elsewhere. Copyright (c) 2026 Icon Makers\n${rule}\n`, 1],
+    ["a NOTICE whose section lost its copyright", `Icons, via kit\n\nCarries icons.\n${rule}\nCopyright (c) 2026 Icon Makers\n`, 1],
+  ];
+  for (const [name, text, gaps] of sections) {
+    if (noticeGaps(text, want).length !== gaps) fail(`self-test "${name}": ${noticeGaps(text, want).length} gap(s), not ${gaps}`);
+  }
+
   const cases = [
     ["MIT OR Apache-2.0", true],
     ["MIT/Apache-2.0", true],
@@ -324,14 +367,12 @@ for (const p of crates) {
 }
 
 const notice = existsSync(NOTICE) ? readFileSync(NOTICE, "utf8") : "";
-for (const section of NOTICES) {
-  if (!notice.includes(section)) fail(`resources/NOTICE does not mention ${section}`);
-}
+for (const gap of noticeGaps(notice)) fail(gap);
 const embedded = [];
 for (const p of crates) {
   const e = EMBEDS[p.name];
   if (!e) continue;
-  if (!notice.includes(e.notice)) fail(`${p.name} embeds ${e.what}, and resources/NOTICE does not name ${e.notice}`);
+  if (noticeSection(notice, e.notice) === null) fail(`${p.name} embeds ${e.what}, and resources/NOTICE has no section headed "${e.notice}"`);
   const file = join(dirname(p.manifest_path), e.file);
   if (!existsSync(file)) {
     fail(`${p.name} ${p.version} has no ${e.file} to ship`);
