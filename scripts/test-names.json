@@ -5521,6 +5521,7 @@
         "calls::status::resolved_group",
         "calls::system::ask_windows",
         "calls::terminals::now",
+        "calls::tts::piper::run",
         "calls::windowing::recent_records",
         "calls::windowing::refresh_behind",
         "core_build::a_start_racing_the_shutdown_starts_nothing",

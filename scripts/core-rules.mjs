@@ -189,7 +189,6 @@ export const MIN_FILES = {
 export const PENDING = [
   { file: "crates/sill-core/src/dictation/engine.rs", rule: "command", count: 1 },
   { file: "crates/sill-core/src/dictation/server.rs", rule: "command", count: 2 },
-  { file: "crates/sill-core/src/tts/piper.rs", rule: "command", count: 1 },
   { file: "crates/sill-core/src/dictation/capture.rs", rule: "thread", count: 1 },
   { file: "crates/sill-core/src/dictation/hotkey.rs", rule: "thread", count: 1 },
   { file: "crates/sill-core/src/dictation/server.rs", rule: "thread", count: 2 },

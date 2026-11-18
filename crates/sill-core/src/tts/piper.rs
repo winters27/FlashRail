@@ -302,7 +302,13 @@ pub async fn speak(app: &AppHandle, voice_id: &str, text: &str) -> Result<Vec<u8
 
     // Off the async runtime: this is a subprocess that takes as long as the
     // text is long.
-    tauri::async_runtime::spawn_blocking(move || run(&exe, &model, &out_for_task, &text))
+    let core = crate::core::of(app);
+    tauri::async_runtime::spawn_blocking(move || {
+        let start = |spec: &crate::helper::Spec, tree: Option<&crate::job::Job>| {
+            core.spawn_helper(spec, tree)
+        };
+        run(&start, &exe, &model, &out_for_task, &text)
+    })
         .await
         .map_err(|err| format!("the voice did not finish: {err}"))??;
 
@@ -313,20 +319,26 @@ pub async fn speak(app: &AppHandle, voice_id: &str, text: &str) -> Result<Vec<u8
     Ok(wav)
 }
 
+/// How long the voice is given to write one clip before it is ended.
+pub const VOICE_PATIENCE: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// Runs the voice at `exe` over `text`, writing the clip to `out`.
+///
+/// Started by `start`: the core's `spawn_helper` in the app, so the voice
+/// runs inside the session job.
 #[cfg(windows)]
-fn run(
+pub fn run(
+    start: crate::bounded::Start<'_>,
     exe: &std::path::Path,
     model: &std::path::Path,
     out: &std::path::Path,
     text: &str,
 ) -> Result<(), String> {
+    use crate::helper::{Io, Spec, CREATE_NO_WINDOW};
     use std::io::Write;
-    use std::os::windows::process::CommandExt;
-    use std::process::{Command, Stdio};
 
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
-    let mut child = Command::new(exe)
+    let mut voice = Spec::new(exe);
+    voice
         .arg("--model")
         .arg(model)
         .arg("--output_file")
@@ -335,12 +347,11 @@ fn run(
         // run from beside its own executable rather than from wherever Sill
         // happens to have been started.
         .current_dir(exe.parent().unwrap_or(exe))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn()
-        .map_err(|err| format!("could not run the voice: {err}"))?;
+        .stdin(Io::Piped)
+        .stdout(Io::Null)
+        .stderr(Io::Piped)
+        .creation_flags(CREATE_NO_WINDOW);
+    let mut child = start(&voice, None).map_err(|err| format!("could not run the voice: {err}"))?;
 
     // The text goes in on stdin rather than as an argument: a command line has
     // a length limit and quoting rules, and a paragraph off somebody's
@@ -353,7 +364,7 @@ fn run(
         .map_err(|err| format!("could not hand the text to the voice: {err}"))?;
 
     let finished = child
-        .wait_with_output()
+        .wait_with_output(VOICE_PATIENCE)
         .map_err(|err| format!("the voice stopped: {err}"))?;
 
     if finished.status.success() {
@@ -371,7 +382,8 @@ fn run(
 }
 
 #[cfg(not(windows))]
-fn run(
+pub fn run(
+    _start: crate::bounded::Start<'_>,
     _exe: &std::path::Path,
     _model: &std::path::Path,
     _out: &std::path::Path,

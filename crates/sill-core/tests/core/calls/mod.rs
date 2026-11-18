@@ -25,4 +25,5 @@ pub mod state;
 pub mod status;
 pub mod system;
 pub mod terminals;
+pub mod tts;
 pub mod windowing;
