@@ -12,9 +12,11 @@
  * matched nothing, which cargo reports only as a warning while it quietly
  * builds the registry copy, fails here.
  *
- * The comparison is against HEAD's lock when the working lock differs from it
- * (a change not yet committed), else against HEAD~1's (the commit itself, as
- * CI sees it, which is why the checkout fetches two commits). Before the
+ * Every step of the lock's history since a fixed commit is judged, not only
+ * the newest: the lock at `base` (in `scripts/lock-moves.json`), then the lock
+ * at each later commit that changed it, oldest first, then the working lock,
+ * each against the one before it. `moves` is cumulative, so one file names
+ * every step's moves. CI checks out the whole history for this. Before the
  * workspace the lock lived at `src-tauri/Cargo.lock`, and history is read
  * there when the root has none.
  *
@@ -117,6 +119,20 @@ export function compare(before, after, moves) {
   return found;
 }
 
+/**
+ * Every problem along a history of locks, each pair judged by `compare`.
+ * `steps` is `[{ where, lock }]`, oldest first; a problem names the pair it is in.
+ */
+export function compareChain(steps, moves) {
+  const found = [];
+  for (let at = 1; at < steps.length; at += 1) {
+    for (const one of compare(steps[at - 1].lock, steps[at].lock, moves)) {
+      found.push(`${steps[at - 1].where} to ${steps[at].where}: ${one}`);
+    }
+  }
+  return found;
+}
+
 /** The vendored crates' versions out of `vendor/gpui.json`, whichever shape its `crates` takes. */
 export function vendoredVersions(record) {
   const crates = record.crates ?? [];
@@ -176,6 +192,30 @@ export function selfTests() {
     ["vendored from the registry", vendored(lock([["gpui-pre", "0.3.12", reg, "ee"]]), [{ name: "gpui-pre", version: "0.3.12" }]), true],
     ["vendored at another version", vendored(lock([["gpui-pre", "0.3.13"]]), [{ name: "gpui-pre", version: "0.3.12" }]), true],
     ["vendored as recorded", vendored(lock([["gpui-pre", "0.3.12"]]), [{ name: "gpui-pre", version: "0.3.12" }]), false],
+    [
+      "an unlisted move in the middle of a history",
+      compareChain(
+        [
+          { where: "a", lock: base },
+          { where: "b", lock: lock([["serde", "1.0.1", reg, "ab"], ["windows", "0.62.2", reg, "bb"], ["sill", "0.4.8"]]) },
+          { where: "c", lock: lock([["serde", "1.0.1", reg, "ab"], ["windows", "0.62.2", reg, "bb"], ["sill", "0.4.8"]]) },
+        ],
+        none,
+      ),
+      true,
+    ],
+    [
+      "a listed move in the middle of a history",
+      compareChain(
+        [
+          { where: "a", lock: base },
+          { where: "b", lock: lock([["serde", "1.0.1", reg, "ab"], ["windows", "0.62.2", reg, "bb"], ["sill", "0.4.8"]]) },
+          { where: "c", lock: lock([["serde", "1.0.1", reg, "ab"], ["windows", "0.62.2", reg, "bb"], ["sill", "0.4.8"]]) },
+        ],
+        { ...none, moves: [{ name: "serde", from: "1.0.0", to: "1.0.1", reason: "x" }] },
+      ),
+      false,
+    ],
   ];
   return cases.filter(([, problems, want]) => (want ? problems.length === 0 : problems.length !== 0)).map(([name]) => name);
 }
@@ -188,18 +228,38 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   }
 
   const working = readFileSync(join(root, "Cargo.lock"), "utf8");
-  const head = lockAt("HEAD");
+  const movesPath = join(root, "scripts", "lock-moves.json");
+  const moves = JSON.parse(readFileSync(movesPath, "utf8"));
   const flat = (text) => text.replace(/\r\n/g, "\n");
-  const base = head && flat(head.text) !== flat(working) ? head : lockAt("HEAD~1");
-  if (!base) {
-    console.error("  lock-diff: no earlier lock to compare with (a shallow clone needs fetch-depth 2)");
+
+  if (!/^[0-9a-f]{40}$/.test(moves.base ?? "")) {
+    console.error('  lock-diff: scripts/lock-moves.json has no "base" commit (a full sha) to judge the history from');
     process.exit(1);
   }
+  const start = lockAt(moves.base);
+  const listed = git(["rev-list", "--reverse", `${moves.base}..HEAD`, "--", "Cargo.lock", "src-tauri/Cargo.lock"]);
+  if (!start || listed.status !== 0) {
+    console.error(`  lock-diff: cannot read the history from ${moves.base} (a shallow clone needs fetch-depth 0)`);
+    process.exit(1);
+  }
+  const history = [{ ...start, where: `${moves.base.slice(0, 7)}:${start.where.split(":").pop()}` }];
+  for (const rev of listed.stdout.split(/\r?\n/).filter(Boolean)) {
+    const one = lockAt(rev);
+    if (!one) {
+      console.error(`  lock-diff: commit ${rev} changed a lock that cannot be read back`);
+      process.exit(1);
+    }
+    history.push({ ...one, where: `${rev.slice(0, 7)}:${one.where.split(":").pop()}` });
+  }
+  const steps = [...history.map((one) => ({ where: one.where, text: one.text })), { where: "the working Cargo.lock", text: working }];
+
+  // The newest committed lock that differs from the working one, for the summary
+  // and for --name-removals: the change not yet committed, or else the last commit's.
+  const differing = history.filter((one) => flat(one.text) !== flat(working));
+  const base = differing[differing.length - 1] ?? history[history.length - 1];
 
   const before = parseLock(base.text);
   const after = parseLock(working);
-  const movesPath = join(root, "scripts", "lock-moves.json");
-  const moves = JSON.parse(readFileSync(movesPath, "utf8"));
 
   // `--name-removals "<reason>"`: record every (name, version) that left the
   // lock as a removal with that reason, for a commit that removes a
@@ -222,7 +282,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     console.log(`lock-diff: named ${fresh.length} removal(s) in scripts/lock-moves.json`);
   }
 
-  const problems = compare(before, after, moves);
+  const problems = compareChain(
+    steps.map((one) => ({ where: one.where, lock: parseLock(one.text) })),
+    moves,
+  );
 
   const record = join(root, "vendor", "gpui.json");
   if (existsSync(record)) problems.push(...vendored(after, vendoredVersions(JSON.parse(readFileSync(record, "utf8")))));
@@ -232,6 +295,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const now = keys(after);
   const added = [...now].filter((one) => !was.has(one));
   const removed = [...was].filter((one) => !now.has(one));
+  console.log(`lock-diff: ${steps.length - 1} step(s) judged from ${moves.base.slice(0, 7)}`);
   console.log(`lock-diff: ${base.where} against the working Cargo.lock: ${was.size} packages before, ${now.size} after, ${added.length} added, ${removed.length} removed`);
   for (const one of removed) console.log(`  removed ${one}`);
   for (const one of added) console.log(`  added ${one}`);

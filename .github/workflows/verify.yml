@@ -33,11 +33,11 @@ jobs:
     # S0.4's push sets it from the measured cold time plus half.
     timeout-minutes: 120
     steps:
-      # Two commits, so lock-diff can compare this commit's lock with its
-      # parent's; a depth-one clone has no parent to read.
+      # The whole history, so lock-diff can judge every lock change since the
+      # base commit scripts/lock-moves.json names; a shallow clone stops short of it.
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 2
+          fetch-depth: 0
 
       - uses: actions/setup-node@v4
         with:
