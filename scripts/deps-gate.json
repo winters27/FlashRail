@@ -8,7 +8,7 @@
     "sill-core": "depends on Tauri until Tauri leaves the brain; it moves into roots then"
   },
   "alsoForbidden": {
-    "sill-core": ["gpui-pre", "gpui-kit"]
+    "sill-core": ["gpui", "gpui-*"]
   },
   "allow": []
 }

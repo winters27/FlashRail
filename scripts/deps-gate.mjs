@@ -9,9 +9,13 @@
  * `tauri` or `tauri-*` (`tauri-utils` and `tauri-macros` included, which
  * reach none of the others), `tao`, `wry` or `webview2-com*`.
  *
- * `sill-core` still depends on Tauri until C3 removes it, so it waits in the
- * file's `pending` with that reason; C3 moves it into `roots`, where it also
- * may not reach GPUI.
+ * A root that still depends on Tauri waits in the file's `pending` with its
+ * reason, and is walked for its `alsoForbidden` names only: `sill-core` may
+ * reach Tauri until the brain leaves it, but never GPUI. When it moves into
+ * `roots`, the Tauri names apply to it as well.
+ *
+ * An `alsoForbidden` name ending in `*` forbids every package that starts with
+ * the text before it.
  *
  * It first checks the compiler. rust-toolchain.toml names an exact release;
  * this catches a different build reaching the PATH (a cargo run outside the
@@ -34,8 +38,15 @@ export function forbidden(name) {
   return name === "tauri" || name.startsWith("tauri-") || name === "tao" || name === "wry" || name.startsWith("webview2-com");
 }
 
-/** Walks one root; returns how many packages it reached and the forbidden ones, each with its path. */
-export function walk(meta, rootName, extra = [], allow = []) {
+function named(name, patterns) {
+  return patterns.some((one) => (one.endsWith("*") ? name.startsWith(one.slice(0, -1)) : name === one));
+}
+
+/**
+ * Walks one root; returns how many packages it reached and the forbidden ones, each with its path.
+ * `{ tauri: false }` checks only the `extra` names, for a root still in `pending`.
+ */
+export function walk(meta, rootName, extra = [], allow = [], { tauri = true } = {}) {
   const byId = new Map(meta.packages.map((one) => [one.id, one]));
   const nodes = new Map(meta.resolve.nodes.map((one) => [one.id, one]));
   const start = meta.packages.find((one) => one.name === rootName && meta.workspace_members.includes(one.id));
@@ -57,7 +68,7 @@ export function walk(meta, rootName, extra = [], allow = []) {
   const hits = [];
   for (const id of parent.keys()) {
     const name = byId.get(id)?.name ?? id;
-    if (!forbidden(name) && !extra.includes(name)) continue;
+    if (!(tauri && forbidden(name)) && !named(name, extra)) continue;
     if (allow.some((entry) => entry.root === rootName && entry.name === name)) continue;
     const chain = [];
     for (let at = id; at !== null; at = parent.get(at)) chain.unshift(byId.get(at)?.name ?? at);
@@ -74,6 +85,37 @@ export function walk(meta, rootName, extra = [], allow = []) {
  */
 export function tooFew(reached, minimum) {
   return reached < minimum;
+}
+
+/**
+ * Checks every root and every pending root of `config` against the graph.
+ * Returns the problems, and one line per root saying how far its walk reached.
+ */
+export function judge(meta, config) {
+  const problems = [];
+  const notes = [];
+  for (const name of config.roots) {
+    const { reached, hits } = walk(meta, name, config.alsoForbidden?.[name] ?? [], config.allow ?? []);
+    const minimum = config.minimums?.[name];
+    if (minimum === undefined) {
+      problems.push(`${name}: scripts/deps-gate.json has no minimum for it`);
+    } else if (tooFew(reached, minimum)) {
+      problems.push(`${name}: the walk reached ${reached} packages, fewer than its committed ${minimum}, so it checked almost nothing`);
+    }
+    problems.push(...hits);
+    notes.push(`${name} reaches ${reached} packages`);
+  }
+  for (const [name, reason] of Object.entries(config.pending ?? {})) {
+    const extra = config.alsoForbidden?.[name] ?? [];
+    if (!extra.length) {
+      problems.push(`${name}: pending with no alsoForbidden names, so its walk would check nothing`);
+      continue;
+    }
+    const { reached, hits } = walk(meta, name, extra, config.allow ?? [], { tauri: false });
+    problems.push(...hits);
+    notes.push(`${name} reaches ${reached} packages, checked for ${extra.join(", ")} only: ${reason}`);
+  }
+  return { problems, notes };
 }
 
 /** The self-tests: one per name class, a normal `tauri-utils` among them, a dev edge that is not followed, and a walk under its minimum. */
@@ -104,6 +146,20 @@ export function selfTests() {
   const missed = cases.filter(([, graph, extra, want]) => (walk(graph, "root", extra).hits.length > 0) !== want).map(([name]) => name);
   const small = walk(meta([["root", "a", null]]), "root").reached;
   if (!tooFew(small, small + 1) || tooFew(small, small)) missed.push("a walk under its committed minimum");
+
+  // A pending root is walked for its own names: GPUI fails it, Tauri does not.
+  const pendingConfig = { roots: [], pending: { root: "waits" }, alsoForbidden: { root: ["gpui-pre", "gpui-kit*"] } };
+  const pending = [
+    ["a pending root reaching gpui-kit", meta([["root", "x", null], ["x", "gpui-kit", null]]), true],
+    ["a pending root reaching gpui-kit-assets by the pattern", meta([["root", "gpui-kit-assets", null]]), true],
+    ["a pending root reaching tauri", meta([["root", "x", null], ["x", "tauri", null]]), false],
+  ];
+  for (const [name, graph, want] of pending) {
+    if ((judge(graph, pendingConfig).problems.length > 0) !== want) missed.push(name);
+  }
+  if (!judge(meta([["root", "a", null]]), { roots: [], pending: { root: "waits" } }).problems.length) {
+    missed.push("a pending root with no alsoForbidden names");
+  }
   return missed;
 }
 
@@ -136,27 +192,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   }
   const meta = JSON.parse(run.stdout);
 
-  let failed = 0;
-  for (const name of config.roots) {
-    const { reached, hits } = walk(meta, name, config.alsoForbidden?.[name] ?? [], config.allow ?? []);
-    const minimum = config.minimums?.[name];
-    if (minimum === undefined) {
-      console.error(`  ${name}: scripts/deps-gate.json has no minimum for it`);
-      failed += 1;
-    } else if (tooFew(reached, minimum)) {
-      console.error(`  ${name}: the walk reached ${reached} packages, fewer than its committed ${minimum}, so it checked almost nothing`);
-      failed += 1;
-    }
-    for (const hit of hits) {
-      console.error(`  ${hit}`);
-      failed += 1;
-    }
-    console.log(`deps-gate: ${name} reaches ${reached} packages`);
-  }
-  for (const [name, reason] of Object.entries(config.pending ?? {})) console.log(`deps-gate: ${name} not walked yet: ${reason}`);
-
-  if (failed) {
-    console.error(`\n${failed} dependency problem(s)`);
+  const { problems, notes } = judge(meta, config);
+  for (const note of notes) console.log(`deps-gate: ${note}`);
+  for (const problem of problems) console.error(`  ${problem}`);
+  if (problems.length) {
+    console.error(`\n${problems.length} dependency problem(s)`);
     process.exit(1);
   }
   console.log("dependency gate passed");
