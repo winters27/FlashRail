@@ -20,6 +20,12 @@ name = "sill-native"
 path = "src/main.rs"
 test = false
 
+# A stand-in for the app that speaks the frames, for `tests/lifecycle.rs` only.
+[[bin]]
+name = "sill-fake-app"
+path = "src/bin/sill-fake-app.rs"
+test = false
+
 [dependencies]
 windows = { version = "0.62.2", features = [
     "Win32_Foundation",
