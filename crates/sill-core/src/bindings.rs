@@ -330,7 +330,7 @@ pub(crate) async fn fire(app: &AppHandle, binding: &Binding) {
     let held = binding
         .source
         .touches_clipboard(!files.is_empty())
-        .then(|| Held::take(app));
+        .then(|| Held::take(crate::core::of(app)));
 
     let (objects, origin) = match resolve(app, binding, held.as_ref(), files).await {
         Ok(resolved) => resolved,

@@ -47,9 +47,9 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-use tauri::{AppHandle, Manager};
-
-use crate::clipboard::monitor::{Clipboard, CLIPBOARD_ATTEMPTS, RETRY_DELAY};
+use crate::clipboard::monitor::{CLIPBOARD_ATTEMPTS, RETRY_DELAY};
+use crate::core::Core;
+use crate::platform::Platform;
 
 /// How long to wait for the target application to answer Ctrl+C.
 ///
@@ -137,34 +137,25 @@ pub(crate) trait TextBoard {
     fn sequence(&self) -> u32;
 }
 
-/// The real clipboard. `arboard` opens it per call and closes it when the
-/// call returns, so nothing here holds a lock between calls.
-pub(crate) struct SystemBoard;
+/// The platform's clipboard. Each call opens it and closes it before
+/// returning, so nothing here holds a lock between calls.
+pub(crate) struct PlatformBoard<'a>(pub(crate) &'a dyn Platform);
 
-impl TextBoard for SystemBoard {
+impl TextBoard for PlatformBoard<'_> {
     fn text(&self) -> Result<Option<String>, String> {
-        let mut board = arboard::Clipboard::new().map_err(|e| e.to_string())?;
-        match board.get_text() {
-            Ok(text) => Ok(Some(text)),
-            Err(arboard::Error::ContentNotAvailable) => Ok(None),
-            Err(err) => Err(err.to_string()),
-        }
+        self.0.clipboard_text().map_err(|e| e.to_string())
     }
 
     fn write_text(&self, text: &str) -> Result<(), String> {
-        arboard::Clipboard::new()
-            .and_then(|mut board| board.set_text(text.to_string()))
-            .map_err(|e| e.to_string())
+        self.0.set_clipboard_text(text).map_err(|e| e.to_string())
     }
 
     fn write_html(&self, html: &str, text: &str) -> Result<(), String> {
-        arboard::Clipboard::new()
-            .and_then(|mut board| board.set().html(html.to_string(), Some(text.to_string())))
-            .map_err(|e| e.to_string())
+        self.0.set_clipboard_html(html, text).map_err(|e| e.to_string())
     }
 
     fn sequence(&self) -> u32 {
-        sequence()
+        self.0.clipboard_sequence()
     }
 }
 
@@ -338,22 +329,21 @@ impl Borrow {
 /// while the borrow is held stays on the clipboard but is not recorded in the
 /// history, because the history is suspended for the borrow.
 pub struct Held {
-    app: AppHandle,
+    core: &'static Core,
     borrow: Borrow,
-    board: SystemBoard,
     since: Instant,
 }
 
 impl Held {
     /// Takes the clipboard, stopping the history until it is given back.
-    pub fn take(app: &AppHandle) -> Self {
+    pub fn take(core: &'static Core) -> Self {
         // Before the read, because the listener fires on its own thread the
         // moment the contents change and a flag set afterwards is set too late.
-        if let Some(history) = app.try_state::<Clipboard>() {
+        if let Some(history) = &core.clipboard_history {
             history.suspend();
         }
 
-        let board = SystemBoard;
+        let board = PlatformBoard(core.platform.as_ref());
         let borrow = Borrow::take(&board);
         crate::say!(
             "clipboard borrowed: seq {}, previous {}, front {}",
@@ -366,11 +356,15 @@ impl Held {
         );
 
         Self {
-            app: app.clone(),
+            core,
             borrow,
-            board,
             since: Instant::now(),
         }
+    }
+
+    /// The clipboard this borrow is of.
+    fn board(&self) -> PlatformBoard<'_> {
+        PlatformBoard(self.core.platform.as_ref())
     }
 
     /// What was on the clipboard before Sill touched it, when it was text.
@@ -380,11 +374,12 @@ impl Held {
 
     /// Writes text, as part of the borrow.
     pub fn write(&self, text: &str, reason: &str) -> bool {
-        let before = sequence();
-        let ok = self.borrow.write(&self.board, text);
+        let board = self.board();
+        let before = board.sequence();
+        let ok = self.borrow.write(&board, text);
         crate::say!(
             "clipboard write ({reason}) while borrowed: seq {before} -> {}, {} chars, ok {ok}",
-            sequence(),
+            board.sequence(),
             text.chars().count()
         );
         ok
@@ -392,11 +387,12 @@ impl Held {
 
     /// Writes formatted text with its plain alternative, as part of the borrow.
     pub fn write_html(&self, html: &str, text: &str, reason: &str) -> bool {
-        let before = sequence();
-        let ok = self.borrow.write_html(&self.board, html, text);
+        let board = self.board();
+        let before = board.sequence();
+        let ok = self.borrow.write_html(&board, html, text);
         crate::say!(
             "clipboard write ({reason}) while borrowed: seq {before} -> {}, {} chars, ok {ok}",
-            sequence(),
+            board.sequence(),
             text.chars().count()
         );
         ok
@@ -411,7 +407,8 @@ impl Held {
     /// wrote it, but only because Sill asked, and the borrow's give-back has
     /// to know that or it would leave the copy there and never restore.
     pub fn capture(&self) -> Option<String> {
-        let before = sequence();
+        let board = self.board();
+        let before = board.sequence();
         let who = front();
 
         if !crate::input::ctrl(crate::input::VK_C) {
@@ -419,7 +416,7 @@ impl Held {
         }
 
         let deadline = Instant::now() + ANSWER_TIMEOUT;
-        while sequence() == before {
+        while board.sequence() == before {
             if Instant::now() >= deadline {
                 // Nothing was selected, or the application ignores Ctrl+C.
                 // Either way there is nothing to act on, and the clipboard
@@ -433,13 +430,13 @@ impl Held {
             std::thread::sleep(POLL);
         }
 
-        self.borrow.mark(&self.board);
+        self.borrow.mark(&board);
 
         // The application that just answered is frequently still holding the
         // clipboard open, so this read is waited out like the one in `take`.
         let mut text = None;
         for attempt in 0..CLIPBOARD_ATTEMPTS {
-            match self.board.text() {
+            match board.text() {
                 Ok(read) => {
                     text = read;
                     break;
@@ -452,7 +449,7 @@ impl Held {
 
         crate::say!(
             "selection copy from {who}: seq {before} -> {}, {} chars",
-            sequence(),
+            board.sequence(),
             text.as_ref().map(|text| text.chars().count()).unwrap_or(0)
         );
         text
@@ -460,15 +457,17 @@ impl Held {
 
     /// Puts the original contents back and starts recording again.
     pub fn give_back(self) {
+        let core = self.core;
+        let board = PlatformBoard(core.platform.as_ref());
         let taken_at = self.borrow.taken_at();
         self.note_length();
-        let returned = self.borrow.give_back(&self.board);
+        let returned = self.borrow.give_back(&board);
         crate::say!(
             "clipboard given back: {returned:?}, seq {taken_at} -> {}, front {}",
-            sequence(),
+            board.sequence(),
             front()
         );
-        finish(&self.app, matches!(returned, Returned::NothingWritten));
+        finish(core, matches!(returned, Returned::NothingWritten));
     }
 
     /// Starts recording again, leaving on the clipboard whatever is there.
@@ -476,8 +475,8 @@ impl Held {
     /// For an operation whose whole point was to put its result there.
     pub fn keep_result(self) {
         self.note_length();
-        let untouched = !self.borrow.touched(&self.board);
-        finish(&self.app, untouched);
+        let untouched = !self.borrow.touched(&self.board());
+        finish(self.core, untouched);
     }
 
     fn note_length(&self) {
@@ -493,12 +492,12 @@ impl Held {
 /// The settle exists so the listener's late report of Sill's last write is
 /// still swallowed. When nothing changed the clipboard there is nothing
 /// late, and a typed snippet should not pay 80 ms for a write it never made.
-fn finish(app: &AppHandle, untouched: bool) {
+fn finish(core: &Core, untouched: bool) {
     if !untouched {
         std::thread::sleep(SETTLE);
     }
 
-    if let Some(history) = app.try_state::<Clipboard>() {
+    if let Some(history) = &core.clipboard_history {
         history.resume();
     }
 }

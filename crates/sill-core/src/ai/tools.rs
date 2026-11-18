@@ -735,7 +735,7 @@ async fn read_selection(app: &AppHandle) -> Value {
     // the person's clipboard and the history never records it.
     let handle = app.clone();
     let text = tokio::task::spawn_blocking(move || {
-        let held = crate::selection::Held::take(&handle);
+        let held = crate::selection::Held::take(crate::core::of(&handle));
         let text = held.capture();
         held.give_back();
         text

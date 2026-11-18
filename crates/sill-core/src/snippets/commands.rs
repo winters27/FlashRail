@@ -236,7 +236,7 @@ pub fn type_snippet(
     // One borrow for the whole thing: a `{selection}` placeholder's copy and
     // the paste that may follow. Taken before the expansion so that what it
     // remembers is the person's clipboard, not Sill's own copy.
-    let held = crate::selection::Held::take(&app);
+    let held = crate::selection::Held::take(crate::core::of(&app));
     let expansion = match expand_within(&app, &id, None, Some(&held)) {
         Ok(expansion) => expansion,
         Err(err) => {
@@ -318,7 +318,7 @@ pub(crate) fn context_within(
         match held {
             Some(held) => held.capture().unwrap_or_default(),
             None => {
-                let own = crate::selection::Held::take(app);
+                let own = crate::selection::Held::take(crate::core::of(app));
                 let text = own.capture().unwrap_or_default();
                 own.give_back();
                 text

@@ -120,7 +120,7 @@ impl Bridge for SillBridge {
         // action would have acted on. Borrowed and given straight back: the
         // copy Sill's Ctrl+C leaves behind must not stay on the person's
         // clipboard, and the history must not record it.
-        let held = crate::selection::Held::take(&self.app);
+        let held = crate::selection::Held::take(crate::core::of(&self.app));
         let text = held.capture();
         held.give_back();
         Ok(text)

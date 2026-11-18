@@ -369,6 +369,11 @@ impl Clipboard {
         self.suspended.store(true, Ordering::SeqCst);
     }
 
+    /// Whether recording is stopped for a whole operation against the clipboard.
+    pub fn suspended(&self) -> bool {
+        self.suspended.load(Ordering::SeqCst)
+    }
+
     /// Starts recording again, forgetting anything reserved while suspended.
     ///
     /// Call after a settle: the listener runs on its own thread and reports a
