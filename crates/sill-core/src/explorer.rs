@@ -255,21 +255,32 @@ pub fn selection() -> Vec<Selected> {
         return Vec::new();
     }
 
-    let (say, hear) = std::sync::mpsc::channel();
-
-    // Its own thread, and deliberately not a pool one. The point is to be able
-    // to walk away from it: a blocking-pool thread abandoned mid-call is a
-    // slot the pool never gets back, and this one is expected to finish on its
-    // own the moment Explorer unsticks.
-    std::thread::spawn(move || {
-        let _ = say.send(windows_impl::read(front));
-    });
-
-    match hear.recv_timeout(PATIENCE) {
-        Ok(found) => found,
-        Err(_) => {
+    match within_patience("sill-explorer-selection", move || windows_impl::read(front)) {
+        Some(found) => found,
+        None => {
             crate::say!("Explorer did not say what was selected within {PATIENCE:?}");
             Vec::new()
+        }
+    }
+}
+
+/// `ask`'s answer, or `None` when it has not answered within `PATIENCE`.
+///
+/// On a thread of its own, and deliberately not a pool one. The point is to
+/// be able to walk away from it: a blocking-pool thread abandoned mid-call is
+/// a slot the pool never gets back, and this one is expected to finish on its
+/// own the moment Explorer unsticks. A stuck Explorer cannot be woken, so the
+/// thread is an abandonable one, which a quit does not wait for.
+fn within_patience<T: Send + 'static>(
+    name: &str,
+    ask: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let within = PATIENCE;
+    match crate::threads::abandonable(name, ask) {
+        Ok(asked) => asked.wait(&crate::threads::Stop::default(), Some(within)),
+        Err(err) => {
+            crate::say!("could not ask Explorer: {err}");
+            None
         }
     }
 }
@@ -311,15 +322,9 @@ pub fn folder_in_front() -> Option<String> {
         return None;
     }
 
-    let (say, hear) = std::sync::mpsc::channel();
-
-    std::thread::spawn(move || {
-        let _ = say.send(windows_impl::read_folder(&order));
-    });
-
-    match hear.recv_timeout(PATIENCE) {
-        Ok(found) => found,
-        Err(_) => {
+    match within_patience("sill-explorer-folder", move || windows_impl::read_folder(&order)) {
+        Some(found) => found,
+        None => {
             crate::say!("Explorer did not say which folder was open within {PATIENCE:?}");
             None
         }
@@ -614,6 +619,22 @@ mod windows_impl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An Explorer that does not answer is walked away from at `PATIENCE`,
+    /// and one that does is heard.
+    #[test]
+    fn an_explorer_that_does_not_answer_is_walked_away_from() {
+        let started = std::time::Instant::now();
+        let stuck = within_patience("sill-test-stuck-explorer", || {
+            std::thread::sleep(PATIENCE * 4);
+            "too late"
+        });
+        let waited = started.elapsed();
+        assert_eq!(stuck, None, "a late answer was waited for");
+        assert!(waited < PATIENCE * 3, "waited {waited:?} for a stuck Explorer");
+
+        assert_eq!(within_patience("sill-test-explorer", || "here"), Some("here"));
+    }
 
     /// The zip.
     ///

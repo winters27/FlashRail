@@ -3917,6 +3917,7 @@
         "explorer::tests::a_selected_file_becomes_a_file_and_a_folder_a_folder",
         "explorer::tests::a_window_with_no_handle_is_never_the_nearest",
         "explorer::tests::an_archive_is_a_file_however_browsable_it_is",
+        "explorer::tests::an_explorer_that_does_not_answer_is_walked_away_from",
         "explorer::tests::nothing_but_a_shell_window_is_worth_asking_about",
         "explorer::tests::nothing_in_front_matches_nothing",
         "explorer::tests::only_the_explorer_window_in_front_is_read",
