@@ -9,9 +9,11 @@
 //! it carries what the app carries: the application manifest
 //! (`crates/sill-native/res/sill.manifest`, RT_MANIFEST #1), the icon at 32512
 //! (`crates/sill-native/res/icons/icon.ico`) and VERSIONINFO with the values `tauri-build` wrote for
-//! v0.4.8. The resource script is the one `sill-native`'s `build.rs` writes. `compile_for_everything`
-//! links it into every target this package links (the supervisor, the fake app, the library's
-//! unit-test exe and `lifecycle`) and into no crate that depends on the library.
+//! v0.4.8. The resource script is this crate's own copy of the one `sill-native`'s `build.rs`
+//! writes, naming the same files and values; `scripts/verify-exe.mjs` holds both exes to the same
+//! manifest bytes and the same VERSIONINFO values. `compile_for_everything` links it into every
+//! target this package links (the supervisor, the fake app, the library's unit-test exe and
+//! `lifecycle`) and into no crate that depends on the library.
 
 use std::{
     env, fs,
