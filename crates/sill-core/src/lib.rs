@@ -122,7 +122,7 @@ pub mod zones;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
 
 use registry::{CommandRecord, Frecency};
 
@@ -663,30 +663,16 @@ const AUTOSTART_TROUBLE: &str = "autostart";
 ///
 /// Re-centres afterwards. Growing a centred window from its top left corner
 /// walks it down and right across the screen every time the row count changes.
-pub(crate) fn apply_window_size(app: &AppHandle, appearance: &preferences::Appearance) {
-    let Some(window) = app.get_webview_window("main") else {
-        return;
-    };
-
-    let size = tauri::LogicalSize::new(
-        f64::from(appearance.window_width.clamp(560, 1100)),
-        appearance.window_height(),
-    );
-
-    if let Err(err) = window.set_size(size) {
-        crate::say!("could not resize the launcher: {err}");
-        return;
-    }
-
-    // Centred by the same rule a summon uses, rather than by `center()`, which
-    // always means the primary screen. Changing the row count while the
-    // launcher is up on the second monitor used to throw it back to the first.
-    match app.try_state::<placement::Placement>() {
-        Some(placement) => placement::centre_for_summon(&window, placement.get()),
-        None => {
-            let _ = window.center();
-        }
-    }
+///
+/// The presenter re-centres by the same rule a summon uses (the core's
+/// `placement`), rather than on the primary screen: changing the row count
+/// while the launcher is up on the second monitor used to throw it back to
+/// the first.
+pub fn apply_window_size(core: &'static core::Core, appearance: &preferences::Appearance) {
+    core.shell.resize_launcher(presenter::LauncherSize {
+        width: f64::from(appearance.window_width.clamp(560, 1100)),
+        height: appearance.window_height(),
+    });
 }
 
 /// Whether two dictation settings differ in a way the hook cares about.
@@ -836,7 +822,10 @@ pub(crate) fn apply_tray(app: &AppHandle, enabled: bool) {
                         crate::core::of(tray.app_handle()),
                         std::time::Instant::now(),
                     ),
-                    MouseButton::Right => show_tray_menu(tray.app_handle(), position),
+                    MouseButton::Right => show_tray_menu(
+                        crate::core::of(tray.app_handle()),
+                        (position.x as i32, position.y as i32),
+                    ),
                     MouseButton::Middle => {}
                 }
             })
@@ -871,83 +860,13 @@ pub(crate) fn apply_tray(app: &AppHandle, enabled: bool) {
     }
 }
 
-/// The tray menu's size, in logical pixels, and it is stated in one place.
+/// Puts the notification-area menu at the pointer, a point on the screen in
+/// physical pixels.
 ///
-/// The window is positioned by its top-left corner but anchors to its
-/// bottom-right, so the height has to be known before it is shown.
-///
-/// Six rows at 30, two separators at 9, and 4 of padding top and bottom.
-///
-/// There is no border in that sum, and there must not be one in the page
-/// either: `box-sizing: border-box` puts a border inside `height: 100vh`, so
-/// a 1px one clips the last row by two pixels, which reads as a rendering
-/// fault rather than as arithmetic. The window draws its own edge with an
-/// inset catch instead, exactly as the launcher does.
-const TRAY_MENU_SIZE: (f64, f64) = (216.0, 206.0);
-
-/// Puts the notification-area menu at the cursor.
-///
-/// Anchored bottom-right rather than top-left, because the tray is in the
-/// bottom-right corner of the screen and a menu drawn down-and-right from
-/// there lands off the display. Clamped to the monitor's work area so it never
-/// opens under the taskbar.
-fn show_tray_menu(app: &AppHandle, cursor: tauri::PhysicalPosition<f64>) {
-    let Some(window) = app.get_webview_window("traymenu") else {
-        crate::say!("no tray menu window, so the tray has nothing to show");
-        return;
-    };
-
-    /*
-     * The screen the pointer is on, not the one the menu was last shown on.
-     *
-     * It read the window's own current monitor, which is wherever it was the
-     * previous time, so on two screens of different scale the size and the
-     * clamp were taken from the wrong one. And it clamped to the whole monitor
-     * while saying it clamped to the work area.
-     */
-    let monitor = window
-        .monitor_from_point(cursor.x, cursor.y)
-        .ok()
-        .flatten()
-        .or_else(|| window.current_monitor().ok().flatten());
-    let scale = monitor
-        .as_ref()
-        .map(|one| one.scale_factor())
-        .unwrap_or_else(|| window.scale_factor().unwrap_or(1.0));
-
-    let (width, height) = TRAY_MENU_SIZE;
-    let (w, h) = (width * scale, height * scale);
-
-    // The window is made the size this places, here, so the two cannot drift.
-    // `tauri.conf.json` built it 214 tall against the 206 above, which put an
-    // empty strip under the last row and took the gap below away.
-    let _ = window.set_size(tauri::LogicalSize::new(width, height));
-
-    // A gap, so the menu is not welded to the pointer.
-    let gap = 8.0 * scale;
-    let mut x = cursor.x - w;
-    let mut y = cursor.y - h - gap;
-
-    // The work area excludes the taskbar, which is exactly what must not be
-    // covered.
-    if let Some(monitor) = monitor {
-        let area = monitor.work_area();
-        let (min_x, min_y) = (f64::from(area.position.x), f64::from(area.position.y));
-        let max_x = min_x + f64::from(area.size.width) - w;
-        let max_y = min_y + f64::from(area.size.height) - h;
-        x = x.clamp(min_x, max_x.max(min_x));
-        y = y.clamp(min_y, max_y.max(min_y));
-    }
-
-    let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
-    crate::sleep::wake(&window);
-    let _ = window.show();
-    let _ = window.set_focus();
-
-    // Only a signal that it is up. The page starts each showing at the top,
-    // and reads the bound hotkey itself: preferences live behind an async
-    // mutex and a tray event handler is not a place to be waiting on one.
-    let _ = window.emit("sill://tray-menu-shown", ());
+/// The presenter draws it, anchored so it opens up and away from the tray and
+/// inside the work area of the screen the pointer is on.
+pub fn show_tray_menu(core: &'static core::Core, at: (i32, i32)) {
+    core.shell.tray_menu(at);
 }
 
 /// Reloads snippets into both the search index and the keyboard hook.
@@ -1427,19 +1346,19 @@ fn register_summon_shortcut(app: &AppHandle, accelerator: &str) {
 /// reach content the page can see. A menu given the popover recipe instead
 /// blurs nothing at all and shows the desktop straight through its own alpha.
 ///
-/// `apply_backdrop` rounds the corners first, so this is also what keeps DWM's
-/// clip in agreement with each page's own radius.
-pub(crate) fn apply_backdrops(
-    app: &AppHandle,
+/// One request to the presenter, which applies the look to every window it
+/// owns, on its own thread.
+pub fn apply_backdrops(
+    core: &'static core::Core,
     backdrop: preferences::Backdrop,
     tint_alpha: u8,
     theme: preferences::Theme,
 ) {
-    for label in ["main", "traymenu"] {
-        if let Some(window) = app.get_webview_window(label) {
-            summon::apply_backdrop(&window, backdrop, tint_alpha, theme);
-        }
-    }
+    core.shell.restyle(presenter::Look {
+        backdrop,
+        tint_alpha,
+        theme,
+    });
 }
 
 /// Hides the launcher, so whatever was in front of it comes back.

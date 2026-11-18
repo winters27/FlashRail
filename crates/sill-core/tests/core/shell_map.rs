@@ -8,7 +8,8 @@ use sill_core::exthost::{Bridge, Clip};
 use sill_core::host_bridge::SillBridge;
 use sill_core::object::{Object, ObjectKind};
 use sill_core::platform::PlatformCall;
-use sill_core::presenter::{Call, Dismiss, Summon, Window};
+use sill_core::preferences::{Backdrop, Theme};
+use sill_core::presenter::{Call, Dismiss, LauncherSize, Look, Summon, Window};
 
 use crate::support::{core_in, Built};
 
@@ -138,6 +139,41 @@ fn an_extension_opening_something_steps_the_launcher_aside() {
     let refused = SillBridge::new(built.core).open("", None);
     assert!(refused.is_err(), "an empty target opens nothing");
     assert_eq!(built.shell.calls(), vec![Call::Dismiss(Dismiss::Restore)]);
+}
+
+#[test]
+fn the_row_count_resizes_the_launcher() {
+    let (_temp, built) = built();
+    let appearance = sill_core::preferences::Appearance::default();
+    sill_core::apply_window_size(built.core, &appearance);
+    assert_eq!(
+        built.shell.calls(),
+        vec![Call::ResizeLauncher(LauncherSize {
+            width: f64::from(appearance.window_width.clamp(560, 1100)),
+            height: appearance.window_height(),
+        })]
+    );
+}
+
+#[test]
+fn a_new_backdrop_restyles_every_window() {
+    let (_temp, built) = built();
+    sill_core::apply_backdrops(built.core, Backdrop::Blur, 120, Theme::Graphite);
+    assert_eq!(
+        built.shell.calls(),
+        vec![Call::Restyle(Look {
+            backdrop: Backdrop::Blur,
+            tint_alpha: 120,
+            theme: Theme::Graphite,
+        })]
+    );
+}
+
+#[test]
+fn a_right_click_on_the_tray_shows_its_menu_at_the_pointer() {
+    let (_temp, built) = built();
+    sill_core::show_tray_menu(built.core, (1900, 1050));
+    assert_eq!(built.shell.calls(), vec![Call::TrayMenu((1900, 1050))]);
 }
 
 #[test]

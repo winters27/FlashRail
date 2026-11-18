@@ -133,7 +133,7 @@ pub(crate) async fn set_preferences(
     if previous.appearance.visible_rows != prefs.appearance.visible_rows
         || previous.appearance.window_width != prefs.appearance.window_width
     {
-        apply_window_size(&app, &prefs.appearance);
+        apply_window_size(crate::core::of(&app), &prefs.appearance);
     }
 
     if previous.general.open_at_login != prefs.general.open_at_login {
@@ -276,9 +276,9 @@ pub(crate) async fn set_preferences(
 
     // Read on every summon rather than at startup, so moving this takes the
     // launcher to the other screen now.
-    if let Some(placement) = app.try_state::<crate::placement::Placement>() {
-        placement.set(prefs.appearance.summon_on);
-    }
+    crate::core::of(&app)
+        .placement
+        .set(prefs.appearance.summon_on);
 
     // Read when focus is lost rather than wired once, so this one takes
     // effect now instead of at the next start. The only writer of the
@@ -299,7 +299,7 @@ pub(crate) async fn set_preferences(
         || previous.appearance.theme.tint() != prefs.appearance.theme.tint()
     {
         crate::apply_backdrops(
-            &app,
+            crate::core::of(&app),
             prefs.appearance.backdrop,
             prefs.appearance.tint_alpha,
             prefs.appearance.theme,

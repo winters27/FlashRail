@@ -111,6 +111,8 @@ pub struct Core {
     pub dismiss_on_blur: crate::summon::DismissOnBlur,
     /// The launcher's dismissals, its pending release, and its icon writes.
     pub launcher: crate::summon::Launcher,
+    /// Which screen the launcher appears on, readable without waiting.
+    pub placement: crate::placement::Placement,
     /// Set once by the app at start; absent where no supervisor runs.
     session_job: OnceLock<SessionJob>,
     started: AtomicBool,
@@ -165,6 +167,12 @@ impl Core {
             }
             crate::summon::DismissOnBlur::new(wanted, forced_off)
         };
+        // Read on every summon, from a path that may not wait, so it is kept
+        // as an atomic rather than behind the preferences lock.
+        let placement = crate::placement::Placement::default();
+        if let Ok(read) = prefs.inner.try_lock() {
+            placement.set(read.appearance.summon_on);
+        }
         let icons = crate::icons::Icons::new(Some(config.paths.data_dir().join("icons.json")));
         let core = Core {
             paths: config.paths,
@@ -197,6 +205,7 @@ impl Core {
             fresh_jumplists: crate::state::Fresh::new(crate::jumplists::FRESH_FOR),
             dismiss_on_blur,
             launcher: crate::summon::Launcher::new(),
+            placement,
             session_job: OnceLock::new(),
             started: AtomicBool::new(false),
             stopping: AtomicBool::new(false),

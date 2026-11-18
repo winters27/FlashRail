@@ -34,6 +34,31 @@ pub mod windowing;
 use sill_core::presenter::Call;
 use sill_core::summon::Holder;
 
+/// The crate root's: the launcher is sized from the appearance preference, its width
+/// kept between 560 and 1100.
+#[test]
+fn apply_window_size() {
+    use sill_core::presenter::LauncherSize;
+
+    let temp = crate::support::data_dir();
+    let built = crate::support::core_in(temp.path());
+    let mut appearance = sill_core::preferences::Appearance::default();
+
+    appearance.window_width = 2000;
+    sill_core::apply_window_size(built.core, &appearance);
+    appearance.window_width = 640;
+    sill_core::apply_window_size(built.core, &appearance);
+
+    let height = appearance.window_height();
+    assert_eq!(
+        built.shell.calls(),
+        vec![
+            Call::ResizeLauncher(LauncherSize { width: 1100.0, height }),
+            Call::ResizeLauncher(LauncherSize { width: 640.0, height }),
+        ]
+    );
+}
+
 /// The crate root's: a capture overlay holds the launcher on screen, once however
 /// often it asks.
 #[test]
