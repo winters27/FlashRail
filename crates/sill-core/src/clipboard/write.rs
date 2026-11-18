@@ -35,7 +35,7 @@ pub enum Payload {
 
 /// Anywhere a payload can be written.
 ///
-/// A trait with one real implementation, for one reason: see the module note.
+/// A trait with one implementation outside the tests, [`PlatformBoard`], for one reason: see the module note.
 /// It is not an abstraction over clipboards, and nothing else should implement
 /// it outside a test.
 pub trait Board {
@@ -44,19 +44,27 @@ pub trait Board {
     fn put_image(&mut self, png: &[u8]) -> Result<(), String>;
 }
 
-impl Board for arboard::Clipboard {
+/// The platform's clipboard, which is the real one in the app and a recorder in the tests.
+pub struct PlatformBoard<'a>(pub &'a dyn crate::platform::Platform);
+
+impl Board for PlatformBoard<'_> {
     fn put_text(&mut self, text: &str) -> Result<(), String> {
-        self.set_text(text.to_string()).map_err(|e| e.to_string())
+        self.0.set_clipboard_text(text).map_err(|e| e.to_string())
     }
 
     fn put_html(&mut self, html: &str, text: &str) -> Result<(), String> {
-        self.set()
-            .html(html.to_string(), Some(text.to_string()))
-            .map_err(|e| e.to_string())
+        self.0.set_clipboard_html(html, text).map_err(|e| e.to_string())
     }
 
     fn put_image(&mut self, png: &[u8]) -> Result<(), String> {
-        self.set_image(decode_png(png)?).map_err(|e| e.to_string())
+        let image = decode_png(png)?;
+        self.0
+            .set_clipboard_image(&crate::platform::ClipboardImage {
+                width: image.width,
+                height: image.height,
+                rgba: image.bytes.into_owned(),
+            })
+            .map_err(|e| e.to_string())
     }
 }
 

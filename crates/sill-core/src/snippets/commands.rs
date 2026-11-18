@@ -299,10 +299,12 @@ pub(crate) fn context_within(
     let clipboard = if placeholder::needs_clipboard(template) {
         match held {
             Some(held) => held.previous().unwrap_or_default().to_string(),
-            None => {
-                use tauri_plugin_clipboard_manager::ClipboardExt;
-                app.clipboard().read_text().unwrap_or_default()
-            }
+            None => crate::core::of(app)
+                .platform
+                .clipboard_text()
+                .ok()
+                .flatten()
+                .unwrap_or_default(),
         }
     } else {
         String::new()
@@ -449,12 +451,11 @@ pub fn paste_snippet_filled(
     id: String,
     values: std::collections::BTreeMap<String, String>,
 ) -> Result<String, String> {
-    use tauri_plugin_clipboard_manager::ClipboardExt;
-
     let expansion = expand_snippet(app.clone(), id, Some(values))?;
 
-    app.clipboard()
-        .write_text(expansion.text)
+    crate::core::of(&app)
+        .platform
+        .set_clipboard_text(&expansion.text)
         .map_err(|err| format!("Could not copy the snippet: {err}"))?;
 
     crate::dictation::paste::deliver(crate::core::of(&app));

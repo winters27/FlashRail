@@ -201,8 +201,6 @@ pub(crate) async fn perform_builtin(
     tag: String,
     props: Value,
 ) -> Result<String, String> {
-    use tauri_plugin_clipboard_manager::ClipboardExt;
-
     {
         let core = crate::core::of(&app);
         let extension = crate::host::extension_of(&core.host, &session).await;
@@ -237,8 +235,9 @@ pub(crate) async fn perform_builtin(
         "Action.CopyToClipboard" => {
             let content = text_of(props.get("content"))
                 .ok_or_else(|| "that action carried nothing to copy".to_string())?;
-            app.clipboard()
-                .write_text(content)
+            crate::core::of(&app)
+                .platform
+                .set_clipboard_text(&content)
                 .map_err(|e| e.to_string())?;
             Ok("Copied".to_string())
         }
@@ -262,8 +261,9 @@ pub(crate) async fn perform_builtin(
         "Action.Paste" => {
             let content = text_of(props.get("content"))
                 .ok_or_else(|| "that action carried nothing to paste".to_string())?;
-            app.clipboard()
-                .write_text(content)
+            crate::core::of(&app)
+                .platform
+                .set_clipboard_text(&content)
                 .map_err(|e| e.to_string())?;
 
             // It said "paste injection is not built yet" and only copied,

@@ -25,7 +25,16 @@
     { "name": "zerovec", "from": "0.11.8", "to": "0.11.9", "reason": "required ^0.11.9 by the icu_* 2.4.0 crates and tinystr 0.8.5" },
     { "name": "zerovec-derive", "from": "0.11.6", "to": "0.11.7", "reason": "required by zerovec 0.11.9" }
   ],
-  "removals": [],
+  "removals": [
+    { "name": "tauri-plugin-clipboard-manager", "from": "2.3.2", "reason": "the clipboard plugin leaves: the brain writes through its platform, whose Windows clipboard is the clipboard module's own" },
+    { "name": "fixedbitset", "from": "0.5.7", "reason": "reached only through the clipboard plugin (wl-clipboard-rs's petgraph, Linux)" },
+    { "name": "foldhash", "from": "0.1.5", "reason": "reached only through the clipboard plugin (hashbrown 0.15.5, Linux)" },
+    { "name": "hashbrown", "from": "0.15.5", "reason": "reached only through the clipboard plugin (petgraph, Linux); hashbrown's other versions are unchanged" },
+    { "name": "os_pipe", "from": "1.2.3", "reason": "reached only through the clipboard plugin (wl-clipboard-rs, Linux)" },
+    { "name": "petgraph", "from": "0.8.3", "reason": "reached only through the clipboard plugin (wl-clipboard-rs, Linux)" },
+    { "name": "tree_magic_mini", "from": "3.2.2", "reason": "reached only through the clipboard plugin (wl-clipboard-rs, Linux)" },
+    { "name": "wl-clipboard-rs", "from": "0.9.3", "reason": "the clipboard plugin's Wayland half, never built for Windows" }
+  ],
   "additions": [
     { "name": "windows", "to": "0.57.0", "reason": "sysinfo 0.31.4 in GPUI's tree; windows 0.62.2, which Sill and Tauri use, is unchanged" },
     { "name": "windows", "to": "0.58.0", "reason": "gpui-base 0.10.0 and gpui-component 0.10.0; windows 0.62.2 is unchanged" },

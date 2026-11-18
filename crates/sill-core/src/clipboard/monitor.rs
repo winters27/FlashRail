@@ -1073,6 +1073,52 @@ pub mod system {
         arboard::Clipboard::new().ok()?.get().html().ok()
     }
 
+    /// The clipboard, opened for one call.
+    fn board() -> Result<arboard::Clipboard, PlatformError> {
+        arboard::Clipboard::new().map_err(|err| PlatformError(err.to_string()))
+    }
+
+    /// Puts text on the clipboard in place of whatever was there.
+    pub fn set_text(text: &str) -> Result<(), PlatformError> {
+        board()?
+            .set_text(text.to_string())
+            .map_err(|err| PlatformError(err.to_string()))
+    }
+
+    /// Puts formatted text on the clipboard, the plain text offered beside it.
+    ///
+    /// One write with both formats, so whichever the target reads it gets, and
+    /// a plain field still receives text rather than markup.
+    pub fn set_html(html: &str, plain: &str) -> Result<(), PlatformError> {
+        board()?
+            .set()
+            .html(html.to_string(), Some(plain.to_string()))
+            .map_err(|err| PlatformError(err.to_string()))
+    }
+
+    /// Puts a picture on the clipboard in place of whatever was there.
+    pub fn set_image(image: &ClipboardImage) -> Result<(), PlatformError> {
+        board()?
+            .set_image(arboard::ImageData {
+                width: image.width,
+                height: image.height,
+                bytes: std::borrow::Cow::Borrowed(&image.rgba),
+            })
+            .map_err(|err| PlatformError(err.to_string()))
+    }
+
+    /// Empties the clipboard.
+    pub fn clear() -> Result<(), PlatformError> {
+        board()?
+            .clear()
+            .map_err(|err| PlatformError(err.to_string()))
+    }
+
+    /// The clipboard's change count, which rises with every change by anybody.
+    pub fn sequence() -> u32 {
+        crate::selection::sequence()
+    }
+
     /// The thread's last Win32 error code, for a log line.
     #[cfg(windows)]
     fn last_error() -> u32 {

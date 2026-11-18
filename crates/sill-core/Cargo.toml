@@ -70,7 +70,6 @@ webview2-com = "0.38.2"
 # price of reaching past the wrapper; renamed so which is which stays obvious.
 webview2-core = { package = "windows-core", version = "0.61.2" }
 window-vibrancy = "0.8.0"
-tauri-plugin-clipboard-manager = "2.3.2"
 png = "0.18.1"
 # Reading a QR code off a picture. `default-features = false` drops its `img`
 # feature, which would pull the whole `image` crate in to convert a file this

@@ -1110,8 +1110,8 @@ pub(crate) async fn upload_markup(app: AppHandle, png: String) -> Result<String,
 
     // The link is the whole point, so it goes where a link is used from.
     {
-        use tauri_plugin_clipboard_manager::ClipboardExt;
-        crate::selection::traced("copy link", || app.clipboard().write_text(link.clone()))
+        let board = &crate::core::of(&app).platform;
+        crate::selection::traced("copy link", || board.set_clipboard_text(&link))
             .map_err(|err| format!("could not copy the link: {err}"))?;
     }
 

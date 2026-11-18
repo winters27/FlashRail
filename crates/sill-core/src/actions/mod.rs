@@ -13,7 +13,6 @@
 
 use async_trait::async_trait;
 use tauri::Manager;
-use tauri_plugin_clipboard_manager::ClipboardExt;
 
 pub mod extension;
 pub mod mcp;
@@ -166,9 +165,10 @@ pub(super) fn copy_with_undo(
     text: &str,
     message: &str,
 ) -> Result<Outcome, String> {
-    let previous = ctx.app().clipboard().read_text().ok();
+    let board = &ctx.core.platform;
+    let previous = board.clipboard_text().ok().flatten();
 
-    crate::selection::traced("copy", || ctx.app().clipboard().write_text(text.to_string()))
+    crate::selection::traced("copy", || board.set_clipboard_text(text))
         .map_err(|err| format!("Could not copy: {err}"))?;
 
     Ok(match previous {
@@ -1652,9 +1652,9 @@ impl Action for PasteSnippet {
             None,
         )?;
 
-        ctx.app()
-            .clipboard()
-            .write_text(expansion.text)
+        ctx.core
+            .platform
+            .set_clipboard_text(&expansion.text)
             .map_err(|err| format!("Could not copy the snippet: {err}"))?;
 
         // No undo. The text has already gone into somebody else's window, and
@@ -1701,9 +1701,9 @@ impl Action for PasteEmoji {
     }
 
     async fn run(&self, ctx: &ActionCtx, object: &Object) -> Result<Outcome, String> {
-        ctx.app()
-            .clipboard()
-            .write_text(object.target.clone())
+        ctx.core
+            .platform
+            .set_clipboard_text(&object.target)
             .map_err(|err| format!("Could not copy the emoji: {err}"))?;
 
         // No undo. It has gone into somebody else's window, and sending Ctrl+Z
@@ -3008,7 +3008,7 @@ impl Action for CopyClipboardEntry {
         // a moment ago, which is a string already in memory. Reading it can
         // fail perfectly normally, and that is a reason to offer no undo
         // rather than a reason to refuse the copy.
-        let previous = ctx.app().clipboard().read_text().ok();
+        let previous = ctx.core.platform.clipboard_text().ok().flatten();
 
         // Sill's own write, so the watcher must not see it as a fresh copy and
         // move the row to the top of the list under the user's hands. The same
@@ -3016,13 +3016,12 @@ impl Action for CopyClipboardEntry {
         // was reserved for does not happen: a reservation nothing consumes
         // swallows whatever the user really copies next.
         let write = || {
-            let mut board =
-                arboard::Clipboard::new().map_err(|err| format!("Could not copy: {err}"))?;
+            let mut board = crate::clipboard::write::PlatformBoard(&*ctx.core.platform);
             crate::selection::traced("copy history entry", || {
                 crate::clipboard::write::put(&mut board, &payload)
             })
         };
-        match ctx.app().try_state::<crate::clipboard::monitor::Clipboard>() {
+        match ctx.core.clipboard_history.as_ref() {
             Some(history) => history.own_write(write)?,
             None => write()?,
         }
@@ -3893,9 +3892,9 @@ impl Action for CopyUrl {
     }
 
     async fn run(&self, ctx: &ActionCtx, object: &Object) -> Result<Outcome, String> {
-        ctx.app()
-            .clipboard()
-            .write_text(object.target.clone())
+        ctx.core
+            .platform
+            .set_clipboard_text(&object.target)
             .map_err(|err| format!("Could not copy the address: {err}"))?;
 
         Ok(Outcome::done("Copied the address".to_string()))
@@ -4540,9 +4539,13 @@ impl Action for VerifyFile {
     }
 
     async fn run(&self, ctx: &ActionCtx, object: &Object) -> Result<Outcome, String> {
-        use tauri_plugin_clipboard_manager::ClipboardExt;
-
-        let expected = ctx.app().clipboard().read_text().unwrap_or_default();
+        let expected = ctx
+            .core
+            .platform
+            .clipboard_text()
+            .ok()
+            .flatten()
+            .unwrap_or_default();
 
         let Some(kind) = crate::files_ops::looks_like_checksum(&expected) else {
             return Err(

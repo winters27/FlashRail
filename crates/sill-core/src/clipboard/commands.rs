@@ -150,7 +150,8 @@ pub async fn clipboard_paste(
     // Reserved for exactly this write, and taken back if the write fails: a
     // reservation nothing consumes swallows the user's next real copy.
     clipboard.own_write(|| {
-        let mut board = arboard::Clipboard::new().map_err(|e| e.to_string())?;
+        let mut board =
+            crate::clipboard::write::PlatformBoard(&*crate::core::of(&app).platform);
         crate::selection::traced("paste history entry", || {
             crate::clipboard::write::put(&mut board, &payload)
         })
