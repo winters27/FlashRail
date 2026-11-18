@@ -5517,6 +5517,8 @@
         "calls::dictation::panel::show",
         "calls::dictation::server::ensure",
         "calls::dictation::service::local_provider_config",
+        "calls::dictation::service::paste",
+        "calls::dictation::service::transcribe_and_deliver",
         "calls::everything_ipc::search_newest_answered",
         "calls::exthost::grants::allow",
         "calls::exthost::grants::allow_together",

@@ -719,9 +719,7 @@ pub(crate) fn apply_dictation(
         if let Some(whisper) = app.try_state::<dictation::server::WhisperServer>() {
             whisper.stop();
         }
-        if let Some(parakeet) = app.try_state::<dictation::parakeet::Parakeet>() {
-            parakeet.unload();
-        }
+        crate::core::of(app).parakeet.unload();
         return;
     }
 

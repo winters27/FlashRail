@@ -151,7 +151,6 @@ pub fn get_local_dictation_status(
     whisper: State<'_, WhisperServer>,
     state: State<'_, DictationService>,
     engines: State<'_, EngineUpdates>,
-    parakeet: State<'_, crate::dictation::parakeet::Parakeet>,
 ) -> LocalSetupStatus {
     let model_id = state.settings().model_id;
     let runs_on = assets::engine_of(&model_id);
@@ -162,7 +161,7 @@ pub fn get_local_dictation_status(
     // Asked once and reused: `snapshot` reaps a dead child, so calling it
     // twice could report a server that the first call just cleared.
     let snapshot = if in_process { None } else { whisper.snapshot() };
-    let model_installed = assets::is_installed(&app, &model_id);
+    let model_installed = assets::is_installed(crate::core::of(&app), &model_id);
 
     LocalSetupStatus {
         engine_installed,
@@ -180,7 +179,8 @@ pub fn get_local_dictation_status(
         engine_version: if in_process { None } else { engine.active.clone() },
         engine,
         runs_on,
-        loaded: in_process && parakeet.loaded().as_deref() == Some(model_id.as_str()),
+        loaded: in_process
+            && crate::core::of(&app).parakeet.loaded().as_deref() == Some(model_id.as_str()),
         model_label: assets::label_of(&model_id).unwrap_or(&model_id).to_string(),
         model_memory_bytes: assets::memory_of(&model_id).unwrap_or(0),
         model_id,
@@ -237,10 +237,10 @@ fn report(app: &AppHandle, outcome: &crate::dictation::error::Result<()>) {
 pub fn remove_whisper_model(
     app: AppHandle,
     whisper: State<'_, WhisperServer>,
-    parakeet: State<'_, crate::dictation::parakeet::Parakeet>,
     state: State<'_, DictationService>,
     model_id: String,
 ) -> Result<bool, String> {
+    let parakeet = &crate::core::of(&app).parakeet;
     if state.settings().model_id == model_id {
         whisper.stop();
     }

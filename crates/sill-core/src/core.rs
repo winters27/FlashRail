@@ -125,6 +125,8 @@ pub struct Core {
     pub marking: crate::commands::system::Marking,
     /// The picture the pin window is showing.
     pub pinning: crate::commands::system::Pinning,
+    /// The Parakeet model, loaded by the first dictation that uses it and let go when idle.
+    pub parakeet: crate::dictation::parakeet::Parakeet,
     /// Set once by the app at start; absent where no supervisor runs.
     session_job: OnceLock<SessionJob>,
     started: AtomicBool,
@@ -230,6 +232,7 @@ impl Core {
             choosing: crate::commands::system::Choosing::default(),
             marking: crate::commands::system::Marking::default(),
             pinning: crate::commands::system::Pinning::default(),
+            parakeet: crate::dictation::parakeet::Parakeet::default(),
             session_job: OnceLock::new(),
             started: AtomicBool::new(false),
             stopping: AtomicBool::new(false),

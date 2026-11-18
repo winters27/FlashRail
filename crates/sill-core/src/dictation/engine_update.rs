@@ -397,7 +397,7 @@ async fn prove(app: &AppHandle, new: &engine::Engine) -> std::result::Result<(),
     let model_id = running
         .clone()
         .or_else(|| Some(app.state::<DictationService>().settings().model_id))
-        .filter(|id| assets::is_installed(app, id));
+        .filter(|id| assets::is_installed(crate::core::of(app), id));
     let Some(model_id) = model_id else {
         return Ok(());
     };
@@ -431,10 +431,8 @@ pub async fn setup(app: &AppHandle, model_id: &str) -> Result<()> {
     if assets::engine_of(model_id) == assets::Engine::Parakeet {
         assets::ensure(app, model_id).await?;
         SetupProgress::Starting.publish(crate::core::of(app));
-        return app
-            .state::<crate::dictation::parakeet::Parakeet>()
-            .preload(app, model_id)
-            .await;
+        let core = crate::core::of(app);
+        return core.parakeet.preload(core, model_id).await;
     }
 
     let updates = app.state::<EngineUpdates>();

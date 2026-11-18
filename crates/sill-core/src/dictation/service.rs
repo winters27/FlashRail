@@ -235,7 +235,9 @@ impl DictationService {
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
             crate::say!("transcription task started");
-            let outcome = transcribe_and_deliver(&app, clip, settings, context, target).await;
+            let outcome =
+                transcribe_and_deliver(crate::core::of(&app), clip, settings, context, target)
+                    .await;
             let _ = panel::hide(crate::core::of(&app));
             match &outcome {
                 Ok(()) => crate::say!("transcription task finished"),
@@ -512,8 +514,9 @@ pub async fn local_provider_config(
     ))
 }
 
-async fn transcribe_and_deliver(
-    app: &AppHandle,
+/// Transcribes a finished recording and puts the text where the settings say.
+pub async fn transcribe_and_deliver(
+    core: &'static crate::core::Core,
     clip: crate::dictation::capture::CapturedClip,
     settings: DictationSettings,
     context: Option<String>,
@@ -535,11 +538,11 @@ async fn transcribe_and_deliver(
     let started = std::time::Instant::now();
     let transcript = if parakeet {
         crate::say!("transcribing in-process with {}", settings.model_id);
-        app.state::<crate::dictation::parakeet::Parakeet>()
-            .transcribe(app, &settings.model_id, samples)
+        core.parakeet
+            .transcribe(core, &settings.model_id, samples)
             .await?
     } else {
-        transcribe_remote(app, &settings, context.as_deref(), &samples).await?
+        transcribe_remote(core, &settings, context.as_deref(), &samples).await?
     };
     let transcribe_ms = started.elapsed().as_millis() as u64;
     crate::say!(
@@ -547,7 +550,7 @@ async fn transcribe_and_deliver(
         transcript.len()
     );
 
-    deliver(app, transcript, &settings, context, target, spoken_ms, transcribe_ms)
+    deliver(core, transcript, &settings, context, target, spoken_ms, transcribe_ms)
 }
 
 /// Whether a base URL was typed in, which points at a whisper server
@@ -564,14 +567,14 @@ fn has_base_url(settings: &DictationSettings) -> bool {
 /// Posts the clip to a whisper server, the bundled one or another, or to a
 /// cloud provider.
 async fn transcribe_remote(
-    app: &AppHandle,
+    core: &'static crate::core::Core,
     settings: &DictationSettings,
     context: Option<&str>,
     samples: &[f32],
 ) -> Result<String> {
     let bytes = wav::encode_mono_16bit(samples, resample::TARGET_RATE);
 
-    let (provider, lease) = local_provider_config(crate::core::of(app), settings).await?;
+    let (provider, lease) = local_provider_config(core, settings).await?;
     let request = transcription_request(
         &settings.provider_id,
         &provider,
@@ -599,7 +602,7 @@ async fn transcribe_remote(
 
 /// Records the transcript and puts it where the settings say.
 fn deliver(
-    app: &AppHandle,
+    core: &'static crate::core::Core,
     transcript: String,
     settings: &DictationSettings,
     context: Option<String>,
@@ -629,42 +632,40 @@ fn deliver(
             },
             app: context,
         };
-        if let Err(err) = crate::dictation::history::record(crate::core::of(app), &entry) {
+        if let Err(err) = crate::dictation::history::record(core, &entry) {
             crate::say!("could not record the transcript: {err}");
         }
-        crate::core::of(app)
-            .bus
-            .publish::<DictationRecorded>(entry);
+        core.bus.publish::<DictationRecorded>(entry);
     }
 
     match settings.output_mode {
         OutputMode::Paste => {
-            if paste(app, &transcript, target)? {
+            if paste(core, &transcript, target)? {
                 crate::say!("pasted");
             } else {
                 // The transcript is on the clipboard either way. Saying so is
                 // the difference between a paste that failed and one that
                 // looks like the dictation did.
                 crate::say!("the paste was refused; the transcript is on the clipboard");
-                let _ = panel::show(crate::core::of(app), PanelStatus::Copied);
+                let _ = panel::show(core, PanelStatus::Copied);
                 std::thread::sleep(COPIED_DWELL);
-                let _ = panel::hide(crate::core::of(app));
+                let _ = panel::hide(core);
             }
         }
         OutputMode::Clipboard => {
-            copy(app, &transcript)?;
+            copy(core, &transcript)?;
             crate::say!("copied to clipboard");
             // Without this nothing visible happens and a dictation that
             // worked looks exactly like one that failed.
-            let _ = panel::show(crate::core::of(app), PanelStatus::Copied);
+            let _ = panel::show(core, PanelStatus::Copied);
             std::thread::sleep(COPIED_DWELL);
-            let _ = panel::hide(crate::core::of(app));
+            let _ = panel::hide(core);
         }
         OutputMode::None => {
             crate::say!("kept in history only");
-            let _ = panel::show(crate::core::of(app), PanelStatus::Copied);
+            let _ = panel::show(core, PanelStatus::Copied);
             std::thread::sleep(COPIED_DWELL);
-            let _ = panel::hide(crate::core::of(app));
+            let _ = panel::hide(core);
         }
     }
     Ok(())
@@ -699,10 +700,8 @@ fn microphone(core: &crate::core::Core, settings: &DictationSettings) -> Option<
 }
 
 /// Puts `text` on the clipboard.
-fn copy(app: &AppHandle, text: &str) -> Result<()> {
-    use tauri_plugin_clipboard_manager::ClipboardExt;
-
-    crate::selection::traced("dictation", || app.clipboard().write_text(text.to_string()))
+fn copy(core: &'static crate::core::Core, text: &str) -> Result<()> {
+    crate::selection::traced("dictation", || core.platform.set_clipboard_text(text))
         .map_err(|e| DictationError::Other(format!("Could not write the transcript: {e}")))
 }
 
@@ -721,18 +720,20 @@ fn copy(app: &AppHandle, text: &str) -> Result<()> {
 /// belongs. `copy` above deliberately does not reserve: there the person
 /// asked for the transcript on the clipboard and may want it from the
 /// history later.
-fn paste(app: &AppHandle, text: &str, target: crate::dictation::paste::Target) -> Result<bool> {
-    use tauri::Manager;
-
-    match app.try_state::<crate::clipboard::monitor::Clipboard>() {
+pub fn paste(
+    core: &'static crate::core::Core,
+    text: &str,
+    target: crate::dictation::paste::Target,
+) -> Result<bool> {
+    match &core.clipboard_history {
         Some(history) => history
-            .own_write(|| copy(app, text).map_err(|e| e.to_string()))
+            .own_write(|| copy(core, text).map_err(|e| e.to_string()))
             .map_err(DictationError::Other)?,
-        None => copy(app, text)?,
+        None => copy(core, text)?,
     }
     std::thread::sleep(PASTE_SETTLE);
     crate::say!("paste: {}", target.bring_back());
-    Ok(crate::dictation::paste::chord())
+    Ok(core.platform.paste())
 }
 
 #[cfg(test)]

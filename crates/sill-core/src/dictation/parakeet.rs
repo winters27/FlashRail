@@ -18,7 +18,6 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use tauri::AppHandle;
 use transcribe_rs::onnx::parakeet::{ParakeetModel, ParakeetParams};
 use transcribe_rs::onnx::Quantization;
 
@@ -44,8 +43,13 @@ pub struct Parakeet {
 impl Parakeet {
     /// Transcribes 16 kHz mono samples with model `id`, loading it first if
     /// it is not the one held.
-    pub async fn transcribe(&self, app: &AppHandle, id: &str, samples: Vec<f32>) -> Result<String> {
-        let dir = installed(app, id)?;
+    pub async fn transcribe(
+        &self,
+        core: &'static crate::core::Core,
+        id: &str,
+        samples: Vec<f32>,
+    ) -> Result<String> {
+        let dir = installed(core, id)?;
         let held = Arc::clone(&self.held);
         let id = id.to_string();
 
@@ -62,13 +66,13 @@ impl Parakeet {
         .await
         .map_err(|err| DictationError::Other(format!("Parakeet stopped: {err}")))??;
 
-        self.release_when_idle();
+        self.release_when_idle(core);
         Ok(text)
     }
 
     /// Loads model `id` now, so the first dictation does not wait for it.
-    pub async fn preload(&self, app: &AppHandle, id: &str) -> Result<()> {
-        let dir = installed(app, id)?;
+    pub async fn preload(&self, core: &'static crate::core::Core, id: &str) -> Result<()> {
+        let dir = installed(core, id)?;
         let held = Arc::clone(&self.held);
         let id = id.to_string();
 
@@ -80,7 +84,7 @@ impl Parakeet {
         .await
         .map_err(|err| DictationError::Other(format!("Parakeet stopped: {err}")))??;
 
-        self.release_when_idle();
+        self.release_when_idle(core);
         Ok(())
     }
 
@@ -102,9 +106,9 @@ impl Parakeet {
             .and_then(|held| held.as_ref().map(|loaded| loaded.id.clone()))
     }
 
-    fn release_when_idle(&self) {
+    fn release_when_idle(&self, core: &'static crate::core::Core) {
         let held = Arc::clone(&self.held);
-        tauri::async_runtime::spawn(async move {
+        core.threads.handle().spawn(async move {
             tokio::time::sleep(IDLE_TIMEOUT).await;
             if let Ok(mut held) = held.lock() {
                 let idle = held
@@ -120,14 +124,14 @@ impl Parakeet {
 }
 
 /// The model's directory, or why there is none to load.
-fn installed(app: &AppHandle, id: &str) -> Result<std::path::PathBuf> {
-    if !assets::is_installed(app, id) {
+fn installed(core: &'static crate::core::Core, id: &str) -> Result<std::path::PathBuf> {
+    if !assets::is_installed(core, id) {
         return Err(DictationError::NotFound(
             "The Parakeet model is not downloaded. Install it in Settings, under Dictation."
                 .to_string(),
         ));
     }
-    assets::model_path(crate::core::of(app), id)
+    assets::model_path(core, id)
 }
 
 fn lock(held: &Mutex<Option<Loaded>>) -> Result<std::sync::MutexGuard<'_, Option<Loaded>>> {

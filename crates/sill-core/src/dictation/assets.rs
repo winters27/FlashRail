@@ -262,8 +262,8 @@ pub fn list(app: &AppHandle) -> Vec<WhisperModel> {
         .collect()
 }
 
-pub fn is_installed(app: &AppHandle, id: &str) -> bool {
-    model(id).is_some_and(|model| model.installed_in(&models_dir(crate::core::of(app))))
+pub fn is_installed(core: &Core, id: &str) -> bool {
+    model(id).is_some_and(|model| model.installed_in(&models_dir(core)))
 }
 
 /// Downloads `id` if it is not already present.
