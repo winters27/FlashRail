@@ -60,6 +60,10 @@ pub struct Core {
     pub prefs: crate::state::PrefsState,
     /// The open windows as launcher rows, from the last reading.
     pub fresh_records: crate::windowing::Windows,
+    /// The AI's approval cards waiting on somebody.
+    pub approval: crate::ai::approval::Pending,
+    /// Whether the AI turn in flight has been told to stop.
+    pub halt: crate::ai::approval::Halt,
     /// What this run has done, and what of it can be taken back.
     pub activity: crate::activity::Activity,
     /// Everything a search can find, and how often each thing was chosen.
@@ -100,6 +104,8 @@ impl Core {
             threads: Threads::new()?,
             prefs,
             fresh_records: crate::state::Fresh::new(crate::windowing::FRESH_FOR),
+            approval: crate::ai::approval::Pending::new(),
+            halt: crate::ai::approval::Halt::new(),
             activity: crate::activity::Activity::default(),
             registry: crate::state::RegistryState::new(),
             status: crate::status::Status::default(),

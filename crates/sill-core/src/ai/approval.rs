@@ -20,6 +20,9 @@ use std::sync::Mutex;
 use serde::Serialize;
 use tokio::sync::oneshot;
 
+use crate::core::Core;
+use crate::presenter::Window;
+
 /// How long a card waits before it counts as refused.
 ///
 /// Long enough to read a sentence and think, short enough that a conversation
@@ -262,33 +265,33 @@ pub const SURFACES: &[&str] = &["ask", "main"];
 /// search when a card arrives from somewhere else. Rust cannot see which mode
 /// the page is in, and drawing the card there anyway would take Enter and
 /// Escape away from somebody in the middle of typing.
-pub fn raise(app: &tauri::AppHandle, asking: Asking) {
-    use tauri::Manager;
+pub fn raise(core: &Core, asking: Asking) {
+    // Written down before it is published, so a window opened by the
+    // publication's own consequence has something to ask for. See
+    // [`Pending::outstanding`].
+    core.approval.raised(&asking);
 
-    // Written down before it is emitted, so a window opened by the emit's own
-    // consequence has something to ask for. See [`Pending::showing`].
-    if let Some(pending) = app.try_state::<Pending>() {
-        pending.raised(&asking);
-    }
+    core.bus.publish::<AiAsking>(Some(asking));
 
-    let _ = tauri::Emitter::emit(app, "sill://ai-asking", &asking);
-
-    let seen = SURFACES.iter().any(|label| {
-        app.get_webview_window(label)
-            .and_then(|window| window.is_visible().ok())
-            .unwrap_or(false)
-    });
-
-    if seen {
+    // The Ask window and the launcher, the two that draw a card.
+    if core.shell.visible(Window::Ask) || core.shell.visible(Window::Launcher) {
         return;
     }
 
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        if let Err(why) = crate::commands::ai::open_ask(app).await {
-            crate::log::write(&format!("[ai] nowhere to show an approval card: {why}"));
-        }
-    });
+    if let Err(why) = core.shell.open(Window::Ask, "") {
+        crate::log::write(&format!("[ai] nowhere to show an approval card: {why}"));
+    }
+}
+
+/// The card waiting for an answer, or `None` once nothing is waiting.
+///
+/// Published with the card when one is raised. Its JSON is the card's own,
+/// as the window has always been sent it.
+pub struct AiAsking;
+
+impl crate::bus::Event for AiAsking {
+    const NAME: &'static str = "sill://ai-asking";
+    type Payload = Option<Asking>;
 }
 
 /// Whether the turn in flight has been told to stop.

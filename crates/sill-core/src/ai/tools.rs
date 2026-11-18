@@ -484,7 +484,7 @@ async fn ask(app: &AppHandle, title: &str, subject: &str, touches: &str) -> Opti
     let id = pending.next_id();
 
     super::approval::raise(
-        app,
+        crate::core::of(app),
         super::approval::Asking {
             id: id.clone(),
             title: title.to_string(),
@@ -1087,7 +1087,7 @@ async fn run_action(
             // with no window of its own, and a card nobody can see is a refusal
             // ninety seconds later rather than a decision.
             super::approval::raise(
-                app,
+                crate::core::of(app),
                 super::approval::Asking {
                     id: id.clone(),
                     title: title.to_string(),

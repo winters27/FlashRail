@@ -319,7 +319,7 @@ impl Permits for Granted {
         let id = pending.next_id();
 
         approval::raise(
-            &self.app,
+            crate::core::of(&self.app),
             Asking {
                 id: id.clone(),
                 title: format!("{extension} wants permission"),
@@ -353,7 +353,7 @@ impl Permits for Granted {
             let id = pending.next_id();
 
             approval::raise(
-                &self.app,
+                crate::core::of(&self.app),
                 Asking {
                     id: id.clone(),
                     title: format!("{extension} wants permission"),

@@ -124,7 +124,7 @@ async fn run(app: &AppHandle, ask: Ask) {
         let id = pending.next_id();
 
         crate::ai::approval::raise(
-            app,
+            crate::core::of(app),
             crate::ai::approval::Asking {
                 id: id.clone(),
                 title: title.to_string(),
