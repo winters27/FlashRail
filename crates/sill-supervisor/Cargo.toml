@@ -1,0 +1,11 @@
+[package]
+name = "sill-supervisor"
+version.workspace = true
+edition = "2021"
+license = "AGPL-3.0-only"
+publish = false
+
+# Empty until S0.4 builds the supervisor here; a workspace member has to
+# exist for any cargo command to run.
+[lib]
+doctest = false

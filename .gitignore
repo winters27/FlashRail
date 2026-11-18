@@ -20,8 +20,9 @@ vite.config.ts.timestamp-*
 /host/node_modules/
 
 # The Node runtime the bundle ships for extensions. Fetched per machine by
-# scripts/fetch-node.mjs, pinned by version and checksum there.
-/src-tauri/resources/node/
+# scripts/fetch-node.mjs, pinned by version and checksum there. node.exe alone
+# is 93 MB, and verify:tree fails if anything under it is ever tracked.
+/resources/node/
 
 # `tauri icon` regenerates every platform's icon set from `master.png`, Android
 # and iOS trees and a macOS `.icns` included. Sill is a Win32 application and
@@ -47,6 +48,11 @@ vite.config.ts.timestamp-*
 # line existed.
 /src-tauri/target-audit/
 /target-audit/
+
+# The workspace's Cargo output. Cargo writes no .gitignore of its own into a
+# target folder it creates, so without this line the whole build shows as
+# untracked.
+/target/
 
 # Worktrees Claude Code creates for parallel agents. Each holds its own
 # node_modules and Cargo target, so one `git add -A` without this line would

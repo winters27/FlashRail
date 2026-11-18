@@ -11,7 +11,7 @@ find them. They exist only as a catalog, and this is Microsoft's own.
 
 --------------------------------------------------------------------------
 
-Node.js (fetched to src-tauri/resources/node/, shipped as node/node.exe)
+Node.js (fetched to resources/node/, shipped as node/node.exe)
 
 Copyright Node.js contributors. Licensed under the MIT License; the full text
 and the notices for the components Node.js itself bundles are in the LICENSE

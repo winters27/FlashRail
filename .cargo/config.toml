@@ -1,0 +1,8 @@
+# The repository root, for code that finds development files.
+#
+# Read with env!, never option_env!, so a build without it fails instead of
+# compiling a path that points nowhere. Cargo finds this file from the working
+# directory, not from the manifest, so every cargo command and every script
+# that runs cargo does so from inside the repository.
+[env]
+SILL_WORKSPACE_ROOT = { value = ".", relative = true, force = true }

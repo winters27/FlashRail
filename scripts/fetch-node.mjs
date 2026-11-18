@@ -43,7 +43,7 @@ const archive = `node-${VERSION}-win-x64`;
 const url = `https://nodejs.org/dist/${VERSION}/${archive}.zip`;
 
 const root = resolve(import.meta.dirname, "..");
-const dir = join(root, "src-tauri", "resources", "node");
+const dir = join(root, "resources", "node");
 const exe = join(dir, "node.exe");
 const licence = join(dir, "LICENSE");
 /**

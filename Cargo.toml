@@ -1,0 +1,43 @@
+# Sill's Rust workspace: one version, one lock, one `target`, every profile.
+#
+# Profiles live here and only here: cargo ignores a member's `[profile]` with
+# nothing but a warning, so one written in a crate would quietly not apply.
+# `src-tauri` is the frozen v0.4.8 app, kept as the parity reference and built
+# by nothing on this branch; it is excluded so cargo never resolves it.
+[workspace]
+resolver = "3"
+members = ["crates/sill-core", "crates/sill-native", "crates/sill-supervisor"]
+exclude = ["src-tauri"]
+
+# The one version. `package.json` is the source and `scripts/versions.mjs`
+# keeps this copy and the lock's in step with it.
+[workspace.package]
+version = "0.4.8"
+
+# Incremental compilation is off because it does not work on this crate.
+#
+# On rustc 1.91.1 it produces errors that name anything except itself:
+# `no resolution for an import`, `E0786: found invalid metadata files for crate
+# sill_lib`, `crate <dep> required to be available in rlib format`, `cannot find
+# type Vec`, `no global memory allocator found`, and a compiler panic in
+# `rustc_passes/src/dead.rs`. Every one of those reads as the code being broken
+# and none of them is.
+#
+# Settled by elimination rather than guessed at: a full `cargo clean` followed
+# by `cargo test` still failed, and the same clean tree with incremental off
+# passed the whole suite first run. Deleting `target/debug/incremental` by hand
+# only helps until the next build writes it again.
+#
+# It costs slower rebuilds while iterating. A build that works is worth more,
+# and it also means `npm run verify` and `npm run release` no longer need
+# `CARGO_INCREMENTAL=0` in front of them to be trusted.
+#
+# Debug information is line tables for Sill's own crates and none for
+# dependencies: a backtrace still names the file and line, and the test
+# binaries are a fraction of their full-debug size on a disk with little room.
+[profile.dev]
+incremental = false
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

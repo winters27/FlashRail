@@ -4893,7 +4893,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "sill"
+name = "sill-core"
 version = "0.4.8"
 dependencies = [
  "arboard",
@@ -4941,6 +4941,14 @@ dependencies = [
  "windows-future 0.3.2",
  "zip 8.6.0",
 ]
+
+[[package]]
+name = "sill-native"
+version = "0.4.8"
+
+[[package]]
+name = "sill-supervisor"
+version = "0.4.8"
 
 [[package]]
 name = "simd-adler32"
