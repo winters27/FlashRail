@@ -3044,16 +3044,13 @@ impl Action for CopyClipboardEntry {
 /// `None` when the object is not a history row at all, or when the row is gone
 /// between being chosen and being acted on. Both fall back to the text the
 /// window sent, which is the only thing left to copy.
-fn stored_payload(ctx: &ActionCtx, object: &Object) -> Option<crate::clipboard::write::Payload> {
+pub fn stored_payload(ctx: &ActionCtx, object: &Object) -> Option<crate::clipboard::write::Payload> {
     if object.kind != ObjectKind::ClipboardEntry {
         return None;
     }
 
     let id: i64 = object.id.parse().ok()?;
-    let history = ctx
-        .app()
-        .try_state::<crate::clipboard::monitor::Clipboard>()?;
-    let store = history.store();
+    let store = ctx.core.clipboard_history.as_ref()?.store();
     crate::clipboard::write::payload_for(&store, id, false).ok()?
 }
 
@@ -4086,7 +4083,7 @@ impl Action for ConvertImage {
 ///
 /// The row carries its own row number in `id`; the target is the text, which
 /// is what every other clipboard action wants and not what these two do.
-fn clipboard_entry_of(
+pub fn clipboard_entry_of(
     ctx: &ActionCtx,
     object: &Object,
 ) -> Result<(i64, crate::clipboard::store::Entry), String> {
@@ -4096,8 +4093,9 @@ fn clipboard_entry_of(
         .map_err(|_| "that clipboard row cannot be looked up".to_string())?;
 
     let clipboard = ctx
-        .app()
-        .try_state::<crate::clipboard::monitor::Clipboard>()
+        .core
+        .clipboard_history
+        .as_ref()
         .ok_or_else(|| "clipboard history is not running".to_string())?;
 
     let entry = clipboard
