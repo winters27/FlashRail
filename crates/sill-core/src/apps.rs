@@ -320,23 +320,28 @@ foreach ($hive in $uninstall) {
 $out | ConvertTo-Json -Compress
 "#;
 
+/// How long the registry and Start apps query is given before it is ended
+/// and the scan goes on without what it would have found.
+pub const QUERY_PATIENCE: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The Apps folder, App Paths and installed programs, from one PowerShell
+/// query started by `start`: the core's `spawn_helper` in the app, so the
+/// query runs inside the job that ends it with Sill.
 #[cfg(windows)]
-pub fn scan_apps_folder() -> Vec<AppRecord> {
-    use std::process::Command;
+pub fn scan_apps_folder(start: crate::bounded::Start<'_>) -> Vec<AppRecord> {
+    use crate::helper::{Io, Spec, CREATE_NO_WINDOW};
 
-    let mut command = Command::new("powershell.exe");
-    command.args(["-NoProfile", "-NonInteractive", "-Command", APPS_QUERY]);
-
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
+    let mut query = Spec::new("powershell.exe");
+    query
+        .args(["-NoProfile", "-NonInteractive", "-Command", APPS_QUERY])
+        .stdout(Io::Piped)
         // This runs while the index is built, which is while Sill is starting.
         // Without it, starting Sill flashes a console window.
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
+        .creation_flags(CREATE_NO_WINDOW);
 
-    let output = command.output();
+    let output = start(&query, None)
+        .map_err(std::io::Error::from)
+        .and_then(|helper| helper.wait_with_output(QUERY_PATIENCE));
 
     let Ok(output) = output else {
         return Vec::new();
@@ -393,7 +398,7 @@ pub fn scan_apps_folder() -> Vec<AppRecord> {
 }
 
 #[cfg(not(windows))]
-pub fn scan_apps_folder() -> Vec<AppRecord> {
+pub fn scan_apps_folder(_start: crate::bounded::Start<'_>) -> Vec<AppRecord> {
     Vec::new()
 }
 
@@ -402,7 +407,7 @@ pub fn scan_apps_folder() -> Vec<AppRecord> {
 /// Shortcuts win on a name collision because they carry a file path and so
 /// can show a real icon; the Apps folder then contributes everything the walk
 /// could not see, which is mostly packaged apps.
-pub fn scan_all() -> Vec<AppRecord> {
+pub fn scan_all(start: crate::bounded::Start<'_>) -> Vec<AppRecord> {
     let mut found = scan_shortcuts();
     let extra = scan_path_executables();
 
@@ -411,7 +416,7 @@ pub fn scan_all() -> Vec<AppRecord> {
     let mut targets: std::collections::HashSet<String> =
         found.iter().filter_map(target_key).collect();
 
-    for app in scan_apps_folder().into_iter().chain(extra) {
+    for app in scan_apps_folder(start).into_iter().chain(extra) {
         // Both checks matter. An App Paths entry is named after its
         // executable, so "7zFM" and "7-Zip File Manager" share no name at all
         // while running the same binary; only the target catches that.

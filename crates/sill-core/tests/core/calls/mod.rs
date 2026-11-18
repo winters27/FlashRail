@@ -10,6 +10,7 @@ pub mod action;
 pub mod actions;
 pub mod activity;
 pub mod ai;
+pub mod apps;
 pub mod clipboard;
 pub mod commands;
 pub mod dictation;

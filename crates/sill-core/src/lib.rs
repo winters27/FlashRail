@@ -236,8 +236,10 @@ fn load_registry(app: &tauri::App, handle: &AppHandle) {
         // The scan then rebuilds the index from scratch and replaces it
         // wholesale. Merging into the cache instead would mean an uninstalled
         // application never disappeared.
+        let core = crate::core::of(&handle);
         let fresh = tokio::task::spawn_blocking(move || {
-            scan_everything(&sources, &index_paths, &workspaces)
+            let start = |spec: &helper::Spec, tree: Option<&job::Job>| core.spawn_helper(spec, tree);
+            scan_everything(&start, &sources, &index_paths, &workspaces)
         })
         .await
         .unwrap_or_default();
@@ -302,6 +304,7 @@ pub(crate) fn tap_binding(taps: &preferences::Taps) -> Option<snippets::expander
 /// filesystem calls, so it runs on a blocking task rather than holding an
 /// async worker.
 pub(crate) fn scan_everything(
+    start: bounded::Start<'_>,
     sources: &preferences::Sources,
     index_paths: &[PathBuf],
     workspaces: &PathBuf,
@@ -340,7 +343,7 @@ pub(crate) fn scan_everything(
     // skipped when the user has turned all of them off.
     let registry_sources = sources.packaged_apps || sources.app_paths || sources.installed_programs;
     let packaged = if registry_sources {
-        apps::scan_apps_folder()
+        apps::scan_apps_folder(start)
     } else {
         Vec::new()
     };
@@ -1137,10 +1140,14 @@ pub(crate) fn reload_index(app: &AppHandle) {
             let sources = prefs.lock().await.sources.clone();
             let (paths, places) = (index_paths.clone(), workspaces.clone());
 
-            let fresh =
-                tokio::task::spawn_blocking(move || scan_everything(&sources, &paths, &places))
-                    .await
-                    .unwrap_or_default();
+            let core = crate::core::of(&handle);
+            let fresh = tokio::task::spawn_blocking(move || {
+                let start =
+                    |spec: &helper::Spec, tree: Option<&job::Job>| core.spawn_helper(spec, tree);
+                scan_everything(&start, &sources, &paths, &places)
+            })
+            .await
+            .unwrap_or_default();
 
             if !fresh.is_empty() {
                 let total = fresh.len();

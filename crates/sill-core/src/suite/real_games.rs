@@ -109,7 +109,9 @@ fn the_existing_sources_cannot_see_these_games() {
 
     let everything_else: Vec<String> = crate::apps::scan_shortcuts()
         .into_iter()
-        .chain(crate::apps::scan_apps_folder())
+        .chain(crate::apps::scan_apps_folder(&|spec, tree| {
+            crate::helper::spawn_helper(None, tree, spec)
+        }))
         .map(|one| one.name.to_lowercase())
         .collect();
 

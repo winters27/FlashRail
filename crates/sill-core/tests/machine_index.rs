@@ -27,6 +27,14 @@
 
 use sill_core::registry::{search, Frecency};
 
+/// Starts the scan's query with no supervisor around it, as these tests have none.
+fn alone(
+    spec: &sill_core::helper::Spec,
+    tree: Option<&sill_core::job::Job>,
+) -> Result<sill_core::helper::Helper, sill_core::helper::SpawnError> {
+    sill_core::helper::spawn_helper(None, tree, spec)
+}
+
 const NOW: i64 = 1_756_000_000;
 
 #[test]
@@ -58,7 +66,7 @@ fn the_start_menu_scan_finds_something() {
 #[cfg(windows)]
 fn the_apps_folder_finds_what_the_start_menu_walk_misses() {
     let shortcuts = sill_core::apps::scan_shortcuts();
-    let packaged = sill_core::apps::scan_apps_folder();
+    let packaged = sill_core::apps::scan_apps_folder(&alone);
 
     assert!(
         !packaged.is_empty(),
@@ -121,7 +129,7 @@ fn app_paths_entries_do_not_duplicate_shortcuts() {
     // list. What must not happen is an App Paths entry, which is a bare
     // executable with no arguments, shadowing a shortcut that already runs it.
     let shortcuts = sill_core::apps::scan_shortcuts();
-    let all = sill_core::apps::scan_all();
+    let all = sill_core::apps::scan_all(&alone);
 
     assert!(!all.is_empty(), "the merged scan found nothing");
     assert!(
@@ -168,7 +176,7 @@ fn nothing_past_the_root_list_cap_becomes_unreachable() {
     // What actually has to hold is not "the list is long". It is that **a cap
     // hides nothing**, because anything below it is still found by typing. So
     // that is what this checks, against the machine's real index.
-    let all: Vec<_> = sill_core::apps::scan_all()
+    let all: Vec<_> = sill_core::apps::scan_all(&alone)
         .iter()
         .map(|a| {
             sill_core::registry::app_record(&a.name, &a.path, None, sill_core::apps::categorize(a))
@@ -236,7 +244,7 @@ fn nothing_past_the_root_list_cap_becomes_unreachable() {
 #[test]
 #[cfg(windows)]
 fn report_category_distribution() {
-    let all = sill_core::apps::scan_all();
+    let all = sill_core::apps::scan_all(&alone);
     let mut counts = std::collections::BTreeMap::<&str, usize>::new();
 
     for app in &all {
@@ -253,7 +261,7 @@ fn report_category_distribution() {
 #[test]
 #[cfg(windows)]
 fn report_icon_coverage() {
-    let all = sill_core::apps::scan_all();
+    let all = sill_core::apps::scan_all(&alone);
     let settings = sill_core::settings_catalog::load();
 
     // One cache for this probe. It used to reach for a process-wide one, which
