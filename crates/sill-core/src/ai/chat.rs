@@ -33,7 +33,7 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 use serde::Serialize;
-use tauri::{Emitter, Manager};
+use tauri::Manager;
 
 use super::openai::{Attached, Message, Part, Usage};
 use super::provider::{Provider, Wire};
@@ -322,12 +322,13 @@ fn cut_at(text: &str, most: usize) -> usize {
 
 /// Records one thing and tells the window about it.
 fn tell(app: &tauri::AppHandle, telling: &mut Telling, told: Told) {
-    let _ = match &told {
-        Told::Text(piece) => app.emit(SAID, piece),
-        Told::Thinking(piece) => app.emit(THINKING, piece),
-        Told::Using(step) => app.emit(USING, step),
-        Told::Used(used) => app.emit(USED, used),
-    };
+    let bus = &crate::core::of(app).bus;
+    match &told {
+        Told::Text(piece) => bus.publish::<AiSaid>(piece.clone()),
+        Told::Thinking(piece) => bus.publish::<AiThinking>(piece.clone()),
+        Told::Using(step) => bus.publish::<AiUsing>(step.clone()),
+        Told::Used(used) => bus.publish::<AiUsed>(used.clone()),
+    }
     telling.record(told);
 }
 
@@ -947,17 +948,53 @@ fn shorten(question: &str) -> String {
     out
 }
 
-/// What the window is told while an answer is being written.
-const SAID: &str = "sill://ai-said";
-/// What the model is thinking before it writes, for services that say.
-const THINKING: &str = "sill://ai-thinking";
+/// A piece of the answer being written.
+pub struct AiSaid;
+
+impl crate::bus::Event for AiSaid {
+    const NAME: &'static str = "sill://ai-said";
+    type Payload = String;
+}
+
+/// A piece of what the model is thinking before it writes, for services that say.
+pub struct AiThinking;
+
+impl crate::bus::Event for AiThinking {
+    const NAME: &'static str = "sill://ai-thinking";
+    type Payload = String;
+}
+
 /// One tool being reached for, so the window can say what is happening.
-const USING: &str = "sill://ai-using";
+pub struct AiUsing;
+
+impl crate::bus::Event for AiUsing {
+    const NAME: &'static str = "sill://ai-using";
+    type Payload = Step;
+}
+
 /// That tool finished, and whether it managed.
-const USED: &str = "sill://ai-used";
+pub struct AiUsed;
+
+impl crate::bus::Event for AiUsed {
+    const NAME: &'static str = "sill://ai-used";
+    type Payload = Used;
+}
+
 /// The turn is over, with what it cost.
-const DONE: &str = "sill://ai-done";
-const FAILED: &str = "sill://ai-failed";
+pub struct AiDone;
+
+impl crate::bus::Event for AiDone {
+    const NAME: &'static str = "sill://ai-done";
+    type Payload = Finished;
+}
+
+/// The turn failed, and why.
+pub struct AiFailed;
+
+impl crate::bus::Event for AiFailed {
+    const NAME: &'static str = "sill://ai-failed";
+    type Payload = String;
+}
 
 /// Asks the next thing, and streams the answer to the window.
 ///
@@ -1039,11 +1076,13 @@ pub async fn ask(
             );
             ledger.save(app);
 
-            let _ = app.emit(DONE, &answer.finished);
+            crate::core::of(app)
+                .bus
+                .publish::<AiDone>(answer.finished);
             Ok(answer.text)
         }
         Err(why) => {
-            let _ = app.emit(FAILED, &why);
+            crate::core::of(app).bus.publish::<AiFailed>(why.clone());
             Err(why)
         }
     }

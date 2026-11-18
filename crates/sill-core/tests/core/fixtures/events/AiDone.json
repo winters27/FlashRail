@@ -1,0 +1,16 @@
+{
+  "model": "claude-sonnet",
+  "usage": null,
+  "durationMs": 1200,
+  "generatingMs": 900,
+  "cost": null,
+  "spent": {
+    "input": 0,
+    "output": 0,
+    "cost": null,
+    "unpriced": 0,
+    "rate": null,
+    "answers": 0,
+    "generatingMs": 0
+  }
+}

@@ -2,6 +2,12 @@
   "about": "Every Event the brain publishes on its bus, each a change that already happened, with the type and file that declare it. An intent (show this, run that) is never an event: it is a Summon request or a call into the core, and its name is listed under intents so no event can take it. scripts/core-rules.mjs holds every impl Event to this list; the core test binary's events case holds each payload to its JSON golden in crates/sill-core/tests/core/fixtures/events.",
   "events": [
     { "name": "sill://ai-asking", "type": "AiAsking", "file": "crates/sill-core/src/ai/approval.rs", "class": "change" },
+    { "name": "sill://ai-said", "type": "AiSaid", "file": "crates/sill-core/src/ai/chat.rs", "class": "change" },
+    { "name": "sill://ai-thinking", "type": "AiThinking", "file": "crates/sill-core/src/ai/chat.rs", "class": "change" },
+    { "name": "sill://ai-using", "type": "AiUsing", "file": "crates/sill-core/src/ai/chat.rs", "class": "change" },
+    { "name": "sill://ai-used", "type": "AiUsed", "file": "crates/sill-core/src/ai/chat.rs", "class": "change" },
+    { "name": "sill://ai-done", "type": "AiDone", "file": "crates/sill-core/src/ai/chat.rs", "class": "change" },
+    { "name": "sill://ai-failed", "type": "AiFailed", "file": "crates/sill-core/src/ai/chat.rs", "class": "change" },
     { "name": "clipboard:changed", "type": "ClipboardChanged", "file": "crates/sill-core/src/clipboard/monitor.rs", "class": "change" },
     { "name": "clipboard:skipped", "type": "ClipboardSkipped", "file": "crates/sill-core/src/clipboard/monitor.rs", "class": "change" },
     { "name": "sill://extension-updates", "type": "ExtensionUpdatesChanged", "file": "crates/sill-core/src/commands/extension_updates.rs", "class": "change" },

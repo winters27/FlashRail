@@ -46,6 +46,39 @@ fn every_event() -> Vec<Sample> {
                 lasting: Some("Always allow Files".to_string()),
             }),
         ),
+        sample::<sill_core::ai::chat::AiSaid>("AiSaid", "Hello".to_string()),
+        sample::<sill_core::ai::chat::AiThinking>(
+            "AiThinking",
+            "Reading the question".to_string(),
+        ),
+        sample::<sill_core::ai::chat::AiUsing>(
+            "AiUsing",
+            sill_core::ai::chat::Step {
+                id: "call-1".to_string(),
+                tool: "read_screen".to_string(),
+                subject: String::new(),
+            },
+        ),
+        sample::<sill_core::ai::chat::AiUsed>(
+            "AiUsed",
+            sill_core::ai::chat::Used {
+                id: "call-1".to_string(),
+                ok: true,
+            },
+        ),
+        sample::<sill_core::ai::chat::AiDone>(
+            "AiDone",
+            sill_core::ai::chat::Finished {
+                model: "claude-sonnet".to_string(),
+                duration_ms: 1_200,
+                generating_ms: 900,
+                ..Default::default()
+            },
+        ),
+        sample::<sill_core::ai::chat::AiFailed>(
+            "AiFailed",
+            "The service did not answer.".to_string(),
+        ),
         sample::<ClipboardChanged>("ClipboardChanged", ()),
         sample::<ClipboardSkipped>(
             "ClipboardSkipped",
