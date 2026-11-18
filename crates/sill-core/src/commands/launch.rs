@@ -537,7 +537,7 @@ pub(crate) async fn undo_action(
     app: AppHandle,
     undo: crate::action::Undo,
 ) -> Result<String, String> {
-    crate::action::undo(&ActionCtx::new(crate::core::of(&app)), &undo)
+    crate::action::undo(crate::core::of(&app), &undo)
 }
 
 /// Counts a use of something the window opened by itself.

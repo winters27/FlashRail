@@ -34,6 +34,40 @@ pub fn core_in(data: &Path) -> Built {
     }
 }
 
+/// A data folder of its own for one core, under the target folder.
+///
+/// Not the system's temporary folder: a core lives as long as the test binary,
+/// and the clipboard history it opens holds its store open until the process
+/// ends, so the folder cannot be removed when the case ends. Under `target`
+/// they go with it, and each run first removes the folders earlier runs left,
+/// passing over any touched in the last ten minutes, which another run may
+/// still have open.
+pub fn data_dir() -> tempfile::TempDir {
+    static SWEPT: std::sync::Once = std::sync::Once::new();
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("core-data");
+    SWEPT.call_once(|| {
+        let Ok(entries) = std::fs::read_dir(&root) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let old = entry
+                .metadata()
+                .and_then(|meta| meta.modified())
+                .ok()
+                .and_then(|at| at.elapsed().ok())
+                .is_some_and(|age| age > std::time::Duration::from_secs(600));
+            if old {
+                let _ = std::fs::remove_dir_all(entry.path());
+            }
+        }
+    });
+    std::fs::create_dir_all(&root).expect("the data folders' parent");
+    tempfile::Builder::new()
+        .prefix("core-")
+        .tempdir_in(&root)
+        .expect("a data folder")
+}
+
 /// A name no other case or run uses, for a named kernel object.
 pub fn unique(tag: &str) -> String {
     use std::sync::atomic::{AtomicU32, Ordering};

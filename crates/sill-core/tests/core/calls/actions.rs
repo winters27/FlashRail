@@ -11,7 +11,7 @@ use crate::support::core_in;
 /// Notes are a prototype behind a switch, and every path to a note action asks it.
 #[test]
 fn notes_are_on() {
-    let off = tempfile::tempdir().expect("a temporary folder");
+    let off = crate::support::data_dir();
     let built = core_in(off.path());
     assert_eq!(
         built
@@ -25,7 +25,7 @@ fn notes_are_on() {
         "notes are off until somebody turns them on"
     );
 
-    let on = tempfile::tempdir().expect("a temporary folder");
+    let on = crate::support::data_dir();
     std::fs::write(on.path().join("preferences.json"), r#"{ "general": { "notes": true } }"#)
         .expect("the preferences are written");
     let built = core_in(on.path());
@@ -43,7 +43,7 @@ fn notes_are_on() {
 /// A media key drops the reading of what is playing, so the row shows the change.
 #[test]
 fn media_changed() {
-    let temp = tempfile::tempdir().expect("a temporary folder");
+    let temp = crate::support::data_dir();
     let built = core_in(temp.path());
     built.core.fresh_media.renew(None);
     assert_eq!(built.core.fresh_media.held(), (Some(None), false), "a fresh reading is held");
@@ -60,7 +60,7 @@ fn media_changed() {
 /// A program that stopped playing since its row was drawn is said to have, and nothing is set.
 #[test]
 fn nudge() {
-    let temp = tempfile::tempdir().expect("a temporary folder");
+    let temp = crate::support::data_dir();
     let built = core_in(temp.path());
     // Nothing is playing, as of a reading taken a moment ago.
     built.core.fresh_volume.renew(Vec::new());

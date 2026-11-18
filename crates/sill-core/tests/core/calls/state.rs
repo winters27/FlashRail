@@ -6,7 +6,7 @@ use crate::support::core_in;
 
 #[test]
 fn remember_destination() {
-    let temp = tempfile::tempdir().expect("a temporary folder");
+    let temp = crate::support::data_dir();
     let built = core_in(temp.path());
 
     sill_core::state::remember_destination(built.core, r"C:\Users\me\Projects");

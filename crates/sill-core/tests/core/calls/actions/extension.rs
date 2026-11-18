@@ -7,7 +7,7 @@ use crate::support::core_in;
 
 #[test]
 fn command_record() {
-    let temp = tempfile::tempdir().expect("a temporary folder");
+    let temp = crate::support::data_dir();
     let built = core_in(temp.path());
     let record: CommandRecord = serde_json::from_value(serde_json::json!({
         "id": "word-count:count",

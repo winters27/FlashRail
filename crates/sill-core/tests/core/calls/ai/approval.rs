@@ -30,7 +30,7 @@ fn opened(calls: &[Call]) -> Vec<Window> {
 
 #[test]
 fn raise() {
-    let temp = tempfile::tempdir().expect("a temporary folder");
+    let temp = crate::support::data_dir();
     let built = core_in(temp.path());
     let seen = Arc::new(Mutex::new(Vec::new()));
     let into = seen.clone();

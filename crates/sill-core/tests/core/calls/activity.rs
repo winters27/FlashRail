@@ -6,7 +6,7 @@ use crate::support::core_in;
 
 #[test]
 fn record() {
-    let temp = tempfile::tempdir().expect("a temporary folder");
+    let temp = crate::support::data_dir();
     let built = core_in(temp.path());
 
     let first = sill_core::activity::record(

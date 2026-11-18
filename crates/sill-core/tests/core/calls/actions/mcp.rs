@@ -6,7 +6,7 @@ use crate::support::core_in;
 
 #[test]
 fn configured() {
-    let temp = tempfile::tempdir().expect("a temporary folder");
+    let temp = crate::support::data_dir();
     std::fs::write(
         temp.path().join("preferences.json"),
         r#"{ "mcp": { "servers": [

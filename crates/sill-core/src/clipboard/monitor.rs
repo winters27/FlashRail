@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter};
 
 use crate::clipboard::kind::{classify, Kind};
 use crate::clipboard::sensitive;
@@ -266,8 +266,9 @@ impl Clipboard {
         }
     }
 
-    pub fn open(app: &AppHandle) -> Option<Self> {
-        let path = app.path().app_data_dir().ok()?.join("clipboard.db");
+    /// The history in a data folder, created there on the first run.
+    pub fn open(data_dir: &std::path::Path) -> Option<Self> {
+        let path = data_dir.join("clipboard.db");
 
         match Store::open(&path) {
             Ok(store) => Some(Self {

@@ -1292,7 +1292,7 @@ pub(crate) async fn undo_activity(app: tauri::AppHandle, id: u64) -> Result<Stri
         .take(id)
         .ok_or("That cannot be taken back any more.")?;
 
-    crate::action::undo(&crate::action::ActionCtx::new(crate::core::of(&app)), &undo)
+    crate::action::undo(crate::core::of(&app), &undo)
 }
 
 #[tauri::command]

@@ -678,12 +678,13 @@ impl Action for RunBuiltin {
             // now. An action accepting every kind turns up in every panel, and
             // two invariants said so the moment it was written that way.
             "undo-last" => {
-                let taken = app
-                    .state::<crate::activity::Activity>()
+                let taken = ctx
+                    .core
+                    .activity
                     .take_last()
                     .ok_or("There is nothing to take back.")?;
 
-                let said = crate::action::undo(ctx, &taken.1)?;
+                let said = crate::action::undo(ctx.core, &taken.1)?;
                 return Ok(Outcome::done(said));
             }
             "install-extension" => {

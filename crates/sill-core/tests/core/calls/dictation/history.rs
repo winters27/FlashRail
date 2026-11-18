@@ -27,7 +27,7 @@ fn now() -> i64 {
 
 #[test]
 fn record() {
-    let temp = tempfile::tempdir().expect("a temporary folder");
+    let temp = crate::support::data_dir();
     let built = core_in(temp.path());
     built.core.dictation.set_settings(DictationSettings {
         retain_days: 7,

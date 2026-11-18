@@ -76,6 +76,12 @@ pub struct Core {
     pub status: crate::status::Status,
     /// Dictation's settings and the recording in progress.
     pub dictation: crate::dictation::service::DictationService,
+    /// The clipboard history, with the recording rules the preferences set.
+    ///
+    /// `None` when its store in the data folder could not be opened, which
+    /// is logged; everything that reads the history then says it is not
+    /// running.
+    pub clipboard_history: Option<crate::clipboard::monitor::Clipboard>,
     /// Set once by the app at start; absent where no supervisor runs.
     session_job: OnceLock<SessionJob>,
     started: AtomicBool,
@@ -87,7 +93,8 @@ impl Core {
     /// Builds every service. Starts no work of its own.
     ///
     /// Reads what the services are built from: the preferences file in the
-    /// data folder. The log level they name is the app's to apply, with the
+    /// data folder, and the clipboard history's store there, which is created
+    /// on the first run. The log level they name is the app's to apply, with the
     /// log it opens, since a level is process-wide and building sets nothing
     /// process-wide.
     ///
@@ -100,6 +107,10 @@ impl Core {
         platform: Arc<dyn Platform>,
     ) -> std::io::Result<&'static Core> {
         let prefs = crate::state::PrefsState::read(config.paths.data_dir());
+        let clipboard_history = crate::clipboard::monitor::Clipboard::open(config.paths.data_dir());
+        if let (Some(history), Ok(read)) = (&clipboard_history, prefs.inner.try_lock()) {
+            history.set_rules(crate::privacy::clipboard_rules(&read));
+        }
         let core = Core {
             paths: config.paths,
             bus: Bus::new(),
@@ -116,6 +127,7 @@ impl Core {
             registry: crate::state::RegistryState::new(),
             status: crate::status::Status::default(),
             dictation: crate::dictation::service::DictationService::new(),
+            clipboard_history,
             session_job: OnceLock::new(),
             started: AtomicBool::new(false),
             stopping: AtomicBool::new(false),

@@ -1,4 +1,4 @@
-//! The operating system's process-wide objects the brain uses: hotkeys, the tray icon, the login entry.
+//! The operating system's process-wide objects the brain uses: hotkeys, the tray icon, the login entry, the clipboard.
 //!
 //! Each of these is one per process, owned by the UI thread, and announces
 //! what happens to it through a callback the hotkey and tray crates allow to
@@ -8,6 +8,10 @@
 //! waits in the channel instead of being lost; and [`FakePlatform`] records
 //! what it was asked and installs nothing, so the brain's tests never register
 //! a key or put an icon in the notification area.
+//!
+//! The clipboard is here for the same reason: it is the person's, one per
+//! session, and a test that wrote to the real one would overwrite whatever
+//! they last copied. [`FakePlatform`] keeps a clipboard of its own.
 
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::Mutex;
@@ -75,6 +79,21 @@ pub trait Platform: Send + Sync {
     fn write_run_approved(&self, bytes: &[u8]) -> Result<(), PlatformError>;
     /// The events channel, taken once by the brain.
     fn take_events(&self) -> Option<Receiver<PlatformEvent>>;
+
+    /// The text on the clipboard, `None` when it holds none (a picture, files, nothing).
+    ///
+    /// The clipboard calls are made on any thread: each opens the clipboard
+    /// and closes it before returning, so none holds it between calls. `Err`
+    /// is a clipboard another program has open, which is worth retrying.
+    fn clipboard_text(&self) -> Result<Option<String>, PlatformError>;
+    /// Puts text on the clipboard in place of whatever was there.
+    fn set_clipboard_text(&self, text: &str) -> Result<(), PlatformError>;
+    /// Puts formatted text on the clipboard, with the plain text beside it.
+    fn set_clipboard_html(&self, html: &str, plain: &str) -> Result<(), PlatformError>;
+    /// Empties the clipboard.
+    fn clear_clipboard(&self) -> Result<(), PlatformError>;
+    /// The clipboard's change count, which rises with every change by anybody.
+    fn clipboard_sequence(&self) -> u32;
 }
 
 /// One call [`FakePlatform`] saw.
@@ -87,6 +106,17 @@ pub enum PlatformCall {
     SetTrayTooltip(String),
     WriteRunCommand(Option<String>),
     WriteRunApproved(Vec<u8>),
+    SetClipboardText(String),
+    SetClipboardHtml { html: String, plain: String },
+    ClearClipboard,
+}
+
+/// What [`FakePlatform`]'s clipboard holds.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FakeClipboard {
+    pub text: Option<String>,
+    pub html: Option<String>,
+    pub sequence: u32,
 }
 
 /// A [`Platform`] that records, keeps an in-memory login entry, and installs nothing.
@@ -97,6 +127,7 @@ pub struct FakePlatform {
     refused: Mutex<Vec<String>>,
     tray: Mutex<bool>,
     run: Mutex<RunEntry>,
+    clipboard: Mutex<FakeClipboard>,
     events: Mutex<Option<Receiver<PlatformEvent>>>,
     raise: Sender<PlatformEvent>,
 }
@@ -111,6 +142,7 @@ impl Default for FakePlatform {
             refused: Mutex::new(Vec::new()),
             tray: Mutex::new(false),
             run: Mutex::new(RunEntry::default()),
+            clipboard: Mutex::new(FakeClipboard::default()),
             events: Mutex::new(Some(events)),
             raise,
         }
@@ -152,6 +184,23 @@ impl FakePlatform {
     /// Delivers `event` as the operating system would.
     pub fn raise(&self, event: PlatformEvent) {
         let _ = self.raise.send(event);
+    }
+
+    /// What the clipboard holds now.
+    pub fn clipboard(&self) -> FakeClipboard {
+        self.clipboard.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    /// Copies `text`, or something that is not text with `None`, as another program would.
+    pub fn copy_elsewhere(&self, text: Option<&str>) {
+        self.change_clipboard(text.map(str::to_string), None);
+    }
+
+    fn change_clipboard(&self, text: Option<String>, html: Option<String>) {
+        let mut board = self.clipboard.lock().unwrap_or_else(|p| p.into_inner());
+        board.text = text;
+        board.html = html;
+        board.sequence += 1;
     }
 
     fn record(&self, call: PlatformCall) {
@@ -230,5 +279,34 @@ impl Platform for FakePlatform {
 
     fn take_events(&self) -> Option<Receiver<PlatformEvent>> {
         self.events.lock().unwrap_or_else(|p| p.into_inner()).take()
+    }
+
+    fn clipboard_text(&self) -> Result<Option<String>, PlatformError> {
+        Ok(self.clipboard().text)
+    }
+
+    fn set_clipboard_text(&self, text: &str) -> Result<(), PlatformError> {
+        self.record(PlatformCall::SetClipboardText(text.to_string()));
+        self.change_clipboard(Some(text.to_string()), None);
+        Ok(())
+    }
+
+    fn set_clipboard_html(&self, html: &str, plain: &str) -> Result<(), PlatformError> {
+        self.record(PlatformCall::SetClipboardHtml {
+            html: html.to_string(),
+            plain: plain.to_string(),
+        });
+        self.change_clipboard(Some(plain.to_string()), Some(html.to_string()));
+        Ok(())
+    }
+
+    fn clear_clipboard(&self) -> Result<(), PlatformError> {
+        self.record(PlatformCall::ClearClipboard);
+        self.change_clipboard(None, None);
+        Ok(())
+    }
+
+    fn clipboard_sequence(&self) -> u32 {
+        self.clipboard().sequence
     }
 }

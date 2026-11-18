@@ -18,7 +18,7 @@ fn landed(core: &sill_core::core::Core) -> bool {
 
 #[test]
 fn recent_records() {
-    let temp = tempfile::tempdir().expect("a temporary folder");
+    let temp = crate::support::data_dir();
     let built = core_in(temp.path());
 
     assert!(
@@ -31,7 +31,7 @@ fn recent_records() {
 
 #[test]
 fn refresh_behind() {
-    let temp = tempfile::tempdir().expect("a temporary folder");
+    let temp = crate::support::data_dir();
     let built = core_in(temp.path());
 
     let somebody = built.core.fresh_records.claim().expect("nobody is reading yet");

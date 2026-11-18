@@ -32,7 +32,7 @@ fn tooltips(built: &Built) -> Vec<String> {
 
 #[test]
 fn report() {
-    let temp = tempfile::tempdir().expect("a temporary folder");
+    let temp = crate::support::data_dir();
     let built = core_in(temp.path());
     built.platform.create_tray("Sill").expect("the fake tray");
     let (seen, _s) = heard(&built);
@@ -55,7 +55,7 @@ fn report() {
 
 #[test]
 fn resolved() {
-    let temp = tempfile::tempdir().expect("a temporary folder");
+    let temp = crate::support::data_dir();
     let built = core_in(temp.path());
     sill_core::status::report(built.core, "autostart", "The login entry could not be written.", None);
     let (seen, _s) = heard(&built);
@@ -69,7 +69,7 @@ fn resolved() {
 
 #[test]
 fn refresh() {
-    let temp = tempfile::tempdir().expect("a temporary folder");
+    let temp = crate::support::data_dir();
     let built = core_in(temp.path());
     sill_core::status::report(built.core, "a", "One.", None);
     sill_core::status::report(built.core, "b", "Two.", None);
@@ -88,7 +88,7 @@ fn refresh() {
 
 #[test]
 fn resolved_group() {
-    let temp = tempfile::tempdir().expect("a temporary folder");
+    let temp = crate::support::data_dir();
     let built = core_in(temp.path());
     sill_core::status::unreadable(built.core, sill_core::status::Surface::Settings, "the themes", "denied", "");
     sill_core::status::report(built.core, "tray", "Kept.", None);

@@ -684,12 +684,10 @@ impl ActionRegistry {
 }
 
 /// Reverses what an [`Outcome`] said could be reversed.
-pub fn undo(ctx: &ActionCtx, undo: &Undo) -> Result<String, String> {
-    use tauri_plugin_clipboard_manager::ClipboardExt;
-
+pub fn undo(core: &Core, undo: &Undo) -> Result<String, String> {
     match undo {
         Undo::RestoreClipboard { text } => {
-            crate::selection::traced("undo copy", || ctx.app().clipboard().write_text(text.clone()))
+            crate::selection::traced("undo copy", || core.platform.set_clipboard_text(text))
                 .map_err(|err| format!("could not restore the clipboard: {err}"))?;
             Ok("Clipboard restored".to_string())
         }
@@ -747,11 +745,9 @@ pub fn undo(ctx: &ActionCtx, undo: &Undo) -> Result<String, String> {
         }
 
         Undo::RestoreClipboardEntry { id, title, text } => {
-            use tauri::Manager;
-
-            let clipboard = ctx
-                .app()
-                .try_state::<crate::clipboard::monitor::Clipboard>()
+            let clipboard = core
+                .clipboard_history
+                .as_ref()
                 .ok_or_else(|| "clipboard history is not running".to_string())?;
             let store = clipboard.store();
 

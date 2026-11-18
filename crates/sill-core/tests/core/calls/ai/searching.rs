@@ -4,7 +4,7 @@ use crate::support::core_in;
 
 #[test]
 fn instance() {
-    let typed = tempfile::tempdir().expect("a temporary folder");
+    let typed = crate::support::data_dir();
     std::fs::write(
         typed.path().join("preferences.json"),
         r#"{ "ai": { "search": "  searx.example.org/  " } }"#,
@@ -23,7 +23,7 @@ fn instance() {
         "the address typed in Settings, with a scheme and without its trailing slash"
     );
 
-    let fresh = tempfile::tempdir().expect("a temporary folder");
+    let fresh = crate::support::data_dir();
     let none = core_in(fresh.path());
     assert_eq!(
         none.core

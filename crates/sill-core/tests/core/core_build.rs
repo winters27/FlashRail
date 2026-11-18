@@ -9,7 +9,7 @@ use crate::support::{children, core_in, SPAWNING};
 #[test]
 fn build_starts_nothing() {
     let _alone = SPAWNING.lock().unwrap_or_else(|p| p.into_inner());
-    let temp = tempfile::tempdir().expect("a temporary folder");
+    let temp = crate::support::data_dir();
     let before = children();
 
     let built = core_in(temp.path());
@@ -39,7 +39,7 @@ fn build_leaves_the_calling_thread_without_com() {
     };
 
     let apartment = std::thread::spawn(|| {
-        let temp = tempfile::tempdir().expect("a temporary folder");
+        let temp = crate::support::data_dir();
         let _built = core_in(temp.path());
         let mut kind = APTTYPE::default();
         let mut qualifier = APTTYPEQUALIFIER::default();
@@ -61,8 +61,8 @@ fn build_leaves_the_calling_thread_without_com() {
 
 #[test]
 fn two_cores_keep_to_their_own_folders() {
-    let a = tempfile::tempdir().expect("a temporary folder");
-    let b = tempfile::tempdir().expect("a temporary folder");
+    let a = crate::support::data_dir();
+    let b = crate::support::data_dir();
 
     let first = core_in(a.path());
     let second = core_in(b.path());
@@ -77,7 +77,7 @@ fn two_cores_keep_to_their_own_folders() {
 
 #[test]
 fn a_start_racing_the_shutdown_starts_nothing() {
-    let temp = tempfile::tempdir().expect("a temporary folder");
+    let temp = crate::support::data_dir();
     let built = core_in(temp.path());
     built
         .core
@@ -99,7 +99,7 @@ fn a_start_racing_the_shutdown_starts_nothing() {
 
 #[test]
 fn start_runs_once() {
-    let temp = tempfile::tempdir().expect("a temporary folder");
+    let temp = crate::support::data_dir();
     let built = core_in(temp.path());
 
     assert!(built.core.start(), "the first start starts");
@@ -109,7 +109,7 @@ fn start_runs_once() {
 
 #[test]
 fn shutdown_runs_once_and_refuses_new_threads() {
-    let temp = tempfile::tempdir().expect("a temporary folder");
+    let temp = crate::support::data_dir();
     let built = core_in(temp.path());
 
     built
@@ -142,7 +142,7 @@ fn shutdown_runs_once_and_refuses_new_threads() {
 
 #[test]
 fn the_session_job_is_set_once() {
-    let temp = tempfile::tempdir().expect("a temporary folder");
+    let temp = crate::support::data_dir();
     let built = core_in(temp.path());
 
     let first_name = crate::support::unique("first");
