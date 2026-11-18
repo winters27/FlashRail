@@ -19,6 +19,7 @@ use crate::dictation::providers::{transcription_request, TranscribeOptions};
 use crate::dictation::sound;
 use crate::dictation::transcriber::{build_transcription_client, transcribe};
 use crate::dictation::{resample, wav};
+use crate::threads::Writes;
 
 /// How often the panel's waveform advances. 33 ms is about 30 Hz, which is
 /// fast enough that the bar being drawn is the sound currently being made,
@@ -294,11 +295,13 @@ impl DictationService {
         let listener = HotkeyListener::start(chord)?;
         let stop = Arc::new(AtomicBool::new(false));
         let thread_stop = Arc::clone(&stop);
+        let threads = &crate::core::of(app).threads;
         let app = app.clone();
 
-        std::thread::Builder::new()
-            .name("dictation-actions".to_string())
-            .spawn(move || {
+        threads
+            .spawn("sill-dictation-actions", Writes::No, move |quit| {
+                // A quit closes the channel, as switching dictation off does.
+                quit.on_raise(HotkeyListener::stop_sending);
                 // Owned here so that leaving this loop drops it and unhooks.
                 let listener = listener;
 
@@ -320,7 +323,7 @@ impl DictationService {
                         break;
                     };
 
-                    if thread_stop.load(Ordering::SeqCst) {
+                    if thread_stop.load(Ordering::SeqCst) || quit.requested() {
                         break;
                     }
 
@@ -425,9 +428,10 @@ fn spawn_meter_pump(app: AppHandle, session: &CaptureSession, running: Arc<Atomi
     let sample_rate = session.format().sample_rate;
     let bands = crate::dictation::bands::Bands::new(sample_rate);
     let window = session.window_handle(bands.window_len());
-    std::thread::Builder::new()
-        .name("dictation-meter".to_string())
-        .spawn(move || {
+    let spawned = crate::core::of(&app).threads.spawn(
+        "sill-dictation-meter",
+        Writes::No,
+        move |quit| {
             let mut bands = bands;
             let mut out = [0.0f32; crate::dictation::bands::COUNT];
             while running.load(Ordering::SeqCst) {
@@ -438,10 +442,15 @@ fn spawn_meter_pump(app: AppHandle, session: &CaptureSession, running: Arc<Atomi
                     bands.compute(&samples, &mut out);
                 }
                 panel::emit_bands(&app, &out);
-                std::thread::sleep(METER_INTERVAL);
+                if quit.wait_until(std::time::Instant::now() + METER_INTERVAL) {
+                    break;
+                }
             }
-        })
-        .ok();
+        },
+    );
+    if let Err(err) = spawned {
+        crate::say!("the dictation meter did not start: {err}");
+    }
 }
 
 /// The provider config to transcribe with, starting the bundled whisper
