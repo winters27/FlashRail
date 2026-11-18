@@ -29,7 +29,9 @@ concurrency:
 jobs:
   verify:
     runs-on: windows-latest
-    timeout-minutes: 45
+    # 120 while S0's two measuring pushes record a cold build; the commit after
+    # S0.4's push sets it from the measured cold time plus half.
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
 
@@ -40,6 +42,13 @@ jobs:
           cache-dependency-path: |
             package-lock.json
             host/package-lock.json
+
+      # The compiler rust-toolchain.toml pins, installed before the cache step so
+      # the cache is keyed on it and every cargo call below uses it rather than
+      # the image's stable. With no name, rustup installs the toolchain the file
+      # names, with its profile and components, so the version lives in one place.
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
 
       # cache-on-failure, or a run that fails saves nothing and the next one
       # compiles the whole dependency tree again. Every run here was 15 to 18

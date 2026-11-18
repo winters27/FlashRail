@@ -1,0 +1,14 @@
+# The compiler for every cargo command in this repository, here and in CI.
+# rustup reads this file from the directory cargo runs in, and every script and
+# workflow runs cargo from the repository root. gpui-pre-util needs
+# `slice_as_array`, which is stable from 1.99.
+#
+# The channel names an exact release, so CI and this PC install the same
+# build. A bare `1.99` would resolve to the newest 1.99 release on a fresh
+# install and to whatever an older install holds, and the two would differ
+# the day a point release ships. scripts/deps-gate.mjs fails if a different
+# build reaches the PATH.
+[toolchain]
+channel = "1.99.1"
+profile = "minimal"
+components = ["rustfmt", "clippy"]

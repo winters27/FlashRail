@@ -54,6 +54,12 @@ jobs:
             package-lock.json
             host/package-lock.json
 
+      # The compiler rust-toolchain.toml pins, installed before the cache step so
+      # the cache is keyed on it and the release is built with it. With no name,
+      # rustup installs the toolchain the file names.
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri

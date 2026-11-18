@@ -1,0 +1,11 @@
+{
+  "budgetGB": 10,
+  "marginGB": 5,
+  "targets": [
+    "target",
+    "src-tauri/target",
+    "target-audit",
+    "src-tauri/target-audit",
+    ".claude/worktrees/*/target"
+  ]
+}

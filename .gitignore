@@ -62,6 +62,11 @@ docs/media/raw/
 __pycache__/
 
 # Assistant tooling and the internal roadmap: useful here, meaningless to
-# somebody who cloned this.
-.claude/
+# somebody who cloned this. The one exception is .claude/build-slot.json, the
+# disk budget build-slot checks before every cargo build of this repository,
+# tracked so a fresh clone has it. A .claude folder anywhere below the root
+# stays ignored whole.
+/.claude/*
+!/.claude/build-slot.json
+/*/**/.claude/
 docs/roadmap.md
