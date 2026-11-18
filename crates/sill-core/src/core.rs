@@ -56,6 +56,8 @@ pub struct Core {
     pub shell: Arc<dyn Shell>,
     pub platform: Arc<dyn Platform>,
     pub threads: Threads,
+    /// What this run has done, and what of it can be taken back.
+    pub activity: crate::activity::Activity,
     /// Everything that is quietly not working, for whoever can show it.
     pub status: crate::status::Status,
     /// Set once by the app at start; absent where no supervisor runs.
@@ -82,6 +84,7 @@ impl Core {
             shell,
             platform,
             threads: Threads::new()?,
+            activity: crate::activity::Activity::default(),
             status: crate::status::Status::default(),
             session_job: OnceLock::new(),
             started: AtomicBool::new(false),

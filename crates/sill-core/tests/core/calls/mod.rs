@@ -6,4 +6,5 @@
 //! `scripts/command-bodies.mjs` holds every converted name to a case here
 //! that passed.
 
+pub mod activity;
 pub mod status;

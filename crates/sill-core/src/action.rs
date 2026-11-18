@@ -517,8 +517,13 @@ impl ActionRegistry {
          * was already in, or restore a clipboard over the one just restored.
          * Naming the entry instead means the log decides, once.
          */
-        let id = crate::activity::record(ctx, action.title(), &object.title, &outcome);
-        outcome.undone_by = outcome.undo.as_ref().and(id).filter(|id| *id != 0);
+        let id = crate::activity::record(
+            crate::core::of(&ctx.app),
+            action.title(),
+            &object.title,
+            &outcome,
+        );
+        outcome.undone_by = outcome.undo.as_ref().map(|_| id).filter(|id| *id != 0);
 
         Ok(outcome)
     }

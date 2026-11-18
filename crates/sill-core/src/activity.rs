@@ -24,24 +24,22 @@ use std::sync::Mutex;
 
 use serde::Serialize;
 
-use crate::action::{ActionCtx, Outcome, Undo};
+use crate::action::{Outcome, Undo};
+use crate::core::Core;
 
-/// Remembers one finished action.
+/// Remembers one finished action, and says which entry it became.
 ///
 /// Takes the whole outcome rather than its pieces, so a field added to an
-/// outcome cannot be silently left out of the record.
-pub fn record(ctx: &ActionCtx, action: &str, target: &str, outcome: &Outcome) -> Option<u64> {
-    use tauri::Manager;
-
-    let log = ctx.app.try_state::<Activity>()?;
-
-    Some(log.record(
+/// outcome cannot be silently left out of the record. Zero when the log could
+/// not be written, as [`Activity::record`] says.
+pub fn record(core: &Core, action: &str, target: &str, outcome: &Outcome) -> u64 {
+    core.activity.record(
         action,
         target,
         &outcome.message,
         outcome.undo.clone(),
         crate::state::now_seconds(),
-    ))
+    )
 }
 
 /// How many actions are remembered.
