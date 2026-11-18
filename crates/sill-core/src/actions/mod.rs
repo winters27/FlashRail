@@ -910,24 +910,20 @@ const SESSION_STEP: f32 = 0.1;
 ///
 /// Shared by the four that move the slider, so they cannot drift on what a
 /// step is, on rounding, or on what to say afterwards.
-async fn nudge(
-    // Used now: the list of what is playing is a service rather than a static,
-    // so nudging a volume needs the handle to say the reading is stale.
+pub async fn nudge(
+    // The list of what is playing is the core's, so nudging a volume needs it
+    // to say the reading is stale.
     ctx: &ActionCtx,
     object: &Object,
     to: impl Fn(f32) -> f32 + Send + 'static,
 ) -> Result<Outcome, String> {
     let id = object.target.clone();
 
-    // Cloned rather than borrowed: the reading happens on a blocking thread
-    // that outlives this call, so a `State` borrowed from `ctx` cannot go with
-    // it.
-    let app = ctx.app().clone();
+    // The core lives as long as the process, so the blocking thread can hold it.
+    let core = ctx.core;
 
     let level = tokio::task::spawn_blocking(move || {
-        let now = crate::app_volume::sessions(
-            &app.state::<crate::state::Fresh<Vec<crate::app_volume::Session>>>(),
-        )
+        let now = crate::app_volume::sessions(&core.fresh_volume)
         .into_iter()
         .find(|session| session.id == id)
         .ok_or_else(|| "that program is not playing anything any more".to_string())?;
@@ -946,10 +942,7 @@ async fn nudge(
     .await
     .map_err(|err| format!("could not reach the sound system: {err}"))??;
 
-    crate::app_volume::forget_sessions(
-        &ctx.app()
-            .state::<crate::state::Fresh<Vec<crate::app_volume::Session>>>(),
-    );
+    crate::app_volume::forget_sessions(&ctx.core.fresh_volume);
 
     Ok(Outcome::done(format!(
         "{} at {}%",
@@ -989,15 +982,13 @@ impl Action for ToggleSessionMute {
     async fn run(&self, ctx: &ActionCtx, object: &Object) -> Result<Outcome, String> {
         let id = object.target.clone();
 
-        // Cloned rather than borrowed, for the reason `nudge` gives.
-        let app = ctx.app().clone();
+        // Held by the blocking thread, for the reason `nudge` gives.
+        let core = ctx.core;
 
         // Read and invert rather than being told which way to go. The row was
         // drawn a moment ago and something else may have changed it since.
         let muted = tokio::task::spawn_blocking(move || {
-            let now = crate::app_volume::sessions(
-                &app.state::<crate::state::Fresh<Vec<crate::app_volume::Session>>>(),
-            )
+            let now = crate::app_volume::sessions(&core.fresh_volume)
             .into_iter()
             .find(|session| session.id == id)
             .ok_or_else(|| "that program is not playing anything any more".to_string())?;
@@ -1008,10 +999,7 @@ impl Action for ToggleSessionMute {
         .await
         .map_err(|err| format!("could not reach the sound system: {err}"))??;
 
-        crate::app_volume::forget_sessions(
-            &ctx.app()
-                .state::<crate::state::Fresh<Vec<crate::app_volume::Session>>>(),
-        );
+        crate::app_volume::forget_sessions(&ctx.core.fresh_volume);
 
         Ok(Outcome::done(format!(
             "{} is {}",
@@ -1157,11 +1145,8 @@ impl Action for SessionFull {
 /// Shared by both so they cannot drift on it. Without it the row would show
 /// what was playing a moment ago for up to a second, which is exactly the
 /// moment somebody is looking at the row they just pressed.
-fn media_changed(ctx: &ActionCtx) {
-    crate::media::forget(
-        &ctx.app()
-            .state::<crate::state::Fresh<Option<crate::media::NowPlaying>>>(),
-    );
+pub fn media_changed(ctx: &ActionCtx) {
+    crate::media::forget(&ctx.core.fresh_media);
 }
 
 /// Plays what is paused, and pauses what is playing.
@@ -4877,9 +4862,8 @@ scheduled task all reach the registry without going anywhere near the search
 that would have hidden the row. A prototype behind a switch has to be behind it
 on every path, or the switch is decoration.
 */
-async fn notes_are_on(ctx: &ActionCtx) -> Result<(), String> {
-    let prefs = ctx.app().state::<crate::state::PrefsState>();
-    let on = prefs.inner.lock().await.general.notes;
+pub async fn notes_are_on(ctx: &ActionCtx) -> Result<(), String> {
+    let on = ctx.core.prefs.inner.lock().await.general.notes;
 
     if on {
         return Ok(());

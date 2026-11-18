@@ -60,6 +60,10 @@ pub struct Core {
     pub prefs: crate::state::PrefsState,
     /// The open windows as launcher rows, from the last reading.
     pub fresh_records: crate::windowing::Windows,
+    /// The programs playing sound, each with its own volume, from the last reading.
+    pub fresh_volume: crate::state::Fresh<Vec<crate::app_volume::Session>>,
+    /// What is playing, from the last reading.
+    pub fresh_media: crate::state::Fresh<Option<crate::media::NowPlaying>>,
     /// The AI's approval cards waiting on somebody.
     pub approval: crate::ai::approval::Pending,
     /// Whether the AI turn in flight has been told to stop.
@@ -104,6 +108,8 @@ impl Core {
             threads: Threads::new()?,
             prefs,
             fresh_records: crate::state::Fresh::new(crate::windowing::FRESH_FOR),
+            fresh_volume: crate::state::Fresh::new(crate::app_volume::FRESH_FOR),
+            fresh_media: crate::state::Fresh::new(crate::media::FRESH_FOR),
             approval: crate::ai::approval::Pending::new(),
             halt: crate::ai::approval::Halt::new(),
             activity: crate::activity::Activity::default(),

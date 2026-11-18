@@ -214,7 +214,7 @@ pub(crate) async fn search_commands(
      * than an empty one.
      */
     let playing = crate::media::matched(&query, || {
-        crate::media::now(&app.state::<crate::state::Fresh<Option<crate::media::NowPlaying>>>())
+        crate::media::now(&crate::core::of(&app).fresh_media)
     });
 
     splice_suggestions(
@@ -782,13 +782,10 @@ pub(crate) async fn search_app_volume(
     let _timing = timings.inner().timing("app volume");
 
     // Blocking: a COM apartment and an enumeration of the audio engine. The
-    // handle is cloned in rather than a `State` borrowed, because the reading
+    // core goes in rather than a `State` borrowed, because the reading
     // happens on a thread that outlives this call.
-    let sessions = tokio::task::spawn_blocking(move || {
-        crate::app_volume::sessions(
-            &app.state::<crate::state::Fresh<Vec<crate::app_volume::Session>>>(),
-        )
-    })
+    let core = crate::core::of(&app);
+    let sessions = tokio::task::spawn_blocking(move || crate::app_volume::sessions(&core.fresh_volume))
     .await
     .unwrap_or_default();
 
