@@ -194,7 +194,6 @@ export const PENDING = [
   { file: "crates/sill-core/src/dictation/server.rs", rule: "command", count: 2 },
   { file: "crates/sill-core/src/shell.rs", rule: "command", count: 1 },
   { file: "crates/sill-core/src/tts/piper.rs", rule: "command", count: 1 },
-  { file: "crates/sill-core/src/ai/mcp/link.rs", rule: "thread", count: 1 },
   { file: "crates/sill-core/src/dictation/capture.rs", rule: "thread", count: 1 },
   { file: "crates/sill-core/src/dictation/hotkey.rs", rule: "thread", count: 1 },
   { file: "crates/sill-core/src/dictation/server.rs", rule: "thread", count: 2 },
@@ -212,6 +211,7 @@ export const PENDING = [
  * wake belongs here: anything a stop can reach runs on a registered thread.
  */
 export const ABANDONABLE = [
+  { file: "crates/sill-core/src/ai/mcp/link.rs", count: 1, call: "the MCP bridge's read of its standard input, which returns only when the client writes or closes it; the bridge is a process of its own with no core" },
   { file: "crates/sill-core/src/catalog.rs", count: 1, call: "is_dir on a network root, which waits for SMB to give up" },
   { file: "crates/sill-core/src/explorer.rs", count: 1, call: "a COM read of the Explorer window in front, which waits on Explorer while it is stuck" },
   { file: "crates/sill-core/src/system.rs", count: 1, call: "SetSuspendState, which returns when the machine wakes" },
