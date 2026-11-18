@@ -4,5 +4,6 @@ pub mod capture;
 pub mod engine;
 pub mod history;
 pub mod models;
+pub mod panel;
 pub mod server;
 pub mod service;

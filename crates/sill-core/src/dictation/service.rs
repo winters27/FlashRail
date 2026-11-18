@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
 
 use crate::dictation::capture::{is_silent, CaptureSession};
 use crate::dictation::error::{DictationError, Result};
@@ -176,7 +176,7 @@ impl DictationService {
         let muted = settings.mute_while_recording && crate::dictation::audio::mute(true);
 
         let meter_running = Arc::new(AtomicBool::new(true));
-        spawn_meter_pump(app.clone(), &session, Arc::clone(&meter_running));
+        spawn_meter_pump(core, &session, Arc::clone(&meter_running));
 
         if settings.sound_enabled && !muted {
             crate::dictation::sound::play(app, sound::Cue::Start);
@@ -242,7 +242,7 @@ impl DictationService {
                 Err(e) => crate::say!("transcription task failed: {e}"),
             }
             if let Err(e) = outcome {
-                report(&app, &format!("Dictation failed: {e}"));
+                report(crate::core::of(&app), &format!("Dictation failed: {e}"));
             }
         });
 
@@ -413,9 +413,25 @@ impl DictationService {
 /// Dictation runs while the launcher is hidden, so a failure has nowhere of
 /// its own to appear. The event reaches the launcher when it is open, and the
 /// log always has it.
-fn report(app: &AppHandle, message: &str) {
+fn report(core: &crate::core::Core, message: &str) {
     crate::say!("{message}");
-    let _ = app.emit("dictation:message", message);
+    core.bus.publish::<DictationMessage>(message.to_string());
+}
+
+/// Something about a dictation the person should read, such as why it failed.
+pub struct DictationMessage;
+
+impl crate::bus::Event for DictationMessage {
+    const NAME: &'static str = "dictation:message";
+    type Payload = String;
+}
+
+/// A transcript was written to the dictation history.
+pub struct DictationRecorded;
+
+impl crate::bus::Event for DictationRecorded {
+    const NAME: &'static str = "dictation:recorded";
+    type Payload = crate::dictation::history::Entry;
 }
 
 /// Emits band energies to the panel until the recording ends.
@@ -424,11 +440,15 @@ fn report(app: &AppHandle, message: &str) {
 /// must never do work that could outlast a buffer, and the waveform only
 /// needs a frame every `METER_INTERVAL` regardless of how often audio
 /// arrives.
-fn spawn_meter_pump(app: AppHandle, session: &CaptureSession, running: Arc<AtomicBool>) {
+fn spawn_meter_pump(
+    core: &'static crate::core::Core,
+    session: &CaptureSession,
+    running: Arc<AtomicBool>,
+) {
     let sample_rate = session.format().sample_rate;
     let bands = crate::dictation::bands::Bands::new(sample_rate);
     let window = session.window_handle(bands.window_len());
-    let spawned = crate::core::of(&app).threads.spawn(
+    let spawned = core.threads.spawn(
         "sill-dictation-meter",
         Writes::No,
         move |quit| {
@@ -441,7 +461,7 @@ fn spawn_meter_pump(app: AppHandle, session: &CaptureSession, running: Arc<Atomi
                 } else {
                     bands.compute(&samples, &mut out);
                 }
-                panel::emit_bands(&app, &out);
+                panel::publish_bands(core, &out);
                 if quit.wait_until(std::time::Instant::now() + METER_INTERVAL) {
                     break;
                 }
@@ -612,7 +632,9 @@ fn deliver(
         if let Err(err) = crate::dictation::history::record(crate::core::of(app), &entry) {
             crate::say!("could not record the transcript: {err}");
         }
-        let _ = app.emit("dictation:recorded", &entry);
+        crate::core::of(app)
+            .bus
+            .publish::<DictationRecorded>(entry);
     }
 
     match settings.output_mode {

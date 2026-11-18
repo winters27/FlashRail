@@ -14,7 +14,7 @@
 use crate::dictation::error::{DictationError, Result};
 use serde::Serialize;
 use std::sync::Mutex;
-use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager};
+use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager};
 
 /// Window label. Built on demand by `lazy_windows`, not declared.
 pub const PANEL_WINDOW_LABEL: &str = "dictation";
@@ -82,8 +82,9 @@ pub fn show(app: &AppHandle, status: PanelStatus) -> Result<()> {
     // Emitted AFTER showing: a hidden window's webview may not be running,
     // and an event delivered to a window that is not listening yet is lost
     // with no error anywhere.
-    app.emit("dictation:status", status)
-        .map_err(|e| DictationError::Platform(format!("emit dictation:status: {e}")))?;
+    crate::core::of(app)
+        .bus
+        .publish::<DictationStatus>(status);
     report_shown(&window, status);
 
     Ok(())
@@ -195,8 +196,32 @@ fn keep_on_top(_window: &tauri::WebviewWindow) {}
 ///
 /// Fire and forget: a dropped frame of a waveform is not worth interrupting
 /// a recording over, and the next one is 33 ms away.
-pub fn emit_bands(app: &AppHandle, bands: &[f32]) {
-    let _ = app.emit("dictation:bands", bands);
+pub fn publish_bands(core: &crate::core::Core, bands: &[f32]) {
+    core.bus.publish::<DictationBands>(bands.to_vec());
+}
+
+/// What the panel shows changed: listening, transcribing, copied, confirming.
+pub struct DictationStatus;
+
+impl crate::bus::Event for DictationStatus {
+    const NAME: &'static str = "dictation:status";
+    type Payload = PanelStatus;
+}
+
+/// One frame of the waveform: band energies, each 0.0 to 1.0.
+pub struct DictationBands;
+
+impl crate::bus::Event for DictationBands {
+    const NAME: &'static str = "dictation:bands";
+    type Payload = Vec<f32>;
+}
+
+/// The panel went away, and its waveform with it.
+pub struct DictationHidden;
+
+impl crate::bus::Event for DictationHidden {
+    const NAME: &'static str = "dictation:hide";
+    type Payload = ();
 }
 
 /// Hides the panel and clears its waveform.
@@ -206,7 +231,7 @@ pub fn hide(app: &AppHandle) -> Result<()> {
             *current = None;
         }
     }
-    let _ = app.emit("dictation:hide", ());
+    crate::core::of(app).bus.publish::<DictationHidden>(());
 
     if let Some(window) = app.get_webview_window(PANEL_WINDOW_LABEL) {
         window

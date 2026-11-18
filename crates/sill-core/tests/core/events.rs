@@ -97,6 +97,32 @@ fn every_event() -> Vec<Sample> {
                 total: 3,
             },
         ),
+        sample::<sill_core::dictation::panel::DictationStatus>(
+            "DictationStatus",
+            sill_core::dictation::panel::PanelStatus::Transcribing,
+        ),
+        sample::<sill_core::dictation::panel::DictationBands>(
+            "DictationBands",
+            vec![0.0, 0.25, 0.5, 1.0],
+        ),
+        sample::<sill_core::dictation::panel::DictationHidden>("DictationHidden", ()),
+        sample::<sill_core::dictation::service::DictationMessage>(
+            "DictationMessage",
+            "Dictation failed: the microphone is in use".to_string(),
+        ),
+        sample::<sill_core::dictation::service::DictationRecorded>(
+            "DictationRecorded",
+            sill_core::dictation::history::Entry {
+                at: 1_700_000_000,
+                text: "hello there".to_string(),
+                words: 2,
+                spoken_ms: 1_500,
+                transcribe_ms: 300,
+                provider: "local".to_string(),
+                model: "small.en".to_string(),
+                app: Some("Notepad".to_string()),
+            },
+        ),
         sample::<sill_core::dictation::models::DictationSetup>(
             "DictationSetup",
             sill_core::dictation::models::SetupProgress::EngineDownload {

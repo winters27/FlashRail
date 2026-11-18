@@ -5504,6 +5504,7 @@
         "calls::dictation::engine::probe",
         "calls::dictation::history::record",
         "calls::dictation::models::publish",
+        "calls::dictation::panel::publish_bands",
         "calls::dictation::server::ensure",
         "calls::dictation::service::local_provider_config",
         "calls::everything_ipc::search_newest_answered",

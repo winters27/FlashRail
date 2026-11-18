@@ -1,0 +1,10 @@
+{
+  "at": 1700000000,
+  "text": "hello there",
+  "words": 2,
+  "spokenMs": 1500,
+  "transcribeMs": 300,
+  "provider": "local",
+  "model": "small.en",
+  "app": "Notepad"
+}
