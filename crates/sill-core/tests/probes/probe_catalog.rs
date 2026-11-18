@@ -8,7 +8,7 @@ fn cost() {
     let root = PathBuf::from(std::env::var("ROOT").unwrap());
 
     let start = std::time::Instant::now();
-    let catalog = Catalog::build(&[root]);
+    let catalog = Catalog::build(&[root], &sill_core::threads::Stop::default());
     let built = start.elapsed();
 
     println!(

@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use sill_core::threads::{Threads, Writes, WORKER_NAME};
+use sill_core::threads::{abandonable, Threads, Writes, ABANDONED_POLL, WORKER_NAME};
 
 #[test]
 fn a_registered_thread_carries_its_name_and_is_listed_until_it_ends() {
@@ -73,6 +73,62 @@ fn a_thread_blocked_on_a_channel_is_woken_by_its_stop() {
 
     assert!(report.not_stopped.is_empty(), "{report:?}");
     assert!(started.elapsed() < Duration::from_secs(1), "the stop waited for its deadline");
+}
+
+/// A quit during a call nothing can wake returns as soon as the waiter sees its stop.
+#[test]
+fn a_quit_does_not_wait_for_an_abandoned_call() {
+    let threads = Threads::new().expect("a runtime");
+    // Stands for a call blocked in the kernel: it ends only when this case lets it.
+    let (release, stuck) = std::sync::mpsc::channel::<()>();
+    let (entered, blocked) = std::sync::mpsc::channel();
+    let call = abandonable("sill-test-stuck-call", move || {
+        let _ = entered.send(());
+        let _ = stuck.recv();
+        true
+    })
+    .expect("the call starts");
+    let (answered, answer) = std::sync::mpsc::channel();
+    threads
+        .spawn("sill-test-stuck-waiter", Writes::Yes, move |stop| {
+            let _ = answered.send(call.wait(&stop, None));
+        })
+        .expect("the waiter starts");
+    blocked.recv_timeout(Duration::from_secs(5)).expect("the call is under way");
+
+    let started = Instant::now();
+    let report = threads.stop_all(started + Duration::from_secs(2));
+    let took = started.elapsed();
+
+    assert!(report.not_stopped.is_empty(), "{report:?}");
+    // The waiter looks every ABANDONED_POLL; the rest is the runtime's own stop.
+    assert!(
+        took < ABANDONED_POLL + Duration::from_millis(480),
+        "the quit took {took:?} with a call stuck, where the waiter looks every {ABANDONED_POLL:?}"
+    );
+    assert_eq!(answer.try_recv(), Ok(None), "the waiter gave up on the answer");
+    drop(release);
+}
+
+/// An answer that comes in time reaches its waiter; one that does not is given up on.
+#[test]
+fn an_abandoned_call_answers_its_waiter_in_time_or_not_at_all() {
+    let stop = sill_core::threads::Stop::default();
+    assert_eq!(
+        abandonable("sill-test-quick-call", || 7)
+            .expect("the call starts")
+            .wait(&stop, Some(Duration::from_secs(5))),
+        Some(7)
+    );
+
+    let (release, stuck) = std::sync::mpsc::channel::<()>();
+    let started = Instant::now();
+    let late = abandonable("sill-test-late-call", move || stuck.recv().is_ok())
+        .expect("the call starts")
+        .wait(&stop, Some(Duration::from_millis(100)));
+    assert_eq!(late, None, "no answer within the wait");
+    assert!(started.elapsed() < Duration::from_secs(1), "the wait outlasted its bound");
+    drop(release);
 }
 
 #[test]

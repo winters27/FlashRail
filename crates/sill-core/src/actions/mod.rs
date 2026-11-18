@@ -1507,7 +1507,8 @@ async fn once_answered(
             // emptying a bin holding tens of gigabytes takes as long as it
             // takes, and an action that blocks the runtime while it runs takes
             // every other answer down with it.
-            let said = tokio::task::spawn_blocking(move || about.apply())
+            let core = ctx.core;
+            let said = tokio::task::spawn_blocking(move || about.apply(&core.threads))
                 .await
                 .map_err(|err| format!("that could not be started: {err}"))??;
 

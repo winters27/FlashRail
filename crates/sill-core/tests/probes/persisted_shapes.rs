@@ -524,7 +524,7 @@ pub fn capture(into: &Path) {
     std::fs::create_dir_all(root.join("folder")).expect("the tree");
     std::fs::write(root.join("alpha.txt"), b"alpha").expect("a file");
     std::fs::write(root.join("folder").join("beta.md"), b"# beta\n").expect("a file");
-    let catalog = sill_core::catalog::Catalog::build(&[root.clone()]);
+    let catalog = sill_core::catalog::Catalog::build(&[root.clone()], &sill_core::threads::Stop::default());
     let file_index_at = data.join("file-index.bin");
     catalog.save(&file_index_at).expect("the file index is saved");
     keep_text("file-index.bin.json", &describe_index(&file_index_at, &root));

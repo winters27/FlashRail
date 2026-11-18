@@ -13,7 +13,7 @@ fn a_change_costs() {
     let root = PathBuf::from(std::env::var("ROOT").expect("ROOT"));
 
     let began = Instant::now();
-    let catalog = Catalog::build(&[root.clone()]);
+    let catalog = Catalog::build(&[root.clone()], &sill_core::threads::Stop::default());
     let walked = began.elapsed();
 
     println!(

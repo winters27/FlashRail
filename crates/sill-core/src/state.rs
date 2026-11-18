@@ -336,7 +336,7 @@ impl CatalogState {
 
         let started = threads.spawn("sill-file-index", Writes::Yes, move |stop| loop {
             let started = std::time::Instant::now();
-            let catalog = crate::catalog::Catalog::build(&roots);
+            let catalog = crate::catalog::Catalog::build(&roots, &stop);
             cost.store(started.elapsed().as_millis() as u64, Ordering::Release);
 
             crate::say!(

@@ -33,6 +33,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::files::FileHit;
+use crate::threads::Stop;
 
 /// Directories that are noise on every machine.
 ///
@@ -435,9 +436,9 @@ fn is_a_share(root: &Path) -> bool {
 /// tens of seconds. It runs on the indexing thread at startup and again on
 /// every rebuild, so a laptop carried off the network spends that long doing
 /// nothing, once per root, every time anything changes.
-fn reachable(root: &Path) -> bool {
+fn reachable(root: &Path, stop: &Stop) -> bool {
     let asking = root.to_path_buf();
-    answers_within(is_a_share(root), REACHABLE_WITHIN, move || asking.is_dir())
+    answers_within(is_a_share(root), REACHABLE_WITHIN, stop, move || asking.is_dir())
 }
 
 /// Asks, and gives up waiting.
@@ -454,25 +455,29 @@ fn reachable(root: &Path) -> bool {
 fn answers_within(
     is_share: bool,
     wait: std::time::Duration,
+    stop: &Stop,
     ask: impl FnOnce() -> bool + Send + 'static,
 ) -> bool {
     if !is_share {
         return ask();
     }
 
-    let (tx, rx) = std::sync::mpsc::channel();
-
     // Left to finish on its own if it is slow. It is one thread per share per
     // rebuild, blocked in the kernel rather than spinning, and SMB does
-    // eventually answer. Detaching is the point: the walk stops waiting.
-    std::thread::spawn(move || {
-        let _ = tx.send(ask());
-    });
+    // eventually answer. Abandoning it is the point: the walk stops waiting,
+    // and a quit never waits for it.
+    let asked = match crate::threads::abandonable("sill-share-probe", ask) {
+        Ok(asked) => asked,
+        Err(err) => {
+            crate::say!("a network root was not asked about: {err}");
+            return false;
+        }
+    };
 
     // A share that has not answered is treated as absent, which skips it for
     // this walk. The next rebuild asks again, so coming back onto the network
     // needs nothing but the next change.
-    rx.recv_timeout(wait).unwrap_or(false)
+    asked.wait(stop, Some(wait)).unwrap_or(false)
 }
 
 impl Catalog {
@@ -495,12 +500,15 @@ impl Catalog {
     /// Parallel, bounded well below the core count: this runs while somebody is
     /// using their machine for something else, and a walk that saturates every
     /// core to finish a second sooner is a bad trade.
-    pub fn build(roots: &[PathBuf]) -> Self {
+    ///
+    /// `stop` is the building thread's: a quit raised while a network root
+    /// is being asked about skips it without waiting for SMB.
+    pub fn build(roots: &[PathBuf], stop: &Stop) -> Self {
         let mut paths = String::new();
         let mut entries = Vec::new();
 
         for root in roots {
-            if !reachable(root) {
+            if !reachable(root, stop) {
                 continue;
             }
 
@@ -1717,7 +1725,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp dir");
         let file = dir.path().join("files.bin");
 
-        let built = Catalog::build(&[dir.path().to_path_buf()]);
+        let built = Catalog::build(&[dir.path().to_path_buf()], &Stop::default());
         built.save(&file).expect("save");
 
         let shouted: Vec<PathBuf> = built
@@ -1749,7 +1757,7 @@ mod tests {
     #[test]
     fn a_share_that_does_not_answer_is_given_up_on() {
         let began = std::time::Instant::now();
-        let there = answers_within(true, std::time::Duration::from_millis(120), || {
+        let there = answers_within(true, std::time::Duration::from_millis(120), &Stop::default(), || {
             std::thread::sleep(std::time::Duration::from_secs(30));
             true
         });
@@ -1765,8 +1773,8 @@ mod tests {
     /// And a share that does answer is believed.
     #[test]
     fn a_share_that_answers_in_time_is_believed() {
-        assert!(answers_within(true, REACHABLE_WITHIN, || true));
-        assert!(!answers_within(true, REACHABLE_WITHIN, || false));
+        assert!(answers_within(true, REACHABLE_WITHIN, &Stop::default(), || true));
+        assert!(!answers_within(true, REACHABLE_WITHIN, &Stop::default(), || false));
     }
 
     /// A local disk is asked straight out, with no thread and no waiting.
@@ -1776,6 +1784,7 @@ mod tests {
         assert!(answers_within(
             false,
             std::time::Duration::from_secs(30),
+            &Stop::default(),
             || true
         ));
         assert!(
@@ -2797,7 +2806,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp dir");
         a_few_files(dir.path(), now);
 
-        let catalog = Catalog::build(&[dir.path().to_path_buf()]);
+        let catalog = Catalog::build(&[dir.path().to_path_buf()], &Stop::default());
 
         assert_eq!(
             names(&catalog.search_at("report", 20, &[], now)),
@@ -2817,7 +2826,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp dir");
         a_few_files(dir.path(), now);
 
-        let catalog = Catalog::build(&[dir.path().to_path_buf()]);
+        let catalog = Catalog::build(&[dir.path().to_path_buf()], &Stop::default());
 
         assert_eq!(
             names(&catalog.search_at("report size:>1mb", 20, &[], now)),
@@ -2837,7 +2846,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp dir");
         a_few_files(dir.path(), now);
 
-        let catalog = Catalog::build(&[dir.path().to_path_buf()]);
+        let catalog = Catalog::build(&[dir.path().to_path_buf()], &Stop::default());
 
         assert_eq!(
             names(&catalog.search_at("report date:week", 20, &[], now)),
@@ -2858,7 +2867,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp dir");
         a_few_files(dir.path(), now);
 
-        let catalog = Catalog::build(&[dir.path().to_path_buf()]);
+        let catalog = Catalog::build(&[dir.path().to_path_buf()], &Stop::default());
 
         assert_eq!(
             names(&catalog.search_at("ext:png", 20, &[], now)),
@@ -2885,7 +2894,7 @@ mod tests {
         a_few_files(&inside, now);
         a_few_files(dir.path(), now);
 
-        let catalog = Catalog::build(&[dir.path().to_path_buf()]);
+        let catalog = Catalog::build(&[dir.path().to_path_buf()], &Stop::default());
 
         let only_in = vec![inside.to_string_lossy().into_owned()];
         let found = catalog.search_at("report ext:pdf", 20, &only_in, now);
@@ -2909,7 +2918,7 @@ mod tests {
         a_few_files(dir.path(), now);
 
         let file = dir.path().join("files.bin");
-        let built = Catalog::build(&[dir.path().to_path_buf()]);
+        let built = Catalog::build(&[dir.path().to_path_buf()], &Stop::default());
         built.save(&file).expect("save");
 
         let read = Catalog::load(&file, built.roots()).expect("the index reads back");
@@ -2933,7 +2942,7 @@ mod tests {
     fn a_patched_in_file_can_be_asked_about_by_size() {
         let now = 1_700_000_000u32;
         let dir = tempfile::tempdir().expect("temp dir");
-        let built = Catalog::build(&[dir.path().to_path_buf()]);
+        let built = Catalog::build(&[dir.path().to_path_buf()], &Stop::default());
 
         let late = dir.path().join("latecomer.pdf");
         std::fs::write(&late, vec![b'x'; 3 * 1024 * 1024]).expect("write");

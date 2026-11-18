@@ -29,7 +29,10 @@ fn a_preview_of_a_real_file_is_well_inside_the_budget() {
         return;
     };
 
-    let catalog = crate::catalog::Catalog::build(&[std::path::PathBuf::from(&home)]);
+    let catalog = crate::catalog::Catalog::build(
+        &[std::path::PathBuf::from(&home)],
+        &crate::threads::Stop::default(),
+    );
     if catalog.is_empty() {
         println!("nothing indexed under {home:?}");
         return;

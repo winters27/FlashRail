@@ -301,10 +301,10 @@ impl Power {
     /// is itself only reached from inside the answered arm, so a second route
     /// to shutting the machine down does not compile.
     #[cfg(windows)]
-    fn apply(self) -> Result<(), String> {
+    fn apply(self, threads: &crate::threads::Threads) -> Result<(), String> {
         match self {
-            Self::Sleep => suspend(false),
-            Self::Hibernate => suspend(true),
+            Self::Sleep => suspend(false, threads),
+            Self::Hibernate => suspend(true, threads),
             Self::SignOut => end_the_session(&["/l"]),
             Self::Restart => end_the_session(&["/r", "/t", "0"]),
             Self::Shutdown => end_the_session(&["/s", "/t", "0"]),
@@ -312,7 +312,7 @@ impl Power {
     }
 
     #[cfg(not(windows))]
-    fn apply(self) -> Result<(), String> {
+    fn apply(self, _threads: &crate::threads::Threads) -> Result<(), String> {
         Err("Only Windows has this.".to_string())
     }
 }
@@ -323,28 +323,37 @@ impl Power {
 /// not return until the machine wakes up again, which may be tomorrow. Waiting
 /// for it would hold the launcher's answer open across the sleep and leave the
 /// window still saying "Sleeping" on a machine that has been awake for hours.
+/// Nothing can wake the call, so a quit does not wait for it either: it is
+/// abandonable, and a registered thread waits for its answer.
 ///
-/// What the thread does with the answer is write it down. There is nobody left
-/// to tell by then, and the two ways this fails quietly are worth having a
-/// line about: hibernation turned off, and a driver refusing to suspend.
+/// What that thread does with the answer is write it down. There is nobody
+/// left to tell by then, and the two ways this fails quietly are worth having
+/// a line about: hibernation turned off, and a driver refusing to suspend.
 #[cfg(windows)]
-fn suspend(hibernate: bool) -> Result<(), String> {
-    std::thread::spawn(move || {
+fn suspend(hibernate: bool, threads: &crate::threads::Threads) -> Result<(), String> {
+    let went = crate::threads::abandonable("sill-suspend-call", move || {
         // SAFETY: three flags in and a success code out. It touches nothing
         // this process owns and borrows nothing.
         //
         // The middle flag is documented as having no effect and is passed as
         // false rather than guessed at.
-        let went =
-            unsafe { windows::Win32::System::Power::SetSuspendState(hibernate, false, false) };
+        unsafe { windows::Win32::System::Power::SetSuspendState(hibernate, false, false) }
+    })
+    .map_err(|err| format!("the machine could not be asked to sleep: {err}"))?;
 
-        if !went {
+    // The machine has been asked by now; a waiter refused because Sill is
+    // stopping only means nobody writes the answer down.
+    let waited = threads.spawn("sill-suspend", crate::threads::Writes::No, move |stop| {
+        if went.wait(&stop, None) == Some(false) {
             crate::say!(
                 "the machine would not {}",
                 if hibernate { "hibernate" } else { "sleep" }
             );
         }
     });
+    if let Err(err) = waited {
+        crate::say!("nothing will say whether the machine slept: {err}");
+    }
 
     Ok(())
 }
@@ -430,10 +439,10 @@ impl Irreversible {
     /// only ever reached once it has been answered: `actions::once_answered`
     /// is the single caller, from inside the arm that already holds the
     /// answer.
-    pub fn apply(self) -> Result<String, String> {
+    pub fn apply(self, threads: &crate::threads::Threads) -> Result<String, String> {
         match self {
             Self::Power(power) => {
-                power.apply()?;
+                power.apply(threads)?;
                 Ok(power.under_way().to_string())
             }
             Self::EmptyRecycleBin => crate::recycle_bin::empty().map(|freed| freed.freed()),

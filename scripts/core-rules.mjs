@@ -218,7 +218,6 @@ export const PENDING = [
   { file: "crates/sill-core/src/ai/mcp/link.rs", rule: "thread", count: 1 },
   { file: "crates/sill-core/src/apps_watch.rs", rule: "thread", count: 1 },
   { file: "crates/sill-core/src/bounded.rs", rule: "thread", count: 2 },
-  { file: "crates/sill-core/src/catalog.rs", rule: "thread", count: 1 },
   { file: "crates/sill-core/src/clipboard/monitor.rs", rule: "thread", count: 1 },
   { file: "crates/sill-core/src/dictation/capture.rs", rule: "thread", count: 1 },
   { file: "crates/sill-core/src/dictation/hotkey.rs", rule: "thread", count: 1 },
@@ -231,9 +230,46 @@ export const PENDING = [
   { file: "crates/sill-core/src/hotkeys.rs", rule: "thread", count: 5 },
   { file: "crates/sill-core/src/sleep.rs", rule: "thread", count: 1 },
   { file: "crates/sill-core/src/snippets/expander.rs", rule: "thread", count: 3 },
-  { file: "crates/sill-core/src/system.rs", rule: "thread", count: 1 },
   { file: "crates/sill-core/src/tts/sapi.rs", rule: "thread", count: 1 },
 ];
+
+/**
+ * The places allowed to start a call a quit does not wait for, through
+ * `threads::abandonable`, each `{ file, count, call }`. Only a call nothing can
+ * wake belongs here: anything a stop can reach runs on a registered thread.
+ */
+export const ABANDONABLE = [
+  { file: "crates/sill-core/src/catalog.rs", count: 1, call: "is_dir on a network root, which waits for SMB to give up" },
+  { file: "crates/sill-core/src/system.rs", count: 1, call: "SetSuspendState, which returns when the machine wakes" },
+];
+
+const ABANDON = /\babandonable\s*\(/g;
+
+/** Every abandonable call in the brain's and the app's code is at a listed place, as many times as listed. */
+export function abandonRules(files, allowed = ABANDONABLE) {
+  const found = [];
+  const listed = new Map(allowed.map((one) => [one.file, one.count]));
+  for (const { path, text } of files) {
+    if (path === THREADS || !/^crates\/sill-(core|native)\/src\//.test(path)) continue;
+    const hits = [...code(withoutTestItems(text)).matchAll(ABANDON)];
+    const want = listed.get(path) ?? 0;
+    if (hits.length !== want) {
+      found.push(
+        problem(
+          path,
+          hits[0] ? lineOf(text, hits[0].index) : null,
+          `starts ${hits.length} abandonable call(s) where ${THIS}'s ABANDONABLE allows ${want}; only a call nothing can wake runs outside the register`,
+        ),
+      );
+    }
+  }
+  const seen = new Set(files.map((one) => one.path));
+  for (const one of allowed) {
+    if (!seen.has(one.file)) found.push(problem(THIS, null, `ABANDONABLE names ${one.file}, which is not there`));
+    if (!one.call) found.push(problem(THIS, null, `ABANDONABLE names ${one.file} without the call it guards`));
+  }
+  return found;
+}
 
 const START = /\bCommand::new\s*\(/g;
 const RENAMED = /\bprocess::(?:Command\s+as\b|\{[^}]*\bCommand\s+as\b)/g;
@@ -418,6 +454,7 @@ export function coreProblems() {
   }
   found.push(...startRules([...brain, ...app].map((path) => ({ path, text: readText(path) })), launches));
   found.push(...tauriApp(brain.map((path) => ({ path, text: readText(path) }))));
+  found.push(...abandonRules([...brain, ...app].map((path) => ({ path, text: readText(path) }))));
   found.push(...supervisorRules(supervisor.map((path) => ({ path, text: readText(path) })), launches));
   found.push(...listedFiles(launches, (path) => existsSync(join(root, path))));
   found.push(...crateSpawnsCurrent(readText("Cargo.lock"), JSON.parse(readText(CRATE_SPAWNS))));
@@ -487,6 +524,14 @@ export function selfTests() {
   expect("the generated context", tauriApp(rs("crates/sill-core/src/x.rs", "fn f() { let c = tauri::generate_context!(); }")), true);
   expect("a test app", tauriApp(rs("crates/sill-core/tests/x.rs", "fn f() { let a = tauri::test::mock_app(); }")), true);
   expect("a tokio builder is not a Tauri app", tauriApp(rs("crates/sill-core/src/x.rs", "fn f() { tokio::runtime::Builder::new_multi_thread(); }")), false);
+  const probe = [{ file: "crates/sill-core/src/x.rs", count: 1, call: "a probe" }];
+  const abandons = "fn f() { let a = crate::threads::abandonable(\"n\", || 1); }\n";
+  expect("an abandonable call at its listed place", abandonRules(rs("crates/sill-core/src/x.rs", abandons), probe), false);
+  expect("an abandonable call at an unlisted place", abandonRules(rs("crates/sill-core/src/y.rs", abandons), []), true);
+  expect("one abandonable call past the count", abandonRules(rs("crates/sill-core/src/x.rs", abandons + abandons), probe), true);
+  expect("an abandonable call in sill-native", abandonRules(rs("crates/sill-native/src/x.rs", abandons), []), true);
+  expect("abandonable in threads.rs", abandonRules(rs(THREADS, "pub fn abandonable() {}\n"), []), false);
+  expect("an abandonable place that is gone", abandonRules([], probe), true);
   expect("a listed file that is gone", listedFiles(launches, () => false), true);
   expect("a listed file with no reason", listedFiles({ ...launches, supervisor: [{ file: "a" }] }, () => true), true);
 

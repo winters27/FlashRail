@@ -11,10 +11,15 @@
 //!
 //! A source rule keeps `std::thread::spawn` and `thread::Builder` out of the
 //! rest of the crate, so this register cannot be walked around.
+//!
+//! One kind of thread is outside the register on purpose: a call nothing can
+//! interrupt, started by [`abandonable`]. Its answer is waited for on a
+//! registered thread, whose wait ends when its stop is raised.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use tokio::runtime::{Handle, Runtime};
 
@@ -258,5 +263,74 @@ impl Threads {
         }
         report.workers_left = self.workers();
         report
+    }
+}
+
+/// How often a wait on an abandonable call looks at its stop.
+///
+/// The longest a quit waits on a thread waiting for one. The wait polls
+/// rather than registering a wake with the stop, because a thread that lives
+/// as long as Sill asks many such calls, and each wake would stay in the
+/// stop's list until the quit.
+pub const ABANDONED_POLL: Duration = Duration::from_millis(20);
+
+/// The answer of a call running on a thread a quit does not wait for.
+pub struct Abandoned<T> {
+    answer: Receiver<T>,
+}
+
+/// Runs a call that nothing can interrupt on a thread a quit does not wait for.
+///
+/// For a Windows call that blocks in the kernel with no way to wake it:
+/// asking whether a network share is there waits for SMB to give up, and
+/// `SetSuspendState` returns when the machine wakes. A stop cannot end such a
+/// thread, so it is not in the register, and the process exiting ends the
+/// call. Whoever wants the answer waits for it with [`Abandoned::wait`] on a
+/// registered thread, and that wait ends when its stop is raised, so a quit
+/// never waits on the call. `scripts/core-rules.mjs` names every place
+/// allowed one. A panic in the call is caught and logged, and the wait then
+/// answers `None`.
+pub fn abandonable<T, F>(name: &str, call: F) -> std::io::Result<Abandoned<T>>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    let (send, answer) = std::sync::mpsc::channel();
+    let thread_name = name.to_string();
+    std::thread::Builder::new()
+        .name(name.to_string())
+        .spawn(move || {
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(call)) {
+                Ok(result) => {
+                    let _ = send.send(result);
+                }
+                Err(_) => crate::say!("the {thread_name} call panicked"),
+            }
+        })?;
+    Ok(Abandoned { answer })
+}
+
+impl<T> Abandoned<T> {
+    /// The answer, or `None` once `stop` is raised, `within` has passed, or the call panicked.
+    ///
+    /// `within` of `None` waits for as long as the call takes.
+    pub fn wait(self, stop: &Stop, within: Option<Duration>) -> Option<T> {
+        let deadline = within.map(|within| Instant::now() + within);
+        loop {
+            if stop.requested() {
+                return None;
+            }
+            let slice = match deadline {
+                Some(deadline) => deadline
+                    .checked_duration_since(Instant::now())?
+                    .min(ABANDONED_POLL),
+                None => ABANDONED_POLL,
+            };
+            match self.answer.recv_timeout(slice) {
+                Ok(answer) => return Some(answer),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return None,
+            }
+        }
     }
 }

@@ -25,7 +25,7 @@ fn operators_on_the_real_index() {
     let roots = vec![std::path::PathBuf::from(&home)];
 
     let began = Instant::now();
-    let catalog = crate::catalog::Catalog::build(&roots);
+    let catalog = crate::catalog::Catalog::build(&roots, &crate::threads::Stop::default());
     let walk = began.elapsed();
 
     let entries = catalog.len();
