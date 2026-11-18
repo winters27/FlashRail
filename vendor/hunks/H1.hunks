@@ -1,0 +1,34 @@
+# H1: the application embeds its own manifest. Applied by scripts/vendor-gpui.mjs in the order H1, H2, H3, H4, H5, H6, H8, H9.
+
+@@@ crate=gpui-pre file=Cargo.toml
+<<<<<<< old
+wayland = []
+windows-manifest = ["dep:embed-resource"]
+x11 = ["scap?/x11"]
+=======
+wayland = []
+windows-manifest = []
+x11 = ["scap?/x11"]
+>>>>>>> new
+
+@@@ crate=gpui-pre file=build.rs
+<<<<<<< old
+
+    if target_os == "windows" {
+        #[cfg(feature = "windows-manifest")]
+        embed_resource();
+    }
+}
+
+#[cfg(feature = "windows-manifest")]
+fn embed_resource() {
+=======
+
+    // Patched for Sill: the application embeds its own manifest (`sill.manifest`, which carries
+    // GPUI's DPI settings), and a second one from here fails the link with LNK1123.
+    let _ = target_os;
+}
+
+#[cfg(any())]
+fn embed_resource() {
+>>>>>>> new

@@ -1,0 +1,159 @@
+# H4: a variable font file gets a face at every weight it covers. Applied by scripts/vendor-gpui.mjs in the order H1, H2, H3, H4, H5, H6, H8, H9.
+
+@@@ crate=gpui-pre-windows file=src/direct_write.rs
+<<<<<<< old
+                        )?;
+                    components.builder.AddFontFile(&font_file)?;
+                },
+                Cow::Owned(data) => unsafe {
+=======
+                        )?;
+                    components.builder.AddFontFile(&font_file)?;
+                    add_weight_instances(components, &font_file).log_err();
+                },
+                Cow::Owned(data) => unsafe {
+>>>>>>> new
+
+@@@ crate=gpui-pre-windows file=src/direct_write.rs
+<<<<<<< old
+                        )?;
+                    components.builder.AddFontFile(&font_file)?;
+                },
+            }
+=======
+                        )?;
+                    components.builder.AddFontFile(&font_file)?;
+                    add_weight_instances(components, &font_file).log_err();
+                },
+            }
+>>>>>>> new
+
+@@@ crate=gpui-pre-windows file=src/direct_write.rs
+<<<<<<< old
+
+fn font_face_to_font(font_face: &IDWriteFontFace3, locale: &HSTRING) -> Option<Font> {
+=======
+
+/// H4 (Modified for Sill): the names, stretch and style of a font file's first face, read from
+/// a font set holding only that file.
+unsafe fn first_face_property(
+    set: &IDWriteFontSet,
+    id: DWRITE_FONT_PROPERTY_ID,
+) -> Option<(Vec<u16>, Vec<u16>)> {
+    let mut exists = BOOL(0);
+    let mut values = None;
+    unsafe { set.GetPropertyValues3(0, id, &mut exists, &mut values).ok()? };
+    let values = values.filter(|_| exists.as_bool())?;
+    let length = unsafe { values.GetStringLength(0).ok()? } as usize;
+    let mut text = vec![0u16; length + 1];
+    unsafe { values.GetString(0, &mut text).ok()? };
+    let locale_length = unsafe { values.GetLocaleNameLength(0).ok()? } as usize;
+    let mut locale = vec![0u16; locale_length + 1];
+    unsafe { values.GetLocaleName(0, &mut locale).ok()? };
+    Some((text, locale))
+}
+
+/// H4: a variable font file also gets one face at every multiple of 100 inside its `wght`
+/// range, carrying the file's own family names, stretch and style, so `GetMatchingFonts` and
+/// the text layout find a face at exactly the weight asked for. Without it a weight between two
+/// named instances resolves to the nearer one: Satoshi names 300, 400, 500, 700 and 900, and 600
+/// drew at 700 (probed 2026-11-17: 600 laid out 572.2 px wide, as 700; with this, 563.6 px, as
+/// `wght` 600 set on the layout).
+unsafe fn add_weight_instances(
+    components: &DirectWriteComponents,
+    font_file: &IDWriteFontFile,
+) -> Result<()> {
+    let Ok(factory) = components.factory.cast::<IDWriteFactory6>() else {
+        return Ok(());
+    };
+    let Ok(builder) = components.builder.cast::<IDWriteFontSetBuilder2>() else {
+        return Ok(());
+    };
+    let resource = unsafe { factory.CreateFontResource(font_file, 0)? };
+    let axis_count = unsafe { resource.GetFontAxisCount() } as usize;
+    let mut ranges = vec![DWRITE_FONT_AXIS_RANGE::default(); axis_count];
+    unsafe { resource.GetFontAxisRanges(&mut ranges)? };
+    let Some(weights) = ranges
+        .iter()
+        .find(|range| range.axisTag == DWRITE_FONT_AXIS_TAG_WEIGHT && range.minValue < range.maxValue)
+    else {
+        return Ok(());
+    };
+    let probe = unsafe { components.factory.CreateFontSetBuilder()? };
+    unsafe { probe.AddFontFile(font_file)? };
+    let set = unsafe { probe.CreateFontSet()? };
+    if unsafe { set.GetFontCount() } == 0 {
+        return Ok(());
+    }
+    let Some((family, family_locale)) = (unsafe {
+        first_face_property(&set, DWRITE_FONT_PROPERTY_ID_WEIGHT_STRETCH_STYLE_FAMILY_NAME)
+    }) else {
+        return Ok(());
+    };
+    let typographic = unsafe {
+        first_face_property(&set, DWRITE_FONT_PROPERTY_ID_TYPOGRAPHIC_FAMILY_NAME)
+    };
+    let stretch = unsafe { first_face_property(&set, DWRITE_FONT_PROPERTY_ID_STRETCH) };
+    let style = unsafe { first_face_property(&set, DWRITE_FONT_PROPERTY_ID_STYLE) };
+    let family_text = String::from_utf16_lossy(&family[..family.len() - 1]);
+    let mut weight = (weights.minValue / 100.0).ceil() * 100.0;
+    while weight <= weights.maxValue {
+        let weight_text: Vec<u16> = format!("{}", weight as i32)
+            .encode_utf16()
+            .chain(Some(0))
+            .collect();
+        let full_name: Vec<u16> = format!("{family_text} {}", weight as i32)
+            .encode_utf16()
+            .chain(Some(0))
+            .collect();
+        let mut properties = vec![
+            DWRITE_FONT_PROPERTY {
+                propertyId: DWRITE_FONT_PROPERTY_ID_WEIGHT_STRETCH_STYLE_FAMILY_NAME,
+                propertyValue: PCWSTR(family.as_ptr()),
+                localeName: PCWSTR(family_locale.as_ptr()),
+            },
+            DWRITE_FONT_PROPERTY {
+                propertyId: DWRITE_FONT_PROPERTY_ID_WEIGHT,
+                propertyValue: PCWSTR(weight_text.as_ptr()),
+                localeName: PCWSTR::null(),
+            },
+            DWRITE_FONT_PROPERTY {
+                propertyId: DWRITE_FONT_PROPERTY_ID_FULL_NAME,
+                propertyValue: PCWSTR(full_name.as_ptr()),
+                localeName: PCWSTR(family_locale.as_ptr()),
+            },
+        ];
+        for (id, value) in [
+            (DWRITE_FONT_PROPERTY_ID_TYPOGRAPHIC_FAMILY_NAME, &typographic),
+            (DWRITE_FONT_PROPERTY_ID_STRETCH, &stretch),
+            (DWRITE_FONT_PROPERTY_ID_STYLE, &style),
+        ] {
+            if let Some((text, locale)) = value {
+                properties.push(DWRITE_FONT_PROPERTY {
+                    propertyId: id,
+                    propertyValue: PCWSTR(text.as_ptr()),
+                    localeName: PCWSTR(locale.as_ptr()),
+                });
+            }
+        }
+        let axis = [DWRITE_FONT_AXIS_VALUE {
+            axisTag: DWRITE_FONT_AXIS_TAG_WEIGHT,
+            value: weight,
+        }];
+        unsafe {
+            builder.AddFont(
+                font_file,
+                0,
+                DWRITE_FONT_SIMULATIONS_NONE,
+                &axis,
+                &[],
+                &properties,
+            )?
+        };
+        weight += 100.0;
+    }
+    Ok(())
+}
+
+fn font_face_to_font(font_face: &IDWriteFontFace3, locale: &HSTRING) -> Option<Font> {
+>>>>>>> new

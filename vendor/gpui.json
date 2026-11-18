@@ -1,0 +1,1342 @@
+{
+  "format": 1,
+  "note": "Written by scripts/vendor-gpui.mjs. Never edit by hand.",
+  "order": [
+    "H1",
+    "H2",
+    "H3",
+    "H4",
+    "H5",
+    "H6",
+    "H8",
+    "H9"
+  ],
+  "crates": [
+    {
+      "name": "gpui-pre",
+      "version": "0.3.12",
+      "crateSha256": "29db89613527079737f53752eab27fb65c9a7dd94979256c65a0e590c9fd34d8",
+      "fileCount": 164,
+      "files": {
+        "Cargo.lock": {
+          "pristine": "ab0d01a59d371b1ad69be57adf8c7af76b99dda6f6fc2dcc3644ddf0e1837b40"
+        },
+        "Cargo.toml": {
+          "pristine": "bc447800775eecc6d4abea6871735e1e1cc1c29f8f077a140bd89a38c5a01c39",
+          "patched": "72c568e26f2def99529656dd91f3a7e5181e0f58b8a12efa5e7b1340b85f20dd"
+        },
+        "Cargo.toml.orig": {
+          "pristine": "607d736e7c5393ca0075c378ea6a9bc49c14f6f56beb7deb43dcfb9de8b07b02"
+        },
+        "LICENSE-APACHE": {
+          "pristine": "752daf2fb234ca4a1fa372c073fe127f44b7b90fd2529ae44273a64f9d53da7a"
+        },
+        "README.md": {
+          "pristine": "989b10e5914dcc8a1f2568303849aeab2d6aa26f2c5dfead96de0491330ada79"
+        },
+        "benches/focus_cleanup.rs": {
+          "pristine": "e6b98a08fe04314d6d0c1a0068c8d8a7cef095588d8d79ffe788723b2d140ab4"
+        },
+        "build.rs": {
+          "pristine": "46e0767714a6601546a6ad74094db61495057abdc7d61e2d1b19d86d29ac500b",
+          "patched": "781d9e81c9fac8e7876001fa332aa3d8375fcee86aa3e0cb96c86d8b650ef01d"
+        },
+        "docs/contexts.md": {
+          "pristine": "2688efb86472685cf2ea1af254c7c4bc70d53dd369c3d30118bf5e356fe86574"
+        },
+        "docs/key_dispatch.md": {
+          "pristine": "56189467c43ca57c7cfa507f6ed7cdc31516144cbe648ef1f5fd97696862fe1a"
+        },
+        "examples/README.md": {
+          "pristine": "7fa416c24854b64f0e0bd5bfed7b39caffba2cf0cdefae01850c0ef805c1c32c"
+        },
+        "examples/a11y.rs": {
+          "pristine": "136308b44a36f7a0dbee5269b2434d8476cec42beb7f8b46e4e38e864d4cc805"
+        },
+        "examples/active_state_bug.rs": {
+          "pristine": "94230a37b899e1c56fe34ac249c081113a0a1446f568c6cf0372905a3816b9ae"
+        },
+        "examples/anchor.rs": {
+          "pristine": "5be423ce91b36db94857a8f7758f7f5967d0103b77941fa7bc7c5a64e3c4fe72"
+        },
+        "examples/animation.rs": {
+          "pristine": "0c36449cf96c897e0520cef592933e86759471108c77f53a00cda4e21969df4b"
+        },
+        "examples/data_table.rs": {
+          "pristine": "da44c6782a63d7d5e6ef349612cb263a32e930ec1247aad9eff6bf712ec4e341"
+        },
+        "examples/drag_drop.rs": {
+          "pristine": "4011afde7c64fac2559b78918e6fdabdc563fe9f7591c74425d72da906dcc47a"
+        },
+        "examples/example_support/fonts.rs": {
+          "pristine": "150804a20e31ecf9d82c9ae7d47fdc9cb5b7bc4ea306ff1ab4199dd597a23051"
+        },
+        "examples/focus_visible.rs": {
+          "pristine": "533c5101ae1727d33b3b7c339efdb2e5dd4c1e1343d6b0ffaa8babc92a8f908b"
+        },
+        "examples/gif_viewer.rs": {
+          "pristine": "8051774dbf4cab1503ac5938a25932409c0701c66ba36d00b5e0ee11838b2a4c"
+        },
+        "examples/gradient.rs": {
+          "pristine": "620dbeccd4daa80f71cb1c67f1628508cb397e9aeb4b5a5d0abe0a2a45aad193"
+        },
+        "examples/grid_layout.rs": {
+          "pristine": "c82663a8c48340464f70f96dfa60135f4cd3b48670882b7bc23a9ca787fb261e"
+        },
+        "examples/hello_world.rs": {
+          "pristine": "7e9d145d93470b02ce5641290ed7b444776813de580fe1d613b45443cc890aa0"
+        },
+        "examples/image/app-icon.png": {
+          "pristine": "77453d98d46494b3b34b94aa863b686ea299e0190030a5c7ca5377b238332522"
+        },
+        "examples/image/arrow_circle.svg": {
+          "pristine": "1dc122d8c7f8f346e6e7b838594f9718e5670fc32a5d5024aaa5e7f28a3aa8c8"
+        },
+        "examples/image/black-cat-typing.gif": {
+          "pristine": "b50a33262f84725f9c922fcbf0bb616270a2cb611a5ea4e280c2dca46cea9622"
+        },
+        "examples/image/color.svg": {
+          "pristine": "d0949465578c8223c7124ff1f66ce308e07e6eb303fdf26c2814715332d88f3b"
+        },
+        "examples/image/exif-orientation-rotate-180.jpg": {
+          "pristine": "cb6c28e3e6065d62790ba38662d14f3f1510180375cacba18547720e8b48d9d5"
+        },
+        "examples/image/image.rs": {
+          "pristine": "6c7ff2a1af12586cf754406b5879ced9cd93a179974e950f898dfe24e308275a"
+        },
+        "examples/image_gallery.rs": {
+          "pristine": "661ecbf91d9d20d147274a82bfe66e63f0f90f9c980b05881df79011820ff0f4"
+        },
+        "examples/image_loading.rs": {
+          "pristine": "1bbb69d71fcfc20f76cc677fc44b8ae611ec6e2bba1b769f5ad16a6bcd0818e4"
+        },
+        "examples/input.rs": {
+          "pristine": "a8cbe4742513896e9836f55806d7c382322f89570c10134625f92c014cb3787f"
+        },
+        "examples/layer_shell.rs": {
+          "pristine": "c6d78b271eb00c26869e4e54f705c9dc3a9ab84636840e6b3413b6130d85cb33"
+        },
+        "examples/list_example.rs": {
+          "pristine": "536e2527e4469ffe3203778e24c3af875ec3b57f88708fc096094077b5e72203"
+        },
+        "examples/mouse_pressure.rs": {
+          "pristine": "c7edbfecdccafbcaf338bf1c0ec3d23282138a84445bac3008cb96f1cb9c6aba"
+        },
+        "examples/move_entity_between_windows.rs": {
+          "pristine": "1b633fa89cf9382197b855cfb133319268b6c86f5bbcfc98fc2140773dee0a2f"
+        },
+        "examples/on_window_close_quit.rs": {
+          "pristine": "b67e9242e1eca361e572cf8057e3cc2a2f7b9e790ecaae92f1e2ff0de305e8f6"
+        },
+        "examples/opacity.rs": {
+          "pristine": "dffb0dbb32ca28e113def0502688483ee91f04bd373420602f6c14ec444824f7"
+        },
+        "examples/ownership_post.rs": {
+          "pristine": "9f7fca12bd9109634722139e72640af5338f9358246870cac1242f1b49e89644"
+        },
+        "examples/painting.rs": {
+          "pristine": "fa856d8218217acfc6fc48a1c4c92883faca2f0b0cbf0b9e842d3d59bab558c2"
+        },
+        "examples/paths_bench.rs": {
+          "pristine": "936a02d1e82c1612abfcedbdd6c39596481d72e0179c79b021a182400afe28bd"
+        },
+        "examples/pattern.rs": {
+          "pristine": "5aff341ee70f8cd2ae08d69d70690b88a7256cd68097fe665725e764cb4b294d"
+        },
+        "examples/popover.rs": {
+          "pristine": "ee87c93b159cddaa1ae913c39ccac39cd89653e3ca2a3b9b42263b970ecc56c7"
+        },
+        "examples/scrollable.rs": {
+          "pristine": "20074e207ce78efec9e7c11a6d2532227ce57a8d3c6b18055b0504e1457fdcb1"
+        },
+        "examples/set_menus.rs": {
+          "pristine": "4f2e8034e9eb3b9871f9330cd95c3fb82858c0b7cbe60ef89723be5e75a4644e"
+        },
+        "examples/shadow.rs": {
+          "pristine": "ef3b84f66ae520ba2b44e590d7284d7dbe4746ade50a4a6d1f300e4662546fd0"
+        },
+        "examples/svg/dragon.svg": {
+          "pristine": "a66278ec0c72d70152ab05fc9dd122ad094a262d96fa6f61fba6b12e128e0e47"
+        },
+        "examples/svg/svg.rs": {
+          "pristine": "5ee96bdb68e3a076bbb5b1d0d2729b19317772289ed3121f8d620585af0d48c2"
+        },
+        "examples/system_notifications.rs": {
+          "pristine": "692166db2266fb434f565efe2bc2f8da8f2baa8b6ab75ebc027f1e3d4722d474"
+        },
+        "examples/tab_stop.rs": {
+          "pristine": "be187a56c091ee0b609fa396cae4a13b49dcf98ff9e602d8caed3126de3f6a8e"
+        },
+        "examples/testing.rs": {
+          "pristine": "2b151a8c454bcd594005b94caeb6a929017595aefd17af2e0fbf0c9d2cfd5393"
+        },
+        "examples/text.rs": {
+          "pristine": "3883e127027adf7b99a8c909eaba3cac4b31f1afd1f6591ab520918b3f9fa25e"
+        },
+        "examples/text_layout.rs": {
+          "pristine": "07e4ab7a1286374a21b5bc541ef327c3473cecf361d172f3d62401b473e6cbdd"
+        },
+        "examples/text_wrapper.rs": {
+          "pristine": "db28861bc1f606d125ab696d67f26b4bf69de8c7a4b3de42bc103dba1edc9481"
+        },
+        "examples/toggle_headless.rs": {
+          "pristine": "941a6571ad1a35311bc4ed3db5ef24b98baae6f69ca13b520c137b2278f22ab0"
+        },
+        "examples/tree.rs": {
+          "pristine": "217e1e750cdeb736c68ee5c7d45fa6a0f8e44fc222fbf78f1f24d39dcda6a278"
+        },
+        "examples/uniform_list.rs": {
+          "pristine": "939b065c2db96ce38400c0ea79a0dd74803aa27793698bb5d00f6652a58f4e3a"
+        },
+        "examples/view_example/example_editor.rs": {
+          "pristine": "564c01431356cb878e60512858fa4b86143681a4a07198fae2a02b6dade57c5f"
+        },
+        "examples/view_example/example_input.rs": {
+          "pristine": "18751cd2746a1c25e6b8af052b67dd4d382e70f97baebcad8eba34e6e55b2803"
+        },
+        "examples/view_example/example_tests.rs": {
+          "pristine": "799582680b19888a0258a865d2649bc9076ee18cad3b40568e2301be98c90492"
+        },
+        "examples/view_example/example_text_area.rs": {
+          "pristine": "c852878e5b4c6c9006059ba2b4b88fbfe9cd737945a9a5234e0421b9f003b2a8"
+        },
+        "examples/view_example/view_example_main.rs": {
+          "pristine": "032a61e146623470cbf19a5aa565b623b075a7430e5ac87e69e10de447423bc9"
+        },
+        "examples/window.rs": {
+          "pristine": "791ec50ee1e824c224da8609ff72241518ddeb4a38b80fb50bc46498283dd1da"
+        },
+        "examples/window_movable.rs": {
+          "pristine": "b67243c58182b84f07fe531033d5cd140d1111d433e57a2c37de0dc1c34ae27c"
+        },
+        "examples/window_positioning.rs": {
+          "pristine": "7acb79916da3d0ae8fb3ecd8251ebd8896fb3a841be9a887e683fa3d61abf47c"
+        },
+        "examples/window_shadow.rs": {
+          "pristine": "2dd7cd7076b31bbdf2f83d11bc70b8a283e51902021df12bc879267b3d76eb41"
+        },
+        "resources/windows/gpui.manifest.xml": {
+          "pristine": "00bce21693c57d15d1a15f1d8814206d9dd80389bbf63ce5a8f3b364891232b6"
+        },
+        "resources/windows/gpui.rc": {
+          "pristine": "eb3efc3b6af498552a0dd67f69d58e1a53e49155dfe90e4649478ec64dbd6af6"
+        },
+        "src/_accessibility.rs": {
+          "pristine": "bcdeb209fa6309f5c507d9e8918235e75c18751c1985d0ebed632de643d7ea2e"
+        },
+        "src/_ownership_and_data_flow.rs": {
+          "pristine": "4edbde237dc322ceac8969028811fd30d87a8bd108475a642c4fb961b2770258"
+        },
+        "src/action.rs": {
+          "pristine": "dbbefdc9b05c3937d358c628ca4da8406d28111b142ac4c8ae3dc527800e1313"
+        },
+        "src/app.rs": {
+          "pristine": "c8373021181270662bf02713235d01edb5dae4220a30f702a7630f3c6a9cbed3",
+          "patched": "5e271693a74a5b3eb602cf431b353fd4e4904abea56c83fce5922143c7de956a"
+        },
+        "src/app/async_context.rs": {
+          "pristine": "ecf9c43fe3e0fc018694dbef1abc9b8a3d5de72d52529068e83da60e02dd0d74"
+        },
+        "src/app/bench_context.rs": {
+          "pristine": "2fe59222d05a2dead8cf3e12ed00f61e90362f7a04cadc468e1ef9b08f7c8e47"
+        },
+        "src/app/context.rs": {
+          "pristine": "66f967fb132e67ab415ee2d05f09a9a953533d185dd6e13cfef5ce1015d1d090"
+        },
+        "src/app/entity_map.rs": {
+          "pristine": "1d715e3bade069c1b0df15c4ffb73f9272e411cd268b540311c23c3bd93d7fe9"
+        },
+        "src/app/headless_app_context.rs": {
+          "pristine": "11f273fc2aeda076cb40b49b5a658d7ea2be50f72d3fe56524b2e78f7a04bc15"
+        },
+        "src/app/test_app.rs": {
+          "pristine": "b911a8e2568554588ddad12ee890a40eb992494826d12a28f2e55ea7e5f264cf"
+        },
+        "src/app/test_context.rs": {
+          "pristine": "c80518d26716c66724d4f91d2d6b2b7a539d757d07eef1469c27074f8fbcf228"
+        },
+        "src/app/visual_test_context.rs": {
+          "pristine": "726059d7f5f963210d97ab874f36a3fb273f0b8a05622389bbbc31a65cd64ea2"
+        },
+        "src/arena.rs": {
+          "pristine": "262e6403f8fa505592dddb674028f43c0e41beb1f51aa97e37c917215052580b"
+        },
+        "src/asset_cache.rs": {
+          "pristine": "cc1eb306523094d2d9a0e15538ce9a4fe29408288bd73e27781ea9a92c1b059e"
+        },
+        "src/assets.rs": {
+          "pristine": "44e116678b8b351ecb7fb45a3163b58288d551fbc72049ddc7a8d255d589bcff"
+        },
+        "src/bench.rs": {
+          "pristine": "5a4f4a9a2a6f2102fabd175c11eb2b9d6ebaa7062f92102c4f97016274a05b2d"
+        },
+        "src/bounds_tree.rs": {
+          "pristine": "c3da5abcd110191eea8b7b73a88bb8d1fd89251549e889c9cd42d1a7857a1b4c"
+        },
+        "src/color.rs": {
+          "pristine": "4292aa1a2bbc56b653aaef0702726325f8efb93f16226320519e257c3ba8a839"
+        },
+        "src/colors.rs": {
+          "pristine": "94b3e7a49d181ad1a2d4cd750ec06de6c773da0cd7ca7ad5e5681798846bafaf"
+        },
+        "src/debug_overlay.rs": {
+          "pristine": "c5bdef757b2ce28d4b1e584ba2dbaf988df106057bedab23c185b61451425cf4"
+        },
+        "src/element.rs": {
+          "pristine": "08aabac49d0b6224d1a4a289f9c6e38bda9b89ef4fca80c6f10936da604a7a61"
+        },
+        "src/elements/anchored.rs": {
+          "pristine": "53e4121fd9547d2b065804d6fdd4253d34dbb5cbfb8a17f6e0762d038201725a"
+        },
+        "src/elements/animation.rs": {
+          "pristine": "7b0dde3c811bf1062e532395f5c8f5b76acb10bfe95cf875ba0e5d6c5dc41c9f"
+        },
+        "src/elements/canvas.rs": {
+          "pristine": "3e09646e725d31c10a88be290c146d6a6e829e0be173e6bc82c138461668e646"
+        },
+        "src/elements/container_query.rs": {
+          "pristine": "7e72aab18967e7e16ebbe38c535caf2ac6f881a62cf9f6045922fbeb8a06df07"
+        },
+        "src/elements/deferred.rs": {
+          "pristine": "22502ea952d6ffb8b3abb04335adecc616992a97d3509f06f0584f143e2ac90c"
+        },
+        "src/elements/div.rs": {
+          "pristine": "73b930227fe8f3c1fb703c2e7529d16a3f372cf52ec2afe95397ed0ff63f65d7"
+        },
+        "src/elements/image_cache.rs": {
+          "pristine": "7d3586c6e4d5b52a03e1a205daf740e802888f489f805656b0c2d0063086d801"
+        },
+        "src/elements/img.rs": {
+          "pristine": "1e53a2531f87ff6763ab8c4ce4324a4291e85cb2389b23d573c768f171b87a6c"
+        },
+        "src/elements/list.rs": {
+          "pristine": "1c72571e6d3005db711eb9af99b352f5e594930deb4262568cb9745a1cfe52d0"
+        },
+        "src/elements/mod.rs": {
+          "pristine": "447ab5d960591744b9f193bbf9af562b5fbf9d8fd156e179584031e6f464d632"
+        },
+        "src/elements/surface.rs": {
+          "pristine": "f2ec6f75528c2e9116255303fc7bb7c79cefc3fcae52f5bb64bc13e171cbb2fb"
+        },
+        "src/elements/svg.rs": {
+          "pristine": "ab5412945c36fd0087e95a1544d610cf9308e906b3059835b4c49f98f4b9279e"
+        },
+        "src/elements/text.rs": {
+          "pristine": "a65ff874faaeaa9323d953f70d1236d98c808d69ddb111dce00bcd0df892ca5b"
+        },
+        "src/elements/uniform_list.rs": {
+          "pristine": "064e451828aea9c6d713f4ebdd025fdab91a30f1f3f083438b0c49a04a4c3638"
+        },
+        "src/executor.rs": {
+          "pristine": "b13aff39d4731ef657f9f91b4870f2bcf0bccc8433499ae6370ef1875ff00e12"
+        },
+        "src/geometry.rs": {
+          "pristine": "965ae8f6c1d4bd2e7dcb43e253a99dd4363252b1ef6dc19c3031ea50c5192408"
+        },
+        "src/gestures.rs": {
+          "pristine": "7bd16e63297ddbf193660d0867846a11780acf7fdcb4168d95cba6806ac5e0a8"
+        },
+        "src/global.rs": {
+          "pristine": "c52ddc647f712282a3a1f3629f864d0868966169fee7aff5f1f8d27e67f3f077"
+        },
+        "src/gpui.rs": {
+          "pristine": "e1c5f74225bd7bd80e19997c83d5283abd3c54c38dda1ba1158867faf25dc978"
+        },
+        "src/hot_reload.rs": {
+          "pristine": "9f756bb1bc5c6e5dc9fd5000ea5812cc5440006166d54c8982c3bdea70062de9"
+        },
+        "src/input.rs": {
+          "pristine": "0cec4099126edf35806ede65a80c73ead8bf3db464c5a5cc02bae1f64f20130c"
+        },
+        "src/inspector.rs": {
+          "pristine": "39a2790b992b2c354eccb4d60a7070e41628a86c5463d339f9c7b8fa250c1ede"
+        },
+        "src/interactive.rs": {
+          "pristine": "1f6eda4a1113e968c42cd19e6927f490c34b27c4e74e17a3fdb383e9dbb2bb34"
+        },
+        "src/key_dispatch.rs": {
+          "pristine": "a6ed027b9e532dd3c96601a7e6e9564ea7dd1d7b431f0d54277fa13fca27b9a6"
+        },
+        "src/keymap.rs": {
+          "pristine": "a3dde9fafbbafe6b7488408401a4108f7dde5403b08d613eb05b438335efec00"
+        },
+        "src/keymap/binding.rs": {
+          "pristine": "537b9ef263b344e1a421d4fa5a8a1fdfdf49e31b0c7ab96d0bf0abaf669e6306"
+        },
+        "src/keymap/context.rs": {
+          "pristine": "6a5ff896e384a712ab0b62916e18d7ac41f34e0a2a204aaa532f5e8a1d339d8e"
+        },
+        "src/path_builder.rs": {
+          "pristine": "07fa0b21e5493cf46ce54976d77ffea3a430ddbbc369c4d4e247a3bc68854e35"
+        },
+        "src/platform.rs": {
+          "pristine": "1a1002581b0afcc816cfa92473c928791faf49fb8a94ef359fc10b1a372065ba"
+        },
+        "src/platform/app_menu.rs": {
+          "pristine": "c751e70bf50cf2366dad9d6b2a66fc3a8e9cd1547128173dbfc59520feb454cc"
+        },
+        "src/platform/keyboard.rs": {
+          "pristine": "8de8d585f4238204fd14113abded703afa6bb0a532dacabdf400df8249390376"
+        },
+        "src/platform/keystroke.rs": {
+          "pristine": "a322d71bb2b3ae6c388b7c53a34ff490b146780030361e9cdc9d5cf482148cac"
+        },
+        "src/platform/layer_shell.rs": {
+          "pristine": "cdb4822c6589461045f09829640da3961e957d782c8e4763050b65701c90d305"
+        },
+        "src/platform/platform_info.rs": {
+          "pristine": "a01680ee1653b499c36ce5a49ce2a1d4377a380aa15d571ff8b36ec2181a96f0"
+        },
+        "src/platform/popup.rs": {
+          "pristine": "18a8aa2aaf3739c71d34233e7b2dabb4e902e5e27f9e1dcb362acd110478bb1a"
+        },
+        "src/platform/scap_screen_capture.rs": {
+          "pristine": "b6492678395e5a9a3335fd6babaa60192dc5b971efd32f896e33fb8fbbd7e484"
+        },
+        "src/platform/test.rs": {
+          "pristine": "52861874bfdd1433728d61bd7be3a40b1f8c27aae4e4cc9d31b311ef13bda994"
+        },
+        "src/platform/test/dispatcher.rs": {
+          "pristine": "dea03a78a0c64d486f2c5b7bc669ba281638a0f8ee53316a52993a0e5b5cabd0"
+        },
+        "src/platform/test/display.rs": {
+          "pristine": "f026713ec76569ea1402b6d1d4996636530d4f592245a0c97ac795d112f8debf"
+        },
+        "src/platform/test/platform.rs": {
+          "pristine": "9094f074fdba411f68ba136a65dadfaa208a0f4cf889a95edf8670c6b6ee010c"
+        },
+        "src/platform/test/window.rs": {
+          "pristine": "0a9e1c0a0ce8885e64439bfda766a5c39fed5f2fffae3781e56104031ee4012e"
+        },
+        "src/platform/threaded_dispatcher.rs": {
+          "pristine": "aff57da6e74ddb0dbdb57f2c58b08236c1b78a4971e0c6d2f095f0746096f09c"
+        },
+        "src/platform/visual_test.rs": {
+          "pristine": "93d2a650c42546b469916ac8f5c6727da04522de58f5da1c44e6c3dd1506227f"
+        },
+        "src/platform_scheduler.rs": {
+          "pristine": "db193099a1b790d8658e1f056b393bb03df5b97f2c89f60c0ebca7186bdc0a51"
+        },
+        "src/prelude.rs": {
+          "pristine": "cbbef2e02b205044bb46dbe0e5353af35dfa466bcecb45078947994958ef133d"
+        },
+        "src/profiler.rs": {
+          "pristine": "46450da2077a4dce7a624c3a6047a1151b35dc04cb8ba896f0623e9501d30c97"
+        },
+        "src/profiler/actions.rs": {
+          "pristine": "1907458a07d8370f19652fb60bb0bf1ef8ee8baf3e5fe4d04fc54f380e586d8f"
+        },
+        "src/profiler/hang.rs": {
+          "pristine": "1d32f5e43c0b61ddbd8083662ad3a129f67f66c9c607dd555c98c9cefa041c7e"
+        },
+        "src/profiler/hang/monitor.rs": {
+          "pristine": "4000e36cea97480ee811dcf4c1839b0d8ca78fc61d885a38dd02f8c84030fa53"
+        },
+        "src/profiler/journal.rs": {
+          "pristine": "66b07a3d29c2585d56886c5a6984022fed70cbc6e11f1ceb4ac331315042132a"
+        },
+        "src/queue.rs": {
+          "pristine": "222046376a0d51aea828546db4974b1ee58083e2230c8e6df2861ade5c99edeb"
+        },
+        "src/randomized_element_tree.rs": {
+          "pristine": "ebfcecbeb1862e17daa6822d14617ee7a9b6ad0016f0b322a6a29c137fb6e045"
+        },
+        "src/scene.rs": {
+          "pristine": "b615c926356b9180c81706d84e1033501ff9f4cd70895374b0ce63fcf4bc153e"
+        },
+        "src/seeds.rs": {
+          "pristine": "5ee929b48bf3f5b0fa6ba0dd99cb87371ba4dfcf0c09814494b3af3b4fd5971c"
+        },
+        "src/shared_uri.rs": {
+          "pristine": "7a0a4feb3e290bb3f2c15fd4c8ee4c8ca3a9a5974e04ec084c4f8f0f3fc89248"
+        },
+        "src/spring.rs": {
+          "pristine": "1cdc32dc3fd2d2b8cbdc7809e51c276ced938592dd08083fe7cc063a02086663"
+        },
+        "src/style.rs": {
+          "pristine": "27753a378e4b3a30f535f796a592d1f2191c0f77580c99436ed1bfcd7b6a8da9"
+        },
+        "src/styled.rs": {
+          "pristine": "94ecc23fb711e38ba674772cec54beee820d5cdafdc14de3bcfe101bf7ab984a"
+        },
+        "src/subscription.rs": {
+          "pristine": "5c5ed44c12bd0ed777ae5f22a583602258c3455882c222a68f03d53deb2ffb40"
+        },
+        "src/svg_renderer.rs": {
+          "pristine": "4f002bcfa1be479e77665c6144629ab95a932e55e52d29142e46f31949e958ca"
+        },
+        "src/tab_stop.rs": {
+          "pristine": "0c14aec0196ad632601015e166dfcd3df72228292646120bbc3857c3631cd680"
+        },
+        "src/taffy.rs": {
+          "pristine": "48a3e432b8a28aaacca2ade807e3f69a80dec8eed9bc1e0e36be04edcfeb4f24"
+        },
+        "src/test.rs": {
+          "pristine": "205f9f481fe843470dca43972853f4d64b23ddd03ee9b26eebbf2a2508a9c65f"
+        },
+        "src/text_system.rs": {
+          "pristine": "25f479208bf39e0840f9f7f67d33f6370b991459c8b900f2c4faeece08ebffb0"
+        },
+        "src/text_system/font_fallbacks.rs": {
+          "pristine": "8451a6f069fe78c76da11377ee17b01aabd3c35aaa494fb329f2ae5a5bf9736f"
+        },
+        "src/text_system/font_features.rs": {
+          "pristine": "85f901df313e3b8379e65b70a0e69e5dfc7d8280a761e568d1f4293edc4c4834"
+        },
+        "src/text_system/line.rs": {
+          "pristine": "38fffbc084c92dac1834a207acdfca73b37ccde81b81f366303f6f10aece1029"
+        },
+        "src/text_system/line_layout.rs": {
+          "pristine": "76589c9dff94185fd52ead6966c1d2cb659a5a0ab943b6f79b5c2326a02b6d8e"
+        },
+        "src/text_system/line_wrapper.rs": {
+          "pristine": "8912c5d16dc00bbcc1f19f56c2f2f4e3b826aa244b4f7c04c62a3934b22f7c4f"
+        },
+        "src/util.rs": {
+          "pristine": "04397f667bf5d890cce690b96441cd5b8f5eb0a5dd2942ce27b0314be38fa636"
+        },
+        "src/view.rs": {
+          "pristine": "8b0449debb085f441119f7061e505d17f8e3d97809f2a4b1128eef0be879a110",
+          "patched": "aecd8353e4bfeccb04968f044b6e23a3985d55d4e85dfe779417c04f258b7f38"
+        },
+        "src/window.rs": {
+          "pristine": "9f4891f1e9c323d8d14a0624ce86c436cb9e623a52e8300a9b67ec0119f4aaa5",
+          "patched": "ff3ce0881a516e2fd93e151ebdcbd8980b465ff4a4d37bb806dcc727964909d3"
+        },
+        "src/window/a11y.rs": {
+          "pristine": "1579b5772038313635feda4ad5c32a46f5bd843396268c8b573d68e7c57488b5"
+        },
+        "src/window/a11y/debug.rs": {
+          "pristine": "2055ed9e63900a601a973191ff82ebbd91557178036826a4d2c04b09f5cf4dc2"
+        },
+        "src/window/prompts.rs": {
+          "pristine": "0d58ec14e8139af53b50f4ad67690f01959ed59ffafc4adb2cf522f3f6197164"
+        },
+        "tests/action_macros.rs": {
+          "pristine": "47b69024f403feb6cb63c9990a6993b8582856146f5a6ae16984714321956a84"
+        }
+      }
+    },
+    {
+      "name": "gpui-pre-windows",
+      "version": "0.3.12",
+      "crateSha256": "7201762420222d5b5ce5bdf0056996199212a3349bfb2457a3a0238c688681f3",
+      "fileCount": 28,
+      "files": {
+        "Cargo.lock": {
+          "pristine": "bc91c4d7ab70240e95d4d42243fb3a7a5cf021b919daa2ef11f2b9d04e858918"
+        },
+        "Cargo.toml": {
+          "pristine": "487f6fb8650782588e18ea6ca3f5dd704fc9e7d54a6a4e0cce19ca4d40769d66",
+          "patched": "320f944e8943534e5115e3077be55621c8592b47d4a28f4421eb8c971cddebc9"
+        },
+        "Cargo.toml.orig": {
+          "pristine": "de95bc2cbb34ec3b061d0f1ac300e6484a72db5f56e945d8c8589c6c4c12f9b2"
+        },
+        "LICENSE-APACHE": {
+          "pristine": "752daf2fb234ca4a1fa372c073fe127f44b7b90fd2529ae44273a64f9d53da7a"
+        },
+        "build.rs": {
+          "pristine": "11d433546230b6b4dbb98b0532c3428a6157f480b160e18e52ac18b8f6a5702c"
+        },
+        "src/alpha_correction.hlsl": {
+          "pristine": "d37b106f1266b40a0e17478455dfaac1205214f597e23fbd0a26455c49806bf4"
+        },
+        "src/clipboard.rs": {
+          "pristine": "eb68368598663c85916328d03582435d923e2b6eeae87a7a365a386848b87bf9"
+        },
+        "src/destination_list.rs": {
+          "pristine": "2f9bfdb5e7fdfdb2f72e4e150683677538b38dc4087390e916df765fab46a6e4"
+        },
+        "src/dialog.rs": {
+          "pristine": "94f35e514b4f42ef96aa0a66934193a33534bd1536cc526e2be3547c745adb41"
+        },
+        "src/direct_manipulation.rs": {
+          "pristine": "df30e9866c51ed03643fbe9c422837298e8fd5741b2f1b005f575505ae4e4acd"
+        },
+        "src/direct_write.rs": {
+          "pristine": "ecac3afb76ab93fef713464cca43ef4326e4674f717cf0c2fb50427075e175e9",
+          "patched": "d92d158b22700d1ad71cc0ab3256af132780e3309d0707000ffec52ea6533515"
+        },
+        "src/directx_atlas.rs": {
+          "pristine": "eff897707e3b8b4e549cd247725a6cee9c14b6a8188e32d32ad6360d693ce455"
+        },
+        "src/directx_devices.rs": {
+          "pristine": "83372170f6225db45033473d118fc43708942ec9687467de09e2b5215c835cf1"
+        },
+        "src/directx_renderer.rs": {
+          "pristine": "d38ea8338ba50d36f0f362204e25fb52c52baf15b3d8c12ce08ba37378534690"
+        },
+        "src/dispatcher.rs": {
+          "pristine": "a24daa0105ceadc2a4d50f0d1afab5a4af441a6a1254412d9811a04095f8cdd4",
+          "patched": "1fc74c6c6f7dd97c276cc552d6ffe591adf92e7e3e8bc556392ffe169c1225cc"
+        },
+        "src/display.rs": {
+          "pristine": "466c0c2a4e3e9b001f26681f9f992d7dcc4a930954749942b980f228c5c0b83f"
+        },
+        "src/events.rs": {
+          "pristine": "110f57879a626d2f09db307824b6cb47ad37765d873ca9203154eceb60190dfd",
+          "patched": "ffa11f2c076d3225da8869bd8af0ac52394150a696eedc48c30f1b5b78f471a8"
+        },
+        "src/gpui_windows.rs": {
+          "pristine": "75343c98433a942fa1f4a700592e11361edb9a236a5523fd9a6327523b0c9b6a",
+          "patched": "c5941f9971d72436fe482fe9bf7798294ad952c32b4cbe27c390b5714c8b3449"
+        },
+        "src/keyboard.rs": {
+          "pristine": "4e373ce1a3f23b6527b1abb3051b59c96d5cc2b0f777d4d4097dd27dd1673516"
+        },
+        "src/platform.rs": {
+          "pristine": "2249e81cbdd101f26cafa43aa03fdaaa5d52dbf819d100f1592c472e5c2f39d0",
+          "patched": "c859f33f9832730a446d7b4f3256463c3573f56e7e8450b4268b2809e0c43135"
+        },
+        "src/shaders.hlsl": {
+          "pristine": "16045fea900725fcd9cc349266207078c7fe774507d38ed0b5832a320c7c55c5"
+        },
+        "src/system_notifications.rs": {
+          "pristine": "d0159dbf6fd10622a5b106806ea2f57b3fe983eb6e2fc8635ab38bdf6529879d"
+        },
+        "src/system_settings.rs": {
+          "pristine": "a9d22571c2405f610d44b85d86fbcf0356f7cc6aeeffad269a534b42eeffbdd9"
+        },
+        "src/util.rs": {
+          "pristine": "e9bdd79c80149f7d60d2a35f4e86398343762a6c2549fd67de1de4de9ab65147"
+        },
+        "src/vsync.rs": {
+          "pristine": "01dd8a23fdf57877b34ca674e7d17b2a98bf2e578d2250b9c04efd23f3163cde"
+        },
+        "src/vsync_park.rs": {
+          "pristine": null,
+          "patched": "17b6c5f15e71c11ba9071145dd3669e9a920f81669ee187898147db3c1eb6665"
+        },
+        "src/window.rs": {
+          "pristine": "f57b35718272a6feb67a49fd7a044eea3785605ceb6bcefbd7fc5fa54c649ca9",
+          "patched": "fe2e17051932ae32cf0c1b73dc662d6560474da3c58c6ebe18a0868ce73a6576"
+        },
+        "src/wrapper.rs": {
+          "pristine": "a17bfb94697904d650a0db4007880262256d06bf96cb00af387e73fde7536c8b"
+        }
+      }
+    }
+  ],
+  "hunks": [
+    {
+      "id": "H1",
+      "crate": "gpui-pre",
+      "file": "Cargo.toml",
+      "kind": "replace",
+      "old": "wayland = []\nwindows-manifest = [\"dep:embed-resource\"]\nx11 = [\"scap?/x11\"]\n",
+      "new": "wayland = []\nwindows-manifest = []\nx11 = [\"scap?/x11\"]\n"
+    },
+    {
+      "id": "H1",
+      "crate": "gpui-pre",
+      "file": "build.rs",
+      "kind": "replace",
+      "old": "\n    if target_os == \"windows\" {\n        #[cfg(feature = \"windows-manifest\")]\n        embed_resource();\n    }\n}\n\n#[cfg(feature = \"windows-manifest\")]\nfn embed_resource() {\n",
+      "new": "\n    // Patched for Sill: the application embeds its own manifest (`sill.manifest`, which carries\n    // GPUI's DPI settings), and a second one from here fails the link with LNK1123.\n    let _ = target_os;\n}\n\n#[cfg(any())]\nfn embed_resource() {\n"
+    },
+    {
+      "id": "H2",
+      "crate": "gpui-pre-windows",
+      "file": "Cargo.toml",
+      "kind": "replace",
+      "old": "    \"Win32_System_Performance\",\n    \"Win32_System_StationsAndDesktops\",\n",
+      "new": "    \"Win32_System_Performance\",\n    \"Win32_System_RemoteDesktop\",\n    \"Win32_System_StationsAndDesktops\",\n"
+    },
+    {
+      "id": "H2",
+      "crate": "gpui-pre-windows",
+      "file": "src/dispatcher.rs",
+      "kind": "replace",
+      "old": "    fn dispatch_on_threadpool(&self, priority: TP_CALLBACK_PRIORITY, runnable: RunnableVariant) {\n        let environ = TP_CALLBACK_ENVIRON_V3 {\n",
+      "new": "    fn dispatch_on_threadpool(&self, priority: TP_CALLBACK_PRIORITY, runnable: RunnableVariant) {\n        crate::vsync_park::note(crate::vsync_park::Event::PoolTask);\n        let environ = TP_CALLBACK_ENVIRON_V3 {\n"
+    },
+    {
+      "id": "H2",
+      "crate": "gpui-pre-windows",
+      "file": "src/dispatcher.rs",
+      "kind": "replace",
+      "old": "    fn dispatch_on_threadpool_after(&self, runnable: RunnableVariant, duration: Duration) {\n        let context = runnable.into_raw().as_ptr() as *mut c_void;\n",
+      "new": "    fn dispatch_on_threadpool_after(&self, runnable: RunnableVariant, duration: Duration) {\n        crate::vsync_park::note(crate::vsync_park::Event::Timer);\n        let context = runnable.into_raw().as_ptr() as *mut c_void;\n"
+    },
+    {
+      "id": "H2",
+      "crate": "gpui-pre-windows",
+      "file": "src/dispatcher.rs",
+      "kind": "replace",
+      "old": "    fn dispatch_on_main_thread(&self, runnable: RunnableVariant, priority: Priority) {\n        match self.main_sender.send(priority, runnable) {\n",
+      "new": "    fn dispatch_on_main_thread(&self, runnable: RunnableVariant, priority: Priority) {\n        crate::vsync_park::note(crate::vsync_park::Event::MainPost);\n        match self.main_sender.send(priority, runnable) {\n"
+    },
+    {
+      "id": "H2",
+      "crate": "gpui-pre-windows",
+      "file": "src/events.rs",
+      "kind": "replace",
+      "old": "    ) -> LRESULT {\n        let handled = match msg {\n",
+      "new": "    ) -> LRESULT {\n        // H2: every message that asks for a frame goes through one table\n        // (`vsync_park::window_route`): `WM_SHOWWINDOW`, a show by `SetWindowPos(SWP_SHOWWINDOW)`\n        // or `SetWindowPlacement` (no `WM_SHOWWINDOW`), a restore or maximise, a DPI change and\n        // pointer input. Observes only: the message is still handled below.\n        let swp_flags = if msg == WM_WINDOWPOSCHANGED {\n            unsafe { (*(lparam.0 as *const WINDOWPOS)).flags.0 }\n        } else {\n            0\n        };\n        if let Some(cause) = crate::vsync_park::window_route(msg, wparam.0, swp_flags) {\n            self.state.request_frame(cause);\n        }\n        let handled = match msg {\n"
+    },
+    {
+      "id": "H2",
+      "crate": "gpui-pre-windows",
+      "file": "src/events.rs",
+      "kind": "replace",
+      "old": "                .store(true, std::sync::atomic::Ordering::Release);\n        }\n",
+      "new": "                .store(true, std::sync::atomic::Ordering::Release);\n            // The vsync thread may be parked: it has to look at the flag.\n            crate::vsync_park::count(crate::vsync_park::Cause::InvalidateDevices);\n            self.state.vsync_waker.wake();\n        }\n"
+    },
+    {
+      "id": "H2",
+      "crate": "gpui-pre-windows",
+      "file": "src/events.rs",
+      "kind": "replace",
+      "old": "        if wparam.0 == 1 {\n            self.draw_window(handle, false);\n",
+      "new": "        if wparam.0 == 1 {\n            // The frame was asked for by `vsync_park::window_route` before this handler ran.\n            self.draw_window(handle, false);\n"
+    },
+    {
+      "id": "H2",
+      "crate": "gpui-pre-windows",
+      "file": "src/events.rs",
+      "kind": "replace",
+      "old": "            // `begin_vsync_thread`), so the deferred frame still gets drawn,\n            // at most one vsync late.\n            unsafe { ValidateRect(Some(handle), None).ok().log_err() };\n",
+      "new": "            // `begin_vsync_thread`), so the deferred frame still gets drawn,\n            // at most one vsync late. (The vsync thread now invalidates only windows that\n            // asked for a frame, so this deferral asks again.)\n            self.state\n                .request_frame(crate::vsync_park::Cause::DrawDeferred);\n            unsafe { ValidateRect(Some(handle), None).ok().log_err() };\n"
+    },
+    {
+      "id": "H2",
+      "crate": "gpui-pre-windows",
+      "file": "src/gpui_windows.rs",
+      "kind": "replace",
+      "old": "mod vsync;\nmod window;\n",
+      "new": "mod vsync;\nmod vsync_park;\nmod window;\n"
+    },
+    {
+      "id": "H2",
+      "crate": "gpui-pre-windows",
+      "file": "src/platform.rs",
+      "kind": "replace",
+      "old": "    frame_signal: Arc<PlatformFrameSignal>,\n}\n",
+      "new": "    frame_signal: Arc<PlatformFrameSignal>,\n    /// Set by the window (through `frame_waker`, `schedule_frame` and the show routes) when it\n    /// wants a frame; the `VSyncProvider` thread clears it when it asks for one.\n    frame_demand: Arc<AtomicBool>,\n    /// The same wake event every window of this platform holds (H2).\n    vsync_waker: VsyncWaker,\n}\n"
+    },
+    {
+      "id": "H2",
+      "crate": "gpui-pre-windows",
+      "file": "src/platform.rs",
+      "kind": "replace",
+      "old": "        self.handle.as_raw()\n    }\n}\n\n",
+      "new": "        self.handle.as_raw()\n    }\n\n    /// Shown, not minimised, the session unlocked and the display on, so a frame request can\n    /// be consumed (H2, `vsync_park::drawable`).\n    fn is_drawable(&self) -> bool {\n        let hidden = crate::vsync_park::SYSTEM_HIDDEN.load(Ordering::Acquire);\n        unsafe {\n            crate::vsync_park::drawable(\n                IsWindowVisible(self.as_raw()).as_bool(),\n                IsIconic(self.as_raw()).as_bool(),\n                hidden,\n            )\n        }\n    }\n\n    /// Asks this window for a frame from outside the window (a platform message, H2).\n    fn request_frame(&self) {\n        self.frame_demand.store(true, Ordering::Release);\n        self.vsync_waker.wake();\n    }\n}\n\n"
+    },
+    {
+      "id": "H2",
+      "crate": "gpui-pre-windows",
+      "file": "src/platform.rs",
+      "kind": "replace",
+      "old": "    invalidate_devices: Arc<AtomicBool>,\n    handle: HWND,\n    suspend_resume_notification: RefCell<Option<HPOWERNOTIFY>>,\n    power_saving_notification: RefCell<Option<HPOWERNOTIFY>>,\n    disable_direct_composition: bool,\n",
+      "new": "    invalidate_devices: Arc<AtomicBool>,\n    /// The `VSyncProvider` thread, parked while no window is visible; a window being shown\n    /// unparks it.\n    vsync_waker: VsyncWaker,\n    handle: HWND,\n    suspend_resume_notification: RefCell<Option<HPOWERNOTIFY>>,\n    power_saving_notification: RefCell<Option<HPOWERNOTIFY>>,\n    /// H2: the console display state, so display off counts as not visible.\n    display_state_notification: Option<HPOWERNOTIFY>,\n    /// H2: whether `WTSRegisterSessionNotification` succeeded, so lock counts as not visible.\n    session_notification: bool,\n    disable_direct_composition: bool,\n"
+    },
+    {
+      "id": "H2",
+      "crate": "gpui-pre-windows",
+      "file": "src/platform.rs",
+      "kind": "replace",
+      "old": "        let handle = result?;\n\n",
+      "new": "        let handle = result?;\n        // H2: the session lock and the console display state count as not visible, so the\n        // platform window hears both (`vsync_park::platform_route`). Registering the display\n        // state sends its current value at once.\n        let display_state_notification = unsafe {\n            RegisterPowerSettingNotification(\n                HANDLE(handle.0),\n                &windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE,\n                DEVICE_NOTIFY_WINDOW_HANDLE,\n            )\n            .log_err()\n        };\n        let session_notification = unsafe {\n            windows::Win32::System::RemoteDesktop::WTSRegisterSessionNotification(\n                handle,\n                windows::Win32::System::RemoteDesktop::NOTIFY_FOR_THIS_SESSION,\n            )\n        }\n        .log_err()\n        .is_some();\n\n"
+    },
+    {
+      "id": "H2",
+      "crate": "gpui-pre-windows",
+      "file": "src/platform.rs",
+      "kind": "replace",
+      "old": "            power_saving_notification: RefCell::new(None),\n            disable_direct_composition,\n",
+      "new": "            power_saving_notification: RefCell::new(None),\n            display_state_notification,\n            session_notification,\n            disable_direct_composition,\n"
+    },
+    {
+      "id": "H2",
+      "crate": "gpui-pre-windows",
+      "file": "src/platform.rs",
+      "kind": "replace",
+      "old": "            invalidate_devices: Arc::new(AtomicBool::new(false)),\n            app_identity: RefCell::new(None),\n",
+      "new": "            invalidate_devices: Arc::new(AtomicBool::new(false)),\n            vsync_waker: VsyncWaker::default(),\n            app_identity: RefCell::new(None),\n"
+    },
+    {
+      "id": "H2",
+      "crate": "gpui-pre-windows",
+      "file": "src/platform.rs",
+      "kind": "replace",
+      "old": "            invalidate_devices: self.invalidate_devices.clone(),\n            draw_coordinator: self.inner.state.draw_coordinator.clone(),\n",
+      "new": "            invalidate_devices: self.invalidate_devices.clone(),\n            vsync_waker: self.vsync_waker.clone(),\n            draw_coordinator: self.inner.state.draw_coordinator.clone(),\n"
+    },
+    {
+      "id": "H2",
+      "crate": "gpui-pre-windows",
+      "file": "src/platform.rs",
+      "kind": "replace",
+      "old": "            // next vsync, and drops its reference to the devices then.\n            stop.store(true, Ordering::Release);\n        }\n        self.inner.state.directx_devices.borrow_mut().take();\n",
+      "new": "            // next vsync, and drops its reference to the devices then.\n            stop.store(true, Ordering::Release);\n            // A parked thread would never see the flag.\n            crate::vsync_park::count(crate::vsync_park::Cause::Stop);\n            self.vsync_waker.wake();\n        }\n        self.inner.state.directx_devices.borrow_mut().take();\n"
+    },
+    {
+      "id": "H2",
+      "crate": "gpui-pre-windows",
+      "file": "src/platform.rs",
+      "kind": "replace",
+      "old": "        *self.vsync_stop.borrow_mut() = Some(stop.clone());\n        let mut directx_device = directx_devices;\n        let platform_window: SafeHwnd = self.handle.into();\n",
+      "new": "        *self.vsync_stop.borrow_mut() = Some(stop.clone());\n        let directx_device = directx_devices;\n        let platform_window: SafeHwnd = self.handle.into();\n"
+    },
+    {
+      "id": "H2",
+      "crate": "gpui-pre-windows",
+      "file": "src/platform.rs",
+      "kind": "replace",
+      "old": "        let invalidate_devices = self.invalidate_devices.clone();\n\n",
+      "new": "        let invalidate_devices = self.invalidate_devices.clone();\n        let vsync_waker = self.vsync_waker.clone();\n\n"
+    },
+    {
+      "id": "H2",
+      "crate": "gpui-pre-windows",
+      "file": "src/platform.rs",
+      "kind": "replace",
+      "old": "\nfn encode_restart_arguments(arguments: &[OsString]) -> OsString {\n",
+      "new": "\n/// H2: what the `VSyncProvider` thread owns, behind `vsync_park::Host` so the loop itself is\n/// `vsync_park::run` and is tested without a GPU.\nstruct VsyncHost {\n    stop: Arc<AtomicBool>,\n    all_windows: std::sync::Weak<RwLock<SmallVec<[TrackedWindow; 4]>>>,\n    invalidate_devices: Arc<AtomicBool>,\n    vsync_waker: VsyncWaker,\n    vsync_provider: VSyncProvider,\n    removed: Option<DeviceRemovedEvent>,\n    directx_device: DirectXDevices,\n    platform_window: SafeHwnd,\n    validation_number: usize,\n    last_dispatch: std::time::Instant,\n    vblank_source: Option<FrameRequestSource>,\n}\n\nimpl crate::vsync_park::Host for VsyncHost {\n    fn stopped(&self) -> bool {\n        self.stop.load(Ordering::Acquire)\n    }\n\n    fn windows(&self) -> Option<Vec<(bool, bool)>> {\n        let windows = self.all_windows.upgrade()?;\n        let windows = windows.read();\n        Some(\n            windows\n                .iter()\n                .map(|w| (w.is_drawable(), w.frame_demand.load(Ordering::Acquire)))\n                .collect(),\n        )\n    }\n\n    fn since_last_dispatch(&self) -> std::time::Duration {\n        self.last_dispatch.elapsed()\n    }\n\n    fn wait_vblank(&mut self) {\n        self.vblank_source = Some(self.vsync_provider.wait_for_vsync());\n    }\n\n    fn park(&mut self) -> crate::vsync_park::Woke {\n        if self.vsync_waker.wait(self.removed.as_ref().map(|r| r.event)) {\n            crate::vsync_park::Woke::DeviceRemoved\n        } else {\n            crate::vsync_park::Woke::Event\n        }\n    }\n\n    fn device_lost(&mut self) -> bool {\n        check_device_lost(&self.directx_device.device)\n            || self.invalidate_devices.fetch_and(false, Ordering::Acquire)\n    }\n\n    fn recover(&mut self) {\n        drop(self.removed.take());\n        if let Err(err) = handle_gpu_device_lost(\n            &mut self.directx_device,\n            self.platform_window.as_raw(),\n            self.validation_number,\n            &self.all_windows,\n        ) {\n            panic!(\"Device lost: {err}\");\n        }\n        self.removed = DeviceRemovedEvent::register(&self.directx_device.device);\n    }\n\n    fn dispatch(&mut self, paced: bool) -> bool {\n        // Unpaced: the first demand after a rest is answered at once; the swap chain paces the\n        // present anyway. Paced: demand that follows a frame closely (an animation) waited for\n        // the vblank.\n        let signal_source = if paced {\n            self.vblank_source\n                .take()\n                .unwrap_or(FrameRequestSource::LocalSchedule)\n        } else {\n            FrameRequestSource::LocalSchedule\n        };\n        let signal_at = PlatformFrameSignal::capture(scheduler::Instant::now);\n        let Some(all_windows) = self.all_windows.upgrade() else {\n            return false;\n        };\n        self.last_dispatch = std::time::Instant::now();\n        for hwnd in all_windows.read().iter() {\n            unsafe {\n                if !hwnd.is_drawable() {\n                    // Hidden windows may not consume WM_PAINT until shown again.\n                    if signal_at.is_some() {\n                        hwnd.frame_signal.take();\n                    }\n                    continue;\n                }\n                // Only a window that asked for a frame is invalidated: an idle one costs the UI\n                // thread nothing.\n                if !hwnd.frame_demand.swap(false, Ordering::AcqRel) {\n                    continue;\n                }\n                if let Some(signal_at) = signal_at {\n                    hwnd.frame_signal.record(signal_at, signal_source);\n                }\n                crate::vsync_park::note(crate::vsync_park::Event::WindowInvalidated);\n                RedrawWindow(Some(hwnd.as_raw()), None, None, RDW_INVALIDATE)\n                    .ok()\n                    .log_err();\n            }\n        }\n        true\n    }\n}\n\n/// The auto-reset event that wakes the `VSyncProvider` thread: set by a window that wants a\n/// frame, by a window being shown, and by the two places that stop the thread.\n#[derive(Clone)]\npub(crate) struct VsyncWaker(Arc<WakeEvent>);\n\nstruct WakeEvent(HANDLE);\n\n// SAFETY: an event handle can be set and waited on from any thread.\nunsafe impl Send for WakeEvent {}\nunsafe impl Sync for WakeEvent {}\n\nimpl Drop for WakeEvent {\n    fn drop(&mut self) {\n        unsafe { CloseHandle(self.0).log_err() };\n    }\n}\n\nimpl Default for VsyncWaker {\n    fn default() -> Self {\n        use windows::Win32::System::Threading::CreateEventW;\n        let event = unsafe { CreateEventW(None, false, false, None) }\n            .expect(\"creating the vsync wake event\");\n        Self(Arc::new(WakeEvent(event)))\n    }\n}\n\nimpl VsyncWaker {\n    /// Sets the wake event. Cheap and safe to call from any thread, with or without a running\n    /// vsync thread (the event stays set until the next wait).\n    pub(crate) fn wake(&self) {\n        use windows::Win32::System::Threading::SetEvent;\n        unsafe { SetEvent(self.0.0).log_err() };\n    }\n\n    /// Blocks until the wake event or, when given, the device-removed event is set. Returns\n    /// whether it was the device-removed event.\n    fn wait(&self, device_removed: Option<HANDLE>) -> bool {\n        use windows::Win32::System::Threading::{INFINITE, WaitForMultipleObjects};\n        let events = [Some(self.0.0), device_removed];\n        let handles: SmallVec<[HANDLE; 2]> = events.into_iter().flatten().collect();\n        let result = unsafe { WaitForMultipleObjects(&handles, false, INFINITE) };\n        handles.len() == 2 && result.0 == WAIT_OBJECT_0.0 + 1\n    }\n}\n\n/// `ID3D11Device4::RegisterDeviceRemovedEvent`: the event is set when the device is removed,\n/// at once if it already is. A manual-reset event, so it stays set until the device is\n/// recovered and a new one registered.\nstruct DeviceRemovedEvent {\n    device: windows::Win32::Graphics::Direct3D11::ID3D11Device4,\n    cookie: u32,\n    event: HANDLE,\n}\n\nimpl DeviceRemovedEvent {\n    fn register(device: &ID3D11Device) -> Option<Self> {\n        use windows::Win32::Graphics::Direct3D11::ID3D11Device4;\n        use windows::Win32::System::Threading::CreateEventW;\n        let device: ID3D11Device4 = device.cast().log_err()?;\n        let event = unsafe { CreateEventW(None, true, false, None) }.log_err()?;\n        let cookie = match unsafe { device.RegisterDeviceRemovedEvent(event) } {\n            Ok(cookie) => cookie,\n            Err(err) => {\n                log::error!(\"RegisterDeviceRemovedEvent failed: {err}\");\n                unsafe { CloseHandle(event).log_err() };\n                return None;\n            }\n        };\n        Some(Self { device, cookie, event })\n    }\n}\n\nimpl Drop for DeviceRemovedEvent {\n    fn drop(&mut self) {\n        unsafe {\n            self.device.UnregisterDeviceRemoved(self.cookie);\n            CloseHandle(self.event).log_err();\n        }\n    }\n}\n\nfn encode_restart_arguments(arguments: &[OsString]) -> OsString {\n"
+    },
+    {
+      "id": "H2",
+      "crate": "gpui-pre-windows",
+      "file": "src/platform.rs",
+      "kind": "replace",
+      "old": "            frame_signal: window.state.frame_signal.clone(),\n        });\n\n",
+      "new": "            frame_signal: window.state.frame_signal.clone(),\n            frame_demand: window.state.frame_demand.clone(),\n            vsync_waker: self.vsync_waker.clone(),\n        });\n        // Created shown, it may never get `WM_SHOWWINDOW`; its first frame is wanted now.\n        window\n            .state\n            .request_frame(crate::vsync_park::Cause::Registration);\n\n"
+    },
+    {
+      "id": "H2",
+      "crate": "gpui-pre-windows",
+      "file": "src/platform.rs",
+      "kind": "replace",
+      "old": "    ) -> LRESULT {\n        let handled = match msg {\n",
+      "new": "    ) -> LRESULT {\n        self.route_vsync_wake(msg, wparam, lparam);\n        let handled = match msg {\n"
+    },
+    {
+      "id": "H2",
+      "crate": "gpui-pre-windows",
+      "file": "src/platform.rs",
+      "kind": "replace",
+      "old": "\n    fn handle_gpui_events(&self, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {\n",
+      "new": "\n    /// H2: resume, display change, session lock and unlock and the console display state ask\n    /// every window for a frame (the vsync thread may be parked) and update which of them make\n    /// windows count as not visible. Observes only: the message is still handled as before.\n    fn route_vsync_wake(&self, msg: u32, wparam: WPARAM, lparam: LPARAM) {\n        let display_state = if msg == WM_POWERBROADCAST && wparam.0 as u32 == PBT_POWERSETTINGCHANGE\n        {\n            unsafe { console_display_state(lparam) }\n        } else {\n            None\n        };\n        let hidden = crate::vsync_park::SYSTEM_HIDDEN.load(Ordering::Acquire);\n        let (cause, hidden) =\n            crate::vsync_park::platform_route(msg, wparam.0, display_state, hidden);\n        crate::vsync_park::SYSTEM_HIDDEN.store(hidden, Ordering::Release);\n        let Some(cause) = cause else {\n            return;\n        };\n        crate::vsync_park::count(cause);\n        if let Some(windows) = self.raw_window_handles.upgrade() {\n            for window in windows.read().iter() {\n                window.request_frame();\n            }\n        }\n    }\n\n    fn handle_gpui_events(&self, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {\n"
+    },
+    {
+      "id": "H2",
+      "crate": "gpui-pre-windows",
+      "file": "src/platform.rs",
+      "kind": "replace",
+      "old": "        const MAIN_TASK_TIMEOUT: u128 = 10;\n\n",
+      "new": "        const MAIN_TASK_TIMEOUT: u128 = 10;\n        crate::vsync_park::note(crate::vsync_park::Event::MainTaskRun);\n\n"
+    },
+    {
+      "id": "H2",
+      "crate": "gpui-pre-windows",
+      "file": "src/platform.rs",
+      "kind": "replace",
+      "old": "\nunsafe fn power_saving_status(lparam: LPARAM) -> Option<bool> {\n",
+      "new": "\n/// H2: the console display state (0 off, 1 on, 2 dimmed) a `PBT_POWERSETTINGCHANGE` carries,\n/// or `None` when the setting is another one.\nunsafe fn console_display_state(lparam: LPARAM) -> Option<u32> {\n    let setting = unsafe { (lparam.0 as *const POWERBROADCAST_SETTING).as_ref()? };\n    if setting.PowerSetting != windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE\n        || setting.DataLength != 4\n    {\n        return None;\n    }\n    Some(unsafe {\n        std::ptr::addr_of!(setting.Data)\n            .cast::<u32>()\n            .read_unaligned()\n    })\n}\n\nunsafe fn power_saving_status(lparam: LPARAM) -> Option<bool> {\n"
+    },
+    {
+      "id": "H2",
+      "crate": "gpui-pre-windows",
+      "file": "src/platform.rs",
+      "kind": "replace",
+      "old": "            stop.store(true, Ordering::Release);\n        }\n        unsafe {\n            if let Some(notification) = self.suspend_resume_notification.borrow_mut().take() {\n",
+      "new": "            stop.store(true, Ordering::Release);\n            crate::vsync_park::count(crate::vsync_park::Cause::Stop);\n            self.vsync_waker.wake();\n        }\n        unsafe {\n            if let Some(notification) = self.display_state_notification {\n                UnregisterPowerSettingNotification(notification).log_err();\n            }\n            if self.session_notification {\n                windows::Win32::System::RemoteDesktop::WTSUnRegisterSessionNotification(\n                    self.handle,\n                )\n                .log_err();\n            }\n            if let Some(notification) = self.suspend_resume_notification.borrow_mut().take() {\n"
+    },
+    {
+      "id": "H2",
+      "crate": "gpui-pre-windows",
+      "file": "src/platform.rs",
+      "kind": "replace",
+      "old": "    pub(crate) invalidate_devices: Arc<AtomicBool>,\n    /// Shared with [`WindowsPlatformState::draw_coordinator`] and every other window.\n",
+      "new": "    pub(crate) invalidate_devices: Arc<AtomicBool>,\n    pub(crate) vsync_waker: VsyncWaker,\n    /// Shared with [`WindowsPlatformState::draw_coordinator`] and every other window.\n"
+    },
+    {
+      "id": "H2",
+      "crate": "gpui-pre-windows",
+      "file": "src/vsync_park.rs",
+      "kind": "add",
+      "content": "// Modified for Sill (H2): new file. The `VSyncProvider` park decision, the messages that ask for\n// a frame, and the always-compiled wake counters. Standard library only, so Sill's test\n// `crates/sill-native/tests/vsync_park.rs` includes this file by `#[path]` and runs it without\n// GPUI. Pristine and patched hashes are in vendor/gpui.json.\n#![allow(dead_code)]\n\nuse std::sync::atomic::{AtomicU8, AtomicU64, Ordering};\nuse std::time::Duration;\n\n/// Demand arriving this long after the last frame request is answered at once, not at the next\n/// vblank: the first `DwmFlush` after a rest returns early, and waiting for it cost a whole\n/// interval (9 ms key to frame instead of 3.6 ms when measured).\npub(crate) const IMMEDIATE_AFTER_REST: Duration = Duration::from_millis(25);\n\n/// Win32 message and flag numbers, written out so this file needs no `windows` crate. Sill's\n/// test compares each one with the `windows` crate's constant.\npub(crate) mod msg {\n    pub const WM_SIZE: u32 = 0x0005;\n    pub const WM_SHOWWINDOW: u32 = 0x0018;\n    pub const WM_WINDOWPOSCHANGED: u32 = 0x0047;\n    pub const WM_DISPLAYCHANGE: u32 = 0x007E;\n    pub const WM_MOUSEFIRST: u32 = 0x0200;\n    pub const WM_MOUSELAST: u32 = 0x020E;\n    pub const WM_POWERBROADCAST: u32 = 0x0218;\n    pub const WM_POINTERUPDATE: u32 = 0x0245;\n    pub const WM_POINTERUP: u32 = 0x0247;\n    pub const WM_WTSSESSION_CHANGE: u32 = 0x02B1;\n    pub const WM_DPICHANGED: u32 = 0x02E0;\n    pub const SIZE_RESTORED: usize = 0;\n    pub const SIZE_MAXIMIZED: usize = 2;\n    pub const SWP_SHOWWINDOW: u32 = 0x0040;\n    pub const PBT_APMRESUMESUSPEND: usize = 0x0007;\n    pub const PBT_APMRESUMEAUTOMATIC: usize = 0x0012;\n    pub const PBT_POWERSETTINGCHANGE: usize = 0x8013;\n    pub const WTS_SESSION_LOCK: usize = 0x7;\n    pub const WTS_SESSION_UNLOCK: usize = 0x8;\n}\n\n/// Why a frame was asked for, or why the thread was woken. Each has a counter.\n#[derive(Clone, Copy, Debug, PartialEq, Eq)]\npub(crate) enum Cause {\n    Registration = 0,\n    ShowWindow,\n    ShownByPosition,\n    SizeRestored,\n    DpiChanged,\n    Pointer,\n    Resume,\n    DisplayChange,\n    SessionChange,\n    DisplayState,\n    InvalidateDevices,\n    DrawDeferred,\n    FrameWaker,\n    ScheduleFrame,\n    Stop,\n}\n\nconst CAUSE_NAMES: [&str; 15] = [\n    \"request:registration\",\n    \"request:show-window\",\n    \"request:shown-by-position\",\n    \"request:size-restored\",\n    \"request:dpi-changed\",\n    \"request:pointer\",\n    \"request:resume\",\n    \"request:display-change\",\n    \"request:session-change\",\n    \"request:display-state\",\n    \"request:invalidate-devices\",\n    \"request:draw-deferred\",\n    \"request:frame-waker\",\n    \"request:schedule-frame\",\n    \"request:stop\",\n];\n\n/// What the `VSyncProvider` thread and the main thread did, beside the requests above.\n#[derive(Clone, Copy, Debug, PartialEq, Eq)]\npub(crate) enum Event {\n    ThreadParked = 0,\n    ThreadWokeByEvent,\n    ThreadWokeByDeviceRemoved,\n    ThreadWaitedForVblank,\n    ThreadDispatched,\n    WindowInvalidated,\n    MainTaskRun,\n    MainPost,\n    Timer,\n    PoolTask,\n}\n\nconst EVENT_NAMES: [&str; 10] = [\n    \"thread:parked\",\n    \"thread:woke-by-event\",\n    \"thread:woke-by-device-removed\",\n    \"thread:waited-for-vblank\",\n    \"thread:dispatched\",\n    \"thread:window-invalidated\",\n    \"main:task-run\",\n    \"main:post\",\n    \"executor:timer\",\n    \"executor:pool-task\",\n];\n\nstatic CAUSE_COUNTS: [AtomicU64; 15] = [const { AtomicU64::new(0) }; 15];\nstatic EVENT_COUNTS: [AtomicU64; 10] = [const { AtomicU64::new(0) }; 10];\n\n/// Counts one request by its cause. Relaxed: the counters order nothing, they are read as totals.\npub(crate) fn count(cause: Cause) {\n    CAUSE_COUNTS[cause as usize].fetch_add(1, Ordering::Relaxed);\n}\n\n/// Counts one thread or executor event.\npub(crate) fn note(event: Event) {\n    EVENT_COUNTS[event as usize].fetch_add(1, Ordering::Relaxed);\n}\n\n/// Every counter by name, requests first, in a fixed order. Sill's idle-cost check takes two\n/// readings and compares them; nothing here resets.\npub fn wake_counts() -> Vec<(&'static str, u64)> {\n    let requests = CAUSE_NAMES\n        .iter()\n        .zip(CAUSE_COUNTS.iter())\n        .map(|(name, count)| (*name, count.load(Ordering::Relaxed)));\n    let events = EVENT_NAMES\n        .iter()\n        .zip(EVENT_COUNTS.iter())\n        .map(|(name, count)| (*name, count.load(Ordering::Relaxed)));\n    requests.chain(events).collect()\n}\n\n/// Bits of `SYSTEM_HIDDEN`: while either is set no window counts as drawable.\npub(crate) const LOCKED: u8 = 1;\npub(crate) const DISPLAY_OFF: u8 = 2;\n\n/// The session lock and the console display state, process wide because both are.\npub(crate) static SYSTEM_HIDDEN: AtomicU8 = AtomicU8::new(0);\n\n/// The route a window's own message takes: `Some(cause)` when it asks for a frame.\npub(crate) fn window_route(message: u32, wparam: usize, swp_flags: u32) -> Option<Cause> {\n    match message {\n        msg::WM_SHOWWINDOW if wparam == 1 => Some(Cause::ShowWindow),\n        msg::WM_WINDOWPOSCHANGED if swp_flags & msg::SWP_SHOWWINDOW != 0 => {\n            Some(Cause::ShownByPosition)\n        }\n        msg::WM_SIZE if wparam == msg::SIZE_RESTORED || wparam == msg::SIZE_MAXIMIZED => {\n            Some(Cause::SizeRestored)\n        }\n        msg::WM_DPICHANGED => Some(Cause::DpiChanged),\n        m if (msg::WM_MOUSEFIRST..=msg::WM_MOUSELAST).contains(&m)\n            || (msg::WM_POINTERUPDATE..=msg::WM_POINTERUP).contains(&m) =>\n        {\n            Some(Cause::Pointer)\n        }\n        _ => None,\n    }\n}\n\n/// The route a platform-window message takes: the cause when every window should be asked for\n/// a frame, and the value `SYSTEM_HIDDEN` holds after it. `display_state` is the console display\n/// state (0 off, 1 on, 2 dimmed) when the message is a `PBT_POWERSETTINGCHANGE` for it.\npub(crate) fn platform_route(\n    message: u32,\n    wparam: usize,\n    display_state: Option<u32>,\n    hidden: u8,\n) -> (Option<Cause>, u8) {\n    match message {\n        msg::WM_POWERBROADCAST\n            if wparam == msg::PBT_APMRESUMEAUTOMATIC || wparam == msg::PBT_APMRESUMESUSPEND =>\n        {\n            (Some(Cause::Resume), hidden)\n        }\n        msg::WM_POWERBROADCAST if wparam == msg::PBT_POWERSETTINGCHANGE => match display_state {\n            Some(0) => (Some(Cause::DisplayState), hidden | DISPLAY_OFF),\n            Some(_) => (Some(Cause::DisplayState), hidden & !DISPLAY_OFF),\n            None => (None, hidden),\n        },\n        msg::WM_DISPLAYCHANGE => (Some(Cause::DisplayChange), hidden),\n        msg::WM_WTSSESSION_CHANGE if wparam == msg::WTS_SESSION_LOCK => {\n            (Some(Cause::SessionChange), hidden | LOCKED)\n        }\n        msg::WM_WTSSESSION_CHANGE if wparam == msg::WTS_SESSION_UNLOCK => {\n            (Some(Cause::SessionChange), hidden & !LOCKED)\n        }\n        _ => (None, hidden),\n    }\n}\n\n/// Whether a window can consume a frame: shown, not minimised, the session unlocked and the\n/// display on.\npub(crate) fn drawable(visible: bool, iconic: bool, system_hidden: u8) -> bool {\n    system_hidden == 0 && visible && !iconic\n}\n\n/// Whether the thread parks: no drawable window wants a frame. Each item is\n/// `(drawable, demand)`.\npub(crate) fn should_park(windows: impl IntoIterator<Item = (bool, bool)>) -> bool {\n    !windows.into_iter().any(|(drawable, demand)| drawable && demand)\n}\n\n/// One turn of the loop, decided.\n#[derive(Clone, Copy, Debug, PartialEq, Eq)]\npub(crate) enum Step {\n    Stop,\n    DispatchNow,\n    WaitForVblank,\n    Park,\n}\n\npub(crate) fn step(stopped: bool, frame_wanted: bool, since_last_dispatch: Duration) -> Step {\n    if stopped {\n        Step::Stop\n    } else if !frame_wanted {\n        Step::Park\n    } else if since_last_dispatch > IMMEDIATE_AFTER_REST {\n        Step::DispatchNow\n    } else {\n        Step::WaitForVblank\n    }\n}\n\n/// What ended a park.\n#[derive(Clone, Copy, Debug, PartialEq, Eq)]\npub(crate) enum Woke {\n    Event,\n    DeviceRemoved,\n}\n\n/// The loop's view of the world, so the loop itself runs in a test with a fake.\npub(crate) trait Host {\n    /// The stop flag (the GPU detached or the platform dropped).\n    fn stopped(&self) -> bool;\n    /// Every tracked window as `(drawable, demand)`; `None` when the window list is gone.\n    fn windows(&self) -> Option<Vec<(bool, bool)>>;\n    fn since_last_dispatch(&self) -> Duration;\n    /// Blocks until the next vblank.\n    fn wait_vblank(&mut self);\n    /// Blocks until the wake event or the device-removed event is set.\n    fn park(&mut self) -> Woke;\n    /// The device-lost check and the invalidate flag (which it clears).\n    fn device_lost(&mut self) -> bool;\n    /// Recreates the devices and re-registers the device-removed event.\n    fn recover(&mut self);\n    /// Asks each drawable window that wants a frame for one, clearing its demand. `paced` is\n    /// whether a vblank was waited for. Returns false when the window list is gone.\n    fn dispatch(&mut self, paced: bool) -> bool;\n}\n\n/// The `VSyncProvider` loop. Parks while no drawable window wants a frame; an event set between\n/// the check and the park is kept by the event, so no wake is lost.\npub(crate) fn run(host: &mut impl Host) {\n    loop {\n        if host.stopped() {\n            break;\n        }\n        let Some(windows) = host.windows() else {\n            break;\n        };\n        let wanted = !should_park(windows);\n        let mut removed = false;\n        let paced = match step(false, wanted, host.since_last_dispatch()) {\n            Step::Stop => break,\n            Step::DispatchNow => Some(false),\n            Step::WaitForVblank => {\n                note(Event::ThreadWaitedForVblank);\n                host.wait_vblank();\n                Some(true)\n            }\n            Step::Park => {\n                note(Event::ThreadParked);\n                match host.park() {\n                    Woke::Event => note(Event::ThreadWokeByEvent),\n                    Woke::DeviceRemoved => {\n                        note(Event::ThreadWokeByDeviceRemoved);\n                        removed = true;\n                    }\n                }\n                None\n            }\n        };\n        if host.stopped() {\n            break;\n        }\n        if removed || host.device_lost() {\n            host.recover();\n        }\n        if let Some(paced) = paced {\n            note(Event::ThreadDispatched);\n            if !host.dispatch(paced) {\n                break;\n            }\n        }\n    }\n}\n"
+    },
+    {
+      "id": "H2",
+      "crate": "gpui-pre-windows",
+      "file": "src/window.rs",
+      "kind": "replace",
+      "old": "    pub frame_signal: Arc<PlatformFrameSignal>,\n    pub input_handler: Cell<Option<PlatformInputHandler>>,\n",
+      "new": "    pub frame_signal: Arc<PlatformFrameSignal>,\n    /// Whether this window wants a frame; read and cleared by the `VSyncProvider` thread.\n    pub(crate) frame_demand: Arc<AtomicBool>,\n    pub input_handler: Cell<Option<PlatformInputHandler>>,\n"
+    },
+    {
+      "id": "H2",
+      "crate": "gpui-pre-windows",
+      "file": "src/window.rs",
+      "kind": "replace",
+      "old": "    pub invalidate_devices: Arc<AtomicBool>,\n    /// Shared with [`WindowsPlatformState::draw_coordinator`] and every other window.\n",
+      "new": "    pub invalidate_devices: Arc<AtomicBool>,\n    /// Unparks the `VSyncProvider` thread when this window is shown.\n    pub(crate) vsync_waker: crate::platform::VsyncWaker,\n    /// Shared with [`WindowsPlatformState::draw_coordinator`] and every other window.\n"
+    },
+    {
+      "id": "H2",
+      "crate": "gpui-pre-windows",
+      "file": "src/window.rs",
+      "kind": "replace",
+      "old": "impl WindowsWindowState {\n    fn new(\n",
+      "new": "impl WindowsWindowState {\n    /// Asks the `VSyncProvider` thread for a frame for this window, counted by its cause. Always\n    /// sets the wake event (a flag left over from while the window was hidden must not hide a\n    /// new request).\n    pub(crate) fn request_frame(&self, cause: crate::vsync_park::Cause) {\n        crate::vsync_park::count(cause);\n        self.frame_demand\n            .store(true, std::sync::atomic::Ordering::Release);\n        self.vsync_waker.wake();\n    }\n\n    fn new(\n"
+    },
+    {
+      "id": "H2",
+      "crate": "gpui-pre-windows",
+      "file": "src/window.rs",
+      "kind": "replace",
+      "old": "        invalidate_devices: Arc<AtomicBool>,\n        draw_coordinator: Rc<DrawCoordinator>,\n",
+      "new": "        invalidate_devices: Arc<AtomicBool>,\n        vsync_waker: crate::platform::VsyncWaker,\n        draw_coordinator: Rc<DrawCoordinator>,\n"
+    },
+    {
+      "id": "H2",
+      "crate": "gpui-pre-windows",
+      "file": "src/window.rs",
+      "kind": "replace",
+      "old": "            frame_signal: Arc::new(PlatformFrameSignal::new()),\n            input_handler: Cell::new(input_handler),\n",
+      "new": "            frame_signal: Arc::new(PlatformFrameSignal::new()),\n            frame_demand: Arc::new(AtomicBool::new(false)),\n            input_handler: Cell::new(input_handler),\n"
+    },
+    {
+      "id": "H2",
+      "crate": "gpui-pre-windows",
+      "file": "src/window.rs",
+      "kind": "replace",
+      "old": "            hwnd,\n            invalidate_devices,\n            draw_coordinator,\n            direct_manipulation,\n",
+      "new": "            hwnd,\n            invalidate_devices,\n            vsync_waker,\n            draw_coordinator,\n            direct_manipulation,\n"
+    },
+    {
+      "id": "H2",
+      "crate": "gpui-pre-windows",
+      "file": "src/window.rs",
+      "kind": "replace",
+      "old": "            context.invalidate_devices.clone(),\n            context.draw_coordinator.clone(),\n",
+      "new": "            context.invalidate_devices.clone(),\n            context.vsync_waker.clone(),\n            context.draw_coordinator.clone(),\n"
+    },
+    {
+      "id": "H2",
+      "crate": "gpui-pre-windows",
+      "file": "src/window.rs",
+      "kind": "replace",
+      "old": "    invalidate_devices: Arc<AtomicBool>,\n    draw_coordinator: Rc<DrawCoordinator>,\n",
+      "new": "    invalidate_devices: Arc<AtomicBool>,\n    vsync_waker: crate::platform::VsyncWaker,\n    draw_coordinator: Rc<DrawCoordinator>,\n"
+    },
+    {
+      "id": "H2",
+      "crate": "gpui-pre-windows",
+      "file": "src/window.rs",
+      "kind": "replace",
+      "old": "            directx_devices,\n            invalidate_devices,\n            draw_coordinator,\n        } = creation_info;\n",
+      "new": "            directx_devices,\n            invalidate_devices,\n            vsync_waker,\n            draw_coordinator,\n        } = creation_info;\n"
+    },
+    {
+      "id": "H2",
+      "crate": "gpui-pre-windows",
+      "file": "src/window.rs",
+      "kind": "replace",
+      "old": "            directx_devices,\n            invalidate_devices,\n            draw_coordinator,\n            parent_hwnd,\n",
+      "new": "            directx_devices,\n            invalidate_devices,\n            vsync_waker,\n            draw_coordinator,\n            parent_hwnd,\n"
+    },
+    {
+      "id": "H2",
+      "crate": "gpui-pre-windows",
+      "file": "src/window.rs",
+      "kind": "replace",
+      "old": "        self.state.callbacks.request_frame.set(Some(callback));\n    }\n",
+      "new": "        self.state.callbacks.request_frame.set(Some(callback));\n    }\n\n    /// GPUI calls this when the window becomes dirty or wants a callback after the next frame.\n    fn frame_waker(&self) -> Option<Rc<dyn Fn()>> {\n        let demand = self.state.frame_demand.clone();\n        let waker = self.state.vsync_waker.clone();\n        Some(Rc::new(move || {\n            crate::vsync_park::count(crate::vsync_park::Cause::FrameWaker);\n            demand.store(true, std::sync::atomic::Ordering::Release);\n            waker.wake();\n        }))\n    }\n\n    /// GPUI calls this after a frame when more are needed (still dirty, callbacks pending) and\n    /// when it defers one for throttling.\n    fn schedule_frame(&self) {\n        self.state\n            .request_frame(crate::vsync_park::Cause::ScheduleFrame);\n    }\n"
+    },
+    {
+      "id": "H3",
+      "crate": "gpui-pre-windows",
+      "file": "src/platform.rs",
+      "kind": "replace",
+      "old": "            .spawn(move || {\n                let vsync_provider = VSyncProvider::new();\n                loop {\n                    let signal_source = vsync_provider.wait_for_vsync();\n                    let signal_at = PlatformFrameSignal::capture(scheduler::Instant::now);\n                    if stop.load(Ordering::Acquire) {\n                        break;\n                    }\n                    if check_device_lost(&directx_device.device)\n                        || invalidate_devices.fetch_and(false, Ordering::Acquire)\n                    {\n                        if let Err(err) = handle_gpu_device_lost(\n                            &mut directx_device,\n                            platform_window.as_raw(),\n                            validation_number,\n                            &all_windows,\n                        ) {\n                            panic!(\"Device lost: {err}\");\n                        }\n                    }\n                    let Some(all_windows) = all_windows.upgrade() else {\n                        break;\n                    };\n                    for hwnd in all_windows.read().iter() {\n                        unsafe {\n                            if let Some(signal_at) = signal_at {\n                                if IsWindowVisible(hwnd.as_raw()).as_bool()\n                                    && !IsIconic(hwnd.as_raw()).as_bool()\n                                {\n                                    hwnd.frame_signal.record(signal_at, signal_source);\n                                } else {\n                                    // Hidden windows may not consume WM_PAINT until shown again.\n                                    hwnd.frame_signal.take();\n                                }\n                            }\n                            RedrawWindow(Some(hwnd.as_raw()), None, None, RDW_INVALIDATE)\n                                .ok()\n                                .log_err();\n                        }\n                    }\n                }\n",
+      "new": "            .spawn(move || {\n                // H3: a panic on this thread aborts the process once the panic hook has run\n                // (the hook runs before unwinding starts), instead of leaving an app that\n                // never draws again and says nothing.\n                let body = std::panic::AssertUnwindSafe(move || {\n                    let mut host = VsyncHost {\n                        stop,\n                        all_windows,\n                        invalidate_devices,\n                        vsync_waker,\n                        vsync_provider: VSyncProvider::new(),\n                        removed: None,\n                        directx_device,\n                        platform_window,\n                        validation_number,\n                        last_dispatch: std::time::Instant::now()\n                            - crate::vsync_park::IMMEDIATE_AFTER_REST * 2,\n                        vblank_source: None,\n                    };\n                    host.removed = DeviceRemovedEvent::register(&host.directx_device.device);\n                    crate::vsync_park::run(&mut host);\n                });\n                if std::panic::catch_unwind(body).is_err() {\n                    std::process::abort();\n                }\n"
+    },
+    {
+      "id": "H4",
+      "crate": "gpui-pre-windows",
+      "file": "src/direct_write.rs",
+      "kind": "replace",
+      "old": "                        )?;\n                    components.builder.AddFontFile(&font_file)?;\n                },\n                Cow::Owned(data) => unsafe {\n",
+      "new": "                        )?;\n                    components.builder.AddFontFile(&font_file)?;\n                    add_weight_instances(components, &font_file).log_err();\n                },\n                Cow::Owned(data) => unsafe {\n"
+    },
+    {
+      "id": "H4",
+      "crate": "gpui-pre-windows",
+      "file": "src/direct_write.rs",
+      "kind": "replace",
+      "old": "                        )?;\n                    components.builder.AddFontFile(&font_file)?;\n                },\n            }\n",
+      "new": "                        )?;\n                    components.builder.AddFontFile(&font_file)?;\n                    add_weight_instances(components, &font_file).log_err();\n                },\n            }\n"
+    },
+    {
+      "id": "H4",
+      "crate": "gpui-pre-windows",
+      "file": "src/direct_write.rs",
+      "kind": "replace",
+      "old": "\nfn font_face_to_font(font_face: &IDWriteFontFace3, locale: &HSTRING) -> Option<Font> {\n",
+      "new": "\n/// H4 (Modified for Sill): the names, stretch and style of a font file's first face, read from\n/// a font set holding only that file.\nunsafe fn first_face_property(\n    set: &IDWriteFontSet,\n    id: DWRITE_FONT_PROPERTY_ID,\n) -> Option<(Vec<u16>, Vec<u16>)> {\n    let mut exists = BOOL(0);\n    let mut values = None;\n    unsafe { set.GetPropertyValues3(0, id, &mut exists, &mut values).ok()? };\n    let values = values.filter(|_| exists.as_bool())?;\n    let length = unsafe { values.GetStringLength(0).ok()? } as usize;\n    let mut text = vec![0u16; length + 1];\n    unsafe { values.GetString(0, &mut text).ok()? };\n    let locale_length = unsafe { values.GetLocaleNameLength(0).ok()? } as usize;\n    let mut locale = vec![0u16; locale_length + 1];\n    unsafe { values.GetLocaleName(0, &mut locale).ok()? };\n    Some((text, locale))\n}\n\n/// H4: a variable font file also gets one face at every multiple of 100 inside its `wght`\n/// range, carrying the file's own family names, stretch and style, so `GetMatchingFonts` and\n/// the text layout find a face at exactly the weight asked for. Without it a weight between two\n/// named instances resolves to the nearer one: Satoshi names 300, 400, 500, 700 and 900, and 600\n/// drew at 700 (probed 2026-11-17: 600 laid out 572.2 px wide, as 700; with this, 563.6 px, as\n/// `wght` 600 set on the layout).\nunsafe fn add_weight_instances(\n    components: &DirectWriteComponents,\n    font_file: &IDWriteFontFile,\n) -> Result<()> {\n    let Ok(factory) = components.factory.cast::<IDWriteFactory6>() else {\n        return Ok(());\n    };\n    let Ok(builder) = components.builder.cast::<IDWriteFontSetBuilder2>() else {\n        return Ok(());\n    };\n    let resource = unsafe { factory.CreateFontResource(font_file, 0)? };\n    let axis_count = unsafe { resource.GetFontAxisCount() } as usize;\n    let mut ranges = vec![DWRITE_FONT_AXIS_RANGE::default(); axis_count];\n    unsafe { resource.GetFontAxisRanges(&mut ranges)? };\n    let Some(weights) = ranges\n        .iter()\n        .find(|range| range.axisTag == DWRITE_FONT_AXIS_TAG_WEIGHT && range.minValue < range.maxValue)\n    else {\n        return Ok(());\n    };\n    let probe = unsafe { components.factory.CreateFontSetBuilder()? };\n    unsafe { probe.AddFontFile(font_file)? };\n    let set = unsafe { probe.CreateFontSet()? };\n    if unsafe { set.GetFontCount() } == 0 {\n        return Ok(());\n    }\n    let Some((family, family_locale)) = (unsafe {\n        first_face_property(&set, DWRITE_FONT_PROPERTY_ID_WEIGHT_STRETCH_STYLE_FAMILY_NAME)\n    }) else {\n        return Ok(());\n    };\n    let typographic = unsafe {\n        first_face_property(&set, DWRITE_FONT_PROPERTY_ID_TYPOGRAPHIC_FAMILY_NAME)\n    };\n    let stretch = unsafe { first_face_property(&set, DWRITE_FONT_PROPERTY_ID_STRETCH) };\n    let style = unsafe { first_face_property(&set, DWRITE_FONT_PROPERTY_ID_STYLE) };\n    let family_text = String::from_utf16_lossy(&family[..family.len() - 1]);\n    let mut weight = (weights.minValue / 100.0).ceil() * 100.0;\n    while weight <= weights.maxValue {\n        let weight_text: Vec<u16> = format!(\"{}\", weight as i32)\n            .encode_utf16()\n            .chain(Some(0))\n            .collect();\n        let full_name: Vec<u16> = format!(\"{family_text} {}\", weight as i32)\n            .encode_utf16()\n            .chain(Some(0))\n            .collect();\n        let mut properties = vec![\n            DWRITE_FONT_PROPERTY {\n                propertyId: DWRITE_FONT_PROPERTY_ID_WEIGHT_STRETCH_STYLE_FAMILY_NAME,\n                propertyValue: PCWSTR(family.as_ptr()),\n                localeName: PCWSTR(family_locale.as_ptr()),\n            },\n            DWRITE_FONT_PROPERTY {\n                propertyId: DWRITE_FONT_PROPERTY_ID_WEIGHT,\n                propertyValue: PCWSTR(weight_text.as_ptr()),\n                localeName: PCWSTR::null(),\n            },\n            DWRITE_FONT_PROPERTY {\n                propertyId: DWRITE_FONT_PROPERTY_ID_FULL_NAME,\n                propertyValue: PCWSTR(full_name.as_ptr()),\n                localeName: PCWSTR(family_locale.as_ptr()),\n            },\n        ];\n        for (id, value) in [\n            (DWRITE_FONT_PROPERTY_ID_TYPOGRAPHIC_FAMILY_NAME, &typographic),\n            (DWRITE_FONT_PROPERTY_ID_STRETCH, &stretch),\n            (DWRITE_FONT_PROPERTY_ID_STYLE, &style),\n        ] {\n            if let Some((text, locale)) = value {\n                properties.push(DWRITE_FONT_PROPERTY {\n                    propertyId: id,\n                    propertyValue: PCWSTR(text.as_ptr()),\n                    localeName: PCWSTR(locale.as_ptr()),\n                });\n            }\n        }\n        let axis = [DWRITE_FONT_AXIS_VALUE {\n            axisTag: DWRITE_FONT_AXIS_TAG_WEIGHT,\n            value: weight,\n        }];\n        unsafe {\n            builder.AddFont(\n                font_file,\n                0,\n                DWRITE_FONT_SIMULATIONS_NONE,\n                &axis,\n                &[],\n                &properties,\n            )?\n        };\n        weight += 100.0;\n    }\n    Ok(())\n}\n\nfn font_face_to_font(font_face: &IDWriteFontFace3, locale: &HSTRING) -> Option<Font> {\n"
+    },
+    {
+      "id": "H5",
+      "crate": "gpui-pre-windows",
+      "file": "src/direct_write.rs",
+      "kind": "replace",
+      "old": "    font_collection: IDWriteFontCollection1,\n}\n",
+      "new": "    font_collection: IDWriteFontCollection1,\n    /// H5: extra space after each character, in thousandths of an em, from the font's\n    /// `LETTER_SPACING_TAG` feature; 0 when it has none.\n    letter_spacing_milli_em: i32,\n}\n\n/// H5 (Modified for Sill): the feature tag that carries CSS `letter-spacing` to DirectWrite's\n/// character spacing. All capitals, so no registered OpenType feature can collide with it, and\n/// it never reaches the shaper (`apply_font_features` skips it).\npub const LETTER_SPACING_TAG: &str = \"SLSP\";\n\n/// H5: the `FontFeatures` entry for a letter spacing of `em` ems (negative tightens), stored as\n/// signed thousandths of an em.\npub fn letter_spacing_feature(em: f32) -> (String, u32) {\n    (\n        LETTER_SPACING_TAG.to_string(),\n        (em * 1000.0).round() as i32 as u32,\n    )\n}\n\n/// H5: DirectWrite character spacing for a run whose font carries `LETTER_SPACING_TAG`. The\n/// trailing space is part of each glyph's advance in the runs `DrawGlyphRun` reports, so GPUI's\n/// positions, widths and caret math include it.\nfn apply_letter_spacing(\n    layout: &IDWriteTextLayout,\n    font_info: &FontInfo,\n    font_size: f32,\n    text_range: DWRITE_TEXT_RANGE,\n) -> Result<()> {\n    if font_info.letter_spacing_milli_em == 0 {\n        return Ok(());\n    }\n    let trailing = font_size * font_info.letter_spacing_milli_em as f32 / 1000.0;\n    let layout: IDWriteTextLayout1 = layout.cast()?;\n    unsafe { layout.SetCharacterSpacing(0.0, trailing, 0.0, text_range)? };\n    Ok(())\n}\n"
+    },
+    {
+      "id": "H5",
+      "crate": "gpui-pre-windows",
+      "file": "src/direct_write.rs",
+      "kind": "replace",
+      "old": "                });\n                let font_info = FontInfo {\n",
+      "new": "                });\n                let letter_spacing_milli_em = features\n                    .tag_value_list()\n                    .iter()\n                    .find(|(tag, _)| tag.as_str() == LETTER_SPACING_TAG)\n                    .map_or(0, |(_, value)| *value as i32);\n                let font_info = FontInfo {\n"
+    },
+    {
+      "id": "H5",
+      "crate": "gpui-pre-windows",
+      "file": "src/direct_write.rs",
+      "kind": "replace",
+      "old": "                    font_collection: collection.clone(),\n                };\n",
+      "new": "                    font_collection: collection.clone(),\n                    letter_spacing_milli_em,\n                };\n"
+    },
+    {
+      "id": "H5",
+      "crate": "gpui-pre-windows",
+      "file": "src/direct_write.rs",
+      "kind": "replace",
+      "old": "                layout.SetTypography(&font_info.features, text_range)?;\n                utf16_offset += current_text_utf16_length;\n",
+      "new": "                layout.SetTypography(&font_info.features, text_range)?;\n                apply_letter_spacing(&layout, font_info, font_size.as_f32(), text_range)?;\n                utf16_offset += current_text_utf16_length;\n"
+    },
+    {
+      "id": "H5",
+      "crate": "gpui-pre-windows",
+      "file": "src/direct_write.rs",
+      "kind": "replace",
+      "old": "                text_layout.SetTypography(&font_info.features, text_range)?;\n\n",
+      "new": "                text_layout.SetTypography(&font_info.features, text_range)?;\n                apply_letter_spacing(&text_layout, font_info, font_size, text_range)?;\n\n"
+    },
+    {
+      "id": "H5",
+      "crate": "gpui-pre-windows",
+      "file": "src/direct_write.rs",
+      "kind": "replace",
+      "old": "    for (tag, value) in tag_values {\n        if tag.as_str() == \"liga\" && *value == 0 {\n",
+      "new": "    for (tag, value) in tag_values {\n        // H5: letter spacing is applied by the layout, not the shaper.\n        if tag.as_str() == LETTER_SPACING_TAG {\n            continue;\n        }\n        if tag.as_str() == \"liga\" && *value == 0 {\n"
+    },
+    {
+      "id": "H6",
+      "crate": "gpui-pre",
+      "file": "src/view.rs",
+      "kind": "replace",
+      "old": "    opacity: f32,\n}\n",
+      "new": "    opacity: f32,\n    /// H6 (Modified for Sill): the paint scale the output was made under; replayed only under\n    /// the same one.\n    paint_scale: Option<crate::window::PaintScale>,\n}\n"
+    },
+    {
+      "id": "H6",
+      "crate": "gpui-pre",
+      "file": "src/view.rs",
+      "kind": "replace",
+      "old": "                    && element_state.cache_key.opacity.to_bits() == opacity.to_bits()\n                    && !window.dirty_views.contains(&entity_id)\n",
+      "new": "                    && element_state.cache_key.opacity.to_bits() == opacity.to_bits()\n                    && element_state.cache_key.paint_scale == window.paint_scale\n                    && !window.dirty_views.contains(&entity_id)\n"
+    },
+    {
+      "id": "H6",
+      "crate": "gpui-pre",
+      "file": "src/view.rs",
+      "kind": "replace",
+      "old": "                            opacity,\n                        },\n",
+      "new": "                            opacity,\n                            paint_scale: window.paint_scale,\n                        },\n"
+    },
+    {
+      "id": "H6",
+      "crate": "gpui-pre",
+      "file": "src/view.rs",
+      "kind": "replace",
+      "old": "                        element_state.cache_key.opacity = opacity;\n                    } else {\n                        window.reuse_paint(element_state.paint_range.clone());\n                        if element_state.cache_key.opacity.to_bits() != opacity.to_bits() {\n                            window.request_animation_frame();\n",
+      "new": "                        element_state.cache_key.opacity = opacity;\n                        element_state.cache_key.paint_scale = window.paint_scale;\n                    } else {\n                        window.reuse_paint(element_state.paint_range.clone());\n                        if element_state.cache_key.opacity.to_bits() != opacity.to_bits()\n                            || element_state.cache_key.paint_scale != window.paint_scale\n                        {\n                            window.request_animation_frame();\n"
+    },
+    {
+      "id": "H6",
+      "crate": "gpui-pre",
+      "file": "src/window.rs",
+      "kind": "replace",
+      "old": "\n/// Holds the state for a specific window.\n",
+      "new": "\n/// H6 (Modified for Sill): the transform `Window::with_paint_scale` applies to painted\n/// primitives, in device pixels: a point `p` paints at `p * scale + offset`.\n#[derive(Clone, Copy, Debug, PartialEq)]\npub(crate) struct PaintScale {\n    scale: f32,\n    offset: Point<ScaledPixels>,\n}\n\nimpl PaintScale {\n    fn point(&self, p: Point<ScaledPixels>) -> Point<ScaledPixels> {\n        point(\n            ScaledPixels(p.x.0 * self.scale + self.offset.x.0),\n            ScaledPixels(p.y.0 * self.scale + self.offset.y.0),\n        )\n    }\n\n    fn length(&self, value: ScaledPixels) -> ScaledPixels {\n        ScaledPixels(value.0 * self.scale)\n    }\n\n    fn bounds(&self, bounds: Bounds<ScaledPixels>) -> Bounds<ScaledPixels> {\n        Bounds {\n            origin: self.point(bounds.origin),\n            size: size(\n                self.length(bounds.size.width),\n                self.length(bounds.size.height),\n            ),\n        }\n    }\n\n    fn corners(&self, corners: Corners<ScaledPixels>) -> Corners<ScaledPixels> {\n        Corners {\n            top_left: self.length(corners.top_left),\n            top_right: self.length(corners.top_right),\n            bottom_right: self.length(corners.bottom_right),\n            bottom_left: self.length(corners.bottom_left),\n        }\n    }\n\n    fn edges(&self, edges: Edges<ScaledPixels>) -> Edges<ScaledPixels> {\n        Edges {\n            top: self.length(edges.top),\n            right: self.length(edges.right),\n            bottom: self.length(edges.bottom),\n            left: self.length(edges.left),\n        }\n    }\n\n    fn mask(&self, mask: ContentMask<ScaledPixels>) -> ContentMask<ScaledPixels> {\n        ContentMask {\n            bounds: self.bounds(mask.bounds),\n        }\n    }\n\n    fn primitive(&self, primitive: crate::Primitive) -> crate::Primitive {\n        use crate::Primitive;\n        match primitive {\n            Primitive::Shadow(mut shadow) => {\n                shadow.bounds = self.bounds(shadow.bounds);\n                shadow.blur_radius = self.length(shadow.blur_radius);\n                shadow.corner_radii = self.corners(shadow.corner_radii);\n                shadow.content_mask = self.mask(shadow.content_mask);\n                shadow.element_bounds = self.bounds(shadow.element_bounds);\n                shadow.element_corner_radii = self.corners(shadow.element_corner_radii);\n                Primitive::Shadow(shadow)\n            }\n            Primitive::Quad(mut quad) => {\n                quad.bounds = self.bounds(quad.bounds);\n                quad.content_mask = self.mask(quad.content_mask);\n                quad.corner_radii = self.corners(quad.corner_radii);\n                quad.border_widths = self.edges(quad.border_widths);\n                Primitive::Quad(quad)\n            }\n            Primitive::Path(mut path) => {\n                path.bounds = self.bounds(path.bounds);\n                path.content_mask = self.mask(path.content_mask);\n                for vertex in &mut path.vertices {\n                    vertex.xy_position = self.point(vertex.xy_position);\n                    vertex.content_mask = self.mask(vertex.content_mask);\n                }\n                Primitive::Path(path)\n            }\n            Primitive::Underline(mut underline) => {\n                underline.bounds = self.bounds(underline.bounds);\n                underline.content_mask = self.mask(underline.content_mask);\n                underline.thickness = self.length(underline.thickness);\n                Primitive::Underline(underline)\n            }\n            Primitive::MonochromeSprite(mut sprite) => {\n                sprite.bounds = self.bounds(sprite.bounds);\n                sprite.content_mask = self.mask(sprite.content_mask);\n                Primitive::MonochromeSprite(sprite)\n            }\n            Primitive::SubpixelSprite(mut sprite) => {\n                sprite.bounds = self.bounds(sprite.bounds);\n                sprite.content_mask = self.mask(sprite.content_mask);\n                Primitive::SubpixelSprite(sprite)\n            }\n            Primitive::PolychromeSprite(mut sprite) => {\n                sprite.bounds = self.bounds(sprite.bounds);\n                sprite.content_mask = self.mask(sprite.content_mask);\n                sprite.corner_radii = self.corners(sprite.corner_radii);\n                Primitive::PolychromeSprite(sprite)\n            }\n            Primitive::Surface(mut surface) => {\n                surface.bounds = self.bounds(surface.bounds);\n                surface.content_mask = self.mask(surface.content_mask);\n                Primitive::Surface(surface)\n            }\n        }\n    }\n}\n\n/// Holds the state for a specific window.\n"
+    },
+    {
+      "id": "H6",
+      "crate": "gpui-pre",
+      "file": "src/window.rs",
+      "kind": "replace",
+      "old": "    pub(crate) element_opacity: f32,\n    pub(crate) content_mask_stack: Vec<ContentMask<Pixels>>,\n",
+      "new": "    pub(crate) element_opacity: f32,\n    /// H6: set by `with_paint_scale`, applied by `insert_scaled`.\n    pub(crate) paint_scale: Option<PaintScale>,\n    pub(crate) content_mask_stack: Vec<ContentMask<Pixels>>,\n"
+    },
+    {
+      "id": "H6",
+      "crate": "gpui-pre",
+      "file": "src/window.rs",
+      "kind": "replace",
+      "old": "            element_opacity: 1.0,\n            requested_autoscroll: None,\n",
+      "new": "            element_opacity: 1.0,\n            paint_scale: None,\n            requested_autoscroll: None,\n"
+    },
+    {
+      "id": "H6",
+      "crate": "gpui-pre",
+      "file": "src/window.rs",
+      "kind": "replace",
+      "old": "        let underline = self.underline(origin, width, style);\n        if exclusions.is_empty() {\n            self.next_frame.scene.insert_primitive(underline);\n            return;\n        }\n",
+      "new": "        let underline = self.underline(origin, width, style);\n        if exclusions.is_empty() {\n            self.insert_scaled(underline);\n            return;\n        }\n"
+    },
+    {
+      "id": "H6",
+      "crate": "gpui-pre",
+      "file": "src/window.rs",
+      "kind": "replace",
+      "old": "            .collect::<SmallVec<[_; 4]>>();\n        if exclusions.is_empty() {\n            self.next_frame.scene.insert_primitive(underline);\n            return;\n        }\n",
+      "new": "            .collect::<SmallVec<[_; 4]>>();\n        if exclusions.is_empty() {\n            self.insert_scaled(underline);\n            return;\n        }\n"
+    },
+    {
+      "id": "H6",
+      "crate": "gpui-pre",
+      "file": "src/window.rs",
+      "kind": "replace",
+      "old": "        let mut paint_span = |start, end| {\n            self.next_frame.scene.insert_primitive(Underline {\n                content_mask: ContentMask {\n",
+      "new": "        let mut paint_span = |start, end| {\n            self.insert_scaled(Underline {\n                content_mask: ContentMask {\n"
+    },
+    {
+      "id": "H6",
+      "crate": "gpui-pre",
+      "file": "src/window.rs",
+      "kind": "replace",
+      "old": "\n    pub(crate) fn with_element_opacity<R>(\n",
+      "new": "\n    /// H6 (Modified for Sill): paints everything `f` paints scaled by `scale` about `origin`, in\n    /// window coordinates: bounds, corner radii, border widths, shadow blur and the content\n    /// mask. Glyph, SVG and image sprites keep their atlas tiles rasterised at scale 1 and only\n    /// their bounds scale, as Chromium scales a composited layer during a transform animation,\n    /// so text does not jump between sizes. Hitboxes are not scaled and opacity is untouched.\n    /// An inner call composes with an outer one.\n    ///\n    /// Call it with the same values in prepaint and in paint: a cached view under it is reused\n    /// only when the scale it was painted under is the same one. An element deferred from\n    /// inside `f` paints later, outside it, and is not scaled.\n    pub fn with_paint_scale<R>(\n        &mut self,\n        origin: Point<Pixels>,\n        scale: f32,\n        f: impl FnOnce(&mut Self) -> R,\n    ) -> R {\n        self.invalidator.debug_assert_paint_or_prepaint();\n        if scale == 1.0 {\n            return f(self);\n        }\n        let origin = origin.scale(self.scale_factor());\n        let local = PaintScale {\n            scale,\n            offset: point(\n                ScaledPixels(origin.x.0 * (1.0 - scale)),\n                ScaledPixels(origin.y.0 * (1.0 - scale)),\n            ),\n        };\n        let composed = match self.paint_scale {\n            None => local,\n            Some(outer) => PaintScale {\n                scale: outer.scale * local.scale,\n                offset: outer.point(local.offset),\n            },\n        };\n        let previous = self.paint_scale.replace(composed);\n        let result = f(self);\n        self.paint_scale = previous;\n        result\n    }\n\n    /// H6: every primitive a `paint_*` method inserts goes through here, so the paint scale\n    /// reaches each one.\n    fn insert_scaled(&mut self, primitive: impl Into<crate::Primitive>) {\n        let primitive = primitive.into();\n        match self.paint_scale {\n            Some(scale) => self\n                .next_frame\n                .scene\n                .insert_primitive(scale.primitive(primitive)),\n            None => self.next_frame.scene.insert_primitive(primitive),\n        }\n    }\n\n    pub(crate) fn with_element_opacity<R>(\n"
+    },
+    {
+      "id": "H6",
+      "crate": "gpui-pre",
+      "file": "src/window.rs",
+      "kind": "replace",
+      "old": "        if !clipped_bounds.is_empty() {\n            self.next_frame\n                .scene\n                .push_layer(self.cover_bounds(clipped_bounds));\n        }\n",
+      "new": "        if !clipped_bounds.is_empty() {\n            let layer_bounds = self.cover_bounds(clipped_bounds);\n            let layer_bounds = self\n                .paint_scale\n                .map_or(layer_bounds, |scale| scale.bounds(layer_bounds));\n            self.next_frame.scene.push_layer(layer_bounds);\n        }\n"
+    },
+    {
+      "id": "H6",
+      "crate": "gpui-pre",
+      "file": "src/window.rs",
+      "kind": "replace",
+      "old": "            let shadow_bounds = (bounds + shadow.offset).dilate(shadow.spread_radius);\n            self.next_frame.scene.insert_primitive(Shadow {\n                order: 0,\n",
+      "new": "            let shadow_bounds = (bounds + shadow.offset).dilate(shadow.spread_radius);\n            self.insert_scaled(Shadow {\n                order: 0,\n"
+    },
+    {
+      "id": "H6",
+      "crate": "gpui-pre",
+      "file": "src/window.rs",
+      "kind": "replace",
+      "old": "            };\n            self.next_frame.scene.insert_primitive(Shadow {\n                order: 0,\n",
+      "new": "            };\n            self.insert_scaled(Shadow {\n                order: 0,\n"
+    },
+    {
+      "id": "H6",
+      "crate": "gpui-pre",
+      "file": "src/window.rs",
+      "kind": "replace",
+      "old": "        if !quad.background.is_transparent() {\n            self.next_frame.scene.insert_primitive(quad);\n            return;\n",
+      "new": "        if !quad.background.is_transparent() {\n            self.insert_scaled(quad);\n            return;\n"
+    },
+    {
+      "id": "H6",
+      "crate": "gpui-pre",
+      "file": "src/window.rs",
+      "kind": "replace",
+      "old": "        if inner_bounds.is_empty() {\n            self.next_frame.scene.insert_primitive(quad);\n            return;\n",
+      "new": "        if inner_bounds.is_empty() {\n            self.insert_scaled(quad);\n            return;\n"
+    },
+    {
+      "id": "H6",
+      "crate": "gpui-pre",
+      "file": "src/window.rs",
+      "kind": "replace",
+      "old": "            if !content_mask_bounds.is_empty() {\n                self.next_frame.scene.insert_primitive(Quad {\n                    content_mask: ContentMask {\n",
+      "new": "            if !content_mask_bounds.is_empty() {\n                self.insert_scaled(Quad {\n                    content_mask: ContentMask {\n"
+    },
+    {
+      "id": "H6",
+      "crate": "gpui-pre",
+      "file": "src/window.rs",
+      "kind": "replace",
+      "old": "        path.color = color.opacity(opacity);\n        self.next_frame\n            .scene\n            .insert_primitive(path.scale(scale_factor));\n    }\n",
+      "new": "        path.color = color.opacity(opacity);\n        self.insert_scaled(path.scale(scale_factor));\n    }\n"
+    },
+    {
+      "id": "H6",
+      "crate": "gpui-pre",
+      "file": "src/window.rs",
+      "kind": "replace",
+      "old": "        let underline = self.underline(origin, width, style);\n        self.next_frame.scene.insert_primitive(underline);\n    }\n",
+      "new": "        let underline = self.underline(origin, width, style);\n        self.insert_scaled(underline);\n    }\n"
+    },
+    {
+      "id": "H6",
+      "crate": "gpui-pre",
+      "file": "src/window.rs",
+      "kind": "replace",
+      "old": "\n        self.next_frame.scene.insert_primitive(Underline {\n            order: 0,\n",
+      "new": "\n        self.insert_scaled(Underline {\n            order: 0,\n"
+    },
+    {
+      "id": "H6",
+      "crate": "gpui-pre",
+      "file": "src/window.rs",
+      "kind": "replace",
+      "old": "            if subpixel_rendering {\n                self.next_frame.scene.insert_primitive(SubpixelSprite {\n                    order: 0,\n",
+      "new": "            if subpixel_rendering {\n                self.insert_scaled(SubpixelSprite {\n                    order: 0,\n"
+    },
+    {
+      "id": "H6",
+      "crate": "gpui-pre",
+      "file": "src/window.rs",
+      "kind": "replace",
+      "old": "            } else {\n                self.next_frame.scene.insert_primitive(MonochromeSprite {\n                    order: 0,\n",
+      "new": "            } else {\n                self.insert_scaled(MonochromeSprite {\n                    order: 0,\n"
+    },
+    {
+      "id": "H6",
+      "crate": "gpui-pre",
+      "file": "src/window.rs",
+      "kind": "replace",
+      "old": "\n            self.next_frame.scene.insert_primitive(PolychromeSprite {\n                order: 0,\n",
+      "new": "\n            self.insert_scaled(PolychromeSprite {\n                order: 0,\n"
+    },
+    {
+      "id": "H6",
+      "crate": "gpui-pre",
+      "file": "src/window.rs",
+      "kind": "replace",
+      "old": "\n        self.next_frame.scene.insert_primitive(MonochromeSprite {\n            order: 0,\n",
+      "new": "\n        self.insert_scaled(MonochromeSprite {\n            order: 0,\n"
+    },
+    {
+      "id": "H6",
+      "crate": "gpui-pre",
+      "file": "src/window.rs",
+      "kind": "replace",
+      "old": "\n        self.next_frame.scene.insert_primitive(PolychromeSprite {\n            order: 0,\n",
+      "new": "\n        self.insert_scaled(PolychromeSprite {\n            order: 0,\n"
+    },
+    {
+      "id": "H6",
+      "crate": "gpui-pre",
+      "file": "src/window.rs",
+      "kind": "replace",
+      "old": "        let content_mask = self.snapped_content_mask();\n        self.next_frame.scene.insert_primitive(PaintSurface {\n            order: 0,\n",
+      "new": "        let content_mask = self.snapped_content_mask();\n        self.insert_scaled(PaintSurface {\n            order: 0,\n"
+    },
+    {
+      "id": "H8",
+      "crate": "gpui-pre",
+      "file": "src/app.rs",
+      "kind": "replace",
+      "old": "\n    /// The action that was resolved for the keystroke, if any\n",
+      "new": "\n    /// Whether the originating key-down was an auto-repeat (`KeyDownEvent::is_held`).\n    pub is_held: bool,\n\n    /// The action that was resolved for the keystroke, if any\n"
+    },
+    {
+      "id": "H8",
+      "crate": "gpui-pre",
+      "file": "src/window.rs",
+      "kind": "replace",
+      "old": "        input_preference: InputPreference,\n        action: Option<&dyn Action>,\n",
+      "new": "        input_preference: InputPreference,\n        is_held: bool,\n        action: Option<&dyn Action>,\n"
+    },
+    {
+      "id": "H8",
+      "crate": "gpui-pre",
+      "file": "src/window.rs",
+      "kind": "replace",
+      "old": "                    input_preference,\n                    action: action.map(|action| action.boxed_clone()),\n",
+      "new": "                    input_preference,\n                    is_held,\n                    action: action.map(|action| action.boxed_clone()),\n"
+    },
+    {
+      "id": "H8",
+      "crate": "gpui-pre",
+      "file": "src/window.rs",
+      "kind": "replace",
+      "old": "        input_preference: InputPreference,\n        context_stack: Vec<KeyContext>,\n",
+      "new": "        input_preference: InputPreference,\n        is_held: bool,\n        context_stack: Vec<KeyContext>,\n"
+    },
+    {
+      "id": "H8",
+      "crate": "gpui-pre",
+      "file": "src/window.rs",
+      "kind": "replace",
+      "old": "                    input_preference,\n                    action: None,\n",
+      "new": "                    input_preference,\n                    is_held,\n                    action: None,\n"
+    },
+    {
+      "id": "H8",
+      "crate": "gpui-pre",
+      "file": "src/window.rs",
+      "kind": "replace",
+      "old": "        let input_preference = self.input_preference(event, cx);\n\n",
+      "new": "        let input_preference = self.input_preference(event, cx);\n        let is_held = event\n            .downcast_ref::<KeyDownEvent>()\n            .is_some_and(|key_down| key_down.is_held);\n\n"
+    },
+    {
+      "id": "H8",
+      "crate": "gpui-pre",
+      "file": "src/window.rs",
+      "kind": "replace",
+      "old": "            input_preference,\n            self.context_stack(),\n",
+      "new": "            input_preference,\n            is_held,\n            self.context_stack(),\n"
+    },
+    {
+      "id": "H8",
+      "crate": "gpui-pre",
+      "file": "src/window.rs",
+      "kind": "replace",
+      "old": "                        input_preference,\n                        Some(binding.action.as_ref()),\n",
+      "new": "                        input_preference,\n                        is_held,\n                        Some(binding.action.as_ref()),\n"
+    },
+    {
+      "id": "H8",
+      "crate": "gpui-pre",
+      "file": "src/window.rs",
+      "kind": "replace",
+      "old": "        if let Some(keystroke) = recognized_keystroke {\n            self.dispatch_keystroke_observers(keystroke, input_preference, None, context_stack, cx);\n        }\n",
+      "new": "        if let Some(keystroke) = recognized_keystroke {\n            let is_held = event\n                .downcast_ref::<KeyDownEvent>()\n                .is_some_and(|key_down| key_down.is_held);\n            self.dispatch_keystroke_observers(\n                keystroke,\n                input_preference,\n                is_held,\n                None,\n                context_stack,\n                cx,\n            );\n        }\n"
+    },
+    {
+      "id": "H8",
+      "crate": "gpui-pre",
+      "file": "src/window.rs",
+      "kind": "replace",
+      "old": "                        InputPreference::KeyBindings,\n                        Some(binding.action.as_ref()),\n",
+      "new": "                        InputPreference::KeyBindings,\n                        false,\n                        Some(binding.action.as_ref()),\n"
+    },
+    {
+      "id": "H9",
+      "crate": "gpui-pre-windows",
+      "file": "src/gpui_windows.rs",
+      "kind": "replace",
+      "old": "\npub use platform::WindowsPlatform;\n\n",
+      "new": "\npub use platform::{WindowsPlatform, set_end_session_fallback};\npub use vsync_park::wake_counts;\npub use direct_write::{LETTER_SPACING_TAG, letter_spacing_feature};\n\n"
+    },
+    {
+      "id": "H9",
+      "crate": "gpui-pre-windows",
+      "file": "src/platform.rs",
+      "kind": "replace",
+      "old": "\n        // Shutdown couldn't run synchronously, since the AppCell is already borrowed.\n",
+      "new": "\n        // H9: the AppCell is borrowed, so the quit callback could not run. A fallback the\n        // application registered at start (a plain function pointer, no GPUI state) runs the\n        // application's own shutdown here. It is expected to exit the process; if it returns,\n        // or none is registered, behaviour is as before.\n        if let Some(fallback) = END_SESSION_FALLBACK.get() {\n            fallback();\n        }\n\n        // Shutdown couldn't run synchronously, since the AppCell is already borrowed.\n"
+    },
+    {
+      "id": "H9",
+      "crate": "gpui-pre-windows",
+      "file": "src/platform.rs",
+      "kind": "replace",
+      "old": "        }\n    }\n    Ok(())\n}\n\nconst PLATFORM_WINDOW_CLASS_NAME: PCWSTR = w!(\"Zed::PlatformWindow\");\n",
+      "new": "        }\n    }\n    Ok(())\n}\n\nstatic END_SESSION_FALLBACK: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();\n\n/// H9: registers the function `WM_ENDSESSION(TRUE)` calls when the quit callback could not run\n/// because the AppCell was borrowed. Set once at start; later calls are ignored.\npub fn set_end_session_fallback(fallback: fn()) {\n    let _ = END_SESSION_FALLBACK.set(fallback);\n}\n\nconst PLATFORM_WINDOW_CLASS_NAME: PCWSTR = w!(\"Zed::PlatformWindow\");\n"
+    }
+  ]
+}

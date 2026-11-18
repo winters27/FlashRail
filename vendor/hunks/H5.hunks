@@ -1,0 +1,102 @@
+# H5: letter spacing, applied by DirectWrite's layout. Applied by scripts/vendor-gpui.mjs in the order H1, H2, H3, H4, H5, H6, H8, H9.
+
+@@@ crate=gpui-pre-windows file=src/direct_write.rs
+<<<<<<< old
+    font_collection: IDWriteFontCollection1,
+}
+=======
+    font_collection: IDWriteFontCollection1,
+    /// H5: extra space after each character, in thousandths of an em, from the font's
+    /// `LETTER_SPACING_TAG` feature; 0 when it has none.
+    letter_spacing_milli_em: i32,
+}
+
+/// H5 (Modified for Sill): the feature tag that carries CSS `letter-spacing` to DirectWrite's
+/// character spacing. All capitals, so no registered OpenType feature can collide with it, and
+/// it never reaches the shaper (`apply_font_features` skips it).
+pub const LETTER_SPACING_TAG: &str = "SLSP";
+
+/// H5: the `FontFeatures` entry for a letter spacing of `em` ems (negative tightens), stored as
+/// signed thousandths of an em.
+pub fn letter_spacing_feature(em: f32) -> (String, u32) {
+    (
+        LETTER_SPACING_TAG.to_string(),
+        (em * 1000.0).round() as i32 as u32,
+    )
+}
+
+/// H5: DirectWrite character spacing for a run whose font carries `LETTER_SPACING_TAG`. The
+/// trailing space is part of each glyph's advance in the runs `DrawGlyphRun` reports, so GPUI's
+/// positions, widths and caret math include it.
+fn apply_letter_spacing(
+    layout: &IDWriteTextLayout,
+    font_info: &FontInfo,
+    font_size: f32,
+    text_range: DWRITE_TEXT_RANGE,
+) -> Result<()> {
+    if font_info.letter_spacing_milli_em == 0 {
+        return Ok(());
+    }
+    let trailing = font_size * font_info.letter_spacing_milli_em as f32 / 1000.0;
+    let layout: IDWriteTextLayout1 = layout.cast()?;
+    unsafe { layout.SetCharacterSpacing(0.0, trailing, 0.0, text_range)? };
+    Ok(())
+}
+>>>>>>> new
+
+@@@ crate=gpui-pre-windows file=src/direct_write.rs
+<<<<<<< old
+                });
+                let font_info = FontInfo {
+=======
+                });
+                let letter_spacing_milli_em = features
+                    .tag_value_list()
+                    .iter()
+                    .find(|(tag, _)| tag.as_str() == LETTER_SPACING_TAG)
+                    .map_or(0, |(_, value)| *value as i32);
+                let font_info = FontInfo {
+>>>>>>> new
+
+@@@ crate=gpui-pre-windows file=src/direct_write.rs
+<<<<<<< old
+                    font_collection: collection.clone(),
+                };
+=======
+                    font_collection: collection.clone(),
+                    letter_spacing_milli_em,
+                };
+>>>>>>> new
+
+@@@ crate=gpui-pre-windows file=src/direct_write.rs
+<<<<<<< old
+                layout.SetTypography(&font_info.features, text_range)?;
+                utf16_offset += current_text_utf16_length;
+=======
+                layout.SetTypography(&font_info.features, text_range)?;
+                apply_letter_spacing(&layout, font_info, font_size.as_f32(), text_range)?;
+                utf16_offset += current_text_utf16_length;
+>>>>>>> new
+
+@@@ crate=gpui-pre-windows file=src/direct_write.rs
+<<<<<<< old
+                text_layout.SetTypography(&font_info.features, text_range)?;
+
+=======
+                text_layout.SetTypography(&font_info.features, text_range)?;
+                apply_letter_spacing(&text_layout, font_info, font_size, text_range)?;
+
+>>>>>>> new
+
+@@@ crate=gpui-pre-windows file=src/direct_write.rs
+<<<<<<< old
+    for (tag, value) in tag_values {
+        if tag.as_str() == "liga" && *value == 0 {
+=======
+    for (tag, value) in tag_values {
+        // H5: letter spacing is applied by the layout, not the shaper.
+        if tag.as_str() == LETTER_SPACING_TAG {
+            continue;
+        }
+        if tag.as_str() == "liga" && *value == 0 {
+>>>>>>> new

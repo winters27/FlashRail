@@ -14,6 +14,11 @@
 docs/benchmark.md text eol=lf
 docs/measurements/*.json text eol=lf
 
+# The vendored GPUI crates and their record. `vendor/gpui.json` pins every vendored file by its
+# sha256 and `scripts/vendor-gpui.mjs --offline` compares bytes, so a checkout that turned LF into
+# CRLF would fail that check on every Windows clone. `-text` keeps the bytes as committed.
+vendor/** -text
+
 # The goldens: v0.4.8's persisted files, which the native writers must match
 # byte for byte. Kept exactly as written, so a CRLF checkout cannot change
 # what is compared. This line moves with the folder.

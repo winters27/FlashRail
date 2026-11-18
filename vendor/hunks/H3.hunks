@@ -1,0 +1,72 @@
+# H3: a panic on the VSyncProvider thread aborts the process. Applied by scripts/vendor-gpui.mjs in the order H1, H2, H3, H4, H5, H6, H8, H9.
+
+@@@ crate=gpui-pre-windows file=src/platform.rs
+<<<<<<< old
+            .spawn(move || {
+                let vsync_provider = VSyncProvider::new();
+                loop {
+                    let signal_source = vsync_provider.wait_for_vsync();
+                    let signal_at = PlatformFrameSignal::capture(scheduler::Instant::now);
+                    if stop.load(Ordering::Acquire) {
+                        break;
+                    }
+                    if check_device_lost(&directx_device.device)
+                        || invalidate_devices.fetch_and(false, Ordering::Acquire)
+                    {
+                        if let Err(err) = handle_gpu_device_lost(
+                            &mut directx_device,
+                            platform_window.as_raw(),
+                            validation_number,
+                            &all_windows,
+                        ) {
+                            panic!("Device lost: {err}");
+                        }
+                    }
+                    let Some(all_windows) = all_windows.upgrade() else {
+                        break;
+                    };
+                    for hwnd in all_windows.read().iter() {
+                        unsafe {
+                            if let Some(signal_at) = signal_at {
+                                if IsWindowVisible(hwnd.as_raw()).as_bool()
+                                    && !IsIconic(hwnd.as_raw()).as_bool()
+                                {
+                                    hwnd.frame_signal.record(signal_at, signal_source);
+                                } else {
+                                    // Hidden windows may not consume WM_PAINT until shown again.
+                                    hwnd.frame_signal.take();
+                                }
+                            }
+                            RedrawWindow(Some(hwnd.as_raw()), None, None, RDW_INVALIDATE)
+                                .ok()
+                                .log_err();
+                        }
+                    }
+                }
+=======
+            .spawn(move || {
+                // H3: a panic on this thread aborts the process once the panic hook has run
+                // (the hook runs before unwinding starts), instead of leaving an app that
+                // never draws again and says nothing.
+                let body = std::panic::AssertUnwindSafe(move || {
+                    let mut host = VsyncHost {
+                        stop,
+                        all_windows,
+                        invalidate_devices,
+                        vsync_waker,
+                        vsync_provider: VSyncProvider::new(),
+                        removed: None,
+                        directx_device,
+                        platform_window,
+                        validation_number,
+                        last_dispatch: std::time::Instant::now()
+                            - crate::vsync_park::IMMEDIATE_AFTER_REST * 2,
+                        vblank_source: None,
+                    };
+                    host.removed = DeviceRemovedEvent::register(&host.directx_device.device);
+                    crate::vsync_park::run(&mut host);
+                });
+                if std::panic::catch_unwind(body).is_err() {
+                    std::process::abort();
+                }
+>>>>>>> new

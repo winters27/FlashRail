@@ -1,0 +1,471 @@
+# H6: `Window::with_paint_scale`, painting scaled about an origin. Applied by scripts/vendor-gpui.mjs in the order H1, H2, H3, H4, H5, H6, H8, H9.
+
+@@@ crate=gpui-pre file=src/view.rs
+<<<<<<< old
+    opacity: f32,
+}
+=======
+    opacity: f32,
+    /// H6 (Modified for Sill): the paint scale the output was made under; replayed only under
+    /// the same one.
+    paint_scale: Option<crate::window::PaintScale>,
+}
+>>>>>>> new
+
+@@@ crate=gpui-pre file=src/view.rs
+<<<<<<< old
+                    && element_state.cache_key.opacity.to_bits() == opacity.to_bits()
+                    && !window.dirty_views.contains(&entity_id)
+=======
+                    && element_state.cache_key.opacity.to_bits() == opacity.to_bits()
+                    && element_state.cache_key.paint_scale == window.paint_scale
+                    && !window.dirty_views.contains(&entity_id)
+>>>>>>> new
+
+@@@ crate=gpui-pre file=src/view.rs
+<<<<<<< old
+                            opacity,
+                        },
+=======
+                            opacity,
+                            paint_scale: window.paint_scale,
+                        },
+>>>>>>> new
+
+@@@ crate=gpui-pre file=src/view.rs
+<<<<<<< old
+                        element_state.cache_key.opacity = opacity;
+                    } else {
+                        window.reuse_paint(element_state.paint_range.clone());
+                        if element_state.cache_key.opacity.to_bits() != opacity.to_bits() {
+                            window.request_animation_frame();
+=======
+                        element_state.cache_key.opacity = opacity;
+                        element_state.cache_key.paint_scale = window.paint_scale;
+                    } else {
+                        window.reuse_paint(element_state.paint_range.clone());
+                        if element_state.cache_key.opacity.to_bits() != opacity.to_bits()
+                            || element_state.cache_key.paint_scale != window.paint_scale
+                        {
+                            window.request_animation_frame();
+>>>>>>> new
+
+@@@ crate=gpui-pre file=src/window.rs
+<<<<<<< old
+
+/// Holds the state for a specific window.
+=======
+
+/// H6 (Modified for Sill): the transform `Window::with_paint_scale` applies to painted
+/// primitives, in device pixels: a point `p` paints at `p * scale + offset`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PaintScale {
+    scale: f32,
+    offset: Point<ScaledPixels>,
+}
+
+impl PaintScale {
+    fn point(&self, p: Point<ScaledPixels>) -> Point<ScaledPixels> {
+        point(
+            ScaledPixels(p.x.0 * self.scale + self.offset.x.0),
+            ScaledPixels(p.y.0 * self.scale + self.offset.y.0),
+        )
+    }
+
+    fn length(&self, value: ScaledPixels) -> ScaledPixels {
+        ScaledPixels(value.0 * self.scale)
+    }
+
+    fn bounds(&self, bounds: Bounds<ScaledPixels>) -> Bounds<ScaledPixels> {
+        Bounds {
+            origin: self.point(bounds.origin),
+            size: size(
+                self.length(bounds.size.width),
+                self.length(bounds.size.height),
+            ),
+        }
+    }
+
+    fn corners(&self, corners: Corners<ScaledPixels>) -> Corners<ScaledPixels> {
+        Corners {
+            top_left: self.length(corners.top_left),
+            top_right: self.length(corners.top_right),
+            bottom_right: self.length(corners.bottom_right),
+            bottom_left: self.length(corners.bottom_left),
+        }
+    }
+
+    fn edges(&self, edges: Edges<ScaledPixels>) -> Edges<ScaledPixels> {
+        Edges {
+            top: self.length(edges.top),
+            right: self.length(edges.right),
+            bottom: self.length(edges.bottom),
+            left: self.length(edges.left),
+        }
+    }
+
+    fn mask(&self, mask: ContentMask<ScaledPixels>) -> ContentMask<ScaledPixels> {
+        ContentMask {
+            bounds: self.bounds(mask.bounds),
+        }
+    }
+
+    fn primitive(&self, primitive: crate::Primitive) -> crate::Primitive {
+        use crate::Primitive;
+        match primitive {
+            Primitive::Shadow(mut shadow) => {
+                shadow.bounds = self.bounds(shadow.bounds);
+                shadow.blur_radius = self.length(shadow.blur_radius);
+                shadow.corner_radii = self.corners(shadow.corner_radii);
+                shadow.content_mask = self.mask(shadow.content_mask);
+                shadow.element_bounds = self.bounds(shadow.element_bounds);
+                shadow.element_corner_radii = self.corners(shadow.element_corner_radii);
+                Primitive::Shadow(shadow)
+            }
+            Primitive::Quad(mut quad) => {
+                quad.bounds = self.bounds(quad.bounds);
+                quad.content_mask = self.mask(quad.content_mask);
+                quad.corner_radii = self.corners(quad.corner_radii);
+                quad.border_widths = self.edges(quad.border_widths);
+                Primitive::Quad(quad)
+            }
+            Primitive::Path(mut path) => {
+                path.bounds = self.bounds(path.bounds);
+                path.content_mask = self.mask(path.content_mask);
+                for vertex in &mut path.vertices {
+                    vertex.xy_position = self.point(vertex.xy_position);
+                    vertex.content_mask = self.mask(vertex.content_mask);
+                }
+                Primitive::Path(path)
+            }
+            Primitive::Underline(mut underline) => {
+                underline.bounds = self.bounds(underline.bounds);
+                underline.content_mask = self.mask(underline.content_mask);
+                underline.thickness = self.length(underline.thickness);
+                Primitive::Underline(underline)
+            }
+            Primitive::MonochromeSprite(mut sprite) => {
+                sprite.bounds = self.bounds(sprite.bounds);
+                sprite.content_mask = self.mask(sprite.content_mask);
+                Primitive::MonochromeSprite(sprite)
+            }
+            Primitive::SubpixelSprite(mut sprite) => {
+                sprite.bounds = self.bounds(sprite.bounds);
+                sprite.content_mask = self.mask(sprite.content_mask);
+                Primitive::SubpixelSprite(sprite)
+            }
+            Primitive::PolychromeSprite(mut sprite) => {
+                sprite.bounds = self.bounds(sprite.bounds);
+                sprite.content_mask = self.mask(sprite.content_mask);
+                sprite.corner_radii = self.corners(sprite.corner_radii);
+                Primitive::PolychromeSprite(sprite)
+            }
+            Primitive::Surface(mut surface) => {
+                surface.bounds = self.bounds(surface.bounds);
+                surface.content_mask = self.mask(surface.content_mask);
+                Primitive::Surface(surface)
+            }
+        }
+    }
+}
+
+/// Holds the state for a specific window.
+>>>>>>> new
+
+@@@ crate=gpui-pre file=src/window.rs
+<<<<<<< old
+    pub(crate) element_opacity: f32,
+    pub(crate) content_mask_stack: Vec<ContentMask<Pixels>>,
+=======
+    pub(crate) element_opacity: f32,
+    /// H6: set by `with_paint_scale`, applied by `insert_scaled`.
+    pub(crate) paint_scale: Option<PaintScale>,
+    pub(crate) content_mask_stack: Vec<ContentMask<Pixels>>,
+>>>>>>> new
+
+@@@ crate=gpui-pre file=src/window.rs
+<<<<<<< old
+            element_opacity: 1.0,
+            requested_autoscroll: None,
+=======
+            element_opacity: 1.0,
+            paint_scale: None,
+            requested_autoscroll: None,
+>>>>>>> new
+
+@@@ crate=gpui-pre file=src/window.rs
+<<<<<<< old
+        let underline = self.underline(origin, width, style);
+        if exclusions.is_empty() {
+            self.next_frame.scene.insert_primitive(underline);
+            return;
+        }
+=======
+        let underline = self.underline(origin, width, style);
+        if exclusions.is_empty() {
+            self.insert_scaled(underline);
+            return;
+        }
+>>>>>>> new
+
+@@@ crate=gpui-pre file=src/window.rs
+<<<<<<< old
+            .collect::<SmallVec<[_; 4]>>();
+        if exclusions.is_empty() {
+            self.next_frame.scene.insert_primitive(underline);
+            return;
+        }
+=======
+            .collect::<SmallVec<[_; 4]>>();
+        if exclusions.is_empty() {
+            self.insert_scaled(underline);
+            return;
+        }
+>>>>>>> new
+
+@@@ crate=gpui-pre file=src/window.rs
+<<<<<<< old
+        let mut paint_span = |start, end| {
+            self.next_frame.scene.insert_primitive(Underline {
+                content_mask: ContentMask {
+=======
+        let mut paint_span = |start, end| {
+            self.insert_scaled(Underline {
+                content_mask: ContentMask {
+>>>>>>> new
+
+@@@ crate=gpui-pre file=src/window.rs
+<<<<<<< old
+
+    pub(crate) fn with_element_opacity<R>(
+=======
+
+    /// H6 (Modified for Sill): paints everything `f` paints scaled by `scale` about `origin`, in
+    /// window coordinates: bounds, corner radii, border widths, shadow blur and the content
+    /// mask. Glyph, SVG and image sprites keep their atlas tiles rasterised at scale 1 and only
+    /// their bounds scale, as Chromium scales a composited layer during a transform animation,
+    /// so text does not jump between sizes. Hitboxes are not scaled and opacity is untouched.
+    /// An inner call composes with an outer one.
+    ///
+    /// Call it with the same values in prepaint and in paint: a cached view under it is reused
+    /// only when the scale it was painted under is the same one. An element deferred from
+    /// inside `f` paints later, outside it, and is not scaled.
+    pub fn with_paint_scale<R>(
+        &mut self,
+        origin: Point<Pixels>,
+        scale: f32,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        self.invalidator.debug_assert_paint_or_prepaint();
+        if scale == 1.0 {
+            return f(self);
+        }
+        let origin = origin.scale(self.scale_factor());
+        let local = PaintScale {
+            scale,
+            offset: point(
+                ScaledPixels(origin.x.0 * (1.0 - scale)),
+                ScaledPixels(origin.y.0 * (1.0 - scale)),
+            ),
+        };
+        let composed = match self.paint_scale {
+            None => local,
+            Some(outer) => PaintScale {
+                scale: outer.scale * local.scale,
+                offset: outer.point(local.offset),
+            },
+        };
+        let previous = self.paint_scale.replace(composed);
+        let result = f(self);
+        self.paint_scale = previous;
+        result
+    }
+
+    /// H6: every primitive a `paint_*` method inserts goes through here, so the paint scale
+    /// reaches each one.
+    fn insert_scaled(&mut self, primitive: impl Into<crate::Primitive>) {
+        let primitive = primitive.into();
+        match self.paint_scale {
+            Some(scale) => self
+                .next_frame
+                .scene
+                .insert_primitive(scale.primitive(primitive)),
+            None => self.next_frame.scene.insert_primitive(primitive),
+        }
+    }
+
+    pub(crate) fn with_element_opacity<R>(
+>>>>>>> new
+
+@@@ crate=gpui-pre file=src/window.rs
+<<<<<<< old
+        if !clipped_bounds.is_empty() {
+            self.next_frame
+                .scene
+                .push_layer(self.cover_bounds(clipped_bounds));
+        }
+=======
+        if !clipped_bounds.is_empty() {
+            let layer_bounds = self.cover_bounds(clipped_bounds);
+            let layer_bounds = self
+                .paint_scale
+                .map_or(layer_bounds, |scale| scale.bounds(layer_bounds));
+            self.next_frame.scene.push_layer(layer_bounds);
+        }
+>>>>>>> new
+
+@@@ crate=gpui-pre file=src/window.rs
+<<<<<<< old
+            let shadow_bounds = (bounds + shadow.offset).dilate(shadow.spread_radius);
+            self.next_frame.scene.insert_primitive(Shadow {
+                order: 0,
+=======
+            let shadow_bounds = (bounds + shadow.offset).dilate(shadow.spread_radius);
+            self.insert_scaled(Shadow {
+                order: 0,
+>>>>>>> new
+
+@@@ crate=gpui-pre file=src/window.rs
+<<<<<<< old
+            };
+            self.next_frame.scene.insert_primitive(Shadow {
+                order: 0,
+=======
+            };
+            self.insert_scaled(Shadow {
+                order: 0,
+>>>>>>> new
+
+@@@ crate=gpui-pre file=src/window.rs
+<<<<<<< old
+        if !quad.background.is_transparent() {
+            self.next_frame.scene.insert_primitive(quad);
+            return;
+=======
+        if !quad.background.is_transparent() {
+            self.insert_scaled(quad);
+            return;
+>>>>>>> new
+
+@@@ crate=gpui-pre file=src/window.rs
+<<<<<<< old
+        if inner_bounds.is_empty() {
+            self.next_frame.scene.insert_primitive(quad);
+            return;
+=======
+        if inner_bounds.is_empty() {
+            self.insert_scaled(quad);
+            return;
+>>>>>>> new
+
+@@@ crate=gpui-pre file=src/window.rs
+<<<<<<< old
+            if !content_mask_bounds.is_empty() {
+                self.next_frame.scene.insert_primitive(Quad {
+                    content_mask: ContentMask {
+=======
+            if !content_mask_bounds.is_empty() {
+                self.insert_scaled(Quad {
+                    content_mask: ContentMask {
+>>>>>>> new
+
+@@@ crate=gpui-pre file=src/window.rs
+<<<<<<< old
+        path.color = color.opacity(opacity);
+        self.next_frame
+            .scene
+            .insert_primitive(path.scale(scale_factor));
+    }
+=======
+        path.color = color.opacity(opacity);
+        self.insert_scaled(path.scale(scale_factor));
+    }
+>>>>>>> new
+
+@@@ crate=gpui-pre file=src/window.rs
+<<<<<<< old
+        let underline = self.underline(origin, width, style);
+        self.next_frame.scene.insert_primitive(underline);
+    }
+=======
+        let underline = self.underline(origin, width, style);
+        self.insert_scaled(underline);
+    }
+>>>>>>> new
+
+@@@ crate=gpui-pre file=src/window.rs
+<<<<<<< old
+
+        self.next_frame.scene.insert_primitive(Underline {
+            order: 0,
+=======
+
+        self.insert_scaled(Underline {
+            order: 0,
+>>>>>>> new
+
+@@@ crate=gpui-pre file=src/window.rs
+<<<<<<< old
+            if subpixel_rendering {
+                self.next_frame.scene.insert_primitive(SubpixelSprite {
+                    order: 0,
+=======
+            if subpixel_rendering {
+                self.insert_scaled(SubpixelSprite {
+                    order: 0,
+>>>>>>> new
+
+@@@ crate=gpui-pre file=src/window.rs
+<<<<<<< old
+            } else {
+                self.next_frame.scene.insert_primitive(MonochromeSprite {
+                    order: 0,
+=======
+            } else {
+                self.insert_scaled(MonochromeSprite {
+                    order: 0,
+>>>>>>> new
+
+@@@ crate=gpui-pre file=src/window.rs
+<<<<<<< old
+
+            self.next_frame.scene.insert_primitive(PolychromeSprite {
+                order: 0,
+=======
+
+            self.insert_scaled(PolychromeSprite {
+                order: 0,
+>>>>>>> new
+
+@@@ crate=gpui-pre file=src/window.rs
+<<<<<<< old
+
+        self.next_frame.scene.insert_primitive(MonochromeSprite {
+            order: 0,
+=======
+
+        self.insert_scaled(MonochromeSprite {
+            order: 0,
+>>>>>>> new
+
+@@@ crate=gpui-pre file=src/window.rs
+<<<<<<< old
+
+        self.next_frame.scene.insert_primitive(PolychromeSprite {
+            order: 0,
+=======
+
+        self.insert_scaled(PolychromeSprite {
+            order: 0,
+>>>>>>> new
+
+@@@ crate=gpui-pre file=src/window.rs
+<<<<<<< old
+        let content_mask = self.snapped_content_mask();
+        self.next_frame.scene.insert_primitive(PaintSurface {
+            order: 0,
+=======
+        let content_mask = self.snapped_content_mask();
+        self.insert_scaled(PaintSurface {
+            order: 0,
+>>>>>>> new

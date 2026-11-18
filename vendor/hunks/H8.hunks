@@ -1,0 +1,116 @@
+# H8: a resolved keystroke says whether its key-down was an auto-repeat. Applied by scripts/vendor-gpui.mjs in the order H1, H2, H3, H4, H5, H6, H8, H9.
+
+@@@ crate=gpui-pre file=src/app.rs
+<<<<<<< old
+
+    /// The action that was resolved for the keystroke, if any
+=======
+
+    /// Whether the originating key-down was an auto-repeat (`KeyDownEvent::is_held`).
+    pub is_held: bool,
+
+    /// The action that was resolved for the keystroke, if any
+>>>>>>> new
+
+@@@ crate=gpui-pre file=src/window.rs
+<<<<<<< old
+        input_preference: InputPreference,
+        action: Option<&dyn Action>,
+=======
+        input_preference: InputPreference,
+        is_held: bool,
+        action: Option<&dyn Action>,
+>>>>>>> new
+
+@@@ crate=gpui-pre file=src/window.rs
+<<<<<<< old
+                    input_preference,
+                    action: action.map(|action| action.boxed_clone()),
+=======
+                    input_preference,
+                    is_held,
+                    action: action.map(|action| action.boxed_clone()),
+>>>>>>> new
+
+@@@ crate=gpui-pre file=src/window.rs
+<<<<<<< old
+        input_preference: InputPreference,
+        context_stack: Vec<KeyContext>,
+=======
+        input_preference: InputPreference,
+        is_held: bool,
+        context_stack: Vec<KeyContext>,
+>>>>>>> new
+
+@@@ crate=gpui-pre file=src/window.rs
+<<<<<<< old
+                    input_preference,
+                    action: None,
+=======
+                    input_preference,
+                    is_held,
+                    action: None,
+>>>>>>> new
+
+@@@ crate=gpui-pre file=src/window.rs
+<<<<<<< old
+        let input_preference = self.input_preference(event, cx);
+
+=======
+        let input_preference = self.input_preference(event, cx);
+        let is_held = event
+            .downcast_ref::<KeyDownEvent>()
+            .is_some_and(|key_down| key_down.is_held);
+
+>>>>>>> new
+
+@@@ crate=gpui-pre file=src/window.rs
+<<<<<<< old
+            input_preference,
+            self.context_stack(),
+=======
+            input_preference,
+            is_held,
+            self.context_stack(),
+>>>>>>> new
+
+@@@ crate=gpui-pre file=src/window.rs
+<<<<<<< old
+                        input_preference,
+                        Some(binding.action.as_ref()),
+=======
+                        input_preference,
+                        is_held,
+                        Some(binding.action.as_ref()),
+>>>>>>> new
+
+@@@ crate=gpui-pre file=src/window.rs
+<<<<<<< old
+        if let Some(keystroke) = recognized_keystroke {
+            self.dispatch_keystroke_observers(keystroke, input_preference, None, context_stack, cx);
+        }
+=======
+        if let Some(keystroke) = recognized_keystroke {
+            let is_held = event
+                .downcast_ref::<KeyDownEvent>()
+                .is_some_and(|key_down| key_down.is_held);
+            self.dispatch_keystroke_observers(
+                keystroke,
+                input_preference,
+                is_held,
+                None,
+                context_stack,
+                cx,
+            );
+        }
+>>>>>>> new
+
+@@@ crate=gpui-pre file=src/window.rs
+<<<<<<< old
+                        InputPreference::KeyBindings,
+                        Some(binding.action.as_ref()),
+=======
+                        InputPreference::KeyBindings,
+                        false,
+                        Some(binding.action.as_ref()),
+>>>>>>> new

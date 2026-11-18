@@ -1,0 +1,56 @@
+# H9: a shutdown fallback for `WM_ENDSESSION` when the quit callback cannot run. Applied by scripts/vendor-gpui.mjs in the order H1, H2, H3, H4, H5, H6, H8, H9.
+
+@@@ crate=gpui-pre-windows file=src/gpui_windows.rs
+<<<<<<< old
+
+pub use platform::WindowsPlatform;
+
+=======
+
+pub use platform::{WindowsPlatform, set_end_session_fallback};
+pub use vsync_park::wake_counts;
+pub use direct_write::{LETTER_SPACING_TAG, letter_spacing_feature};
+
+>>>>>>> new
+
+@@@ crate=gpui-pre-windows file=src/platform.rs
+<<<<<<< old
+
+        // Shutdown couldn't run synchronously, since the AppCell is already borrowed.
+=======
+
+        // H9: the AppCell is borrowed, so the quit callback could not run. A fallback the
+        // application registered at start (a plain function pointer, no GPUI state) runs the
+        // application's own shutdown here. It is expected to exit the process; if it returns,
+        // or none is registered, behaviour is as before.
+        if let Some(fallback) = END_SESSION_FALLBACK.get() {
+            fallback();
+        }
+
+        // Shutdown couldn't run synchronously, since the AppCell is already borrowed.
+>>>>>>> new
+
+@@@ crate=gpui-pre-windows file=src/platform.rs
+<<<<<<< old
+        }
+    }
+    Ok(())
+}
+
+const PLATFORM_WINDOW_CLASS_NAME: PCWSTR = w!("Zed::PlatformWindow");
+=======
+        }
+    }
+    Ok(())
+}
+
+static END_SESSION_FALLBACK: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
+/// H9: registers the function `WM_ENDSESSION(TRUE)` calls when the quit callback could not run
+/// because the AppCell was borrowed. Set once at start; later calls are ignored.
+pub fn set_end_session_fallback(fallback: fn()) {
+    let _ = END_SESSION_FALLBACK.set(fallback);
+}
+
+const PLATFORM_WINDOW_CLASS_NAME: PCWSTR = w!("Zed::PlatformWindow");
+>>>>>>> new
