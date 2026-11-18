@@ -21,7 +21,7 @@
  * Run: node scripts/lock-diff.mjs
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -88,12 +88,15 @@ export function compare(before, after, moves) {
       }
       continue;
     }
+    const named = removals.some((entry) => entry.name === one.name && entry.from === one.version);
+    // A protected crate may leave the lock when the commit that removes it
+    // names the removal, as removing Tauri does; it may never move or enter.
     if (isProtected(one.name)) {
-      found.push(`${name} left the lock; ${one.name} never moves on this plan's steps`);
+      if (!named) found.push(`${name} left the lock; ${one.name} leaves only where scripts/lock-moves.json names its removal`);
       continue;
     }
     const allowed =
-      removals.some((entry) => entry.name === one.name && entry.from === one.version) ||
+      named ||
       moved.some((entry) => entry.name === one.name && entry.from === one.version && now.has(`${one.name} ${entry.to}`)) ||
       renames.some((entry) => entry.from === one.name && now.has(`${entry.to} ${one.version}`));
     if (!allowed) found.push(`${name} left the lock, and scripts/lock-moves.json does not name it`);
@@ -163,6 +166,9 @@ export function selfTests() {
     ["a protected crate added", compare(base, lock([...base.packages.map((one) => [one.name, one.version, one.source, one.checksum]), ["windows", "0.63.0", reg, "dd"]]), none), true],
     ["a listed protected addition", compare(base, lock([...base.packages.map((one) => [one.name, one.version, one.source, one.checksum]), ["windows", "0.63.0", reg, "dd"]]), { ...none, additions: [{ name: "windows", to: "0.63.0", reason: "x" }] }), false],
     ["a protected move, even listed", compare(base, lock([["serde", "1.0.0", reg, "aa"], ["windows", "0.63.0", reg, "dd"], ["sill", "0.4.8"]]), { ...none, moves: [{ name: "windows", from: "0.62.2", to: "0.63.0", reason: "x" }] }), true],
+    ["a protected removal, unnamed", compare(base, lock([["serde", "1.0.0", reg, "aa"], ["sill", "0.4.8"]]), none), true],
+    ["a protected removal, named", compare(base, lock([["serde", "1.0.0", reg, "aa"], ["sill", "0.4.8"]]), { ...none, removals: [{ name: "windows", from: "0.62.2", reason: "x" }] }), false],
+    ["a protected removal named at another version", compare(base, lock([["serde", "1.0.0", reg, "aa"], ["sill", "0.4.8"]]), { ...none, removals: [{ name: "windows", from: "0.61.3", reason: "x" }] }), true],
     ["a checksum change", compare(base, lock([["serde", "1.0.0", reg, "zz"], ["windows", "0.62.2", reg, "bb"], ["sill", "0.4.8"]]), none), true],
     ["a listed rename", compare(base, lock([["serde", "1.0.0", reg, "aa"], ["windows", "0.62.2", reg, "bb"], ["sill-core", "0.4.8"]]), { ...none, renames: [{ name: "sill", from: "sill", to: "sill-core", reason: "x" }] }), false],
     ["an unlisted rename", compare(base, lock([["serde", "1.0.0", reg, "aa"], ["windows", "0.62.2", reg, "bb"], ["sill-core", "0.4.8"]]), none), true],
@@ -192,7 +198,30 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
 
   const before = parseLock(base.text);
   const after = parseLock(working);
-  const moves = JSON.parse(readFileSync(join(root, "scripts", "lock-moves.json"), "utf8"));
+  const movesPath = join(root, "scripts", "lock-moves.json");
+  const moves = JSON.parse(readFileSync(movesPath, "utf8"));
+
+  // `--name-removals "<reason>"`: record every (name, version) that left the
+  // lock as a removal with that reason, for a commit that removes a
+  // dependency and everything only it reached. Nothing that entered or moved
+  // is recorded, so the check below still judges those.
+  const asked = process.argv.indexOf("--name-removals");
+  if (asked !== -1) {
+    const reason = process.argv[asked + 1];
+    if (!reason || reason.startsWith("--")) {
+      console.error("  lock-diff: --name-removals needs the reason as its argument");
+      process.exit(1);
+    }
+    const kept = new Set(after.packages.map((one) => `${one.name} ${one.version}`));
+    const named = new Set((moves.removals ?? []).map((one) => `${one.name} ${one.from}`));
+    const fresh = before.packages
+      .filter((one) => !kept.has(`${one.name} ${one.version}`) && !named.has(`${one.name} ${one.version}`))
+      .map((one) => ({ name: one.name, from: one.version, reason }));
+    moves.removals = [...(moves.removals ?? []), ...fresh];
+    writeFileSync(movesPath, `${JSON.stringify(moves, null, 2)}\n`);
+    console.log(`lock-diff: named ${fresh.length} removal(s) in scripts/lock-moves.json`);
+  }
+
   const problems = compare(before, after, moves);
 
   const record = join(root, "vendor", "gpui.json");
