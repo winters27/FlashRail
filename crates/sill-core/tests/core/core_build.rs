@@ -28,9 +28,15 @@ fn build_starts_nothing() {
     assert!(built.platform.calls().is_empty(), "build asked the platform for something");
 }
 
+/// A thread that never initialised COM reads as not initialised, or, once
+/// another thread of the process has joined the multithreaded apartment and
+/// stayed in it (the virtual-desktop reading does, for good), as an implicit
+/// member of that apartment. Either says this thread initialised nothing.
 #[test]
 fn build_leaves_the_calling_thread_without_com() {
-    use windows::Win32::System::Com::{CoGetApartmentType, APTTYPE, APTTYPEQUALIFIER};
+    use windows::Win32::System::Com::{
+        CoGetApartmentType, APTTYPE, APTTYPEQUALIFIER, APTTYPEQUALIFIER_IMPLICIT_MTA, APTTYPE_MTA,
+    };
 
     let apartment = std::thread::spawn(|| {
         let temp = tempfile::tempdir().expect("a temporary folder");
@@ -38,17 +44,18 @@ fn build_leaves_the_calling_thread_without_com() {
         let mut kind = APTTYPE::default();
         let mut qualifier = APTTYPEQUALIFIER::default();
         // SAFETY: two out-parameters.
-        unsafe { CoGetApartmentType(&mut kind, &mut qualifier) }
-            .err()
-            .map(|e| e.code())
+        match unsafe { CoGetApartmentType(&mut kind, &mut qualifier) } {
+            Err(err) => Err(err.code()),
+            Ok(()) => Ok((kind, qualifier)),
+        }
     })
     .join()
     .expect("the build thread");
 
-    assert_eq!(
-        apartment,
-        Some(windows::Win32::Foundation::CO_E_NOTINITIALIZED),
-        "Core::build initialised COM on the thread that called it"
+    assert!(
+        apartment == Err(windows::Win32::Foundation::CO_E_NOTINITIALIZED)
+            || apartment == Ok((APTTYPE_MTA, APTTYPEQUALIFIER_IMPLICIT_MTA)),
+        "Core::build initialised COM on the thread that called it: {apartment:?}"
     );
 }
 
