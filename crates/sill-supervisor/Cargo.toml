@@ -26,6 +26,12 @@ name = "sill-fake-app"
 path = "src/bin/sill-fake-app.rs"
 test = false
 
+# The process cases on the fake app. The default
+# harness; each case uses its own folder and test instance, so they run in parallel.
+[[test]]
+name = "lifecycle"
+path = "tests/lifecycle.rs"
+
 [dependencies]
 windows = { version = "0.62.2", features = [
     "Win32_Foundation",
