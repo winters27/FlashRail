@@ -4,8 +4,36 @@ version.workspace = true
 edition = "2021"
 license = "AGPL-3.0-only"
 publish = false
+autobins = false
+autotests = false
 
-# Empty until S0.4 builds the supervisor here; a workspace member has to
-# exist for any cargo command to run.
+# The contract both exes share, and the supervisor itself. `windows` is its only dependency, so the
+# supervisor's import table stays on its allow-list. `sill-core` and `sill-native` may
+# depend on this crate; it never depends on them.
+
 [lib]
 doctest = false
+
+[dependencies]
+windows = { version = "0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_DataExchange",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Environment",
+    "Win32_System_IO",
+    "Win32_System_JobObjects",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Performance",
+    "Win32_System_Pipes",
+    "Win32_System_Registry",
+    "Win32_System_RestartManager",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }

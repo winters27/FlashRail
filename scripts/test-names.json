@@ -2829,12 +2829,51 @@
     },
     "from": "v0.4.8 src-tauri"
   },
-  "binaries": {},
+  "binaries": {
+    "sill-supervisor/lib/sill_supervisor": {
+      "ignored": [],
+      "run": [
+        "claim::tests::a_payload_is_v048s_format_and_parses_back",
+        "claim::tests::bad_payloads_are_refused",
+        "claim::tests::every_create_result_has_its_step",
+        "claim::tests::every_send_result_has_its_step",
+        "claim::tests::every_wait_result_has_its_step",
+        "claim::tests::only_lifecycle_flags_are_dropped",
+        "decide::tests::a_new_generation_carries_no_mark_closed_or_pipe_end",
+        "decide::tests::a_restart_wish_then_a_crash_respawns_and_a_plain_mark_then_a_crash_quits",
+        "decide::tests::a_spawn_failure_stops_at_once",
+        "decide::tests::code_76_is_counted_and_guarded",
+        "decide::tests::ending_vetoes_every_spawn",
+        "decide::tests::exit_zero_after_a_quitting_frame_is_a_quit",
+        "decide::tests::exit_zero_with_no_quitting_frame_is_an_external_kill",
+        "decide::tests::outside_the_gate_an_abnormal_exit_stops",
+        "decide::tests::restart_code_wins_over_a_quitting_mark",
+        "decide::tests::restart_respawns_are_never_counted",
+        "decide::tests::the_sixty_second_floor_is_exact",
+        "decide::tests::two_counted_relaunches_refuse_the_third_until_one_ages_out",
+        "frames::tests::a_cut_frame_is_malformed_not_an_end",
+        "frames::tests::a_frame_over_the_cap_is_refused_before_it_is_read",
+        "frames::tests::every_frame_round_trips_through_a_stream",
+        "frames::tests::junk_is_refused",
+        "queue::tests::a_forward_is_replayed_at_most_once",
+        "queue::tests::drain_all_empties",
+        "queue::tests::each_entry_is_written_once_per_generation",
+        "queue::tests::the_sixty_fifth_forward_is_dropped",
+        "tests::a_test_instance_is_honoured_only_in_a_development_copy",
+        "tests::app_pid_round_trips_and_refuses_junk",
+        "tests::install_kind_comes_from_the_folder_case_insensitively",
+        "tests::only_quit_and_restart_are_normal",
+        "tests::program_names_the_supervisor_beside_the_app",
+        "tests::quoting_survives_the_crt_parse",
+        "tests::the_real_identity_uses_v048s_names_and_roaming_folder",
+        "tests::thresholds_take_overrides_only_in_development"
+      ]
+    }
+  },
   "format": 1,
   "noTestsYet": {
     "sill-core": "an empty library until the brain moves in",
-    "sill-native": "an empty library until the native app is built here",
-    "sill-supervisor": "an empty library until the supervisor is built here"
+    "sill-native": "an empty library until the native app is built here"
   },
   "outsideBaseline": [
     {

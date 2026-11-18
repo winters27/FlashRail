@@ -4949,6 +4949,9 @@ version = "0.4.8"
 [[package]]
 name = "sill-supervisor"
 version = "0.4.8"
+dependencies = [
+ "windows 0.62.2",
+]
 
 [[package]]
 name = "simd-adler32"
