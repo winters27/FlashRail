@@ -5513,6 +5513,8 @@
         "persisted_shapes::the_writers_keep_the_v048_shapes",
         "threads::a_panicking_thread_ends_alone_and_counts_as_stopped",
         "threads::a_registered_thread_carries_its_name_and_is_listed_until_it_ends",
+        "threads::a_thread_blocked_on_a_channel_is_woken_by_its_stop",
+        "threads::a_wake_added_after_the_stop_runs_at_once",
         "threads::a_writer_that_ignores_its_stop_is_reported_at_the_deadline",
         "threads::nothing_starts_once_the_stop_began",
         "threads::runtime_workers_are_named_counted_and_stopped"

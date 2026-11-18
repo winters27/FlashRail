@@ -32,16 +32,26 @@ pub enum Writes {
 #[derive(Clone, Default)]
 pub struct Stop(Arc<Flag>);
 
+/// What [`Stop::on_raise`] runs once.
+type Wake = Box<dyn FnOnce() + Send>;
+
 #[derive(Default)]
 struct Flag {
     set: Mutex<bool>,
     changed: Condvar,
+    wakes: Mutex<Vec<Wake>>,
 }
 
 impl Flag {
     fn raise(&self) {
         *self.set.lock().unwrap_or_else(|p| p.into_inner()) = true;
         self.changed.notify_all();
+        // Taken after the flag is up: a wake added from here on runs at once
+        // in `on_raise`, so each runs exactly once whichever side is first.
+        let wakes = std::mem::take(&mut *self.wakes.lock().unwrap_or_else(|p| p.into_inner()));
+        for wake in wakes {
+            wake();
+        }
     }
 
     fn is_set(&self) -> bool {
@@ -74,6 +84,24 @@ impl Stop {
     /// Sleeps until asked to stop or until `deadline`. Returns whether it was asked.
     pub fn wait_until(&self, deadline: Instant) -> bool {
         self.0.wait_until(deadline)
+    }
+
+    /// Runs `wake` when the stop is raised, or at once if it already was.
+    ///
+    /// For a thread that waits on something other than this flag: a channel,
+    /// a message loop, a pipe. `wake` makes that wait return (sends on the
+    /// channel, posts `WM_QUIT`, closes the pipe) so the thread sees
+    /// [`Stop::requested`] and ends within the shutdown bound, instead of
+    /// holding the quit until the deadline and being reported. It runs on the
+    /// thread that raised the stop, once.
+    pub fn on_raise(&self, wake: impl FnOnce() + Send + 'static) {
+        let mut wakes = self.0.wakes.lock().unwrap_or_else(|p| p.into_inner());
+        if self.0.is_set() {
+            drop(wakes);
+            wake();
+        } else {
+            wakes.push(Box::new(wake));
+        }
     }
 }
 

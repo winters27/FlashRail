@@ -47,6 +47,57 @@ fn a_writer_that_ignores_its_stop_is_reported_at_the_deadline() {
 }
 
 #[test]
+fn a_thread_blocked_on_a_channel_is_woken_by_its_stop() {
+    let threads = Threads::new().expect("a runtime");
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    let (ready, waiting) = std::sync::mpsc::channel();
+    threads
+        .spawn("sill-test-channel", Writes::No, move |stop| {
+            let wake = tx.clone();
+            stop.on_raise(move || {
+                let _ = wake.send(());
+            });
+            let _ = ready.send(());
+            // Waits on the channel alone, as a watcher's loop does, and never on the flag.
+            while rx.recv().is_ok() {
+                if stop.requested() {
+                    return;
+                }
+            }
+        })
+        .expect("the thread starts");
+    waiting.recv_timeout(Duration::from_secs(5)).expect("the thread ran");
+
+    let started = Instant::now();
+    let report = threads.stop_all(Instant::now() + Duration::from_secs(2));
+
+    assert!(report.not_stopped.is_empty(), "{report:?}");
+    assert!(started.elapsed() < Duration::from_secs(1), "the stop waited for its deadline");
+}
+
+#[test]
+fn a_wake_added_after_the_stop_runs_at_once() {
+    let threads = Threads::new().expect("a runtime");
+    let (tx, rx) = std::sync::mpsc::channel();
+    let held = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let into = held.clone();
+    threads
+        .spawn("sill-test-late-wake", Writes::No, move |stop| {
+            *into.lock().unwrap() = Some(stop.clone());
+            stop.wait_until(Instant::now() + Duration::from_secs(30));
+        })
+        .expect("the thread starts");
+    let report = threads.stop_all(Instant::now() + Duration::from_secs(2));
+    assert!(report.not_stopped.is_empty(), "{report:?}");
+
+    let late = held.lock().unwrap().clone().expect("the thread handed over its stop");
+    late.on_raise(move || {
+        let _ = tx.send(());
+    });
+    assert!(rx.try_recv().is_ok(), "a wake added to a raised stop did not run");
+}
+
+#[test]
 fn a_panicking_thread_ends_alone_and_counts_as_stopped() {
     let threads = Threads::new().expect("a runtime");
     threads
