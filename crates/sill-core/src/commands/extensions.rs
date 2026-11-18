@@ -237,7 +237,7 @@ pub(crate) struct GrantedTo {
 /// has: not a list of what is installed, but of what each one can touch.
 #[tauri::command]
 pub(crate) fn extension_grants(
-    grants: State<'_, std::sync::Arc<crate::exthost::grants::Granted>>,
+    grants: State<'_, crate::exthost::grants::Grants>,
 ) -> Vec<GrantedTo> {
     grants
         .everything()
@@ -261,11 +261,12 @@ pub(crate) fn extension_grants(
 /// refused from then on: revoking is "ask me about this again", not "never".
 #[tauri::command]
 pub(crate) fn revoke_extension_grant(
-    grants: State<'_, std::sync::Arc<crate::exthost::grants::Granted>>,
+    app: tauri::AppHandle,
     extension: String,
     capability: crate::action::Capability,
 ) {
-    grants.revoke(&extension, &capability);
+    let core = crate::core::of(&app);
+    core.grants.revoke(core, &extension, &capability);
 }
 
 /**
@@ -481,7 +482,7 @@ pub(crate) fn extension_stored_fields(
     extension: String,
     command: String,
 ) -> serde_json::Map<String, Value> {
-    state.api.storage().fields_for(&extension, &command)
+    state.storage.fields_for(&extension, &command)
 }
 
 /// Remembers what a field was set to, for the next time the command runs.
@@ -501,8 +502,7 @@ pub(crate) fn remember_extension_field(
     let key = crate::exthost::storage::field_key(&extension, &command, &id);
 
     if let Err(err) = state
-        .api
-        .storage()
+        .storage
         .set(crate::exthost::storage::FIELDS, &key, &value)
     {
         crate::say!("could not remember {key}: {err}");

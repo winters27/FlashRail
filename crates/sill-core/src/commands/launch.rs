@@ -204,10 +204,8 @@ pub(crate) async fn perform_builtin(
     use tauri_plugin_clipboard_manager::ClipboardExt;
 
     {
-        use tauri::Manager;
-
-        let host = app.state::<crate::state::HostState>();
-        let extension = crate::host::extension_of(&host, &session).await;
+        let core = crate::core::of(&app);
+        let extension = crate::host::extension_of(&core.host, &session).await;
 
         let Some(extension) = extension else {
             // No live session means nothing is asking on an extension's
@@ -215,9 +213,8 @@ pub(crate) async fn perform_builtin(
             return Err("that action does not belong to a running extension".to_string());
         };
 
-        host.api
-            .permits()
-            .allow(&extension, builtin_needs(&tag))
+        core.grants
+            .allow(core, &extension, builtin_needs(&tag))
             .await?;
     }
 

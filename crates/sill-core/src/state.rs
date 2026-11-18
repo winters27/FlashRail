@@ -23,15 +23,21 @@ use crate::registry::{CommandRecord, Frecency};
 /// launch and shuts itself down again once nothing has used it, which is the
 /// same lifecycle `dictation::server` gives the whisper process.
 ///
-/// The slot is an `Arc` so it can be cloned out of Tauri's state and moved
-/// into an async task. Holding a `State<'_, _>` across an await would borrow
-/// the app handle for the life of the task.
-#[derive(Clone)]
-pub(crate) struct HostState {
+/// Built by `Core::build`, which opens `LocalStorage` and finds the host
+/// bundle; nothing is started until an extension is.
+pub struct HostState {
     pub(crate) inner: Arc<tokio::sync::Mutex<Option<Arc<ExtHost>>>>,
-    /// Built once and reused across host restarts. It owns `LocalStorage`,
-    /// which is a file on disk, and the event sender the window listens on.
-    pub(crate) api: Arc<crate::exthost::ApiLayer>,
+    /// `LocalStorage`, a file in the data folder, open for as long as Sill runs.
+    ///
+    /// It outlives every host process, so an extension that saved a token
+    /// before an idle shutdown still has it afterwards. Each host's API layer
+    /// is handed this one.
+    pub(crate) storage: Arc<crate::exthost::Storage>,
+    /// Where each host's API layer sends what an extension asks the window to show.
+    pub(crate) events: tokio::sync::mpsc::UnboundedSender<crate::exthost::UiEvent>,
+    /// The other end, until `Core::start` hands it to the forwarder.
+    pub(crate) unforwarded:
+        std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<crate::exthost::UiEvent>>>,
     pub(crate) host_js: Arc<PathBuf>,
     /// When the host was last asked for, which is what the watchdog measures.
     pub(crate) last_used: Arc<std::sync::Mutex<std::time::Instant>>,
@@ -46,6 +52,40 @@ pub(crate) struct HostState {
     /// Only a positive answer is kept. Somebody can install Node while Sill is
     /// open and the store is where they would try again.
     pub(crate) node: Arc<std::sync::Mutex<Option<PathBuf>>>,
+}
+
+impl HostState {
+    /// Opens `LocalStorage` in the data folder and finds the host bundle. Starts nothing.
+    pub fn new(paths: &crate::paths::Paths) -> HostState {
+        let storage = match crate::exthost::Storage::open(&crate::exthost::storage::path(
+            paths.data_dir(),
+        )) {
+            Ok(storage) => storage,
+            Err(err) => {
+                // Not fatal. An extension that cannot save is worse than one
+                // that can, and far better than a launcher that refuses to
+                // start because of it.
+                crate::say!("extension storage unavailable, falling back to memory: {err}");
+                crate::exthost::Storage::memory().expect("an in-memory store always opens")
+            }
+        };
+        let (events, unforwarded) = tokio::sync::mpsc::unbounded_channel();
+
+        HostState {
+            inner: Arc::new(tokio::sync::Mutex::new(None)),
+            storage: Arc::new(storage),
+            events,
+            unforwarded: std::sync::Mutex::new(Some(unforwarded)),
+            host_js: Arc::new(crate::host::host_js(paths)),
+            last_used: Arc::new(std::sync::Mutex::new(std::time::Instant::now())),
+            node: Arc::new(std::sync::Mutex::new(None)),
+        }
+    }
+
+    /// Takes the running host out of its slot, so dropping it ends the process.
+    pub async fn take_running(&self) -> Option<Arc<ExtHost>> {
+        self.inner.lock().await.take()
+    }
 }
 
 /// A reading of the machine, reused for a moment.

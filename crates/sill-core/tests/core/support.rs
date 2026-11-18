@@ -82,6 +82,85 @@ pub fn unique(tag: &str) -> String {
 /// Held by every case that starts a process, and by the case that counts them.
 pub static SPAWNING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// How long a case waits for the real extension host to answer.
+pub const HOST_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// A launcher row for one of the extension host's test fixtures, run as a view.
+///
+/// Needs the host built (`npm --prefix host run build`) and Node fetched.
+pub fn fixture_command(file: &str, extension: &str) -> sill_core::registry::CommandRecord {
+    let entrypoint = sill_core::paths::workspace_root()
+        .join("host")
+        .join("test")
+        .join("fixture")
+        .join(file);
+    serde_json::from_value(serde_json::json!({
+        "id": format!("{extension}:run"),
+        "extension": extension,
+        "extensionTitle": extension,
+        "command": "run",
+        "title": extension,
+        "mode": "view",
+        "entrypoint": entrypoint.to_string_lossy(),
+    }))
+    .expect("a command record")
+}
+
+/// Everything extensions ask the window for, published on the core's bus from now on.
+pub fn extension_ui(
+    core: &'static Core,
+) -> (
+    sill_core::bus::Subscription,
+    std::sync::mpsc::Receiver<sill_core::exthost::UiEvent>,
+) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let tx = std::sync::Mutex::new(tx);
+    let subscription = core
+        .bus
+        .subscribe::<sill_core::host::ExtensionUi>(move |event| {
+            let _ = tx.lock().unwrap().send(event.clone());
+        });
+    (subscription, rx)
+}
+
+/// The first event `pick` accepts, within [`HOST_WAIT`].
+pub fn next_ui<T>(
+    events: &std::sync::mpsc::Receiver<sill_core::exthost::UiEvent>,
+    label: &str,
+    mut pick: impl FnMut(&sill_core::exthost::UiEvent) -> Option<T>,
+) -> T {
+    let deadline = std::time::Instant::now() + HOST_WAIT;
+    loop {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        match events.recv_timeout(left) {
+            Ok(event) => {
+                if let Some(found) = pick(&event) {
+                    return found;
+                }
+            }
+            Err(_) => panic!("timed out waiting for {label}"),
+        }
+    }
+}
+
+/// Runs `work` on the core's runtime, failing the case named `label` if it takes longer than [`HOST_WAIT`].
+pub fn within<T>(core: &'static Core, label: &str, work: impl std::future::Future<Output = T>) -> T {
+    core.threads
+        .handle()
+        .block_on(async { tokio::time::timeout(HOST_WAIT, work).await })
+        .unwrap_or_else(|_| panic!("timed out waiting for {label}"))
+}
+
+/// Ends the core's extension host when dropped, so no Node process outlives the case.
+pub struct EndsHost(pub &'static Core);
+
+impl Drop for EndsHost {
+    fn drop(&mut self) {
+        let core = self.0;
+        drop(core.threads.handle().block_on(core.host.take_running()));
+    }
+}
+
 /// The processes whose parent is this one.
 pub fn children() -> Vec<u32> {
     use windows::Win32::Foundation::CloseHandle;

@@ -164,3 +164,98 @@ fn nudge() {
         "a refused nudge changed nothing, so the reading is kept"
     );
 }
+
+/// An extension command opens in the core's host, with what its extension was allowed, and its opening is timed.
+#[test]
+fn open_extension_command() {
+    use sill_core::action::Capability;
+    use sill_core::exthost::UiEvent;
+
+    let _alone = crate::support::SPAWNING
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let core = built.core;
+    assert!(core.start(), "the core starts, and with it the window's events");
+    let (_s, events) = crate::support::extension_ui(core);
+
+    // Allowed ahead of time, as the install screen does: the worker's own
+    // gate is handed that list when the command loads, and nothing is asked.
+    core.grants.grant(
+        core,
+        "second-thoughts",
+        &[Capability::FileRead, Capability::FileWrite, Capability::Network],
+    );
+    let record =
+        crate::support::fixture_command("keeps-using-what-it-was-given.js", "second-thoughts");
+    let ctx = ActionCtx::new(core);
+    let opened = core
+        .threads
+        .handle()
+        .block_on(sill_core::actions::open_extension_command(&ctx, &record, "Second Thoughts", None))
+        .expect("the command opens");
+    let _ends = crate::support::EndsHost(core);
+
+    assert_eq!(opened.message, "Ran Second Thoughts");
+    let session = opened.session.expect("a running command");
+    let host = core
+        .threads
+        .handle()
+        .block_on(sill_core::host::running_host(&core.host))
+        .expect("the command started the core's host");
+    assert_eq!(host.extension_of(&session).as_deref(), Some("second-thoughts"));
+
+    crate::support::next_ui(&events, "the worker's report", |event| match event {
+        UiEvent::Render { session: s, ops } if *s == session => {
+            let ops = ops.to_string();
+            assert!(!ops.contains("disk-refused"), "the worker was not handed its grants: {ops}");
+            ops.contains("disk-reached").then_some(())
+        }
+        _ => None,
+    });
+
+    let opening = core
+        .timings
+        .report()
+        .extensions
+        .into_iter()
+        .find(|one| one.name == "second-thoughts")
+        .expect("the opening is timed, from the action to the first drawing");
+    assert!(opening.cold.is_some() && opening.warm.is_none(), "the first opening starts the host");
+
+    // A second opening of the same command finds the host already up.
+    core.threads
+        .handle()
+        .block_on(sill_core::actions::open_extension_command(&ctx, &record, "Second Thoughts", None))
+        .expect("the command opens again");
+    crate::support::next_ui(&events, "the second worker's drawing", |event| match event {
+        UiEvent::Render { session: s, .. } if *s != session => Some(()),
+        _ => None,
+    });
+    let opening = core
+        .timings
+        .report()
+        .extensions
+        .into_iter()
+        .find(|one| one.name == "second-thoughts")
+        .expect("still timed");
+    assert!(opening.warm.is_some(), "a second opening is a warm one");
+
+    // A command whose required setting nobody filled in is refused by name.
+    let mut needs_a_key = record.clone();
+    needs_a_key.manifest = serde_json::from_value(serde_json::json!({
+        "preferences": [{ "name": "apiKey", "title": "API Key", "type": "password", "required": true }]
+    }))
+    .ok();
+    let refused = core.threads.handle().block_on(sill_core::actions::open_extension_command(
+        &ctx,
+        &needs_a_key,
+        "Second Thoughts",
+        None,
+    ));
+    assert_eq!(
+        refused.err().as_deref(),
+        Some("Second Thoughts needs API Key before it can run. Set it in Settings, under Extensions.")
+    );
+}

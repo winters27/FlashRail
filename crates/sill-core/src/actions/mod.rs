@@ -313,7 +313,7 @@ impl Action for RunExtensionCommand {
 ///
 /// `called` is what to call it in a message, and `on` is the only real
 /// difference between the two callers.
-async fn open_extension_command(
+pub async fn open_extension_command(
     ctx: &ActionCtx,
     record: &crate::registry::CommandRecord,
     called: &str,
@@ -331,7 +331,7 @@ async fn open_extension_command(
         }
     })?;
 
-    let data_dir = crate::state::data_dir(&ctx.app());
+    let data_dir = ctx.core.paths.data_dir().to_path_buf();
     let declared = record.manifest.clone().unwrap_or_default();
 
     // What the manifest defaults to, under what somebody set in Settings.
@@ -360,8 +360,6 @@ async fn open_extension_command(
         ));
     }
 
-    let hosts = ctx.app().state::<crate::state::HostState>();
-
     /*
      * Which kind of open this is, asked before it is made true.
      *
@@ -372,7 +370,7 @@ async fn open_extension_command(
      * last of those. Reporting either as the other is the lie this split
      * exists to avoid.
      */
-    let start = if crate::host::running_host(&hosts).await.is_some() {
+    let start = if crate::host::running_host(&ctx.core.host).await.is_some() {
         crate::timing::Start::Warm
     } else {
         crate::timing::Start::Cold
@@ -390,11 +388,9 @@ async fn open_extension_command(
      * layer, because that is the first moment there is anything to look
      * at. This call returns long before then.
      */
-    if let Some(timings) = ctx.app().try_state::<crate::timing::Timings>() {
-        timings.opening_began(&record.extension, start);
-    }
+    ctx.core.timings.opening_began(&record.extension, start);
 
-    let host = crate::host::host_of(&ctx.app(), &hosts).await?;
+    let host = crate::host::host_of(ctx.core).await?;
 
     let mut opts = crate::exthost::LoadOptions::with_preferences(
         record.entrypoint.clone(),
@@ -439,7 +435,7 @@ async fn open_extension_command(
      * somebody agreed to on the install card, minus anything they have
      * taken back since, and the worker's own module gate refuses the rest.
      */
-    opts.capabilities = crate::exthost::grants::for_extension(&ctx.app(), &record.extension);
+    opts.capabilities = crate::exthost::grants::for_extension(ctx.core, &record.extension);
 
     // The thing it was run on, when it was run on one.
     opts.on = on.cloned();
@@ -2794,21 +2790,14 @@ impl Action for RemoveExtension {
 
         // Before the removal rather than after, so files that refuse to go do
         // not leave permissions granted to something nobody can see any more.
-        ctx.app()
-            .state::<std::sync::Arc<crate::exthost::grants::Granted>>()
-            .forget(&extension);
+        ctx.core.grants.forget(ctx.core, &extension);
 
         let name = extension.clone();
 
         // The one `LocalStorage` the application has open, so what an
         // extension saved goes with it rather than waiting on disk for the
         // next thing installed under the same name.
-        let storage = ctx
-            .app()
-            .state::<crate::state::HostState>()
-            .api
-            .storage()
-            .clone();
+        let storage = ctx.core.host.storage.clone();
 
         let had = tauri::async_runtime::spawn_blocking(move || {
             crate::store::install::uninstall(&data_dir, &storage, &name)

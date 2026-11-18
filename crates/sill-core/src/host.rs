@@ -7,11 +7,23 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use tauri::{AppHandle, Emitter, Manager};
-use tokio::sync::mpsc;
+use tauri::AppHandle;
 
+use crate::core::Core;
 use crate::exthost::{ExtHost, UiEvent};
+use crate::paths::Paths;
 use crate::state::{data_dir, HostState};
+
+/// What an extension asks the window to show, and a view being let go.
+///
+/// One event name for both, as the window has always heard them, so a toast
+/// raised during a render cannot overtake the render that caused it.
+pub struct ExtensionUi;
+
+impl crate::bus::Event for ExtensionUi {
+    const NAME: &'static str = "sill://ui";
+    type Payload = UiEvent;
+}
 
 /// The repository root, as it was when this binary was compiled.
 ///
@@ -66,12 +78,8 @@ pub(crate) const NO_NODE: &str =
 /// bundle carries it as `node/node.exe`, and it is looked for before anything
 /// on the PATH: an extension is the same program everywhere it runs. In
 /// development the same file sits under `resources/node` at the repository root.
-pub(crate) fn bundled_node(app: &AppHandle) -> Option<PathBuf> {
-    let shipped = app
-        .path()
-        .resolve("node/node.exe", tauri::path::BaseDirectory::Resource)
-        .ok()
-        .map(without_extended_prefix);
+pub(crate) fn bundled_node(paths: &Paths) -> Option<PathBuf> {
+    let shipped = paths.resource("node/node.exe").map(without_extended_prefix);
     let built = dev_root()
         .join("resources")
         .join("node")
@@ -113,6 +121,11 @@ pub fn node_exe(
     }
 
     found
+}
+
+/// The core's Node interpreter: the remembered answer, or the bundled runtime, or the machine's.
+pub fn node(core: &Core) -> Option<PathBuf> {
+    node_exe(&core.host.node, bundled_node(&core.paths))
 }
 
 /// The bundled runtime first, then whatever the machine has.
@@ -181,11 +194,10 @@ fn which(program: &str) -> Option<()> {
 /// Only a candidate that exists is returned. Handing back a path that is not
 /// there produces "could not spawn node" several steps later, which says
 /// nothing about which of three places was looked at.
-pub(crate) fn host_js(app: &AppHandle) -> PathBuf {
-    let bundled = app
-        .path()
-        .resolve("host/host.js", tauri::path::BaseDirectory::Resource)
-        .unwrap_or_else(|_| PathBuf::from("host/host.js"));
+pub(crate) fn host_js(paths: &Paths) -> PathBuf {
+    let bundled = paths
+        .resource("host/host.js")
+        .unwrap_or_else(|| PathBuf::from("host/host.js"));
 
     let candidates = [
         (
@@ -219,8 +231,7 @@ pub(crate) fn host_js(app: &AppHandle) -> PathBuf {
 
 /// Windows' extended-length prefix, taken off before Node is handed the path.
 ///
-/// `AppHandle::path().resolve` canonicalises, and on Windows canonicalising
-/// yields `\\?\C:\...`. Node cannot use one of those as its entry script: it
+/// A path that has been canonicalised on Windows is `\\?\C:\...`. Node cannot use one of those as its entry script: it
 /// reads the leading `\\` as a UNC root, takes `?` for the server and `C:` for
 /// the share, and `resolveMainPath` then calls `realpath` on `C:` and dies
 /// with `EISDIR: illegal operation on a directory, lstat 'C:'`.
@@ -255,18 +266,23 @@ pub(crate) const HOST_IDLE_CHECK: std::time::Duration = std::time::Duration::fro
 /// Never starts one. Used by the calls that only make sense against a session
 /// that already exists, so unloading a command from a host that has since
 /// been shut down does not resurrect Node to be told there is nothing to do.
-pub(crate) async fn running_host(state: &HostState) -> Option<Arc<ExtHost>> {
+pub async fn running_host(state: &HostState) -> Option<Arc<ExtHost>> {
     state.inner.lock().await.clone()
 }
 
-/// The host, started if it is not already running.
+/// The core's host, started if it is not already running.
 ///
 /// The lock is held across the spawn on purpose: two commands launched at
 /// once must wait for one host rather than race and start two.
 ///
-/// The handle is here for the watchdog this starts, which has to be able to
-/// ask whether anybody is looking at Sill before it lets a command go.
-pub(crate) async fn host_of(app: &AppHandle, state: &HostState) -> Result<Arc<ExtHost>, String> {
+/// Each host process gets an API layer of its own over the core's one
+/// `LocalStorage`, one grant store and one set of timings, so nothing an
+/// extension saved, was allowed or was measured is lost when an idle host is
+/// let go. The watchdog this starts asks the presenter whether anybody is
+/// looking at Sill before it lets a command go.
+pub(crate) async fn host_of(core: &'static Core) -> Result<Arc<ExtHost>, String> {
+    let state = &core.host;
+
     // Recovered rather than propagated: a poisoned clock must not stop
     // every later extension launch. The worst it holds is a stale instant,
     // which the idle watchdog corrects on its next pass.
@@ -302,11 +318,18 @@ pub(crate) async fn host_of(app: &AppHandle, state: &HostState) -> Result<Arc<Ex
     // Asked before spawning, so the answer names the missing thing rather
     // than the symptom. Failing at the spawn gives "The system cannot find the
     // file specified", which is true of an interpreter nobody knew was needed.
-    let Some(node) = node_exe(&state.node, bundled_node(app)) else {
+    let Some(node) = node(core) else {
         return Err(NO_NODE.to_string());
     };
 
-    let host = ExtHost::spawn(&node, &state.host_js, state.api.clone())
+    let api = Arc::new(crate::exthost::ApiLayer::new(
+        state.events.clone(),
+        crate::host_bridge::SillBridge::new(core),
+        state.storage.clone(),
+        crate::exthost::grants::Granted::new(core),
+        core.timings.clone(),
+    ));
+    let host = ExtHost::spawn(&node, &state.host_js, api)
         .await
         .map_err(|err| format!("could not start the extension host: {err}"))?;
 
@@ -315,7 +338,7 @@ pub(crate) async fn host_of(app: &AppHandle, state: &HostState) -> Result<Arc<Ex
     drop(slot);
 
     crate::say!("extension host started");
-    start_host_watchdog(app.clone(), state.clone());
+    start_host_watchdog(core);
 
     Ok(host)
 }
@@ -375,11 +398,11 @@ fn idle_pass(idle: std::time::Duration, on_screen: bool, sessions: usize) -> Idl
 /// looks exactly like a working one until something is pressed, at which point
 /// every action fails with "no such session".
 ///
-/// Emitted straight at the window rather than through the channel that carries
+/// Published straight away rather than through the channel that carries
 /// renders. Ordering is what that channel is for, and a session being closed
 /// has nothing further to render; the caller that matters here suspends the
 /// renderer immediately afterwards and needs the message posted before it does.
-async fn close_views(app: &AppHandle, host: &ExtHost, why: &str) -> usize {
+async fn close_views(core: &Core, host: &ExtHost, why: &str) -> usize {
     let views = host.view_session_ids();
 
     for session in &views {
@@ -389,13 +412,10 @@ async fn close_views(app: &AppHandle, host: &ExtHost, why: &str) -> usize {
         // the renderer first, which is the one outcome this ordering is for.
         // The window's own way out unloads the session as well, so a message
         // arriving before the worker is gone costs nothing.
-        let _ = app.emit(
-            "sill://ui",
-            UiEvent::Closed {
-                session: session.clone(),
-                reason: why.to_string(),
-            },
-        );
+        core.bus.publish::<ExtensionUi>(UiEvent::Closed {
+            session: session.clone(),
+            reason: why.to_string(),
+        });
 
         let _ = host.unload(session).await;
     }
@@ -423,22 +443,14 @@ const RELEASE_WITHIN: std::time::Duration = std::time::Duration::from_secs(5);
 /// to send an event: at best the message waits until the window is summoned,
 /// and at worst evaluating it is what wakes the renderer back up, which would
 /// undo the saving the sleep exists for.
-pub(crate) fn release_views(app: &AppHandle) {
+pub fn release_views(core: &'static Core) {
     let (done, finished) = std::sync::mpsc::channel();
-    let app = app.clone();
 
-    tauri::async_runtime::spawn(async move {
-        // `try_state`, because a window can be put away before the setup hook
-        // has managed anything: Tauri creates them all first.
-        if let Some(state) = app
-            .try_state::<HostState>()
-            .map(|held| held.inner().clone())
-        {
-            if let Some(host) = running_host(&state).await {
-                let closed = close_views(&app, &host, "the launcher was put away").await;
-                if closed > 0 {
-                    crate::say!("let go of {closed} extension view(s): the launcher was put away");
-                }
+    core.threads.handle().spawn(async move {
+        if let Some(host) = running_host(&core.host).await {
+            let closed = close_views(core, &host, "the launcher was put away").await;
+            if closed > 0 {
+                crate::say!("let go of {closed} extension view(s): the launcher was put away");
             }
         }
 
@@ -454,8 +466,10 @@ pub(crate) fn release_views(app: &AppHandle) {
 /// that never opens an extension never runs this timer at all. A permanent
 /// one-minute tick waiting for a process that is usually not there is exactly
 /// the "why are we waking up?" this is meant to avoid.
-pub(crate) fn start_host_watchdog(app: AppHandle, state: HostState) {
-    tauri::async_runtime::spawn(async move {
+fn start_host_watchdog(core: &'static Core) {
+    let state = &core.host;
+
+    core.threads.handle().spawn(async move {
         loop {
             tokio::time::sleep(HOST_IDLE_CHECK).await;
 
@@ -483,11 +497,7 @@ pub(crate) fn start_host_watchdog(app: AppHandle, state: HostState) {
             let host = host.clone();
             drop(slot);
 
-            match idle_pass(
-                idle,
-                crate::summon::anything_visible(&app),
-                host.session_count(),
-            ) {
+            match idle_pass(idle, core.shell.anything_visible(), host.session_count()) {
                 Idle::TooSoon => continue,
 
                 Idle::Watched => {
@@ -532,7 +542,7 @@ pub(crate) fn start_host_watchdog(app: AppHandle, state: HostState) {
              * meant to do, and this knows what is actually still running.
              */
             let closed = close_views(
-                &app,
+                core,
                 &host,
                 &format!(
                     "nothing had happened in it for {} minutes",
@@ -563,22 +573,33 @@ pub(crate) fn start_host_watchdog(app: AppHandle, state: HostState) {
             // Dropping the last handle kills the child: `ExtHost` holds it
             // with `kill_on_drop`.
             drop(host);
-            state.inner.lock().await.take();
+            state.take_running().await;
             return;
         }
     });
 }
 
-/// Forwards everything the extension asks for to the window.
+/// Publishes everything an extension asks the window for, in the order it was asked.
 ///
-/// One channel to one event name keeps ordering intact: a toast raised during
-/// a render must not overtake the render that caused it.
-pub(crate) fn forward_events(app: AppHandle, mut events: mpsc::UnboundedReceiver<UiEvent>) {
-    tauri::async_runtime::spawn(async move {
+/// One channel to one event keeps ordering intact: a toast raised during a
+/// render must not overtake the render that caused it. Started by
+/// `Core::start`, once; a second call finds the channel already taken and
+/// does nothing. The task waits on the channel and costs nothing while no
+/// extension is drawing.
+pub(crate) fn forward_events(core: &'static Core) {
+    let Some(mut events) = core
+        .host
+        .unforwarded
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .take()
+    else {
+        return;
+    };
+
+    core.threads.handle().spawn(async move {
         while let Some(event) = events.recv().await {
-            if let Err(err) = app.emit("sill://ui", &event) {
-                crate::say!("could not forward a UI event: {err}");
-            }
+            core.bus.publish::<ExtensionUi>(event);
         }
     });
 }

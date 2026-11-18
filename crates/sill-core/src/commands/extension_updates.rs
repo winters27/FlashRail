@@ -439,11 +439,7 @@ async fn apply_one(
 
     let esbuild =
         crate::extension_install::esbuild_exe(app).ok_or(crate::extension_install::NO_ESBUILD)?;
-    let node = crate::host::node_exe(
-        &app.state::<crate::state::HostState>().node,
-        crate::host::bundled_node(app),
-    )
-    .ok_or(crate::host::NO_NODE)?;
+    let node = crate::host::node(crate::core::of(app)).ok_or(crate::host::NO_NODE)?;
 
     // npm is a subprocess of seconds and esbuild is one per command, so it goes
     // off the async runtime rather than holding it for the length of a build.
@@ -464,8 +460,8 @@ async fn apply_one(
     // normally a no-op and is here so that it cannot quietly stop being one.
     let granting = store::capability::granted_by(&done.capabilities);
     if !granting.is_empty() {
-        app.state::<std::sync::Arc<crate::exthost::grants::Granted>>()
-            .grant(&done.installed.extension, &granting);
+        let core = crate::core::of(app);
+        core.grants.grant(core, &done.installed.extension, &granting);
     }
 
     Ok(true)

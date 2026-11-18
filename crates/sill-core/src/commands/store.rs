@@ -308,7 +308,6 @@ pub(crate) async fn store_prepare(
 pub(crate) async fn store_install(
     app: AppHandle,
     state: State<'_, store::StoreState>,
-    grants: State<'_, std::sync::Arc<crate::exthost::grants::Granted>>,
     name: String,
 ) -> Result<install::Done, String> {
     // Whatever happens below, the person's turn with the staging directory
@@ -329,11 +328,7 @@ pub(crate) async fn store_install(
     // Found here rather than inside the install, for the same reason esbuild
     // is: finding Node means running it, and this is the layer that holds the
     // answer.
-    let node = crate::host::node_exe(
-        &app.state::<crate::state::HostState>().node,
-        crate::host::bundled_node(&app),
-    )
-    .ok_or(crate::host::NO_NODE)?;
+    let node = crate::host::node(crate::core::of(&app)).ok_or(crate::host::NO_NODE)?;
 
     // Off the UI thread: npm is a subprocess that takes seconds and esbuild is
     // one more per command.
@@ -366,7 +361,8 @@ pub(crate) async fn store_install(
     // the first time it happens.
     let granting = crate::store::capability::granted_by(&done.capabilities);
     if !granting.is_empty() {
-        grants.grant(&done.installed.extension, &granting);
+        let core = crate::core::of(&app);
+        core.grants.grant(core, &done.installed.extension, &granting);
         crate::say!(
             "granted {} to {}: {}",
             granting.len(),
@@ -489,7 +485,7 @@ pub(crate) struct Installed {
 #[tauri::command]
 pub(crate) async fn installed_extensions(
     app: AppHandle,
-    grants: State<'_, std::sync::Arc<crate::exthost::grants::Granted>>,
+    grants: State<'_, crate::exthost::grants::Grants>,
 ) -> Result<Vec<Installed>, String> {
     let home = store::extensions_home(&crate::state::data_dir(&app));
     let index = crate::registry::load_index(&store::index_file(&home));
@@ -764,11 +760,12 @@ pub(crate) async fn set_extension_preference(
 /// offered. For those this is the only way in.
 #[tauri::command]
 pub(crate) async fn grant_extension_permission(
-    grants: State<'_, std::sync::Arc<crate::exthost::grants::Granted>>,
+    app: AppHandle,
     extension: String,
     capability: crate::action::Capability,
 ) -> Result<(), String> {
-    grants.grant(&extension, &[capability]);
+    let core = crate::core::of(&app);
+    core.grants.grant(core, &extension, &[capability]);
     Ok(())
 }
 
@@ -814,9 +811,6 @@ pub(crate) async fn store_pins(app: AppHandle) -> Result<Vec<Pinned>, String> {
 /// try again afterwards. Named once here so the store does not reason about
 /// Node in two places.
 #[tauri::command]
-pub(crate) async fn store_ready(
-    app: AppHandle,
-    host: tauri::State<'_, crate::state::HostState>,
-) -> Result<bool, String> {
-    Ok(crate::host::node_exe(&host.node, crate::host::bundled_node(&app)).is_some())
+pub(crate) async fn store_ready(app: AppHandle) -> Result<bool, String> {
+    Ok(crate::host::node(crate::core::of(&app)).is_some())
 }

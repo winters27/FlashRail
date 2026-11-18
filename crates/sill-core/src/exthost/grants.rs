@@ -26,13 +26,13 @@
 //! decision somebody made.
 
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
-
-use tauri::Manager;
+use std::sync::{Arc, Mutex};
 
 use crate::action::Capability;
-use crate::ai::approval::{self, Answer, Asking, Pending};
+use crate::ai::approval::{self, Answer, Asking};
+use crate::core::Core;
 
 use super::permission::{needs_granting, plainly, Permits};
 
@@ -65,9 +65,14 @@ const TROUBLE: &str = "extension-grants";
 /// How long a card waits before an unanswered one counts as no.
 const PATIENCE: std::time::Duration = std::time::Duration::from_secs(90);
 
-/// The real one: asks on a card, writes the answer down.
-pub struct Granted {
-    app: tauri::AppHandle,
+/// What each extension holds, read from the data folder and written back on every change.
+///
+/// One per core, and one store for everybody: the API layer asks it before
+/// every call, and the settings screen lists and revokes through it. Two
+/// would mean a permission revoked on screen still granted to the extension
+/// running, which is the worst possible way for this to be wrong.
+pub struct Grants {
+    path: PathBuf,
     by_extension: Mutex<BTreeMap<String, Vec<Capability>>>,
     /// Whether the file has been read, so a save cannot precede a load.
     ///
@@ -78,10 +83,11 @@ pub struct Granted {
     read_the_file: AtomicBool,
 }
 
-impl Granted {
-    pub fn new(app: tauri::AppHandle) -> Self {
+impl Grants {
+    /// The grants written in `data_dir`, or nothing granted when there is no file yet.
+    pub fn open(data_dir: &Path) -> Self {
         let this = Self {
-            app,
+            path: data_dir.join(FILE),
             by_extension: Mutex::new(BTreeMap::new()),
             read_the_file: AtomicBool::new(false),
         };
@@ -90,16 +96,10 @@ impl Granted {
         this
     }
 
-    fn path(&self) -> Option<std::path::PathBuf> {
-        Some(self.app.path().app_data_dir().ok()?.join(FILE))
-    }
-
     fn load(&self) {
-        let read = self
-            .path()
-            .map(|path| crate::json_store::load::<Granting>(&path, &SCHEMA));
+        let found = crate::json_store::load::<Granting>(&self.path, &SCHEMA);
 
-        if let (Some(found), Ok(mut held)) = (read, self.by_extension.lock()) {
+        if let Ok(mut held) = self.by_extension.lock() {
             *held = found;
         }
 
@@ -109,7 +109,7 @@ impl Granted {
         self.read_the_file.store(true, Ordering::Release);
     }
 
-    fn save(&self) {
+    fn save(&self, core: &'static Core) {
         if !self.read_the_file.load(Ordering::Acquire) {
             return;
         }
@@ -117,7 +117,6 @@ impl Granted {
         let Ok(held) = self.by_extension.lock() else {
             return;
         };
-        let Some(path) = self.path() else { return };
 
         /*
          * Staged and reported, because the whole point of this file is being
@@ -130,10 +129,10 @@ impl Granted {
          * without reading, and there is nothing in the prompt to suggest a
          * failed write is why it keeps appearing.
          */
-        match crate::json_store::save_atomic(&path, &*held, &SCHEMA) {
-            Ok(()) => crate::status::resolved(crate::core::of(&self.app), TROUBLE),
+        match crate::json_store::save_atomic(&self.path, &*held, &SCHEMA) {
+            Ok(()) => crate::status::resolved(core, TROUBLE),
             Err(err) => crate::status::report(
-                crate::core::of(&self.app),
+                core,
                 TROUBLE,
                 format!(
                     "Sill could not save which extensions you have allowed, so it \
@@ -154,7 +153,7 @@ impl Granted {
             .unwrap_or(false)
     }
 
-    fn remember(&self, extension: &str, capability: Capability) {
+    fn remember(&self, core: &'static Core, extension: &str, capability: Capability) {
         if let Ok(mut held) = self.by_extension.lock() {
             let list = held.entry(extension.to_string()).or_default();
 
@@ -163,8 +162,8 @@ impl Granted {
             }
         }
 
-        self.save();
-        self.announce(extension);
+        self.save(core);
+        self.announce(core, extension);
     }
 
     /**
@@ -192,22 +191,21 @@ impl Granted {
     the send is one small frame down a pipe that is already open. Never starts
     the host: with nothing running there is nothing holding a stale answer, and
     the next launch reads the file.
+
+    The task is handed back for a caller that has to know it is done; the
+    three above let it run.
     */
-    fn announce(&self, extension: &str) {
-        let app = self.app.clone();
+    pub fn announce(&self, core: &'static Core, extension: &str) -> tokio::task::JoinHandle<()> {
         let extension = extension.to_string();
         let held = self.held(&extension);
 
-        tauri::async_runtime::spawn(async move {
-            let Some(state) = app.try_state::<crate::state::HostState>() else {
-                return;
-            };
-            let Some(host) = crate::host::running_host(&state).await else {
+        core.threads.handle().spawn(async move {
+            let Some(host) = crate::host::running_host(&core.host).await else {
                 return;
             };
 
             host.tell_running(&extension, &held).await;
-        });
+        })
     }
 
     /// What one extension holds, for the worker that has to enforce it.
@@ -243,9 +241,9 @@ impl Granted {
     /// Only ever adds. Anything not on the list is still asked for on the card
     /// the first time it happens, which is what keeps the loud ones loud:
     /// pasting is not granted by accepting the clipboard.
-    pub fn grant(&self, extension: &str, capabilities: &[Capability]) {
+    pub fn grant(&self, core: &'static Core, extension: &str, capabilities: &[Capability]) {
         for capability in capabilities {
-            self.remember(extension, *capability);
+            self.remember(core, extension, *capability);
         }
     }
 
@@ -255,35 +253,28 @@ impl Granted {
     /// same extension again silently inherits permissions somebody agreed to
     /// for a version they removed, which is the quietest way for a permission
     /// system to stop meaning anything.
-    pub fn forget(&self, extension: &str) {
+    pub fn forget(&self, core: &'static Core, extension: &str) {
         if let Ok(mut held) = self.by_extension.lock() {
             held.remove(extension);
         }
 
-        self.save();
-        self.announce(extension);
+        self.save(core);
+        self.announce(core, extension);
     }
 
     /// Takes one back. The extension is asked again next time it tries.
     ///
     /// Reaches a command that is already running, which is the difference
     /// between a permission and a note about one. See [`Self::announce`].
-    pub fn revoke(&self, extension: &str, capability: &Capability) {
+    pub fn revoke(&self, core: &'static Core, extension: &str, capability: &Capability) {
         if let Ok(mut held) = self.by_extension.lock() {
             if let Some(list) = held.get_mut(extension) {
                 list.retain(|held| held != capability);
             }
         }
 
-        self.save();
-        self.announce(extension);
-    }
-}
-
-#[async_trait::async_trait]
-impl Permits for Granted {
-    fn held(&self, extension: &str) -> Vec<Capability> {
-        Granted::held(self, extension)
+        self.save(core);
+        self.announce(core, extension);
     }
 
     /// One card for what a module costs, in the gate's words.
@@ -292,9 +283,10 @@ impl Permits for Granted {
     /// needs granting at all; otherwise there is nothing to put on a card and
     /// this answers yes at once. A yes remembers every capability the module
     /// costs, which is what saying yes to `fs` means, and a no records
-    /// nothing, for the reason [`allow`](Permits::allow) records nothing.
-    async fn allow_together(
+    /// nothing, for the reason [`allow`](Self::allow) records nothing.
+    pub async fn allow_together(
         &self,
+        core: &'static Core,
         extension: &str,
         needs: &[Capability],
         plainly: &str,
@@ -312,14 +304,14 @@ impl Permits for Granted {
         // Without a sentence to put on the card there is no single question
         // to ask, and one per capability is the honest fallback.
         if plainly.trim().is_empty() {
-            return self.allow(extension, needs).await;
+            return self.allow(core, extension, needs).await;
         }
 
-        let pending = self.app.state::<Pending>();
+        let pending = &core.approval;
         let id = pending.next_id();
 
         approval::raise(
-            crate::core::of(&self.app),
+            core,
             Asking {
                 id: id.clone(),
                 title: format!("{extension} wants permission"),
@@ -333,7 +325,7 @@ impl Permits for Granted {
         match pending.wait_for(&id, PATIENCE).await {
             Answer::Allowed => {
                 for capability in &wanted {
-                    self.remember(extension, *capability);
+                    self.remember(core, extension, *capability);
                 }
                 Ok(())
             }
@@ -343,17 +335,23 @@ impl Permits for Granted {
         }
     }
 
-    async fn allow(&self, extension: &str, needs: &[Capability]) -> Result<(), String> {
+    /// A card for each capability not already held, asked in turn; the first no stops there.
+    pub async fn allow(
+        &self,
+        core: &'static Core,
+        extension: &str,
+        needs: &[Capability],
+    ) -> Result<(), String> {
         for capability in needs {
             if !needs_granting(capability) || self.already(extension, capability) {
                 continue;
             }
 
-            let pending = self.app.state::<Pending>();
+            let pending = &core.approval;
             let id = pending.next_id();
 
             approval::raise(
-                crate::core::of(&self.app),
+                core,
                 Asking {
                     id: id.clone(),
                     title: format!("{extension} wants permission"),
@@ -370,7 +368,7 @@ impl Permits for Granted {
             );
 
             match pending.wait_for(&id, PATIENCE).await {
-                Answer::Allowed => self.remember(extension, *capability),
+                Answer::Allowed => self.remember(core, extension, *capability),
                 // A refusal is not written down. Somebody who said no once has
                 // said no once, and an extension that stops asking is one that
                 // cannot be turned on later without hunting for where the no
@@ -388,20 +386,53 @@ impl Permits for Granted {
     }
 }
 
-/// What an extension has been allowed, looked up from wherever the app is.
+/// A core's grants, as the extension API layer asks them.
+///
+/// The layer is handed this rather than the store so it can be tested with a
+/// permit that answers by itself; this one asks on a card and writes the
+/// answer down in [`Core::grants`].
+pub struct Granted {
+    core: &'static Core,
+}
+
+impl Granted {
+    pub fn new(core: &'static Core) -> Arc<Self> {
+        Arc::new(Self { core })
+    }
+}
+
+#[async_trait::async_trait]
+impl Permits for Granted {
+    fn held(&self, extension: &str) -> Vec<Capability> {
+        self.core.grants.held(extension)
+    }
+
+    async fn allow_together(
+        &self,
+        extension: &str,
+        needs: &[Capability],
+        plainly: &str,
+    ) -> Result<(), String> {
+        self.core
+            .grants
+            .allow_together(self.core, extension, needs, plainly)
+            .await
+    }
+
+    async fn allow(&self, extension: &str, needs: &[Capability]) -> Result<(), String> {
+        self.core.grants.allow(self.core, extension, needs).await
+    }
+}
+
+/// What an extension has been allowed.
 ///
 /// Keyed by `LoadOptions::extension_id`, which is the **same** string
 /// `ExtHost` hands to `ApiLayer::dispatch` as `extension`. If those two ever
 /// stopped agreeing, an extension would be granted a permission under one
 /// name and checked against another, and the symptom would be a permission
 /// that is granted, listed, and still refused.
-///
-/// Nothing managed means nothing granted, which is the safe reading: a caller
-/// with no grant store gets an extension that can draw and nothing else.
-pub fn for_extension(app: &tauri::AppHandle, extension: &str) -> Vec<Capability> {
-    app.try_state::<std::sync::Arc<Granted>>()
-        .map(|grants| grants.held(extension))
-        .unwrap_or_default()
+pub fn for_extension(core: &Core, extension: &str) -> Vec<Capability> {
+    core.grants.held(extension)
 }
 
 /// What an extension's card says a yes is.

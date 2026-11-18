@@ -215,7 +215,7 @@ pub fn sleep_soon(window: &WebviewWindow) {
          * still awake to hear it.
          */
         if !crate::summon::anything_visible(&window.app_handle()) {
-            crate::host::release_views(&window.app_handle());
+            crate::host::release_views(crate::core::of(&window.app_handle()));
         }
 
         suspend(&label, &window, armed);

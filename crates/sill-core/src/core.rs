@@ -72,8 +72,14 @@ pub struct Core {
     pub activity: crate::activity::Activity,
     /// Everything a search can find, and how often each thing was chosen.
     pub registry: crate::state::RegistryState,
+    /// How long opening things took, for the panel that shows it.
+    pub timings: crate::timing::Timings,
     /// Everything that is quietly not working, for whoever can show it.
     pub status: crate::status::Status,
+    /// What each extension has been allowed, read from the data folder.
+    pub grants: crate::exthost::grants::Grants,
+    /// The extension host: started on the first extension opened, let go when idle.
+    pub host: crate::state::HostState,
     /// Dictation's settings and the recording in progress.
     pub dictation: crate::dictation::service::DictationService,
     /// The clipboard history, with the recording rules the preferences set.
@@ -93,8 +99,9 @@ impl Core {
     /// Builds every service. Starts no work of its own.
     ///
     /// Reads what the services are built from: the preferences file in the
-    /// data folder, and the clipboard history's store there, which is created
-    /// on the first run. The log level they name is the app's to apply, with the
+    /// data folder, the extension grants, and the clipboard history's and the
+    /// extensions' stores there, which are created on the first run. The log
+    /// level they name is the app's to apply, with the
     /// log it opens, since a level is process-wide and building sets nothing
     /// process-wide.
     ///
@@ -111,6 +118,8 @@ impl Core {
         if let (Some(history), Ok(read)) = (&clipboard_history, prefs.inner.try_lock()) {
             history.set_rules(crate::privacy::clipboard_rules(&read));
         }
+        let grants = crate::exthost::grants::Grants::open(config.paths.data_dir());
+        let host = crate::state::HostState::new(&config.paths);
         let core = Core {
             paths: config.paths,
             bus: Bus::new(),
@@ -125,7 +134,10 @@ impl Core {
             halt: crate::ai::approval::Halt::new(),
             activity: crate::activity::Activity::default(),
             registry: crate::state::RegistryState::new(),
+            timings: crate::timing::Timings::new(),
             status: crate::status::Status::default(),
+            grants,
+            host,
             dictation: crate::dictation::service::DictationService::new(),
             clipboard_history,
             session_job: OnceLock::new(),
@@ -139,11 +151,14 @@ impl Core {
     /// Starts the background work. Runs once; a second call does nothing.
     ///
     /// Returns whether this call was the one that started it.
+    ///
+    /// Starts, in order: publishing what extensions ask the window for.
     pub fn start(&'static self) -> bool {
-        if self.stopping.load(Ordering::SeqCst) {
+        if self.stopping.load(Ordering::SeqCst) || self.started.swap(true, Ordering::SeqCst) {
             return false;
         }
-        !self.started.swap(true, Ordering::SeqCst)
+        crate::host::forward_events(self);
+        true
     }
 
     /// Whether [`Core::start`] has run.
