@@ -61,11 +61,16 @@ pub struct Core {
     /// Set once by the app at start; absent where no supervisor runs.
     session_job: OnceLock<SessionJob>,
     started: AtomicBool,
+    stopping: AtomicBool,
     stopped: OnceLock<StopReport>,
 }
 
 impl Core {
-    /// Builds every service. Starts nothing.
+    /// Builds every service. Starts no work of its own.
+    ///
+    /// The runtime is built here, as the startup order has it, and its
+    /// workers are created parked: they run nothing until something is
+    /// spawned on it, which only `start` and the services do.
     pub fn build(
         config: Config,
         shell: Arc<dyn Shell>,
@@ -80,6 +85,7 @@ impl Core {
             status: crate::status::Status::default(),
             session_job: OnceLock::new(),
             started: AtomicBool::new(false),
+            stopping: AtomicBool::new(false),
             stopped: OnceLock::new(),
         };
         Ok(Box::leak(Box::new(core)))
@@ -89,13 +95,10 @@ impl Core {
     ///
     /// Returns whether this call was the one that started it.
     pub fn start(&'static self) -> bool {
-        if self.started.swap(true, Ordering::SeqCst) {
+        if self.stopping.load(Ordering::SeqCst) {
             return false;
         }
-        if self.stopped.get().is_some() {
-            return false;
-        }
-        true
+        !self.started.swap(true, Ordering::SeqCst)
     }
 
     /// Whether [`Core::start`] has run.
@@ -105,9 +108,12 @@ impl Core {
 
     /// Stops everything, within [`SHUTDOWN_BOUND`]. Runs once; later calls get the same report.
     ///
-    /// Called on the UI thread or a plain thread, never on a runtime worker:
-    /// the runtime's own bounded stop cannot run inside the runtime.
+    /// Called on the UI thread or a plain thread, never on a runtime worker
+    /// (the runtime's own bounded stop cannot run inside the runtime) and
+    /// never from a registered thread, which the stop would wait for.
+    /// `stopping` is set before the stop begins, so a `start` racing it starts nothing.
     pub fn shutdown(&self) -> &StopReport {
+        self.stopping.store(true, Ordering::SeqCst);
         self.stopped.get_or_init(|| {
             let deadline = Instant::now() + SHUTDOWN_BOUND;
             let report = self.threads.stop_all(deadline);
@@ -124,9 +130,9 @@ impl Core {
         })
     }
 
-    /// Whether [`Core::shutdown`] has run.
+    /// Whether [`Core::shutdown`] has begun.
     pub fn stopping(&self) -> bool {
-        self.stopped.get().is_some()
+        self.stopping.load(Ordering::SeqCst)
     }
 
     /// Hands over the session job. Once; a second job is refused and handed back.

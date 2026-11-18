@@ -61,6 +61,17 @@ fn child_inside_the_session_job() {
     assert!(in_job(helper.as_raw_handle(), session.as_raw_handle()), "not in the session job");
     assert!(in_job(helper.as_raw_handle(), tree.as_raw_handle()), "not in its tree job");
     let _ = helper.kill();
+
+    // A launch for the person, from inside the session job, leaves it: the
+    // job allows silent breakaway and std asks for nothing else.
+    let mut spec = cmd("ping -n 3 127.0.0.1 >nul");
+    spec.stdout(Io::Null).stderr(Io::Null);
+    let mut person = spawn_person(&spec).expect("std starts it");
+    use std::os::windows::io::AsRawHandle;
+    let outside = !in_job(person.as_raw_handle(), session.as_raw_handle());
+    let _ = person.kill();
+    let _ = person.wait();
+    assert!(outside, "a launch for the person started inside the session job");
     println!("both jobs");
 }
 
@@ -118,15 +129,83 @@ fn a_helper_starts_inside_the_session_job_and_its_tree_job() {
 }
 
 #[test]
-fn a_person_launch_is_in_no_job_of_sills() {
+fn a_helper_inherits_no_handle_but_its_own() {
+    use windows::Win32::Foundation::{CloseHandle, ERROR_BROKEN_PIPE};
+    use windows::Win32::Security::SECURITY_ATTRIBUTES;
+    use windows::Win32::System::Pipes::{CreatePipe, PeekNamedPipe};
+
     let _alone = SPAWNING.lock().unwrap_or_else(|p| p.into_inner());
-    let session = SessionJob::create(&crate::support::unique("session")).expect("a session job");
-    let mut spec = cmd("exit 0");
-    spec.stdout(Io::Null).stderr(Io::Null);
-    let mut child = spawn_person(&spec).expect("std starts it");
-    use std::os::windows::io::AsRawHandle;
-    assert!(!in_job(child.as_raw_handle(), session.as_raw_handle()));
-    let _ = child.wait();
+    // An inheritable handle this process holds and the helper is not given:
+    // the write end of a pipe. If the helper inherits it, the pipe stays open
+    // for as long as the helper lives after this process closes its own end.
+    let mut read = HANDLE::default();
+    let mut write = HANDLE::default();
+    let inherit = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        bInheritHandle: true.into(),
+        ..Default::default()
+    };
+    // SAFETY: two out-parameters and attributes that live for the call.
+    unsafe { CreatePipe(&mut read, &mut write, Some(&inherit), 0) }.expect("a pipe");
+
+    let mut helper = spawn_helper(None, None, &cmd("ping -n 4 127.0.0.1 >nul"))
+        .expect("the helper starts");
+    // SAFETY: this process's own write end, closed once.
+    unsafe {
+        let _ = CloseHandle(write);
+    }
+
+    let deadline = Instant::now() + Duration::from_millis(1500);
+    let closed = loop {
+        let mut available = 0u32;
+        // SAFETY: the read end, no buffer, one out-parameter.
+        match unsafe { PeekNamedPipe(read, None, 0, None, Some(&mut available), None) } {
+            Err(e) if e.code() == ERROR_BROKEN_PIPE.to_hresult() => break true,
+            _ if Instant::now() >= deadline => break false,
+            _ => std::thread::sleep(Duration::from_millis(10)),
+        }
+    };
+    let _ = helper.kill();
+    // SAFETY: the read end, closed once.
+    unsafe {
+        let _ = CloseHandle(read);
+    }
+    assert!(closed, "the helper inherited a handle it was not given");
+}
+
+#[test]
+fn an_async_wait_dropped_early_leaves_the_next_wait_on_the_runtime() {
+    let _alone = SPAWNING.lock().unwrap_or_else(|p| p.into_inner());
+    // One thread: a wait that blocks it instead of awaiting stops every task.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a runtime");
+    runtime.block_on(async {
+        let mut helper = spawn_helper_async(None, None, &cmd("ping -n 2 127.0.0.1 >nul"))
+            .expect("it starts");
+        let first = tokio::time::timeout(Duration::from_millis(20), helper.wait()).await;
+        assert!(first.is_err(), "a one-second helper ended within 20 ms");
+
+        let ticks = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let counting = ticks.clone();
+        let ticker = tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                counting.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+        });
+        let exit = tokio::time::timeout(Duration::from_secs(10), helper.wait())
+            .await
+            .expect("the exit arrived")
+            .expect("an exit code");
+        ticker.abort();
+        assert!(exit.success());
+        assert!(
+            ticks.load(std::sync::atomic::Ordering::Relaxed) >= 20,
+            "the second wait blocked the runtime's only thread"
+        );
+    });
 }
 
 #[test]

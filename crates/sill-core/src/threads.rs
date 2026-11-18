@@ -154,6 +154,9 @@ impl Threads {
         F: FnOnce(Stop) + Send + 'static,
     {
         let mut entries = self.entries.lock().unwrap_or_else(|p| p.into_inner());
+        // Finished threads leave the register here, so one started per event
+        // does not grow it for the life of the process.
+        entries.retain(|e| !e.done.requested());
         if self.stopping.load(Ordering::SeqCst) {
             return Err(std::io::Error::other(format!(
                 "the {name} thread was not started: Sill is stopping"

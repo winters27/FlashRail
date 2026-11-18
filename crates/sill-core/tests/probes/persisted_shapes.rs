@@ -84,6 +84,10 @@ fn keep_text_in(into: &Path, name: &str, text: &str) {
 }
 
 /// The top level of Sill's real data folder: names, sizes and write times.
+///
+/// The probe compares it before and after; the core binary, which includes
+/// this module too, does not, because a running Sill writes there.
+#[allow(dead_code)]
 pub fn real_profile() -> Vec<(String, u64, Option<std::time::SystemTime>)> {
     let Some(appdata) = std::env::var_os("APPDATA") else {
         return Vec::new();

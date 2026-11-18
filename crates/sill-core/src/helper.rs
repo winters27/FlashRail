@@ -398,7 +398,16 @@ impl Helper {
 pub const DRAIN: Duration = Duration::from_millis(100);
 
 /// How often [`Helper::wait_with_output`] empties the pipes while the helper runs.
+///
+/// A look rather than an event: an anonymous pipe signals nothing a wait can
+/// join with the process handle, and a reader thread per stream is two
+/// threads per short query. The look runs only while a caller is already
+/// blocked on its helper, never at rest, and with a 64 KiB pipe a helper
+/// writes 4 MiB a second before it ever waits on one.
 const OUTPUT_SLICE: Duration = Duration::from_millis(15);
+
+/// Each synchronous pipe's buffer.
+const PIPE_BUFFER: u32 = 64 * 1024;
 
 /// Reads whatever `pipe` holds now. Returns whether the pipe is still open.
 fn drain_available(pipe: Option<&File>, into: &mut Vec<u8>) -> io::Result<bool> {
@@ -468,7 +477,14 @@ pub fn spawn_helper_async(
     let (process, pid) = create(session, tree, spec, &mut ends)?;
     let process = std::sync::Arc::new(process);
     let (tx, rx) = tokio::sync::oneshot::channel();
-    let registration = Registration::new(&process, tx).map_err(start_error)?;
+    // A helper that started but cannot be awaited is ended, never left running unwatched.
+    let registration = match Registration::new(&process, tx) {
+        Ok(registration) => registration,
+        Err(err) => {
+            let _ = terminate(&process);
+            return Err(start_error(err));
+        }
+    };
 
     let wrap = |end: Option<OwnedHandle>| -> Result<_, SpawnError> {
         end.map(|h| {
@@ -482,10 +498,19 @@ pub fn spawn_helper_async(
     };
     use std::os::windows::io::IntoRawHandle;
 
+    let wrapped = (|| Ok((wrap(ends.stdin.parent.take())?, wrap(ends.stdout.parent.take())?, wrap(ends.stderr.parent.take())?)))();
+    let (stdin, stdout, stderr) = match wrapped {
+        Ok(ends) => ends,
+        Err(err) => {
+            let _ = terminate(&process);
+            return Err(err);
+        }
+    };
+
     Ok(AsyncHelper {
-        stdin: wrap(ends.stdin.parent.take())?,
-        stdout: wrap(ends.stdout.parent.take())?,
-        stderr: wrap(ends.stderr.parent.take())?,
+        stdin,
+        stdout,
+        stderr,
         process,
         pid,
         exited: Some(rx),
@@ -509,10 +534,14 @@ impl AsyncHelper {
         if let Some(status) = self.status {
             return Ok(status);
         }
-        if let Some(exited) = self.exited.take() {
+        if let Some(exited) = self.exited.as_mut() {
+            // Awaited in place, so a wait dropped before the exit (a timeout
+            // around it) leaves the receiver for the next one; taking it first
+            // would send the next wait to a blocking wait on a runtime thread.
             // A dropped sender means the wait was unregistered, which only
             // `Drop` does; the handle still says whether the program ended.
             let _ = exited.await;
+            self.exited = None;
         }
         wait_for(&self.process, INFINITE)?;
         let status = exit_code(&self.process)?;
@@ -706,8 +735,10 @@ fn sync_end(io: Io, direction: Direction) -> Result<End, SpawnError> {
             let mut read = HANDLE::default();
             let mut write = HANDLE::default();
             // SAFETY: two out-parameters and no security attributes, so
-            // neither end is inheritable.
-            unsafe { CreatePipe(&mut read, &mut write, None, 0) }
+            // neither end is inheritable. 64 KiB, the size the asynchronous
+            // pipes use, so a helper that writes in bursts rarely waits on
+            // `wait_with_output`'s next look.
+            unsafe { CreatePipe(&mut read, &mut write, None, PIPE_BUFFER) }
                 .map_err(|e| start_error(os_error(e)))?;
             let (read, write) = (owned(read), owned(write));
             Ok(match direction {

@@ -193,55 +193,6 @@ pub fn catch_panics() {
     }));
 }
 
-/// Writes one line, giving up if the log stays busy for `bound`.
-///
-/// For the panic hook: a panic inside [`write`] itself would otherwise wait
-/// forever on the lock its own thread holds. Returns whether the line was written.
-pub fn write_within(line: &str, bound: std::time::Duration) -> bool {
-    let Some(slot) = FILE.get() else {
-        return false;
-    };
-    let until = std::time::Instant::now() + bound;
-    loop {
-        match slot.try_lock() {
-            Ok(mut guard) => {
-                if let Some(file) = guard.as_mut() {
-                    let _ = writeln!(file, "{} {line}", stamp());
-                    let _ = file.flush();
-                }
-                return true;
-            }
-            Err(std::sync::TryLockError::Poisoned(poisoned)) => {
-                if let Some(file) = poisoned.into_inner().as_mut() {
-                    let _ = writeln!(file, "{} {line}", stamp());
-                    let _ = file.flush();
-                }
-                return true;
-            }
-            Err(std::sync::TryLockError::WouldBlock) => {
-                if std::time::Instant::now() >= until {
-                    return false;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-        }
-    }
-}
-
-/// Flushes and closes the log, before the process ends itself.
-///
-/// The process ends by `TerminateProcess`, which runs no destructor, so
-/// anything still buffered is written here. Later lines are dropped.
-pub fn close() {
-    if let Some(slot) = FILE.get() {
-        let mut guard = slot.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(file) = guard.as_mut() {
-            let _ = file.flush();
-        }
-        *guard = None;
-    }
-}
-
 /**
 Writes the crash somewhere it will still be by the time anybody asks.
 

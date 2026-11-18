@@ -20,7 +20,10 @@ fn build_starts_nothing() {
         "build started threads: {:?}",
         built.core.threads.live()
     );
-    assert_eq!(children(), before, "build started a process");
+    // Only a new child counts: one an earlier case ended may still be
+    // leaving the process table while this case runs.
+    let started: Vec<u32> = children().into_iter().filter(|pid| !before.contains(pid)).collect();
+    assert!(started.is_empty(), "build started a process: {started:?}");
     assert!(built.shell.calls().is_empty(), "build asked the presenter for something");
     assert!(built.platform.calls().is_empty(), "build asked the platform for something");
 }
@@ -63,6 +66,28 @@ fn two_cores_keep_to_their_own_folders() {
         sill_core::log::path().is_none(),
         "Core::build opened the log, a process-wide file every later core would write into"
     );
+}
+
+#[test]
+fn a_start_racing_the_shutdown_starts_nothing() {
+    let temp = tempfile::tempdir().expect("a temporary folder");
+    let built = core_in(temp.path());
+    built
+        .core
+        .threads
+        .spawn("sill-test-slow-to-stop", Writes::No, |_| {
+            std::thread::sleep(std::time::Duration::from_millis(800));
+        })
+        .expect("a thread starts before the stop");
+
+    let core = built.core;
+    let stopper = std::thread::spawn(move || {
+        core.shutdown();
+    });
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert!(core.stopping(), "the shutdown had begun and the core did not say so");
+    assert!(!core.start(), "a start during the shutdown started");
+    stopper.join().expect("the shutdown thread");
 }
 
 #[test]

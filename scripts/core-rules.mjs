@@ -116,9 +116,14 @@ export function code(text) {
   return out.join("");
 }
 
-/** The text before the first `#[cfg(test)]`, where this repository's unit tests begin. */
-const beforeTests = (text) => {
-  const at = text.search(/^\s*#\[cfg\((all\()?test/m);
+/**
+ * The text before the first `#[cfg(test)]` module, where this repository's unit tests begin.
+ *
+ * Only a module: a `#[cfg(test)]` on one item (a test-only helper function)
+ * is followed by more of the file's real code, and cutting there would hide it.
+ */
+export const beforeTests = (text) => {
+  const at = text.search(/^[ \t]*#\[cfg\((?:all\()?test[^\n]*\][ \t]*\r?\n[ \t]*(?:pub(?:\([^)]*\))?[ \t]+)?mod\b/m);
   return at === -1 ? text : text.slice(0, at);
 };
 
@@ -183,6 +188,7 @@ export const PENDING = [
   { file: "crates/sill-core/src/apps_watch.rs", rule: "thread", count: 1 },
   { file: "crates/sill-core/src/bounded.rs", rule: "thread", count: 2 },
   { file: "crates/sill-core/src/catalog.rs", rule: "thread", count: 1 },
+  { file: "crates/sill-core/src/clipboard/monitor.rs", rule: "thread", count: 1 },
   { file: "crates/sill-core/src/dictation/capture.rs", rule: "thread", count: 1 },
   { file: "crates/sill-core/src/dictation/hotkey.rs", rule: "thread", count: 1 },
   { file: "crates/sill-core/src/dictation/server.rs", rule: "thread", count: 2 },
@@ -204,7 +210,7 @@ const START = /\bCommand::new\s*\(/g;
 const RENAMED = /\bprocess::(?:Command\s+as\b|\{[^}]*\bCommand\s+as\b)/g;
 const CREATE = /\bCreateProcess(?:W|A|AsUserW|WithLogonW|WithTokenW)\b/g;
 const SHELL = /\bShellExecute(?:Ex)?W\b/g;
-const THREAD = /\bthread::spawn\s*\(|\bthread::Builder\b/g;
+const THREAD = /\bthread::spawn\b|\bthread::Builder\b|\bthread::scope\b|\bthread::\{[^}]*\b(?:spawn|Builder|scope)\b/g;
 
 /**
  * The start rules over the brain's and the app's files, given as `{ path, text }`.
@@ -390,6 +396,9 @@ export function selfTests() {
   expect("thread::Builder outside the register", startRules(rs("crates/sill-core/src/x.rs", "fn f() { std::thread::Builder::new(); }"), launches, []), true);
   expect("thread::Builder in threads.rs", startRules(rs(THREADS, "fn f() { std::thread::Builder::new(); }"), launches, []), false);
   expect("thread::spawn in a unit test", startRules(rs("crates/sill-core/src/x.rs", "fn f() {}\n#[cfg(test)]\nmod tests { fn t() { std::thread::spawn(|| {}); } }"), launches, []), false);
+  expect("thread::Builder after a test-only item", startRules(rs("crates/sill-core/src/x.rs", "#[cfg(test)]\npub fn for_test() {}\nfn f() { std::thread::Builder::new(); }\n"), launches, []), true);
+  expect("thread::scope outside the register", startRules(rs("crates/sill-core/src/x.rs", "fn f() { std::thread::scope(|s| {}); }"), launches, []), true);
+  expect("thread::spawn imported by name", startRules(rs("crates/sill-core/src/x.rs", "use std::thread::{sleep, spawn};\n"), launches, []), true);
   expect("supervisor start in an unlisted file", supervisorRules(rs("crates/sill-supervisor/src/x.rs", "CreateProcessW(a)"), launches), true);
   expect("supervisor start in its listed file", supervisorRules(rs("crates/sill-supervisor/src/spawn.rs", "CreateProcessW(a)"), launches), false);
   expect("a Tauri builder", tauriApp(rs("crates/sill-core/src/x.rs", "fn f() { tauri::Builder::default(); }")), true);

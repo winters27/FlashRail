@@ -5479,6 +5479,7 @@
         "calls::status::report",
         "calls::status::resolved",
         "calls::status::resolved_group",
+        "core_build::a_start_racing_the_shutdown_starts_nothing",
         "core_build::build_leaves_the_calling_thread_without_com",
         "core_build::build_starts_nothing",
         "core_build::on_main_dropped_on_another_thread_leaks_without_running_its_drop",
@@ -5491,11 +5492,12 @@
         "helper::a_batch_command_line_is_the_standard_librarys",
         "helper::a_batch_helper_gets_the_arguments_std_would_give_it",
         "helper::a_grandchild_holding_the_pipe_does_not_hold_the_wait",
+        "helper::a_helper_inherits_no_handle_but_its_own",
         "helper::a_helper_past_its_limit_is_ended",
         "helper::a_helper_starts_inside_the_session_job_and_its_tree_job",
-        "helper::a_person_launch_is_in_no_job_of_sills",
         "helper::an_async_helper_dropped_with_kill_on_drop_ends",
         "helper::an_async_helper_streams_and_is_awaited_without_a_thread",
+        "helper::an_async_wait_dropped_early_leaves_the_next_wait_on_the_runtime",
         "helper::from_inside_the_session_job_a_helper_starts_in_both_jobs",
         "helper::output_and_the_exit_code_come_back",
         "helper::the_session_job_comes_first",
@@ -5888,6 +5890,11 @@
       "binary": "sill/lib/sill_lib",
       "name": "suite::window_reach::the_windows_are_served_with_a_content_security_policy",
       "reason": "tests the frozen Tauri app's content security policy in tauri.conf.json; the app stays at v0.4.8 and is not built"
+    },
+    {
+      "binary": "sill-core/test/core",
+      "name": "helper::a_person_launch_is_in_no_job_of_sills",
+      "reason": "it asserted nothing a launch could break; the same check now runs inside a session job"
     }
   ]
 }

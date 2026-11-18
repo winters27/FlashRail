@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use crate::persisted_shapes_capture::{capture, goldens, real_profile};
+use crate::persisted_shapes_capture::{capture, goldens};
 
 fn files(dir: &Path) -> BTreeMap<String, Vec<u8>> {
     std::fs::read_dir(dir)
@@ -19,7 +19,9 @@ fn files(dir: &Path) -> BTreeMap<String, Vec<u8>> {
 
 #[test]
 fn the_writers_keep_the_v048_shapes() {
-    let before = real_profile();
+    // No check of the real data folder here: a running Sill writes there
+    // whenever it likes. The capture writes only under its own temporary
+    // folder, and the probe, run by hand with Sill closed, checks the rest.
     let temp = tempfile::tempdir().expect("a temporary folder");
     let now = temp.path().join("shapes");
 
@@ -42,5 +44,4 @@ fn the_writers_keep_the_v048_shapes() {
             String::from_utf8_lossy(ours)
         );
     }
-    assert_eq!(real_profile(), before, "Sill's real data folder changed while the case ran");
 }
