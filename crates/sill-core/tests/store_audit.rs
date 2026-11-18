@@ -137,7 +137,9 @@ async fn the_most_installed_extensions_install_and_say_what_they_needed() {
             }
         };
 
-        match install::finish(&root, &esbuild, &node, &listing.name) {
+        match install::finish(&root, &esbuild, &node, &listing.name, &|spec, tree| {
+            sill_core::helper::spawn_helper(None, tree, spec)
+        }) {
             Ok(done) => {
                 println!(
                     "ok  {} commands, {} packages, {} capabilities",

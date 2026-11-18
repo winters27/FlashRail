@@ -348,7 +348,14 @@ pub(crate) async fn store_install(
     // Awaited rather than wrapped in `spawn_blocking`: placing dependencies is
     // network I/O and belongs on the runtime, and `finish_placing` puts the
     // build back on a blocking thread itself.
-    let done = install::finish_placing(data_dir, esbuild, node, name, say).await?;
+    let core = crate::core::of(&app);
+    let start: crate::bounded::SharedStart =
+        std::sync::Arc::new(
+            move |spec: &crate::helper::Spec, tree: Option<&crate::job::Job>| {
+                core.spawn_helper(spec, tree)
+            },
+        );
+    let done = install::finish_placing(data_dir, esbuild, node, name, say, start).await?;
 
     // **The join.** What the screen showed, plus what the built bundle turned
     // out to require, is what gets granted, keyed by the extension's own name

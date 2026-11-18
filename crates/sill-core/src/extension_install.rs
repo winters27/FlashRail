@@ -955,11 +955,14 @@ pub fn install(
         return Err(NO_ESBUILD.to_string());
     };
 
-    install_into(
+    let core = crate::core::of(app);
+    install_into_reporting(
         &esbuild,
         &crate::store::extensions_home(&crate::state::data_dir(app)),
         source,
         origin,
+        &|_| {},
+        &|spec, tree| core.spawn_helper(spec, tree),
     )
 }
 
@@ -1029,14 +1032,19 @@ fn swap_into_place(built: &Path, dest: &Path) -> Result<(), String> {
 /// application, which is rule 20: the interesting behaviour here is fetching,
 /// resolving, bundling and merging an index, and none of it is about a window.
 /// [`install`] is the two lookups this cannot do for itself.
-#[cfg(windows)]
+///
+/// The tests' way in: esbuild starts inside its tree job only, as where no
+/// supervisor runs.
+#[cfg(all(windows, test))]
 pub fn install_into(
     esbuild: &Path,
     home: &Path,
     source: &Path,
     origin: &crate::store::Origin,
 ) -> Result<Installed, String> {
-    install_into_reporting(esbuild, home, source, origin, &|_| {})
+    install_into_reporting(esbuild, home, source, origin, &|_| {}, &|spec, tree| {
+        crate::helper::spawn_helper(None, tree, spec)
+    })
 }
 
 /// The same, saying what it is doing as it does it.
@@ -1061,6 +1069,7 @@ pub fn install_into_reporting(
     source: &Path,
     origin: &crate::store::Origin,
     report: Report<'_>,
+    start: crate::bounded::Start<'_>,
 ) -> Result<Installed, String> {
     let manifest_path = source.join("package.json");
     let text = std::fs::read_to_string(&manifest_path).map_err(|_| {
@@ -1175,6 +1184,7 @@ pub fn install_into_reporting(
             &building.join(format!("{}.js", command.name)),
             &aliases,
             report,
+            start,
         )?;
 
         // The record names where the bundle will be, not where it is being
@@ -1262,18 +1272,14 @@ fn bundle(
     outfile: &Path,
     aliases: &[(String, String)],
     report: Report<'_>,
+    start: crate::bounded::Start<'_>,
 ) -> Result<(), String> {
-    use std::os::windows::process::CommandExt;
-
-    // No console window for a subprocess of a launcher.
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
     // Beside the output rather than in the temp folder, so it goes when the
     // build directory does and two builds cannot read each other's.
     let metafile = outfile.with_extension("meta.json");
     let _ = std::fs::remove_file(&metafile);
 
-    let mut command = std::process::Command::new(esbuild);
+    let mut command = crate::helper::Spec::new(esbuild);
     command
         .args(esbuild_args(entry, outfile, aliases, Some(&metafile)))
         // **The working directory is the extension's own root**, which is what
@@ -1281,9 +1287,10 @@ fn bundle(
         // input inside the extension is then a plain relative path, and
         // anything else had to climb out or name another root.
         .current_dir(root)
-        .creation_flags(CREATE_NO_WINDOW);
+        // No console window for a subprocess of a launcher.
+        .creation_flags(crate::helper::CREATE_NO_WINDOW);
 
-    let ran = crate::bounded::run(&mut command, BUNDLE_DEADLINE, &mut |line| {
+    let ran = crate::bounded::run(&command, start, BUNDLE_DEADLINE, &mut |line| {
         report(Progress::Bundling {
             said: line.to_string(),
         })

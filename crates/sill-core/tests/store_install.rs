@@ -187,6 +187,11 @@ async fn a_real_extension_installs_from_the_store() {
         node.clone(),
         EXTENSION.to_string(),
         said,
+        std::sync::Arc::new(
+            |spec: &sill_core::helper::Spec, tree: Option<&sill_core::job::Job>| {
+                sill_core::helper::spawn_helper(None, tree, spec)
+            },
+        ),
     )
     .await
     .expect("it builds");

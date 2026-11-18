@@ -415,6 +415,7 @@ pub async fn finish_placing(
     node: PathBuf,
     name: String,
     report: std::sync::Arc<dyn Fn(crate::extension_install::Progress) + Send + Sync>,
+    start: crate::bounded::SharedStart,
 ) -> Result<Done, String> {
     let named = safe_name(&name)
         .ok_or_else(|| format!("{name} is not a name this can install"))?
@@ -432,7 +433,7 @@ pub async fn finish_placing(
             false
         }
         Some(lock) => {
-            match place_from_lockfile(&esbuild, &staged, &lock, &report).await {
+            match place_from_lockfile(&esbuild, &staged, &lock, &report, &start).await {
                 Ok(count) => {
                     crate::say!("placed {count} package(s) from the lockfile");
                     true
@@ -455,9 +456,9 @@ pub async fn finish_placing(
     // so it goes back to a blocking thread.
     tauri::async_runtime::spawn_blocking(move || {
         if placed {
-            finish_built(&data_dir, &esbuild, &named, &*report)
+            finish_built(&data_dir, &esbuild, &named, &*report, &*start)
         } else {
-            finish_reporting(&data_dir, &esbuild, &node, &named, &*report)
+            finish_reporting(&data_dir, &esbuild, &node, &named, &*report, &*start)
         }
     })
     .await
@@ -483,6 +484,7 @@ async fn place_from_lockfile(
     staged: &Path,
     lock: &super::packages::Lock,
     report: &std::sync::Arc<dyn Fn(crate::extension_install::Progress) + Send + Sync>,
+    start: &crate::bounded::SharedStart,
 ) -> Result<usize, String> {
     let entries = entry_points(staged)?;
     if entries.is_empty() {
@@ -499,9 +501,10 @@ async fn place_from_lockfile(
             let staged = staged.to_path_buf();
             let entries = entries.clone();
             let aliases = aliases.clone();
+            let start = start.clone();
 
             tauri::async_runtime::spawn_blocking(move || {
-                still_wanted(&esbuild, &staged, &entries, &aliases)
+                still_wanted(&esbuild, &staged, &entries, &aliases, &*start)
             })
             .await
             .map_err(|err| format!("the build did not answer: {err}"))??
@@ -613,10 +616,8 @@ fn still_wanted(
     staged: &Path,
     entries: &[PathBuf],
     aliases: &[(String, String)],
+    start: crate::bounded::Start<'_>,
 ) -> Result<Vec<super::packages::Wanted>, String> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
     let scratch = staged.join(".probe.js");
     let metafile = staged.join(".probe.meta.json");
     let mut wanted = Vec::new();
@@ -625,7 +626,7 @@ fn still_wanted(
     for entry in entries {
         let _ = std::fs::remove_file(&metafile);
 
-        let mut command = std::process::Command::new(esbuild);
+        let mut command = crate::helper::Spec::new(esbuild);
         command
             .args(crate::extension_install::esbuild_args(
                 entry,
@@ -634,10 +635,11 @@ fn still_wanted(
                 Some(&metafile),
             ))
             .current_dir(staged)
-            .creation_flags(CREATE_NO_WINDOW);
+            .creation_flags(crate::helper::CREATE_NO_WINDOW);
 
         let ran = crate::bounded::run(
-            &mut command,
+            &command,
+            start,
             crate::extension_install::BUNDLE_DEADLINE,
             &mut |_| {},
         )?;
@@ -765,16 +767,16 @@ pub fn npm_args(has_lock: bool) -> Vec<String> {
 /// beside the interpreter in every standard layout, and running that with the
 /// Node already found needs no shell and no second interpreter.
 #[cfg(windows)]
-fn npm_cli(node: &Path) -> Result<PathBuf, String> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
+fn npm_cli(node: &Path, start: crate::bounded::Start<'_>) -> Result<PathBuf, String> {
     // `node_exe` can answer with the bare name when it found one on `PATH`,
     // which is not a directory anything can be resolved against.
-    let output = std::process::Command::new(node)
-        .args(["-p", "process.execPath"])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
+    let mut ask = crate::helper::Spec::new(node);
+    ask.args(["-p", "process.execPath"])
+        .stdout(crate::helper::Io::Piped)
+        .creation_flags(crate::helper::CREATE_NO_WINDOW);
+    let output = start(&ask, None)
+        .map_err(|err| format!("could not ask Node where it is: {err}"))?
+        .wait_with_output(NODE_ANSWERS_WITHIN)
         .map_err(|err| format!("could not ask Node where it is: {err}"))?;
 
     let real = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim().to_string());
@@ -802,6 +804,9 @@ fn npm_cli(node: &Path) -> Result<PathBuf, String> {
     ))
 }
 
+/// How long Node gets to say where it is.
+const NODE_ANSWERS_WITHIN: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// How long npm gets before Sill stops waiting for it.
 ///
 /// The one call here that reaches the network, and the only step of an install
@@ -822,14 +827,12 @@ fn npm_install(
     node: &Path,
     staged: &Path,
     report: crate::extension_install::Report<'_>,
+    start: crate::bounded::Start<'_>,
 ) -> Result<(), String> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
-    let cli = npm_cli(node)?;
+    let cli = npm_cli(node, start)?;
     let args = npm_args(staged.join("package-lock.json").is_file());
 
-    let mut command = std::process::Command::new(node);
+    let mut command = crate::helper::Spec::new(node);
     command
         .arg(&cli)
         .args(&args)
@@ -845,9 +848,9 @@ fn npm_install(
         // thing somebody does occasionally and deliberately, and a bounded
         // cache is what rule 23 asks for.
         .env("npm_config_cache", staged.join(".npm-cache"))
-        .creation_flags(CREATE_NO_WINDOW);
+        .creation_flags(crate::helper::CREATE_NO_WINDOW);
 
-    let ran = crate::bounded::run(&mut command, NPM_DEADLINE, &mut |line| {
+    let ran = crate::bounded::run(&command, start, NPM_DEADLINE, &mut |line| {
         report(crate::extension_install::Progress::Dependencies {
             said: line.to_string(),
         })
@@ -901,8 +904,14 @@ pub struct Done {
 /// command layer is where that lookup belongs. Node in particular is found by
 /// running it, which is a process this must not spawn per install.
 #[cfg(windows)]
-pub fn finish(data_dir: &Path, esbuild: &Path, node: &Path, name: &str) -> Result<Done, String> {
-    finish_reporting(data_dir, esbuild, node, name, &|_| {})
+pub fn finish(
+    data_dir: &Path,
+    esbuild: &Path,
+    node: &Path,
+    name: &str,
+    start: crate::bounded::Start<'_>,
+) -> Result<Done, String> {
+    finish_reporting(data_dir, esbuild, node, name, &|_| {}, start)
 }
 
 /// The same, saying what it is doing while it does it.
@@ -918,6 +927,7 @@ pub fn finish_reporting(
     node: &Path,
     name: &str,
     report: crate::extension_install::Report<'_>,
+    start: crate::bounded::Start<'_>,
 ) -> Result<Done, String> {
     let name = safe_name(name).ok_or_else(|| format!("{name} is not a name this can install"))?;
 
@@ -935,9 +945,9 @@ pub fn finish_reporting(
         return Err("Nothing recorded what was staged. Fetch it again.".to_string());
     }
 
-    npm_install(node, &staged, report)?;
+    npm_install(node, &staged, report, start)?;
 
-    finish_built(data_dir, esbuild, name, report)
+    finish_built(data_dir, esbuild, name, report, start)
 }
 
 /// The rest of an install, once its dependencies are where they belong.
@@ -952,6 +962,7 @@ fn finish_built(
     esbuild: &Path,
     name: &str,
     report: crate::extension_install::Report<'_>,
+    start: crate::bounded::Start<'_>,
 ) -> Result<Done, String> {
     let staged = staging_home(data_dir).join(name);
     let origin = super::origin_of(&staging_home(data_dir), name)
@@ -959,7 +970,9 @@ fn finish_built(
 
     let home = super::extensions_home(data_dir);
     let installed =
-        crate::extension_install::install_into_reporting(esbuild, &home, &staged, &origin, report)?;
+        crate::extension_install::install_into_reporting(
+            esbuild, &home, &staged, &origin, report, start,
+        )?;
 
     /*
      * What the built bundles actually require, added to what the source said.

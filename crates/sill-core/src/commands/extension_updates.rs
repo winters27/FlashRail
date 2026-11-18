@@ -453,6 +453,14 @@ async fn apply_one(
         node,
         one.listing.clone(),
         say,
+        {
+            let core = crate::core::of(app);
+            std::sync::Arc::new(
+                move |spec: &crate::helper::Spec, tree: Option<&crate::job::Job>| {
+                    core.spawn_helper(spec, tree)
+                },
+            )
+        },
     )
     .await?;
 

@@ -441,8 +441,8 @@ const OUTPUT_SLICE: Duration = Duration::from_millis(15);
 /// Each synchronous pipe's buffer.
 const PIPE_BUFFER: u32 = 64 * 1024;
 
-/// Reads whatever `pipe` holds now. Returns whether the pipe is still open.
-fn drain_available(pipe: Option<&File>, into: &mut Vec<u8>) -> io::Result<bool> {
+/// Reads whatever `pipe` holds now, without waiting. Returns whether the pipe is still open.
+pub fn drain_available(pipe: Option<&File>, into: &mut Vec<u8>) -> io::Result<bool> {
     let Some(pipe) = pipe else {
         return Ok(false);
     };

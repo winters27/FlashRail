@@ -13,9 +13,9 @@
 //! which is two problems in one call. Nothing can be shown while it runs, so a
 //! ninety-second npm install is a spinner with no content; and the buffer is
 //! unbounded, so a program that decides to print a megabyte of warnings is a
-//! megabyte held for the length of the install. This reads both pipes on
-//! threads, hands each line to the caller as it arrives, and keeps only the
-//! last [`KEPT`] bytes for the error message.
+//! megabyte held for the length of the install. This empties both pipes as
+//! the program writes, hands each line to the caller as it arrives, and keeps
+//! only the last [`KEPT`] bytes for the error message.
 //!
 //! That is the same bargain the extension host already makes with a worker's
 //! stdout, and for the same reason: **a pipe nobody drains is both invisible
@@ -25,13 +25,23 @@
 //!
 //! npm is a Node program that spawns more of them. Killing the one Sill
 //! started leaves its children resolving a dependency tree for a build that
-//! has already been abandoned, so the child is put in a [`crate::job::Job`]
-//! first and letting go of the job is what actually ends it.
+//! has already been abandoned, so the child is started inside a
+//! [`crate::job::Job`] of its own and letting go of the job is what actually
+//! ends it.
 
-use std::io::{BufRead, BufReader};
-use std::process::{Command, Stdio};
-use std::sync::mpsc;
 use std::time::{Duration, Instant};
+
+use crate::helper::{drain_available, Helper, Io, SpawnError, Spec};
+use crate::job::Job;
+
+/// How a bounded run starts its program: inside the tree job it is handed,
+/// and in Sill inside the session job too, through the core's
+/// [`crate::core::Core::spawn_helper`].
+pub type Start<'a> = &'a (dyn Fn(&Spec, Option<&Job>) -> Result<Helper, SpawnError> + Send + Sync);
+
+/// The same, owned, for a start that crosses onto another thread.
+pub type SharedStart =
+    std::sync::Arc<dyn Fn(&Spec, Option<&Job>) -> Result<Helper, SpawnError> + Send + Sync>;
 
 /// How much of what a program said is kept for the error message.
 ///
@@ -39,13 +49,14 @@ use std::time::{Duration, Instant};
 /// npm's first sixty-four kilobytes are progress bars.
 pub const KEPT: usize = 64 * 1024;
 
-/// How often the wait wakes up to look at the clock.
+/// How often the pipes are emptied and the clock looked at while the program runs.
 ///
-/// Only reached when the child is saying nothing, because a line arriving is
-/// what normally ends the wait. Two hundred milliseconds is imperceptible
-/// against a deadline measured in minutes and is eight wakeups for a build
-/// that takes a second and a half.
-const POLL: Duration = Duration::from_millis(200);
+/// A look rather than a reader thread per stream, the same bargain
+/// [`Helper::wait_with_output`] makes: it runs only while somebody is waiting
+/// on an install, never at rest. Fifty milliseconds is imperceptible as
+/// progress and against a deadline measured in minutes, and a 64 KiB pipe
+/// emptied that often never fills.
+const POLL: Duration = Duration::from_millis(50);
 
 /// The longest a line may be before it is cut.
 ///
@@ -73,80 +84,111 @@ pub struct Ran {
 /// `Ok` with `ok: false`, because "it refused" and "it never answered" are
 /// different things and the caller says different words about them.
 pub fn run(
-    command: &mut Command,
+    spec: &Spec,
+    start: Start<'_>,
     limit: Duration,
     on_line: &mut dyn FnMut(&str),
 ) -> Result<Ran, String> {
-    let mut child = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|err| format!("could not start {}: {err}", named(command)))?;
+    let mut spec = spec.clone();
+    spec.stdin(Io::Null).stdout(Io::Piped).stderr(Io::Piped);
 
-    // Before anything is read, so the window in which a child could spawn a
-    // process outside the job is as small as it can be.
-    let job = crate::job::Job::new();
-    if let Some(job) = &job {
-        job.adopt(&child);
-    }
+    // Started inside it, so nothing the program starts can be outside it.
+    let job = Job::new();
+    let mut child = start(&spec, job.as_ref())
+        .map_err(|err| format!("could not start {}: {err}", named(&spec)))?;
 
-    let (tx, rx) = mpsc::channel::<String>();
-
-    if let Some(stream) = child.stdout.take() {
-        let tx = tx.clone();
-        std::thread::spawn(move || pump(BufReader::new(stream), tx));
-    }
-    if let Some(stream) = child.stderr.take() {
-        let tx = tx.clone();
-        std::thread::spawn(move || pump(BufReader::new(stream), tx));
-    }
-
-    // The loop below ends when every sender is gone, so this one must not
-    // outlive the spawn above.
-    drop(tx);
-
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let mut out = Pending::default();
+    let mut err = Pending::default();
     let started = Instant::now();
     let mut said = String::new();
 
-    loop {
-        let left = limit.checked_sub(started.elapsed());
+    let status = loop {
+        out.read(stdout.as_ref(), on_line, &mut said);
+        err.read(stderr.as_ref(), on_line, &mut said);
 
-        let Some(left) = left else {
-            end(&mut child, job);
-            return Err(gave_up(command, limit));
-        };
-
-        match rx.recv_timeout(POLL.min(left)) {
-            Ok(line) => {
-                on_line(&line);
-                keep(&mut said, &line);
-            }
-            // Both pipes are at EOF, which is the program having finished.
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            Err(mpsc::RecvTimeoutError::Timeout) => continue,
-        }
-    }
-
-    // The pipes closing is not quite the process exiting, so this is still a
-    // wait, and it is still bounded: a child holding its handle open after
-    // closing stdio is exactly the hang this exists for.
-    loop {
+        // A program that has closed its pipes and not exited is still
+        // running, and is exactly the hang the deadline exists for.
         match child.try_wait() {
-            Ok(Some(status)) => {
-                return Ok(Ran {
-                    ok: status.success(),
-                    said,
-                })
-            }
+            Ok(Some(status)) => break status,
             Ok(None) if started.elapsed() >= limit => {
                 end(&mut child, job);
-                return Err(gave_up(command, limit));
+                return Err(gave_up(&spec, limit));
             }
-            Ok(None) => std::thread::sleep(POLL),
-            Err(err) => return Err(format!("could not wait for {}: {err}", named(command))),
+            Ok(None) => {
+                std::thread::sleep(POLL.min(limit.saturating_sub(started.elapsed())));
+            }
+            Err(error) => return Err(format!("could not wait for {}: {error}", named(&spec))),
+        }
+    };
+
+    // The end is the program's own, never its pipes reaching theirs: what it
+    // started may hold them open. What is left in them is read for a moment.
+    let drained_by = Instant::now() + crate::helper::DRAIN;
+    loop {
+        let open_out = out.read(stdout.as_ref(), on_line, &mut said);
+        let open_err = err.read(stderr.as_ref(), on_line, &mut said);
+        if (!open_out && !open_err) || Instant::now() >= drained_by {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    out.finish(on_line, &mut said);
+    err.finish(on_line, &mut said);
+
+    Ok(Ran {
+        ok: status.success(),
+        said,
+    })
+}
+
+/// One stream's bytes that have not yet made a whole line.
+#[derive(Default)]
+struct Pending {
+    bytes: Vec<u8>,
+}
+
+impl Pending {
+    /// Reads what the pipe holds and hands over every whole line. Returns whether it is still open.
+    fn read(
+        &mut self,
+        pipe: Option<&std::fs::File>,
+        on_line: &mut dyn FnMut(&str),
+        said: &mut String,
+    ) -> bool {
+        let open = drain_available(pipe, &mut self.bytes).unwrap_or(false);
+        while let Some(at) = self.bytes.iter().position(|b| *b == b'\n') {
+            let rest = self.bytes.split_off(at + 1);
+            let line = std::mem::replace(&mut self.bytes, rest);
+            hand_over(&line, on_line, said);
+        }
+        open
+    }
+
+    /// Hands over a last line that ended without a newline.
+    fn finish(&mut self, on_line: &mut dyn FnMut(&str), said: &mut String) {
+        if !self.bytes.is_empty() {
+            let line = std::mem::take(&mut self.bytes);
+            hand_over(&line, on_line, said);
         }
     }
+}
+
+/// One line, without its line ending and cut at [`LINE`] characters, to the caller and the tail.
+fn hand_over(bytes: &[u8], on_line: &mut dyn FnMut(&str), said: &mut String) {
+    let bytes = bytes.strip_suffix(b"\n").unwrap_or(bytes);
+    let bytes = bytes.strip_suffix(b"\r").unwrap_or(bytes);
+    let mut line = String::from_utf8_lossy(bytes).into_owned();
+    line.truncate(
+        line.char_indices()
+            .take_while(|(at, _)| *at < LINE)
+            .last()
+            .map(|(at, c)| at + c.len_utf8())
+            .unwrap_or(0),
+    );
+    on_line(&line);
+    keep(said, &line);
 }
 
 /// Kills the child and everything it started.
@@ -154,7 +196,7 @@ pub fn run(
 /// Both halves matter. `kill` ends the one process Sill spawned, and dropping
 /// the job closes the last handle to it, which is what the kernel takes as the
 /// signal to terminate every other process inside.
-fn end(child: &mut std::process::Child, job: Option<crate::job::Job>) {
+fn end(child: &mut Helper, job: Option<Job>) {
     let _ = child.kill();
     drop(job);
     let _ = child.wait();
@@ -165,20 +207,20 @@ fn end(child: &mut std::process::Child, job: Option<crate::job::Job>) {
 /// Names the program and the limit, because "the install failed" about a
 /// subprocess nobody knew was involved is not something anybody can act on,
 /// and a stalled network is the likeliest cause by a distance.
-fn gave_up(command: &Command, limit: Duration) -> String {
+fn gave_up(spec: &Spec, limit: Duration) -> String {
     format!(
         "{} was still running after {} seconds, so Sill stopped waiting for it. \
          A slow or unreachable network is the usual reason.",
-        named(command),
+        named(spec),
         limit.as_secs()
     )
 }
 
 /// The program's own name, without the path it was found at.
-fn named(command: &Command) -> String {
-    std::path::Path::new(command.get_program())
+fn named(spec: &Spec) -> String {
+    std::path::Path::new(spec.program())
         .file_name()
-        .unwrap_or(command.get_program())
+        .unwrap_or(spec.program())
         .to_string_lossy()
         .into_owned()
 }
@@ -202,41 +244,31 @@ fn keep(said: &mut String, line: &str) {
     said.drain(..from);
 }
 
-/// Reads one stream to EOF, a line at a time.
-fn pump(reader: impl BufRead, tx: mpsc::Sender<String>) {
-    for line in reader.lines() {
-        let Ok(mut line) = line else { return };
-        line.truncate(
-            line.char_indices()
-                .take_while(|(at, _)| *at < LINE)
-                .last()
-                .map(|(at, c)| at + c.len_utf8())
-                .unwrap_or(0),
-        );
-
-        // The receiver has gone, which means the deadline fired.
-        if tx.send(line).is_err() {
-            return;
-        }
-    }
-}
-
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
 
+    /// Starts the program as a run with no supervisor does: inside its tree job only.
+    fn started(spec: &Spec, tree: Option<&Job>) -> Result<Helper, SpawnError> {
+        crate::helper::spawn_helper(None, tree, spec)
+    }
+
+    fn cmd(script: &str) -> Spec {
+        let mut spec = Spec::new("cmd");
+        spec.args(["/c", script]);
+        spec
+    }
+
     /// A child that will not finish, the way `job.rs` writes one.
-    fn sleeps() -> Command {
-        let mut command = Command::new("cmd");
-        command.args(["/c", "ping -n 60 127.0.0.1"]);
-        command
+    fn sleeps() -> Spec {
+        cmd("ping -n 60 127.0.0.1")
     }
 
     /// The whole point. A deadline that does not fire is not a deadline.
     #[test]
     fn a_child_that_never_finishes_is_given_up_on() {
-        let started = Instant::now();
-        let answer = run(&mut sleeps(), Duration::from_millis(300), &mut |_| {});
+        let started_at = Instant::now();
+        let answer = run(&sleeps(), &started, Duration::from_millis(300), &mut |_| {});
 
         let said = answer.expect_err("a child sleeping for a minute must not be waited for");
 
@@ -246,9 +278,9 @@ mod tests {
         );
         assert!(said.contains("cmd"), "and name the program: {said}");
         assert!(
-            started.elapsed() < Duration::from_secs(10),
+            started_at.elapsed() < Duration::from_secs(10),
             "it waited {:?}, which is not a deadline",
-            started.elapsed()
+            started_at.elapsed()
         );
     }
 
@@ -271,13 +303,12 @@ mod tests {
         // `raw_arg`, because `args` quotes what it is given and cmd then reads
         // the redirect as part of a quoted string. The same bargain
         // `shell::cmd_line` makes, and for the same reason.
-        use std::os::windows::process::CommandExt;
-        let mut command = Command::new("cmd");
+        let mut command = Spec::new("cmd");
         command
             .raw_arg("/d /s /c ")
             .raw_arg(format!("ping -n 60 127.0.0.1 > \"{}\"", writing.display()));
 
-        run(&mut command, Duration::from_millis(1_500), &mut |_| {})
+        run(&command, &started, Duration::from_millis(1_500), &mut |_| {})
             .expect_err("a child pinging for a minute must not be waited for");
 
         // The kill is asynchronous at the kernel level, so this is not the
@@ -298,10 +329,8 @@ mod tests {
     /// A program that finishes inside its deadline is not disturbed by it.
     #[test]
     fn a_program_that_answers_is_left_alone() {
-        let mut command = Command::new("cmd");
-        command.args(["/c", "echo hello"]);
-
-        let ran = run(&mut command, Duration::from_secs(30), &mut |_| {}).expect("it finished");
+        let ran = run(&cmd("echo hello"), &started, Duration::from_secs(30), &mut |_| {})
+            .expect("it finished");
 
         assert!(ran.ok);
         assert!(ran.said.contains("hello"), "got {:?}", ran.said);
@@ -310,10 +339,13 @@ mod tests {
     /// A refusal is an answer. Only a silence is a deadline.
     #[test]
     fn a_program_that_fails_is_a_result_rather_than_an_error() {
-        let mut command = Command::new("cmd");
-        command.args(["/c", "echo bad 1>&2 & exit /b 3"]);
-
-        let ran = run(&mut command, Duration::from_secs(30), &mut |_| {}).expect("it finished");
+        let ran = run(
+            &cmd("echo bad 1>&2 & exit /b 3"),
+            &started,
+            Duration::from_secs(30),
+            &mut |_| {},
+        )
+        .expect("it finished");
 
         assert!(!ran.ok, "exit code 3 is a failure");
         assert!(
@@ -326,13 +358,13 @@ mod tests {
     /// Lines reach the caller while the program is still running.
     #[test]
     fn every_line_is_handed_over_as_it_arrives() {
-        let mut command = Command::new("cmd");
-        command.args(["/c", "echo one & echo two & echo three"]);
-
         let mut seen: Vec<String> = Vec::new();
-        run(&mut command, Duration::from_secs(30), &mut |line| {
-            seen.push(line.to_string())
-        })
+        run(
+            &cmd("echo one & echo two & echo three"),
+            &started,
+            Duration::from_secs(30),
+            &mut |line| seen.push(line.to_string()),
+        )
         .expect("it finished");
 
         assert_eq!(seen.len(), 3, "got {seen:?}");
