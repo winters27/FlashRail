@@ -8214,6 +8214,7 @@ dependencies = [
 name = "sill-supervisor"
 version = "0.4.8"
 dependencies = [
+ "embed-resource",
  "windows 0.62.2",
 ]
 

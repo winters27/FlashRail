@@ -55,3 +55,7 @@ windows = { version = "0.62.2", features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[build-dependencies]
+# The resource compiler driver sill-native's build.rs uses, at the same exact version.
+embed-resource = "=3.0.11"
