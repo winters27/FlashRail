@@ -6,6 +6,8 @@
 //! `scripts/command-bodies.mjs` holds every converted name to a case here
 //! that passed.
 
+pub mod action;
+pub mod actions;
 pub mod activity;
 pub mod ai;
 pub mod dictation;

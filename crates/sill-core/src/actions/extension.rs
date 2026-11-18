@@ -44,7 +44,6 @@
 //! assumed, both ways round.
 
 use async_trait::async_trait;
-use tauri::Manager;
 
 use crate::action::{Action, ActionCtx, Capability, Outcome};
 use crate::object::{Object, ObjectKind};
@@ -55,9 +54,10 @@ use crate::registry::CommandRecord;
 /// Looked up at the moment it is run rather than held, because an extension
 /// can be updated or removed between the panel being drawn and a row in it
 /// being pressed, and a held record would run a bundle that is not there.
-pub(crate) fn command_record(ctx: &ActionCtx, id: &str) -> Result<CommandRecord, String> {
-    let registry = ctx.app.state::<crate::state::RegistryState>();
-    let found = registry
+pub fn command_record(ctx: &ActionCtx, id: &str) -> Result<CommandRecord, String> {
+    let found = ctx
+        .core
+        .registry
         .index()
         .commands
         .iter()

@@ -1129,7 +1129,7 @@ async fn run_action(
     // The answer to whatever the action asks for, when the model gave one.
     // Renaming and moving are reachable from here at all because of this: they
     // were commands the window called, so the model had no way to run them.
-    let ctx = crate::action::ActionCtx::answering(app.clone(), Some(argument.to_string()));
+    let ctx = crate::action::ActionCtx::answering(crate::core::of(app), Some(argument.to_string()));
 
     /*
      * Through the registry, exactly as the launcher and a bound key are.

@@ -851,7 +851,7 @@ impl RegistryState {
     it with nothing failing. That is the same shape as every other list in this
     codebase that had to be kept in step by hand.
     */
-    pub(crate) fn update_index(&self, change: impl FnOnce(&mut Index)) {
+    pub fn update_index(&self, change: impl FnOnce(&mut Index)) {
         let _writing = self
             .recording
             .lock()
@@ -940,8 +940,8 @@ pub struct Ranking {
 
 /// Everything a search can find.
 #[derive(Clone, Default)]
-pub(crate) struct Index {
-    pub(crate) commands: Vec<CommandRecord>,
+pub struct Index {
+    pub commands: Vec<CommandRecord>,
     /// Sill's own settings, shaped as commands.
     ///
     /// Built once at startup: the catalogue is a `const` and cannot change

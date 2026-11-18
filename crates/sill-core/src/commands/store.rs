@@ -426,7 +426,7 @@ pub(crate) async fn store_uninstall(app: AppHandle, extension: String) -> Result
 
     let outcome = registry
         .perform(
-            &crate::action::ActionCtx::new(app.clone()),
+            &crate::action::ActionCtx::new(crate::core::of(&app)),
             action.as_ref(),
             &object,
         )

@@ -114,7 +114,7 @@ impl Action for CopyDeeplink {
          * answer to a question the registry already answers, and the one that
          * would quietly stop agreeing the first time a primary moved.
          */
-        let actions = ctx.app.state::<ActionRegistry>();
+        let actions = ctx.app().state::<ActionRegistry>();
         let primary = actions
             .primary(object.kind)
             .ok_or_else(|| format!("nothing is bound to Enter for {}", object.title))?;
@@ -159,7 +159,7 @@ impl Action for ResetRanking {
     }
 
     async fn run(&self, ctx: &ActionCtx, object: &Object) -> Result<Outcome, String> {
-        let state = ctx.app.state::<RegistryState>();
+        let state = ctx.app().state::<RegistryState>();
         let id = object.id.clone();
 
         // Copy, change, swap, and write outside the lock, which is the rule
@@ -170,7 +170,7 @@ impl Action for ResetRanking {
             ranking.path.clone()
         });
 
-        crate::state::save_ranking_soon(crate::core::of(&ctx.app), &path, text);
+        crate::state::save_ranking_soon(ctx.core, &path, text);
 
         Ok(Outcome::done(format!(
             "{} is ranked as though it had never been opened.",
@@ -216,7 +216,7 @@ impl Action for ToggleFavourite {
     }
 
     async fn run(&self, ctx: &ActionCtx, object: &Object) -> Result<Outcome, String> {
-        let prefs = ctx.app.state::<PrefsState>();
+        let prefs = ctx.app().state::<PrefsState>();
 
         let (next, pinned) = {
             let held = prefs.inner.lock().await;
@@ -234,7 +234,7 @@ impl Action for ToggleFavourite {
             (next, pinned)
         };
 
-        crate::commands::settings::set_preferences(ctx.app.clone(), prefs, next).await?;
+        crate::commands::settings::set_preferences(ctx.app().clone(), prefs, next).await?;
 
         Ok(Outcome::done(if pinned {
             format!("{} leads the list now.", object.title)
@@ -340,7 +340,7 @@ impl Action for SetAlias {
             return Err("a name of nothing would find nothing".into());
         }
 
-        let prefs = ctx.app.state::<PrefsState>();
+        let prefs = ctx.app().state::<PrefsState>();
 
         let next = {
             let held = prefs.inner.lock().await;
@@ -360,7 +360,7 @@ impl Action for SetAlias {
             next
         };
 
-        crate::commands::settings::set_preferences(ctx.app.clone(), prefs, next).await?;
+        crate::commands::settings::set_preferences(ctx.app().clone(), prefs, next).await?;
 
         Ok(Outcome::done(format!(
             "Typing {wanted} now finds {}.",
@@ -406,7 +406,7 @@ impl Action for ClearAlias {
     }
 
     async fn run(&self, ctx: &ActionCtx, object: &Object) -> Result<Outcome, String> {
-        let prefs = ctx.app.state::<PrefsState>();
+        let prefs = ctx.app().state::<PrefsState>();
 
         let (next, had) = {
             let held = prefs.inner.lock().await;
@@ -421,7 +421,7 @@ impl Action for ClearAlias {
             return Ok(Outcome::done(format!("{} had no name.", object.title)));
         }
 
-        crate::commands::settings::set_preferences(ctx.app.clone(), prefs, next).await?;
+        crate::commands::settings::set_preferences(ctx.app().clone(), prefs, next).await?;
 
         Ok(Outcome::done(format!(
             "{} answers to its own name again.",
@@ -459,7 +459,7 @@ impl Action for OpenCommandPreferences {
     }
 
     async fn run(&self, ctx: &ActionCtx, object: &Object) -> Result<Outcome, String> {
-        crate::commands::settings::open_settings(ctx.app.clone(), Some("extensions".into()))
+        crate::commands::settings::open_settings(ctx.app().clone(), Some("extensions".into()))
             .await?;
 
         Ok(Outcome::done(format!(
@@ -504,7 +504,7 @@ impl Action for SetGlobalShortcut {
      * spelling of the same fact, wrong in a different way on every layout.
      */
     async fn run(&self, ctx: &ActionCtx, object: &Object) -> Result<Outcome, String> {
-        crate::commands::settings::open_settings(ctx.app.clone(), Some("shortcuts".into()))
+        crate::commands::settings::open_settings(ctx.app().clone(), Some("shortcuts".into()))
             .await?;
 
         Ok(Outcome::done(format!(

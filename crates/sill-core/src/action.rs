@@ -17,6 +17,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
 
+use crate::core::Core;
 use crate::object::{Object, ObjectKind};
 
 /// What an action is allowed to touch.
@@ -250,13 +251,14 @@ impl Outcome {
 
 /// Everything an action gets besides the thing it is acting on.
 ///
-/// It exists as a type rather than a bare `AppHandle` because the next things
-/// to go in are known: the foreground application, the current selection, what
-/// is on the clipboard. Adding a field to this is a change nobody else has to
+/// It exists as a type rather than a bare core because the next things to go
+/// in are known: the foreground application, the current selection, what is
+/// on the clipboard. Adding a field to this is a change nobody else has to
 /// notice; adding a parameter to every action is not. The second field is the
 /// first time that bargain has been called in.
 pub struct ActionCtx {
-    pub app: AppHandle,
+    /// The brain the action runs in: every service it reads or changes.
+    pub core: &'static Core,
     /**
     The one answer somebody had to be asked for before this could run.
 
@@ -282,9 +284,9 @@ pub struct ActionCtx {
 
 impl ActionCtx {
     /// For the great majority of actions, which take nothing but the object.
-    pub fn new(app: AppHandle) -> Self {
+    pub fn new(core: &'static Core) -> Self {
         Self {
-            app,
+            core,
             argument: None,
         }
     }
@@ -294,9 +296,9 @@ impl ActionCtx {
     /// Blank is the same as absent. A rename whose field was cleared is not a
     /// rename to the empty string, it is a rename with no answer yet, and the
     /// action says so rather than handing `""` to the filesystem.
-    pub fn answering(app: AppHandle, argument: Option<String>) -> Self {
+    pub fn answering(core: &'static Core, argument: Option<String>) -> Self {
         Self {
-            app,
+            core,
             argument: meant(argument),
         }
     }
@@ -305,13 +307,25 @@ impl ActionCtx {
     pub fn argument(&self) -> Option<&str> {
         self.argument.as_deref()
     }
+
+    /// The Tauri app, for an action body still written against Tauri.
+    ///
+    /// Never run. A context built for a caller still written against Tauri
+    /// gets its core through [`crate::core::of`], which is unreachable, so no
+    /// such context exists. One built on a core alone is built by a call case
+    /// of a body that no longer comes here, and the callers that run whatever
+    /// action they are named (`outside`, a key binding, the model's tool, the
+    /// launch commands) take the core only once no body comes here. It leaves
+    /// with the last body that calls it.
+    pub fn app(&self) -> &AppHandle {
+        unreachable!("an action body still written against Tauri ran on a core")
+    }
 }
 
 /// What an answer amounts to, once whitespace is taken off it.
 ///
-/// A free function rather than a line inside the constructor, because it is
-/// the only part of the context a test can reach: an [`ActionCtx`] holds a
-/// concrete `AppHandle`, and nothing but a running Tauri app can make one.
+/// A free function rather than a line inside the constructor, so the rule is
+/// tested without building a core.
 ///
 /// The rule is that blank is absent. A rename whose field was cleared is not a
 /// rename to the empty string, and the difference is a file called `""` that
@@ -518,7 +532,7 @@ impl ActionRegistry {
          * Naming the entry instead means the log decides, once.
          */
         let id = crate::activity::record(
-            crate::core::of(&ctx.app),
+            ctx.core,
             action.title(),
             &object.title,
             &outcome,
@@ -675,7 +689,7 @@ pub fn undo(ctx: &ActionCtx, undo: &Undo) -> Result<String, String> {
 
     match undo {
         Undo::RestoreClipboard { text } => {
-            crate::selection::traced("undo copy", || ctx.app.clipboard().write_text(text.clone()))
+            crate::selection::traced("undo copy", || ctx.app().clipboard().write_text(text.clone()))
                 .map_err(|err| format!("could not restore the clipboard: {err}"))?;
             Ok("Clipboard restored".to_string())
         }
@@ -736,7 +750,7 @@ pub fn undo(ctx: &ActionCtx, undo: &Undo) -> Result<String, String> {
             use tauri::Manager;
 
             let clipboard = ctx
-                .app
+                .app()
                 .try_state::<crate::clipboard::monitor::Clipboard>()
                 .ok_or_else(|| "clipboard history is not running".to_string())?;
             let store = clipboard.store();

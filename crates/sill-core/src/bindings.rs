@@ -396,7 +396,7 @@ pub(crate) async fn fire(app: &AppHandle, binding: &Binding) {
                 // The answer a key was recorded with, when it was recorded with
                 // one. A key bound to "move this to the archive folder" is the
                 // whole reason `Binding` carries it.
-                &ActionCtx::answering(app.clone(), binding.argument.clone()),
+                &ActionCtx::answering(crate::core::of(app), binding.argument.clone()),
                 action.as_ref(),
                 object,
             )

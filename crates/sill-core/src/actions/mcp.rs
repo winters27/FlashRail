@@ -97,7 +97,6 @@ plugin and kills the whole `cargo test --lib` run at load, naming nothing.
 */
 
 use async_trait::async_trait;
-use tauri::Manager;
 
 use crate::action::{Action, ActionCtx, Capability, Outcome};
 use crate::object::{Object, ObjectKind};
@@ -143,14 +142,12 @@ pub struct Contributed {
 /// is: somebody can edit or remove a server between the panel being drawn and a
 /// row in it being pressed, and a held copy would start a program they have
 /// already taken out.
-async fn configured(ctx: &ActionCtx, name: &str) -> Result<McpServer, String> {
-    let prefs = ctx.app.state::<crate::state::PrefsState>();
-
+pub async fn configured(ctx: &ActionCtx, name: &str) -> Result<McpServer, String> {
     // Held for one clone and let go. The call below can wait a minute, and
     // holding the settings lock across that would stop everything else in Sill
     // reading them for as long as somebody else's program is thinking.
     let found = {
-        let held = prefs.inner.lock().await;
+        let held = ctx.core.prefs.inner.lock().await;
         held.mcp.servers.iter().find(|s| s.name == name).cloned()
     };
 

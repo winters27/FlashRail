@@ -161,7 +161,7 @@ async fn run(app: &AppHandle, ask: Ask) {
         }
     }
 
-    let ctx = ActionCtx::answering(app.clone(), ask.argument.clone());
+    let ctx = ActionCtx::answering(crate::core::of(app), ask.argument.clone());
 
     let outcome = {
         let registry = app.state::<ActionRegistry>();

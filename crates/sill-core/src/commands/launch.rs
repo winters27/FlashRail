@@ -99,7 +99,7 @@ pub(crate) async fn launch_command(
     }
 
     let outcome = actions
-        .perform(&ActionCtx::new(app.clone()), action.as_ref(), &object)
+        .perform(&ActionCtx::new(crate::core::of(&app)), action.as_ref(), &object)
         .await?;
 
     /*
@@ -425,7 +425,7 @@ pub(crate) async fn extract_text_from_last_image(app: AppHandle) -> Result<Strin
         .ok_or_else(|| "text recognition is not available".to_string())?;
 
     let outcome = registry
-        .perform(&ActionCtx::new(app.clone()), action.as_ref(), &object)
+        .perform(&ActionCtx::new(crate::core::of(&app)), action.as_ref(), &object)
         .await?;
     Ok(outcome.message)
 }
@@ -514,7 +514,7 @@ pub(crate) async fn run_action(
 
     let outcome = registry
         .perform(
-            &ActionCtx::answering(app.clone(), argument),
+            &ActionCtx::answering(crate::core::of(&app), argument),
             chosen.as_ref(),
             &object,
         )
@@ -537,7 +537,7 @@ pub(crate) async fn undo_action(
     app: AppHandle,
     undo: crate::action::Undo,
 ) -> Result<String, String> {
-    crate::action::undo(&ActionCtx::new(app.clone()), &undo)
+    crate::action::undo(&ActionCtx::new(crate::core::of(&app)), &undo)
 }
 
 /// Counts a use of something the window opened by itself.
