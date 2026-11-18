@@ -1,0 +1,14 @@
+{
+  "behind": [],
+  "doing": {
+    "kind": "nothing"
+  },
+  "asking": [],
+  "failed": [
+    {
+      "title": "Hacker News",
+      "why": "npm could not be found beside Node."
+    }
+  ],
+  "checkedAt": 1700000000
+}

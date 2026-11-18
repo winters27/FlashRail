@@ -9,16 +9,19 @@
 //! The alternative is the window asking four questions per keystroke, which is
 //! the chatter rule 18 exists to stop.
 
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Manager, State};
 
 use crate::state::PrefsState;
 use crate::store::{self, catalog, install, Browse, Query};
 
-/// What an install says about itself while it runs.
-///
-/// One name, here, because the window listens for it and Rust emits it, and a
-/// string spelled twice is the pair that stops agreeing.
-pub const INSTALL_PROGRESS: &str = "store:install";
+/// What an install says about itself while it runs: the store's own and an
+/// extension update's, so the screen has one place to read from.
+pub struct StoreInstall;
+
+impl crate::bus::Event for StoreInstall {
+    const NAME: &'static str = "store:install";
+    type Payload = crate::extension_install::Progress;
+}
 
 /// The GitHub token, if one has been set.
 ///
@@ -270,16 +273,12 @@ pub(crate) async fn store_prepare(
     // The same event the install half reports on, so the screen has one place
     // to read from and the wait is continuous rather than starting over when
     // somebody accepts.
-    let reporting = app.clone();
+    let core = crate::core::of(&app);
     let prepared = install::prepare(
         &crate::state::data_dir(&app),
         &listing,
         token.as_deref(),
-        &|progress| {
-            if let Err(err) = reporting.emit(INSTALL_PROGRESS, &progress) {
-                crate::say!("could not say how the fetch is going: {err}");
-            }
-        },
+        &|progress| core.bus.publish::<StoreInstall>(progress),
     )
     .await;
 
@@ -337,13 +336,9 @@ pub(crate) async fn store_install(
     // result, because it is a series of things happening rather than an
     // answer. Rule 6, and the same shape `dictation::SetupProgress` already
     // uses for the other download somebody waits on.
-    let reporting = app.clone();
+    let core = crate::core::of(&app);
     let say: std::sync::Arc<dyn Fn(crate::extension_install::Progress) + Send + Sync> =
-        std::sync::Arc::new(move |progress| {
-            if let Err(err) = reporting.emit(INSTALL_PROGRESS, &progress) {
-                crate::say!("could not say how the install is going: {err}");
-            }
-        });
+        std::sync::Arc::new(move |progress| core.bus.publish::<StoreInstall>(progress));
 
     // Awaited rather than wrapped in `spawn_blocking`: placing dependencies is
     // network I/O and belongs on the runtime, and `finish_placing` puts the

@@ -31,7 +31,7 @@
 //! already here. Reaching for the catalogue would put seven requests and 3.8 MB
 //! behind a keypress whose whole promise is that it is one keypress.
 
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Manager, State};
 
 use crate::core::Core;
 use crate::state::PrefsState;
@@ -40,18 +40,20 @@ use crate::store::{
     updates::{self, Behind, Doing, ExtensionUpdates, Standing},
 };
 
-/// What the row reads, and the one name both sides spell it by.
-pub const UPDATES_CHANGED: &str = "sill://extension-updates";
+/// What the row reads changed: what is behind, what is being done, what failed.
+pub struct ExtensionUpdatesChanged;
 
-/// Tells every window, when there is something new to tell them.
+impl crate::bus::Event for ExtensionUpdatesChanged {
+    const NAME: &'static str = "sill://extension-updates";
+    type Payload = Standing;
+}
+
+/// Tells everything listening, when there is something new to tell.
 ///
-/// A plain `emit` rather than one scoped to a label. The scoping rule is for
-/// messages about one window; this is a fact about the machine, and the
-/// launcher and the settings window both want it.
-fn announce(app: &AppHandle, standing: Standing) {
-    if let Err(err) = app.emit(UPDATES_CHANGED, standing) {
-        crate::say!("could not say what extensions are out of date: {err}");
-    }
+/// Not about one window: this is a fact about the machine, and the launcher
+/// and the settings window both want it.
+pub fn announce(core: &Core, standing: Standing) {
+    core.bus.publish::<ExtensionUpdatesChanged>(standing);
 }
 
 /// Says one extension is no longer behind, whoever updated it.
@@ -66,7 +68,7 @@ pub fn now_current(app: &AppHandle, extension: &str) {
     let updates = app.state::<ExtensionUpdates>();
 
     updates.applied(&data_dir, extension);
-    announce(app, updates.read(&data_dir));
+    announce(crate::core::of(app), updates.read(&data_dir));
 }
 
 /// The standing right now, for a window that has just opened.
@@ -143,7 +145,7 @@ pub async fn check(app: AppHandle, force: bool) {
     if asking.is_empty() {
         let updates = app.state::<ExtensionUpdates>();
         if updates.record(&data_dir, Vec::new(), now) {
-            announce(&app, updates.read(&data_dir));
+            announce(crate::core::of(&app), updates.read(&data_dir));
         }
         return;
     }
@@ -170,7 +172,7 @@ pub async fn check(app: AppHandle, force: bool) {
 
     let found = !behind.is_empty();
     if updates.record(&data_dir, behind, now) {
-        announce(&app, updates.read(&data_dir));
+        announce(crate::core::of(&app), updates.read(&data_dir));
     }
 
     if auto_on && found {
@@ -292,7 +294,7 @@ fn titled(home: &std::path::Path, behind: &mut [Behind]) {
 /// Applies what can be applied without asking anybody anything.
 ///
 /// `extension` names one, or nothing for every one that is behind. Answers
-/// immediately and reports through [`UPDATES_CHANGED`]: npm and esbuild are
+/// immediately and reports through [`ExtensionUpdatesChanged`]: npm and esbuild are
 /// tens of seconds per extension and the launcher will be long gone.
 #[tauri::command]
 pub(crate) async fn apply_extension_updates(
@@ -339,7 +341,7 @@ async fn apply(app: AppHandle, only: Option<String>) {
             done: at + 1,
             total,
         });
-        announce(&app, updates.read(&data_dir));
+        announce(crate::core::of(&app), updates.read(&data_dir));
 
         match apply_one(&app, &data_dir, one).await {
             Ok(true) => updates.applied(&data_dir, &one.extension),
@@ -365,7 +367,7 @@ async fn apply(app: AppHandle, only: Option<String>) {
     // already true after the first.
     crate::reload_index(&app);
 
-    announce(&app, updates.read(&data_dir));
+    announce(crate::core::of(&app), updates.read(&data_dir));
 }
 
 /// One update. `Ok(false)` means it needs somebody to look at it.
@@ -397,12 +399,11 @@ async fn apply_one(
     // and the launcher row reuses both. Throwing it away is what made pressing
     // the row look like the launcher had died: the work was real and running,
     // and nothing on screen said so.
-    let reporting = app.clone();
+    let core = crate::core::of(app);
     let say: std::sync::Arc<dyn Fn(crate::extension_install::Progress) + Send + Sync> =
         std::sync::Arc::new(move |progress| {
-            if let Err(err) = reporting.emit(crate::commands::store::INSTALL_PROGRESS, &progress) {
-                crate::say!("could not say how the update is going: {err}");
-            }
+            core.bus
+                .publish::<crate::commands::store::StoreInstall>(progress)
         });
 
     // Step one. Downloads and reads; nothing is executed and npm has not run.

@@ -4,6 +4,8 @@
     { "name": "sill://ai-asking", "type": "AiAsking", "file": "crates/sill-core/src/ai/approval.rs", "class": "change" },
     { "name": "clipboard:changed", "type": "ClipboardChanged", "file": "crates/sill-core/src/clipboard/monitor.rs", "class": "change" },
     { "name": "clipboard:skipped", "type": "ClipboardSkipped", "file": "crates/sill-core/src/clipboard/monitor.rs", "class": "change" },
+    { "name": "sill://extension-updates", "type": "ExtensionUpdatesChanged", "file": "crates/sill-core/src/commands/extension_updates.rs", "class": "change" },
+    { "name": "store:install", "type": "StoreInstall", "file": "crates/sill-core/src/commands/store.rs", "class": "change" },
     { "name": "dictation:setup", "type": "DictationSetup", "file": "crates/sill-core/src/dictation/models.rs", "class": "change" },
     { "name": "sill://ui", "type": "ExtensionUi", "file": "crates/sill-core/src/host.rs", "class": "change" },
     { "name": "sill://status-changed", "type": "StatusChanged", "file": "crates/sill-core/src/status.rs", "class": "change" },

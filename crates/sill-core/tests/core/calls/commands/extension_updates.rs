@@ -45,3 +45,28 @@ fn quiesce() {
     assert_eq!(host.extension_of(&updated), None, "the extension being updated was put down");
     assert_eq!(host.extension_of(&kept).as_deref(), Some("bystander"), "and nothing else was");
 }
+
+/// The standing goes out on the core's bus as it is, every time it is announced.
+#[test]
+fn announce() {
+    use sill_core::commands::extension_updates::ExtensionUpdatesChanged;
+    use sill_core::store::updates::Standing;
+
+    let temp = crate::support::data_dir();
+    let core = core_in(temp.path()).core;
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let into = seen.clone();
+    let _listening = core
+        .bus
+        .subscribe::<ExtensionUpdatesChanged>(move |standing| into.lock().unwrap().push(standing.clone()));
+
+    let checked = Standing {
+        asking: vec!["Hacker News".to_string()],
+        checked_at: 1_700_000_000,
+        ..Standing::default()
+    };
+    sill_core::commands::extension_updates::announce(core, checked.clone());
+    sill_core::commands::extension_updates::announce(core, Standing::default());
+
+    assert_eq!(*seen.lock().unwrap(), vec![checked, Standing::default()]);
+}

@@ -54,6 +54,25 @@ fn every_event() -> Vec<Sample> {
                 length: 16,
             },
         ),
+        sample::<sill_core::commands::extension_updates::ExtensionUpdatesChanged>(
+            "ExtensionUpdatesChanged",
+            sill_core::store::updates::Standing {
+                failed: vec![sill_core::store::updates::Failure {
+                    title: "Hacker News".to_string(),
+                    why: "npm could not be found beside Node.".to_string(),
+                }],
+                checked_at: 1_700_000_000,
+                ..Default::default()
+            },
+        ),
+        sample::<sill_core::commands::store::StoreInstall>(
+            "StoreInstall",
+            sill_core::extension_install::Progress::Building {
+                command: "index".to_string(),
+                done: 1,
+                total: 3,
+            },
+        ),
         sample::<sill_core::dictation::models::DictationSetup>(
             "DictationSetup",
             sill_core::dictation::models::SetupProgress::EngineDownload {
