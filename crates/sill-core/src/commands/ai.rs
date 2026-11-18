@@ -301,42 +301,14 @@ pub(crate) fn ai_attach(path: String) -> Result<Attached, String> {
 /// you already have open means bring it to me.
 #[tauri::command]
 pub(crate) async fn open_ask(app: AppHandle) -> Result<(), String> {
-    use tauri::Manager;
+    ask_window(crate::core::of(&app))
+}
 
-    if let Some(existing) = app.get_webview_window("ask") {
-        // Unminimised first. `show` on a minimised window leaves it minimised,
-        // so asking for it again did nothing visible and it had to be found in
-        // the taskbar, which is the opposite of asking for it.
-        let _ = existing.unminimize();
-        crate::sleep::wake(&existing);
-        let _ = existing.show();
-        let _ = existing.set_focus();
-        crate::summon::forget_foreground();
-        return Ok(());
-    }
-
-    let window =
-        tauri::WebviewWindowBuilder::new(&app, "ask", tauri::WebviewUrl::App("ask".into()))
-            .title("AI Chat")
-            // Room for a list of conversations beside a column of prose that does not
-            // have to wrap at forty characters.
-            .inner_size(1060.0, 760.0)
-            .min_inner_size(780.0, 520.0)
-            .resizable(true)
-            // Frameless and transparent, so the page draws the same glass every other
-            // Sill window draws. A default title bar beside one of these looks like
-            // two applications.
-            .decorations(false)
-            .transparent(true)
-            .center()
-            // Said here as well as asked for below, because the two happen at
-            // different moments and the race between them is what was losing it.
-            .focused(true)
-            .build()
-            .map_err(|err| err.to_string())?;
-    crate::webchrome::quiet(&window);
-
-    let _ = window.set_focus();
+/// Opens the AI window, or brings it forward when it is already open.
+pub fn ask_window(core: &'static crate::core::Core) -> Result<(), String> {
+    core.shell
+        .open(crate::presenter::Window::Ask, "ask")
+        .map_err(|err| err.to_string())?;
 
     /*
      * The launcher must not hand the screen back.
@@ -353,18 +325,6 @@ pub(crate) async fn open_ask(app: AppHandle) -> Result<(), String> {
      * the code that knows it did.
      */
     crate::summon::forget_foreground();
-
-    let appearance = {
-        let prefs = app.state::<PrefsState>();
-        let guard = prefs.inner.lock().await;
-        (
-            guard.appearance.backdrop,
-            guard.appearance.tint_alpha,
-            guard.appearance.theme,
-        )
-    };
-
-    crate::summon::apply_backdrop(&window, appearance.0, appearance.1, appearance.2);
 
     Ok(())
 }

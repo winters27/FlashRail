@@ -879,14 +879,13 @@ async fn hello_wanted(app: &AppHandle) -> bool {
 /// Zero if there is somehow neither, which Windows refuses, and a refusal is
 /// the right way for this to fail.
 #[cfg(windows)]
-fn standing_in_front_of(app: &AppHandle) -> isize {
-    for label in super::approval::SURFACES {
-        if let Some(handle) = app
-            .get_webview_window(label)
-            .and_then(|window| window.hwnd().ok())
-        {
-            return handle.0 as isize;
-        }
+pub fn standing_in_front_of(core: &'static crate::core::Core) -> isize {
+    let ours = core
+        .shell
+        .launcher_hwnd()
+        .or_else(|| core.shell.own_windows().first().copied());
+    if let Some(handle) = ours {
+        return handle;
     }
 
     // SAFETY: no arguments, no out parameters, and a null return is handled.
@@ -894,7 +893,7 @@ fn standing_in_front_of(app: &AppHandle) -> isize {
 }
 
 #[cfg(not(windows))]
-fn standing_in_front_of(_app: &AppHandle) -> isize {
+pub fn standing_in_front_of(_core: &'static crate::core::Core) -> isize {
     0
 }
 
@@ -924,7 +923,7 @@ async fn prove_somebody_is_there(
     touches: &str,
 ) -> Option<Value> {
     let message = super::acting::hello_message(title, subject, touches);
-    let window = standing_in_front_of(app);
+    let window = standing_in_front_of(crate::core::of(app));
 
     let answered = tauri::async_runtime::spawn_blocking(move || {
         crate::hello::verify(window, &message, crate::hello::PATIENCE)

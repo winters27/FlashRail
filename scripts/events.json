@@ -33,6 +33,8 @@
     { "name": "sill://welcome", "becomes": "Summon::Welcome" },
     { "name": "sill://shown", "becomes": "the presenter's own: whatever shows a window knows it did" },
     { "name": "sill://hidden", "becomes": "the presenter's own: whatever hides a window knows it did" },
+    { "name": "sill://settings-section", "becomes": "the route of Shell::open(Window::Settings)" },
+    { "name": "sill://note", "becomes": "the route of Shell::open(Window::Note)" },
     { "name": "snippets:expand", "becomes": "a direct call into the core" }
   ]
 }

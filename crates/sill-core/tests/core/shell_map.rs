@@ -176,6 +176,99 @@ fn a_right_click_on_the_tray_shows_its_menu_at_the_pointer() {
     assert_eq!(built.shell.calls(), vec![Call::TrayMenu((1900, 1050))]);
 }
 
+/// Settings open at a section, carried in the route; a presenter that cannot draw
+/// them says so rather than opening nothing silently.
+#[test]
+fn settings_open_at_their_section() {
+    let (_temp, built) = built();
+    let refused = sill_core::commands::settings::settings_window(built.core, Some("general"));
+    assert_eq!(
+        refused.err().as_deref(),
+        Some("the Settings window is not drawn natively yet")
+    );
+
+    built.shell.draws(Window::Settings);
+    sill_core::commands::settings::settings_window(built.core, None).expect("drawn");
+    assert_eq!(
+        built.shell.calls(),
+        vec![
+            Call::Open(Window::Settings, "settings?section=general".to_string()),
+            Call::Open(Window::Settings, "settings".to_string()),
+        ]
+    );
+}
+
+#[test]
+fn the_ai_window_opens_on_its_route() {
+    let (_temp, built) = built();
+    built.shell.draws(Window::Ask);
+    sill_core::commands::ai::ask_window(built.core).expect("drawn");
+    assert_eq!(built.shell.calls(), vec![Call::Open(Window::Ask, "ask".to_string())]);
+}
+
+#[test]
+fn a_note_opens_with_its_id_in_the_route() {
+    let (_temp, built) = built();
+    let refused = sill_core::commands::notes::show_note(built.core, "n-1");
+    assert_eq!(
+        refused.err().as_deref(),
+        Some("could not show the notes window: the Note window is not drawn natively yet")
+    );
+    assert_eq!(built.shell.calls(), vec![Call::Open(Window::Note, "note?id=n-1".to_string())]);
+}
+
+/// The capture picker never offers one of Sill's own windows, nor a minimised one.
+#[test]
+fn the_capture_picker_leaves_out_sills_own_windows() {
+    let (_temp, built) = built();
+    built.shell.own(Some(30), vec![30, 40]);
+    let window = |id: isize, minimized: bool| sill_core::windowing::Window {
+        id,
+        title: format!("window {id}"),
+        app: "App".to_string(),
+        app_path: String::new(),
+        pid: 1,
+        minimized,
+        maximized: false,
+        rect: sill_core::windowing::Rect { x: 0, y: 0, width: 10, height: 10 },
+        monitor: 0,
+        elsewhere: false,
+        desktop: None,
+    };
+
+    let offered = sill_core::commands::system::capture_targets_of(
+        built.core,
+        vec![window(10, false), window(20, true), window(30, false), window(40, false)],
+    );
+    assert_eq!(offered.iter().map(|one| one.id).collect::<Vec<_>>(), vec![10]);
+    assert_eq!(built.shell.calls(), vec![Call::OwnWindows]);
+}
+
+/// Confetti lands on the launcher's screen, and on every screen when there is no launcher.
+#[test]
+fn confetti_is_thrown_over_the_launchers_screen() {
+    let (_temp, built) = built();
+    assert_eq!(
+        sill_core::commands::system::launcher_screen(built.core),
+        sill_core::capture::virtual_screen()
+    );
+    assert_eq!(built.shell.calls(), vec![Call::LauncherHwnd]);
+}
+
+/// The Hello prompt stands in front of one of Sill's own windows, the launcher first.
+#[test]
+fn the_hello_prompt_stands_in_front_of_sills_own_window() {
+    let (_temp, built) = built();
+    built.shell.own(Some(30), vec![40]);
+    assert_eq!(sill_core::ai::tools::standing_in_front_of(built.core), 30);
+    built.shell.own(None, vec![40]);
+    assert_eq!(sill_core::ai::tools::standing_in_front_of(built.core), 40);
+    assert_eq!(
+        built.shell.calls(),
+        vec![Call::LauncherHwnd, Call::LauncherHwnd, Call::OwnWindows]
+    );
+}
+
 #[test]
 fn the_end_of_a_capture_refocuses_the_launcher() {
     let (_temp, built) = built();

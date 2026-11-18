@@ -4927,7 +4927,7 @@ impl Action for OpenNote {
                 .ok_or_else(|| format!("There is no note called {}.", object.target))?
         };
 
-        crate::commands::notes::show_note(&ctx.app(), &note.id)?;
+        crate::commands::notes::show_note(ctx.core, &note.id)?;
 
         Ok(Outcome::done(format!("Opened {}", note.title())))
     }

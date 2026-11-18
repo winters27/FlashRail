@@ -203,6 +203,8 @@ pub struct FakeShell {
     calls: Mutex<Vec<Call>>,
     visible: Mutex<Vec<Window>>,
     native: Mutex<Vec<Window>>,
+    launcher: Mutex<Option<isize>>,
+    owned: Mutex<Vec<isize>>,
     answers: Mutex<Vec<DialogAnswer>>,
     jobs: Mutex<Vec<MainJob>>,
 }
@@ -241,6 +243,12 @@ impl FakeShell {
     /// Says `window` can be drawn natively from now on.
     pub fn draws(&self, window: Window) {
         self.native.lock().unwrap_or_else(|p| p.into_inner()).push(window);
+    }
+
+    /// Says which window handle is the launcher's and which handles Sill owns.
+    pub fn own(&self, launcher: Option<isize>, windows: Vec<isize>) {
+        *self.launcher.lock().unwrap_or_else(|p| p.into_inner()) = launcher;
+        *self.owned.lock().unwrap_or_else(|p| p.into_inner()) = windows;
     }
 
     /// Queues the answer the next dialog gets. Without one a dialog is cancelled.
@@ -287,12 +295,12 @@ impl Shell for FakeShell {
 
     fn launcher_hwnd(&self) -> Option<isize> {
         self.record(Call::LauncherHwnd);
-        None
+        *self.launcher.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     fn own_windows(&self) -> Vec<isize> {
         self.record(Call::OwnWindows);
-        Vec::new()
+        self.owned.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
     fn resize_launcher(&self, size: LauncherSize) {

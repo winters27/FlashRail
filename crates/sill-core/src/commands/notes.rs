@@ -8,45 +8,23 @@
 //! these commands ask it, so the window and the launcher are looking at one
 //! answer rather than two copies of it.
 
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Manager, State};
 
 use crate::notes::{Note, Notes};
 use crate::state::{now_seconds, PrefsState};
 
-/// The window every note is opened in. One, for a prototype.
-const WINDOW: &str = "note";
-
-/// What the window is told to open, once it exists.
-///
-/// A separate event from the window being built because the two happen in
-/// either order: the first note builds the window and then says which note,
-/// and every note after that finds a window already loaded and only has to
-/// say. The page asks as well, on mount, for the same reason `FirstRun` does.
-const OPENING: &str = "sill://note";
-
 /**
 Puts the notes window up on one note.
 
-Built on demand rather than declared, which is what `lazy_windows` exists for:
-a window nobody has opened costs a renderer, and this one is behind a switch
-that is off, so declaring it would have every machine paying about 82 MB for a
-prototype most of them have not switched on.
+The note is carried in the route, so the window opens on it whether it is new
+or already open; one window, for a prototype. Built on demand by whatever
+draws it: a window nobody has opened should cost nothing, and this one is
+behind a switch that is off.
 */
-pub fn show_note(app: &AppHandle, id: &str) -> Result<(), String> {
-    let window = crate::lazy_windows::ensure(app, WINDOW)?;
-
-    crate::sleep::wake(&window);
-    window
-        .show()
-        .map_err(|err| format!("could not show the notes window: {err}"))?;
-    let _ = window.set_focus();
-
-    // Scoped by label rather than broadcast. `emit` in Tauri 2 reaches every
-    // window, and a launcher listening for this would be a launcher that
-    // redrew itself whenever a note was opened.
-    let _ = window.emit(OPENING, id.to_string());
-
-    Ok(())
+pub fn show_note(core: &'static crate::core::Core, id: &str) -> Result<(), String> {
+    core.shell
+        .open(crate::presenter::Window::Note, &format!("note?id={id}"))
+        .map_err(|err| format!("could not show the notes window: {err}"))
 }
 
 /// Whether notes are switched on.

@@ -5,7 +5,7 @@ use crate::{
     rebind_switcher, same_dictation,
 };
 
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Manager, State};
 
 use crate::state::PrefsState;
 use crate::{clipboard, preferences, preferences_transfer, settings_index, snippets, summon};
@@ -391,41 +391,15 @@ pub(crate) async fn set_markup_defaults(
 /// What Raycast opens its settings at, measured on a 2560x1440 display at
 /// 100%: about two thirds of the width and most of the height. A settings
 /// window is read slowly and wants air; 1180x800 read as cramped beside it.
-const SETTINGS_SIZE: (f64, f64) = (1740.0, 1240.0);
+/// Whatever draws the window sizes it with [`fit`] on the work area of the
+/// screen under the cursor, and places it with [`centre_in`].
+pub const SETTINGS_SIZE: (f64, f64) = (1740.0, 1240.0);
 
 /// The smallest it may be: where the right pane starts reading as a column.
-const SETTINGS_LEAST: (f64, f64) = (940.0, 620.0);
+pub const SETTINGS_LEAST: (f64, f64) = (940.0, 620.0);
 
 /// The share of the work area the window may take at most.
 const ROOM: f64 = 0.92;
-
-/// The screen a window is about to open on, as far as placing it needs.
-struct Screen {
-    /// The work area in logical pixels, for sizing.
-    work_logical: (f64, f64),
-    /// The work area in physical pixels, for placing.
-    work_origin: (i32, i32),
-    work_size: (u32, u32),
-}
-
-/// The monitor under the cursor, which is where somebody is looking.
-fn settings_screen(app: &AppHandle) -> Option<Screen> {
-    let cursor = app.cursor_position().ok()?;
-    let monitor = app
-        .monitor_from_point(cursor.x, cursor.y)
-        .ok()
-        .flatten()
-        .or_else(|| app.primary_monitor().ok().flatten())?;
-
-    let area = monitor.work_area();
-    let scale = monitor.scale_factor().max(0.1);
-
-    Some(Screen {
-        work_logical: (area.size.width as f64 / scale, area.size.height as f64 / scale),
-        work_origin: (area.position.x, area.position.y),
-        work_size: (area.size.width, area.size.height),
-    })
-}
 
 /**
 The size a window gets on a screen: what it wants, if the screen has room.
@@ -436,7 +410,7 @@ opened with its title bar above the top of the screen, and it has no Escape, so
 nothing could move or close it but Alt+F4. Capped at `ROOM` of the work area,
 and never below the minimum the window declares anyway.
 */
-fn fit(wanted: (f64, f64), work: (f64, f64), least: (f64, f64)) -> (f64, f64) {
+pub fn fit(wanted: (f64, f64), work: (f64, f64), least: (f64, f64)) -> (f64, f64) {
     (
         wanted.0.min(work.0 * ROOM).max(least.0),
         wanted.1.min(work.1 * ROOM).max(least.1),
@@ -445,7 +419,7 @@ fn fit(wanted: (f64, f64), work: (f64, f64), least: (f64, f64)) -> (f64, f64) {
 
 /// Where a window of this outer size sits, centred in a work area, with its
 /// top left never outside it. Physical pixels throughout.
-fn centre_in(outer: (u32, u32), origin: (i32, i32), work: (u32, u32)) -> (i32, i32) {
+pub fn centre_in(outer: (u32, u32), origin: (i32, i32), work: (u32, u32)) -> (i32, i32) {
     let spare_x = (work.0 as i64 - outer.0 as i64).max(0) / 2;
     let spare_y = (work.1 as i64 - outer.1 as i64).max(0) / 2;
 
@@ -459,95 +433,28 @@ fn centre_in(outer: (u32, u32), origin: (i32, i32), work: (u32, u32)) -> (i32, i
 /// loses focus.
 #[tauri::command]
 pub(crate) async fn open_settings(app: AppHandle, section: Option<String>) -> Result<(), String> {
-    // A section is carried in the query so a deep link lands where it means
-    // to. Without it "About" would open settings at whatever was last shown.
-    let route = match section.as_deref() {
+    settings_window(crate::core::of(&app), section.as_deref())
+}
+
+/// Opens the settings window at a section, or brings it forward and moves it
+/// there when it is already open.
+///
+/// The section is carried in the route so a deep link lands where it means
+/// to. Without it "About" would open settings at whatever was last shown.
+pub fn settings_window(core: &'static crate::core::Core, section: Option<&str>) -> Result<(), String> {
+    let route = match section {
         Some(name) if !name.is_empty() => format!("settings?section={name}"),
         _ => "settings".to_string(),
     };
 
-    if let Some(existing) = app.get_webview_window("settings") {
-        // Unminimised first: `show` on a minimised window leaves it minimised,
-        // so asking for settings again did nothing visible.
-        let _ = existing.unminimize();
-        crate::sleep::wake(&existing);
-        let _ = existing.show();
-        let _ = existing.set_focus();
-        if let Some(name) = section {
-            let _ = existing.emit("sill://settings-section", name);
-        }
-        summon::forget_foreground();
-        return Ok(());
-    }
-
-    let screen = settings_screen(&app);
-    let (width, height) = match &screen {
-        Some(one) => fit(SETTINGS_SIZE, one.work_logical, SETTINGS_LEAST),
-        None => SETTINGS_SIZE,
-    };
-
-    let window =
-        tauri::WebviewWindowBuilder::new(&app, "settings", tauri::WebviewUrl::App(route.into()))
-            .title("Settings")
-            // See `SETTINGS_SIZE`, and `fit` for why it is not simply that.
-            .inner_size(width, height)
-            .min_inner_size(SETTINGS_LEAST.0, SETTINGS_LEAST.1)
-            .resizable(true)
-            // Frameless and transparent, so the page draws its own title bar and the
-            // same glass the launcher uses. A default title bar next to a glass body
-            // looks like two different applications.
-            .decorations(false)
-            .transparent(true)
-            .center()
-            /*
-             * Built hidden, and shown by the page once it has drawn.
-             *
-             * Tauri shows a window as soon as it is built, so the frame
-             * appeared and then sat empty until SvelteKit had loaded, hydrated
-             * and painted. On a debug build behind a dev server that is most
-             * of a second of blank glass, and it is the first thing anybody
-             * sees of the settings window.
-             *
-             * `focused(false)` goes with `visible(false)` for the reason
-             * `lazy_windows` writes down: a window created focused and
-             * invisible takes the foreground from whatever somebody was in,
-             * which is a bug that cost a session in August. The page takes
-             * focus when it takes visibility, together, in `ready`.
-             */
-            .visible(false)
-            .focused(false)
-            .build()
-            .map_err(|e| e.to_string())?;
-    crate::webchrome::quiet(&window);
-    // So the key recorder can take Alt+Space. See `system_menu`.
-    crate::system_menu::decline_alt_space(&window);
-
-    // On the screen the cursor is on, inside the part of it the taskbar
-    // leaves. `center` above uses whichever monitor the window was created
-    // on and the whole of it, which on a laptop put the title bar above the
-    // top of the screen, where nothing can drag it back.
-    if let Some(one) = &screen {
-        if let Ok(outer) = window.outer_size() {
-            let (x, y) = centre_in((outer.width, outer.height), one.work_origin, one.work_size);
-            let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
-        }
-    }
+    core.shell
+        .open(crate::presenter::Window::Settings, &route)
+        .map_err(|err| err.to_string())?;
 
     // The launcher must not hand the screen back to whatever was in front
-    // before it. See the same note in `open_ask`.
+    // before it: the window arrives and would be put behind the thing it was
+    // opened from. See the same note in `ask_window`.
     summon::forget_foreground();
-
-    let appearance = {
-        let prefs = app.state::<PrefsState>();
-        let guard = prefs.inner.lock().await;
-        (
-            guard.appearance.backdrop,
-            guard.appearance.tint_alpha,
-            guard.appearance.theme,
-        )
-    };
-
-    summon::apply_backdrop(&window, appearance.0, appearance.1, appearance.2);
 
     Ok(())
 }

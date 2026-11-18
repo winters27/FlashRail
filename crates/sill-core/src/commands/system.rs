@@ -197,14 +197,17 @@ pub(crate) async fn begin_capture(app: AppHandle) -> Result<(), String> {
 /// The overlay itself is left out, or it would be the answer everywhere.
 #[tauri::command]
 pub(crate) async fn capture_targets(app: AppHandle) -> Result<Vec<CaptureTarget>, String> {
-    let ours: Vec<isize> = ["capture", "main", "markup", "traymenu", "settings"]
-        .iter()
-        .filter_map(|label| app.get_webview_window(label))
-        .filter_map(|window| window.hwnd().ok())
-        .map(|handle| handle.0 as isize)
-        .collect();
+    Ok(capture_targets_of(crate::core::of(&app), crate::windowing::list()))
+}
 
-    Ok(crate::windowing::list()
+/// The windows of `listed` a capture can offer: not minimised, and none of Sill's own.
+pub fn capture_targets_of(
+    core: &'static crate::core::Core,
+    listed: Vec<crate::windowing::Window>,
+) -> Vec<CaptureTarget> {
+    let ours = core.shell.own_windows();
+
+    listed
         .into_iter()
         .filter(|window| !window.minimized && !ours.contains(&window.id))
         .map(|window| CaptureTarget {
@@ -216,13 +219,13 @@ pub(crate) async fn capture_targets(app: AppHandle) -> Result<Vec<CaptureTarget>
             width: window.rect.width,
             height: window.rect.height,
         })
-        .collect())
+        .collect()
 }
 
 /// A window the picker can capture, in the screen's own pixels.
-#[derive(serde::Serialize)]
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct CaptureTarget {
+pub struct CaptureTarget {
     pub id: isize,
     pub title: String,
     pub app: String,
@@ -1336,24 +1339,43 @@ pub(crate) async fn find_place(name: String) -> Result<crate::weather::Place, St
 /// does not move a window, so it is still on the monitor it was summoned on.
 /// The virtual screen is the fallback for having no launcher window at all,
 /// or for Windows naming no monitor for it.
-fn launcher_screen(app: &AppHandle) -> (i32, i32, i32, i32) {
-    let found = app
-        .get_webview_window("main")
-        .and_then(|main| main.current_monitor().ok().flatten());
+pub fn launcher_screen(core: &'static crate::core::Core) -> (i32, i32, i32, i32) {
+    core.shell
+        .launcher_hwnd()
+        .and_then(monitor_of)
+        .unwrap_or_else(crate::capture::virtual_screen)
+}
 
-    let Some(monitor) = found else {
-        return crate::capture::virtual_screen();
+/// The whole of the monitor a window is on, as left, top, width and height.
+#[cfg(windows)]
+fn monitor_of(hwnd: isize) -> Option<(i32, i32, i32, i32)> {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONULL,
     };
 
-    let at = monitor.position();
-    let size = monitor.size();
+    // SAFETY: a handle that has gone answers a null monitor, which is
+    // handled; the structure is sized as the call requires and is a local.
+    unsafe {
+        let monitor = MonitorFromWindow(HWND(hwnd as *mut core::ffi::c_void), MONITOR_DEFAULTTONULL);
+        if monitor.is_invalid() {
+            return None;
+        }
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(monitor, &mut info).as_bool() {
+            return None;
+        }
+        let area = info.rcMonitor;
+        Some((area.left, area.top, area.right - area.left, area.bottom - area.top))
+    }
+}
 
-    (
-        at.x,
-        at.y,
-        i32::try_from(size.width).unwrap_or(i32::MAX),
-        i32::try_from(size.height).unwrap_or(i32::MAX),
-    )
+#[cfg(not(windows))]
+fn monitor_of(_hwnd: isize) -> Option<(i32, i32, i32, i32)> {
+    None
 }
 
 /// Throws confetti over the screen the launcher is on.
@@ -1365,7 +1387,7 @@ fn launcher_screen(app: &AppHandle) -> (i32, i32, i32, i32) {
 pub(crate) async fn throw_confetti(app: AppHandle) -> Result<(), String> {
     let window = crate::lazy_windows::ensure(&app, "confetti")?;
 
-    let (left, top, width, height) = launcher_screen(&app);
+    let (left, top, width, height) = launcher_screen(crate::core::of(&app));
     if width <= 0 || height <= 0 {
         return Err("no screens were found".to_string());
     }
