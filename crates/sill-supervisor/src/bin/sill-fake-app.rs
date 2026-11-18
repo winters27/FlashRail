@@ -21,7 +21,8 @@
 //!
 //! Payload commands, the forward's last argument: `exit0` and `--quit` (acknowledge, then quit),
 //! `restart` (acknowledge, then `Quitting { restart }` and 75), `crash-on-handle` (an access
-//! violation before the acknowledgement), `crash-after-ack`.
+//! violation before the acknowledgement), `crash-after-ack`, `quit-before-ack` (`Quitting` and 0
+//! with no acknowledgement, as a forward whose handling quits Sill).
 
 #![windows_subsystem = "windows"]
 
@@ -663,6 +664,10 @@ fn forward(id: u64, origin: sill_supervisor::frames::Origin, payload: String) {
     if last == "crash-on-handle" {
         log(&format!("forward id={id} crashes on handling"));
         av();
+    }
+    if last == "quit-before-ack" {
+        log(&format!("forward id={id} quits before its acknowledgement"));
+        quit(false, false);
     }
     std::thread::sleep(env_ms("SILL_FAKE_HANDLE_MS", 0));
     log(&format!(

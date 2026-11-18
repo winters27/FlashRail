@@ -789,6 +789,48 @@ fn the_restart_code_respawns_uncounted() {
     c.finish();
 }
 
+#[test]
+fn a_forward_that_quits_the_app_before_its_acknowledgement_reaches_one_fresh_app() {
+    let mut c = Case::new("c54");
+    let sup = c.start(&[]);
+    c.wait_line("fake-app.log", &["app1: handled id=1 origin=Start"], CAP);
+    assert_eq!(c.peer(&["quit-before-ack"]), 0);
+    assert_eq!(c.exit_of(sup, CAP), Some(0));
+    c.wait_line(
+        "supervisor.log",
+        &["forward id=2 dropped: it was already replayed once"],
+        CAP,
+    );
+    assert_eq!(
+        c.count(
+            "fake-app.log",
+            &["forward id=2 quits before its acknowledgement"]
+        ),
+        2
+    );
+    assert_eq!(c.count("supervisor.log", &["gen=3: spawned"]), 0);
+    c.finish();
+}
+
+#[test]
+fn an_app_that_asks_to_restart_at_every_quick_start_stops_at_the_third() {
+    let mut c = Case::new("c55")
+        .with("SILL_FAKE_ACTION", "restart")
+        .with("SILL_FAKE_ACTION_AFTER_MS", "0")
+        .with("SILL_FAKE_UPTO_GEN", "99");
+    let sup = c.start(&[]);
+    assert_eq!(c.exit_of(sup, CAP), Some(1));
+    c.wait_line(
+        "supervisor.log",
+        &["gen=3: decide", "the third restart in a row"],
+        CAP,
+    );
+    c.wait_line("supervisor.log", &["stop-notice:"], CAP);
+    assert_eq!(c.count("supervisor.log", &["kind=Restarted"]), 2);
+    assert_eq!(c.count("supervisor.log", &["gen=4: spawned"]), 0);
+    c.finish();
+}
+
 fn relaunch_after(tag: &str, action: &str, code: &str) {
     let mut c = Case::new(tag)
         .relaunching()

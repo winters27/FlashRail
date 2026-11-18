@@ -53,13 +53,15 @@ pub struct AppExit {
 }
 
 /// The loop guard: relaunch at all (the gate), the 60 s floor and two counted relaunches in 10
-/// minutes. Only abnormal relaunches are counted.
+/// minutes. Abnormal relaunches are counted. A respawn the app asked for is not, unless the app
+/// lived under the floor: two such quick respawns in a row inside the window refuse a third.
 #[derive(Clone, Debug)]
 pub struct Guard {
     pub gate: bool,
     pub min_uptime: Duration,
     pub window: Duration,
     relaunches: Vec<Instant>,
+    quick_respawns: Vec<Instant>,
 }
 
 impl Guard {
@@ -69,6 +71,7 @@ impl Guard {
             min_uptime,
             window,
             relaunches: Vec::new(),
+            quick_respawns: Vec::new(),
         }
     }
     pub fn record_relaunch(&mut self, at: Instant) {
@@ -80,6 +83,20 @@ impl Guard {
             .filter(|t| now.saturating_duration_since(**t) < self.window)
             .count()
     }
+    /// A respawn after an app that lived `uptime`. One that lived past the floor ends the row.
+    pub fn record_respawn(&mut self, at: Instant, uptime: Duration) {
+        if uptime >= self.min_uptime {
+            self.quick_respawns.clear();
+        } else {
+            self.quick_respawns.push(at);
+        }
+    }
+    pub fn quick_respawns_in_window(&self, now: Instant) -> usize {
+        self.quick_respawns
+            .iter()
+            .filter(|t| now.saturating_duration_since(**t) < self.window)
+            .count()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -87,7 +104,7 @@ pub enum Outcome {
     /// The person quit: exit, or start a fresh app for whatever is unacknowledged at the second
     /// read under the queue lock.
     Quit(String),
-    /// `--restarted`, uncounted.
+    /// `--restarted`, uncounted unless the app lived under the floor.
     Respawn(String),
     /// `--restarted-after-crash`, counted.
     Relaunch(String),
@@ -123,14 +140,17 @@ pub fn decide(
                 ),
             };
         }
-        crate::code::RESTART => return Outcome::Respawn("restart code 75, uncounted".into()),
+        crate::code::RESTART => return respawn("restart code 75".into(), exit, guard, now),
         _ => {}
     }
     if let Some(m) = mark {
         if m.restart {
-            return Outcome::Respawn(format!(
-                "a restart was asked for, then exit {code:#x}, uncounted"
-            ));
+            return respawn(
+                format!("a restart was asked for, then exit {code:#x}"),
+                exit,
+                guard,
+                now,
+            );
         }
         return Outcome::Quit(format!("the app quit, then exit {code:#x}"));
     }
@@ -153,6 +173,19 @@ pub fn decide(
         "exit {code:#x} after {} ms: relaunch",
         exit.uptime.as_millis()
     ))
+}
+
+/// A restart the app asked for. A third in a row from an app that lived under the floor each time
+/// stops, as an app that asks at every start would otherwise restart forever.
+fn respawn(reason: String, exit: &AppExit, guard: &Guard, now: Instant) -> Outcome {
+    if exit.uptime < guard.min_uptime && guard.quick_respawns_in_window(now) >= 2 {
+        return Outcome::Stop(format!(
+            "{reason} after {} ms: the third restart in a row under {} ms, no respawn",
+            exit.uptime.as_millis(),
+            guard.min_uptime.as_millis()
+        ));
+    }
+    Outcome::Respawn(format!("{reason}, uncounted"))
 }
 
 /// After a `Quit`, under the queue lock, with the job empty: anything
@@ -348,6 +381,54 @@ mod tests {
             ));
         }
         assert_eq!(g.counted_in_window(now), 0);
+    }
+
+    #[test]
+    fn a_third_quick_restart_in_a_row_stops_and_a_slow_one_ends_the_row() {
+        let t0 = Instant::now();
+        let quick = Duration::from_millis(1_000);
+        let mut g = guard();
+        for i in 0..2 {
+            let o = decide(&exit(75, 1_000), None, false, &g, t0);
+            assert!(matches!(o, Outcome::Respawn(_)), "restart {i}: {o:?}");
+            g.record_respawn(t0, quick);
+        }
+        let o = decide(&exit(75, 1_000), None, false, &g, t0);
+        assert!(
+            matches!(&o, Outcome::Stop(r) if r.contains("third restart")),
+            "{o:?}"
+        );
+        assert!(matches!(
+            decide(&exit(0xC000_0005, 1_000), wish(), false, &g, t0),
+            Outcome::Stop(_)
+        ));
+        // An app that lived past the floor still restarts, and its respawn ends the row.
+        assert!(matches!(
+            decide(&exit(75, 60_000), None, false, &g, t0),
+            Outcome::Respawn(_)
+        ));
+        g.record_respawn(t0, MIN);
+        assert!(matches!(
+            decide(&exit(75, 1_000), None, false, &g, t0),
+            Outcome::Respawn(_)
+        ));
+        assert_eq!(g.counted_in_window(t0), 0, "respawns are not relaunches");
+    }
+
+    #[test]
+    fn quick_restarts_age_out_of_the_window() {
+        let t0 = Instant::now();
+        let mut g = guard();
+        g.record_respawn(t0, Duration::from_millis(1));
+        g.record_respawn(t0, Duration::from_millis(1));
+        assert!(matches!(
+            decide(&exit(75, 1), None, false, &g, t0),
+            Outcome::Stop(_)
+        ));
+        assert!(matches!(
+            decide(&exit(75, 1), None, false, &g, t0 + WIN),
+            Outcome::Respawn(_)
+        ));
     }
 
     #[test]

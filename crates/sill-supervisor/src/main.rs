@@ -185,6 +185,7 @@ fn supervise(args: &[String]) -> Never {
         match outcome {
             Outcome::Respawn(_) => {
                 replay();
+                guard.record_respawn(Instant::now(), uptime);
                 kind = Kind::Restarted;
             }
             Outcome::Relaunch(_) => {
@@ -194,21 +195,25 @@ fn supervise(args: &[String]) -> Never {
                 previous_exit = Some(format!("code={code:#x}; uptime_ms={}", uptime.as_millis()));
             }
             Outcome::Quit(r) => {
-                // The second read, under the queue lock.
+                // The second read, under the queue lock. A forward the quitting app was given
+                // reaches one more app at most, as on a respawn: one whose handling quits the app
+                // would otherwise start a fresh app for ever.
                 let mut st = lock();
-                match after_quit(st.queue.len()) {
+                let dropped = st.queue.prepare_replay();
+                let next = after_quit(st.queue.len());
+                if next == AfterQuit::Exit {
+                    st.gen.closed = true;
+                }
+                drop(st);
+                log_dropped(dropped);
+                match next {
                     AfterQuit::FreshApp => {
-                        drop(st);
                         log::line(&format!(
                             "gen={gen}: {r}; unacknowledged forwards start a fresh app, uncounted"
                         ));
                         kind = Kind::Plain;
                     }
-                    AfterQuit::Exit => {
-                        st.gen.closed = true;
-                        drop(st);
-                        stop::exit_clean(&r);
-                    }
+                    AfterQuit::Exit => stop::exit_clean(&r),
                 }
             }
             Outcome::End(r) => end(&r),
@@ -227,6 +232,10 @@ fn finish(run: Running) {
 /// Before a respawn or relaunch: what was replayed once already is dropped and logged.
 fn replay() {
     let dropped = lock().queue.prepare_replay();
+    log_dropped(dropped);
+}
+
+fn log_dropped(dropped: Vec<sill_supervisor::queue::Entry>) {
     for e in dropped {
         log::line(&format!(
             "forward id={} dropped: it was already replayed once",
