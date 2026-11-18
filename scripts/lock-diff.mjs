@@ -6,7 +6,7 @@
  * moved seven `icu_*` crates, `toml`, `yoke` and `zerovec` without a word. So
  * every (name, version) that leaves the lock must be named in
  * `scripts/lock-moves.json` with its reason; Tauri's crates, `wry`, `tao`,
- * `webview2-com*` and the `windows` crates may not move at all, and a new
+ * `webview2-com*`, `windows` and every `windows-*` crate may not move at all, and a new
  * version of one beside them is allowed only as a listed `additions` entry; an unchanged
  * (name, version) may not change its source or checksum; and a `[patch]` that
  * matched nothing, which cargo reports only as a warning while it quietly
@@ -37,8 +37,7 @@ export function isProtected(name) {
     name === "tao" ||
     name.startsWith("webview2-com") ||
     name === "windows" ||
-    name === "windows-core" ||
-    name === "windows-future"
+    name.startsWith("windows-")
   );
 }
 
@@ -181,7 +180,8 @@ export function selfTests() {
     ["a listed move", compare(base, lock([["serde", "1.0.1", reg, "ab"], ["windows", "0.62.2", reg, "bb"], ["sill", "0.4.8"]]), { ...none, moves: [{ name: "serde", from: "1.0.0", to: "1.0.1", reason: "x" }] }), false],
     ["a protected crate added", compare(base, lock([...base.packages.map((one) => [one.name, one.version, one.source, one.checksum]), ["windows", "0.63.0", reg, "dd"]]), none), true],
     ["a listed protected addition", compare(base, lock([...base.packages.map((one) => [one.name, one.version, one.source, one.checksum]), ["windows", "0.63.0", reg, "dd"]]), { ...none, additions: [{ name: "windows", to: "0.63.0", reason: "x" }] }), false],
-    ["a protected move, even listed", compare(base, lock([["serde", "1.0.0", reg, "aa"], ["windows", "0.63.0", reg, "dd"], ["sill", "0.4.8"]]), { ...none, moves: [{ name: "windows", from: "0.62.2", to: "0.63.0", reason: "x" }] }), true],
+    ["a windows-sys version added unlisted", compare(base, lock([...base.packages.map((one) => [one.name, one.version, one.source, one.checksum]), ["windows-sys", "0.48.0", reg, "ee"]]), none), true],
+    ["a protected move, even listed",compare(base, lock([["serde", "1.0.0", reg, "aa"], ["windows", "0.63.0", reg, "dd"], ["sill", "0.4.8"]]), { ...none, moves: [{ name: "windows", from: "0.62.2", to: "0.63.0", reason: "x" }] }), true],
     ["a protected removal, unnamed", compare(base, lock([["serde", "1.0.0", reg, "aa"], ["sill", "0.4.8"]]), none), true],
     ["a protected removal, named", compare(base, lock([["serde", "1.0.0", reg, "aa"], ["sill", "0.4.8"]]), { ...none, removals: [{ name: "windows", from: "0.62.2", reason: "x" }] }), false],
     ["a protected removal named at another version", compare(base, lock([["serde", "1.0.0", reg, "aa"], ["sill", "0.4.8"]]), { ...none, removals: [{ name: "windows", from: "0.61.3", reason: "x" }] }), true],
