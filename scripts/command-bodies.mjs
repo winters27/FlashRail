@@ -18,8 +18,9 @@
  *   `Core`.
  *
  * An entry is converted when the same `module::name` no longer has that
- * shape. A converted entry needs a passed test whose name contains
- * `calls::<module>::<name>`, or a line in `deleted` saying why the body went
+ * shape. A converted entry needs a passed test whose name holds
+ * `calls::<module>::<name>` as whole path segments (`calls::a::b` or
+ * `calls::a::b::case`, never `calls::a::b_c`), or a line in `deleted` saying why the body went
  * rather than moved.
  *
  *   node scripts/command-bodies.mjs --write   once, when the list is made
@@ -129,7 +130,9 @@ export function judge(listed, now, passed) {
       if (name in now[kind]) continue;
       if (name in (listed.deleted ?? {})) continue;
       converted.push(name);
-      if (!passed.some((test) => test.includes(`calls::${name}`))) {
+      // Whole path segments only: a test of `a::gone_all` is not a test of `a::gone`.
+      const named = new RegExp(`(^|::)calls::${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(::|$)`);
+      if (!passed.some((test) => named.test(test))) {
         problems.push(
           `${name} (${where}) is no longer a ${kind === "commands" ? "#[tauri::command]" : "state lookup"} ` +
             `and no passed test is named calls::${name}, so the converted body is never run`,
@@ -176,12 +179,17 @@ function selfTest() {
 
   const without = judge(listed, now, []);
   const withCase = judge(listed, now, ["calls::a::gone::answers_like_v048"]);
+  const exact = judge(listed, now, ["calls::a::gone"]);
+  const longer = judge(listed, now, ["calls::a::gone_all::answers_like_v048"]);
 
   if (without.problems.length !== 1) {
     return "a converted name with no passing case was not refused";
   }
-  if (withCase.problems.length !== 0) {
+  if (withCase.problems.length !== 0 || exact.problems.length !== 0) {
     return "a converted name with a passing case was refused";
+  }
+  if (longer.problems.length !== 1) {
+    return "a converted name was accepted on a test of a longer name";
   }
   return null;
 }
