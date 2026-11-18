@@ -110,6 +110,12 @@ jobs:
             extensions/raycast-src/extensions/password-generator \
             generate-random-password
 
+      # The runner's free space, before and after the build. Build-slot's disk check does not run
+      # on CI, so these two lines are where a cold build's size on the runner is read.
+      - name: Free space before the build
+        shell: pwsh
+        run: Get-PSDrive -PSProvider FileSystem | Where-Object Used | ForEach-Object { "{0}: {1:N1} GB free, {2:N1} GB used" -f $_.Name, ($_.Free / 1GB), ($_.Used / 1GB) }
+
       # bash because gate:views is a shell script; it is git-bash on this image.
       #
       # SILL_BUILT_INDEX, so the two tests above fail rather than skip if the
@@ -119,6 +125,14 @@ jobs:
         shell: bash
         env:
           SILL_BUILT_INDEX: required
+          # A build without the interface fonts stops instead of drawing with the system font
+          # (crates/sill-native/build.rs), so the font tests never skip here.
+          SILL_FONT: required
+
+      - name: Free space after the build
+        if: always()
+        shell: pwsh
+        run: Get-PSDrive -PSProvider FileSystem | Where-Object Used | ForEach-Object { "{0}: {1:N1} GB free, {2:N1} GB used" -f $_.Name, ($_.Free / 1GB), ($_.Used / 1GB) }
 
       # Which performance budgets live here, and which deliberately do not.
       #

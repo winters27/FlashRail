@@ -70,6 +70,10 @@
       "path": "src/lib/theme/fonts/Satoshi-Variable.woff2"
     },
     {
+      "file": "scripts/verify-exe.mjs",
+      "path": "src/lib/theme/fonts/Satoshi-Variable.woff2"
+    },
+    {
       "file": "scripts/verify-source.mjs",
       "path": "src"
     },
