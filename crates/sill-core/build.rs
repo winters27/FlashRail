@@ -1,10 +1,12 @@
 fn main() {
     // Test binaries need the same common controls the app gets.
     //
-    // `tauri_build` embeds a manifest in the application declaring version 6
-    // of `Microsoft.Windows.Common-Controls`. Test binaries get no manifest,
-    // so the loader binds them to the version 5 comctl32 that ships in
-    // System32, which does not export `TaskDialogIndirect`. Anything reaching
+    // The app's executable carries a manifest declaring version 6 of
+    // `Microsoft.Windows.Common-Controls` (v0.4.8's through `tauri_build`,
+    // sill-native's through its own build script). This crate builds no
+    // app, and its test binaries get no manifest, so the loader binds them
+    // to the version 5 comctl32 that ships in System32, which does not
+    // export `TaskDialogIndirect`. Anything reaching
     // the dialog plugin then produces a test binary that cannot start at all:
     // STATUS_ENTRYPOINT_NOT_FOUND, before a single test runs, with no hint
     // about which import is missing.
@@ -15,12 +17,12 @@ fn main() {
     // loose `.manifest` file beside it, which the loader ignores for a
     // harness cargo runs from elsewhere.
     //
-    // **Test targets only.** The catch-all `rustc-link-arg` was tried and
-    // breaks the application: it already embeds a manifest of its own, and
-    // asking the linker to add a second produces `LNK1123: failure during
-    // conversion to COFF`. That also constrains where tests can live, which
-    // is why the action registry's tests are an integration test rather than
-    // a unit test.
+    // **Test targets only.** The catch-all `rustc-link-arg` was tried when
+    // this was the app's crate and broke the app: it already embedded a
+    // manifest of its own, and asking the linker to add a second produces
+    // `LNK1123: failure during conversion to COFF`. That also constrains
+    // where tests can live, which is why the action registry's tests are an
+    // integration test rather than a unit test.
     #[cfg(windows)]
     {
         println!("cargo:rustc-link-arg-tests=/MANIFEST:EMBED");

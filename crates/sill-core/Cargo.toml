@@ -25,9 +25,10 @@ name = "sill-mcp-bridge"
 path = "src/bin/sill-mcp-bridge.rs"
 test = false
 
-# Unused until Tauri leaves this crate: kept so `embed-resource`,
-# which the lock reaches only through `tauri-winres`, stays at its locked
-# version for sill-native's build script.
+# Unused: nothing in this crate calls it. It stays until Tauri leaves the
+# crate, because removing it also takes the crates only it reaches out of
+# Cargo.lock, a lock change of its own. sill-native and the supervisor pin
+# `embed-resource` exactly, so it holds nothing for them.
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
