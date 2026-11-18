@@ -71,6 +71,7 @@ fn supervise(args: &[String]) -> Never {
     let s = sup();
     // Step 3.
     log::open(s.ident.log_path());
+    peer::rotate(&s.ident);
     log::line(&format!(
         "supervisor starts: build={} install={:?} id={}",
         sill_supervisor::BUILD,

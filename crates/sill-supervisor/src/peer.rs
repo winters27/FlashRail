@@ -25,8 +25,8 @@ use crate::sys::H;
 
 const PEER_LOG_CAP: u64 = 64 * 1024;
 
-/// One line into `peer.log`: append only, never rotated, written only while under 64 KiB, so no
-/// peer races the supervisor's rotation.
+/// One line into `peer.log`: append only, written only while under 64 KiB. Peers never rotate it,
+/// so no two peers race a rename; the supervisor does, in `rotate`.
 pub fn record(ident: &Identity, message: &str) {
     let path = ident.peer_log_path();
     if std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0) >= PEER_LOG_CAP {
@@ -39,6 +39,17 @@ pub fn record(ident: &Identity, message: &str) {
         .open(&path)
     {
         let _ = f.write_all(sill_supervisor::log_line("peer", message).as_bytes());
+    }
+}
+
+/// The supervisor, the one process that owns the folder, moves a full `peer.log` to `peer.log.1`
+/// (replacing it) at its start and at each forward it queues, so peers always have room to
+/// record. A peer appending at that moment writes to the renamed file and loses nothing: std opens
+/// with `FILE_SHARE_DELETE`.
+pub fn rotate(ident: &Identity) {
+    let path = ident.peer_log_path();
+    if std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0) >= PEER_LOG_CAP {
+        let _ = std::fs::rename(&path, path.with_extension("log.1"));
     }
 }
 

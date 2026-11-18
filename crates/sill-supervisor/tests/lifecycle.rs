@@ -831,6 +831,37 @@ fn an_app_that_asks_to_restart_at_every_quick_start_stops_at_the_third() {
     c.finish();
 }
 
+#[test]
+fn a_full_peer_log_is_rotated_when_the_supervisor_starts() {
+    let mut c = Case::new("c56");
+    std::fs::create_dir_all(&c.data).unwrap();
+    let full = format!("{}\n", "x".repeat(70 * 1024));
+    std::fs::write(c.data.join("peer.log"), &full).unwrap();
+    c.start(&[]);
+    c.wait_line("fake-app.log", &["app1: ready"], CAP);
+    assert_eq!(
+        c.read("peer.log.1").len(),
+        full.len(),
+        "the supervisor rotates a full peer.log at its start"
+    );
+    assert_eq!(c.peer(&["one"]), 0);
+    assert_eq!(c.count("peer.log", &["forwarded: answer 1"]), 1);
+    c.finish();
+}
+
+#[test]
+fn a_peer_log_filled_while_the_supervisor_runs_is_rotated_at_the_next_forward() {
+    let mut c = Case::new("c56b");
+    let full = format!("{}\n", "x".repeat(70 * 1024));
+    c.start(&[]);
+    c.wait_line("fake-app.log", &["app1: ready"], CAP);
+    std::fs::write(c.data.join("peer.log"), format!("second {full}")).unwrap();
+    assert_eq!(c.peer(&["two"]), 0);
+    assert!(c.read("peer.log.1").starts_with("second "));
+    assert_eq!(c.count("peer.log", &["forwarded: answer 1"]), 1);
+    c.finish();
+}
+
 fn relaunch_after(tag: &str, action: &str, code: &str) {
     let mut c = Case::new(tag)
         .relaunching()
@@ -1134,6 +1165,8 @@ fn a_closing_supervisor_that_never_releases_ends_the_peer_after_its_bound() {
         &["a closing supervisor did not release the mutex in time"],
         CAP,
     );
+    // One line for the whole wait, not one per turn: about 400 turns here, 800 at the real bound.
+    assert_eq!(c.count("peer.log", &["forward not taken (Answer(2))"]), 1);
     assert_eq!(c.count("peer.log", &["no window that answers"]), 0);
     assert_eq!(
         c.count("peer.log", &["this peer becomes the supervisor"]),

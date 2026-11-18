@@ -166,6 +166,8 @@ fn on_copydata(lp: LPARAM) -> isize {
             unsafe {
                 let _ = SetEvent(sup().queue_event.get());
             }
+            // Before the answer, so the peer's own line goes to a file with room.
+            crate::peer::rotate(&sup().ident);
         }
         Push::Full => {
             drop(st);
