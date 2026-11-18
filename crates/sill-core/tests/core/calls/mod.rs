@@ -10,6 +10,7 @@ pub mod action;
 pub mod actions;
 pub mod activity;
 pub mod ai;
+pub mod commands;
 pub mod dictation;
 pub mod exthost;
 pub mod host;

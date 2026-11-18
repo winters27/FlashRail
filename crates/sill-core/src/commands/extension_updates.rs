@@ -33,6 +33,7 @@
 
 use tauri::{AppHandle, Emitter, Manager, State};
 
+use crate::core::Core;
 use crate::state::PrefsState;
 use crate::store::{
     self, catalog, install,
@@ -435,7 +436,7 @@ async fn apply_one(
     // **Put it down before replacing what it runs out of.** A live worker left
     // on the old bundle keeps drawing with its assets gone, which is a command
     // that looks fine and no longer works.
-    quiesce(app, &one.extension).await;
+    quiesce(crate::core::of(app), &one.extension).await;
 
     let esbuild =
         crate::extension_install::esbuild_exe(app).ok_or(crate::extension_install::NO_ESBUILD)?;
@@ -473,14 +474,8 @@ async fn apply_one(
 /// refuse an update: the swap leaves the previous version in place when it
 /// cannot proceed, so the worst case is an update that does not happen rather
 /// than an extension that is damaged.
-async fn quiesce(app: &AppHandle, extension: &str) {
-    let host = {
-        let held = app.state::<crate::state::HostState>().inner.clone();
-        let held = held.lock().await;
-        held.clone()
-    };
-
-    let Some(host) = host else {
+pub async fn quiesce(core: &Core, extension: &str) {
+    let Some(host) = crate::host::running_host(&core.host).await else {
         return;
     };
 
