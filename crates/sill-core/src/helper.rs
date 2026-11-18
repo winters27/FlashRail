@@ -99,6 +99,8 @@ pub enum Io {
 pub struct Spec {
     program: OsString,
     args: Vec<OsString>,
+    /// Appended to the command line as written, after every quoted argument.
+    raw: Vec<OsString>,
     cwd: Option<PathBuf>,
     /// Changes to this process's environment: a value to set, or `None` to remove.
     env: Vec<(OsString, Option<OsString>)>,
@@ -115,6 +117,7 @@ impl Spec {
         Spec {
             program: program.as_ref().to_os_string(),
             args: Vec::new(),
+            raw: Vec::new(),
             cwd: None,
             env: Vec::new(),
             flags: 0,
@@ -125,8 +128,34 @@ impl Spec {
         }
     }
 
+    /// A launch for the person, for [`spawn_person`]: every stream this
+    /// process's own, as `std::process::Command::spawn` leaves them.
+    pub fn person(program: impl AsRef<OsStr>) -> Spec {
+        let mut spec = Spec::new(program);
+        spec.stdin(Io::Inherit)
+            .stdout(Io::Inherit)
+            .stderr(Io::Inherit);
+        spec
+    }
+
+    /// One argument, quoted as the program's parser expects.
+    ///
+    /// Before any raw argument: the raw ones follow every quoted one.
     pub fn arg(&mut self, arg: impl AsRef<OsStr>) -> &mut Spec {
+        debug_assert!(self.raw.is_empty(), "a quoted argument after a raw one");
         self.args.push(arg.as_ref().to_os_string());
+        self
+    }
+
+    /// Text appended to the command line as written, after a space, as
+    /// `CommandExt::raw_arg` appends it.
+    ///
+    /// For a program that parses its own command line (`cmd /c`, an
+    /// uninstall string as its vendor recorded it), where quoting would change
+    /// what it reads. Refused for a batch file started as a helper, whose
+    /// arguments are escaped one by one.
+    pub fn raw_arg(&mut self, text: impl AsRef<OsStr>) -> &mut Spec {
+        self.raw.push(text.as_ref().to_os_string());
         self
     }
 
@@ -253,6 +282,9 @@ pub fn spawn_person(spec: &Spec) -> io::Result<std::process::Child> {
 
     let mut command = std::process::Command::new(&spec.program);
     command.args(&spec.args);
+    for raw in &spec.raw {
+        command.raw_arg(raw);
+    }
     if let Some(dir) = &spec.cwd {
         command.current_dir(dir);
     }
@@ -924,15 +956,24 @@ fn create(
     let resolved = resolve_program(spec).map_err(start_error)?;
     let (application, mut command_line) =
         if is_batch(&resolved).map_err(start_error)? {
+            if !spec.raw.is_empty() {
+                return Err(start_error(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "a batch file's arguments are escaped one by one, so it takes no raw ones",
+                )));
+            }
             (
                 command_prompt().map_err(start_error)?,
                 make_bat_command_line(&resolved, &spec.args).map_err(start_error)?,
             )
         } else {
-            (
-                resolved,
-                make_command_line(&spec.program, &spec.args).map_err(start_error)?,
-            )
+            let mut line = make_command_line(&spec.program, &spec.args).map_err(start_error)?;
+            for raw in &spec.raw {
+                ensure_no_nuls(raw).map_err(start_error)?;
+                line.push(' ' as u16);
+                line.extend(raw.encode_wide());
+            }
+            (resolved, line)
         };
     command_line.push(0);
     let environment = environment_block(&spec.env).map_err(start_error)?;

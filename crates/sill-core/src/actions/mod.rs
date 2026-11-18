@@ -234,18 +234,17 @@ impl Action for Launch {
                 crate::games::epic_launcher().as_deref(),
             )?;
 
-            std::process::Command::new(&exe)
-                .args(&args)
-                .spawn()
+            crate::helper::spawn_person(crate::helper::Spec::person(&exe).args(&args))
                 .map_err(|err| format!("could not launch {}: {err}", object.title))?;
         } else if let Some(app_id) = object.target.strip_prefix(crate::apps::APPS_FOLDER) {
             // A packaged app has no path to open. Explorer resolves an
             // AppUserModelID through the Apps folder, which is how the Start
             // Menu launches them too.
-            std::process::Command::new("explorer.exe")
-                .arg(format!("{}{}", crate::apps::APPS_FOLDER, app_id))
-                .spawn()
-                .map_err(|err| format!("could not launch {}: {err}", object.title))?;
+            crate::helper::spawn_person(
+                crate::helper::Spec::person("explorer.exe")
+                    .arg(format!("{}{}", crate::apps::APPS_FOLDER, app_id)),
+            )
+            .map_err(|err| format!("could not launch {}: {err}", object.title))?;
         } else {
             // A record in the index is normally a path, but an extension
             // supplies its own rows and a model can name a target, so what
@@ -1860,7 +1859,7 @@ impl Action for TerminalHere {
         let opened = programs
             .iter()
             .find_map(|program| {
-                let mut command = std::process::Command::new(program);
+                let mut command = crate::helper::Spec::person(program);
 
                 // Each wants the starting folder said differently, and the
                 // difference is not cosmetic: passing the wrong one silently
@@ -1874,7 +1873,7 @@ impl Action for TerminalHere {
                     }
                 }
 
-                command.spawn().ok().map(|_| *program)
+                crate::helper::spawn_person(&command).ok().map(|_| *program)
             })
             .ok_or_else(|| match wanted {
                 Some(profile) => format!(
@@ -2009,9 +2008,7 @@ impl Action for OpenTerminalProfile {
         let profile = crate::terminals::profile_from(&object.title, &object.target);
         let (program, args) = crate::terminals::opening(&profile);
 
-        std::process::Command::new(program)
-            .args(&args)
-            .spawn()
+        crate::helper::spawn_person(crate::helper::Spec::person(program).args(&args))
             .map_err(|err| format!("{program} would not start: {err}"))?;
 
         Ok(Outcome::done(format!("Opened {}", object.title)))
@@ -2337,10 +2334,10 @@ impl Action for RevealInFolder {
 
         // `/select,` needs the path as one argument and Explorer is famously
         // particular about the comma being attached to it.
-        std::process::Command::new("explorer.exe")
-            .arg(format!("/select,{}", object.target))
-            .spawn()
-            .map_err(|err| format!("could not open the folder: {err}"))?;
+        crate::helper::spawn_person(
+            crate::helper::Spec::person("explorer.exe").arg(format!("/select,{}", object.target)),
+        )
+        .map_err(|err| format!("could not open the folder: {err}"))?;
 
         crate::dismiss_main(&ctx.app());
         Ok(Outcome::done("Opened the folder"))

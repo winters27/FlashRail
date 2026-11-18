@@ -1028,20 +1028,18 @@ pub fn uninstaller_for(row_title: &str, row_target: &str) -> Option<String> {
 /// action open for as long as they take.
 #[cfg(windows)]
 pub fn run_uninstaller(command: &str) -> Result<(), String> {
-    use std::os::windows::process::CommandExt;
-
     let (program, arguments) = split_command(command, |candidate| {
         std::path::Path::new(candidate).is_file()
     })
     .ok_or("Windows recorded an empty uninstall command")?;
 
-    let mut run = std::process::Command::new(&program);
+    let mut run = crate::helper::Spec::person(&program);
 
     if !arguments.is_empty() {
         run.raw_arg(&arguments);
     }
 
-    run.spawn()
+    crate::helper::spawn_person(&run)
         .map(|_| ())
         .map_err(|err| format!("{program} would not start: {err}"))
 }

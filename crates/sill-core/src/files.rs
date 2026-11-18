@@ -167,8 +167,7 @@ pub fn start() -> Result<(), String> {
     .find(|candidate| std::path::Path::new(candidate).is_file())
     .ok_or_else(|| "Cannot find it to start.".to_string())?;
 
-    std::process::Command::new(program)
-        .spawn()
+    crate::helper::spawn_person(&crate::helper::Spec::person(program))
         .map(|_| ())
         .map_err(|e| format!("Could not start file search: {e}"))
 }

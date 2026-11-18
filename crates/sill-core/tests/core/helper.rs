@@ -416,3 +416,43 @@ fn an_async_helper_dropped_with_kill_on_drop_ends() {
         assert_eq!(ended, windows::Win32::Foundation::WAIT_OBJECT_0, "the dropped helper lived on");
     }
 }
+
+/// A raw argument reaches the program as written, from a helper and from a
+/// launch for the person alike; a batch file refuses one.
+#[test]
+fn a_raw_argument_reaches_the_program_as_written() {
+    let _alone = SPAWNING.lock().unwrap_or_else(|p| p.into_inner());
+    let mut spec = Spec::new("cmd.exe");
+    spec.raw_arg(r#"/d /c echo "two words"&echo second"#)
+        .stdout(Io::Piped)
+        .creation_flags(CREATE_NO_WINDOW);
+    let lines = |bytes: &[u8]| -> Vec<String> {
+        String::from_utf8_lossy(bytes)
+            .lines()
+            .map(|line| line.trim().to_string())
+            .collect()
+    };
+    let wanted = vec!["\"two words\"".to_string(), "second".to_string()];
+
+    let helper = spawn_helper(None, None, &spec)
+        .expect("the helper starts")
+        .wait_with_output(Duration::from_secs(10))
+        .expect("it answers");
+    assert_eq!(lines(&helper.stdout), wanted, "the helper's command line was rewritten");
+
+    let person = spawn_person(&spec)
+        .expect("std starts it")
+        .wait_with_output()
+        .expect("it answers");
+    assert_eq!(lines(&person.stdout), wanted, "the person's command line was rewritten");
+
+    let folder = tempfile::tempdir().expect("a folder");
+    let script = folder.path().join("raw.cmd");
+    std::fs::write(&script, "@echo off\r\n").expect("a batch file");
+    let mut batch = Spec::new(&script);
+    batch.raw_arg("anything");
+    assert!(
+        spawn_helper(None, None, &batch).is_err(),
+        "a batch file took a raw argument its escaping cannot cover"
+    );
+}

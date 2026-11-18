@@ -242,7 +242,6 @@ pub use imp::SessionJob;
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
-    use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
 
     /// Spawns a child that would otherwise outlive us, then proves that
@@ -256,13 +255,10 @@ mod tests {
         let job = Job::new().expect("a job object should be creatable");
 
         // Long enough that it could not have exited on its own.
-        let mut child = Command::new("cmd")
-            .args(["/c", "ping -n 60 127.0.0.1"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn");
+        let mut child = crate::helper::spawn_person(
+            crate::helper::Spec::new("cmd").args(["/c", "ping -n 60 127.0.0.1"]),
+        )
+        .expect("spawn");
 
         assert!(job.adopt(&child), "the child should join the job");
         assert!(

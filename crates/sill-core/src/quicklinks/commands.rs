@@ -112,9 +112,7 @@ fn open(target: &str, open_with: &str, allowed_scheme: &str) -> Result<(), Strin
 
     // Named application: passed as an argument rather than through the shell,
     // so a target containing `&` or a space reaches the browser whole.
-    std::process::Command::new(open_with)
-        .arg(target)
-        .spawn()
+    crate::helper::spawn_person(crate::helper::Spec::person(open_with).arg(target))
         .map(|_| ())
         .map_err(|e| format!("Could not open {target} with {open_with}: {e}"))
 }

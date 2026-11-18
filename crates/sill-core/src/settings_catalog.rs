@@ -496,9 +496,7 @@ pub fn launch(command: &str) -> Result<(), String> {
     let program = parts.next().ok_or_else(|| "empty command".to_string())?;
     let args: Vec<&str> = parts.collect();
 
-    std::process::Command::new(program)
-        .args(args)
-        .spawn()
+    crate::helper::spawn_person(crate::helper::Spec::person(program).args(args))
         .map(|_| ())
         .map_err(|e| format!("could not run {command}: {e}"))
 }

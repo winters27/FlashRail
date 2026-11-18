@@ -187,19 +187,15 @@ export const MIN_FILES = {
  * the register). The count is exact.
  */
 export const PENDING = [
-  { file: "crates/sill-core/src/actions/mod.rs", rule: "command", count: 5 },
   { file: "crates/sill-core/src/ai/chat.rs", rule: "command", count: 1 },
   { file: "crates/sill-core/src/ai/mcp/client.rs", rule: "command", count: 1 },
   { file: "crates/sill-core/src/ai/oneshot.rs", rule: "command", count: 1 },
-  { file: "crates/sill-core/src/apps.rs", rule: "command", count: 2 },
+  { file: "crates/sill-core/src/apps.rs", rule: "command", count: 1 },
   { file: "crates/sill-core/src/bounded.rs", rule: "command", count: 5 },
   { file: "crates/sill-core/src/dictation/engine.rs", rule: "command", count: 1 },
   { file: "crates/sill-core/src/dictation/server.rs", rule: "command", count: 2 },
   { file: "crates/sill-core/src/extension_install.rs", rule: "command", count: 1 },
-  { file: "crates/sill-core/src/files.rs", rule: "command", count: 2 },
-  { file: "crates/sill-core/src/job.rs", rule: "command", count: 1 },
-  { file: "crates/sill-core/src/quicklinks/commands.rs", rule: "command", count: 1 },
-  { file: "crates/sill-core/src/settings_catalog.rs", rule: "command", count: 1 },
+  { file: "crates/sill-core/src/files.rs", rule: "command", count: 1 },
   { file: "crates/sill-core/src/shell.rs", rule: "command", count: 1 },
   { file: "crates/sill-core/src/store/install.rs", rule: "command", count: 3 },
   { file: "crates/sill-core/src/suite/real_controls.rs", rule: "command", count: 1 },

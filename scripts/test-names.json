@@ -5529,6 +5529,7 @@
         "helper::a_helper_inherits_no_handle_but_its_own",
         "helper::a_helper_past_its_limit_is_ended",
         "helper::a_helper_starts_inside_the_session_job_and_its_tree_job",
+        "helper::a_raw_argument_reaches_the_program_as_written",
         "helper::an_async_helper_dropped_with_kill_on_drop_ends",
         "helper::an_async_helper_streams_and_is_awaited_without_a_thread",
         "helper::an_async_wait_dropped_early_leaves_the_next_wait_on_the_runtime",
