@@ -58,8 +58,14 @@ pub fn create() -> windows::core::Result<Pair> {
             H::of(in_w).close();
             return Err(e);
         }
-        SetHandleInformation(in_w, HANDLE_FLAG_INHERIT.0, HANDLE_FLAGS(0))?;
-        SetHandleInformation(out_r, HANDLE_FLAG_INHERIT.0, HANDLE_FLAGS(0))?;
+        let private = SetHandleInformation(in_w, HANDLE_FLAG_INHERIT.0, HANDLE_FLAGS(0))
+            .and_then(|_| SetHandleInformation(out_r, HANDLE_FLAG_INHERIT.0, HANDLE_FLAGS(0)));
+        if let Err(e) = private {
+            for h in [in_r, in_w, out_r, out_w] {
+                H::of(h).close();
+            }
+            return Err(e);
+        }
     }
     Ok(Pair {
         app_in: H::of(in_r),
@@ -95,23 +101,51 @@ impl Threads {
             HANDLE(self.relay.as_raw_handle()),
             HANDLE(self.acks.as_raw_handle()),
         ];
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        let mut left: Vec<HANDLE> = handles.to_vec();
-        while !left.is_empty() {
-            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-            match wait_pumping(&left, Some(remaining), false) {
-                Wake::Handle(i) => {
-                    left.remove(i);
-                }
-                _ => break,
+        close_after(gen, &handles, self.stop, self.ended);
+    }
+}
+
+/// Waits for `threads` (bounded 2 s, pumping), then closes the events; a thread still running is
+/// logged and its events are left open, so no handle value is used after it is closed.
+fn close_after(gen: u32, threads: &[HANDLE], stop: H, ended: H) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let mut left: Vec<HANDLE> = threads.to_vec();
+    while !left.is_empty() {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        match wait_pumping(&left, Some(remaining), false) {
+            Wake::Handle(i) => {
+                left.remove(i);
             }
+            _ => break,
         }
-        if left.is_empty() {
-            self.stop.close();
-            self.ended.close();
-        } else {
-            log::line(&format!("gen={gen}: a pipe thread had not ended 2 s after the job emptied; its events stay open"));
+    }
+    if left.is_empty() {
+        stop.close();
+        ended.close();
+    } else {
+        log::line(&format!("gen={gen}: a pipe thread had not ended 2 s after the job emptied; its events stay open"));
+    }
+}
+
+/// What `start` leaves when it fails with `relay` already running: `relay` owns the forward pipe's
+/// write end and waits on `stop`. `finish` it once the app's job is ended, as `Threads` are.
+pub struct Partial {
+    stop: H,
+    ended: H,
+    relay: JoinHandle<()>,
+}
+
+impl Partial {
+    pub fn finish(self, gen: u32) {
+        unsafe {
+            let _ = SetEvent(self.stop.get());
         }
+        close_after(
+            gen,
+            &[HANDLE(self.relay.as_raw_handle())],
+            self.stop,
+            self.ended,
+        );
     }
 }
 
@@ -156,39 +190,82 @@ fn guarded(name: &'static str, mut body: impl FnMut()) {
 /// not yet written to this app, then each new one as the window queues it. `acks` reads `Ack` and
 /// `Quitting` until the pipe ends, then sets `ended`, this generation's own "pipe ended"
 /// event.
-pub fn start(gen: u32, forward_write: H, ack_read: H, hello: Frame) -> std::io::Result<Threads> {
+///
+/// On a failure it owns what it was handed: every handle is closed, except that a `relay` already
+/// running keeps the forward pipe's write end until it is stopped, which the returned `Partial`
+/// does after the caller ends the app's job (a write to a live app could still block it).
+pub fn start(
+    gen: u32,
+    forward_write: H,
+    ack_read: H,
+    hello: Frame,
+) -> Result<Threads, (std::io::Error, Option<Partial>)> {
     let os = |e: windows::core::Error| std::io::Error::from_raw_os_error(e.code().0 & 0xFFFF);
-    let stop = unsafe { CreateEventW(None, true, false, None) }
-        .map(H::of)
-        .map_err(os)?;
-    let ended = unsafe { CreateEventW(None, true, false, None) }
-        .map(H::of)
-        .map_err(os)?;
+    let event = || unsafe { CreateEventW(None, true, false, None) }.map(H::of);
+    let stop = match event() {
+        Ok(h) => h,
+        Err(e) => {
+            forward_write.close();
+            ack_read.close();
+            return Err((os(e), None));
+        }
+    };
+    let ended = match event() {
+        Ok(h) => h,
+        Err(e) => {
+            for h in [stop, forward_write, ack_read] {
+                h.close();
+            }
+            return Err((os(e), None));
+        }
+    };
     let relay = std::thread::Builder::new()
         .name("relay".into())
         .spawn(move || {
             let mut file = Some(unsafe { File::from_raw_handle(forward_write.get().0) });
             let mut hello = Some(hello.encode());
             guarded("relay", || relay_body(gen, &mut file, &mut hello, stop));
-        })?;
-    let acks = std::thread::Builder::new()
-        .name("acks".into())
-        .spawn(move || {
-            let mut file = unsafe { File::from_raw_handle(ack_read.get().0) };
-            let mut done = false;
-            guarded("acks", || acks_body(gen, &mut file, &mut done));
-            drop(file);
-            {
-                let mut st = lock();
-                if st.gen.number == gen {
-                    st.gen.pipe_ended = true;
+        });
+    let relay = match relay {
+        Ok(j) => j,
+        Err(e) => {
+            for h in [stop, ended, forward_write, ack_read] {
+                h.close();
+            }
+            return Err((e, None));
+        }
+    };
+    let acks = if crate::state::injected("acks-spawn") {
+        Err(std::io::Error::other(
+            "an injected test failure at acks-spawn",
+        ))
+    } else {
+        std::thread::Builder::new()
+            .name("acks".into())
+            .spawn(move || {
+                let mut file = unsafe { File::from_raw_handle(ack_read.get().0) };
+                let mut done = false;
+                guarded("acks", || acks_body(gen, &mut file, &mut done));
+                drop(file);
+                {
+                    let mut st = lock();
+                    if st.gen.number == gen {
+                        st.gen.pipe_ended = true;
+                    }
                 }
-            }
-            log::line(&format!("gen={gen}: the acknowledgement pipe ended"));
-            unsafe {
-                let _ = SetEvent(ended.get());
-            }
-        })?;
+                log::line(&format!("gen={gen}: the acknowledgement pipe ended"));
+                unsafe {
+                    let _ = SetEvent(ended.get());
+                }
+            })
+    };
+    let acks = match acks {
+        Ok(j) => j,
+        Err(e) => {
+            ack_read.close();
+            return Err((e, Some(Partial { stop, ended, relay })));
+        }
+    };
     Ok(Threads {
         stop,
         ended,

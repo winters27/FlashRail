@@ -5806,6 +5806,7 @@
         "a_new_supervisor_waits_for_the_old_apps_quit_body",
         "a_panic_out_of_main_relaunches_once",
         "a_peer_log_filled_while_the_supervisor_runs_is_rotated_at_the_next_forward",
+        "a_pipe_thread_that_cannot_start_stops_the_relay_it_left_running",
         "a_quitting_mark_then_a_crash_does_not_relaunch",
         "a_quitting_mark_then_a_crash_with_a_pending_forward_starts_a_fresh_app",
         "a_reader_panic_in_the_app_exits_76",

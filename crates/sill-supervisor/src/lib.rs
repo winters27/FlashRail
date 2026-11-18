@@ -482,7 +482,8 @@ pub struct Thresholds {
     pub pause_job_wait: Duration,
     /// `SILL_TEST_PAUSE_AT_EXIT_MS`: a pause between closing the window and the release.
     pub pause_at_exit: Duration,
-    /// `SILL_TEST_PANIC`: `site:count` pairs, sites `wndproc`, `relay`, `acks`, `main`.
+    /// `SILL_TEST_PANIC`: `site:count` pairs, sites `wndproc`, `relay`, `acks`, `main`, and
+    /// `acks-spawn`, a failure rather than a panic: the acks thread is taken as not created.
     pub panics: String,
     /// `SILL_TEST_NO_FORWARD_WINDOW=1`: the forward window is not created, as if that failed.
     pub no_forward_window: bool,

@@ -241,9 +241,12 @@ pub fn spawn_app(
     };
     let threads = match pipes::start(gen, pair.forward_write, pair.ack_read, hello) {
         Ok(t) => t,
-        Err(e) => {
+        Err((e, partial)) => {
             unsafe {
                 let _ = TerminateJobObject(job.get(), 1);
+            }
+            if let Some(partial) = partial {
+                partial.finish(gen);
             }
             H::of(pi.hProcess).close();
             job.close();

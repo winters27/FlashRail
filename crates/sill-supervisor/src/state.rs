@@ -84,14 +84,22 @@ pub fn lock() -> MutexGuard<'static, State> {
 
 /// A test-only injected panic at `site` (`SILL_TEST_PANIC`, honoured only in a development copy).
 pub fn maybe_panic(site: &str) {
-    let Some(s) = SUP.get() else { return };
+    if injected(site) {
+        panic!("injected test panic at {site}");
+    }
+}
+
+/// A test-only injected failure at `site`, from the same `SILL_TEST_PANIC` list: the caller acts
+/// as if the call there failed.
+pub fn injected(site: &str) -> bool {
+    let Some(s) = SUP.get() else { return false };
     let list = s.panics.lock().unwrap_or_else(|p| p.into_inner());
-    if let Some((_, n)) = list.iter().find(|(name, _)| name == site) {
-        if n.load(Ordering::SeqCst) > 0 {
+    match list.iter().find(|(name, _)| name == site) {
+        Some((_, n)) if n.load(Ordering::SeqCst) > 0 => {
             n.fetch_sub(1, Ordering::SeqCst);
-            drop(list);
-            panic!("injected test panic at {site}");
+            true
         }
+        _ => false,
     }
 }
 

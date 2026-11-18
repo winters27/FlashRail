@@ -862,6 +862,25 @@ fn a_peer_log_filled_while_the_supervisor_runs_is_rotated_at_the_next_forward() 
     c.finish();
 }
 
+#[test]
+fn a_pipe_thread_that_cannot_start_stops_the_relay_it_left_running() {
+    let mut c = Case::new("c57").with("SILL_TEST_PANIC", "acks-spawn:1");
+    let sup = c.start(&[]);
+    assert_eq!(c.exit_of(sup, CAP), Some(1));
+    let closed = c.wait_line(
+        "supervisor.log",
+        &["gen=1: relay closed the forward pipe"],
+        CAP,
+    );
+    let stop = c.wait_line(
+        "supervisor.log",
+        &["stop: the app could not be started", "acks-spawn"],
+        CAP,
+    );
+    assert!(closed < stop, "the relay is stopped before the stop path");
+    c.finish();
+}
+
 fn relaunch_after(tag: &str, action: &str, code: &str) {
     let mut c = Case::new(tag)
         .relaunching()
