@@ -16,6 +16,9 @@
       "name": "gpui-pre",
       "version": "0.3.12",
       "crateSha256": "29db89613527079737f53752eab27fb65c9a7dd94979256c65a0e590c9fd34d8",
+      "omitted": [
+        "examples/"
+      ],
       "fileCount": 164,
       "files": {
         "Cargo.lock": {
@@ -48,172 +51,228 @@
           "pristine": "56189467c43ca57c7cfa507f6ed7cdc31516144cbe648ef1f5fd97696862fe1a"
         },
         "examples/README.md": {
-          "pristine": "7fa416c24854b64f0e0bd5bfed7b39caffba2cf0cdefae01850c0ef805c1c32c"
+          "pristine": "7fa416c24854b64f0e0bd5bfed7b39caffba2cf0cdefae01850c0ef805c1c32c",
+          "omitted": true
         },
         "examples/a11y.rs": {
-          "pristine": "136308b44a36f7a0dbee5269b2434d8476cec42beb7f8b46e4e38e864d4cc805"
+          "pristine": "136308b44a36f7a0dbee5269b2434d8476cec42beb7f8b46e4e38e864d4cc805",
+          "omitted": true
         },
         "examples/active_state_bug.rs": {
-          "pristine": "94230a37b899e1c56fe34ac249c081113a0a1446f568c6cf0372905a3816b9ae"
+          "pristine": "94230a37b899e1c56fe34ac249c081113a0a1446f568c6cf0372905a3816b9ae",
+          "omitted": true
         },
         "examples/anchor.rs": {
-          "pristine": "5be423ce91b36db94857a8f7758f7f5967d0103b77941fa7bc7c5a64e3c4fe72"
+          "pristine": "5be423ce91b36db94857a8f7758f7f5967d0103b77941fa7bc7c5a64e3c4fe72",
+          "omitted": true
         },
         "examples/animation.rs": {
-          "pristine": "0c36449cf96c897e0520cef592933e86759471108c77f53a00cda4e21969df4b"
+          "pristine": "0c36449cf96c897e0520cef592933e86759471108c77f53a00cda4e21969df4b",
+          "omitted": true
         },
         "examples/data_table.rs": {
-          "pristine": "da44c6782a63d7d5e6ef349612cb263a32e930ec1247aad9eff6bf712ec4e341"
+          "pristine": "da44c6782a63d7d5e6ef349612cb263a32e930ec1247aad9eff6bf712ec4e341",
+          "omitted": true
         },
         "examples/drag_drop.rs": {
-          "pristine": "4011afde7c64fac2559b78918e6fdabdc563fe9f7591c74425d72da906dcc47a"
+          "pristine": "4011afde7c64fac2559b78918e6fdabdc563fe9f7591c74425d72da906dcc47a",
+          "omitted": true
         },
         "examples/example_support/fonts.rs": {
-          "pristine": "150804a20e31ecf9d82c9ae7d47fdc9cb5b7bc4ea306ff1ab4199dd597a23051"
+          "pristine": "150804a20e31ecf9d82c9ae7d47fdc9cb5b7bc4ea306ff1ab4199dd597a23051",
+          "omitted": true
         },
         "examples/focus_visible.rs": {
-          "pristine": "533c5101ae1727d33b3b7c339efdb2e5dd4c1e1343d6b0ffaa8babc92a8f908b"
+          "pristine": "533c5101ae1727d33b3b7c339efdb2e5dd4c1e1343d6b0ffaa8babc92a8f908b",
+          "omitted": true
         },
         "examples/gif_viewer.rs": {
-          "pristine": "8051774dbf4cab1503ac5938a25932409c0701c66ba36d00b5e0ee11838b2a4c"
+          "pristine": "8051774dbf4cab1503ac5938a25932409c0701c66ba36d00b5e0ee11838b2a4c",
+          "omitted": true
         },
         "examples/gradient.rs": {
-          "pristine": "620dbeccd4daa80f71cb1c67f1628508cb397e9aeb4b5a5d0abe0a2a45aad193"
+          "pristine": "620dbeccd4daa80f71cb1c67f1628508cb397e9aeb4b5a5d0abe0a2a45aad193",
+          "omitted": true
         },
         "examples/grid_layout.rs": {
-          "pristine": "c82663a8c48340464f70f96dfa60135f4cd3b48670882b7bc23a9ca787fb261e"
+          "pristine": "c82663a8c48340464f70f96dfa60135f4cd3b48670882b7bc23a9ca787fb261e",
+          "omitted": true
         },
         "examples/hello_world.rs": {
-          "pristine": "7e9d145d93470b02ce5641290ed7b444776813de580fe1d613b45443cc890aa0"
+          "pristine": "7e9d145d93470b02ce5641290ed7b444776813de580fe1d613b45443cc890aa0",
+          "omitted": true
         },
         "examples/image/app-icon.png": {
-          "pristine": "77453d98d46494b3b34b94aa863b686ea299e0190030a5c7ca5377b238332522"
+          "pristine": "77453d98d46494b3b34b94aa863b686ea299e0190030a5c7ca5377b238332522",
+          "omitted": true
         },
         "examples/image/arrow_circle.svg": {
-          "pristine": "1dc122d8c7f8f346e6e7b838594f9718e5670fc32a5d5024aaa5e7f28a3aa8c8"
+          "pristine": "1dc122d8c7f8f346e6e7b838594f9718e5670fc32a5d5024aaa5e7f28a3aa8c8",
+          "omitted": true
         },
         "examples/image/black-cat-typing.gif": {
-          "pristine": "b50a33262f84725f9c922fcbf0bb616270a2cb611a5ea4e280c2dca46cea9622"
+          "pristine": "b50a33262f84725f9c922fcbf0bb616270a2cb611a5ea4e280c2dca46cea9622",
+          "omitted": true
         },
         "examples/image/color.svg": {
-          "pristine": "d0949465578c8223c7124ff1f66ce308e07e6eb303fdf26c2814715332d88f3b"
+          "pristine": "d0949465578c8223c7124ff1f66ce308e07e6eb303fdf26c2814715332d88f3b",
+          "omitted": true
         },
         "examples/image/exif-orientation-rotate-180.jpg": {
-          "pristine": "cb6c28e3e6065d62790ba38662d14f3f1510180375cacba18547720e8b48d9d5"
+          "pristine": "cb6c28e3e6065d62790ba38662d14f3f1510180375cacba18547720e8b48d9d5",
+          "omitted": true
         },
         "examples/image/image.rs": {
-          "pristine": "6c7ff2a1af12586cf754406b5879ced9cd93a179974e950f898dfe24e308275a"
+          "pristine": "6c7ff2a1af12586cf754406b5879ced9cd93a179974e950f898dfe24e308275a",
+          "omitted": true
         },
         "examples/image_gallery.rs": {
-          "pristine": "661ecbf91d9d20d147274a82bfe66e63f0f90f9c980b05881df79011820ff0f4"
+          "pristine": "661ecbf91d9d20d147274a82bfe66e63f0f90f9c980b05881df79011820ff0f4",
+          "omitted": true
         },
         "examples/image_loading.rs": {
-          "pristine": "1bbb69d71fcfc20f76cc677fc44b8ae611ec6e2bba1b769f5ad16a6bcd0818e4"
+          "pristine": "1bbb69d71fcfc20f76cc677fc44b8ae611ec6e2bba1b769f5ad16a6bcd0818e4",
+          "omitted": true
         },
         "examples/input.rs": {
-          "pristine": "a8cbe4742513896e9836f55806d7c382322f89570c10134625f92c014cb3787f"
+          "pristine": "a8cbe4742513896e9836f55806d7c382322f89570c10134625f92c014cb3787f",
+          "omitted": true
         },
         "examples/layer_shell.rs": {
-          "pristine": "c6d78b271eb00c26869e4e54f705c9dc3a9ab84636840e6b3413b6130d85cb33"
+          "pristine": "c6d78b271eb00c26869e4e54f705c9dc3a9ab84636840e6b3413b6130d85cb33",
+          "omitted": true
         },
         "examples/list_example.rs": {
-          "pristine": "536e2527e4469ffe3203778e24c3af875ec3b57f88708fc096094077b5e72203"
+          "pristine": "536e2527e4469ffe3203778e24c3af875ec3b57f88708fc096094077b5e72203",
+          "omitted": true
         },
         "examples/mouse_pressure.rs": {
-          "pristine": "c7edbfecdccafbcaf338bf1c0ec3d23282138a84445bac3008cb96f1cb9c6aba"
+          "pristine": "c7edbfecdccafbcaf338bf1c0ec3d23282138a84445bac3008cb96f1cb9c6aba",
+          "omitted": true
         },
         "examples/move_entity_between_windows.rs": {
-          "pristine": "1b633fa89cf9382197b855cfb133319268b6c86f5bbcfc98fc2140773dee0a2f"
+          "pristine": "1b633fa89cf9382197b855cfb133319268b6c86f5bbcfc98fc2140773dee0a2f",
+          "omitted": true
         },
         "examples/on_window_close_quit.rs": {
-          "pristine": "b67e9242e1eca361e572cf8057e3cc2a2f7b9e790ecaae92f1e2ff0de305e8f6"
+          "pristine": "b67e9242e1eca361e572cf8057e3cc2a2f7b9e790ecaae92f1e2ff0de305e8f6",
+          "omitted": true
         },
         "examples/opacity.rs": {
-          "pristine": "dffb0dbb32ca28e113def0502688483ee91f04bd373420602f6c14ec444824f7"
+          "pristine": "dffb0dbb32ca28e113def0502688483ee91f04bd373420602f6c14ec444824f7",
+          "omitted": true
         },
         "examples/ownership_post.rs": {
-          "pristine": "9f7fca12bd9109634722139e72640af5338f9358246870cac1242f1b49e89644"
+          "pristine": "9f7fca12bd9109634722139e72640af5338f9358246870cac1242f1b49e89644",
+          "omitted": true
         },
         "examples/painting.rs": {
-          "pristine": "fa856d8218217acfc6fc48a1c4c92883faca2f0b0cbf0b9e842d3d59bab558c2"
+          "pristine": "fa856d8218217acfc6fc48a1c4c92883faca2f0b0cbf0b9e842d3d59bab558c2",
+          "omitted": true
         },
         "examples/paths_bench.rs": {
-          "pristine": "936a02d1e82c1612abfcedbdd6c39596481d72e0179c79b021a182400afe28bd"
+          "pristine": "936a02d1e82c1612abfcedbdd6c39596481d72e0179c79b021a182400afe28bd",
+          "omitted": true
         },
         "examples/pattern.rs": {
-          "pristine": "5aff341ee70f8cd2ae08d69d70690b88a7256cd68097fe665725e764cb4b294d"
+          "pristine": "5aff341ee70f8cd2ae08d69d70690b88a7256cd68097fe665725e764cb4b294d",
+          "omitted": true
         },
         "examples/popover.rs": {
-          "pristine": "ee87c93b159cddaa1ae913c39ccac39cd89653e3ca2a3b9b42263b970ecc56c7"
+          "pristine": "ee87c93b159cddaa1ae913c39ccac39cd89653e3ca2a3b9b42263b970ecc56c7",
+          "omitted": true
         },
         "examples/scrollable.rs": {
-          "pristine": "20074e207ce78efec9e7c11a6d2532227ce57a8d3c6b18055b0504e1457fdcb1"
+          "pristine": "20074e207ce78efec9e7c11a6d2532227ce57a8d3c6b18055b0504e1457fdcb1",
+          "omitted": true
         },
         "examples/set_menus.rs": {
-          "pristine": "4f2e8034e9eb3b9871f9330cd95c3fb82858c0b7cbe60ef89723be5e75a4644e"
+          "pristine": "4f2e8034e9eb3b9871f9330cd95c3fb82858c0b7cbe60ef89723be5e75a4644e",
+          "omitted": true
         },
         "examples/shadow.rs": {
-          "pristine": "ef3b84f66ae520ba2b44e590d7284d7dbe4746ade50a4a6d1f300e4662546fd0"
+          "pristine": "ef3b84f66ae520ba2b44e590d7284d7dbe4746ade50a4a6d1f300e4662546fd0",
+          "omitted": true
         },
         "examples/svg/dragon.svg": {
-          "pristine": "a66278ec0c72d70152ab05fc9dd122ad094a262d96fa6f61fba6b12e128e0e47"
+          "pristine": "a66278ec0c72d70152ab05fc9dd122ad094a262d96fa6f61fba6b12e128e0e47",
+          "omitted": true
         },
         "examples/svg/svg.rs": {
-          "pristine": "5ee96bdb68e3a076bbb5b1d0d2729b19317772289ed3121f8d620585af0d48c2"
+          "pristine": "5ee96bdb68e3a076bbb5b1d0d2729b19317772289ed3121f8d620585af0d48c2",
+          "omitted": true
         },
         "examples/system_notifications.rs": {
-          "pristine": "692166db2266fb434f565efe2bc2f8da8f2baa8b6ab75ebc027f1e3d4722d474"
+          "pristine": "692166db2266fb434f565efe2bc2f8da8f2baa8b6ab75ebc027f1e3d4722d474",
+          "omitted": true
         },
         "examples/tab_stop.rs": {
-          "pristine": "be187a56c091ee0b609fa396cae4a13b49dcf98ff9e602d8caed3126de3f6a8e"
+          "pristine": "be187a56c091ee0b609fa396cae4a13b49dcf98ff9e602d8caed3126de3f6a8e",
+          "omitted": true
         },
         "examples/testing.rs": {
-          "pristine": "2b151a8c454bcd594005b94caeb6a929017595aefd17af2e0fbf0c9d2cfd5393"
+          "pristine": "2b151a8c454bcd594005b94caeb6a929017595aefd17af2e0fbf0c9d2cfd5393",
+          "omitted": true
         },
         "examples/text.rs": {
-          "pristine": "3883e127027adf7b99a8c909eaba3cac4b31f1afd1f6591ab520918b3f9fa25e"
+          "pristine": "3883e127027adf7b99a8c909eaba3cac4b31f1afd1f6591ab520918b3f9fa25e",
+          "omitted": true
         },
         "examples/text_layout.rs": {
-          "pristine": "07e4ab7a1286374a21b5bc541ef327c3473cecf361d172f3d62401b473e6cbdd"
+          "pristine": "07e4ab7a1286374a21b5bc541ef327c3473cecf361d172f3d62401b473e6cbdd",
+          "omitted": true
         },
         "examples/text_wrapper.rs": {
-          "pristine": "db28861bc1f606d125ab696d67f26b4bf69de8c7a4b3de42bc103dba1edc9481"
+          "pristine": "db28861bc1f606d125ab696d67f26b4bf69de8c7a4b3de42bc103dba1edc9481",
+          "omitted": true
         },
         "examples/toggle_headless.rs": {
-          "pristine": "941a6571ad1a35311bc4ed3db5ef24b98baae6f69ca13b520c137b2278f22ab0"
+          "pristine": "941a6571ad1a35311bc4ed3db5ef24b98baae6f69ca13b520c137b2278f22ab0",
+          "omitted": true
         },
         "examples/tree.rs": {
-          "pristine": "217e1e750cdeb736c68ee5c7d45fa6a0f8e44fc222fbf78f1f24d39dcda6a278"
+          "pristine": "217e1e750cdeb736c68ee5c7d45fa6a0f8e44fc222fbf78f1f24d39dcda6a278",
+          "omitted": true
         },
         "examples/uniform_list.rs": {
-          "pristine": "939b065c2db96ce38400c0ea79a0dd74803aa27793698bb5d00f6652a58f4e3a"
+          "pristine": "939b065c2db96ce38400c0ea79a0dd74803aa27793698bb5d00f6652a58f4e3a",
+          "omitted": true
         },
         "examples/view_example/example_editor.rs": {
-          "pristine": "564c01431356cb878e60512858fa4b86143681a4a07198fae2a02b6dade57c5f"
+          "pristine": "564c01431356cb878e60512858fa4b86143681a4a07198fae2a02b6dade57c5f",
+          "omitted": true
         },
         "examples/view_example/example_input.rs": {
-          "pristine": "18751cd2746a1c25e6b8af052b67dd4d382e70f97baebcad8eba34e6e55b2803"
+          "pristine": "18751cd2746a1c25e6b8af052b67dd4d382e70f97baebcad8eba34e6e55b2803",
+          "omitted": true
         },
         "examples/view_example/example_tests.rs": {
-          "pristine": "799582680b19888a0258a865d2649bc9076ee18cad3b40568e2301be98c90492"
+          "pristine": "799582680b19888a0258a865d2649bc9076ee18cad3b40568e2301be98c90492",
+          "omitted": true
         },
         "examples/view_example/example_text_area.rs": {
-          "pristine": "c852878e5b4c6c9006059ba2b4b88fbfe9cd737945a9a5234e0421b9f003b2a8"
+          "pristine": "c852878e5b4c6c9006059ba2b4b88fbfe9cd737945a9a5234e0421b9f003b2a8",
+          "omitted": true
         },
         "examples/view_example/view_example_main.rs": {
-          "pristine": "032a61e146623470cbf19a5aa565b623b075a7430e5ac87e69e10de447423bc9"
+          "pristine": "032a61e146623470cbf19a5aa565b623b075a7430e5ac87e69e10de447423bc9",
+          "omitted": true
         },
         "examples/window.rs": {
-          "pristine": "791ec50ee1e824c224da8609ff72241518ddeb4a38b80fb50bc46498283dd1da"
+          "pristine": "791ec50ee1e824c224da8609ff72241518ddeb4a38b80fb50bc46498283dd1da",
+          "omitted": true
         },
         "examples/window_movable.rs": {
-          "pristine": "b67243c58182b84f07fe531033d5cd140d1111d433e57a2c37de0dc1c34ae27c"
+          "pristine": "b67243c58182b84f07fe531033d5cd140d1111d433e57a2c37de0dc1c34ae27c",
+          "omitted": true
         },
         "examples/window_positioning.rs": {
-          "pristine": "7acb79916da3d0ae8fb3ecd8251ebd8896fb3a841be9a887e683fa3d61abf47c"
+          "pristine": "7acb79916da3d0ae8fb3ecd8251ebd8896fb3a841be9a887e683fa3d61abf47c",
+          "omitted": true
         },
         "examples/window_shadow.rs": {
-          "pristine": "2dd7cd7076b31bbdf2f83d11bc70b8a283e51902021df12bc879267b3d76eb41"
+          "pristine": "2dd7cd7076b31bbdf2f83d11bc70b8a283e51902021df12bc879267b3d76eb41",
+          "omitted": true
         },
         "resources/windows/gpui.manifest.xml": {
           "pristine": "00bce21693c57d15d1a15f1d8814206d9dd80389bbf63ce5a8f3b364891232b6"
@@ -521,6 +580,9 @@
       "name": "gpui-pre-windows",
       "version": "0.3.12",
       "crateSha256": "7201762420222d5b5ce5bdf0056996199212a3349bfb2457a3a0238c688681f3",
+      "omitted": [
+        "examples/"
+      ],
       "fileCount": 28,
       "files": {
         "Cargo.lock": {

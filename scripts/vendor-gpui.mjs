@@ -16,6 +16,11 @@
 //
 // With `[patch.crates-io]` pointing at these folders cargo never downloads the registry copy,
 // so the record is the only thing a fresh clone or CI can compare against.
+//
+// Files under an `OMIT` folder (GPUI's `examples/`, about 5 MB, never built: cargo builds no
+// dependency's examples) are recorded with their pristine hash and `omitted`, and are not
+// written. `--check` still compares them with the registry copy; `--offline` holds the tree to
+// the files that are written. A hunk may not touch an omitted file.
 
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
@@ -33,6 +38,8 @@ const CRATES = [
 ];
 const ORDER = ['H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'H8', 'H9'];
 const GITATTRIBUTES_LINE = 'vendor/** -text';
+const OMIT = ['examples/'];
+const omitted = (file) => OMIT.some((folder) => file.startsWith(folder));
 
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const occurrences = (text, needle) => {
@@ -169,6 +176,7 @@ function applyHunks(crate, pristine, hunks) {
   const texts = new Map();
   const ids = new Map();
   for (const hunk of hunks.filter((h) => h.crate === crate)) {
+    if (omitted(hunk.file)) fail(`${hunk.id}: ${crate}/${hunk.file} is in an omitted folder (${OMIT.join(', ')})`);
     if (hunk.kind === 'add') {
       if (pristine.has(hunk.file) || texts.has(hunk.file)) fail(`${hunk.id}: ${crate}/${hunk.file} already exists`);
       texts.set(hunk.file, hunk.content);
@@ -233,6 +241,10 @@ async function generate() {
     fs.rmSync(target, { recursive: true, force: true });
     const files = {};
     for (const [file, content] of pristine) {
+      if (omitted(file)) {
+        files[file] = { pristine: sha256(content), omitted: true };
+        continue;
+      }
       const out = texts.has(file) ? Buffer.from(texts.get(file), 'utf8') : content;
       fs.mkdirSync(path.dirname(path.join(target, file)), { recursive: true });
       fs.writeFileSync(path.join(target, file), out);
@@ -246,8 +258,9 @@ async function generate() {
       files[file] = { pristine: null, patched: sha256(out) };
     }
     const sorted = Object.fromEntries(Object.entries(files).sort(([a], [b]) => (a < b ? -1 : 1)));
-    record.crates.push({ name: crate.name, version: crate.version, crateSha256: digest, fileCount: Object.keys(sorted).length, files: sorted });
-    console.log(`vendor-gpui: ${crate.name} ${crate.version}: ${pristine.size} files, ${texts.size} patched or added`);
+    const left = Object.values(sorted).filter((e) => e.omitted).length;
+    record.crates.push({ name: crate.name, version: crate.version, crateSha256: digest, omitted: OMIT, fileCount: Object.keys(sorted).length, files: sorted });
+    console.log(`vendor-gpui: ${crate.name} ${crate.version}: ${pristine.size} files, ${left} omitted, ${texts.size} patched or added`);
   }
   fs.writeFileSync(RECORD, `${JSON.stringify(record, null, 2)}\n`);
   console.log(`vendor-gpui: wrote ${path.relative(ROOT, RECORD)} with ${hunks.length} hunks`);
@@ -265,8 +278,13 @@ function offline() {
   for (const crate of record.crates) {
     const target = path.join(VENDOR, crate.name);
     const onDisk = listTree(target);
-    const recorded = Object.keys(crate.files).sort();
-    if (recorded.length === 0 || recorded.length !== crate.fileCount) fail(`${crate.name}: the record lists ${recorded.length} files, fileCount says ${crate.fileCount}`);
+    const all = Object.keys(crate.files);
+    if (all.length === 0 || all.length !== crate.fileCount) fail(`${crate.name}: the record lists ${all.length} files, fileCount says ${crate.fileCount}`);
+    if (JSON.stringify(crate.omitted ?? []) !== JSON.stringify(OMIT)) fail(`${crate.name}: the record omits ${JSON.stringify(crate.omitted ?? [])}, the script ${JSON.stringify(OMIT)}`);
+    for (const [file, entry] of Object.entries(crate.files)) {
+      if (Boolean(entry.omitted) !== omitted(file)) fail(`${crate.name}/${file}: marked ${entry.omitted ? 'omitted' : 'written'} against OMIT`);
+    }
+    const recorded = all.filter((f) => !crate.files[f].omitted).sort();
     const missing = recorded.filter((f) => !onDisk.includes(f));
     const extra = onDisk.filter((f) => !recorded.includes(f));
     if (missing.length || extra.length) fail(`${crate.name}: missing ${JSON.stringify(missing)}, unexpected ${JSON.stringify(extra)}`);
