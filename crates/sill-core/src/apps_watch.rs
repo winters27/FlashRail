@@ -24,9 +24,8 @@
 //! uninstalls alike without reading the registry.
 
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
-
-use tauri::AppHandle;
 
 /// How long to wait for an installer to stop writing.
 ///
@@ -50,23 +49,62 @@ const QUIET: Duration = Duration::from_secs(15);
 /// file and does not change what Sill can launch.
 const LAUNCHABLE: &[&str] = &["lnk", "url", "exe"];
 
+/// How long the watcher waits: for an installer to stop writing, and between
+/// two rebuilds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pace {
+    pub settle: Duration,
+    pub quiet: Duration,
+}
+
+impl Pace {
+    /// Two seconds to settle, fifteen between rebuilds.
+    pub const USUAL: Pace = Pace {
+        settle: SETTLE,
+        quiet: QUIET,
+    };
+}
+
+/// What reaches the thread that decides when to rebuild.
+enum Seen {
+    /// Something that can change what Sill launches appeared or went away.
+    Changed,
+    /// The watcher was dropped, or Sill is stopping.
+    Done,
+}
+
 /// Watches for applications appearing and disappearing.
 ///
-/// Held as managed state so it lives as long as the application does. Dropping
-/// it stops the watching, which is what should happen.
-pub(crate) struct AppWatcher {
-    // Behind a mutex because managed state is shared across threads and a
-    // watcher is only `Send`. Nothing ever locks it: the field exists to keep
-    // the watcher alive.
+/// Held for as long as the application lives. Dropping it stops the watching
+/// and ends its thread, which is what should happen.
+pub struct AppWatcher {
+    // Behind a mutex because the core is shared across threads and a watcher
+    // is only `Send`. Nothing ever locks it: the field exists to keep the
+    // watcher alive.
     _watcher: std::sync::Mutex<Box<dyn notify::Watcher + Send>>,
+    done: Sender<Seen>,
+}
+
+impl Drop for AppWatcher {
+    fn drop(&mut self) {
+        let _ = self.done.send(Seen::Done);
+    }
 }
 
 impl AppWatcher {
-    /// Starts watching, and reindexes once things settle.
+    /// Starts watching, and calls `reindex` once things settle.
+    ///
+    /// The thread that waits is in the core's register; a quit ends it
+    /// within the bound, as dropping the watcher does.
     ///
     /// Failing to watch is not fatal. The index is still built at startup and
     /// can still be rebuilt by hand; all that is lost is noticing on its own.
-    pub(crate) fn start(app: AppHandle, roots: Vec<PathBuf>) -> Option<Self> {
+    pub fn start(
+        core: &'static crate::core::Core,
+        roots: Vec<PathBuf>,
+        pace: Pace,
+        reindex: impl Fn() + Send + 'static,
+    ) -> Option<Self> {
         use notify::{RecursiveMode, Watcher};
 
         if roots.is_empty() {
@@ -74,6 +112,7 @@ impl AppWatcher {
         }
 
         let (tx, rx) = std::sync::mpsc::channel();
+        let (done, wake) = (tx.clone(), tx.clone());
 
         let mut watcher =
             notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
@@ -90,7 +129,7 @@ impl AppWatcher {
                     return;
                 }
 
-                let _ = tx.send(());
+                let _ = tx.send(Seen::Changed);
             })
             .ok()?;
 
@@ -113,34 +152,69 @@ impl AppWatcher {
         // complaint that has to be answerable afterwards.
         crate::say!("watching {watching} folders for installed applications");
 
-        std::thread::spawn(move || {
-            // Starts as if a rebuild just happened, because one did: startup
-            // scans once. Without this the first event to arrive would scan
-            // again immediately, and an ordinary launch would scan twice.
-            let mut last = Instant::now();
+        let waiting = core.threads.spawn(
+            "sill-install-watch",
+            crate::threads::Writes::No,
+            move |stop| {
+                stop.on_raise(move || {
+                    let _ = wake.send(Seen::Done);
+                });
 
-            while rx.recv().is_ok() {
-                // Drain whatever else the installer is still writing.
-                while rx.recv_timeout(SETTLE).is_ok() {}
+                // Starts as if a rebuild just happened, because one did:
+                // startup scans once. Without this the first event to arrive
+                // would scan again immediately, and an ordinary launch would
+                // scan twice.
+                let mut last = Instant::now();
 
-                // Waited out rather than dropped. Skipping the rebuild inside
-                // the quiet period would throw the change away with it, and
-                // the application installed in the first fifteen seconds after
-                // a launch would stay invisible until something else changed.
-                if let Some(wait) = QUIET.checked_sub(last.elapsed()) {
-                    std::thread::sleep(wait);
-                    while rx.try_recv().is_ok() {}
+                while let Ok(Seen::Changed) = rx.recv() {
+                    // Drain whatever else the installer is still writing.
+                    if !quiet_for(&rx, pace.settle, true) {
+                        return;
+                    }
+
+                    // Waited out rather than dropped. Skipping the rebuild
+                    // inside the quiet period would throw the change away with
+                    // it, and the application installed in the first fifteen
+                    // seconds after a launch would stay invisible until
+                    // something else changed.
+                    if let Some(wait) = pace.quiet.checked_sub(last.elapsed()) {
+                        if !quiet_for(&rx, wait, false) {
+                            return;
+                        }
+                    }
+
+                    last = Instant::now();
+                    crate::say!("applications changed, reindexing");
+                    reindex();
                 }
-
-                last = Instant::now();
-                crate::say!("applications changed, reindexing");
-                crate::reload_index(&app);
-            }
-        });
+            },
+        );
+        if let Err(err) = waiting {
+            crate::say!("apps: not watching for installed applications: {err}");
+            return None;
+        }
 
         Some(Self {
             _watcher: std::sync::Mutex::new(Box::new(watcher)),
+            done,
         })
+    }
+}
+
+/// Takes changes until `span` passes, or, when `restart` is set, until `span`
+/// passes with none arriving. Returns false when the watching is over.
+fn quiet_for(rx: &Receiver<Seen>, span: Duration, restart: bool) -> bool {
+    let mut until = Instant::now() + span;
+    loop {
+        match rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
+            Ok(Seen::Changed) => {
+                if restart {
+                    until = Instant::now() + span;
+                }
+            }
+            Ok(Seen::Done) | Err(RecvTimeoutError::Disconnected) => return false,
+            Err(RecvTimeoutError::Timeout) => return true,
+        }
     }
 }
 

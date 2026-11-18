@@ -11,6 +11,7 @@ pub mod actions;
 pub mod activity;
 pub mod ai;
 pub mod apps;
+pub mod apps_watch;
 pub mod clipboard;
 pub mod commands;
 pub mod dictation;

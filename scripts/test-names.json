@@ -5490,6 +5490,7 @@
         "calls::ai::approval::raise",
         "calls::ai::searching::instance",
         "calls::apps::scan_apps_folder",
+        "calls::apps_watch::start",
         "calls::clipboard::monitor::keep_current",
         "calls::clipboard::monitor::start",
         "calls::clipboard::monitor::watch",

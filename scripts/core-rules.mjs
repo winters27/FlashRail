@@ -195,7 +195,6 @@ export const PENDING = [
   { file: "crates/sill-core/src/shell.rs", rule: "command", count: 1 },
   { file: "crates/sill-core/src/tts/piper.rs", rule: "command", count: 1 },
   { file: "crates/sill-core/src/ai/mcp/link.rs", rule: "thread", count: 1 },
-  { file: "crates/sill-core/src/apps_watch.rs", rule: "thread", count: 1 },
   { file: "crates/sill-core/src/dictation/capture.rs", rule: "thread", count: 1 },
   { file: "crates/sill-core/src/dictation/hotkey.rs", rule: "thread", count: 1 },
   { file: "crates/sill-core/src/dictation/server.rs", rule: "thread", count: 2 },
