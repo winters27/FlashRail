@@ -6,20 +6,32 @@
  * normal dependencies only (build and dev dependencies do not ship):
  *
  * - `resources/THIRD-PARTY.txt`: every crate, its version, its licence as it declares it, where it
- *   comes from, and the licence text of anything a crate embeds under another licence;
+ *   comes from; then the licence and notice files of every crate whose licence asks for its notice
+ *   in a binary (each distinct text once, under the crates that carry it); then the licence text
+ *   of anything a crate embeds under another licence;
  * - `resources/LICENSE-APACHE-2.0.txt`: the Apache License 2.0, copied from the vendored
  *   `gpui-pre`, because Apache-2.0 section 4 has the licence travel with the work.
  *
- * It fails on a licence outside `ALLOWED`, on a crate with no licence field, on a crate known to
- * embed assets under another licence (`EMBEDS`) whose notice `resources/NOTICE` does not carry,
- * and on a `NOTICE` that lacks one of `NOTICES`. Sill's own crates are AGPL-3.0-only and listed in
- * no file here.
+ * A crate's notice is needed unless its licence can be met with `NO_NOTICE` licences alone
+ * (Apache-2.0, whose text ships once, and the licences that ask for nothing): "MIT OR Apache-2.0"
+ * needs none, "MIT" and "(Apache-2.0 OR MIT) AND BSD-3-Clause" do. A crate that needs it ships
+ * its own `license-file`, `LICENSE*`, `COPYING*`, `COPYRIGHT*` and `NOTICE*` files, less any
+ * that are only the Apache License; an Apache-2.0 crate ships its `NOTICE*` files (section
+ * 4(d)). Proc-macro crates run at build time and are not in the binary, so they ship nothing.
+ * An MPL-2.0 crate gets a line saying where its source is (section 3.2).
+ *
+ * It fails on a licence outside `ALLOWED`, on a crate with no licence field, on a crate that needs
+ * its notice and carries no file for it (unless `UNPACKAGED` names it, with the text to ship), on
+ * a crate known to embed assets under another licence (`EMBEDS`) whose notice `resources/NOTICE`
+ * does not carry, and on a `NOTICE` that lacks one of `NOTICES`. Sill's own crates are
+ * AGPL-3.0-only and listed in no file here.
  *
  *   node scripts/third-party.mjs          write both files
  *   node scripts/third-party.mjs --check  fail if either file differs from what would be written
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 const root = resolve(import.meta.dirname, "..");
@@ -47,6 +59,39 @@ const ALLOWED = new Set([
   "Zlib",
 ]);
 
+/** Licences a crate can be shipped under in a binary with no notice of its own. */
+const NO_NOTICE = new Set(["0BSD", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "CC0-1.0", "MIT-0", "Unlicense"]);
+
+/**
+ * Crates whose licence needs its notice and whose package carries no licence file. Each ships the
+ * MIT licence text with the authors its manifest names as the copyright holders. Replacing one
+ * with the file from the crate's own repository, at the released version, is better.
+ */
+const UNPACKAGED = {
+  seahash: "MIT",
+  simd_helpers: "MIT",
+  taffy: "MIT",
+  "rust-i18n-support": "MIT",
+};
+
+const MIT_TEXT = `Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.`;
+
 /** Crates that carry assets under a licence other than their own: the notice NOTICE must name, and the file whose text ships. */
 const EMBEDS = {
   "gpui-kit-assets": {
@@ -67,6 +112,16 @@ const fail = (why) => {
 
 /** Whether an SPDX expression is satisfied by ALLOWED. Accepts the old `A/B` form as `A OR B`. */
 export function allowed(expression) {
+  return satisfied(expression, (id) => ALLOWED.has(id));
+}
+
+/** Whether the crate can be shipped under licences that need no notice of its own. */
+export function noticeFree(expression) {
+  return satisfied(expression, (id) => NO_NOTICE.has(id));
+}
+
+/** Whether an SPDX expression holds when each identifier's truth is `ok(id)`. */
+function satisfied(expression, ok) {
   const tokens = expression.replace(/\s*\/\s*/g, " OR ").replace(/\(/g, " ( ").replace(/\)/g, " ) ").trim().split(/\s+/);
   let i = 0;
   const atom = () => {
@@ -82,7 +137,7 @@ export function allowed(expression) {
       id = `${id} WITH ${tokens[i + 1]}`;
       i += 2;
     }
-    return ALLOWED.has(id);
+    return ok(id);
   };
   const and = () => {
     let v = atom();
@@ -105,7 +160,100 @@ export function allowed(expression) {
   return v;
 }
 
+/** A crate's licence and notice files beside its manifest, `{ name, text }`, in name order. */
+function licenceFiles(p) {
+  const dir = dirname(p.manifest_path);
+  const names = new Set(p.license_file ? [p.license_file] : []);
+  for (const name of readdirSync(dir).sort()) {
+    if (/^(licen[cs]e|copying|copyright|notice)/i.test(name)) names.add(name);
+  }
+  const out = [];
+  for (const name of names) {
+    const path = join(dir, name);
+    if (existsSync(path) && statSync(path).isFile()) out.push({ name, text: readFileSync(path, "utf8") });
+  }
+  return out;
+}
+
+const flat = (text) => text.replace(/\r\n/g, "\n").trimEnd();
+/** A file that is the Apache License itself, which LICENSE-APACHE-2.0.txt already carries. */
+const apacheText = (text) => /^\s*Apache License\s+Version 2\.0, January 2004/.test(text);
+
+/**
+ * What the shipped crates' licences ask the binary to carry. `filesOf(p)` gives a crate's licence
+ * files. Returns `texts`, each distinct text (by sha256 of its words) with the crates carrying
+ * it; `sources`, a line for each MPL-2.0 crate; and `problems`.
+ */
+export function attribution(crates, filesOf, unpackaged = UNPACKAGED) {
+  const texts = new Map();
+  const sources = [];
+  const problems = [];
+  const add = (text, carrier) => {
+    const key = createHash("sha256").update(text.replace(/\s+/g, " ").trim()).digest("hex");
+    const one = texts.get(key) ?? { text, carriers: [] };
+    one.carriers.push(carrier);
+    texts.set(key, one);
+  };
+  for (const p of crates) {
+    if (!p.license) continue;
+    const label = `${p.name} ${p.version}`;
+    if (/\bMPL-2\.0\b/.test(p.license)) {
+      sources.push(`${label} (${p.license}): https://crates.io/crates/${p.name}/${p.version}${p.repository ? ` and ${p.repository}` : ""}`);
+    }
+    if (p.targets?.length && p.targets.every((t) => t.kind.includes("proc-macro"))) continue;
+    let free;
+    try {
+      free = noticeFree(p.license);
+    } catch {
+      continue;
+    }
+    const files = filesOf(p).filter((one) => !apacheText(one.text));
+    const ship = free ? files.filter((one) => /^notice/i.test(one.name)) : files;
+    for (const one of ship) add(flat(one.text), `${label} (${one.name})`);
+    if (free || ship.length) continue;
+    if (unpackaged[p.name] === "MIT") {
+      const holders = p.authors?.length ? p.authors.join(", ") : `the ${p.name} authors`;
+      add(`MIT License\n\nCopyright (c) ${holders}\n\n${MIT_TEXT}`, `${label} (its package carries no licence file: the MIT licence, its manifest's authors as the holders)`);
+      continue;
+    }
+    problems.push(
+      `${label} is under "${p.license}", which asks for its notice in the binary, and its package carries no licence file; ` +
+        "take the file from its repository at that version, or name it in UNPACKAGED",
+    );
+  }
+  for (const name of Object.keys(unpackaged)) {
+    const p = crates.find((one) => one.name === name);
+    if (!p) problems.push(`UNPACKAGED names ${name}, which the build no longer ships`);
+    else if (filesOf(p).some((one) => !apacheText(one.text))) problems.push(`UNPACKAGED names ${name}, whose package now carries a licence file`);
+  }
+  return { texts, sources, problems };
+}
+
 function selfTest() {
+  const crate = (name, license, kind = "lib") => ({ name, version: "1.0.0", license, targets: [{ kind: [kind] }] });
+  const mit = [{ name: "LICENSE-MIT", text: "Copyright (c) A\n\nPermission is hereby granted" }];
+  const apache = [{ name: "LICENSE-APACHE", text: "                              Apache License\n                        Version 2.0, January 2004\n" }];
+  const files = { mit, "mit-too": mit, "only-apache": apache, notice: [...apache, { name: "NOTICE", text: "Copyright N" }] };
+  const run = (crates, unpackaged = {}) => attribution(crates, (p) => files[p.name] ?? [], unpackaged);
+  const notices = [
+    ["MIT with its file", run([crate("mit", "MIT")]), 0, 1],
+    ["MIT with no file", run([crate("bare", "MIT")]), 1, 0],
+    ["MIT whose only file is the Apache licence", run([crate("only-apache", "MIT")]), 1, 0],
+    ["MIT OR Apache-2.0 with no file", run([crate("bare", "MIT OR Apache-2.0")]), 0, 0],
+    ["a BSD half that is mandatory", run([crate("bare", "(Apache-2.0 OR MIT) AND BSD-3-Clause")]), 1, 0],
+    ["Apache-2.0 ships its NOTICE", run([crate("notice", "Apache-2.0")]), 0, 1],
+    ["a proc-macro ships nothing", run([crate("bare", "MIT", "proc-macro")]), 0, 0],
+    ["one text for two crates", run([crate("mit", "MIT"), crate("mit-too", "MIT")]), 0, 1],
+    ["an unpackaged MIT crate", run([crate("bare", "MIT")], { bare: "MIT" }), 0, 1],
+    ["a stale unpackaged entry", run([crate("mit", "MIT")], { mit: "MIT", gone: "MIT" }), 2, 1],
+  ];
+  for (const [name, got, problems, texts] of notices) {
+    if (got.problems.length !== problems || got.texts.size !== texts) {
+      fail(`self-test "${name}": ${got.problems.length} problem(s) and ${got.texts.size} text(s), not ${problems} and ${texts}`);
+    }
+  }
+  if (run([crate("mpl", "MPL-2.0")]).sources.length !== 1) fail('self-test "an MPL-2.0 crate says where its source is"');
+
   const cases = [
     ["MIT OR Apache-2.0", true],
     ["MIT/Apache-2.0", true],
@@ -192,6 +340,12 @@ for (const p of crates) {
   embedded.push(`${p.name} ${p.version} embeds ${e.what}. Its ${e.file}:\n\n${readFileSync(file, "utf8").replace(/\r\n/g, "\n").trimEnd()}\n`);
 }
 
+const owed = attribution(crates, licenceFiles);
+for (const problem of owed.problems) fail(problem);
+const owedTexts = [...owed.texts.values()]
+  .sort((a, b) => a.carriers[0].localeCompare(b.carriers[0]))
+  .map((one) => `== ${one.carriers.join(", ")} ==\n\n${one.text}\n`);
+
 const text = [
   "Third-party Rust crates in Sill's native build",
   "",
@@ -203,6 +357,19 @@ const text = [
   "Each line: crate, version | licence as the crate declares it | source.",
   "",
   ...lines,
+  "",
+  "Licence and notice files",
+  "",
+  "The copyright notices, conditions and disclaimers of the crates above whose",
+  "licences ask for them in a binary, each text once, under the crates that carry it.",
+  "A crate that may be used under Apache-2.0 is covered by LICENSE-APACHE-2.0.txt",
+  "and adds only its NOTICE files. Proc-macro crates run while building and are",
+  "not part of the program.",
+  "",
+  ...owedTexts,
+  "Where the source of the MPL-2.0 crates is",
+  "",
+  ...owed.sources,
   "",
   "Assets embedded under another licence",
   "",
