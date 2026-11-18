@@ -501,7 +501,7 @@ impl ObjectKind {
 /// today: a path, a panel name, a snippet id, a row id, a result. A payload
 /// enum would be inventing structure that nothing yet needs, and the shape of
 /// the structure that *is* eventually needed is not knowable from here.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Object {
     pub kind: ObjectKind,

@@ -1,0 +1,161 @@
+//! `Core::build` builds, starts nothing, sets nothing process-wide; start and shutdown run once.
+
+use sill_core::core::SHUTDOWN_BOUND;
+use sill_core::main_thread::{NotMainThread, OnMain};
+use sill_core::threads::Writes;
+
+use crate::support::{children, core_in, SPAWNING};
+
+#[test]
+fn build_starts_nothing() {
+    let _alone = SPAWNING.lock().unwrap_or_else(|p| p.into_inner());
+    let temp = tempfile::tempdir().expect("a temporary folder");
+    let before = children();
+
+    let built = core_in(temp.path());
+
+    assert!(!built.core.started(), "build must not start the core");
+    assert!(
+        built.core.threads.live().is_empty(),
+        "build started threads: {:?}",
+        built.core.threads.live()
+    );
+    assert_eq!(children(), before, "build started a process");
+    assert!(built.shell.calls().is_empty(), "build asked the presenter for something");
+    assert!(built.platform.calls().is_empty(), "build asked the platform for something");
+}
+
+#[test]
+fn build_leaves_the_calling_thread_without_com() {
+    use windows::Win32::System::Com::{CoGetApartmentType, APTTYPE, APTTYPEQUALIFIER};
+
+    let apartment = std::thread::spawn(|| {
+        let temp = tempfile::tempdir().expect("a temporary folder");
+        let _built = core_in(temp.path());
+        let mut kind = APTTYPE::default();
+        let mut qualifier = APTTYPEQUALIFIER::default();
+        // SAFETY: two out-parameters.
+        unsafe { CoGetApartmentType(&mut kind, &mut qualifier) }
+            .err()
+            .map(|e| e.code())
+    })
+    .join()
+    .expect("the build thread");
+
+    assert_eq!(
+        apartment,
+        Some(windows::Win32::Foundation::CO_E_NOTINITIALIZED),
+        "Core::build initialised COM on the thread that called it"
+    );
+}
+
+#[test]
+fn two_cores_keep_to_their_own_folders() {
+    let a = tempfile::tempdir().expect("a temporary folder");
+    let b = tempfile::tempdir().expect("a temporary folder");
+
+    let first = core_in(a.path());
+    let second = core_in(b.path());
+
+    assert_eq!(first.core.paths.data_dir(), a.path());
+    assert_eq!(second.core.paths.data_dir(), b.path());
+    assert!(
+        sill_core::log::path().is_none(),
+        "Core::build opened the log, a process-wide file every later core would write into"
+    );
+}
+
+#[test]
+fn start_runs_once() {
+    let temp = tempfile::tempdir().expect("a temporary folder");
+    let built = core_in(temp.path());
+
+    assert!(built.core.start(), "the first start starts");
+    assert!(!built.core.start(), "a second start does nothing");
+    assert!(built.core.started());
+}
+
+#[test]
+fn shutdown_runs_once_and_refuses_new_threads() {
+    let temp = tempfile::tempdir().expect("a temporary folder");
+    let built = core_in(temp.path());
+
+    built
+        .core
+        .threads
+        .spawn("sill-test-cooperative", Writes::Yes, |stop| {
+            stop.wait_until(std::time::Instant::now() + std::time::Duration::from_secs(30));
+        })
+        .expect("a thread starts before the stop");
+
+    let started = std::time::Instant::now();
+    let first = built.core.shutdown().clone();
+    assert!(
+        started.elapsed() < SHUTDOWN_BOUND,
+        "a thread that watches its stop must not make the shutdown wait out its bound"
+    );
+    assert!(first.not_stopped.is_empty(), "{first:?}");
+    assert_eq!(built.core.shutdown(), &first, "a second shutdown is the first one's report");
+    assert!(built.core.stopping());
+    assert!(
+        built
+            .core
+            .threads
+            .spawn("sill-test-late", Writes::No, |_| {})
+            .is_err(),
+        "a thread started during shutdown was allowed"
+    );
+    assert!(!built.core.start(), "a core that was shut down starts nothing");
+}
+
+#[test]
+fn the_session_job_is_set_once() {
+    let temp = tempfile::tempdir().expect("a temporary folder");
+    let built = core_in(temp.path());
+
+    let first_name = crate::support::unique("first");
+    let first = sill_core::job::SessionJob::create(&first_name).expect("a job");
+    let second = sill_core::job::SessionJob::create(&crate::support::unique("second")).expect("a job");
+    assert!(built.core.set_session_job(first).is_ok());
+    assert!(built.core.set_session_job(second).is_err());
+    assert_eq!(built.core.session_job().map(|j| j.name()), Some(first_name.as_str()));
+}
+
+#[test]
+fn on_main_refuses_another_thread() {
+    let value = std::sync::Arc::new(OnMain::new(String::from("tray")));
+    assert_eq!(value.get().map(String::as_str), Ok("tray"));
+
+    let elsewhere = value.clone();
+    let answer = std::thread::spawn(move || elsewhere.get().map(|s| s.len()))
+        .join()
+        .expect("the other thread");
+    assert_eq!(answer, Err(NotMainThread));
+}
+
+#[test]
+fn on_main_dropped_on_another_thread_leaks_without_running_its_drop() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    struct Noisy(Arc<AtomicBool>);
+    impl Drop for Noisy {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    let dropped = Arc::new(AtomicBool::new(false));
+    let value = OnMain::new(Noisy(dropped.clone()));
+    std::thread::spawn(move || drop(value))
+        .join()
+        .expect("dropping on another thread does not panic");
+    assert!(
+        !dropped.load(Ordering::SeqCst),
+        "the value's own drop ran on a thread that does not own it"
+    );
+
+    let here = Arc::new(AtomicBool::new(false));
+    drop(OnMain::new(Noisy(here.clone())));
+    assert!(here.load(Ordering::SeqCst), "dropped on its own thread, the value is dropped");
+}

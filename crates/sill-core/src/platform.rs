@@ -1,0 +1,234 @@
+//! The operating system's process-wide objects the brain uses: hotkeys, the tray icon, the login entry.
+//!
+//! Each of these is one per process, owned by the UI thread, and announces
+//! what happens to it through a callback the hotkey and tray crates allow to
+//! be installed only once. So one value owns them: the real one installs
+//! those callbacks before any hotkey or icon exists, each forwarding into one
+//! channel the brain reads, so an event that arrives before the brain is ready
+//! waits in the channel instead of being lost; and [`FakePlatform`] records
+//! what it was asked and installs nothing, so the brain's tests never register
+//! a key or put an icon in the notification area.
+
+use std::sync::mpsc::{Receiver, Sender};
+use std::sync::Mutex;
+
+/// A registered hotkey, as the platform numbers it.
+pub type HotkeyId = u32;
+
+/// Something the operating system told Sill.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PlatformEvent {
+    /// A registered hotkey was pressed (never its release).
+    Hotkey(HotkeyId),
+    /// The tray icon was clicked; acted on when the button comes up.
+    Tray { button: TrayButton, at: (i32, i32) },
+    /// An item of the tray menu was chosen.
+    Menu(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrayButton {
+    Left,
+    Right,
+    Middle,
+}
+
+/// Sill's login entry as the registry holds it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RunEntry {
+    /// The `Sill` value under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.
+    pub command: Option<String>,
+    /// Its bytes under `...\Explorer\StartupApproved\Run`, where Task Manager records a disable.
+    pub approved: Option<Vec<u8>>,
+}
+
+/// Why the platform refused.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlatformError(pub String);
+
+impl std::fmt::Display for PlatformError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for PlatformError {}
+
+/// The process-wide objects. Hotkey and tray calls are made on the UI thread.
+pub trait Platform: Send + Sync {
+    /// Registers `chord` (in the accelerator form Sill stores, such as `Alt+Space`).
+    fn register_hotkey(&self, chord: &str) -> Result<HotkeyId, PlatformError>;
+    fn release_hotkey(&self, id: HotkeyId) -> Result<(), PlatformError>;
+    /// Releases `previous`, then registers `chord`.
+    fn rebind_hotkey(&self, previous: HotkeyId, chord: &str) -> Result<HotkeyId, PlatformError> {
+        self.release_hotkey(previous)?;
+        self.register_hotkey(chord)
+    }
+    /// Puts Sill's icon, the program's own, in the notification area.
+    fn create_tray(&self, tooltip: &str) -> Result<(), PlatformError>;
+    fn destroy_tray(&self);
+    fn tray_exists(&self) -> bool;
+    fn set_tray_tooltip(&self, tooltip: &str);
+    fn read_run_entry(&self) -> Result<RunEntry, PlatformError>;
+    /// Writes the `Run` value, or removes it with `None`.
+    fn write_run_command(&self, command: Option<&str>) -> Result<(), PlatformError>;
+    fn write_run_approved(&self, bytes: &[u8]) -> Result<(), PlatformError>;
+    /// The events channel, taken once by the brain.
+    fn take_events(&self) -> Option<Receiver<PlatformEvent>>;
+}
+
+/// One call [`FakePlatform`] saw.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PlatformCall {
+    RegisterHotkey(String),
+    ReleaseHotkey(HotkeyId),
+    CreateTray(String),
+    DestroyTray,
+    SetTrayTooltip(String),
+    WriteRunCommand(Option<String>),
+    WriteRunApproved(Vec<u8>),
+}
+
+/// A [`Platform`] that records, keeps an in-memory login entry, and installs nothing.
+pub struct FakePlatform {
+    calls: Mutex<Vec<PlatformCall>>,
+    hotkeys: Mutex<Vec<(HotkeyId, String)>>,
+    next_id: Mutex<HotkeyId>,
+    refused: Mutex<Vec<String>>,
+    tray: Mutex<bool>,
+    run: Mutex<RunEntry>,
+    events: Mutex<Option<Receiver<PlatformEvent>>>,
+    raise: Sender<PlatformEvent>,
+}
+
+impl Default for FakePlatform {
+    fn default() -> Self {
+        let (raise, events) = std::sync::mpsc::channel();
+        FakePlatform {
+            calls: Mutex::new(Vec::new()),
+            hotkeys: Mutex::new(Vec::new()),
+            next_id: Mutex::new(1),
+            refused: Mutex::new(Vec::new()),
+            tray: Mutex::new(false),
+            run: Mutex::new(RunEntry::default()),
+            events: Mutex::new(Some(events)),
+            raise,
+        }
+    }
+}
+
+impl FakePlatform {
+    pub fn new() -> FakePlatform {
+        FakePlatform::default()
+    }
+
+    pub fn calls(&self) -> Vec<PlatformCall> {
+        self.calls.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    /// The chords registered now, in registration order.
+    pub fn registered(&self) -> Vec<String> {
+        self.hotkeys
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .map(|(_, chord)| chord.clone())
+            .collect()
+    }
+
+    /// Makes a later registration of `chord` fail, as when another program owns it.
+    pub fn refuse(&self, chord: &str) {
+        self.refused
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(chord.to_string());
+    }
+
+    /// Sets the login entry the registry is pretending to hold.
+    pub fn set_run_entry(&self, entry: RunEntry) {
+        *self.run.lock().unwrap_or_else(|p| p.into_inner()) = entry;
+    }
+
+    /// Delivers `event` as the operating system would.
+    pub fn raise(&self, event: PlatformEvent) {
+        let _ = self.raise.send(event);
+    }
+
+    fn record(&self, call: PlatformCall) {
+        self.calls.lock().unwrap_or_else(|p| p.into_inner()).push(call);
+    }
+}
+
+impl Platform for FakePlatform {
+    fn register_hotkey(&self, chord: &str) -> Result<HotkeyId, PlatformError> {
+        self.record(PlatformCall::RegisterHotkey(chord.to_string()));
+        if self
+            .refused
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .any(|c| c.eq_ignore_ascii_case(chord))
+        {
+            return Err(PlatformError(format!("{chord} is registered by another program")));
+        }
+        let mut next = self.next_id.lock().unwrap_or_else(|p| p.into_inner());
+        let id = *next;
+        *next += 1;
+        self.hotkeys
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push((id, chord.to_string()));
+        Ok(id)
+    }
+
+    fn release_hotkey(&self, id: HotkeyId) -> Result<(), PlatformError> {
+        self.record(PlatformCall::ReleaseHotkey(id));
+        let mut hotkeys = self.hotkeys.lock().unwrap_or_else(|p| p.into_inner());
+        let before = hotkeys.len();
+        hotkeys.retain(|(k, _)| *k != id);
+        if hotkeys.len() == before {
+            Err(PlatformError(format!("hotkey {id} is not registered")))
+        } else {
+            Ok(())
+        }
+    }
+
+    fn create_tray(&self, tooltip: &str) -> Result<(), PlatformError> {
+        self.record(PlatformCall::CreateTray(tooltip.to_string()));
+        *self.tray.lock().unwrap_or_else(|p| p.into_inner()) = true;
+        Ok(())
+    }
+
+    fn destroy_tray(&self) {
+        self.record(PlatformCall::DestroyTray);
+        *self.tray.lock().unwrap_or_else(|p| p.into_inner()) = false;
+    }
+
+    fn tray_exists(&self) -> bool {
+        *self.tray.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn set_tray_tooltip(&self, tooltip: &str) {
+        self.record(PlatformCall::SetTrayTooltip(tooltip.to_string()));
+    }
+
+    fn read_run_entry(&self) -> Result<RunEntry, PlatformError> {
+        Ok(self.run.lock().unwrap_or_else(|p| p.into_inner()).clone())
+    }
+
+    fn write_run_command(&self, command: Option<&str>) -> Result<(), PlatformError> {
+        self.record(PlatformCall::WriteRunCommand(command.map(str::to_string)));
+        self.run.lock().unwrap_or_else(|p| p.into_inner()).command = command.map(str::to_string);
+        Ok(())
+    }
+
+    fn write_run_approved(&self, bytes: &[u8]) -> Result<(), PlatformError> {
+        self.record(PlatformCall::WriteRunApproved(bytes.to_vec()));
+        self.run.lock().unwrap_or_else(|p| p.into_inner()).approved = Some(bytes.to_vec());
+        Ok(())
+    }
+
+    fn take_events(&self) -> Option<Receiver<PlatformEvent>> {
+        self.events.lock().unwrap_or_else(|p| p.into_inner()).take()
+    }
+}

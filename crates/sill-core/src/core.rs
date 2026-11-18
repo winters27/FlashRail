@@ -1,0 +1,154 @@
+//! The brain as one value: every service a named field, built once, started once, stopped once.
+//!
+//! A field per service rather than a map from type to value, so the compiler
+//! knows the list: no lookup can name a service that was never built. Three
+//! lifetimes exist. Most services are built in [`Core::build`]. A few can only
+//! exist later and are a `OnceLock` whose getter answers `None` until then.
+//! A few come and go while Sill runs, as a setting turns them on and off, and
+//! are created and destroyed on the UI thread through the presenter.
+//!
+//! `build` constructs and starts nothing: no thread of the brain's own, no
+//! timer, no child process, no hook, no socket, and it sets no process-wide
+//! value, so two cores can be built side by side in one test binary.
+//! [`Core::start`] is what starts the background work, once, after the
+//! presenter is ready. [`Core::shutdown`] stops it, once, within a bound.
+//!
+//! The core is leaked into a `&'static`: it lives as long as the process,
+//! and a task or a callback can hold it without counting references.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
+
+use crate::bus::Bus;
+use crate::helper::{AsyncHelper, Helper, Spec, SpawnError};
+use crate::job::{Job, SessionJob};
+use crate::paths::Paths;
+use crate::platform::Platform;
+use crate::presenter::Shell;
+use crate::threads::{StopReport, Threads};
+
+/// How long a shutdown may take in all: threads, runtime, flushes.
+pub const SHUTDOWN_BOUND: Duration = Duration::from_secs(2);
+
+/// What [`Core::build`] needs that only the running program knows.
+#[derive(Clone, Debug)]
+pub struct Config {
+    pub paths: Paths,
+}
+
+/// The brain.
+pub struct Core {
+    pub paths: Paths,
+    pub bus: Bus,
+    pub shell: Arc<dyn Shell>,
+    pub platform: Arc<dyn Platform>,
+    pub threads: Threads,
+    /// Set once by the app at start; absent where no supervisor runs.
+    session_job: OnceLock<SessionJob>,
+    started: AtomicBool,
+    stopped: OnceLock<StopReport>,
+}
+
+impl Core {
+    /// Builds every service. Starts nothing.
+    pub fn build(
+        config: Config,
+        shell: Arc<dyn Shell>,
+        platform: Arc<dyn Platform>,
+    ) -> std::io::Result<&'static Core> {
+        let core = Core {
+            paths: config.paths,
+            bus: Bus::new(),
+            shell,
+            platform,
+            threads: Threads::new()?,
+            session_job: OnceLock::new(),
+            started: AtomicBool::new(false),
+            stopped: OnceLock::new(),
+        };
+        Ok(Box::leak(Box::new(core)))
+    }
+
+    /// Starts the background work. Runs once; a second call does nothing.
+    ///
+    /// Returns whether this call was the one that started it.
+    pub fn start(&'static self) -> bool {
+        if self.started.swap(true, Ordering::SeqCst) {
+            return false;
+        }
+        if self.stopped.get().is_some() {
+            return false;
+        }
+        true
+    }
+
+    /// Whether [`Core::start`] has run.
+    pub fn started(&self) -> bool {
+        self.started.load(Ordering::SeqCst)
+    }
+
+    /// Stops everything, within [`SHUTDOWN_BOUND`]. Runs once; later calls get the same report.
+    ///
+    /// Called on the UI thread or a plain thread, never on a runtime worker:
+    /// the runtime's own bounded stop cannot run inside the runtime.
+    pub fn shutdown(&self) -> &StopReport {
+        self.stopped.get_or_init(|| {
+            let deadline = Instant::now() + SHUTDOWN_BOUND;
+            let report = self.threads.stop_all(deadline);
+            if !report.not_stopped.is_empty() || report.workers_left > 0 {
+                crate::say!(
+                    "shutdown left {} thread(s) running ({}), {} of them writing, and {} runtime worker(s)",
+                    report.not_stopped.len(),
+                    report.not_stopped.join(", "),
+                    report.writers_not_stopped.len(),
+                    report.workers_left
+                );
+            }
+            report
+        })
+    }
+
+    /// Whether [`Core::shutdown`] has run.
+    pub fn stopping(&self) -> bool {
+        self.stopped.get().is_some()
+    }
+
+    /// Hands over the session job. Once; a second job is refused and handed back.
+    pub fn set_session_job(&self, job: SessionJob) -> Result<(), SessionJob> {
+        self.session_job.set(job)
+    }
+
+    pub fn session_job(&self) -> Option<&SessionJob> {
+        self.session_job.get()
+    }
+
+    /// Starts a helper inside the session job and, when given, its own tree job.
+    pub fn spawn_helper(&self, spec: &Spec, tree: Option<&Job>) -> Result<Helper, SpawnError> {
+        let spawned = crate::helper::spawn_helper(self.session_job(), tree, spec);
+        if let Err(err) = &spawned {
+            self.helper_refused(spec, err);
+        }
+        spawned
+    }
+
+    /// The same, for a helper whose pipes and exit are awaited on the runtime.
+    pub fn spawn_helper_async(
+        &self,
+        spec: &Spec,
+        tree: Option<&Job>,
+    ) -> Result<AsyncHelper, SpawnError> {
+        let spawned = crate::helper::spawn_helper_async(self.session_job(), tree, spec);
+        if let Err(err) = &spawned {
+            self.helper_refused(spec, err);
+        }
+        spawned
+    }
+
+    fn helper_refused(&self, spec: &Spec, err: &SpawnError) {
+        crate::say!(
+            "could not start {}: {err}",
+            std::path::Path::new(spec.program()).display()
+        );
+    }
+}

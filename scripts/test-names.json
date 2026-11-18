@@ -5466,6 +5466,51 @@
       ],
       "run": []
     },
+    "sill-core/test/core": {
+      "ignored": [
+        "helper::child_inside_the_session_job"
+      ],
+      "run": [
+        "bus::a_callback_may_subscribe_and_publish_without_a_deadlock",
+        "bus::a_callback_runs_on_the_publishing_thread",
+        "bus::a_payload_reaches_its_subscribers_and_no_others",
+        "bus::dropping_the_subscription_unsubscribes",
+        "core_build::build_leaves_the_calling_thread_without_com",
+        "core_build::build_starts_nothing",
+        "core_build::on_main_dropped_on_another_thread_leaks_without_running_its_drop",
+        "core_build::on_main_refuses_another_thread",
+        "core_build::shutdown_runs_once_and_refuses_new_threads",
+        "core_build::start_runs_once",
+        "core_build::the_session_job_is_set_once",
+        "core_build::two_cores_keep_to_their_own_folders",
+        "helper::a_bare_name_is_searched_in_the_standard_order_and_never_in_the_current_folder",
+        "helper::a_batch_command_line_is_the_standard_librarys",
+        "helper::a_batch_helper_gets_the_arguments_std_would_give_it",
+        "helper::a_grandchild_holding_the_pipe_does_not_hold_the_wait",
+        "helper::a_helper_past_its_limit_is_ended",
+        "helper::a_helper_starts_inside_the_session_job_and_its_tree_job",
+        "helper::a_person_launch_is_in_no_job_of_sills",
+        "helper::an_async_helper_dropped_with_kill_on_drop_ends",
+        "helper::an_async_helper_streams_and_is_awaited_without_a_thread",
+        "helper::from_inside_the_session_job_a_helper_starts_in_both_jobs",
+        "helper::output_and_the_exit_code_come_back",
+        "helper::the_session_job_comes_first",
+        "paths::a_development_build_copied_out_of_its_repository_reads_beside_itself_and_says_so",
+        "paths::a_development_build_reads_the_repository",
+        "paths::an_installed_program_reads_beside_itself",
+        "paths::every_development_source_exists",
+        "paths::the_identifier_is_v048s",
+        "paths::the_real_data_folder_is_roaming_app_data_and_the_identifier",
+        "paths::the_shipped_set_is_v048s",
+        "paths::the_workspace_root_holds_the_workspace_manifest",
+        "persisted_shapes::the_writers_keep_the_v048_shapes",
+        "threads::a_panicking_thread_ends_alone_and_counts_as_stopped",
+        "threads::a_registered_thread_carries_its_name_and_is_listed_until_it_ends",
+        "threads::a_writer_that_ignores_its_stop_is_reported_at_the_deadline",
+        "threads::nothing_starts_once_the_stop_began",
+        "threads::runtime_workers_are_named_counted_and_stopped"
+      ]
+    },
     "sill-core/test/expander": {
       "ignored": [],
       "run": [
@@ -5805,12 +5850,40 @@
     }
   ],
   "retired": [
-    { "binary": "sill/lib/sill_lib", "name": "suite::acl_parity::every_declared_window_can_invoke", "reason": "tests the frozen Tauri app's window labels against its capability files; the app stays at v0.4.8 and is not built" },
-    { "binary": "sill/lib/sill_lib", "name": "suite::acl_parity::every_window_an_approval_card_can_appear_in_exists", "reason": "tests the frozen Tauri app's window labels against its capability files; the app stays at v0.4.8 and is not built" },
-    { "binary": "sill/lib/sill_lib", "name": "suite::acl_parity::no_capability_names_a_window_that_does_not_exist", "reason": "tests the frozen Tauri app's window labels against its capability files; the app stays at v0.4.8 and is not built" },
-    { "binary": "sill/lib/sill_lib", "name": "suite::startup_order::the_first_questions_are_answerable_before_the_first_window", "reason": "reads the order of the Tauri app's run(), which stays in v0.4.8's lib.rs" },
-    { "binary": "sill/lib/sill_lib", "name": "suite::startup_order::the_state_is_managed_between_building_and_running", "reason": "reads the order of the Tauri app's run(), which stays in v0.4.8's lib.rs" },
-    { "binary": "sill/lib/sill_lib", "name": "suite::window_reach::no_window_is_granted_something_its_route_never_calls", "reason": "tests the frozen Tauri app's per-window grants against its Svelte routes; the app stays at v0.4.8 and is not built" },
-    { "binary": "sill/lib/sill_lib", "name": "suite::window_reach::the_windows_are_served_with_a_content_security_policy", "reason": "tests the frozen Tauri app's content security policy in tauri.conf.json; the app stays at v0.4.8 and is not built" }
+    {
+      "binary": "sill/lib/sill_lib",
+      "name": "suite::acl_parity::every_declared_window_can_invoke",
+      "reason": "tests the frozen Tauri app's window labels against its capability files; the app stays at v0.4.8 and is not built"
+    },
+    {
+      "binary": "sill/lib/sill_lib",
+      "name": "suite::acl_parity::every_window_an_approval_card_can_appear_in_exists",
+      "reason": "tests the frozen Tauri app's window labels against its capability files; the app stays at v0.4.8 and is not built"
+    },
+    {
+      "binary": "sill/lib/sill_lib",
+      "name": "suite::acl_parity::no_capability_names_a_window_that_does_not_exist",
+      "reason": "tests the frozen Tauri app's window labels against its capability files; the app stays at v0.4.8 and is not built"
+    },
+    {
+      "binary": "sill/lib/sill_lib",
+      "name": "suite::startup_order::the_first_questions_are_answerable_before_the_first_window",
+      "reason": "reads the order of the Tauri app's run(), which stays in v0.4.8's lib.rs"
+    },
+    {
+      "binary": "sill/lib/sill_lib",
+      "name": "suite::startup_order::the_state_is_managed_between_building_and_running",
+      "reason": "reads the order of the Tauri app's run(), which stays in v0.4.8's lib.rs"
+    },
+    {
+      "binary": "sill/lib/sill_lib",
+      "name": "suite::window_reach::no_window_is_granted_something_its_route_never_calls",
+      "reason": "tests the frozen Tauri app's per-window grants against its Svelte routes; the app stays at v0.4.8 and is not built"
+    },
+    {
+      "binary": "sill/lib/sill_lib",
+      "name": "suite::window_reach::the_windows_are_served_with_a_content_security_policy",
+      "reason": "tests the frozen Tauri app's content security policy in tauri.conf.json; the app stays at v0.4.8 and is not built"
+    }
   ]
 }

@@ -77,6 +77,16 @@ mod imp {
             Some(Self(handle))
         }
 
+        /// The job's handle, for a helper started inside it.
+        pub(crate) fn raw(&self) -> HANDLE {
+            self.0
+        }
+
+        /// The job's handle, for a test that asks Windows who is in it.
+        pub fn as_raw_handle(&self) -> std::os::windows::io::RawHandle {
+            self.0 .0
+        }
+
         /// Puts `child` in the job. Returns whether it worked.
         ///
         /// There is a window between the child being created and this call
@@ -116,6 +126,90 @@ mod imp {
             unsafe { CloseHandle(self.0).ok() };
         }
     }
+
+    /// The session job: the one the supervisor put this app in, which every helper starts inside.
+    ///
+    /// The supervisor creates it, kill-on-close with silent breakaway, so
+    /// what a person launches leaves it and what Sill starts as a helper is
+    /// placed in it at creation. The app is handed the handle and its name
+    /// once, at start.
+    pub struct SessionJob {
+        handle: HANDLE,
+        name: String,
+    }
+
+    // SAFETY: as for `Job`: a kernel handle with no thread affinity, closed once.
+    unsafe impl Send for SessionJob {}
+    unsafe impl Sync for SessionJob {}
+
+    impl SessionJob {
+        /// Takes ownership of an inherited job handle.
+        ///
+        /// # Safety
+        ///
+        /// `handle` must be an open job handle this process owns and nothing
+        /// else closes.
+        pub unsafe fn from_raw(handle: std::os::windows::io::RawHandle, name: String) -> Self {
+            Self {
+                handle: HANDLE(handle),
+                name,
+            }
+        }
+
+        /// A job with the supervisor's limits, under `name`, for a process that
+        /// has no supervisor: a test, which needs a session job to start
+        /// helpers in, and a child it starts inside that job, which opens it
+        /// by the name.
+        pub fn create(name: &str) -> std::io::Result<Self> {
+            use windows::Win32::System::JobObjects::JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK;
+
+            let wide = windows::core::HSTRING::from(name);
+            // SAFETY: null attributes and a NUL-terminated name.
+            let handle = unsafe { CreateJobObjectW(None, &wide) }
+                .map_err(|e| std::io::Error::from_raw_os_error(e.code().0 & 0xFFFF))?;
+            let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            limits.BasicLimitInformation.LimitFlags =
+                JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK;
+            // SAFETY: the class and the struct match, and the length is that
+            // struct's own size.
+            let set = unsafe {
+                SetInformationJobObject(
+                    handle,
+                    JobObjectExtendedLimitInformation,
+                    std::ptr::addr_of!(limits).cast(),
+                    std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                )
+            };
+            if let Err(e) = set {
+                unsafe { CloseHandle(handle).ok() };
+                return Err(std::io::Error::from_raw_os_error(e.code().0 & 0xFFFF));
+            }
+            Ok(Self {
+                handle,
+                name: name.to_string(),
+            })
+        }
+
+        pub fn name(&self) -> &str {
+            &self.name
+        }
+
+        pub(crate) fn raw(&self) -> HANDLE {
+            self.handle
+        }
+
+        /// The job's handle, for a test that asks Windows who is in it.
+        pub fn as_raw_handle(&self) -> std::os::windows::io::RawHandle {
+            self.handle.0
+        }
+    }
+
+    impl Drop for SessionJob {
+        fn drop(&mut self) {
+            // SAFETY: owned since `from_raw` or `create`, closed only here.
+            unsafe { CloseHandle(self.handle).ok() };
+        }
+    }
 }
 
 #[cfg(not(windows))]
@@ -142,6 +236,8 @@ mod imp {
 }
 
 pub use imp::Job;
+#[cfg(windows)]
+pub use imp::SessionJob;
 
 #[cfg(all(test, windows))]
 mod tests {

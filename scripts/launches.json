@@ -1,0 +1,38 @@
+{
+  "format": 1,
+  "createProcess": [
+    {
+      "file": "crates/sill-core/src/helper.rs",
+      "reason": "spawn_helper: every helper starts inside the session job and its own job, with only its own pipe ends in its handle list, under the spawn lock"
+    },
+    {
+      "file": "crates/sill-native/src/launch.rs",
+      "reason": "the app started without --app starts the supervisor beside it, inheriting no handle, with the person's argument tail unchanged; sill-native cannot reach spawn_person's lock before the brain is built"
+    }
+  ],
+  "shellExecute": [
+    {
+      "file": "crates/sill-core/src/shell.rs",
+      "count": 2,
+      "reason": "a script command run elevated, which only ShellExecuteExW can ask for; it inherits nothing"
+    }
+  ],
+  "supervisor": [
+    {
+      "file": "crates/sill-supervisor/src/spawn.rs",
+      "reason": "starts the app inside the session job with the two pipe ends and the job in its handle list"
+    },
+    {
+      "file": "crates/sill-supervisor/src/mcp.rs",
+      "reason": "--mcp starts the app's bridge with only the three standard handles in its handle list"
+    },
+    {
+      "file": "crates/sill-supervisor/src/bin/sill-fake-app.rs",
+      "reason": "the lifecycle tests' stand-in starts a helper inside the job and a launch outside it, as the real app does"
+    },
+    {
+      "file": "crates/sill-supervisor/tests/lifecycle.rs",
+      "reason": "the lifecycle tests start the copied supervisor and app exes as a person would"
+    }
+  ]
+}

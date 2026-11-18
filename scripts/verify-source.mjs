@@ -12,6 +12,7 @@ import { tmpdir as scratchRoot } from "node:os";
 
 import { SOURCE, TAURI_POINTER, read, source, tauriVersion } from "./versions.mjs";
 import { selfTests, workspaceProblems } from "./workspace-rules.mjs";
+import { coreProblems, selfTests as coreSelfTests } from "./core-rules.mjs";
 
 const SKIP = new Set([
   "node_modules",
@@ -1274,6 +1275,11 @@ else if (Number(css[1]) !== Number(rust[1])) {
     // Read from `restore_foreground`, which runs while a window is being put
     // away and has only the window. Worth moving; not worth moving badly.
     "summon.rs": ["PREVIOUS_FOREGROUND"],
+
+    // What they guard is the process's, not a core's: handle inheritance is
+    // per process, so two cores in one process share the moment a helper's
+    // pipe ends are inheritable, and a pipe name must be unique per process.
+    "helper.rs": ["COUNT", "SPAWN_LOCK"],
 
     /*
      * Known violations, inherited rather than introduced. Each is a
@@ -5473,6 +5479,25 @@ if (tracked.status !== 0) {
   console.log(
     `workspace rules: ${Object.entries(counts)
       .map(([what, n]) => `${n} ${what}`)
+      .join(", ")}; ${tests.ran} self-tests`,
+  );
+}
+
+/*
+ * How the brain and the app start processes and threads: only through the
+ * two functions that share the spawn lock, and only through the thread
+ * register. The rules are in `core-rules.mjs`, each with its planted fault.
+ */
+{
+  const { problems, counts } = coreProblems();
+  for (const one of problems) fail(one.file, one.line, one.what);
+
+  const tests = coreSelfTests();
+  for (const one of tests.problems) fail(one.file, one.line, one.what);
+
+  console.log(
+    `core rules: ${Object.entries(counts)
+      .map(([what, n]) => `${n} files in ${what}`)
       .join(", ")}; ${tests.ran} self-tests`,
   );
 }

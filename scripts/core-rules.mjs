@@ -1,0 +1,371 @@
+/**
+ * The brain's own rules, run by `verify:source`: how processes and threads start.
+ *
+ * A helper's pipe ends are inheritable for the moment its process is created.
+ * A second process created in that moment without a handle list would
+ * inherit them, and the helper's output would never reach its end while that
+ * program ran. So every start in `sill-core` and `sill-native` goes through
+ * the two functions in `crates/sill-core/src/helper.rs`, which share one
+ * lock: `spawn_helper` (the only `CreateProcessW`) and `spawn_person` (the
+ * only `Command::new`, tests included). The supervisor cannot depend on the
+ * brain, so its own process starts are listed by file in
+ * `scripts/launches.json` with the reason each is safe.
+ *
+ * Every thread the brain starts goes through its thread register, so a quit
+ * can say what was still running: no `std::thread::spawn` or
+ * `thread::Builder` in `crates/sill-core/src` outside `threads.rs`.
+ *
+ * Sites that move to these functions with their own module are listed in
+ * `PENDING` with their exact count, so a new site in a listed file fails as
+ * surely as one anywhere else, and the list empties as each module converts.
+ *
+ * Each rule is a function over text, handed its planted fault by `selfTests`.
+ */
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
+
+const root = resolve(import.meta.dirname, "..");
+const THIS = "scripts/core-rules.mjs";
+export const LAUNCHES = "scripts/launches.json";
+const HELPER = "crates/sill-core/src/helper.rs";
+const THREADS = "crates/sill-core/src/threads.rs";
+
+const lineOf = (text, at) => text.slice(0, at).split("\n").length;
+const problem = (file, line, what) => ({ file, line, what });
+const readText = (path) => readFileSync(join(root, path), "utf8").replace(/\r\n/g, "\n");
+
+/** Every `.rs` file under a folder, skipping build output. */
+function walk(dir, out = []) {
+  const full = join(root, dir);
+  if (!existsSync(full)) return out;
+  for (const name of readdirSync(full)) {
+    if (name === "target" || name === ".claude" || name === "node_modules") continue;
+    const path = `${dir}/${name}`;
+    if (statSync(join(root, path)).isDirectory()) walk(path, out);
+    else if (path.endsWith(".rs")) out.push(path);
+  }
+  return out;
+}
+
+/**
+ * Rust comments and the insides of string literals blanked to spaces, so offsets
+ * still land and prose is not code.
+ *
+ * Scanned rather than matched with patterns: a `/*` inside a line comment, a
+ * `"` inside a character literal and a raw string's own quotes all fool a
+ * pattern, and each one turns a stretch of real code into blanks.
+ */
+export function code(text) {
+  const out = text.split("");
+  const blank = (from, to) => {
+    for (let k = from; k < to; k += 1) if (out[k] !== "\n") out[k] = " ";
+  };
+  let i = 0;
+  while (i < text.length) {
+    const c = text[i];
+    const next = text[i + 1];
+    if (c === "/" && next === "/") {
+      const end = text.indexOf("\n", i);
+      const stop = end === -1 ? text.length : end;
+      blank(i, stop);
+      i = stop;
+    } else if (c === "/" && next === "*") {
+      let depth = 1;
+      let k = i + 2;
+      while (k < text.length && depth > 0) {
+        if (text[k] === "/" && text[k + 1] === "*") {
+          depth += 1;
+          k += 2;
+        } else if (text[k] === "*" && text[k + 1] === "/") {
+          depth -= 1;
+          k += 2;
+        } else k += 1;
+      }
+      blank(i, k);
+      i = k;
+    } else if (c === "r" && (next === '"' || next === "#") && !/[A-Za-z0-9_]/.test(text[i - 1] ?? "")) {
+      let hashes = 0;
+      let k = i + 1;
+      while (text[k] === "#") {
+        hashes += 1;
+        k += 1;
+      }
+      if (text[k] !== '"') {
+        i += 1;
+        continue;
+      }
+      const close = `"${"#".repeat(hashes)}`;
+      const end = text.indexOf(close, k + 1);
+      const stop = end === -1 ? text.length : end;
+      blank(k + 1, stop);
+      i = stop + close.length;
+    } else if (c === '"') {
+      let k = i + 1;
+      while (k < text.length && text[k] !== '"') k += text[k] === "\\" ? 2 : 1;
+      blank(i + 1, k);
+      i = k + 1;
+    } else if (c === "'" && (text[i + 2] === "'" || (next === "\\" && /^'\\(.|x[0-9a-fA-F]{2}|u\{[0-9a-fA-F]+\})'/.test(text.slice(i, i + 12))))) {
+      // A character literal; a lifetime has no closing quote.
+      const end = text.indexOf("'", i + 2 + (next === "\\" ? 1 : 0));
+      blank(i + 1, end);
+      i = end + 1;
+    } else {
+      i += 1;
+    }
+  }
+  return out.join("");
+}
+
+/** The text before the first `#[cfg(test)]`, where this repository's unit tests begin. */
+const beforeTests = (text) => {
+  const at = text.search(/^\s*#\[cfg\((all\()?test/m);
+  return at === -1 ? text : text.slice(0, at);
+};
+
+/** The span of `fn name`'s body, by brace count from its first `{`, or null. */
+export function fnBody(text, name) {
+  const start = text.search(new RegExp(`\\bfn\\s+${name}\\b`));
+  if (start === -1) return null;
+  const open = text.indexOf("{", start);
+  if (open === -1) return null;
+  let depth = 0;
+  for (let i = open; i < text.length; i += 1) {
+    if (text[i] === "{") depth += 1;
+    else if (text[i] === "}") {
+      depth -= 1;
+      if (depth === 0) return [open, i];
+    }
+  }
+  return null;
+}
+
+/** The scans' minimum file counts, so a walk pointed at the wrong folder fails. */
+export const MIN_FILES = {
+  "crates/sill-core/src": 200,
+  "crates/sill-core/tests": 10,
+};
+
+/**
+ * Sites converted with their module, each `{ file, rule, count }`, `rule`
+ * one of `command` (a `Command::new`) or `thread` (a thread started outside
+ * the register). The count is exact.
+ */
+export const PENDING = [
+  { file: "crates/sill-core/src/actions/mod.rs", rule: "command", count: 5 },
+  { file: "crates/sill-core/src/ai/chat.rs", rule: "command", count: 1 },
+  { file: "crates/sill-core/src/ai/mcp/client.rs", rule: "command", count: 1 },
+  { file: "crates/sill-core/src/ai/oneshot.rs", rule: "command", count: 1 },
+  { file: "crates/sill-core/src/apps.rs", rule: "command", count: 2 },
+  { file: "crates/sill-core/src/bounded.rs", rule: "command", count: 5 },
+  { file: "crates/sill-core/src/dictation/engine.rs", rule: "command", count: 1 },
+  { file: "crates/sill-core/src/dictation/server.rs", rule: "command", count: 2 },
+  { file: "crates/sill-core/src/extension_install.rs", rule: "command", count: 1 },
+  { file: "crates/sill-core/src/exthost/mod.rs", rule: "command", count: 1 },
+  { file: "crates/sill-core/src/files.rs", rule: "command", count: 2 },
+  { file: "crates/sill-core/src/host.rs", rule: "command", count: 1 },
+  { file: "crates/sill-core/src/job.rs", rule: "command", count: 1 },
+  { file: "crates/sill-core/src/quicklinks/commands.rs", rule: "command", count: 1 },
+  { file: "crates/sill-core/src/settings_catalog.rs", rule: "command", count: 1 },
+  { file: "crates/sill-core/src/shell.rs", rule: "command", count: 1 },
+  { file: "crates/sill-core/src/store/install.rs", rule: "command", count: 3 },
+  { file: "crates/sill-core/src/suite/real_controls.rs", rule: "command", count: 1 },
+  { file: "crates/sill-core/src/suite/real_desktops.rs", rule: "command", count: 1 },
+  { file: "crates/sill-core/src/suite/real_dialog.rs", rule: "command", count: 1 },
+  { file: "crates/sill-core/src/suite/real_tabs.rs", rule: "command", count: 1 },
+  { file: "crates/sill-core/src/suite/real_terminals.rs", rule: "command", count: 2 },
+  { file: "crates/sill-core/src/system.rs", rule: "command", count: 1 },
+  { file: "crates/sill-core/src/terminals.rs", rule: "command", count: 1 },
+  { file: "crates/sill-core/src/tts/piper.rs", rule: "command", count: 1 },
+  { file: "crates/sill-core/tests/exthost.rs", rule: "command", count: 2 },
+  { file: "crates/sill-core/tests/mcp_bridge.rs", rule: "command", count: 2 },
+  { file: "crates/sill-core/tests/probes/probe_processes.rs", rule: "command", count: 2 },
+  { file: "crates/sill-core/src/ai/mcp/link.rs", rule: "thread", count: 1 },
+  { file: "crates/sill-core/src/apps_watch.rs", rule: "thread", count: 1 },
+  { file: "crates/sill-core/src/bounded.rs", rule: "thread", count: 2 },
+  { file: "crates/sill-core/src/catalog.rs", rule: "thread", count: 1 },
+  { file: "crates/sill-core/src/dictation/capture.rs", rule: "thread", count: 1 },
+  { file: "crates/sill-core/src/dictation/hotkey.rs", rule: "thread", count: 1 },
+  { file: "crates/sill-core/src/dictation/server.rs", rule: "thread", count: 2 },
+  { file: "crates/sill-core/src/dictation/service.rs", rule: "thread", count: 2 },
+  { file: "crates/sill-core/src/everything_ipc.rs", rule: "thread", count: 1 },
+  { file: "crates/sill-core/src/explorer.rs", rule: "thread", count: 2 },
+  { file: "crates/sill-core/src/files.rs", rule: "thread", count: 1 },
+  { file: "crates/sill-core/src/hooks.rs", rule: "thread", count: 2 },
+  { file: "crates/sill-core/src/hotkeys.rs", rule: "thread", count: 5 },
+  { file: "crates/sill-core/src/sleep.rs", rule: "thread", count: 1 },
+  { file: "crates/sill-core/src/snippets/expander.rs", rule: "thread", count: 3 },
+  { file: "crates/sill-core/src/state.rs", rule: "thread", count: 2 },
+  { file: "crates/sill-core/src/system.rs", rule: "thread", count: 1 },
+  { file: "crates/sill-core/src/tts/sapi.rs", rule: "thread", count: 1 },
+  { file: "crates/sill-core/src/windowing.rs", rule: "thread", count: 1 },
+];
+
+const START = /\bCommand::new\s*\(/g;
+const RENAMED = /\bprocess::(?:Command\s+as\b|\{[^}]*\bCommand\s+as\b)/g;
+const CREATE = /\bCreateProcess(?:W|A|AsUserW|WithLogonW|WithTokenW)\b/g;
+const SHELL = /\bShellExecute(?:Ex)?W\b/g;
+const THREAD = /\bthread::spawn\s*\(|\bthread::Builder\b/g;
+
+/**
+ * The start rules over the brain's and the app's files, given as `{ path, text }`.
+ *
+ * `launches` is `scripts/launches.json`: `createProcess` and `shellExecute`
+ * name the files allowed each call, with a count for the latter.
+ */
+export function startRules(files, launches, pending = PENDING) {
+  const found = [];
+  const createAllowed = new Set(launches.createProcess.map((one) => one.file));
+  const shellAllowed = new Map(launches.shellExecute.map((one) => [one.file, one.count]));
+  const pendingCount = (file, rule) => pending.find((one) => one.file === file && one.rule === rule)?.count;
+
+  for (const { path, text } of files) {
+    const body = code(text);
+
+    const allowedSpan = path === HELPER ? fnBody(body, "spawn_person") : null;
+    const starts = [...body.matchAll(START)].filter(
+      (hit) => !(allowedSpan && hit.index > allowedSpan[0] && hit.index < allowedSpan[1]),
+    );
+    const owed = pendingCount(path, "command");
+    if (owed !== undefined) {
+      if (starts.length !== owed) {
+        found.push(problem(path, null, `has ${starts.length} Command::new where the pending list says ${owed}; convert them to spawn_helper or spawn_person and lower the count`));
+      }
+    } else {
+      for (const hit of starts) {
+        found.push(problem(path, lineOf(text, hit.index), "starts a process with Command::new; use helper::spawn_helper for Sill's own helpers or helper::spawn_person for a launch, which share the spawn lock"));
+      }
+    }
+    for (const hit of body.matchAll(RENAMED)) {
+      found.push(problem(path, lineOf(text, hit.index), "renames Command on import, which hides it from this rule"));
+    }
+
+    if (!createAllowed.has(path)) {
+      for (const hit of body.matchAll(CREATE)) {
+        found.push(problem(path, lineOf(text, hit.index), `calls ${hit[0]} outside the files ${LAUNCHES} allows; a helper starts through helper::spawn_helper`));
+      }
+    }
+
+    const shells = [...body.matchAll(SHELL)];
+    const allowedShells = shellAllowed.get(path) ?? 0;
+    if (shells.length !== allowedShells) {
+      found.push(problem(path, shells[0] ? lineOf(text, shells[0].index) : null, `names ShellExecute ${shells.length} time(s) where ${LAUNCHES} allows ${allowedShells}`));
+    }
+
+    if (path.startsWith("crates/sill-core/src/") && path !== THREADS && !path.startsWith("crates/sill-core/src/suite/")) {
+      const threads = [...code(beforeTests(text)).matchAll(THREAD)];
+      const owedThreads = pendingCount(path, "thread");
+      if (owedThreads !== undefined) {
+        if (threads.length !== owedThreads) {
+          found.push(problem(path, null, `starts ${threads.length} thread(s) outside the register where the pending list says ${owedThreads}; move them to Threads::spawn and lower the count`));
+        }
+      } else {
+        for (const hit of threads) {
+          found.push(problem(path, lineOf(text, hit.index), "starts a thread outside the register; use core.threads.spawn so a quit knows it is running"));
+        }
+      }
+    }
+  }
+
+  const seen = new Set(files.map((one) => one.path));
+  for (const one of pending) {
+    if (!seen.has(one.file)) found.push(problem(THIS, null, `the pending list names ${one.file}, which is not there`));
+  }
+  return found;
+}
+
+/** The supervisor's starts: allowed only in the files `launches.json` lists for it. */
+export function supervisorRules(files, launches) {
+  const found = [];
+  const allowed = new Set(launches.supervisor.map((one) => one.file));
+  for (const { path, text } of files) {
+    if (allowed.has(path)) continue;
+    const body = code(text);
+    for (const hit of [...body.matchAll(START), ...body.matchAll(CREATE)]) {
+      found.push(problem(path, lineOf(text, hit.index), `starts a process outside the supervisor files ${LAUNCHES} lists`));
+    }
+  }
+  return found;
+}
+
+/** Every listed file exists, so a stale entry cannot allow a call nobody makes. */
+export function listedFiles(launches, exists) {
+  const found = [];
+  for (const group of ["createProcess", "shellExecute", "supervisor"]) {
+    for (const one of launches[group]) {
+      if (!exists(one.file)) found.push(problem(LAUNCHES, null, `${group} lists ${one.file}, which is not there`));
+      if (!one.reason) found.push(problem(LAUNCHES, null, `${group} lists ${one.file} with no reason`));
+    }
+  }
+  return found;
+}
+
+/** The rules over the real tree, and how many files each walk read. */
+export function coreProblems() {
+  const found = [];
+  const launches = JSON.parse(readText(LAUNCHES));
+  const brain = [...walk("crates/sill-core/src"), ...walk("crates/sill-core/tests")];
+  const app = [...walk("crates/sill-native/src"), ...walk("crates/sill-native/tests")];
+  const supervisor = [...walk("crates/sill-supervisor/src"), ...walk("crates/sill-supervisor/tests")];
+  const counts = {
+    "crates/sill-core/src": brain.filter((p) => p.startsWith("crates/sill-core/src/")).length,
+    "crates/sill-core/tests": brain.filter((p) => p.startsWith("crates/sill-core/tests/")).length,
+  };
+  for (const [dir, min] of Object.entries(MIN_FILES)) {
+    if (counts[dir] < min) found.push(problem(dir, null, `the walk read ${counts[dir]} files here, fewer than its committed ${min}`));
+  }
+  found.push(...startRules([...brain, ...app].map((path) => ({ path, text: readText(path) })), launches));
+  found.push(...supervisorRules(supervisor.map((path) => ({ path, text: readText(path) })), launches));
+  found.push(...listedFiles(launches, (path) => existsSync(join(root, path))));
+  counts["crates/sill-native"] = app.length;
+  counts["crates/sill-supervisor"] = supervisor.length;
+  return { problems: found, counts };
+}
+
+/** Each rule handed the fault it exists for, and a clean case it must pass. */
+export function selfTests() {
+  const failed = [];
+  let ran = 0;
+  const expect = (name, problems, want) => {
+    ran += 1;
+    if (want && problems.length === 0) failed.push(problem(THIS, null, `self-test "${name}" planted its fault and the rule found nothing`));
+    if (!want && problems.length !== 0) failed.push(problem(THIS, null, `self-test "${name}" is clean and the rule reported: ${problems.map((one) => one.what).join("; ")}`));
+  };
+  const launches = {
+    createProcess: [{ file: HELPER, reason: "x" }],
+    shellExecute: [{ file: "crates/sill-core/src/shell.rs", count: 1, reason: "x" }],
+    supervisor: [{ file: "crates/sill-supervisor/src/spawn.rs", reason: "x" }],
+  };
+  const person = "pub fn spawn_person() { let c = std::process::Command::new(p); }\n";
+  const rs = (path, text) => [{ path, text }];
+
+  expect("Command::new inside spawn_person", startRules(rs(HELPER, person), launches, []), false);
+  expect("std Command::new elsewhere", startRules(rs("crates/sill-core/src/x.rs", "fn f() { std::process::Command::new(\"a\"); }"), launches, []), true);
+  expect("tokio Command::new elsewhere", startRules(rs("crates/sill-core/src/x.rs", "fn f() { tokio::process::Command::new(\"a\"); }"), launches, []), true);
+  expect("Command::new in a test", startRules(rs("crates/sill-core/tests/x.rs", "#[test] fn t() { Command::new(\"a\"); }"), launches, []), true);
+  expect("Command::new in a cfg(test) module", startRules(rs("crates/sill-core/src/x.rs", "#[cfg(test)]\nmod tests { fn t() { Command::new(\"a\"); } }"), launches, []), true);
+  expect("Command::new in sill-native", startRules(rs("crates/sill-native/src/x.rs", "fn f() { Command::new(\"a\"); }"), launches, []), true);
+  expect("Command::new in a comment", startRules(rs("crates/sill-core/src/x.rs", "// Command::new(\"a\") was here\n"), launches, []), false);
+  expect("Command::new in a string", startRules(rs("crates/sill-core/src/x.rs", 'const S: &str = "Command::new(a)";\n'), launches, []), false);
+  expect("Command::new after a /* inside a line comment", startRules(rs("crates/sill-core/src/x.rs", "/// names `@esbuild/*` binaries\nfn f() { Command::new(a); }\n"), launches, []), true);
+  expect("Command::new after a quote character", startRules(rs("crates/sill-core/src/x.rs", "fn f() { let q = '\"'; Command::new(a); }\n"), launches, []), true);
+  expect("Command::new after a raw string", startRules(rs("crates/sill-core/src/x.rs", 'fn f() { let s = r#"a "quoted" b"#; Command::new(a); }\n'), launches, []), true);
+  expect("Command renamed on import", startRules(rs("crates/sill-core/src/x.rs", "use std::process::Command as Run;\n"), launches, []), true);
+  expect("Command renamed in a group", startRules(rs("crates/sill-core/src/x.rs", "use tokio::process::{Child, Command as Run};\n"), launches, []), true);
+  expect("CreateProcessW outside helper.rs", startRules(rs("crates/sill-core/src/x.rs", "unsafe { CreateProcessW(a) }"), launches, []), true);
+  expect("CreateProcessW in helper.rs", startRules(rs(HELPER, "unsafe { CreateProcessW(a) }"), launches, []), false);
+  expect("ShellExecuteExW one past the count", startRules(rs("crates/sill-core/src/shell.rs", "ShellExecuteExW(a); ShellExecuteExW(b);"), launches, []), true);
+  expect("ShellExecuteW in an unlisted file", startRules(rs("crates/sill-core/src/x.rs", "ShellExecuteW(a);"), launches, []), true);
+  expect("pending count kept", startRules(rs("crates/sill-core/src/x.rs", "Command::new(a); Command::new(b);"), launches, [{ file: "crates/sill-core/src/x.rs", rule: "command", count: 2 }]), false);
+  expect("pending count exceeded", startRules(rs("crates/sill-core/src/x.rs", "Command::new(a); Command::new(b);"), launches, [{ file: "crates/sill-core/src/x.rs", rule: "command", count: 1 }]), true);
+  expect("pending file gone", startRules([], launches, [{ file: "crates/sill-core/src/x.rs", rule: "command", count: 1 }]), true);
+  expect("thread::spawn outside the register", startRules(rs("crates/sill-core/src/x.rs", "fn f() { std::thread::spawn(|| {}); }"), launches, []), true);
+  expect("thread::Builder outside the register", startRules(rs("crates/sill-core/src/x.rs", "fn f() { std::thread::Builder::new(); }"), launches, []), true);
+  expect("thread::Builder in threads.rs", startRules(rs(THREADS, "fn f() { std::thread::Builder::new(); }"), launches, []), false);
+  expect("thread::spawn in a unit test", startRules(rs("crates/sill-core/src/x.rs", "fn f() {}\n#[cfg(test)]\nmod tests { fn t() { std::thread::spawn(|| {}); } }"), launches, []), false);
+  expect("supervisor start in an unlisted file", supervisorRules(rs("crates/sill-supervisor/src/x.rs", "CreateProcessW(a)"), launches), true);
+  expect("supervisor start in its listed file", supervisorRules(rs("crates/sill-supervisor/src/spawn.rs", "CreateProcessW(a)"), launches), false);
+  expect("a listed file that is gone", listedFiles(launches, () => false), true);
+  expect("a listed file with no reason", listedFiles({ ...launches, supervisor: [{ file: "a" }] }, () => true), true);
+
+  return { problems: failed, ran };
+}

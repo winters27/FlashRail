@@ -12,6 +12,7 @@ pub mod bindings;
 pub mod bounded;
 pub mod browsers;
 pub mod bundle;
+pub mod bus;
 pub mod calculator;
 pub mod capture;
 pub mod catalog;
@@ -21,6 +22,8 @@ pub mod commands;
 pub mod complete;
 pub mod content;
 pub mod controls;
+pub mod core;
+pub mod crash;
 pub mod dates;
 pub mod desktops;
 pub mod dialog;
@@ -36,6 +39,7 @@ pub mod files_ops;
 pub mod fonts;
 pub mod games;
 pub mod hello;
+pub mod helper;
 pub mod hooks;
 pub mod host;
 pub mod host_bridge;
@@ -53,6 +57,7 @@ pub mod lazy_windows;
 pub mod leavings;
 pub mod lnk;
 pub mod log;
+pub mod main_thread;
 pub mod media;
 pub mod navigation;
 pub mod notes;
@@ -61,8 +66,10 @@ pub mod ocr;
 pub mod outside;
 pub mod paths;
 pub mod placement;
+pub mod platform;
 pub mod preferences;
 pub mod preferences_transfer;
+pub mod presenter;
 pub mod previews;
 pub mod privacy;
 pub mod processes;
@@ -97,6 +104,7 @@ pub mod system_menu;
 pub mod taps;
 pub mod terminals;
 pub mod text;
+pub mod threads;
 pub mod timers;
 pub mod timing;
 pub mod tts;
@@ -1600,7 +1608,7 @@ pub(crate) fn capture_over(app: &AppHandle) {
     #[cfg(windows)]
     if let Ok(handle) = window.hwnd() {
         summon::force_foreground(windows::Win32::Foundation::HWND(
-            handle.0 as *mut core::ffi::c_void,
+            handle.0 as *mut ::core::ffi::c_void,
         ));
     }
 }

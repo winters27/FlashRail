@@ -1,0 +1,231 @@
+//! Every thread the brain starts, and the runtime its tasks run on, in one register.
+//!
+//! Quitting has to know what is still running. A thread started with
+//! `std::thread::spawn` and forgotten is a thread that may be halfway through
+//! writing a file when the process ends, and nothing could say so. So every
+//! thread the brain starts goes through [`Threads::spawn`], which records it,
+//! says whether it writes, and hands it a [`Stop`] to watch; and the runtime
+//! counts its own workers as they start and stop. [`Threads::stop_all`] then
+//! signals all of them, waits for each until one shared deadline, and reports
+//! who did not stop, which is the fact a shutdown log needs.
+//!
+//! A source rule keeps `std::thread::spawn` and `thread::Builder` out of the
+//! rest of the crate, so this register cannot be walked around.
+
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Instant;
+
+use tokio::runtime::{Handle, Runtime};
+
+/// The name every runtime worker carries, so a thread list says whose it is.
+pub const WORKER_NAME: &str = "sill-core-worker";
+
+/// Whether a thread writes anything a quit must not cut off halfway.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Writes {
+    Yes,
+    No,
+}
+
+/// A flag a thread watches to know it is being asked to stop.
+#[derive(Clone, Default)]
+pub struct Stop(Arc<Flag>);
+
+#[derive(Default)]
+struct Flag {
+    set: Mutex<bool>,
+    changed: Condvar,
+}
+
+impl Flag {
+    fn raise(&self) {
+        *self.set.lock().unwrap_or_else(|p| p.into_inner()) = true;
+        self.changed.notify_all();
+    }
+
+    fn is_set(&self) -> bool {
+        *self.set.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Waits until the flag is up or `deadline` passes. Returns whether it is up.
+    fn wait_until(&self, deadline: Instant) -> bool {
+        let mut set = self.set.lock().unwrap_or_else(|p| p.into_inner());
+        while !*set {
+            let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+                return false;
+            };
+            set = self
+                .changed
+                .wait_timeout(set, left)
+                .unwrap_or_else(|p| p.into_inner())
+                .0;
+        }
+        true
+    }
+}
+
+impl Stop {
+    /// Whether the thread has been asked to stop.
+    pub fn requested(&self) -> bool {
+        self.0.is_set()
+    }
+
+    /// Sleeps until asked to stop or until `deadline`. Returns whether it was asked.
+    pub fn wait_until(&self, deadline: Instant) -> bool {
+        self.0.wait_until(deadline)
+    }
+}
+
+struct Entry {
+    name: String,
+    writes: Writes,
+    stop: Stop,
+    /// Raised by the thread itself as its body returns or unwinds.
+    done: Stop,
+}
+
+/// What a stop left behind.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StopReport {
+    /// Threads that had not finished at the deadline, by name.
+    pub not_stopped: Vec<String>,
+    /// The writers among them: a quit that leaves one may leave a file half written.
+    pub writers_not_stopped: Vec<String>,
+    /// Runtime workers still alive after the runtime's own bounded stop.
+    pub workers_left: usize,
+}
+
+/// The register, and the runtime.
+pub struct Threads {
+    entries: Mutex<Vec<Entry>>,
+    stopping: AtomicBool,
+    runtime: Mutex<Option<Runtime>>,
+    handle: Handle,
+    workers: Arc<AtomicUsize>,
+}
+
+impl Threads {
+    /// Builds the runtime. Its workers park at once and cost nothing at rest.
+    ///
+    /// Multi-threaded with every driver and the default worker count, the
+    /// runtime the brain's tasks have always run on.
+    pub fn new() -> std::io::Result<Threads> {
+        let workers = Arc::new(AtomicUsize::new(0));
+        let started = workers.clone();
+        let stopped = workers.clone();
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .thread_name(WORKER_NAME)
+            .on_thread_start(move || {
+                started.fetch_add(1, Ordering::SeqCst);
+            })
+            .on_thread_stop(move || {
+                stopped.fetch_sub(1, Ordering::SeqCst);
+            })
+            .build()?;
+        let handle = runtime.handle().clone();
+        Ok(Threads {
+            entries: Mutex::new(Vec::new()),
+            stopping: AtomicBool::new(false),
+            runtime: Mutex::new(Some(runtime)),
+            handle,
+            workers,
+        })
+    }
+
+    /// The runtime's handle. After a stop, what is spawned on it never runs.
+    pub fn handle(&self) -> &Handle {
+        &self.handle
+    }
+
+    /// Runtime workers alive now.
+    pub fn workers(&self) -> usize {
+        self.workers.load(Ordering::SeqCst)
+    }
+
+    /// Starts a named thread and records it.
+    ///
+    /// The body is given the thread's [`Stop`]. A panic in it is caught and
+    /// logged and ends only that thread. Refused once a stop has begun, so
+    /// nothing starts while the process is quitting.
+    pub fn spawn<F>(&self, name: &str, writes: Writes, body: F) -> std::io::Result<()>
+    where
+        F: FnOnce(Stop) + Send + 'static,
+    {
+        let mut entries = self.entries.lock().unwrap_or_else(|p| p.into_inner());
+        if self.stopping.load(Ordering::SeqCst) {
+            return Err(std::io::Error::other(format!(
+                "the {name} thread was not started: Sill is stopping"
+            )));
+        }
+        let stop = Stop::default();
+        let done = Stop::default();
+        let (thread_stop, thread_done) = (stop.clone(), done.clone());
+        let thread_name = name.to_string();
+        std::thread::Builder::new()
+            .name(name.to_string())
+            .spawn(move || {
+                let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    body(thread_stop)
+                }));
+                if ran.is_err() {
+                    crate::say!("the {thread_name} thread panicked and has stopped");
+                }
+                thread_done.0.raise();
+            })?;
+        entries.push(Entry {
+            name: name.to_string(),
+            writes,
+            stop,
+            done,
+        });
+        Ok(())
+    }
+
+    /// The recorded threads that have not finished, with whether each writes.
+    pub fn live(&self) -> Vec<(String, Writes)> {
+        self.entries
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .filter(|e| !e.done.requested())
+            .map(|e| (e.name.clone(), e.writes))
+            .collect()
+    }
+
+    /// Asks every thread to stop, waits for each until `deadline`, then stops the runtime.
+    ///
+    /// The runtime gets whatever time is left of the same deadline. Its
+    /// `shutdown_timeout` says nothing about what it left running, so the
+    /// worker count is read afterwards and reported.
+    pub fn stop_all(&self, deadline: Instant) -> StopReport {
+        let entries = {
+            let mut entries = self.entries.lock().unwrap_or_else(|p| p.into_inner());
+            self.stopping.store(true, Ordering::SeqCst);
+            std::mem::take(&mut *entries)
+        };
+        for entry in &entries {
+            entry.stop.0.raise();
+        }
+        let mut report = StopReport::default();
+        for entry in &entries {
+            if !entry.done.wait_until(deadline) {
+                report.not_stopped.push(entry.name.clone());
+                if entry.writes == Writes::Yes {
+                    report.writers_not_stopped.push(entry.name.clone());
+                }
+            }
+        }
+        let runtime = self
+            .runtime
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take();
+        if let Some(runtime) = runtime {
+            runtime.shutdown_timeout(deadline.saturating_duration_since(Instant::now()));
+        }
+        report.workers_left = self.workers();
+        report
+    }
+}

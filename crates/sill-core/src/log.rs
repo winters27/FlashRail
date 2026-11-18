@@ -176,33 +176,70 @@ pub fn catch_panics() {
     let previous = std::panic::take_hook();
 
     std::panic::set_hook(Box::new(move |info| {
-        let said = info
-            .payload()
-            .downcast_ref::<&str>()
-            .map(|s| s.to_string())
-            .or_else(|| info.payload().downcast_ref::<String>().cloned())
-            .unwrap_or_else(|| "no message".to_string());
+        let panic = crate::crash::Panic::from_info(info);
 
-        let at = info
-            .location()
-            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
-            .unwrap_or_else(|| "an unknown place".to_string());
-
-        write(&format!("PANIC at {at}: {said}"));
+        write(&format!(
+            "PANIC on {} at {}: {}",
+            panic.thread, panic.at, panic.said
+        ));
 
         // Before `open` there is no crash path, which is every test and the
         // first instants of startup. The log line above is what those get.
         if let Some(path) = crash_path() {
-            record_crash(
-                &path,
-                &at,
-                &said,
-                &std::backtrace::Backtrace::force_capture(),
-            );
+            record_crash(&path, &panic, &std::backtrace::Backtrace::force_capture());
         }
 
         previous(info);
     }));
+}
+
+/// Writes one line, giving up if the log stays busy for `bound`.
+///
+/// For the panic hook: a panic inside [`write`] itself would otherwise wait
+/// forever on the lock its own thread holds. Returns whether the line was written.
+pub fn write_within(line: &str, bound: std::time::Duration) -> bool {
+    let Some(slot) = FILE.get() else {
+        return false;
+    };
+    let until = std::time::Instant::now() + bound;
+    loop {
+        match slot.try_lock() {
+            Ok(mut guard) => {
+                if let Some(file) = guard.as_mut() {
+                    let _ = writeln!(file, "{} {line}", stamp());
+                    let _ = file.flush();
+                }
+                return true;
+            }
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => {
+                if let Some(file) = poisoned.into_inner().as_mut() {
+                    let _ = writeln!(file, "{} {line}", stamp());
+                    let _ = file.flush();
+                }
+                return true;
+            }
+            Err(std::sync::TryLockError::WouldBlock) => {
+                if std::time::Instant::now() >= until {
+                    return false;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+    }
+}
+
+/// Flushes and closes the log, before the process ends itself.
+///
+/// The process ends by `TerminateProcess`, which runs no destructor, so
+/// anything still buffered is written here. Later lines are dropped.
+pub fn close() {
+    if let Some(slot) = FILE.get() {
+        let mut guard = slot.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(file) = guard.as_mut() {
+            let _ = file.flush();
+        }
+        *guard = None;
+    }
 }
 
 /**
@@ -219,7 +256,7 @@ is the file the export bundle carries.
 everybody whose crash we would like to see. The cost of forcing it is paid once
 per process, in the moment the process is already ending.
 */
-fn record_crash(path: &std::path::Path, at: &str, said: &str, trace: &std::backtrace::Backtrace) {
+fn record_crash(path: &std::path::Path, panic: &crate::crash::Panic, trace: &std::backtrace::Backtrace) {
     // Restarted rather than appended to once it is large. A crash file is read
     // from the top and the most recent crash is the one worth reading, so the
     // failure mode to avoid is a file so long nobody opens it.
@@ -237,9 +274,12 @@ fn record_crash(path: &std::path::Path, at: &str, said: &str, trace: &std::backt
 
     let _ = writeln!(
         file,
-        "--- Sill {} panicked at {} ---\n{at}\n{said}\n{trace}\n",
+        "--- Sill {} panicked at {} ---\n{}\nthread: {}\n{}\n{trace}\n",
         env!("CARGO_PKG_VERSION"),
         stamp(),
+        panic.at,
+        panic.thread,
+        panic.said,
     );
 }
 
@@ -470,6 +510,15 @@ mod tests {
         );
     }
 
+    /// A panic as the hook would read it, on a thread with a name.
+    fn panic_at(at: &str, said: &str) -> crate::crash::Panic {
+        crate::crash::Panic {
+            at: at.to_string(),
+            said: said.to_string(),
+            thread: "sill-test-thread".to_string(),
+        }
+    }
+
     /// A crash leaves a file of its own, with the stack the log line has not.
     #[test]
     fn a_crash_is_written_where_the_log_cannot_rotate_past_it() {
@@ -478,8 +527,7 @@ mod tests {
 
         record_crash(
             &path,
-            "src/somewhere.rs:12:9",
-            "the thing that went wrong",
+            &panic_at("src/somewhere.rs:12:9", "the thing that went wrong"),
             &std::backtrace::Backtrace::force_capture(),
         );
 
@@ -487,6 +535,10 @@ mod tests {
 
         assert!(written.contains("src/somewhere.rs:12:9"));
         assert!(written.contains("the thing that went wrong"));
+        assert!(
+            written.contains("thread: sill-test-thread"),
+            "the crash file does not say which thread panicked: {written}"
+        );
         assert!(
             written.contains("panicked at"),
             "the crash file does not say what it is: {written}"
@@ -500,8 +552,8 @@ mod tests {
         let path = dir.path().join("sill.crash.log");
         let trace = std::backtrace::Backtrace::force_capture();
 
-        record_crash(&path, "a.rs:1:1", "the first one", &trace);
-        record_crash(&path, "b.rs:2:2", "the second one", &trace);
+        record_crash(&path, &panic_at("a.rs:1:1", "the first one"), &trace);
+        record_crash(&path, &panic_at("b.rs:2:2", "the second one"), &trace);
 
         let written = std::fs::read_to_string(&path).unwrap_or_default();
 
@@ -523,8 +575,7 @@ mod tests {
 
         record_crash(
             &path,
-            "a.rs:1:1",
-            "the one after the file got long",
+            &panic_at("a.rs:1:1", "the one after the file got long"),
             &std::backtrace::Backtrace::force_capture(),
         );
 

@@ -229,6 +229,12 @@
       "path": "src-tauri/tauri.conf.json",
       "ends": "when the frozen front end goes",
       "reason": "a test holds HOMEPAGE to bundle.homepage while tauri.conf.json exists"
+    },
+    {
+      "file": "crates/sill-core/tests/core/paths.rs",
+      "path": "src-tauri/tauri.conf.json",
+      "ends": "when the frozen front end goes",
+      "reason": "two tests hold the identifier and the shipped resources to the frozen app's while tauri.conf.json exists"
     }
   ]
 }

@@ -1,0 +1,363 @@
+//! What the brain asks of whatever draws Sill: the [`Shell`].
+//!
+//! The brain never names a window or a toolkit. When it needs the launcher
+//! shown, hidden, resized or restyled, a dialog asked, or a job run on the UI
+//! thread, it calls one of these methods, and the presenter decides how. Every
+//! method may be called from any thread: one that needs the UI thread queues
+//! its work and returns, and none waits for the UI thread, so a worker and the
+//! UI can never wait on each other.
+//!
+//! [`FakeShell`] is the recording implementation the tests use. It is
+//! ordinary public code so every crate's tests can build a `Core` with it.
+
+use std::future::Future;
+use std::path::PathBuf;
+use std::pin::Pin;
+use std::sync::Mutex;
+use std::time::Instant;
+
+/// Why the launcher is being brought up.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Summon {
+    /// The summon key or the tray: show, or hide if shown and focused.
+    Toggle { pressed_at: Instant },
+    /// Show, whatever the state.
+    Show { pressed_at: Instant },
+    /// Show and run one command by id.
+    Run(String),
+    /// Show the window switcher.
+    Switcher,
+    /// Show the actions for these objects.
+    ActOn(Vec<crate::object::Object>),
+    /// Show the welcome page.
+    Welcome,
+}
+
+/// How the launcher goes away.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dismiss {
+    /// Hidden, and the window that was in front before it gets the focus back.
+    Restore,
+    /// Hidden because it lost the focus: the focus is already elsewhere.
+    Blur,
+}
+
+/// Sill's windows, by what they are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Window {
+    Launcher,
+    TrayMenu,
+    Settings,
+    Ask,
+    Markup,
+    Capture,
+    Pin,
+    Note,
+    Dictation,
+    Confetti,
+}
+
+/// The presenter cannot draw this window yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NotNative(pub Window);
+
+impl std::fmt::Display for NotNative {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the {:?} window is not drawn natively yet", self.0)
+    }
+}
+
+impl std::error::Error for NotNative {}
+
+/// The launcher's size in logical pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LauncherSize {
+    pub width: f64,
+    pub height: f64,
+}
+
+/// How Sill's windows look: the backdrop, its tint and the theme.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Look {
+    pub backdrop: crate::preferences::Backdrop,
+    pub tint_alpha: u8,
+    pub theme: crate::preferences::Theme,
+}
+
+/// A message dialog's tone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MessageKind {
+    Info,
+    Warning,
+    Error,
+}
+
+/// A message dialog's buttons.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MessageButtons {
+    Ok,
+    OkCancel,
+    YesNo,
+    /// An affirmative and a cancelling button with these labels.
+    OkCancelCustom(String, String),
+}
+
+/// A file type a picker offers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Filter {
+    pub name: String,
+    pub extensions: Vec<String>,
+}
+
+/// A question only a dialog can ask.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DialogRequest {
+    Message {
+        title: String,
+        text: String,
+        kind: MessageKind,
+        buttons: MessageButtons,
+    },
+    PickFiles {
+        title: String,
+        filters: Vec<Filter>,
+        multiple: bool,
+    },
+    PickFolders {
+        title: String,
+        multiple: bool,
+    },
+    SaveFile {
+        title: String,
+        file_name: Option<String>,
+        filters: Vec<Filter>,
+    },
+}
+
+/// What the person answered.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DialogAnswer {
+    /// A message dialog: whether the affirmative button was pressed.
+    Pressed(bool),
+    /// A picker: what was chosen, empty when cancelled.
+    Paths(Vec<PathBuf>),
+}
+
+/// A dialog's answer, arriving later.
+pub type DialogFuture = Pin<Box<dyn Future<Output = DialogAnswer> + Send + 'static>>;
+
+/// Work for the UI thread.
+pub type MainJob = Box<dyn FnOnce() + Send + 'static>;
+
+/// What the brain asks of the presenter. Every method may be called from any thread.
+pub trait Shell: Send + Sync {
+    fn summon(&self, request: Summon);
+    fn dismiss(&self, how: Dismiss);
+    fn visible(&self, window: Window) -> bool;
+    fn anything_visible(&self) -> bool;
+    /// The launcher's window handle, for monitor lookups and foreground checks.
+    fn launcher_hwnd(&self) -> Option<isize>;
+    /// Every window handle the presenter owns, so a picker never offers Sill itself.
+    fn own_windows(&self) -> Vec<isize>;
+    /// Applies the size, then re-centres on the launcher's monitor.
+    fn resize_launcher(&self, size: LauncherSize);
+    fn restyle(&self, look: Look);
+    /// Gives the launcher the keyboard back if it is shown, then releases the capture hold.
+    fn refocus_launcher(&self);
+    /// Shows the tray menu at a screen point.
+    fn tray_menu(&self, at: (i32, i32));
+    /// Whether [`Shell::open`] would draw `window`; asked before anything is done.
+    fn can_open(&self, window: Window) -> bool;
+    fn open(&self, window: Window, route: &str) -> Result<(), NotNative>;
+    fn dialog(&self, request: DialogRequest) -> DialogFuture;
+    /// Runs `job` on the UI thread, never inside the caller, even on the UI thread.
+    fn run_on_main(&self, job: MainJob);
+    fn exit(&self, code: i32);
+    fn restart(&self);
+}
+
+/// One call [`FakeShell`] saw.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Call {
+    Summon(Summon),
+    Dismiss(Dismiss),
+    Visible(Window),
+    AnythingVisible,
+    LauncherHwnd,
+    OwnWindows,
+    ResizeLauncher(LauncherSize),
+    Restyle(Look),
+    RefocusLauncher,
+    TrayMenu((i32, i32)),
+    CanOpen(Window),
+    Open(Window, String),
+    Dialog(DialogRequest),
+    RunOnMain,
+    Exit(i32),
+    Restart,
+}
+
+/// A [`Shell`] that records every call and answers from what it was told.
+#[derive(Default)]
+pub struct FakeShell {
+    calls: Mutex<Vec<Call>>,
+    visible: Mutex<Vec<Window>>,
+    native: Mutex<Vec<Window>>,
+    answers: Mutex<Vec<DialogAnswer>>,
+    jobs: Mutex<Vec<MainJob>>,
+}
+
+impl FakeShell {
+    /// Draws nothing natively and shows nothing.
+    pub fn new() -> FakeShell {
+        FakeShell::default()
+    }
+
+    /// Every call so far, in order.
+    pub fn calls(&self) -> Vec<Call> {
+        self.calls.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    /// Forgets the calls so far.
+    pub fn clear(&self) {
+        self.calls.lock().unwrap_or_else(|p| p.into_inner()).clear();
+    }
+
+    /// Says `window` is on screen from now on.
+    pub fn show(&self, window: Window) {
+        let mut visible = self.visible.lock().unwrap_or_else(|p| p.into_inner());
+        if !visible.contains(&window) {
+            visible.push(window);
+        }
+    }
+
+    pub fn hide(&self, window: Window) {
+        self.visible
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .retain(|w| *w != window);
+    }
+
+    /// Says `window` can be drawn natively from now on.
+    pub fn draws(&self, window: Window) {
+        self.native.lock().unwrap_or_else(|p| p.into_inner()).push(window);
+    }
+
+    /// Queues the answer the next dialog gets. Without one a dialog is cancelled.
+    pub fn answer(&self, answer: DialogAnswer) {
+        self.answers.lock().unwrap_or_else(|p| p.into_inner()).push(answer);
+    }
+
+    /// Runs the queued UI-thread jobs, in order, on the calling thread. Returns how many ran.
+    pub fn run_pending(&self) -> usize {
+        let jobs = std::mem::take(&mut *self.jobs.lock().unwrap_or_else(|p| p.into_inner()));
+        let count = jobs.len();
+        for job in jobs {
+            job();
+        }
+        count
+    }
+
+    fn record(&self, call: Call) {
+        self.calls.lock().unwrap_or_else(|p| p.into_inner()).push(call);
+    }
+}
+
+impl Shell for FakeShell {
+    fn summon(&self, request: Summon) {
+        self.record(Call::Summon(request));
+    }
+
+    fn dismiss(&self, how: Dismiss) {
+        self.record(Call::Dismiss(how));
+    }
+
+    fn visible(&self, window: Window) -> bool {
+        self.record(Call::Visible(window));
+        self.visible
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .contains(&window)
+    }
+
+    fn anything_visible(&self) -> bool {
+        self.record(Call::AnythingVisible);
+        !self.visible.lock().unwrap_or_else(|p| p.into_inner()).is_empty()
+    }
+
+    fn launcher_hwnd(&self) -> Option<isize> {
+        self.record(Call::LauncherHwnd);
+        None
+    }
+
+    fn own_windows(&self) -> Vec<isize> {
+        self.record(Call::OwnWindows);
+        Vec::new()
+    }
+
+    fn resize_launcher(&self, size: LauncherSize) {
+        self.record(Call::ResizeLauncher(size));
+    }
+
+    fn restyle(&self, look: Look) {
+        self.record(Call::Restyle(look));
+    }
+
+    fn refocus_launcher(&self) {
+        self.record(Call::RefocusLauncher);
+    }
+
+    fn tray_menu(&self, at: (i32, i32)) {
+        self.record(Call::TrayMenu(at));
+    }
+
+    fn can_open(&self, window: Window) -> bool {
+        self.record(Call::CanOpen(window));
+        self.native
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .contains(&window)
+    }
+
+    fn open(&self, window: Window, route: &str) -> Result<(), NotNative> {
+        self.record(Call::Open(window, route.to_string()));
+        let native = self
+            .native
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .contains(&window);
+        if native {
+            Ok(())
+        } else {
+            Err(NotNative(window))
+        }
+    }
+
+    fn dialog(&self, request: DialogRequest) -> DialogFuture {
+        let cancelled = match &request {
+            DialogRequest::Message { .. } => DialogAnswer::Pressed(false),
+            _ => DialogAnswer::Paths(Vec::new()),
+        };
+        self.record(Call::Dialog(request));
+        let mut answers = self.answers.lock().unwrap_or_else(|p| p.into_inner());
+        let answer = if answers.is_empty() {
+            cancelled
+        } else {
+            answers.remove(0)
+        };
+        Box::pin(async move { answer })
+    }
+
+    fn run_on_main(&self, job: MainJob) {
+        self.record(Call::RunOnMain);
+        self.jobs.lock().unwrap_or_else(|p| p.into_inner()).push(job);
+    }
+
+    fn exit(&self, code: i32) {
+        self.record(Call::Exit(code));
+    }
+
+    fn restart(&self) {
+        self.record(Call::Restart);
+    }
+}

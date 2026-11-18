@@ -37,6 +37,7 @@ mod probe_mcp_server;
 mod probe_media;
 mod probe_move_across_drives;
 mod probe_ocr;
+mod persisted_shapes;
 mod probe_patch;
 mod probe_persisted_shapes;
 mod probe_preview_cost;
