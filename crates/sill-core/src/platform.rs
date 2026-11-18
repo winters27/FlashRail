@@ -15,6 +15,9 @@
 //!
 //! So is the microphone: a test must never record the room.
 //! [`FakePlatform`] has microphones of its own, which hear what a test says.
+//!
+//! And the screen: a test must never photograph the person's desk.
+//! [`FakePlatform`]'s screen is a rectangle of one colour a test sets.
 
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::Mutex;
@@ -147,6 +150,26 @@ pub trait Platform: Send + Sync {
     /// Presses Ctrl+V into whatever has the keyboard. Answers whether the
     /// keystrokes were sent; nothing says whether the window took them.
     fn paste(&self) -> bool;
+
+    /// The rectangle every screen together covers, as left, top, width and
+    /// height in the screen's own pixels. It can start at a negative x and y.
+    fn virtual_screen(&self) -> (i32, i32, i32, i32);
+    /// A picture of a rectangle of the screen (left, top, width, height), in the screen's own pixels.
+    ///
+    /// Blocks while it reads, so it is called off the runtime's workers.
+    fn capture_region(
+        &self,
+        allowed: &crate::privacy::Allowed,
+        area: (i32, i32, i32, i32),
+    ) -> Result<crate::capture::Shot, String>;
+    /// A picture of one window, whole, even where something sits on top of
+    /// it; `fallback` is read from the screen when the window draws blank.
+    fn capture_window(
+        &self,
+        allowed: &crate::privacy::Allowed,
+        window: isize,
+        fallback: (i32, i32, i32, i32),
+    ) -> Result<crate::capture::Shot, String>;
 }
 
 /// Ends a [`Platform::record_microphone`] wait. Called once, from any thread.
@@ -182,6 +205,28 @@ pub enum PlatformCall {
     RecordMicrophone(Option<String>),
     /// Ctrl+V was pressed into whatever had the keyboard.
     Paste,
+    /// A rectangle of the screen was read: left, top, width, height.
+    CaptureRegion((i32, i32, i32, i32)),
+    /// One window was read, with the rectangle to fall back on.
+    CaptureWindow(isize, (i32, i32, i32, i32)),
+}
+
+/// What [`FakePlatform`]'s screen covers, and the one colour it shows everywhere.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FakeScreen {
+    /// Left, top, width and height; a width or height of 0 is no screen at all.
+    pub area: (i32, i32, i32, i32),
+    /// Blue, green, red and alpha, the order a picture of the screen holds them in.
+    pub bgra: [u8; 4],
+}
+
+impl Default for FakeScreen {
+    fn default() -> Self {
+        FakeScreen {
+            area: (0, 0, 0, 0),
+            bgra: [0, 0, 0, 255],
+        }
+    }
 }
 
 /// What [`FakePlatform`]'s microphones are and hear.
@@ -234,6 +279,7 @@ pub struct FakePlatform {
     /// Each clipboard wait in progress, by number: `true` is a change, `false` its end.
     watchers: Mutex<Vec<(u64, Sender<bool>)>>,
     microphone: Mutex<FakeMicrophone>,
+    screen: Mutex<FakeScreen>,
     /// Recordings in progress.
     recording: std::sync::atomic::AtomicUsize,
     events: Mutex<Option<Receiver<PlatformEvent>>>,
@@ -253,6 +299,7 @@ impl Default for FakePlatform {
             clipboard: Mutex::new(FakeClipboard::default()),
             watchers: Mutex::new(Vec::new()),
             microphone: Mutex::new(FakeMicrophone::default()),
+            screen: Mutex::new(FakeScreen::default()),
             recording: std::sync::atomic::AtomicUsize::new(0),
             events: Mutex::new(Some(events)),
             raise,
@@ -327,6 +374,24 @@ impl FakePlatform {
     /// How many recordings are in progress.
     pub fn recording(&self) -> usize {
         self.recording.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Sets what the screen covers and the colour every picture of it holds.
+    pub fn set_screen(&self, screen: FakeScreen) {
+        *self.screen.lock().unwrap_or_else(|p| p.into_inner()) = screen;
+    }
+
+    /// A picture of `width` by `height` in the screen's colour; none for an empty rectangle.
+    fn picture(&self, width: i32, height: i32) -> Result<crate::capture::Shot, String> {
+        if width <= 0 || height <= 0 {
+            return Err("that rectangle has no pixels".to_string());
+        }
+        let bgra = self.screen.lock().unwrap_or_else(|p| p.into_inner()).bgra;
+        Ok(crate::capture::Shot {
+            pixels: bgra.repeat((width * height) as usize),
+            width,
+            height,
+        })
     }
 
     fn change_clipboard(&self, text: Option<String>, html: Option<String>) {
@@ -543,5 +608,28 @@ impl Platform for FakePlatform {
     fn paste(&self) -> bool {
         self.record(PlatformCall::Paste);
         true
+    }
+
+    fn virtual_screen(&self) -> (i32, i32, i32, i32) {
+        self.screen.lock().unwrap_or_else(|p| p.into_inner()).area
+    }
+
+    fn capture_region(
+        &self,
+        _allowed: &crate::privacy::Allowed,
+        area: (i32, i32, i32, i32),
+    ) -> Result<crate::capture::Shot, String> {
+        self.record(PlatformCall::CaptureRegion(area));
+        self.picture(area.2, area.3)
+    }
+
+    fn capture_window(
+        &self,
+        _allowed: &crate::privacy::Allowed,
+        window: isize,
+        fallback: (i32, i32, i32, i32),
+    ) -> Result<crate::capture::Shot, String> {
+        self.record(PlatformCall::CaptureWindow(window, fallback));
+        self.picture(fallback.2, fallback.3)
     }
 }

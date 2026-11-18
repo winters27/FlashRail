@@ -159,10 +159,10 @@ pub fn dictation_settings(
 pub const REPORT: &str = "privacy";
 
 /// What that report says.
-pub fn report(app: &tauri::AppHandle, paused: bool) {
+pub fn report(core: &'static crate::core::Core, paused: bool) {
     if paused {
         crate::status::report(
-            crate::core::of(app),
+            core,
             REPORT,
             "Private mode is on. The clipboard history, dictation and screen \
              capture are all paused until it is switched off."
@@ -170,7 +170,7 @@ pub fn report(app: &tauri::AppHandle, paused: bool) {
             Some("general"),
         );
     } else {
-        crate::status::resolved(crate::core::of(app), REPORT);
+        crate::status::resolved(core, REPORT);
     }
 }
 

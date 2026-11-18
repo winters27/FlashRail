@@ -389,7 +389,7 @@ pub async fn run(app: &AppHandle, name: &str, args: &Value) -> Value {
         "list_windows" => list_windows(),
         "system_state" => system_state(app),
         "read_selection" => read_selection(app).await,
-        "read_screen" => read_screen(app, args).await,
+        "read_screen" => read_screen(crate::core::of(app), args).await,
         "what_can_be_done" => what_can_be_done(app, &text("target"), &text("kind")),
         "run_action" => {
             run_action(
@@ -479,12 +479,17 @@ file, and a second consent mechanism would be a second set of rules to keep
 in step. Nobody answering is a refusal, which is [`super::approval`]'s rule
 and the only safe direction for a question about access.
 */
-async fn ask(app: &AppHandle, title: &str, subject: &str, touches: &str) -> Option<Value> {
-    let pending = app.state::<super::approval::Pending>();
+pub async fn ask(
+    core: &'static crate::core::Core,
+    title: &str,
+    subject: &str,
+    touches: &str,
+) -> Option<Value> {
+    let pending = &core.approval;
     let id = pending.next_id();
 
     super::approval::raise(
-        crate::core::of(app),
+        core,
         super::approval::Asking {
             id: id.clone(),
             title: title.to_string(),
@@ -535,7 +540,9 @@ async fn permitted(
     let (path, how) = crate::reach::readable(path).map_err(|why| json!({ "error": why }))?;
 
     if how == crate::reach::Reading::IfAllowed {
-        if let Some(refused) = ask(app, title, &path.display().to_string(), touches).await {
+        if let Some(refused) =
+            ask(crate::core::of(app), title, &path.display().to_string(), touches).await
+        {
             return Err(refused);
         }
     }
@@ -652,7 +659,7 @@ async fn read_clipboard(app: &AppHandle, query: &str) -> Value {
     };
 
     if let Some(refused) = ask(
-        app,
+        crate::core::of(app),
         "Read the clipboard history",
         &subject,
         "reads what you have copied",
@@ -720,7 +727,7 @@ send.
 */
 async fn read_selection(app: &AppHandle) -> Value {
     if let Some(refused) = ask(
-        app,
+        crate::core::of(app),
         "Read the selection",
         "whatever is selected in front",
         "reads what you have selected",
@@ -759,8 +766,8 @@ to be gated it should have been this one: a selection is one thing somebody
 chose to highlight, and this is every pixel of every monitor put through OCR,
 including the window in front of Sill and whatever is open behind it.
 */
-async fn read_screen(app: &AppHandle, args: &Value) -> Value {
-    let screen = crate::capture::virtual_screen();
+pub async fn read_screen(core: &'static crate::core::Core, args: &Value) -> Value {
+    let screen = core.platform.virtual_screen();
     if screen.2 <= 0 || screen.3 <= 0 {
         return json!({ "error": "No screens were found." });
     }
@@ -781,14 +788,14 @@ async fn read_screen(app: &AppHandle, args: &Value) -> Value {
         "everything on your screens"
     };
 
-    if let Some(refused) = ask(app, "Read the screen", subject, "reads what is on screen").await {
+    if let Some(refused) = ask(core, "Read the screen", subject, "reads what is on screen").await {
         return refused;
     }
 
     let (left, top, width, height) = if choose {
         // The overlay hands back where to look; the reading below is still
         // this tool's own, under the same check as ever.
-        match crate::commands::system::choose_region(app, crate::commands::system::Purpose::Choose)
+        match crate::commands::system::choose_region(core, crate::commands::system::Purpose::Choose)
             .await
         {
             Ok(region) => (region.left, region.top, region.width, region.height),
@@ -802,12 +809,12 @@ async fn read_screen(app: &AppHandle, args: &Value) -> Value {
     // does, which is the point of there being one: private mode did not have
     // to be taught about this tool, and a tool added tomorrow cannot forget
     // it either.
-    let allowed = match crate::privacy::allow(&app.state::<crate::privacy::Privacy>()) {
+    let allowed = match crate::privacy::allow(&core.privacy) {
         Ok(allowed) => allowed,
         Err(why) => return json!({ "error": why }),
     };
 
-    let shot = match crate::capture::region(&allowed, left, top, width, height) {
+    let shot = match core.platform.capture_region(&allowed, (left, top, width, height)) {
         Ok(shot) => shot,
         Err(why) => return json!({ "error": format!("Could not look at the screen: {why}") }),
     };

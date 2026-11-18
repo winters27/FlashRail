@@ -91,21 +91,35 @@ pub(crate) fn dismiss(window: tauri::WebviewWindow) {
 }
 
 /// Puts the picking overlay over every screen.
-///
-/// Sized and placed in physical pixels, deliberately. The overlay has to line
-/// up with the screen exactly or the rectangle somebody drags is not the
-/// rectangle that gets copied, and logical pixels differ from physical ones by
-/// the display's scaling. On a desk with a 150% display and a 100% one there is
-/// no single scale that would work.
 #[tauri::command]
 pub(crate) async fn begin_capture(app: AppHandle) -> Result<(), String> {
+    put_overlay_up(crate::core::of(&app)).await
+}
+
+/// Freezes the screen and asks for the picking overlay over it.
+///
+/// The overlay covers the virtual screen in physical pixels, deliberately,
+/// and whatever draws it places it so: it has to line up with the screen
+/// exactly or the rectangle somebody drags is not the rectangle that gets
+/// copied, and logical pixels differ from physical ones by the display's
+/// scaling. On a desk with a 150% display and a 100% one there is no single
+/// scale that would work. The frozen picture says where it starts.
+///
+/// A presenter that cannot draw the overlay is asked before the screen is
+/// read and before the launcher is held, so nothing is taken or held for an
+/// overlay that will not appear.
+pub async fn put_overlay_up(core: &'static crate::core::Core) -> Result<(), String> {
     // Refused here as well as at the picture, which is not the same check
     // twice. The overlay is a full-screen thing somebody drags a rectangle
     // across, and putting it up in order to say no at the end of it would be
     // a worse way of saying the same word.
-    let allowed = crate::privacy::allow(&app.state::<crate::privacy::Privacy>())?;
+    let allowed = crate::privacy::allow(&core.privacy)?;
 
-    let (left, top, width, height) = crate::capture::virtual_screen();
+    if !core.shell.can_open(crate::presenter::Window::Capture) {
+        return Err(crate::presenter::NotNative(crate::presenter::Window::Capture).to_string());
+    }
+
+    let (left, top, width, height) = core.platform.virtual_screen();
     if width <= 0 || height <= 0 {
         return Err("no screens were found".to_string());
     }
@@ -120,12 +134,14 @@ pub(crate) async fn begin_capture(app: AppHandle) -> Result<(), String> {
      * rather than read again, so what is dragged over is what is copied and
      * nothing of the overlay can be in it.
      */
+    let platform = core.platform.clone();
     let shot = tokio::task::spawn_blocking(move || {
-        crate::capture::region(&allowed, left, top, width, height)
+        platform.capture_region(&allowed, (left, top, width, height))
     })
     .await
     .map_err(|err| format!("the capture failed: {err}"))??;
-    *app.state::<Frozen>()
+    *core
+        .frozen
         .0
         .lock()
         .map_err(|_| "frozen screen slot poisoned".to_string())? = Some(FrozenScreen {
@@ -134,58 +150,32 @@ pub(crate) async fn begin_capture(app: AppHandle) -> Result<(), String> {
         top,
     });
 
-    // Built on the first capture rather than declared, so an overlay nobody
-    // uses this session costs nothing.
-    let window = crate::lazy_windows::ensure(&app, "capture")?;
-
     // The launcher stays where it is, and in the picture if that is what
     // somebody is after; a screenshot of Sill is a screenshot like any other.
     // The overlay is about to take the keyboard, which would otherwise read
-    // as clicking away.
-    crate::keep_main_through_capture(crate::core::of(&app));
+    // as clicking away, so the hold is taken before it is asked for.
+    crate::keep_main_through_capture(core);
 
-    window
-        .set_position(tauri::PhysicalPosition::new(left, top))
-        .map_err(|err| format!("could not place the overlay: {err}"))?;
-    window
-        .set_size(tauri::PhysicalSize::new(width as u32, height as u32))
-        .map_err(|err| format!("could not size the overlay: {err}"))?;
-
-    /*
-     * Woken before it is shown, and this line is not optional.
-     *
-     * A hidden window's renderer is made invisible twenty seconds after it
-     * hides (`sleep.rs`), and a renderer made invisible does not paint and
-     * does not take input. Showing this window without undoing that put an
-     * always-on-top, transparent, virtual-screen-sized window over both
-     * screens with nothing behind it: the pointer moved, sound played, and
-     * nothing could be clicked or typed, including the Escape that closes
-     * the overlay, because there was no page to receive it. The first
-     * capture of a session worked, because the window was new; the second,
-     * twenty seconds or more after the first, took the machine.
-     */
-    crate::sleep::wake(&window);
-    window
-        .show()
-        .map_err(|err| format!("could not show the overlay: {err}"))?;
-
-    // Focus, because the overlay reads Escape and the mouse. It is the one
-    // window here that genuinely wants the keyboard.
-    let _ = window.set_focus();
-    #[cfg(windows)]
-    if let Ok(handle) = window.hwnd() {
-        let took = crate::summon::force_foreground(windows::Win32::Foundation::HWND(
-            handle.0 as *mut core::ffi::c_void,
-        ));
-
-        // The verdict used to be thrown away here, so a screenshot key blocked
-        // by an elevated window in front did nothing and said nothing, while
-        // the summon key in the same moment explained itself. Same rule, same
-        // report.
-        crate::summon::report_capture_focus(crate::core::of(&app), took);
+    if let Err(refused) = core.shell.open(crate::presenter::Window::Capture, "capture") {
+        forget_frozen(core);
+        core.launcher.release_capture();
+        return Err(refused.to_string());
     }
 
     Ok(())
+}
+
+/// The overlay or the editor is up, and `took_focus` says whether it got the keyboard.
+///
+/// Both want the keyboard: the overlay reads Escape and the mouse. A
+/// screenshot key blocked by an elevated window in front used to do nothing
+/// and say nothing, while the summon key in the same moment explained
+/// itself; this is the same rule and the same report.
+pub fn overlay_shown(core: &'static crate::core::Core, took_focus: bool) {
+    #[cfg(windows)]
+    crate::summon::report_capture_focus(core, took_focus);
+    #[cfg(not(windows))]
+    let _ = (core, took_focus);
 }
 
 /// The windows the picker can offer, topmost first.
@@ -239,8 +229,8 @@ pub struct CaptureTarget {
 ///
 /// Held only while the overlay is up: 33 MB across two displays is fine for
 /// the seconds somebody spends choosing and not fine at rest, so every way
-/// the overlay comes down drops it (`take_overlay_down`, `cancel_capture`).
-pub(crate) struct FrozenScreen {
+/// the overlay comes down drops it (`take_overlay_down`, `cancel_overlay`).
+pub struct FrozenScreen {
     pub shot: crate::capture::Shot,
     /// Where the picture's first pixel is on the screen. The virtual screen
     /// can start at a negative x and y.
@@ -249,48 +239,39 @@ pub(crate) struct FrozenScreen {
 }
 
 #[derive(Default)]
-pub(crate) struct Frozen(pub std::sync::Mutex<Option<FrozenScreen>>);
+pub struct Frozen(pub std::sync::Mutex<Option<FrozenScreen>>);
 
-fn forget_frozen(app: &AppHandle) -> Option<FrozenScreen> {
-    app.try_state::<Frozen>()
-        .and_then(|frozen| frozen.0.lock().ok().and_then(|mut held| held.take()))
+/// Drops the frozen screen, handing back what was held.
+pub fn forget_frozen(core: &'static crate::core::Core) -> Option<FrozenScreen> {
+    core.frozen.0.lock().ok().and_then(|mut held| held.take())
 }
 
-/// The frozen screen, for the overlay to show behind the selection.
+/// The frozen screen as a PNG, for the overlay to show behind the selection.
 ///
-/// Served on its own scheme to the capture window and nobody else: the
-/// launcher, settings and every other page have no business reading the
-/// screen, and the label is the one thing here a page cannot choose.
-pub(crate) fn serve_frozen(app: &AppHandle, asker: &str) -> tauri::http::Response<Vec<u8>> {
-    let refuse = |status: u16| {
-        tauri::http::Response::builder()
-            .status(status)
-            .body(Vec::new())
-            .expect("a bodiless response builds")
-    };
-
-    if asker != "capture" {
-        return refuse(403);
+/// For the capture overlay and nobody else: the launcher, settings and every
+/// other window have no business reading the screen, and which window is
+/// asking is the one thing here a page cannot choose. A refusal is the status
+/// a web page would be answered with: 403 for any other window, 404 with no
+/// screen held, 500 for a picture that would not encode.
+pub fn serve_frozen(
+    core: &'static crate::core::Core,
+    asker: crate::presenter::Window,
+) -> Result<Vec<u8>, u16> {
+    if asker != crate::presenter::Window::Capture {
+        return Err(403);
     }
 
-    let png = app
-        .try_state::<Frozen>()
-        .and_then(|frozen| {
-            frozen
-                .0
-                .lock()
-                .ok()
-                .and_then(|held| held.as_ref().map(|it| it.shot.to_png_for_showing()))
-        });
+    let png = core
+        .frozen
+        .0
+        .lock()
+        .ok()
+        .and_then(|held| held.as_ref().map(|it| it.shot.to_png_for_showing()));
 
     match png {
-        Some(Ok(png)) => tauri::http::Response::builder()
-            .header("Content-Type", "image/png")
-            .header("Cache-Control", "no-store")
-            .body(png)
-            .expect("a response with a body builds"),
-        Some(Err(_)) => refuse(500),
-        None => refuse(404),
+        Some(Ok(png)) => Ok(png),
+        Some(Err(_)) => Err(500),
+        None => Err(404),
     }
 }
 
@@ -302,28 +283,33 @@ pub(crate) fn serve_frozen(app: &AppHandle, asker: &str) -> tauri::http::Respons
 /// runs past it. Measured: the selection box and its size readout still on
 /// screen 140 ms after the mouse came up, gone by 200 ms, so a picture taken
 /// at 120 ms carried the box's 1px edge and a fifth-strength dimming.
-/// The overlay is built with that fade turned off (`capture::without_fade`),
-/// and the wait is for the compositor rather than for a guess.
-async fn take_overlay_down(app: &AppHandle) {
-    forget_frozen(app);
-    crate::lazy_windows::hide(app, "capture");
-    crate::capture_over(crate::core::of(app));
+/// The overlay is drawn with that fade turned off (`capture::without_fade`),
+/// and the wait is for the compositor rather than for a guess: the presenter
+/// answers once the screen no longer shows it (`capture::off_screen`).
+pub async fn take_overlay_down(core: &'static crate::core::Core) {
+    forget_frozen(core);
+    let gone = core.shell.put_away(crate::presenter::Window::Capture);
+    crate::capture_over(core);
+    gone.await;
+}
 
-    let Some(handle) = app
-        .get_webview_window("capture")
-        .and_then(|window| window.hwnd().ok())
-        .map(|handle| handle.0 as isize)
-    else {
-        return;
-    };
-
-    let _ = tokio::task::spawn_blocking(move || crate::capture::off_screen(handle)).await;
+/// Takes the overlay away without capturing anything.
+///
+/// Whoever was waiting for a choice hears that there will not be one:
+/// dropping their sender is what their receiver reads as cancelled. Nothing
+/// is read afterwards, so nothing waits for the screen to clear.
+pub fn cancel_overlay(core: &'static crate::core::Core) {
+    forget_choice(core);
+    forget_frozen(core);
+    drop(core.shell.put_away(crate::presenter::Window::Capture));
+    crate::capture_over(core);
 }
 
 /// Copies one window, whole, even where something is sitting on top of it.
 #[tauri::command]
 pub(crate) async fn capture_window(app: AppHandle, id: isize) -> Result<String, String> {
-    take_overlay_down(&app).await;
+    let core = crate::core::of(&app);
+    take_overlay_down(core).await;
 
     // Read again rather than trusting what the overlay was told: a handle can
     // be reused by a different window after the first one closes, and the one
@@ -340,9 +326,10 @@ pub(crate) async fn capture_window(app: AppHandle, id: isize) -> Result<String, 
     // thing that can say yes. `Allowed` cannot be made anywhere else, so this
     // line is not a check somebody remembered to write: without it the call
     // below does not compile.
-    let allowed = crate::privacy::allow(&app.state::<crate::privacy::Privacy>())?;
+    let allowed = crate::privacy::allow(&core.privacy)?;
 
-    let shot = tokio::task::spawn_blocking(move || crate::capture::window(&allowed, id, rect))
+    let platform = core.platform.clone();
+    let shot = tokio::task::spawn_blocking(move || platform.capture_window(&allowed, id, rect))
         .await
         .map_err(|err| format!("the capture failed: {err}"))??;
 
@@ -360,7 +347,8 @@ pub(crate) async fn capture_window(app: AppHandle, id: isize) -> Result<String, 
 /// Copies one whole display.
 #[tauri::command]
 pub(crate) async fn capture_display(app: AppHandle, index: usize) -> Result<String, String> {
-    take_overlay_down(&app).await;
+    let core = crate::core::of(&app);
+    take_overlay_down(core).await;
 
     let screen = crate::windowing::monitors()
         .into_iter()
@@ -368,9 +356,10 @@ pub(crate) async fn capture_display(app: AppHandle, index: usize) -> Result<Stri
         .ok_or_else(|| "there is no display with that number".to_string())?;
 
     let rect = screen.full;
-    let allowed = crate::privacy::allow(&app.state::<crate::privacy::Privacy>())?;
+    let allowed = crate::privacy::allow(&core.privacy)?;
+    let platform = core.platform.clone();
     let shot = tokio::task::spawn_blocking(move || {
-        crate::capture::region(&allowed, rect.x, rect.y, rect.width, rect.height)
+        platform.capture_region(&allowed, (rect.x, rect.y, rect.width, rect.height))
     })
     .await
     .map_err(|err| format!("the capture failed: {err}"))??;
@@ -384,13 +373,7 @@ pub(crate) async fn capture_display(app: AppHandle, index: usize) -> Result<Stri
 /// Takes the overlay away without capturing anything.
 #[tauri::command]
 pub(crate) async fn cancel_capture(app: AppHandle) -> Result<(), String> {
-    // Whoever was waiting for a choice hears that there will not be one:
-    // dropping their sender is what their receiver reads as cancelled.
-    forget_choice(&app);
-    forget_frozen(&app);
-    crate::lazy_windows::hide(&app, "capture");
-    crate::capture_over(crate::core::of(&app));
-
+    cancel_overlay(crate::core::of(&app));
     Ok(())
 }
 
@@ -427,26 +410,30 @@ pub struct Region {
 /// replaces the first, whose receiver then reads the dropped sender as a
 /// cancellation rather than waiting on a choice nobody can make any more.
 #[derive(Default)]
-pub(crate) struct Choosing(
+pub struct Choosing(
     pub std::sync::Mutex<Option<(Purpose, tokio::sync::oneshot::Sender<Region>)>>,
 );
 
 /// How long a choice is waited for before the overlay is taken down.
 const CHOOSE_PATIENCE: std::time::Duration = std::time::Duration::from_secs(60);
 
-fn forget_choice(app: &AppHandle) {
-    if let Some(choosing) = app.try_state::<Choosing>() {
-        if let Ok(mut held) = choosing.0.lock() {
-            *held = None;
-        }
+/// Lets go of whoever was waiting for a choice, who then reads it as cancelled.
+pub fn forget_choice(core: &'static crate::core::Core) {
+    if let Ok(mut held) = core.choosing.0.lock() {
+        *held = None;
     }
+}
+
+/// Which purpose the overlay is up for right now.
+#[tauri::command]
+pub(crate) fn capture_purpose(app: AppHandle) -> Purpose {
+    overlay_purpose(crate::core::of(&app))
 }
 
 /// Which purpose the overlay is up for right now. Copying, unless somebody
 /// is waiting for a choice.
-#[tauri::command]
-pub(crate) fn capture_purpose(choosing: State<'_, Choosing>) -> Purpose {
-    choosing
+pub fn overlay_purpose(core: &'static crate::core::Core) -> Purpose {
+    core.choosing
         .0
         .lock()
         .ok()
@@ -455,9 +442,6 @@ pub(crate) fn capture_purpose(choosing: State<'_, Choosing>) -> Purpose {
 }
 
 /// The overlay handing a rectangle back to whoever asked for one.
-///
-/// Hidden first and then waited on, exactly as `capture_area` does: the asker
-/// is about to read the screen, and the overlay is a window like any other.
 #[tauri::command]
 pub(crate) async fn chose_area(
     app: AppHandle,
@@ -466,48 +450,58 @@ pub(crate) async fn chose_area(
     width: i32,
     height: i32,
 ) -> Result<(), String> {
-    take_overlay_down(&app).await;
-
-    let waiting = {
-        let choosing = app.state::<Choosing>();
-        let mut held = choosing
-            .0
-            .lock()
-            .map_err(|_| "choosing slot poisoned".to_string())?;
-        held.take()
-    };
-
-    let nobody = || "nobody was waiting for a choice".to_string();
-    let (_, sender) = waiting.ok_or_else(nobody)?;
-    sender
-        .send(Region {
+    hand_back(
+        crate::core::of(&app),
+        Region {
             left,
             top,
             width,
             height,
-        })
-        .map_err(|_| nobody())
+        },
+    )
+    .await
+}
+
+/// Hands the chosen rectangle to whoever asked for one.
+///
+/// The overlay is taken down and waited on first, exactly as `capture_area`
+/// does: the asker is about to read the screen, and the overlay is a window
+/// like any other.
+pub async fn hand_back(core: &'static crate::core::Core, region: Region) -> Result<(), String> {
+    take_overlay_down(core).await;
+
+    let waiting = core
+        .choosing
+        .0
+        .lock()
+        .map_err(|_| "choosing slot poisoned".to_string())?
+        .take();
+
+    let nobody = || "nobody was waiting for a choice".to_string();
+    let (_, sender) = waiting.ok_or_else(nobody)?;
+    sender.send(region).map_err(|_| nobody())
 }
 
 /// Puts the overlay up for a purpose and waits for the rectangle.
 ///
 /// Whoever calls this is somebody about to read the screen, so what comes
 /// back is where to read, never a picture: the reading is theirs to take
-/// under their own privacy check.
-pub(crate) async fn choose_region(app: &AppHandle, purpose: Purpose) -> Result<Region, String> {
+/// under their own privacy check. A minute without a choice takes the overlay
+/// down as cancelling does, the launcher's hold with it.
+pub async fn choose_region(
+    core: &'static crate::core::Core,
+    purpose: Purpose,
+) -> Result<Region, String> {
     let (sender, receiver) = tokio::sync::oneshot::channel();
 
-    {
-        let choosing = app.state::<Choosing>();
-        let mut held = choosing
-            .0
-            .lock()
-            .map_err(|_| "choosing slot poisoned".to_string())?;
-        *held = Some((purpose, sender));
-    }
+    *core
+        .choosing
+        .0
+        .lock()
+        .map_err(|_| "choosing slot poisoned".to_string())? = Some((purpose, sender));
 
-    if let Err(why) = begin_capture(app.clone()).await {
-        forget_choice(app);
+    if let Err(why) = put_overlay_up(core).await {
+        forget_choice(core);
         return Err(why);
     }
 
@@ -515,9 +509,7 @@ pub(crate) async fn choose_region(app: &AppHandle, purpose: Purpose) -> Result<R
         Ok(Ok(region)) => Ok(region),
         Ok(Err(_)) => Err("nothing was chosen".to_string()),
         Err(_) => {
-            forget_choice(app);
-            forget_frozen(app);
-            crate::lazy_windows::hide(app, "capture");
+            cancel_overlay(core);
             Err("nothing was chosen within a minute".to_string())
         }
     }
@@ -583,20 +575,22 @@ pub(crate) async fn capture_area(
     width: i32,
     height: i32,
 ) -> Result<String, String> {
-    let frozen = forget_frozen(&app);
-    take_overlay_down(&app).await;
+    let core = crate::core::of(&app);
+    let frozen = forget_frozen(core);
+    take_overlay_down(core).await;
 
     // Asked again at the picture, as every capture does: privacy can have
     // been turned on while somebody was choosing.
-    let allowed = crate::privacy::allow(&app.state::<crate::privacy::Privacy>())?;
+    let allowed = crate::privacy::allow(&core.privacy)?;
 
     // From the frozen screen, which is what was on show. Reading the screen
     // is only for an overlay that somehow came up without one.
     let cut = frozen.and_then(|it| it.shot.crop(left - it.left, top - it.top, width, height));
+    let platform = core.platform.clone();
     let shot = match cut {
         Some(shot) => shot,
         None => tokio::task::spawn_blocking(move || {
-            crate::capture::region(&allowed, left, top, width, height)
+            platform.capture_region(&allowed, (left, top, width, height))
         })
         .await
         .map_err(|err| format!("the capture failed: {err}"))??,
@@ -613,11 +607,13 @@ pub(crate) async fn capture_area(
 pub(crate) async fn capture_screen(app: AppHandle) -> Result<String, String> {
     // Nothing is hidden first. If the launcher is up, it is part of the
     // screen being copied, which is what "every screen" means.
-    let (left, top, width, height) = crate::capture::virtual_screen();
+    let core = crate::core::of(&app);
+    let (left, top, width, height) = core.platform.virtual_screen();
 
-    let allowed = crate::privacy::allow(&app.state::<crate::privacy::Privacy>())?;
+    let allowed = crate::privacy::allow(&core.privacy)?;
+    let platform = core.platform.clone();
     let shot = tokio::task::spawn_blocking(move || {
-        crate::capture::region(&allowed, left, top, width, height)
+        platform.capture_region(&allowed, (left, top, width, height))
     })
     .await
     .map_err(|err| format!("the capture failed: {err}"))??;
@@ -1041,7 +1037,7 @@ pub(crate) async fn save_markup(app: AppHandle, png: String) -> Result<Option<St
 pub(crate) async fn upload_markup(app: AppHandle, png: String) -> Result<String, String> {
     use crate::upload::Target;
 
-    crate::privacy::allow(&app.state::<crate::privacy::Privacy>())?;
+    crate::privacy::allow(&crate::core::of(&app).privacy)?;
 
     let settings = {
         let prefs = app.state::<crate::state::PrefsState>();

@@ -146,6 +146,11 @@ pub enum DialogAnswer {
 /// A dialog's answer, arriving later.
 pub type DialogFuture = Pin<Box<dyn Future<Output = DialogAnswer> + Send + 'static>>;
 
+/// The presenter's word that a window is off the screen, arriving later.
+///
+/// Dropping it does not stop the window going away; it only stops waiting.
+pub type PutAway = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
+
 /// Work for the UI thread.
 pub type MainJob = Box<dyn FnOnce() + Send + 'static>;
 
@@ -168,7 +173,13 @@ pub trait Shell: Send + Sync {
     fn tray_menu(&self, at: (i32, i32));
     /// Whether [`Shell::open`] would draw `window`; asked before anything is done.
     fn can_open(&self, window: Window) -> bool;
+    /// Shows `window` at `route`, building it when it is not open. A window
+    /// already open is given the route again, so it reads what it shows afresh.
     fn open(&self, window: Window, route: &str) -> Result<(), NotNative>;
+    /// Takes `window` off the screen, kept for its next open. The answer
+    /// arrives once the screen no longer shows it, for a caller about to read
+    /// the screen; a window that is not open is answered at once.
+    fn put_away(&self, window: Window) -> PutAway;
     fn dialog(&self, request: DialogRequest) -> DialogFuture;
     /// Runs `job` on the UI thread, never inside the caller, even on the UI thread.
     fn run_on_main(&self, job: MainJob);
@@ -191,6 +202,7 @@ pub enum Call {
     TrayMenu((i32, i32)),
     CanOpen(Window),
     Open(Window, String),
+    PutAway(Window),
     Dialog(DialogRequest),
     RunOnMain,
     Exit(i32),
@@ -339,6 +351,12 @@ impl Shell for FakeShell {
         } else {
             Err(NotNative(window))
         }
+    }
+
+    fn put_away(&self, window: Window) -> PutAway {
+        self.record(Call::PutAway(window));
+        self.hide(window);
+        Box::pin(std::future::ready(()))
     }
 
     fn dialog(&self, request: DialogRequest) -> DialogFuture {

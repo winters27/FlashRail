@@ -2,3 +2,4 @@
 
 pub mod diagnostics;
 pub mod extension_updates;
+pub mod system;

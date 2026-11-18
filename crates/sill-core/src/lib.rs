@@ -1458,19 +1458,6 @@ fn manage_before_windows(app: &tauri::App) {
     // opened.
     log::set_level(log_level(prefs.general.detailed_log));
 
-    /*
-     * Private mode, before any window exists and therefore before any capture
-     * command can be reached.
-     *
-     * Windows are created before the setup hook runs, so a mirror pointed at
-     * the preferences later would leave a window in which Sill was in private
-     * mode and photographing the screen anyway. The same reasoning as the
-     * emoji corpus below.
-     */
-    let privacy = privacy::Privacy::default();
-    privacy.set(prefs.privacy.paused);
-    app.manage(privacy);
-
     app.manage(PrefsState {
         inner: Arc::new(tokio::sync::Mutex::new(prefs)),
         path: Arc::new(prefs_path),

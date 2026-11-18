@@ -179,9 +179,8 @@ pub(crate) async fn set_preferences(
      * place either struct is built from preferences, so this apply and the one
      * at startup cannot honour it differently.
      */
-    app.state::<crate::privacy::Privacy>()
-        .set(prefs.privacy.paused);
-    crate::privacy::report(&app, prefs.privacy.paused);
+    crate::core::of(&app).privacy.set(prefs.privacy.paused);
+    crate::privacy::report(crate::core::of(&app), prefs.privacy.paused);
 
     if let Some(history) = app.try_state::<clipboard::monitor::Clipboard>() {
         history.set_rules(crate::privacy::clipboard_rules(&prefs));

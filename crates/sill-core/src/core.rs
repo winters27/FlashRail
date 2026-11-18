@@ -115,6 +115,12 @@ pub struct Core {
     pub placement: crate::placement::Placement,
     /// What the dictation panel shows, for a panel drawn after it was told.
     pub dictation_panel: crate::dictation::panel::PanelState,
+    /// Whether private mode is on, asked in front of every picture of the screen.
+    pub privacy: crate::privacy::Privacy,
+    /// The screen as it was when a capture began, held while the overlay is up.
+    pub frozen: crate::commands::system::Frozen,
+    /// Whoever is waiting for the capture overlay to hand a rectangle back.
+    pub choosing: crate::commands::system::Choosing,
     /// Set once by the app at start; absent where no supervisor runs.
     session_job: OnceLock<SessionJob>,
     started: AtomicBool,
@@ -175,6 +181,12 @@ impl Core {
         if let Ok(read) = prefs.inner.try_lock() {
             placement.set(read.appearance.summon_on);
         }
+        // Before anything can take a picture, so a run that starts in private
+        // mode never photographs the screen while the setting is on its way.
+        let privacy = crate::privacy::Privacy::default();
+        if let Ok(read) = prefs.inner.try_lock() {
+            privacy.set(read.privacy.paused);
+        }
         let icons = crate::icons::Icons::new(Some(config.paths.data_dir().join("icons.json")));
         let core = Core {
             paths: config.paths,
@@ -209,6 +221,9 @@ impl Core {
             launcher: crate::summon::Launcher::new(),
             placement,
             dictation_panel: crate::dictation::panel::PanelState::default(),
+            privacy,
+            frozen: crate::commands::system::Frozen::default(),
+            choosing: crate::commands::system::Choosing::default(),
             session_job: OnceLock::new(),
             started: AtomicBool::new(false),
             stopping: AtomicBool::new(false),

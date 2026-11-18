@@ -292,3 +292,82 @@ fn the_end_of_a_capture_refocuses_the_launcher() {
     sill_core::capture_over(built.core);
     assert_eq!(built.shell.calls(), vec![Call::RefocusLauncher]);
 }
+
+fn with_a_screen(built: &Built) {
+    built.platform.set_screen(sill_core::platform::FakeScreen {
+        area: (0, 0, 4, 2),
+        bgra: [0, 0, 0, 255],
+    });
+}
+
+/// The capture key asks for the overlay, holding the launcher first; a
+/// presenter that cannot draw it is asked before the screen is read or the
+/// launcher held.
+#[test]
+fn the_capture_key_puts_the_overlay_up_over_a_held_launcher() {
+    let (_temp, built) = built();
+    with_a_screen(&built);
+    let up = || {
+        built
+            .core
+            .threads
+            .handle()
+            .block_on(sill_core::commands::system::put_overlay_up(built.core))
+    };
+
+    assert_eq!(up(), Err("the Capture window is not drawn natively yet".to_string()));
+    assert_eq!(built.shell.calls(), vec![Call::CanOpen(Window::Capture)]);
+    assert!(built.platform.calls().is_empty(), "the screen was not read");
+    assert!(built.core.dismiss_on_blur.dismisses(), "no hold was taken");
+
+    built.shell.clear();
+    built.shell.draws(Window::Capture);
+    up().expect("drawn");
+    assert_eq!(
+        built.shell.calls(),
+        vec![
+            Call::CanOpen(Window::Capture),
+            Call::Open(Window::Capture, "capture".to_string()),
+        ]
+    );
+    assert_eq!(built.platform.calls(), vec![PlatformCall::CaptureRegion((0, 0, 4, 2))]);
+    assert!(!built.core.dismiss_on_blur.dismisses(), "the overlay holds the launcher");
+}
+
+/// Taking the overlay down puts it away, gives the launcher the keyboard back
+/// and lets go of it; cancelling does the same and keeps nothing.
+#[test]
+fn the_overlay_is_put_away_and_the_launcher_refocused() {
+    let (_temp, built) = built();
+    with_a_screen(&built);
+    built.shell.draws(Window::Capture);
+    let core = built.core;
+
+    core.threads
+        .handle()
+        .block_on(sill_core::commands::system::put_overlay_up(core))
+        .expect("drawn");
+    built.shell.clear();
+    core.threads
+        .handle()
+        .block_on(sill_core::commands::system::take_overlay_down(core));
+    assert_eq!(
+        built.shell.calls(),
+        vec![Call::PutAway(Window::Capture), Call::RefocusLauncher]
+    );
+    assert!(core.dismiss_on_blur.dismisses());
+    assert!(core.frozen.0.lock().unwrap().is_none());
+
+    core.threads
+        .handle()
+        .block_on(sill_core::commands::system::put_overlay_up(core))
+        .expect("drawn");
+    built.shell.clear();
+    sill_core::commands::system::cancel_overlay(core);
+    assert_eq!(
+        built.shell.calls(),
+        vec![Call::PutAway(Window::Capture), Call::RefocusLauncher]
+    );
+    assert!(core.dismiss_on_blur.dismisses());
+    assert!(core.frozen.0.lock().unwrap().is_none());
+}

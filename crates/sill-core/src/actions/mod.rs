@@ -561,8 +561,8 @@ impl Action for RunBuiltin {
             "pick-colour" => {
                 use crate::commands::system::{choose_region, Purpose};
 
-                let region = choose_region(app, Purpose::Colour).await?;
-                let allowed = crate::privacy::allow(&app.state::<crate::privacy::Privacy>())?;
+                let region = choose_region(crate::core::of(app), Purpose::Colour).await?;
+                let allowed = crate::privacy::allow(&crate::core::of(app).privacy)?;
                 let shot = tokio::task::spawn_blocking(move || {
                     crate::capture::region(&allowed, region.left, region.top, 1, 1)
                 })
@@ -581,8 +581,8 @@ impl Action for RunBuiltin {
             "read-qr" => {
                 use crate::commands::system::{choose_region, Purpose};
 
-                let region = choose_region(app, Purpose::Qr).await?;
-                let allowed = crate::privacy::allow(&app.state::<crate::privacy::Privacy>())?;
+                let region = choose_region(crate::core::of(app), Purpose::Qr).await?;
+                let allowed = crate::privacy::allow(&crate::core::of(app).privacy)?;
                 let found = tokio::task::spawn_blocking(move || {
                     let shot = crate::capture::region(
                         &allowed,

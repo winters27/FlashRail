@@ -165,7 +165,7 @@ pub(crate) async fn search_commands(
      */
     let private_row = registry::builtin_id(registry::PRIVATE_MODE);
     if results.iter().any(|hit| hit.command.id == private_row) {
-        let paused = app.state::<crate::privacy::Privacy>().paused();
+        let paused = crate::core::of(&app).privacy.paused();
 
         for hit in results.iter_mut() {
             if hit.command.id == private_row {
@@ -606,7 +606,7 @@ pub(crate) async fn system_states(
      * pressed is a switch that looks broken.
      */
     let private = registry::builtin_id(registry::PRIVATE_MODE);
-    let paused = app.state::<crate::privacy::Privacy>().paused();
+    let paused = crate::core::of(&app).privacy.paused();
 
     Ok(states
         .into_iter()
@@ -644,7 +644,7 @@ pub(crate) async fn window_preview(app: AppHandle, id: String) -> Result<Option<
      * that switched private mode on is what explains why. An error here would
      * put a message about Sill on screen once per arrow key.
      */
-    let Ok(allowed) = crate::privacy::allow(&app.state::<crate::privacy::Privacy>()) else {
+    let Ok(allowed) = crate::privacy::allow(&crate::core::of(&app).privacy) else {
         return Ok(None);
     };
 
