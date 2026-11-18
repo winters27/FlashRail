@@ -2765,6 +2765,7 @@
         "probe_move_across_drives::a_file_moves_between_two_drives",
         "probe_ocr::reads_the_words_it_was_given",
         "probe_patch::a_change_costs",
+        "probe_persisted_shapes::probe_persisted_shapes",
         "probe_preview_cost::a_preview_is_cheap_enough_to_take_while_arrowing",
         "probe_processes::a_program_with_no_window_cannot_be_asked_to_close",
         "probe_processes::an_id_acted_on_under_the_wrong_name_is_left_alone",
@@ -2828,6 +2829,12 @@
   },
   "format": 1,
   "noTestsYet": {},
-  "outsideBaseline": [],
+  "outsideBaseline": [
+    {
+      "binary": "sill/test/probes",
+      "name": "probe_persisted_shapes::probe_persisted_shapes",
+      "reason": "the persisted-shapes goldens probe, not a v0.4.8 test"
+    }
+  ],
   "retired": []
 }

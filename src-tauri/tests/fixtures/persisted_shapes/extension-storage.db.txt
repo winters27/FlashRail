@@ -1,0 +1,14 @@
+user_version=1
+journal_mode=wal
+table|storage|storage|CREATE TABLE storage (
+                -- Scoped per extension, and the scope is half the point: one
+                -- extension must not be able to read or clobber another's
+                -- keys, and a shared namespace makes that a matter of luck.
+                extension TEXT NOT NULL,
+                key       TEXT NOT NULL,
+                -- Held as JSON text. LocalStorage values are whatever an
+                -- extension passed, and flattening them to strings would
+                -- change what comes back out.
+                value     TEXT NOT NULL,
+                PRIMARY KEY (extension, key)
+            ) WITHOUT ROWID

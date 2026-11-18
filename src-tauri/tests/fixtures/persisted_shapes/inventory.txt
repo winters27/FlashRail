@@ -1,0 +1,37 @@
+# Goldens, captured from v0.4.8 (5b7f6fa) by tests/probes/probe_persisted_shapes.rs.
+# file | written by | how it was produced
+preferences.json | preferences.rs:1428 Preferences::save | real writer, Preferences::default()
+quicklinks.json | quicklinks/store.rs:109 save | real writer
+snippets.json | snippets/store.rs:122 save | real writer; file name from snippets/store.rs:87-91
+workspaces.json | profiles_store.rs:42 save | real writer; file name from profiles_store.rs:14-18
+sums.json | sums.rs:76 Sums::remember | real writer
+ai-usage.json | ai/ledger.rs:212 Ledger::write_to | real writer
+conversations.json | ai/chat.rs:813 Chat::write_to | real writer
+extension-preferences.json | exthost/preferences.rs:146 save | real writer
+frecency.json | registry.rs:2577 Frecency::save | real writer
+index-cache.json | registry.rs:413 save_cache | real writer
+notes.json | notes.rs:384, needs an AppHandle | json_store::save_atomic with notes.rs:217-223's schema copied
+extension-grants.json | exthost/grants.rs:133, needs an AppHandle | json_store::save_atomic with exthost/grants.rs:53-59's schema copied
+icons.json | icons.rs:177 Icons::save | real writer; icon data and file stamp masked
+whisper-engine.upstream.json | dictation/engine_update.rs:101 save | real writer
+whisper-engine.active | dictation/engine.rs:480 set_active_in | real writer
+store.updates.json | store/updates.rs:147 save | real writer
+extensions.origin.json | store/mod.rs:561 write_origin_into | real writer
+extensions.index.json | extension_install.rs:1202-1205 and store/install.rs:1110, inside an install | the writer's serializer call copied
+store.catalog.json | store/catalog.rs:437 write_cache | real writer, no listings (Listing's shape is store/catalog.rs's source)
+mcp.json | ai/mcp/mod.rs:168 write_config | real writer, fixed bridge path, port and token
+dictation-history.jsonl | dictation/history.rs:118 record, needs an AppHandle | the line serializer at dictation/history.rs:128-129 copied
+file-index.bin.json | catalog.rs:1537 Catalog::save | real writer, decoded; write times dropped, the root shown as <root>
+clipboard.db.txt | clipboard/store.rs:155 Store::open | real opener; user_version, journal_mode, sqlite_master
+extension-storage.db.txt | exthost/storage.rs:34 Storage::open | real opener; user_version, journal_mode, sqlite_master
+export.sill-settings.json | preferences_transfer.rs:276 to_json | real writer, Preferences::default()
+export.quicklinks.json | quicklinks/transfer.rs:232 to_json | real writer
+export.snippets.json | snippets/transfer.rs:246 to_json | real writer
+# Not captured, with the reason:
+sill.log, sill.previous.log, the crash log | log.rs | lines of text, not a stored shape
+ask/, the AI CLI's working folder | ai/claude_code.rs:516 | an empty folder
+reports and exports written where the person chose | commands/diagnostics.rs:183, commands/settings.rs:1592, commands/system.rs:1022, quicklinks/commands.rs:164, snippets/commands.rs:100 | a report, or the to_json bytes captured above
+files the person acts on | files_ops.rs, images.rs:153, tts/mod.rs:171, tts/piper.rs:265 | the person's files, not Sill's
+downloads and unpacked packages | dictation/fetch.rs, dictation/engine.rs:214-372, store/packages.rs:522, store/source.rs:441, extension_install.rs:1135 | someone else's bytes
+copies of browser history | browsers.rs:417 | a copy of another program's database
+the dictation engine's log | dictation/engine.rs:266 | a child process's output

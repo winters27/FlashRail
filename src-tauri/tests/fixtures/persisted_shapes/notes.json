@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "items": [
+    {
+      "id": "note-1",
+      "text": "Groceries\nmilk, eggs",
+      "created": 1700000000,
+      "updated": 1700000000
+    }
+  ]
+}

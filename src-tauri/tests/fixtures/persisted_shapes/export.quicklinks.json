@@ -1,0 +1,12 @@
+[
+  {
+    "id": "quicklink-1",
+    "name": "Search the docs",
+    "link": "https://example.com/search?q={query}",
+    "url": "https://example.com/search?q={query}",
+    "keyword": "docs",
+    "tags": [
+      "work"
+    ]
+  }
+]

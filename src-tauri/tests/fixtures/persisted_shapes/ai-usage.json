@@ -1,0 +1,42 @@
+{
+  "version": 1,
+  "items": {
+    "providers": {
+      "anthropic": {
+        "all": {
+          "input": 120,
+          "output": 40,
+          "cost": 0.0125,
+          "unpriced": 0,
+          "rate": 44.44444444444444,
+          "answers": 1,
+          "generatingMs": 900
+        },
+        "models": {
+          "model-a": {
+            "input": 120,
+            "output": 40,
+            "cost": 0.0125,
+            "unpriced": 0,
+            "rate": 44.44444444444444,
+            "answers": 1,
+            "generatingMs": 900
+          }
+        },
+        "days": {
+          "2023-11-14": {
+            "input": 120,
+            "output": 40,
+            "cost": 0.0125,
+            "unpriced": 0,
+            "rate": 44.44444444444444,
+            "answers": 1,
+            "generatingMs": 900
+          }
+        },
+        "first": 1700000000,
+        "last": 1700000000
+      }
+    }
+  }
+}

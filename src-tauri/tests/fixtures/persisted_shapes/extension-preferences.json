@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "items": {
+    "weather": {
+      "units": "metric"
+    }
+  }
+}

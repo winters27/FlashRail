@@ -1,0 +1,58 @@
+user_version=1
+journal_mode=wal
+index|collection_order|collection_entries|CREATE INDEX collection_order
+                ON collection_entries(collection_id, position)
+index|entries_recent|entries|CREATE INDEX entries_recent ON entries(pinned DESC, last_seen DESC)
+index|sqlite_autoindex_collection_entries_1|collection_entries|
+index|sqlite_autoindex_collections_1|collections|
+index|sqlite_autoindex_entries_1|entries|
+table|blobs|blobs|CREATE TABLE blobs (
+                entry_id INTEGER PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE,
+                data     BLOB NOT NULL
+            )
+table|collection_entries|collection_entries|CREATE TABLE collection_entries (
+                collection_id INTEGER NOT NULL REFERENCES collections(id) ON DELETE CASCADE,
+                entry_id      INTEGER NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
+                position      INTEGER NOT NULL,
+                PRIMARY KEY (collection_id, entry_id)
+            )
+table|collections|collections|CREATE TABLE collections (
+                id      INTEGER PRIMARY KEY,
+                name    TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                created INTEGER NOT NULL
+            )
+table|entries|entries|CREATE TABLE entries (
+                id         INTEGER PRIMARY KEY,
+                -- The deduplication key. A UNIQUE index on the text itself
+                -- would refuse an entry longer than SQLite's index limit,
+                -- and copying a whole file is a thing people do.
+                hash       TEXT NOT NULL UNIQUE,
+                kind       TEXT NOT NULL,
+                text       TEXT NOT NULL,
+                first_seen INTEGER NOT NULL,
+                last_seen  INTEGER NOT NULL,
+                uses       INTEGER NOT NULL DEFAULT 1,
+                pinned     INTEGER NOT NULL DEFAULT 0,
+                app        TEXT,
+                bytes      INTEGER NOT NULL DEFAULT 0
+            , app_path TEXT, html TEXT, title TEXT)
+table|entries_fts|entries_fts|CREATE VIRTUAL TABLE entries_fts USING fts5(
+                text,
+                content = 'entries',
+                content_rowid = 'id',
+                tokenize = 'unicode61'
+            )
+table|entries_fts_config|entries_fts_config|CREATE TABLE 'entries_fts_config'(k PRIMARY KEY, v) WITHOUT ROWID
+table|entries_fts_data|entries_fts_data|CREATE TABLE 'entries_fts_data'(id INTEGER PRIMARY KEY, block BLOB)
+table|entries_fts_docsize|entries_fts_docsize|CREATE TABLE 'entries_fts_docsize'(id INTEGER PRIMARY KEY, sz BLOB)
+table|entries_fts_idx|entries_fts_idx|CREATE TABLE 'entries_fts_idx'(segid, term, pgno, PRIMARY KEY(segid, term)) WITHOUT ROWID
+trigger|entries_ad|entries|CREATE TRIGGER entries_ad AFTER DELETE ON entries BEGIN
+                INSERT INTO entries_fts(entries_fts, rowid, text) VALUES('delete', old.id, old.text);
+            END
+trigger|entries_ai|entries|CREATE TRIGGER entries_ai AFTER INSERT ON entries BEGIN
+                INSERT INTO entries_fts(rowid, text) VALUES (new.id, new.text);
+            END
+trigger|entries_au|entries|CREATE TRIGGER entries_au AFTER UPDATE OF text ON entries BEGIN
+                INSERT INTO entries_fts(entries_fts, rowid, text) VALUES('delete', old.id, old.text);
+                INSERT INTO entries_fts(rowid, text) VALUES (new.id, new.text);
+            END

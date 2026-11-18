@@ -1,0 +1,12 @@
+{
+  "source": "store",
+  "revision": "aaaa111",
+  "path": "extensions/uuid-generator",
+  "listing": "uuid-generator",
+  "author": "someone",
+  "capabilities": [
+    "clipboardWrite"
+  ],
+  "api": 1,
+  "installedAt": 1700000000
+}

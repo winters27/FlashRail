@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "items": {
+    "raycast/clipboard-history": [
+      "clipboardRead",
+      "clipboardWrite"
+    ]
+  }
+}

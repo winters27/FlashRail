@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "items": [
+    {
+      "id": "snippet-1",
+      "name": "Sign off",
+      "keyword": ";sig",
+      "content": "Best regards",
+      "uses": 2,
+      "created": 1700000000,
+      "wholeWord": true,
+      "collection": "Mail",
+      "tags": [
+        "mail"
+      ],
+      "onlyIn": [
+        "outlook"
+      ],
+      "html": ""
+    }
+  ]
+}

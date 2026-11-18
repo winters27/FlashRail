@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "items": [
+    {
+      "id": "quicklink-1",
+      "name": "Search the docs",
+      "link": "https://example.com/search?q={query}",
+      "keyword": "docs",
+      "openWith": "",
+      "allowedScheme": "",
+      "tags": [
+        "work"
+      ],
+      "uses": 3,
+      "created": 1700000000
+    }
+  ]
+}

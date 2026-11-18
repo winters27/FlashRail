@@ -1,0 +1,15 @@
+{
+  "format": 1,
+  "checkedAt": 1700000000,
+  "behind": [
+    {
+      "extension": "uuid-generator",
+      "listing": "uuid-generator",
+      "author": "someone",
+      "folder": "extensions/uuid-generator",
+      "title": "UUID Generator",
+      "from": "aaaa111",
+      "to": "bbbb222"
+    }
+  ]
+}

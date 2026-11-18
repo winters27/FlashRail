@@ -1,0 +1,14 @@
+[
+  {
+    "id": "snippet-1",
+    "name": "Sign off",
+    "keyword": ";sig",
+    "content": "Best regards",
+    "text": "Best regards",
+    "wholeWord": true,
+    "collection": "Mail",
+    "onlyIn": [
+      "outlook"
+    ]
+  }
+]
