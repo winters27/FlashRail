@@ -7,6 +7,7 @@
 mod bus;
 mod calls;
 mod core_build;
+mod events;
 mod helper;
 mod paths;
 #[path = "../probes/persisted_shapes.rs"]

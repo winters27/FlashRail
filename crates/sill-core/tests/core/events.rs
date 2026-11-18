@@ -1,0 +1,157 @@
+//! Change events keep their names and the JSON their payloads had, and no intent is an event.
+//!
+//! Every event the brain declares is sampled here once, and the samples are
+//! held to `scripts/events.json`, which `scripts/core-rules.mjs` holds to
+//! every `impl Event` in the source. A new event therefore needs a line in
+//! both, and a golden: run this case once with `SILL_EVENT_GOLDENS=write` to
+//! write a missing one, and read it before committing it.
+
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+
+use sill_core::bus::Event;
+
+/// One event: its name, its type as the list names it, and a payload as JSON.
+struct Sample {
+    name: &'static str,
+    ty: &'static str,
+    json: serde_json::Value,
+}
+
+fn sample<E: Event>(ty: &'static str, payload: E::Payload) -> Sample {
+    Sample {
+        name: E::NAME,
+        ty,
+        json: serde_json::to_value(&payload).expect("a payload serialises"),
+    }
+}
+
+/// Every event, with a payload shaped as its publisher sends it.
+fn every_event() -> Vec<Sample> {
+    use sill_core::ai::approval::{AiAsking, Asking};
+    use sill_core::clipboard::monitor::{ClipboardChanged, ClipboardSkipped, Skipped};
+    use sill_core::exthost::UiEvent;
+    use sill_core::host::ExtensionUi;
+    use sill_core::status::{StatusChanged, Trouble};
+
+    vec![
+        sample::<AiAsking>(
+            "AiAsking",
+            Some(Asking {
+                id: "card-1".to_string(),
+                title: "Delete the file".to_string(),
+                subject: "notes.txt".to_string(),
+                touches: "A file on this PC".to_string(),
+                instead: None,
+                lasting: Some("Always allow Files".to_string()),
+            }),
+        ),
+        sample::<ClipboardChanged>("ClipboardChanged", ()),
+        sample::<ClipboardSkipped>(
+            "ClipboardSkipped",
+            Skipped {
+                what: "a password".to_string(),
+                length: 16,
+            },
+        ),
+        sample::<ExtensionUi>(
+            "ExtensionUi",
+            UiEvent::HideToast {
+                session: "session-1".to_string(),
+                id: "toast-1".to_string(),
+            },
+        ),
+        sample::<StatusChanged>(
+            "StatusChanged",
+            vec![Trouble {
+                id: "helper-job".to_string(),
+                message: "Sill could not start a helper.".to_string(),
+                section: Some("general".to_string()),
+            }],
+        ),
+    ]
+}
+
+fn workspace(path: &str) -> PathBuf {
+    sill_core::paths::workspace_root().join(path)
+}
+
+fn list() -> serde_json::Value {
+    let path = workspace("scripts/events.json");
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|err| panic!("{} cannot be read: {err}", path.display()));
+    serde_json::from_str(&text).expect("events.json is JSON")
+}
+
+fn names(list: &serde_json::Value, key: &str, field: &str) -> BTreeSet<String> {
+    list[key]
+        .as_array()
+        .unwrap_or_else(|| panic!("events.json has no {key} list"))
+        .iter()
+        .map(|one| one[field].as_str().expect("a string").to_string())
+        .collect()
+}
+
+/// The sampled events are the listed ones, each name used once, none an intent's.
+#[test]
+fn every_event_is_listed_and_none_is_an_intent() {
+    let list = list();
+    let samples = every_event();
+
+    let sampled: BTreeSet<(String, String)> = samples
+        .iter()
+        .map(|one| (one.name.to_string(), one.ty.to_string()))
+        .collect();
+    let listed: BTreeSet<(String, String)> = list["events"]
+        .as_array()
+        .expect("events.json has an events list")
+        .iter()
+        .map(|one| {
+            assert_eq!(one["class"], "change", "{one} is listed as something other than a change");
+            (
+                one["name"].as_str().expect("a name").to_string(),
+                one["type"].as_str().expect("a type").to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(sampled, listed, "every listed event is sampled here, and only those");
+
+    let unique: BTreeSet<&str> = samples.iter().map(|one| one.name).collect();
+    assert_eq!(unique.len(), samples.len(), "two events share a name");
+
+    let intents = names(&list, "intents", "name");
+    for one in &samples {
+        assert!(
+            !intents.contains(one.name),
+            "{} is an intent's name, and an intent is never an event",
+            one.name
+        );
+    }
+}
+
+/// Each payload serialises to the JSON the window has always been sent.
+#[test]
+fn every_payload_keeps_its_json() {
+    let folder = workspace("crates/sill-core/tests/core/fixtures/events");
+    let write = std::env::var("SILL_EVENT_GOLDENS").as_deref() == Ok("write");
+    let mut wrong = Vec::new();
+    for one in every_event() {
+        let path = folder.join(format!("{}.json", one.ty));
+        if write && !path.exists() {
+            std::fs::create_dir_all(&folder).expect("the goldens' folder");
+            let text = serde_json::to_string_pretty(&one.json).expect("JSON") + "\n";
+            std::fs::write(&path, text).expect("a golden written");
+        }
+        let golden: serde_json::Value = match std::fs::read_to_string(&path) {
+            Ok(text) => serde_json::from_str(&text).expect("a golden is JSON"),
+            Err(_) => {
+                wrong.push(format!("{} has no golden at {}", one.name, path.display()));
+                continue;
+            }
+        };
+        if golden != one.json {
+            wrong.push(format!("{} sends {} where its golden is {golden}", one.name, one.json));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

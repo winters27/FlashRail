@@ -1,0 +1,17 @@
+{
+  "about": "Every Event the brain publishes on its bus, each a change that already happened, with the type and file that declare it. An intent (show this, run that) is never an event: it is a Summon request or a call into the core, and its name is listed under intents so no event can take it. scripts/core-rules.mjs holds every impl Event to this list; the core test binary's events case holds each payload to its JSON golden in crates/sill-core/tests/core/fixtures/events.",
+  "events": [
+    { "name": "sill://ai-asking", "type": "AiAsking", "file": "crates/sill-core/src/ai/approval.rs", "class": "change" },
+    { "name": "clipboard:changed", "type": "ClipboardChanged", "file": "crates/sill-core/src/clipboard/monitor.rs", "class": "change" },
+    { "name": "clipboard:skipped", "type": "ClipboardSkipped", "file": "crates/sill-core/src/clipboard/monitor.rs", "class": "change" },
+    { "name": "sill://ui", "type": "ExtensionUi", "file": "crates/sill-core/src/host.rs", "class": "change" },
+    { "name": "sill://status-changed", "type": "StatusChanged", "file": "crates/sill-core/src/status.rs", "class": "change" }
+  ],
+  "intents": [
+    { "name": "sill://run", "becomes": "Summon::Run" },
+    { "name": "sill://switcher", "becomes": "Summon::Switcher" },
+    { "name": "sill://act-on", "becomes": "Summon::ActOn" },
+    { "name": "sill://welcome", "becomes": "Summon::Welcome" },
+    { "name": "snippets:expand", "becomes": "a direct call into the core" }
+  ]
+}

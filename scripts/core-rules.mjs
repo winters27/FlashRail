@@ -19,6 +19,8 @@
  * `PENDING` with their exact count, so a new site in a listed file fails as
  * surely as one anywhere else, and the list empties as each module converts.
  *
+ * Every event the brain publishes is a change, listed in `scripts/events.json`.
+ *
  * Each rule is a function over text, handed its planted fault by `selfTests`.
  */
 import { createHash } from "node:crypto";
@@ -29,6 +31,7 @@ const root = resolve(import.meta.dirname, "..");
 const THIS = "scripts/core-rules.mjs";
 export const LAUNCHES = "scripts/launches.json";
 export const CRATE_SPAWNS = "scripts/crate-spawns.json";
+export const EVENTS = "scripts/events.json";
 const HELPER = "crates/sill-core/src/helper.rs";
 const THREADS = "crates/sill-core/src/threads.rs";
 
@@ -307,6 +310,66 @@ export function startRules(files, launches, pending = PENDING) {
   return found;
 }
 
+const IMPL_EVENT = /\bimpl\s+(?:[A-Za-z_]\w*::)*Event\s+for\s+([A-Za-z_]\w*)\s*\{/g;
+const EVENT_NAME = /\bconst\s+NAME\s*:\s*&\s*(?:'static\s+)?str\s*=\s*"([^"]*)"\s*;/;
+
+/**
+ * Every event the brain and the app declare is on `scripts/events.json`.
+ *
+ * Each `impl Event for` outside test code is listed with its type, its file
+ * and its `NAME`, classed as a change; no two events share a name; none takes
+ * the name of an intent, which is a Summon request or a core call and never
+ * an event; and nothing listed has gone. The core test binary holds each
+ * listed event's payload to its JSON golden.
+ */
+export function eventRules(files, list) {
+  const found = [];
+  const intents = new Set((list.intents ?? []).map((one) => one.name));
+  const listed = new Map();
+  const names = new Map();
+  for (const one of list.events ?? []) {
+    const key = `${one.file}#${one.type}`;
+    if (one.class !== "change") {
+      found.push(problem(EVENTS, null, `${one.type} is classed "${one.class}"; an event is a change, and an intent is a Summon request or a core call`));
+    }
+    if (intents.has(one.name)) found.push(problem(EVENTS, null, `${one.type} takes ${one.name}, an intent's name`));
+    if (names.has(one.name)) found.push(problem(EVENTS, null, `${one.name} is listed for both ${names.get(one.name)} and ${one.type}`));
+    names.set(one.name, one.type);
+    listed.set(key, { ...one, seen: false });
+  }
+  for (const { path, text } of files) {
+    if (!/^crates\/sill-(core|native)\/src\//.test(path)) continue;
+    const kept = withoutTestItems(text);
+    const body = code(kept);
+    for (const hit of body.matchAll(IMPL_EVENT)) {
+      const type = hit[1];
+      const line = lineOf(text, hit.index);
+      const open = hit.index + hit[0].length - 1;
+      let close = body.length;
+      for (let i = open, depth = 0; i < body.length; i += 1) {
+        if (body[i] === "{") depth += 1;
+        else if (body[i] === "}" && --depth === 0) {
+          close = i;
+          break;
+        }
+      }
+      const name = kept.slice(open, close).match(EVENT_NAME)?.[1];
+      const entry = listed.get(`${path}#${type}`);
+      if (!entry) {
+        found.push(problem(path, line, `declares the event ${type}, which ${EVENTS} does not list; list it as a change with its golden, or make it a Summon request or a core call if it asks for something`));
+        continue;
+      }
+      if (entry.seen) found.push(problem(path, line, `declares ${type} as an event twice`));
+      entry.seen = true;
+      if (name !== entry.name) found.push(problem(path, line, `names ${type} ${name ?? "nothing"} where ${EVENTS} says ${entry.name}`));
+    }
+  }
+  for (const entry of listed.values()) {
+    if (!entry.seen) found.push(problem(EVENTS, null, `lists ${entry.type} in ${entry.file}, which declares no such event`));
+  }
+  return found;
+}
+
 const TAURI_APP = [
   /\btauri::Builder\b/g,
   /\buse\s+tauri::[^;]*\bBuilder\b/g,
@@ -418,6 +481,7 @@ export function coreProblems() {
   found.push(...startRules([...brain, ...app].map((path) => ({ path, text: readText(path) })), launches));
   found.push(...tauriApp(brain.map((path) => ({ path, text: readText(path) }))));
   found.push(...abandonRules([...brain, ...app].map((path) => ({ path, text: readText(path) }))));
+  found.push(...eventRules([...brain, ...app].map((path) => ({ path, text: readText(path) })), JSON.parse(readText(EVENTS))));
   found.push(...supervisorRules(supervisor.map((path) => ({ path, text: readText(path) })), launches));
   found.push(...listedFiles(launches, (path) => existsSync(join(root, path))));
   found.push(...crateSpawnsCurrent(readText("Cargo.lock"), JSON.parse(readText(CRATE_SPAWNS))));
@@ -495,6 +559,27 @@ export function selfTests() {
   expect("an abandonable call in sill-native", abandonRules(rs("crates/sill-native/src/x.rs", abandons), []), true);
   expect("abandonable in threads.rs", abandonRules(rs(THREADS, "pub fn abandonable() {}\n"), []), false);
   expect("an abandonable place that is gone", abandonRules([], probe), true);
+  const events = (over = {}) => ({
+    events: [{ name: "x:changed", type: "Changed", file: "crates/sill-core/src/x.rs", class: "change", ...over }],
+    intents: [{ name: "sill://run", becomes: "Summon::Run" }],
+  });
+  const declared = (name = "x:changed", type = "Changed") =>
+    `pub struct ${type};\nimpl crate::bus::Event for ${type} {\n    const NAME: &'static str = "${name}";\n    type Payload = ();\n}\n`;
+  const x = "crates/sill-core/src/x.rs";
+  expect("a listed event", eventRules(rs(x, declared()), events()), false);
+  expect("an event nobody listed", eventRules(rs(x, declared() + declared("y:changed", "Other")), events()), true);
+  expect("an event listed as an intent", eventRules(rs(x, declared()), events({ class: "intent" })), true);
+  expect("an event under another name than listed", eventRules(rs(x, declared("x:renamed")), events()), true);
+  expect("an event taking an intent's name", eventRules(rs(x, declared("sill://run")), events({ name: "sill://run" })), true);
+  expect("an event listed in another file", eventRules(rs("crates/sill-core/src/y.rs", declared()), events()), true);
+  expect("a listed event that is gone", eventRules(rs(x, "fn f() {}\n"), events()), true);
+  expect("two events under one name", eventRules(rs(x, declared() + declared("x:changed", "Again")), {
+    ...events(),
+    events: [...events().events, { name: "x:changed", type: "Again", file: x, class: "change" }],
+  }), true);
+  expect("an event in a test module is not the brain's", eventRules(rs(x, declared() + "#[cfg(test)]\nmod tests {\n" + declared("t:x", "Probe") + "}\n"), events()), false);
+  expect("an event in a comment is not declared", eventRules(rs(x, declared() + "// impl Event for Gone {}\n"), events()), false);
+  expect("an event in sill-native is held to the list", eventRules(rs("crates/sill-native/src/x.rs", declared()), events()), true);
   expect("a listed file that is gone", listedFiles(launches, () => false), true);
   expect("a listed file with no reason", listedFiles({ ...launches, supervisor: [{ file: "a" }] }, () => true), true);
 

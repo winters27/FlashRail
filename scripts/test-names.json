@@ -5540,6 +5540,8 @@
         "core_build::start_runs_once",
         "core_build::the_session_job_is_set_once",
         "core_build::two_cores_keep_to_their_own_folders",
+        "events::every_event_is_listed_and_none_is_an_intent",
+        "events::every_payload_keeps_its_json",
         "helper::a_bare_name_is_searched_in_the_standard_order_and_never_in_the_current_folder",
         "helper::a_batch_command_line_is_the_standard_librarys",
         "helper::a_batch_helper_gets_the_arguments_std_would_give_it",
