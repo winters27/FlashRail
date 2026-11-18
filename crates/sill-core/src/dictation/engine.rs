@@ -19,8 +19,7 @@
 //! its own to switch to it: the file is written only after the proof.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
@@ -160,11 +159,19 @@ pub async fn install(
     build: &Build,
     progress: impl FnMut(u64, u64),
 ) -> Result<Engine> {
-    install_in(&engines_dir(app)?, build, progress).await
+    let core = crate::core::of(app);
+    let start: crate::bounded::SharedStart =
+        std::sync::Arc::new(
+            move |spec: &crate::helper::Spec, tree: Option<&crate::job::Job>| {
+                core.spawn_helper(spec, tree)
+            },
+        );
+    install_in(start, &engines_dir(app)?, build, progress).await
 }
 
-/// [`install`] into a plain directory.
+/// [`install`] into a plain directory, its `--help` check started by `start`.
 pub async fn install_in(
+    start: crate::bounded::SharedStart,
     root: &Path,
     build: &Build,
     mut progress: impl FnMut(u64, u64),
@@ -215,7 +222,7 @@ pub async fn install_in(
         }
         let _ = std::fs::remove_dir_all(&staging);
 
-        probe(&exe).await
+        probe(start, &exe).await
     }
     .await;
 
@@ -236,9 +243,12 @@ pub async fn install_in(
 /// A renamed flag is the likeliest way a newer whisper.cpp breaks Sill, and
 /// without this it would surface as a server that exits the moment it is
 /// started, with the reason buried in its stderr.
-pub async fn probe(exe: &Path) -> Result<()> {
+///
+/// The build is started by `start`: the core's `spawn_helper` in the app, so
+/// it runs inside the session job.
+pub async fn probe(start: crate::bounded::SharedStart, exe: &Path) -> Result<()> {
     let exe = exe.to_path_buf();
-    let help = tauri::async_runtime::spawn_blocking(move || run_help(&exe))
+    let help = tokio::task::spawn_blocking(move || run_help(&*start, &exe))
         .await
         .map_err(|e| DictationError::Other(format!("The engine check did not finish: {e}")))??;
 
@@ -255,51 +265,40 @@ pub async fn probe(exe: &Path) -> Result<()> {
 
 /// `whisper-server --help`, stdout and stderr together.
 ///
-/// Written to a file rather than piped, so a build that prints more than a
-/// pipe buffer holds cannot block itself, and so the timeout can kill it
-/// without first having to unblock a reader.
-fn run_help(exe: &Path) -> Result<String> {
-    let dir = exe
-        .parent()
-        .ok_or_else(|| DictationError::Other("The engine has no directory".to_string()))?;
-    let log_path = dir.join(".help.txt");
-    let log = std::fs::File::create(&log_path)?;
+/// Read through `wait_with_output`, which empties both pipes while the build
+/// runs, so one that prints more than a pipe holds cannot block itself, and
+/// ends it at [`PROBE_TIMEOUT`].
+fn run_help(start: crate::bounded::Start<'_>, exe: &Path) -> Result<String> {
+    use crate::helper::{Io, Spec};
 
-    let mut command = Command::new(exe);
+    let mut command = Spec::new(exe);
     command
         .arg("--help")
-        .stdin(Stdio::null())
-        .stdout(Stdio::from(log.try_clone()?))
-        .stderr(Stdio::from(log));
-    crate::dictation::server::no_window(&mut command);
+        .stdout(Io::Piped)
+        .stderr(Io::Piped)
+        .creation_flags(crate::helper::CREATE_NO_WINDOW);
 
-    let mut child = command.spawn()?;
-    let deadline = Instant::now() + PROBE_TIMEOUT;
-
-    let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break status;
-        }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            let _ = std::fs::remove_file(&log_path);
-            return Err(DictationError::Other(format!(
+    let said = start(&command, None)
+        .map_err(std::io::Error::from)
+        .and_then(|build| build.wait_with_output(PROBE_TIMEOUT))
+        .map_err(|err| match err.kind() {
+            std::io::ErrorKind::TimedOut => DictationError::Other(format!(
                 "whisper-server --help did not finish within {}s",
                 PROBE_TIMEOUT.as_secs()
-            )));
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    };
+            )),
+            _ => DictationError::Io(err),
+        })?;
 
-    let help = std::fs::read_to_string(&log_path).unwrap_or_default();
-    let _ = std::fs::remove_file(&log_path);
-
-    if !status.success() {
+    if !said.status.success() {
         return Err(DictationError::Other(format!(
-            "whisper-server --help exited with {status}"
+            "whisper-server --help exited with exit code: {}",
+            said.status.code()
         )));
     }
+
+    let mut help = String::from_utf8_lossy(&said.stdout).into_owned();
+    help.push('\n');
+    help.push_str(&String::from_utf8_lossy(&said.stderr));
     Ok(help)
 }
 
@@ -797,7 +796,12 @@ mod tests {
     #[ignore = "needs whisper-server on disk"]
     async fn probe_accepts_a_real_build() {
         let exe = std::env::var("SILL_WHISPER_SERVER").expect("set SILL_WHISPER_SERVER");
-        probe(Path::new(&exe)).await.expect("the build should pass");
+        let alone: crate::bounded::SharedStart = std::sync::Arc::new(
+            |spec: &crate::helper::Spec, tree: Option<&crate::job::Job>| {
+                crate::helper::spawn_helper(None, tree, spec)
+            },
+        );
+        probe(alone, Path::new(&exe)).await.expect("the build should pass");
     }
 
     /// The whole install against upstream's current release, into a
@@ -815,7 +819,12 @@ mod tests {
         println!("{build:?}");
 
         let root = tempfile::tempdir().unwrap();
-        let engine = install_in(root.path(), &build, |_, _| {})
+        let alone: crate::bounded::SharedStart = std::sync::Arc::new(
+            |spec: &crate::helper::Spec, tree: Option<&crate::job::Job>| {
+                crate::helper::spawn_helper(None, tree, spec)
+            },
+        );
+        let engine = install_in(alone, root.path(), &build, |_, _| {})
             .await
             .expect("the current release should install and pass its checks");
 
@@ -832,7 +841,12 @@ mod tests {
         build.sha256 = format!("sha256:{}", "0".repeat(64));
 
         let root = tempfile::tempdir().unwrap();
-        let err = install_in(root.path(), &build, |_, _| {})
+        let alone: crate::bounded::SharedStart = std::sync::Arc::new(
+            |spec: &crate::helper::Spec, tree: Option<&crate::job::Job>| {
+                crate::helper::spawn_helper(None, tree, spec)
+            },
+        );
+        let err = install_in(alone, root.path(), &build, |_, _| {})
             .await
             .expect_err("a wrong digest must not install");
 
