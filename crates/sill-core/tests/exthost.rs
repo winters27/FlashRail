@@ -1068,16 +1068,11 @@ async fn a_host_that_dies_is_not_handed_out_again() {
 
     let id = exthost.child_id().expect("the child has a process id");
 
-    #[cfg(windows)]
-    std::process::Command::new("taskkill")
-        .args(["/PID", &id.to_string(), "/F", "/T"])
-        .output()
-        .expect("killed the host");
-
-    #[cfg(not(windows))]
-    std::process::Command::new("kill")
-        .args(["-9", &id.to_string()])
-        .output()
+    let mut kill = sill_core::helper::Spec::new("taskkill");
+    kill.args(["/PID", &id.to_string(), "/F", "/T"]);
+    sill_core::helper::spawn_helper(None, None, &kill)
+        .expect("taskkill starts")
+        .wait_with_output(std::time::Duration::from_secs(30))
         .expect("killed the host");
 
     // The reader task notices when the stream ends, which is not instant.

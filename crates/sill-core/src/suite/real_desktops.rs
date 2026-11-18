@@ -171,9 +171,9 @@ one top-level window that starts and closes in under a second.
 #[ignore]
 #[cfg(windows)]
 fn the_documented_interface_still_will_not_move_another_process_window() {
-    let mut child = std::process::Command::new(r"C:\Windows\System32\charmap.exe")
-        .spawn()
-        .expect("Character Map would not start");
+    let mut child =
+        crate::helper::spawn_person(&crate::helper::Spec::person(r"C:\Windows\System32\charmap.exe"))
+            .expect("Character Map would not start");
 
     let pid = child.id();
     let found = (0..40).find_map(|_| {

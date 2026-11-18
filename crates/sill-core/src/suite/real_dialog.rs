@@ -78,10 +78,10 @@ fn open_dialog_in(answer: &std::path::Path, start: &str) -> std::process::Child 
         answer.display()
     );
 
-    std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-STA", "-Command", &script])
-        .spawn()
-        .expect("powershell starts")
+    crate::helper::spawn_person(
+        crate::helper::Spec::person("powershell.exe").args(["-NoProfile", "-STA", "-Command", &script]),
+    )
+    .expect("powershell starts")
 }
 
 /// The dialog this test opened, once it is on screen.

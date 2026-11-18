@@ -16,7 +16,9 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::Ipv4Addr;
-use std::process::{Child, Command, Stdio};
+use std::process::Child;
+
+use sill_core::helper::{spawn_person, Io, Spec};
 
 use serde_json::{json, Value};
 
@@ -51,15 +53,16 @@ fn listening() -> (u16, String, tokio::runtime::Runtime) {
 
 /// Starts the real bridge, pointed at the given port.
 fn bridge(port: u16, token: &str) -> Child {
-    Command::new(env!("CARGO_BIN_EXE_sill-mcp-bridge"))
-        .arg("--mcp")
-        .env("SILL_MCP_PORT", port.to_string())
-        .env("SILL_MCP_TOKEN", token)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("the bridge would not start")
+    spawn_person(
+        Spec::new(env!("CARGO_BIN_EXE_sill-mcp-bridge"))
+            .arg("--mcp")
+            .env("SILL_MCP_PORT", port.to_string())
+            .env("SILL_MCP_TOKEN", token)
+            .stdin(Io::Piped)
+            .stdout(Io::Piped)
+            .stderr(Io::Piped),
+    )
+    .expect("the bridge would not start")
 }
 
 /// Writes the lines to its stdin and reads what comes back before it ends.
@@ -170,15 +173,16 @@ fn a_bridge_with_nothing_to_connect_to_gives_up_and_says_so() {
 /// Started with no environment, it is a bridge with no idea where to go.
 #[test]
 fn a_bridge_told_nothing_refuses_rather_than_guessing() {
-    let finished = Command::new(env!("CARGO_BIN_EXE_sill-mcp-bridge"))
-        .arg("--mcp")
-        .env_remove("SILL_MCP_PORT")
-        .env_remove("SILL_MCP_TOKEN")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()
-        .expect("it would not start");
+    let finished = spawn_person(
+        Spec::new(env!("CARGO_BIN_EXE_sill-mcp-bridge"))
+            .arg("--mcp")
+            .env_remove("SILL_MCP_PORT")
+            .env_remove("SILL_MCP_TOKEN")
+            .stdout(Io::Piped)
+            .stderr(Io::Piped),
+    )
+    .and_then(|child| child.wait_with_output())
+    .expect("it would not start");
 
     assert!(!finished.status.success());
     assert!(String::from_utf8_lossy(&finished.stderr).contains("SILL_MCP_PORT"));

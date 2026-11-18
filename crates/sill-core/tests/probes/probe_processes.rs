@@ -35,20 +35,18 @@ use std::time::{Duration, Instant};
 /// afterwards by name, comparing against what was running before, because the
 /// handle belonged to the `cmd` rather than to what it started.
 fn detached(program: &str, extra: &[&str]) -> u32 {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
     let name = program.to_ascii_lowercase();
     let before = ids_named(&name);
 
     let mut arguments = vec!["/c", "start", "", program];
     arguments.extend_from_slice(extra);
 
-    let mut carrier = std::process::Command::new("cmd.exe")
-        .args(&arguments)
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn()
-        .unwrap_or_else(|err| panic!("cmd.exe starts: {err}"));
+    let mut carrier = sill_core::helper::spawn_person(
+        sill_core::helper::Spec::person("cmd.exe")
+            .args(&arguments)
+            .creation_flags(sill_core::helper::CREATE_NO_WINDOW),
+    )
+    .unwrap_or_else(|err| panic!("cmd.exe starts: {err}"));
 
     let _ = carrier.wait();
 
@@ -88,9 +86,11 @@ fn went(pid: u32, name: &str) -> bool {
 
 /// Left running whatever else happened, so a failure does not leak a window.
 fn tidy(pid: u32) {
-    let _ = std::process::Command::new("taskkill")
-        .args(["/PID", &pid.to_string(), "/F"])
-        .output();
+    let mut kill = sill_core::helper::Spec::new("taskkill");
+    kill.args(["/PID", &pid.to_string(), "/F"]);
+    if let Ok(helper) = sill_core::helper::spawn_helper(None, None, &kill) {
+        let _ = helper.wait_with_output(Duration::from_secs(30));
+    }
 }
 
 /// The identity check, against a real process id.

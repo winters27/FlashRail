@@ -51,14 +51,20 @@ fn the_settings_file_on_this_machine_reads() {
     );
 }
 
+/// What `wsl.exe -l -q` prints, as a helper with no supervisor.
+#[cfg(windows)]
+fn wsl_list() -> std::io::Result<crate::helper::Output> {
+    let mut ask = crate::helper::Spec::new("wsl.exe");
+    ask.args(["-l", "-q"]).stdout(crate::helper::Io::Piped);
+    crate::helper::spawn_helper(None, None, &ask)?
+        .wait_with_output(std::time::Duration::from_secs(30))
+}
+
 #[test]
 #[ignore]
 #[cfg(windows)]
 fn wsl_on_this_machine_lists_its_distributions() {
-    let Ok(out) = std::process::Command::new("wsl.exe")
-        .args(["-l", "-q"])
-        .output()
-    else {
+    let Ok(out) = wsl_list() else {
         println!("wsl.exe would not run");
         return;
     };
@@ -148,10 +154,7 @@ fn the_profiles_this_machine_offers() {
 #[ignore]
 #[cfg(windows)]
 fn the_registry_says_what_wsl_says() {
-    let Ok(out) = std::process::Command::new("wsl.exe")
-        .args(["-l", "-q"])
-        .output()
-    else {
+    let Ok(out) = wsl_list() else {
         println!("wsl.exe would not run");
         return;
     };

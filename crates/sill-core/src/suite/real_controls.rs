@@ -72,8 +72,7 @@ fn wait_for_window(child: &std::process::Child) -> isize {
 
 /// Starts one, so it can be killed again.
 fn open_it() -> std::process::Child {
-    std::process::Command::new(PROGRAM)
-        .spawn()
+    crate::helper::spawn_person(&crate::helper::Spec::person(PROGRAM))
         .expect("Character Map starts")
 }
 

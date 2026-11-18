@@ -452,8 +452,8 @@ fn what_reading_a_firefox_costs_that_firefox() {
 fn working_set(exe: &str, pid: u32) -> String {
     let name = exe.trim_end_matches(".exe");
 
-    let Ok(out) = std::process::Command::new("powershell")
-        .args([
+    let mut ask = crate::helper::Spec::new("powershell");
+    ask.stdout(crate::helper::Io::Piped).args([
             "-NoProfile",
             "-Command",
             &format!(
@@ -463,8 +463,10 @@ fn working_set(exe: &str, pid: u32) -> String {
                  ($one.WorkingSet64 / 1MB), @($all).Count, \
                  (($all | Measure-Object WorkingSet64 -Sum).Sum / 1MB)"
             ),
-        ])
-        .output()
+        ]);
+    let Ok(out) = crate::helper::spawn_helper(None, None, &ask)
+        .map_err(std::io::Error::from)
+        .and_then(|helper| helper.wait_with_output(std::time::Duration::from_secs(30)))
     else {
         return "could not ask".to_string();
     };
