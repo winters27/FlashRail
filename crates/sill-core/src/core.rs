@@ -28,6 +28,18 @@ use crate::platform::Platform;
 use crate::presenter::Shell;
 use crate::threads::{StopReport, Threads};
 
+/// The core behind an `AppHandle`, for code still written against Tauri.
+///
+/// Lets a function that already takes the core be called from one that still
+/// takes an `AppHandle`, while the brain is converted one module at a time.
+/// It is never run: nothing in this crate can make an `AppHandle`, because
+/// one comes only from a Tauri `Builder`, and `scripts/core-rules.mjs` fails on
+/// any `Builder`, `generate_context!` or test app in the crate. It leaves with
+/// Tauri, when nothing takes an `AppHandle` any more.
+pub fn of(_app: &tauri::AppHandle) -> &'static Core {
+    unreachable!("an AppHandle exists, and nothing in sill-core can build one")
+}
+
 /// How long a shutdown may take in all: threads, runtime, flushes.
 pub const SHUTDOWN_BOUND: Duration = Duration::from_secs(2);
 

@@ -273,6 +273,33 @@ export function startRules(files, launches, pending = PENDING) {
   return found;
 }
 
+const TAURI_APP = [
+  /\btauri::Builder\b/g,
+  /\buse\s+tauri::[^;]*\bBuilder\b/g,
+  /\bgenerate_context!/g,
+  /\bmock_builder\b/g,
+  /\bmock_app\b/g,
+  /\btauri::test\b/g,
+];
+
+/**
+ * Nothing in the brain can make a Tauri app, so no `AppHandle` exists and
+ * `core::of`, the bridge from one to the core while the brain is converted,
+ * is never run.
+ */
+export function tauriApp(files) {
+  const found = [];
+  for (const { path, text } of files) {
+    const body = code(text);
+    for (const pattern of TAURI_APP) {
+      for (const hit of body.matchAll(pattern)) {
+        found.push(problem(path, lineOf(text, hit.index), `makes a Tauri app (${hit[0].trim()}); nothing in the brain may, so core::of stays unreachable`));
+      }
+    }
+  }
+  return found;
+}
+
 /** The supervisor's starts: allowed only in the files `launches.json` lists for it. */
 export function supervisorRules(files, launches) {
   const found = [];
@@ -314,6 +341,7 @@ export function coreProblems() {
     if (counts[dir] < min) found.push(problem(dir, null, `the walk read ${counts[dir]} files here, fewer than its committed ${min}`));
   }
   found.push(...startRules([...brain, ...app].map((path) => ({ path, text: readText(path) })), launches));
+  found.push(...tauriApp(brain.map((path) => ({ path, text: readText(path) }))));
   found.push(...supervisorRules(supervisor.map((path) => ({ path, text: readText(path) })), launches));
   found.push(...listedFiles(launches, (path) => existsSync(join(root, path))));
   counts["crates/sill-native"] = app.length;
@@ -364,6 +392,11 @@ export function selfTests() {
   expect("thread::spawn in a unit test", startRules(rs("crates/sill-core/src/x.rs", "fn f() {}\n#[cfg(test)]\nmod tests { fn t() { std::thread::spawn(|| {}); } }"), launches, []), false);
   expect("supervisor start in an unlisted file", supervisorRules(rs("crates/sill-supervisor/src/x.rs", "CreateProcessW(a)"), launches), true);
   expect("supervisor start in its listed file", supervisorRules(rs("crates/sill-supervisor/src/spawn.rs", "CreateProcessW(a)"), launches), false);
+  expect("a Tauri builder", tauriApp(rs("crates/sill-core/src/x.rs", "fn f() { tauri::Builder::default(); }")), true);
+  expect("a Tauri builder imported", tauriApp(rs("crates/sill-core/src/x.rs", "use tauri::{Builder, Manager};\n")), true);
+  expect("the generated context", tauriApp(rs("crates/sill-core/src/x.rs", "fn f() { let c = tauri::generate_context!(); }")), true);
+  expect("a test app", tauriApp(rs("crates/sill-core/tests/x.rs", "fn f() { let a = tauri::test::mock_app(); }")), true);
+  expect("a tokio builder is not a Tauri app", tauriApp(rs("crates/sill-core/src/x.rs", "fn f() { tokio::runtime::Builder::new_multi_thread(); }")), false);
   expect("a listed file that is gone", listedFiles(launches, () => false), true);
   expect("a listed file with no reason", listedFiles({ ...launches, supervisor: [{ file: "a" }] }, () => true), true);
 
