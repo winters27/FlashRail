@@ -334,13 +334,13 @@ pub async fn apply(app: &AppHandle, retry: bool) -> Result<()> {
         }
     }
 
-    SetupProgress::Engine.emit(app);
+    SetupProgress::Engine.publish(crate::core::of(app));
     let installed = engine::install(app, &build, |done, total| {
         SetupProgress::EngineDownload {
             bytes_downloaded: done,
             total_bytes: total,
         }
-        .emit(app);
+        .publish(crate::core::of(app));
     })
     .await;
 
@@ -403,7 +403,7 @@ async fn prove(app: &AppHandle, new: &engine::Engine) -> std::result::Result<(),
         return Ok(());
     };
 
-    SetupProgress::Starting.emit(app);
+    SetupProgress::Starting.publish(crate::core::of(app));
     match server.switch(crate::core::of(app), &new.exe, &model_id).await {
         Ok(()) => Ok(()),
         Err(SwitchFailed::NotTried(err)) => Err(SwitchFailed::NotTried(err)),
@@ -431,7 +431,7 @@ pub async fn setup(app: &AppHandle, model_id: &str) -> Result<()> {
     // load into Sill so the first dictation does not wait for it.
     if assets::engine_of(model_id) == assets::Engine::Parakeet {
         assets::ensure(app, model_id).await?;
-        SetupProgress::Starting.emit(app);
+        SetupProgress::Starting.publish(crate::core::of(app));
         return app
             .state::<crate::dictation::parakeet::Parakeet>()
             .preload(app, model_id)
@@ -455,7 +455,7 @@ pub async fn setup(app: &AppHandle, model_id: &str) -> Result<()> {
     // Started here rather than on the first dictation, so the model load is
     // paid while the user is looking at a progress indicator instead of
     // while they are holding a hotkey down waiting to speak.
-    SetupProgress::Starting.emit(app);
+    SetupProgress::Starting.publish(crate::core::of(app));
     let started = server.ensure(crate::core::of(app), model_id).await.map(drop);
 
     match (started, fresh) {
@@ -473,7 +473,7 @@ pub async fn setup(app: &AppHandle, model_id: &str) -> Result<()> {
             engine::activate(app, &baseline.version)?;
             updates.installed_changed();
 
-            SetupProgress::Starting.emit(app);
+            SetupProgress::Starting.publish(crate::core::of(app));
             server.ensure(crate::core::of(app), model_id).await.map(drop)
         }
         (Err(err), _) => Err(err),
@@ -530,13 +530,13 @@ async fn install_first(app: &AppHandle, updates: &EngineUpdates) -> Result<Build
 }
 
 async fn install_one(app: &AppHandle, build: &Build) -> Result<()> {
-    SetupProgress::Engine.emit(app);
+    SetupProgress::Engine.publish(crate::core::of(app));
     engine::install(app, build, |done, total| {
         SetupProgress::EngineDownload {
             bytes_downloaded: done,
             total_bytes: total,
         }
-        .emit(app);
+        .publish(crate::core::of(app));
     })
     .await
     .map(drop)

@@ -224,11 +224,11 @@ pub async fn update_whisper_engine(app: AppHandle, retry: bool) -> Result<(), St
 /// Ends a run of `dictation:setup` stages, one way or the other.
 fn report(app: &AppHandle, outcome: &crate::dictation::error::Result<()>) {
     match outcome {
-        Ok(()) => SetupProgress::Ready.emit(app),
+        Ok(()) => SetupProgress::Ready.publish(crate::core::of(app)),
         Err(e) => SetupProgress::Failed {
             error: e.to_string(),
         }
-        .emit(app),
+        .publish(crate::core::of(app)),
     }
 }
 

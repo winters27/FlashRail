@@ -313,11 +313,11 @@ pub async fn ensure(app: &AppHandle, id: &str) -> Result<PathBuf> {
                 // must not render as a full bar, and the sizes are known here.
                 total_bytes: total,
             }
-            .emit(app);
+            .publish(crate::core::of(app));
         })
         .await?;
 
-        SetupProgress::Verifying.emit(app);
+        SetupProgress::Verifying.publish(crate::core::of(app));
         fetch::verify(&staging, part.sha256)?;
         fetch::commit(&staging, &destination)?;
         before += part.size_bytes;

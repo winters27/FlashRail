@@ -54,6 +54,13 @@ fn every_event() -> Vec<Sample> {
                 length: 16,
             },
         ),
+        sample::<sill_core::dictation::models::DictationSetup>(
+            "DictationSetup",
+            sill_core::dictation::models::SetupProgress::EngineDownload {
+                bytes_downloaded: 1_048_576,
+                total_bytes: 4_194_304,
+            },
+        ),
         sample::<ExtensionUi>(
             "ExtensionUi",
             UiEvent::HideToast {

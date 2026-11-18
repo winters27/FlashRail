@@ -3,7 +3,6 @@
 
 use crate::dictation::provider::ProviderConfig;
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter};
 
 /// A microphone the user can pick in settings.
 ///
@@ -214,11 +213,18 @@ pub enum SetupProgress {
 }
 
 impl SetupProgress {
-    pub fn emit(&self, app: &AppHandle) {
-        if let Err(e) = app.emit("dictation:setup", self) {
-            crate::say!("[dictation] could not emit setup progress: {e}");
-        }
+    /// Tells whoever is drawing the setup where it has got to.
+    pub fn publish(&self, core: &crate::core::Core) {
+        core.bus.publish::<DictationSetup>(self.clone());
     }
+}
+
+/// Local dictation's setup moved on: a download's progress, a check, the server starting.
+pub struct DictationSetup;
+
+impl crate::bus::Event for DictationSetup {
+    const NAME: &'static str = "dictation:setup";
+    type Payload = SetupProgress;
 }
 
 /// What local dictation still needs before it can run, for the settings tab.
