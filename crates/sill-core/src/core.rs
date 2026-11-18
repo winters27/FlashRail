@@ -56,6 +56,8 @@ pub struct Core {
     pub shell: Arc<dyn Shell>,
     pub platform: Arc<dyn Platform>,
     pub threads: Threads,
+    /// The person's preferences, read from the data folder.
+    pub prefs: crate::state::PrefsState,
     /// What this run has done, and what of it can be taken back.
     pub activity: crate::activity::Activity,
     /// Everything a search can find, and how often each thing was chosen.
@@ -74,6 +76,11 @@ pub struct Core {
 impl Core {
     /// Builds every service. Starts no work of its own.
     ///
+    /// Reads what the services are built from: the preferences file in the
+    /// data folder. The log level they name is the app's to apply, with the
+    /// log it opens, since a level is process-wide and building sets nothing
+    /// process-wide.
+    ///
     /// The runtime is built here, as the startup order has it, and its
     /// workers are created parked: they run nothing until something is
     /// spawned on it, which only `start` and the services do.
@@ -82,12 +89,14 @@ impl Core {
         shell: Arc<dyn Shell>,
         platform: Arc<dyn Platform>,
     ) -> std::io::Result<&'static Core> {
+        let prefs = crate::state::PrefsState::read(config.paths.data_dir());
         let core = Core {
             paths: config.paths,
             bus: Bus::new(),
             shell,
             platform,
             threads: Threads::new()?,
+            prefs,
             activity: crate::activity::Activity::default(),
             registry: crate::state::RegistryState::new(),
             status: crate::status::Status::default(),

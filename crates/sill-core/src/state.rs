@@ -185,9 +185,23 @@ impl Drop for Taking {
 
 /// The user's own preferences.
 #[derive(Clone)]
-pub(crate) struct PrefsState {
+pub struct PrefsState {
     pub(crate) inner: Arc<tokio::sync::Mutex<preferences::Preferences>>,
     pub(crate) path: Arc<PathBuf>,
+}
+
+impl PrefsState {
+    /// The preferences in a data folder, or the defaults where there are none.
+    ///
+    /// A file that cannot be read is put aside and the defaults used, as
+    /// [`preferences::Preferences::load`] says.
+    pub(crate) fn read(data_dir: &std::path::Path) -> Self {
+        let path = preferences::path(data_dir);
+        Self {
+            inner: Arc::new(tokio::sync::Mutex::new(preferences::Preferences::load(&path))),
+            path: Arc::new(path),
+        }
+    }
 }
 
 /// Sill's own index of the files under the folders it was told to watch.

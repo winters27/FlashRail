@@ -5476,6 +5476,7 @@
         "bus::a_payload_reaches_its_subscribers_and_no_others",
         "bus::dropping_the_subscription_unsubscribes",
         "calls::activity::record",
+        "calls::ai::searching::instance",
         "calls::dictation::history::record",
         "calls::state::remember_destination",
         "calls::status::refresh",

@@ -30,7 +30,9 @@ use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::{json, Value};
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
+
+use crate::core::Core;
 
 /// Long enough for several engines to answer, short enough that a box that is
 /// off does not hold a turn open. SearXNG queries engines in parallel and
@@ -78,9 +80,8 @@ struct Answered {
 ///
 /// Held for one field read and let go, the same as the Hello gate: settings
 /// are behind an async lock and the request below waits seconds.
-async fn instance(app: &AppHandle) -> Option<String> {
-    let prefs = app.try_state::<crate::state::PrefsState>()?;
-    let typed = prefs.inner.lock().await.ai.search.clone();
+pub async fn instance(core: &Core) -> Option<String> {
+    let typed = core.prefs.inner.lock().await.ai.search.clone();
 
     addressed(&typed)
 }
@@ -163,7 +164,7 @@ pub async fn run(app: &AppHandle, query: &str) -> Value {
         return json!({ "error": "Give it something to search for." });
     }
 
-    let Some(address) = instance(app).await else {
+    let Some(address) = instance(crate::core::of(app)).await else {
         return json!({
             "error": "No web search is set up. There is a field for the address of a \
                       SearXNG instance in Settings, AI, under The web."
