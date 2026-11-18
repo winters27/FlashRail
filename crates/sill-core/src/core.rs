@@ -163,12 +163,15 @@ impl Core {
     ///
     /// Returns whether this call was the one that started it.
     ///
-    /// Starts, in order: publishing what extensions ask the window for.
+    /// Starts, in order: publishing what extensions ask the window for; the
+    /// clipboard history's prune and count cap, and its watcher when recording
+    /// is on.
     pub fn start(&'static self) -> bool {
         if self.stopping.load(Ordering::SeqCst) || self.started.swap(true, Ordering::SeqCst) {
             return false;
         }
         crate::host::forward_events(self);
+        crate::clipboard::monitor::start(self);
         true
     }
 

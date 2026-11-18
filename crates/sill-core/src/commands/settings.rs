@@ -196,7 +196,7 @@ pub(crate) async fn set_preferences(
         // same derivation rather than as a second condition here, so there is
         // one answer to "is the clipboard recording" rather than two.
         if crate::privacy::clipboard_rules(&prefs).enabled {
-            clipboard::monitor::watch(&app, &history);
+            clipboard::monitor::watch(crate::core::of(&app));
         } else {
             clipboard::monitor::stop(&history);
         }

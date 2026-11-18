@@ -3584,7 +3584,7 @@ for (const file of walked(CORE_SRC)) {
  * somebody screenshots and not on one where they copy words, and the setting
  * did nothing for anybody who copies text. It was found months later.
  *
- * `after_recording` takes an `AppHandle`, so no unit test can call it, and
+ * `after_recording` is private and runs only behind a recorded copy, and
  * removing either line from its body fails nothing. This is that missing
  * assertion: the body has to call both, and every branch that records has to
  * call the body.
@@ -3626,10 +3626,10 @@ for (const file of walked(CORE_SRC)) {
 
       // And the branches that record still go through it. Three today: a
       // refusal that was superseded, an image, and text.
-      // Not `fn after_recording(app`, which is the definition. Counting
+      // Not `fn after_recording(core`, which is the definition. Counting
       // that as a call is how the first version of this rule passed a
       // sabotage that removed a branch.
-      const calls = (text.match(/(?<!fn )after_recording\(app/g) || []).length;
+      const calls = (text.match(/(?<!fn )after_recording\(core/g) || []).length;
       if (calls < 3) {
         fail(
           WATCHED,

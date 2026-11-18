@@ -94,7 +94,45 @@ pub trait Platform: Send + Sync {
     fn clear_clipboard(&self) -> Result<(), PlatformError>;
     /// The clipboard's change count, which rises with every change by anybody.
     fn clipboard_sequence(&self) -> u32;
+    /// Whether whoever put this on the clipboard asked for it not to be kept.
+    ///
+    /// Password managers say so with two formats of their own; nothing of the
+    /// contents is read to answer.
+    fn clipboard_confidential(&self) -> bool;
+    /// The formatted version of the text on the clipboard, as its HTML format
+    /// holds it, `None` when the copy offered none.
+    fn clipboard_html(&self) -> Option<String>;
+    /// The files on the clipboard as Explorer copies them, `None` when it holds no file list.
+    ///
+    /// `Err` is a clipboard another program has open, as for the text.
+    fn clipboard_files(&self) -> Result<Option<Vec<String>>, PlatformError>;
+    /// The picture on the clipboard, `None` when it holds none.
+    ///
+    /// Asks whether there is one before opening the clipboard to decode it,
+    /// which holds the clipboard open for as long as the decode takes.
+    fn clipboard_image(&self) -> Result<Option<ClipboardImage>, PlatformError>;
+    /// Waits for clipboard changes on the calling thread, calling `changed` once
+    /// for each, until the end handed to `ready` is called from any thread.
+    ///
+    /// `ready` runs once, before the first wait. A change made by Sill's own
+    /// writes counts like anybody else's.
+    fn watch_clipboard(
+        &self,
+        ready: &mut dyn FnMut(ClipboardUnwatch),
+        changed: &mut dyn FnMut(),
+    ) -> Result<(), PlatformError>;
 }
+
+/// A picture as the clipboard holds it: four bytes per pixel, red, green, blue, alpha, row by row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClipboardImage {
+    pub width: usize,
+    pub height: usize,
+    pub rgba: Vec<u8>,
+}
+
+/// Ends a [`Platform::watch_clipboard`] wait. Called once, from any thread.
+pub type ClipboardUnwatch = Box<dyn FnOnce() + Send>;
 
 /// One call [`FakePlatform`] saw.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -109,6 +147,8 @@ pub enum PlatformCall {
     SetClipboardText(String),
     SetClipboardHtml { html: String, plain: String },
     ClearClipboard,
+    /// A wait for clipboard changes began.
+    WatchClipboard,
 }
 
 /// What [`FakePlatform`]'s clipboard holds.
@@ -116,6 +156,10 @@ pub enum PlatformCall {
 pub struct FakeClipboard {
     pub text: Option<String>,
     pub html: Option<String>,
+    pub files: Option<Vec<String>>,
+    pub image: Option<ClipboardImage>,
+    /// The copy carries a password manager's request not to be kept.
+    pub confidential: bool,
     pub sequence: u32,
 }
 
@@ -128,6 +172,8 @@ pub struct FakePlatform {
     tray: Mutex<bool>,
     run: Mutex<RunEntry>,
     clipboard: Mutex<FakeClipboard>,
+    /// Each clipboard wait in progress, by number: `true` is a change, `false` its end.
+    watchers: Mutex<Vec<(u64, Sender<bool>)>>,
     events: Mutex<Option<Receiver<PlatformEvent>>>,
     raise: Sender<PlatformEvent>,
 }
@@ -143,6 +189,7 @@ impl Default for FakePlatform {
             tray: Mutex::new(false),
             run: Mutex::new(RunEntry::default()),
             clipboard: Mutex::new(FakeClipboard::default()),
+            watchers: Mutex::new(Vec::new()),
             events: Mutex::new(Some(events)),
             raise,
         }
@@ -196,11 +243,37 @@ impl FakePlatform {
         self.change_clipboard(text.map(str::to_string), None);
     }
 
+    /// Puts `copy` on the clipboard as another program would: its text,
+    /// formatting, files, picture and confidentiality. Its sequence is ignored;
+    /// the change count rises by one.
+    pub fn copy_into(&self, copy: FakeClipboard) {
+        self.replace_clipboard(copy);
+    }
+
+    /// How many clipboard waits are in progress.
+    pub fn watching_clipboard(&self) -> usize {
+        self.watchers.lock().unwrap_or_else(|p| p.into_inner()).len()
+    }
+
     fn change_clipboard(&self, text: Option<String>, html: Option<String>) {
-        let mut board = self.clipboard.lock().unwrap_or_else(|p| p.into_inner());
-        board.text = text;
-        board.html = html;
-        board.sequence += 1;
+        self.replace_clipboard(FakeClipboard {
+            text,
+            html,
+            ..FakeClipboard::default()
+        });
+    }
+
+    /// Replaces the whole clipboard, as any copy does, and tells every wait.
+    fn replace_clipboard(&self, copy: FakeClipboard) {
+        {
+            let mut board = self.clipboard.lock().unwrap_or_else(|p| p.into_inner());
+            let sequence = board.sequence + 1;
+            *board = FakeClipboard { sequence, ..copy };
+        }
+        self.watchers
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .retain(|(_, wait)| wait.send(true).is_ok());
     }
 
     fn record(&self, call: PlatformCall) {
@@ -308,5 +381,48 @@ impl Platform for FakePlatform {
 
     fn clipboard_sequence(&self) -> u32 {
         self.clipboard().sequence
+    }
+
+    fn clipboard_confidential(&self) -> bool {
+        self.clipboard().confidential
+    }
+
+    fn clipboard_html(&self) -> Option<String> {
+        self.clipboard().html
+    }
+
+    fn clipboard_files(&self) -> Result<Option<Vec<String>>, PlatformError> {
+        Ok(self.clipboard().files)
+    }
+
+    fn clipboard_image(&self) -> Result<Option<ClipboardImage>, PlatformError> {
+        Ok(self.clipboard().image)
+    }
+
+    fn watch_clipboard(
+        &self,
+        ready: &mut dyn FnMut(ClipboardUnwatch),
+        changed: &mut dyn FnMut(),
+    ) -> Result<(), PlatformError> {
+        self.record(PlatformCall::WatchClipboard);
+        let (wait, waits) = std::sync::mpsc::channel();
+        let end = wait.clone();
+        let id = {
+            let mut watchers = self.watchers.lock().unwrap_or_else(|p| p.into_inner());
+            let id = watchers.iter().map(|(id, _)| id + 1).max().unwrap_or(0);
+            watchers.push((id, wait));
+            id
+        };
+        ready(Box::new(move || {
+            let _ = end.send(false);
+        }));
+        while let Ok(true) = waits.recv() {
+            changed();
+        }
+        self.watchers
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .retain(|(other, _)| *other != id);
+        Ok(())
     }
 }

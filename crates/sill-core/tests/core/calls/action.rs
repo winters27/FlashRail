@@ -67,6 +67,9 @@ fn undo() {
         FakeClipboard {
             text: Some("before".into()),
             html: None,
+            files: None,
+            image: None,
+            confidential: false,
             sequence: 2
         },
         "the text from before is on the platform's clipboard, and nothing else is"

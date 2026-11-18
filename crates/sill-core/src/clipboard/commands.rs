@@ -211,11 +211,8 @@ pub fn clipboard_last_skipped(
 /// The way back when the detector was wrong. Nothing was held anywhere to make
 /// this work: the entry is still on the clipboard, so this reads it again.
 #[tauri::command]
-pub fn clipboard_keep_current(
-    app: tauri::AppHandle,
-    clipboard: State<'_, Clipboard>,
-) -> Result<(), String> {
-    crate::clipboard::monitor::keep_current(&app, &clipboard).map(|_| ())
+pub fn clipboard_keep_current(app: tauri::AppHandle) -> Result<(), String> {
+    crate::clipboard::monitor::keep_current(crate::core::of(&app)).map(|_| ())
 }
 
 /// Several entries joined into one piece of text.

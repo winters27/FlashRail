@@ -1,10 +1,12 @@
 //! Watching the clipboard.
 //!
-//! Windows delivers a message every time the clipboard changes; the listening
-//! is [`clipboard_master`], MIT, which owns the message-only window and the
-//! `AddClipboardFormatListener` registration. Reading the contents is
-//! [`arboard`], MIT and Apache, which is 1Password's and handles the format
-//! negotiation and image decoding.
+//! The clipboard is the platform's: it says when the clipboard changed and
+//! what is on it, on the watcher thread this module starts through the core's
+//! register. On Windows the listening is [`clipboard_master`], MIT, which owns
+//! the message-only window and the `AddClipboardFormatListener` registration,
+//! and reading the contents is [`arboard`], MIT and Apache, which is
+//! 1Password's and handles the format negotiation and image decoding; both are
+//! in [`system`], the half the real platform answers with.
 //!
 //! What is written here is the part neither crate has an opinion about: what
 //! is worth keeping, what must never be kept, and how to tell one copy from
@@ -15,11 +17,32 @@ use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use tauri::{AppHandle, Emitter};
 
 use crate::clipboard::kind::{classify, Kind};
 use crate::clipboard::sensitive;
 use crate::clipboard::store::{Recording, Store};
+use crate::core::Core;
+use crate::platform::{ClipboardUnwatch, Platform};
+use crate::threads::Writes;
+
+/// Something new was recorded in the clipboard history.
+pub struct ClipboardChanged;
+
+impl crate::bus::Event for ClipboardChanged {
+    const NAME: &'static str = "clipboard:changed";
+    type Payload = ();
+}
+
+/// A copy was not recorded because it looked like a credential.
+pub struct ClipboardSkipped;
+
+impl crate::bus::Event for ClipboardSkipped {
+    const NAME: &'static str = "clipboard:skipped";
+    type Payload = Skipped;
+}
+
+/// The watcher thread's name.
+const WATCHER: &str = "sill-clipboard-watch";
 
 /// Longest text kept.
 ///
@@ -93,11 +116,11 @@ fn prune_occasionally(clipboard: &Clipboard, retain_days: u32) {
 ///
 /// Neither half runs on a timer. A copy is the only moment the history grows,
 /// so it is the only moment either bound can be exceeded.
-fn after_recording(app: &AppHandle, clipboard: &Clipboard, rules: &Rules) {
+fn after_recording(core: &Core, clipboard: &Clipboard, rules: &Rules) {
     prune_occasionally(clipboard, rules.retain_days);
     cap_rows(clipboard, rules.max_entries);
 
-    let _ = app.emit("clipboard:changed", ());
+    core.bus.publish::<ClipboardChanged>(());
 }
 
 /// Holds the history to a number of entries as well as to an age.
@@ -193,7 +216,7 @@ pub struct Clipboard {
     /// switched off means Sill is still woken by every copy on the machine in
     /// order to decline to record it, which is the shape of cost rule 23
     /// exists to refuse.
-    stopper: Arc<Mutex<Option<clipboard_master::Shutdown>>>,
+    stopper: Arc<Mutex<Option<ClipboardUnwatch>>>,
     /// The settings the watcher needs, cached here because it runs on its own
     /// thread with no route back to the preference store.
     rules: Arc<Mutex<Rules>>,
@@ -473,50 +496,82 @@ pub fn is_ignored(app: Option<&str>, ignored: &[String]) -> bool {
         .any(|name| app.contains(&name))
 }
 
-/// Starts watching, if it is not already.
+/// The history's start: what is past its retention or its count goes, and
+/// the watcher starts when recording is on.
 ///
-/// The listener owns a thread with a message pump, which is what
-/// `AddClipboardFormatListener` requires: the message arrives on the thread
-/// that registered, and only while that thread pumps.
-pub fn watch(app: &AppHandle, clipboard: &Clipboard) {
+/// The prune and the cap run again from the recording path; this is for the
+/// history that grew past a limit set while Sill was not running. The rules
+/// are the ones `Core::build` set from the preferences, through the same
+/// derivation a settings save uses, so private mode is honoured here as
+/// there. Nothing when the history's store could not be opened.
+pub fn start(core: &'static Core) {
+    let Some(history) = &core.clipboard_history else {
+        return;
+    };
+    let rules = history.rules();
+
+    if rules.retain_days > 0 {
+        match history.store().prune(rules.retain_days, now_seconds()) {
+            Ok(0) => {}
+            Ok(gone) => crate::say!("pruned {gone} old clipboard entries"),
+            Err(err) => crate::say!("could not prune the clipboard: {err}"),
+        }
+    }
+
+    match history.store().trim_to(rules.max_entries, None) {
+        Ok(0) => {}
+        Ok(gone) => crate::say!("trimmed {gone} clipboard entries past the limit"),
+        Err(err) => crate::say!("could not trim the clipboard: {err}"),
+    }
+
+    if rules.enabled {
+        watch(core);
+    }
+}
+
+/// Starts watching the core's history, if it is not already.
+///
+/// The watcher is a thread in the core's register that the platform holds
+/// in its wait for clipboard changes. On Windows that wait is a message pump,
+/// which is what `AddClipboardFormatListener` requires: the message arrives
+/// on the thread that registered, and only while that thread pumps. A quit
+/// ends the wait through the thread's stop, and so does [`stop`].
+pub fn watch(core: &'static Core) {
+    let Some(clipboard) = &core.clipboard_history else {
+        return;
+    };
     if clipboard.watching.swap(true, Ordering::SeqCst) {
         return;
     }
 
-    let app = app.clone();
-    let clipboard = clipboard.clone();
-
-    std::thread::Builder::new()
-        .name("clipboard-watch".to_string())
-        .spawn(move || {
-            let stopper = clipboard.stopper.clone();
-            let watching = clipboard.watching.clone();
-            let handler = Handler {
-                app,
-                clipboard: clipboard.clone(),
-            };
-
-            match clipboard_master::Master::new(handler) {
-                Ok(mut master) => {
-                    // Taken before the run, because `run` does not return
-                    // until something asks it to.
-                    if let Ok(mut slot) = stopper.lock() {
-                        *slot = Some(master.shutdown_channel());
-                    }
-
-                    if let Err(err) = master.run() {
-                        crate::say!("the clipboard watcher stopped: {err}");
-                    }
+    let history = clipboard.clone();
+    let started = core.threads.spawn(WATCHER, Writes::Yes, move |stop| {
+        let stopper = history.stopper.clone();
+        let watched = core.platform.watch_clipboard(
+            &mut |unwatch| {
+                // Kept before the wait, because the wait does not return
+                // until something ends it.
+                if let Ok(mut slot) = stopper.lock() {
+                    *slot = Some(unwatch);
                 }
-                Err(err) => crate::say!("could not start the clipboard watcher: {err}"),
-            }
+                let slot = stopper.clone();
+                stop.on_raise(move || end_watch(&slot));
+            },
+            &mut || on_change(core, &history),
+        );
+        if let Err(err) = watched {
+            crate::say!("could not start the clipboard watcher: {err}");
+        }
 
-            if let Ok(mut slot) = stopper.lock() {
-                *slot = None;
-            }
-            watching.store(false, Ordering::SeqCst);
-        })
-        .ok();
+        if let Ok(mut slot) = stopper.lock() {
+            *slot = None;
+        }
+        history.watching.store(false, Ordering::SeqCst);
+    });
+    if let Err(err) = started {
+        crate::say!("could not start the clipboard watcher: {err}");
+        clipboard.watching.store(false, Ordering::SeqCst);
+    }
 }
 
 /// Stops watching, and lets the thread and its window go.
@@ -525,41 +580,32 @@ pub fn watch(app: &AppHandle, clipboard: &Clipboard) {
 /// machine whether or not it does anything with what it sees, so switching
 /// recording off has to end it rather than teach it to ignore everything.
 pub fn stop(clipboard: &Clipboard) {
-    let taken = clipboard.stopper.lock().ok().and_then(|mut s| s.take());
-    if let Some(shutdown) = taken {
-        shutdown.signal();
+    end_watch(&clipboard.stopper);
+}
+
+/// Ends the watcher's wait, once, whichever of a quit and [`stop`] asks first.
+fn end_watch(stopper: &Mutex<Option<ClipboardUnwatch>>) {
+    let taken = stopper.lock().ok().and_then(|mut s| s.take());
+    if let Some(unwatch) = taken {
+        unwatch();
     }
 }
 
-struct Handler {
-    app: AppHandle,
-    clipboard: Clipboard,
-}
+/// One clipboard change, as the watcher sees it.
+fn on_change(core: &'static Core, clipboard: &Clipboard) {
+    // One line per change, with the number Windows gave it, so a copy that
+    // goes missing on a real desktop can be placed against what the watcher
+    // saw at that moment. Kinds and lengths only, never content.
+    let seq = core.platform.clipboard_sequence();
 
-impl clipboard_master::ClipboardHandler for Handler {
-    fn on_clipboard_change(&mut self) -> clipboard_master::CallbackResult {
-        // One line per change, with the number Windows gave it, so a copy
-        // that goes missing on a real desktop can be placed against what the
-        // watcher saw at that moment. Kinds and lengths only, never content.
-        let seq = crate::selection::sequence();
-
-        if self.clipboard.take_ignore() {
-            crate::say!("clipboard change seq {seq}: Sill's own, not recorded");
-            return clipboard_master::CallbackResult::Next;
-        }
-
-        match capture(&self.app, &self.clipboard) {
-            Ok(seen) => crate::say!("clipboard change seq {seq}: {seen}"),
-            Err(err) => crate::say!("clipboard change seq {seq}: could not record it: {err}"),
-        }
-        clipboard_master::CallbackResult::Next
+    if clipboard.take_ignore() {
+        crate::say!("clipboard change seq {seq}: Sill's own, not recorded");
+        return;
     }
 
-    fn on_clipboard_error(&mut self, error: std::io::Error) -> clipboard_master::CallbackResult {
-        // Another application holding the clipboard open is ordinary and
-        // transient; giving up on the watcher over it would be wrong.
-        crate::say!("clipboard listener error: {error}");
-        clipboard_master::CallbackResult::Next
+    match capture(core, clipboard) {
+        Ok(seen) => crate::say!("clipboard change seq {seq}: {seen}"),
+        Err(err) => crate::say!("clipboard change seq {seq}: could not record it: {err}"),
     }
 }
 
@@ -644,9 +690,9 @@ impl std::fmt::Display for Seen {
 }
 
 /// Reads whatever is on the clipboard now and records it.
-fn capture(app: &AppHandle, clipboard: &Clipboard) -> Result<Seen, String> {
+fn capture(core: &'static Core, clipboard: &Clipboard) -> Result<Seen, String> {
     let policy = clipboard.rules().secrets;
-    capture_with(app, clipboard, policy)
+    capture_with(core, clipboard, policy)
 }
 
 /// Records what is on the clipboard now, keeping it whatever it looks like.
@@ -658,16 +704,22 @@ fn capture(app: &AppHandle, clipboard: &Clipboard) -> Result<Seen, String> {
 /// A password manager's exclusion is still honoured. That is the application
 /// saying so about its own data, not a guess, and no button in Sill overrides
 /// somebody else's stated intent.
-pub fn keep_current(app: &AppHandle, clipboard: &Clipboard) -> Result<Seen, String> {
-    capture_with(app, clipboard, sensitive::Policy::Keep)
+///
+/// `Err` when the history is not running.
+pub fn keep_current(core: &'static Core) -> Result<Seen, String> {
+    let Some(clipboard) = &core.clipboard_history else {
+        return Err("the clipboard history is not running".to_string());
+    };
+    capture_with(core, clipboard, sensitive::Policy::Keep)
 }
 
 fn capture_with(
-    app: &AppHandle,
+    core: &'static Core,
     clipboard: &Clipboard,
     policy: sensitive::Policy,
 ) -> Result<Seen, String> {
-    if is_confidential() {
+    let board = core.platform.as_ref();
+    if board.clipboard_confidential() {
         // A password manager said so. Nothing is read, so nothing can leak.
         return Ok(Seen::Confidential);
     }
@@ -689,12 +741,9 @@ fn capture_with(
         return Ok(Seen::IgnoredApp(name.unwrap_or_default()));
     }
 
-    let Some(mut board) = open_clipboard() else {
-        return Err("the clipboard stayed locked by another application".to_string());
-    };
     let now = now_seconds();
 
-    if let Some(text) = read_text(&mut board) {
+    if let Some(text) = read_text(board) {
         let trimmed = text.trim();
         // Whitespace is what a text field leaves behind when it is cleared,
         // not something anyone meant to copy.
@@ -718,7 +767,7 @@ fn capture_with(
                         length: text.chars().count(),
                     };
                     clipboard.note_skipped(Some(notice.clone()));
-                    let _ = app.emit("clipboard:skipped", notice);
+                    core.bus.publish::<ClipboardSkipped>(notice);
                     return Ok(Seen::Secret {
                         what: what.to_string(),
                         from: name,
@@ -738,7 +787,7 @@ fn capture_with(
             crate::clipboard::sensitive::classify(&text),
             sensitive::Sensitivity::Ordinary
         ) {
-            read_html(&mut board)
+            read_html(board)
         } else {
             None
         };
@@ -764,7 +813,7 @@ fn capture_with(
         // clipboard has moved on and there is nothing left to keep.
         clipboard.note_skipped(None);
 
-        after_recording(app, clipboard, &rules);
+        after_recording(core, clipboard, &rules);
         return Ok(Seen::Text {
             chars: text.chars().count(),
             from: name,
@@ -783,7 +832,7 @@ fn capture_with(
      * changes: an application that offers both keeps being recorded as its
      * text, which is what it was yesterday.
      */
-    if let Some(paths) = read_files() {
+    if let Some(paths) = read_files(board) {
         if let Some(text) = file_list(&paths) {
             if text.len() <= MAX_TEXT_BYTES {
                 let store = clipboard.store();
@@ -804,7 +853,7 @@ fn capture_with(
                     .map_err(|e| e.to_string())?;
                 drop(store);
 
-                after_recording(app, clipboard, &rules);
+                after_recording(core, clipboard, &rules);
             }
             return Ok(Seen::Files {
                 count: paths.len(),
@@ -813,19 +862,19 @@ fn capture_with(
         }
     }
 
-    if !rules.keep_images || !offers_image() {
+    if !rules.keep_images {
         return Ok(Seen::Nothing { from: name });
     }
 
     // Timed, because this is the one read that holds the clipboard open for
     // as long as a decode takes, and the log is where that shows up.
     let opened = std::time::Instant::now();
-    let image = board.get_image();
+    let image = board.clipboard_image();
     let held_ms = opened.elapsed().as_millis();
 
-    if let Ok(image) = image {
+    if let Ok(Some(image)) = image {
         let (width, height) = (image.width, image.height);
-        let bytes = image.bytes.len();
+        let bytes = image.rgba.len();
         let label = format!("Image {}x{}", image.width, image.height);
         let store = clipboard.store();
 
@@ -833,7 +882,7 @@ fn capture_with(
         // entry rather than two identically named ones.
         let id = store
             .record(Recording {
-                hash: &hash(&image.bytes),
+                hash: &hash(&image.rgba),
                 kind: Kind::Image,
                 text: &label,
                 html: None,
@@ -858,11 +907,16 @@ fn capture_with(
          * images, and it is wrong once.
          */
         if bytes <= MAX_IMAGE_BYTES {
-            match crate::clipboard::write::encode_png(&image) {
+            let pixels = arboard::ImageData {
+                width,
+                height,
+                bytes: std::borrow::Cow::Borrowed(&image.rgba),
+            };
+            match crate::clipboard::write::encode_png(&pixels) {
                 Some(png) => match store.put_blob(id, &png) {
-                    Ok(()) => crate::status::resolved(crate::core::of(app), IMAGE_TROUBLE),
+                    Ok(()) => crate::status::resolved(core, IMAGE_TROUBLE),
                     Err(err) => crate::status::report(
-                        crate::core::of(app),
+                        core,
                         IMAGE_TROUBLE,
                         format!(
                             "Sill is keeping copied images as their size only, because the \
@@ -872,7 +926,7 @@ fn capture_with(
                     ),
                 },
                 None => crate::status::report(
-                    crate::core::of(app),
+                    core,
                     IMAGE_TROUBLE,
                     "Sill could not encode a copied image, so its entry has no picture behind it.",
                     Some("clipboard"),
@@ -881,7 +935,7 @@ fn capture_with(
         }
         drop(store);
 
-        after_recording(app, clipboard, &rules);
+        after_recording(core, clipboard, &rules);
         return Ok(Seen::Image {
             width,
             height,
@@ -893,28 +947,14 @@ fn capture_with(
     Ok(Seen::Nothing { from: name })
 }
 
-/// A handle to the clipboard, which on Windows opens nothing.
-///
-/// `arboard` opens the clipboard inside each read and write and closes it
-/// when that call returns, so constructing the handle cannot fail on a lock
-/// and there is nothing here to wait out. The waiting lives in `read_text`
-/// and `read_files`, one open per attempt. A retry ladder used to sit here
-/// with a "could not open the clipboard" line at the end of it; that line
-/// could never print, and its absence from the log proved nothing.
-fn open_clipboard() -> Option<arboard::Clipboard> {
-    arboard::Clipboard::new().ok()
-}
-
 /// The formatted version of what was copied, when the source offered one.
 ///
 /// Absent far more often than not: a terminal, a code editor and a plain text
 /// field all copy text and nothing else. Missing is the ordinary case and not
 /// worth a retry ladder, unlike the text itself.
-fn read_html(board: &mut arboard::Clipboard) -> Option<String> {
+fn read_html(board: &dyn Platform) -> Option<String> {
     board
-        .get()
-        .html()
-        .ok()
+        .clipboard_html()
         .map(|html| fragment(&html))
         .filter(|html| !html.is_empty())
 }
@@ -950,25 +990,17 @@ fn fragment(html: &str) -> String {
 
 /// Reads text, retrying a locked clipboard but not an absent format.
 ///
-/// The distinction is the point. `ContentNotAvailable` means there is no text
-/// on the clipboard, which is a fact and answered immediately so an image can
-/// be tried instead. Anything else means the read failed, which is worth
-/// waiting out.
-fn read_text(board: &mut arboard::Clipboard) -> Option<String> {
+/// The distinction is the point. No text on the clipboard is a fact, and
+/// answered immediately so an image can be tried instead. A failed read is
+/// worth waiting out.
+fn read_text(board: &dyn Platform) -> Option<String> {
     for attempt in 0..CLIPBOARD_ATTEMPTS {
-        match board.get_text() {
-            Ok(text) => return Some(text),
-            Err(arboard::Error::ContentNotAvailable) => return None,
+        match board.clipboard_text() {
+            Ok(text) => return text,
             Err(err) if attempt + 1 == CLIPBOARD_ATTEMPTS => {
-                // Said with the error code, which is how a locked clipboard
-                // (5, access denied) is told from anything else. `arboard`
-                // has closed the clipboard by now, so the code is the last
-                // failing open on this thread only if nothing set it since.
-                crate::say!(
-                    "clipboard text read gave up after {CLIPBOARD_ATTEMPTS} tries: {err}, \
-                     last error {}",
-                    last_error()
-                );
+                // The platform's reason carries the error code, which is how a
+                // locked clipboard (5, access denied) is told from anything else.
+                crate::say!("clipboard text read gave up after {CLIPBOARD_ATTEMPTS} tries: {err}");
                 return None;
             }
             Err(_) => std::thread::sleep(RETRY_DELAY),
@@ -977,16 +1009,24 @@ fn read_text(board: &mut arboard::Clipboard) -> Option<String> {
     None
 }
 
-/// The thread's last Win32 error code, for a log line.
-#[cfg(windows)]
-fn last_error() -> u32 {
-    // SAFETY: reads a thread-local value and takes nothing.
-    unsafe { windows::Win32::Foundation::GetLastError() }.0
-}
-
-#[cfg(not(windows))]
-fn last_error() -> u32 {
-    0
+/// The list of files on the clipboard, if there is one.
+///
+/// Retried like every other clipboard read: the application that just copied
+/// is usually still holding the lock when Windows announces the change.
+fn read_files(board: &dyn Platform) -> Option<Vec<String>> {
+    for attempt in 0..CLIPBOARD_ATTEMPTS {
+        match board.clipboard_files() {
+            Ok(paths) => return paths,
+            Err(err) if attempt + 1 == CLIPBOARD_ATTEMPTS => {
+                crate::say!(
+                    "clipboard file list read gave up after {CLIPBOARD_ATTEMPTS} tries: {err}"
+                );
+                return None;
+            }
+            Err(_) => std::thread::sleep(RETRY_DELAY),
+        }
+    }
+    None
 }
 
 /// The paths a file copy is recorded as, one per line.
@@ -1005,176 +1045,261 @@ fn file_list(paths: &[String]) -> Option<String> {
     (!joined.is_empty()).then_some(joined)
 }
 
-/// `CF_HDROP`, the format Explorer copies files as.
+/// The Windows clipboard: what the real platform answers the clipboard calls with.
 ///
-/// The number rather than the constant, which lives in a `windows` feature
-/// this crate does not enable. It has been 15 since Windows 3.1 and is part of
-/// the ABI.
-#[cfg(windows)]
-const CF_HDROP: u32 = 15;
+/// `arboard` and the reads here open the clipboard inside each call and close
+/// it before returning, so none holds it between calls. A read refused because
+/// another program has the clipboard open is `Err`, with the error code, and
+/// worth retrying; the retrying is the caller's.
+pub mod system {
+    use super::MAX_FILES;
+    use crate::platform::{ClipboardImage, ClipboardUnwatch, PlatformError};
 
-/// The list of files on the clipboard, if there is one.
-///
-/// Retried like every other clipboard read: the application that just copied
-/// is usually still holding the lock when Windows announces the change.
-#[cfg(windows)]
-fn read_files() -> Option<Vec<String>> {
-    use windows::Win32::System::DataExchange::{
-        CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
-    };
-    use windows::Win32::UI::Shell::HDROP;
-
-    // SAFETY: takes a format number and returns a plain result. Asked before
-    // the clipboard is opened, because on almost every copy the answer is no
-    // and opening it would be a lock taken for nothing.
-    if unsafe { IsClipboardFormatAvailable(CF_HDROP) }.is_err() {
-        return None;
+    /// The text on the clipboard; `None` when it holds none, which is answered at once.
+    pub fn text() -> Result<Option<String>, PlatformError> {
+        let mut board = arboard::Clipboard::new().map_err(|err| PlatformError(err.to_string()))?;
+        match board.get_text() {
+            Ok(text) => Ok(Some(text)),
+            Err(arboard::Error::ContentNotAvailable) => Ok(None),
+            // Said with the error code. `arboard` has closed the clipboard by
+            // now, so the code is the last failing open on this thread only
+            // if nothing set it since.
+            Err(err) => Err(PlatformError(format!("{err}, last error {}", last_error()))),
+        }
     }
 
-    for attempt in 0..CLIPBOARD_ATTEMPTS {
+    /// The HTML format's payload, `None` when the copy offered none.
+    pub fn html() -> Option<String> {
+        arboard::Clipboard::new().ok()?.get().html().ok()
+    }
+
+    /// The thread's last Win32 error code, for a log line.
+    #[cfg(windows)]
+    fn last_error() -> u32 {
+        // SAFETY: reads a thread-local value and takes nothing.
+        unsafe { windows::Win32::Foundation::GetLastError() }.0
+    }
+
+    #[cfg(not(windows))]
+    fn last_error() -> u32 {
+        0
+    }
+
+    /// `CF_HDROP`, the format Explorer copies files as.
+    ///
+    /// The number rather than the constant, which lives in a `windows` feature
+    /// this crate does not enable. It has been 15 since Windows 3.1 and is part of
+    /// the ABI.
+    #[cfg(windows)]
+    const CF_HDROP: u32 = 15;
+
+    /// The list of files on the clipboard, if there is one. One attempt.
+    #[cfg(windows)]
+    pub fn files() -> Result<Option<Vec<String>>, PlatformError> {
+        use windows::Win32::System::DataExchange::{
+            CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
+        };
+        use windows::Win32::UI::Shell::HDROP;
+
+        // SAFETY: takes a format number and returns a plain result. Asked before
+        // the clipboard is opened, because on almost every copy the answer is no
+        // and opening it would be a lock taken for nothing.
+        if unsafe { IsClipboardFormatAvailable(CF_HDROP) }.is_err() {
+            return Ok(None);
+        }
+
         // SAFETY: a null owner window is documented as allowed and means the
         // clipboard is associated with the current task.
-        if unsafe { OpenClipboard(None) }.is_ok() {
-            // SAFETY: the clipboard is open, so the handle it hands back is
-            // valid until it is closed, which is the next statement but one.
-            // The handle stays owned by the clipboard and is never freed here.
-            let paths = unsafe {
-                GetClipboardData(CF_HDROP)
-                    .ok()
-                    .map(|handle| paths_from(HDROP(handle.0)))
-            };
-
-            // SAFETY: paired with the successful open above.
-            let _ = unsafe { CloseClipboard() };
-            return paths.flatten();
-        }
-
-        if attempt + 1 == CLIPBOARD_ATTEMPTS {
-            // Fresh, unlike the text reader's: nothing has run between the
-            // failing open and this line.
-            crate::say!(
-                "clipboard file list read gave up after {CLIPBOARD_ATTEMPTS} tries, last error {}",
+        if unsafe { OpenClipboard(None) }.is_err() {
+            // Fresh: nothing has run between the failing open and this line.
+            return Err(PlatformError(format!(
+                "the clipboard is open elsewhere, last error {}",
                 last_error()
-            );
-            break;
-        }
-        std::thread::sleep(RETRY_DELAY);
-    }
-
-    None
-}
-
-/// Reads the paths out of an `HDROP`.
-///
-/// Split from the clipboard handling so it can be tested against a handle
-/// built by hand. Standing up a real file copy would mean writing over
-/// whatever the person running the tests had on their clipboard.
-///
-/// # Safety
-///
-/// `drop` must be a live `HDROP`, which is the only thing `CF_HDROP` ever is.
-#[cfg(windows)]
-unsafe fn paths_from(drop: windows::Win32::UI::Shell::HDROP) -> Option<Vec<String>> {
-    use windows::Win32::UI::Shell::DragQueryFileW;
-
-    // `0xFFFFFFFF` asks how many files there are rather than for one of them.
-    let count = unsafe { DragQueryFileW(drop, u32::MAX, None) };
-    if count == 0 || count > MAX_FILES {
-        return None;
-    }
-
-    let mut paths = Vec::with_capacity(count as usize);
-    for index in 0..count {
-        // With no buffer it returns the length, excluding the terminator.
-        let needed = unsafe { DragQueryFileW(drop, index, None) };
-        if needed == 0 {
-            continue;
+            )));
         }
 
-        // Room for the terminator, which the call writes and does not count.
-        let mut buffer = vec![0u16; needed as usize + 1];
-        let written = unsafe { DragQueryFileW(drop, index, Some(&mut buffer)) };
-        if written == 0 {
-            continue;
-        }
+        // SAFETY: the clipboard is open, so the handle it hands back is
+        // valid until it is closed, which is the next statement but one.
+        // The handle stays owned by the clipboard and is never freed here.
+        let paths = unsafe {
+            GetClipboardData(CF_HDROP)
+                .ok()
+                .map(|handle| paths_from(HDROP(handle.0)))
+        };
 
-        paths.push(String::from_utf16_lossy(&buffer[..written as usize]));
+        // SAFETY: paired with the successful open above.
+        let _ = unsafe { CloseClipboard() };
+        Ok(paths.flatten())
     }
 
-    (!paths.is_empty()).then_some(paths)
-}
+    /// Reads the paths out of an `HDROP`.
+    ///
+    /// Split from the clipboard handling so it can be tested against a handle
+    /// built by hand. Standing up a real file copy would mean writing over
+    /// whatever the person running the tests had on their clipboard.
+    ///
+    /// # Safety
+    ///
+    /// `drop` must be a live `HDROP`, which is the only thing `CF_HDROP` ever is.
+    #[cfg(windows)]
+    pub(super) unsafe fn paths_from(drop: windows::Win32::UI::Shell::HDROP) -> Option<Vec<String>> {
+        use windows::Win32::UI::Shell::DragQueryFileW;
 
-/// No shell, no file list.
-#[cfg(not(windows))]
-fn read_files() -> Option<Vec<String>> {
-    None
-}
+        // `0xFFFFFFFF` asks how many files there are rather than for one of them.
+        let count = unsafe { DragQueryFileW(drop, u32::MAX, None) };
+        if count == 0 || count > MAX_FILES {
+            return None;
+        }
 
-/// Whether the owner of the clipboard asked for its contents not to be kept.
-///
-/// Password managers register `ExcludeClipboardContentFromMonitorProcessing`
-/// and `CanIncludeInClipboardHistory` for exactly this. Honouring them is not
-/// optional politeness: a clipboard manager that records what 1Password just
-/// put on the clipboard has written the password to disk in plain text.
-#[cfg(windows)]
-fn is_confidential() -> bool {
-    use windows::core::w;
-    use windows::Win32::System::DataExchange::{
-        IsClipboardFormatAvailable, RegisterClipboardFormatW,
-    };
+        let mut paths = Vec::with_capacity(count as usize);
+        for index in 0..count {
+            // With no buffer it returns the length, excluding the terminator.
+            let needed = unsafe { DragQueryFileW(drop, index, None) };
+            if needed == 0 {
+                continue;
+            }
 
-    // SAFETY: both take static wide literals and return plain values.
-    unsafe {
-        for name in [
-            w!("ExcludeClipboardContentFromMonitorProcessing"),
-            w!("CanIncludeInClipboardHistory"),
-        ] {
-            let format = RegisterClipboardFormatW(name);
-            if format != 0 && IsClipboardFormatAvailable(format).is_ok() {
-                return true;
+            // Room for the terminator, which the call writes and does not count.
+            let mut buffer = vec![0u16; needed as usize + 1];
+            let written = unsafe { DragQueryFileW(drop, index, Some(&mut buffer)) };
+            if written == 0 {
+                continue;
+            }
+
+            paths.push(String::from_utf16_lossy(&buffer[..written as usize]));
+        }
+
+        (!paths.is_empty()).then_some(paths)
+    }
+
+    /// No shell, no file list.
+    #[cfg(not(windows))]
+    pub fn files() -> Result<Option<Vec<String>>, PlatformError> {
+        Ok(None)
+    }
+
+    /// Whether the owner of the clipboard asked for its contents not to be kept.
+    ///
+    /// Password managers register `ExcludeClipboardContentFromMonitorProcessing`
+    /// and `CanIncludeInClipboardHistory` for exactly this. Honouring them is not
+    /// optional politeness: a clipboard manager that records what 1Password just
+    /// put on the clipboard has written the password to disk in plain text.
+    #[cfg(windows)]
+    pub fn confidential() -> bool {
+        use windows::core::w;
+        use windows::Win32::System::DataExchange::{
+            IsClipboardFormatAvailable, RegisterClipboardFormatW,
+        };
+
+        // SAFETY: both take static wide literals and return plain values.
+        unsafe {
+            for name in [
+                w!("ExcludeClipboardContentFromMonitorProcessing"),
+                w!("CanIncludeInClipboardHistory"),
+            ] {
+                let format = RegisterClipboardFormatW(name);
+                if format != 0 && IsClipboardFormatAvailable(format).is_ok() {
+                    return true;
+                }
             }
         }
+
+        false
     }
 
-    false
-}
+    #[cfg(not(windows))]
+    pub fn confidential() -> bool {
+        false
+    }
 
-#[cfg(not(windows))]
-fn is_confidential() -> bool {
-    false
-}
-
-/// Whether the clipboard offers a picture at all.
-///
-/// Asked before the clipboard is opened for one. Reading a picture holds
-/// the clipboard open for the whole decode, tens of milliseconds for a
-/// screenshot, and on a copy that carries no picture that is a lock held for
-/// nothing while the application that just copied may want it back. Windows
-/// synthesises `CF_DIBV5` for every bitmap owner, and `PNG` is the other
-/// format `arboard` reads, so between them this is the same answer the read
-/// would give.
-#[cfg(windows)]
-fn offers_image() -> bool {
-    use windows::core::w;
-    use windows::Win32::System::DataExchange::{
-        IsClipboardFormatAvailable, RegisterClipboardFormatW,
-    };
-
-    const CF_DIBV5: u32 = 17;
-
-    // SAFETY: format probes; no open, no handle.
-    unsafe {
-        if IsClipboardFormatAvailable(CF_DIBV5).is_ok() {
-            return true;
+    /// The picture on the clipboard, `None` when it offers none.
+    pub fn image() -> Result<Option<ClipboardImage>, PlatformError> {
+        if !offers_image() {
+            return Ok(None);
         }
-        let png = RegisterClipboardFormatW(w!("PNG"));
-        png != 0 && IsClipboardFormatAvailable(png).is_ok()
+        let mut board = arboard::Clipboard::new().map_err(|err| PlatformError(err.to_string()))?;
+        match board.get_image() {
+            Ok(image) => Ok(Some(ClipboardImage {
+                width: image.width,
+                height: image.height,
+                rgba: image.bytes.into_owned(),
+            })),
+            Err(arboard::Error::ContentNotAvailable) => Ok(None),
+            Err(err) => Err(PlatformError(err.to_string())),
+        }
     }
-}
 
-#[cfg(not(windows))]
-fn offers_image() -> bool {
-    true
+    /// Whether the clipboard offers a picture at all.
+    ///
+    /// Asked before the clipboard is opened for one. Reading a picture holds
+    /// the clipboard open for the whole decode, tens of milliseconds for a
+    /// screenshot, and on a copy that carries no picture that is a lock held for
+    /// nothing while the application that just copied may want it back. Windows
+    /// synthesises `CF_DIBV5` for every bitmap owner, and `PNG` is the other
+    /// format `arboard` reads, so between them this is the same answer the read
+    /// would give.
+    #[cfg(windows)]
+    fn offers_image() -> bool {
+        use windows::core::w;
+        use windows::Win32::System::DataExchange::{
+            IsClipboardFormatAvailable, RegisterClipboardFormatW,
+        };
+
+        const CF_DIBV5: u32 = 17;
+
+        // SAFETY: format probes; no open, no handle.
+        unsafe {
+            if IsClipboardFormatAvailable(CF_DIBV5).is_ok() {
+                return true;
+            }
+            let png = RegisterClipboardFormatW(w!("PNG"));
+            png != 0 && IsClipboardFormatAvailable(png).is_ok()
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn offers_image() -> bool {
+        true
+    }
+
+    /// Waits for clipboard changes on the calling thread until the end handed to `ready` is called.
+    ///
+    /// The wait is a message pump with a message-only window registered with
+    /// `AddClipboardFormatListener`, which delivers its message to the thread
+    /// that registered, and only while that thread pumps.
+    pub fn watch(
+        ready: &mut dyn FnMut(ClipboardUnwatch),
+        changed: &mut dyn FnMut(),
+    ) -> Result<(), PlatformError> {
+        let handler = Handler { changed };
+        let mut master =
+            clipboard_master::Master::new(handler).map_err(|err| PlatformError(err.to_string()))?;
+        // Handed out before the run, because `run` does not return until
+        // something asks it to.
+        let shutdown = master.shutdown_channel();
+        ready(Box::new(move || shutdown.signal()));
+        master
+            .run()
+            .map_err(|err| PlatformError(format!("the clipboard watcher stopped: {err}")))
+    }
+
+    struct Handler<'a> {
+        changed: &'a mut dyn FnMut(),
+    }
+
+    impl clipboard_master::ClipboardHandler for Handler<'_> {
+        fn on_clipboard_change(&mut self) -> clipboard_master::CallbackResult {
+            (self.changed)();
+            clipboard_master::CallbackResult::Next
+        }
+
+        fn on_clipboard_error(&mut self, error: std::io::Error) -> clipboard_master::CallbackResult {
+            // Another application holding the clipboard open is ordinary and
+            // transient; giving up on the watcher over it would be wrong.
+            crate::say!("clipboard listener error: {error}");
+            clipboard_master::CallbackResult::Next
+        }
+    }
 }
 
 /// The deduplication key.
@@ -1564,7 +1689,7 @@ mod tests {
             );
             GlobalUnlock(handle);
 
-            let found = paths_from(HDROP(handle));
+            let found = system::paths_from(HDROP(handle));
             GlobalFree(handle);
             found
         };
