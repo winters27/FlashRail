@@ -217,6 +217,32 @@ impl Spec {
     pub fn program(&self) -> &OsStr {
         &self.program
     }
+
+    /// The quoted arguments, in order.
+    pub fn arguments(&self) -> &[OsString] {
+        &self.args
+    }
+
+    /// The text appended after the quoted arguments, as written.
+    pub fn raw_arguments(&self) -> &[OsString] {
+        &self.raw
+    }
+
+    /// The folder it starts in, when one was given.
+    pub fn dir(&self) -> Option<&Path> {
+        self.cwd.as_deref()
+    }
+
+    /// The changes to this process's environment, in order: a value to set,
+    /// or `None` to remove.
+    pub fn environment(&self) -> &[(OsString, Option<OsString>)] {
+        &self.env
+    }
+
+    /// The creation flags.
+    pub fn flags(&self) -> u32 {
+        self.flags
+    }
 }
 
 /// Why a helper did not start.

@@ -299,21 +299,51 @@ impl Power {
     /// it without asking first lived in one function's doc. Now the only thing
     /// that can reach it is [`Irreversible::apply`] a few lines below, which
     /// is itself only reached from inside the answered arm, so a second route
-    /// to shutting the machine down does not compile.
+    /// to this does not compile. The request it hands Windows is public so a
+    /// case can read it; building one runs nothing.
     #[cfg(windows)]
-    fn apply(self, threads: &crate::threads::Threads) -> Result<(), String> {
-        match self {
-            Self::Sleep => suspend(false, threads),
-            Self::Hibernate => suspend(true, threads),
-            Self::SignOut => end_the_session(&["/l"]),
-            Self::Restart => end_the_session(&["/r", "/t", "0"]),
-            Self::Shutdown => end_the_session(&["/s", "/t", "0"]),
+    fn apply(self, core: &'static crate::core::Core) -> Result<(), String> {
+        match self.ends_the_session() {
+            Some(request) => ask_windows(core, &request),
+            None => suspend(self == Self::Hibernate, &core.threads),
         }
     }
 
     #[cfg(not(windows))]
-    fn apply(self, _threads: &crate::threads::Threads) -> Result<(), String> {
+    fn apply(self, _core: &'static crate::core::Core) -> Result<(), String> {
         Err("Only Windows has this.".to_string())
+    }
+
+    /// The request to Windows' own shutdown command that does this, or `None`
+    /// for a suspend, which is not a request to a program.
+    ///
+    /// Builds it and runs nothing; [`Power::apply`] hands it to
+    /// [`ask_windows`].
+    ///
+    /// Rather than `ExitWindowsEx`, which refuses unless the shutdown
+    /// privilege has first been enabled on the process token: `shutdown.exe`
+    /// acquires it for itself, and it is also what puts up the screen listing
+    /// the programs that are blocking, which is the part somebody needs when
+    /// it does not work.
+    ///
+    /// Named by its full path rather than found on `%PATH%`. A launcher must
+    /// not run whatever happens to be first on the path for something that
+    /// cannot be undone.
+    pub fn ends_the_session(self) -> Option<crate::helper::Spec> {
+        let arguments: &[&str] = match self {
+            Self::Sleep | Self::Hibernate => return None,
+            Self::SignOut => &["/l"],
+            Self::Restart => &["/r", "/t", "0"],
+            Self::Shutdown => &["/s", "/t", "0"],
+        };
+        let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
+        let mut request = crate::helper::Spec::new(format!(r"{root}\System32\shutdown.exe"));
+        // A console program started from a windowed one flashes a window
+        // unless it is told to open none.
+        request
+            .args(arguments)
+            .creation_flags(crate::helper::CREATE_NO_WINDOW);
+        Some(request)
     }
 }
 
@@ -358,33 +388,29 @@ fn suspend(hibernate: bool, threads: &crate::threads::Threads) -> Result<(), Str
     Ok(())
 }
 
-/// Ends the session, through Windows' own shutdown command.
+/// How long Windows' shutdown command is given to accept or refuse.
 ///
-/// Rather than `ExitWindowsEx`, which refuses unless the shutdown privilege
-/// has first been enabled on the process token: `shutdown.exe` acquires it for
-/// itself, and it is also what puts up the screen listing the programs that
-/// are blocking, which is the part somebody needs when it does not work.
+/// `/t 0` returns as soon as Windows has accepted the request; a command
+/// still running after this is ended and counts as not having been asked.
+pub const ASKING_WINDOWS: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Runs one of Windows' own commands as a helper and reads its answer, for a
+/// request from [`Power::ends_the_session`].
 ///
-/// Named by its full path rather than found on `%PATH%`. A launcher must not
-/// run whatever happens to be first on the path for something that cannot be
-/// undone.
-///
-/// Waited for, unlike a suspend. `/t 0` returns as soon as Windows has
-/// accepted the request, and the exit code is the only place a refusal appears.
-#[cfg(windows)]
-fn end_the_session(arguments: &[&str]) -> Result<(), String> {
-    use std::os::windows::process::CommandExt;
+/// Waited for, unlike a suspend. The exit code is the only place a refusal
+/// appears, and what the command printed on its error stream is the reason.
+pub fn ask_windows(
+    core: &'static crate::core::Core,
+    request: &crate::helper::Spec,
+) -> Result<(), String> {
+    use crate::helper::Io;
 
-    // A console program started from a windowed one flashes a window unless it
-    // is told to open none.
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
-    let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
-
-    let said = std::process::Command::new(format!(r"{root}\System32\shutdown.exe"))
-        .args(arguments)
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
+    let mut request = request.clone();
+    request.stdout(Io::Piped).stderr(Io::Piped);
+    let said = core
+        .spawn_helper(&request, None)
+        .map_err(std::io::Error::from)
+        .and_then(|helper| helper.wait_with_output(ASKING_WINDOWS))
         .map_err(|err| format!("could not ask Windows to do that: {err}"))?;
 
     if said.status.success() {
@@ -439,10 +465,10 @@ impl Irreversible {
     /// only ever reached once it has been answered: `actions::once_answered`
     /// is the single caller, from inside the arm that already holds the
     /// answer.
-    pub fn apply(self, threads: &crate::threads::Threads) -> Result<String, String> {
+    pub fn apply(self, core: &'static crate::core::Core) -> Result<String, String> {
         match self {
             Self::Power(power) => {
-                power.apply(threads)?;
+                power.apply(core)?;
                 Ok(power.under_way().to_string())
             }
             Self::EmptyRecycleBin => crate::recycle_bin::empty().map(|freed| freed.freed()),

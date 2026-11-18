@@ -1503,7 +1503,7 @@ async fn once_answered(
             // takes, and an action that blocks the runtime while it runs takes
             // every other answer down with it.
             let core = ctx.core;
-            let said = tokio::task::spawn_blocking(move || about.apply(&core.threads))
+            let said = tokio::task::spawn_blocking(move || about.apply(core))
                 .await
                 .map_err(|err| format!("that could not be started: {err}"))??;
 
