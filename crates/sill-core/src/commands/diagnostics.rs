@@ -4,14 +4,15 @@ use std::collections::BTreeMap;
 
 use tauri::{AppHandle, Manager, State};
 
+use crate::core::Core;
 use crate::everything_ipc;
 use crate::registry::CommandRecord;
-use crate::state::{data_dir, RegistryState};
+use crate::state::data_dir;
 
 /// What the About and Advanced panels report.
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Diagnostics {
+pub struct Diagnostics {
     pub(crate) version: String,
     pub(crate) data_dir: String,
     /// Everything responds to an IPC query, so file search works.
@@ -59,11 +60,8 @@ pub(crate) struct SourceCount {
 }
 
 #[tauri::command]
-pub(crate) async fn diagnostics(
-    app: AppHandle,
-    registry: State<'_, RegistryState>,
-) -> Result<Diagnostics, String> {
-    Ok(gather(&app, &registry))
+pub(crate) async fn diagnostics(app: AppHandle) -> Result<Diagnostics, String> {
+    Ok(gather(crate::core::of(&app)))
 }
 
 /// The same reading, for whoever wants it without being a command.
@@ -71,9 +69,9 @@ pub(crate) async fn diagnostics(
 /// Split out so the export bundle and the settings panel report one set of
 /// facts. Two gatherers would drift, and a bundle that disagreed with the
 /// screen the person is looking at is worse than no bundle.
-fn gather(app: &AppHandle, registry: &RegistryState) -> Diagnostics {
-    let index = registry.index();
-    let ranking = registry.ranking();
+pub fn gather(core: &'static Core) -> Diagnostics {
+    let index = core.registry.index();
+    let ranking = core.registry.ranking();
 
     /*
      * Asked before the record is built, and asked of the expander rather than
@@ -81,14 +79,11 @@ fn gather(app: &AppHandle, registry: &RegistryState) -> Diagnostics {
      * machine, and the whole point of reporting it is that it can disagree
      * with what the settings say.
      */
-    let hook = app
-        .try_state::<crate::snippets::expander::Expander>()
-        .map(|expander| crate::snippets::expander::facts(&expander))
-        .unwrap_or((false, 0));
+    let hook = crate::snippets::expander::facts(&core.expander);
 
     Diagnostics {
-        version: app.package_info().version.to_string(),
-        data_dir: data_dir(app).to_string_lossy().into_owned(),
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        data_dir: core.paths.data_dir().to_string_lossy().into_owned(),
         // Asked live rather than cached: Everything is a separate program the
         // user can quit at any moment, so a remembered answer goes stale.
         everything_running: everything_ipc::available(),
@@ -97,7 +92,7 @@ fn gather(app: &AppHandle, registry: &RegistryState) -> Diagnostics {
         // Asked live for the same reason Everything is: somebody can install
         // Node while Sill is open, and the panel showing this is exactly where
         // they would look afterwards.
-        node_installed: crate::host::node(crate::core::of(app)).is_some(),
+        node_installed: crate::host::node(core).is_some(),
         extensions: extension_summary(&index.commands),
         by_source: source_summary(&index.commands),
         keyboard_hook_installed: hook.0,
@@ -123,10 +118,9 @@ reason.
 #[tauri::command]
 pub(crate) async fn export_diagnostics(
     app: AppHandle,
-    registry: State<'_, RegistryState>,
     timings: State<'_, crate::timing::Timings>,
 ) -> Result<String, String> {
-    let facts = gather(&app, &registry);
+    let facts = gather(crate::core::of(&app));
     let report = timings.report();
     let dir = data_dir(&app);
 

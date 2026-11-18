@@ -80,6 +80,9 @@ pub struct Core {
     pub grants: crate::exthost::grants::Grants,
     /// The extension host: started on the first extension opened, let go when idle.
     pub host: crate::state::HostState,
+    /// What the keyboard hook answers to: snippets, double taps, the hyper key
+    /// and the hook's hotkeys, as the preferences set them.
+    pub expander: crate::snippets::expander::Expander,
     /// Dictation's settings and the recording in progress.
     pub dictation: crate::dictation::service::DictationService,
     /// The clipboard history, with the recording rules the preferences set.
@@ -120,6 +123,13 @@ impl Core {
         }
         let grants = crate::exthost::grants::Grants::open(config.paths.data_dir());
         let host = crate::state::HostState::new(&config.paths);
+        let expander = crate::snippets::expander::Expander::new();
+        if let Ok(read) = prefs.inner.try_lock() {
+            expander.set_enabled(read.snippets.expand_keywords);
+            expander.set_tap_binding(crate::tap_binding(&read.taps));
+            expander.set_hyper(read.hyper.key);
+            expander.set_hotkeys(crate::hotkeys::from_prefs(&read));
+        }
         let core = Core {
             paths: config.paths,
             bus: Bus::new(),
@@ -138,6 +148,7 @@ impl Core {
             status: crate::status::Status::default(),
             grants,
             host,
+            expander,
             dictation: crate::dictation::service::DictationService::new(),
             clipboard_history,
             session_job: OnceLock::new(),
