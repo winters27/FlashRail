@@ -157,8 +157,20 @@ fn describe_index(path: &Path, root: &Path) -> String {
             let kib = reader.u32();
             let _modified = reader.u32();
             let is_dir = reader.u32();
-            let path = text[at..end].replace(&root_text, "<root>");
-            let name = text[name_at..end].to_string();
+            let outside = |from: usize| -> ! {
+                panic!(
+                    "file-index.bin slot offsets {from}..{end} are outside its text of {} bytes: the layout changed",
+                    text.len()
+                )
+            };
+            let path = text
+                .get(at..end)
+                .unwrap_or_else(|| outside(at))
+                .replace(&root_text, "<root>");
+            let name = text
+                .get(name_at..end)
+                .unwrap_or_else(|| outside(name_at))
+                .to_string();
             (
                 path.clone(),
                 json!({ "path": path, "name": name, "kib": kib, "isDir": is_dir }),
