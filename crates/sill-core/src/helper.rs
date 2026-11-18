@@ -401,6 +401,11 @@ impl Helper {
         terminate(&self.process)
     }
 
+    /// A second handle on the program that can only end it, for another thread to hold.
+    pub fn ender(&self) -> io::Result<Ender> {
+        Ok(Ender(self.process.try_clone()?))
+    }
+
     /// Closes stdin, then collects stdout and stderr until the program ends, for at most `limit`.
     ///
     /// The end is decided by the program's own handle, never by its pipes
@@ -449,6 +454,16 @@ impl Helper {
             stdout: out,
             stderr: err,
         })
+    }
+}
+
+/// Ends a [`Helper`] from wherever it is held, as [`Helper::kill`] does.
+pub struct Ender(OwnedHandle);
+
+impl Ender {
+    /// Ends the program. Ending one that already ended is not an error.
+    pub fn end(&self) -> io::Result<()> {
+        terminate(&self.0)
     }
 }
 

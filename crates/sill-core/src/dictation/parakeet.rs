@@ -127,7 +127,7 @@ fn installed(app: &AppHandle, id: &str) -> Result<std::path::PathBuf> {
                 .to_string(),
         ));
     }
-    assets::model_path(app, id)
+    assets::model_path(crate::core::of(app), id)
 }
 
 fn lock(held: &Mutex<Option<Loaded>>) -> Result<std::sync::MutexGuard<'_, Option<Loaded>>> {

@@ -454,8 +454,8 @@ fn spawn_meter_pump(app: AppHandle, session: &CaptureSession, running: Arc<Atomi
 /// The lease comes back with it and has to be held until the transcript
 /// arrives, so an engine switch waits for this request instead of cutting it
 /// off.
-async fn local_provider_config(
-    app: &AppHandle,
+pub async fn local_provider_config(
+    core: &'static crate::core::Core,
     settings: &DictationSettings,
 ) -> Result<(
     crate::dictation::provider::ProviderConfig,
@@ -471,8 +471,7 @@ async fn local_provider_config(
         return Ok((settings.provider.clone(), None));
     }
 
-    let server = app.state::<crate::dictation::server::WhisperServer>();
-    let lease = server.ensure(app, &settings.model_id).await?;
+    let lease = core.whisper.ensure(core, &settings.model_id).await?;
 
     Ok((
         crate::dictation::provider::ProviderConfig {
@@ -542,7 +541,7 @@ async fn transcribe_remote(
 ) -> Result<String> {
     let bytes = wav::encode_mono_16bit(samples, resample::TARGET_RATE);
 
-    let (provider, lease) = local_provider_config(app, settings).await?;
+    let (provider, lease) = local_provider_config(crate::core::of(app), settings).await?;
     let request = transcription_request(
         &settings.provider_id,
         &provider,

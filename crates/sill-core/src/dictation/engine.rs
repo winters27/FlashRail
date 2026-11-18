@@ -22,7 +22,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
+
+use crate::core::Core;
 
 use crate::dictation::error::{DictationError, Result};
 use crate::dictation::fetch;
@@ -101,18 +103,14 @@ pub struct Engine {
     pub exe: PathBuf,
 }
 
-/// Where every build lives: `<app data>/whisper-engine/`.
-pub fn engines_dir(app: &AppHandle) -> Result<PathBuf> {
-    Ok(app
-        .path()
-        .app_data_dir()
-        .map_err(|e| DictationError::Platform(format!("app data dir: {e}")))?
-        .join("whisper-engine"))
+/// Where every build lives: `whisper-engine` in the core's data folder.
+pub fn engines_dir(core: &Core) -> PathBuf {
+    core.paths.data_dir().join("whisper-engine")
 }
 
 /// The build that runs, or `None` when there is none installed.
-pub fn active(app: &AppHandle) -> Option<Engine> {
-    let root = engines_dir(app).ok()?;
+pub fn active(core: &Core) -> Option<Engine> {
+    let root = engines_dir(core);
     let version = active_in(&root)?;
     Some(Engine {
         exe: root.join(&version).join(ENTRY),
@@ -122,12 +120,12 @@ pub fn active(app: &AppHandle) -> Option<Engine> {
 
 /// Marks `version` as the build to run from now on.
 pub fn activate(app: &AppHandle, version: &str) -> Result<()> {
-    set_active_in(&engines_dir(app)?, version)
+    set_active_in(&engines_dir(crate::core::of(app)), version)
 }
 
 /// Deletes one build. Not an error when it is already gone.
 pub fn remove(app: &AppHandle, version: &str) -> Result<()> {
-    let dir = engines_dir(app)?.join(version);
+    let dir = engines_dir(crate::core::of(app)).join(version);
     match std::fs::remove_dir_all(&dir) {
         Ok(()) => Ok(()),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -141,10 +139,7 @@ pub fn remove(app: &AppHandle, version: &str) -> Result<()> {
 /// try again next time, not a reason to fail an update that has already
 /// succeeded. Returns what went.
 pub fn sweep(app: &AppHandle, keep: &str) -> Vec<String> {
-    let Ok(root) = engines_dir(app) else {
-        return Vec::new();
-    };
-    sweep_in(&root, keep)
+    sweep_in(&engines_dir(crate::core::of(app)), keep)
 }
 
 /// Downloads, checks and unpacks `build` beside whatever is installed, without
@@ -166,7 +161,7 @@ pub async fn install(
                 core.spawn_helper(spec, tree)
             },
         );
-    install_in(start, &engines_dir(app)?, build, progress).await
+    install_in(start, &engines_dir(core), build, progress).await
 }
 
 /// [`install`] into a plain directory, its `--help` check started by `start`.

@@ -10,24 +10,26 @@
 //! ordinary `local` transcription provider, so a remote whisper server on
 //! another machine goes down the same code path.
 //!
-//! Its lifetime is tied to Sill's by a job object (see `job`), so a crash
-//! takes the server down with it rather than stranding the model in memory.
+//! It starts inside Sill's session job and a job of its own (see `job`), so a
+//! crash takes the server down with it rather than stranding the model in
+//! memory.
 
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use tauri::AppHandle;
-
+use crate::bounded::Start;
+use crate::core::Core;
 use crate::dictation::assets;
 use crate::dictation::engine;
 use crate::dictation::error::{DictationError, Result};
+use crate::helper::{Helper, Io, Spec};
 use crate::job::Job;
+use crate::threads::{Threads, Writes};
 
 /// The runtime catalog name for whisper.cpp.
 pub const RUNTIME: &str = "whisper";
@@ -99,7 +101,7 @@ pub fn needs_restart(running: &str, wanted: &str) -> bool {
 }
 
 struct Running {
-    child: Child,
+    child: Helper,
     port: u16,
     model_id: String,
     /// When the server first answered, not when it was spawned: the gap is
@@ -201,7 +203,7 @@ impl Drop for Held {
     }
 }
 
-/// Owns the `whisper-server` process. Registered as Tauri managed state.
+/// Owns the `whisper-server` process. The core's `whisper` field.
 #[derive(Clone, Default)]
 pub struct WhisperServer {
     inner: Arc<Inner>,
@@ -212,8 +214,8 @@ impl WhisperServer {
         Self::default()
     }
 
-    /// The job every spawned server joins, or `None` where the platform has
-    /// no equivalent.
+    /// The job of its own every spawned server starts in, or `None` where it
+    /// could not be created.
     fn job(&self) -> Option<&Job> {
         self.inner.job.get_or_init(Job::new).as_ref()
     }
@@ -256,7 +258,10 @@ impl WhisperServer {
     ///
     /// Hold the lease for as long as the server is being talked to: an engine
     /// switch waits for it rather than cutting the request off.
-    pub async fn ensure(&self, app: &AppHandle, model_id: &str) -> Result<Lease> {
+    ///
+    /// The engine and the model are the ones installed in the core's data
+    /// folder, and the server starts through the core, inside its session job.
+    pub async fn ensure(&self, core: &'static Core, model_id: &str) -> Result<Lease> {
         if let Some(lease) = self.reuse(model_id) {
             return Ok(lease);
         }
@@ -268,20 +273,21 @@ impl WhisperServer {
         }
         self.stop();
 
-        let Some(engine) = engine::active(app) else {
+        let Some(engine) = engine::active(core) else {
             return Err(DictationError::NotFound(
                 "whisper.cpp is not installed yet".to_string(),
             ));
         };
-        let model = assets::model_path(app, model_id)?;
+        let model = assets::model_path(core, model_id)?;
         if !model.is_file() {
             return Err(DictationError::NotFound(format!(
                 "The {model_id} model has not been downloaded yet"
             )));
         }
 
-        let running = spawn(&engine.exe, &model, model_id, self.job()).await?;
-        Ok(self.adopt(running))
+        let start = |spec: &Spec, tree: Option<&Job>| core.spawn_helper(spec, tree);
+        let running = spawn(&start, &core.threads, &engine.exe, &model, model_id, self.job()).await?;
+        Ok(self.adopt(&core.threads, running))
     }
 
     /// Replaces whatever is running with a server on `exe`, loading `model_id`.
@@ -297,11 +303,11 @@ impl WhisperServer {
     /// meanwhile wait on the start lock and are served by the new server.
     pub async fn switch(
         &self,
-        app: &AppHandle,
+        core: &'static Core,
         exe: &Path,
         model_id: &str,
     ) -> std::result::Result<(), SwitchFailed> {
-        let model = assets::model_path(app, model_id).map_err(SwitchFailed::NotTried)?;
+        let model = assets::model_path(core, model_id).map_err(SwitchFailed::NotTried)?;
         if !model.is_file() {
             return Err(SwitchFailed::NotTried(DictationError::NotFound(format!(
                 "The {model_id} model has not been downloaded yet"
@@ -314,9 +320,10 @@ impl WhisperServer {
         let outcome = match self.drain().await {
             Ok(()) => {
                 self.stop();
-                spawn(exe, &model, model_id, self.job())
+                let start = |spec: &Spec, tree: Option<&Job>| core.spawn_helper(spec, tree);
+                spawn(&start, &core.threads, exe, &model, model_id, self.job())
                     .await
-                    .map(|running| drop(self.adopt(running)))
+                    .map(|running| drop(self.adopt(&core.threads, running)))
                     .map_err(SwitchFailed::Failed)
             }
             Err(err) => Err(SwitchFailed::NotTried(err)),
@@ -327,12 +334,12 @@ impl WhisperServer {
     }
 
     /// Stores a freshly started server and hands out its first lease.
-    fn adopt(&self, running: Running) -> Lease {
+    fn adopt(&self, threads: &Threads, running: Running) -> Lease {
         let url = base_url(running.port);
         if let Ok(mut state) = self.inner.running.lock() {
             *state = Some(running);
         }
-        self.start_watchdog();
+        self.start_watchdog(threads);
         Lease {
             url,
             _held: Held::take(&self.inner),
@@ -391,7 +398,8 @@ impl WhisperServer {
             // is still in hand.
             Ok(Some(status)) => {
                 crate::say!(
-                    "the whisper server exited on its own ({status}). {}",
+                    "the whisper server exited on its own (exit code {}). {}",
+                    status.code(),
                     tail(&running.log)
                 );
                 None
@@ -413,8 +421,8 @@ impl WhisperServer {
     }
 
     /// One thread, started with the first server, that reclaims the model's
-    /// memory when dictation goes unused for a while.
-    fn start_watchdog(&self) {
+    /// memory when dictation goes unused for a while. It ends at a quit.
+    fn start_watchdog(&self, threads: &Threads) {
         {
             let Ok(mut started) = self.inner.watchdog.lock() else {
                 return;
@@ -426,11 +434,11 @@ impl WhisperServer {
         }
 
         let inner = Arc::clone(&self.inner);
-        std::thread::Builder::new()
-            .name("whisper-idle".to_string())
-            .spawn(move || {
+        let spawned = threads.spawn("sill-whisper-idle", Writes::No, move |stop| {
                 loop {
-                    std::thread::sleep(IDLE_CHECK);
+                    if stop.wait_until(Instant::now() + IDLE_CHECK) {
+                        return;
+                    }
 
                     let idle = {
                         let Ok(state) = inner.running.lock() else {
@@ -480,8 +488,13 @@ impl WhisperServer {
                         return;
                     }
                 }
-            })
-            .ok();
+            });
+        // Refused only while Sill is quitting; the next server asks again.
+        if spawned.is_err() {
+            if let Ok(mut started) = self.inner.watchdog.lock() {
+                *started = false;
+            }
+        }
     }
 }
 
@@ -541,35 +554,40 @@ fn working_set(_pid: u32) -> u64 {
 }
 
 /// Spawns the server on a free loopback port and waits for it to answer.
-async fn spawn(exe: &Path, model: &Path, model_id: &str, job: Option<&Job>) -> Result<Running> {
+///
+/// `start` starts it, inside `job`: created in the job rather than added
+/// after, so a crash during the readiness wait, which runs for as long as the
+/// model takes to load, cannot strand it. Its error output is read on a
+/// thread of `threads`.
+async fn spawn(
+    start: Start<'_>,
+    threads: &Threads,
+    exe: &Path,
+    model: &Path,
+    model_id: &str,
+    job: Option<&Job>,
+) -> Result<Running> {
     let port = free_port()?;
-    let threads = thread_count(
+    let workers = thread_count(
         std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(1),
     );
-    let args = server_args(model, port, threads);
-    crate::say!("starting whisper server on port {port} with {threads} threads");
+    let args = server_args(model, port, workers);
+    crate::say!("starting whisper server on port {port} with {workers} threads");
 
-    let mut command = Command::new(exe);
-    command
-        .args(&args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
+    let mut spec = Spec::new(exe);
+    spec.args(&args)
         // Piped, not null: whisper.cpp reports why it could not load a model
         // here, and that message is the only thing worth showing the user
         // when startup fails.
-        .stderr(Stdio::piped());
-    no_window(&mut command);
+        .stderr(Io::Piped)
+        // whisper-server is a console program, and without this every
+        // dictation session flashes a console window.
+        .creation_flags(crate::helper::CREATE_NO_WINDOW);
 
-    let mut child = command.spawn().map_err(DictationError::Io)?;
-    // Before the readiness wait, not after it: that wait runs for as long as
-    // the model takes to load, and a crash during it would otherwise strand
-    // the server.
-    if let Some(job) = job {
-        job.adopt(&child);
-    }
-    let log = drain_stderr(&mut child);
+    let mut child = start(&spec, job).map_err(|err| DictationError::Io(err.into()))?;
+    let (log, mut finished) = drain_stderr(threads, &mut child);
 
     let deadline = Instant::now() + READY_TIMEOUT;
     let client = reqwest::Client::builder()
@@ -596,8 +614,12 @@ async fn spawn(exe: &Path, model: &Path, model_id: &str, job: Option<&Job>) -> R
             });
         }
         if let Ok(Some(status)) = child.try_wait() {
+            // Its pipe closed as it ended; the last of what it said is
+            // waited for briefly, since why it stopped is in there.
+            let _ = tokio::time::timeout(crate::helper::DRAIN, &mut finished).await;
             return Err(DictationError::Other(format!(
-                "The whisper server exited immediately ({status}). {}",
+                "The whisper server exited immediately (exit code {}). {}",
+                status.code(),
                 tail(&log)
             )));
         }
@@ -629,27 +651,46 @@ fn free_port() -> Result<u16> {
 ///
 /// Draining is not optional: an unread pipe fills its buffer and then blocks
 /// the child mid-write, and whisper.cpp is chatty enough to hit that.
-fn drain_stderr(child: &mut Child) -> Arc<Mutex<VecDeque<String>>> {
+///
+/// The thread ends when the pipe does, which is when the server ends. A quit
+/// ends the server to end the thread. The receiver answers once it has read
+/// the last line.
+fn drain_stderr(
+    threads: &Threads,
+    child: &mut Helper,
+) -> (Arc<Mutex<VecDeque<String>>>, tokio::sync::oneshot::Receiver<()>) {
     let log = Arc::new(Mutex::new(VecDeque::with_capacity(LOG_TAIL)));
+    let (done, finished) = tokio::sync::oneshot::channel();
     let Some(stderr) = child.stderr.take() else {
-        return log;
+        return (log, finished);
+    };
+    let ender = match child.ender() {
+        Ok(ender) => ender,
+        Err(err) => {
+            crate::say!("the whisper server's output is not read: {err}");
+            return (log, finished);
+        }
     };
     let sink = Arc::clone(&log);
-    std::thread::Builder::new()
-        .name("whisper-stderr".to_string())
-        .spawn(move || {
-            for line in BufReader::new(stderr).lines().map_while(|line| line.ok()) {
-                crate::say!("whisper: {line}");
-                if let Ok(mut sink) = sink.lock() {
-                    if sink.len() == LOG_TAIL {
-                        sink.pop_front();
-                    }
-                    sink.push_back(line);
+    let spawned = threads.spawn("sill-whisper-log", Writes::No, move |stop| {
+        stop.on_raise(move || {
+            let _ = ender.end();
+        });
+        for line in BufReader::new(stderr).lines().map_while(|line| line.ok()) {
+            crate::say!("whisper: {line}");
+            if let Ok(mut sink) = sink.lock() {
+                if sink.len() == LOG_TAIL {
+                    sink.pop_front();
                 }
+                sink.push_back(line);
             }
-        })
-        .ok();
-    log
+        }
+        let _ = done.send(());
+    });
+    if let Err(err) = spawned {
+        crate::say!("the whisper server's output is not read: {err}");
+    }
+    (log, finished)
 }
 
 fn tail(log: &Arc<Mutex<VecDeque<String>>>) -> String {
@@ -658,18 +699,6 @@ fn tail(log: &Arc<Mutex<VecDeque<String>>>) -> String {
         .unwrap_or_default()
 }
 
-#[cfg(windows)]
-pub(crate) fn no_window(command: &mut Command) {
-    use std::os::windows::process::CommandExt;
-    // CREATE_NO_WINDOW: whisper-server is a console subsystem binary, and
-    // without this every dictation session flashes a console window.
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    command.creation_flags(CREATE_NO_WINDOW);
-}
-
-#[cfg(not(windows))]
-pub(crate) fn no_window(_command: &mut Command) {}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -677,6 +706,12 @@ mod tests {
 
     fn args(port: u16, threads: usize) -> Vec<String> {
         server_args(&PathBuf::from("/models/ggml-small.en.bin"), port, threads)
+    }
+
+    /// A thread register for the probes that start a real server, kept for
+    /// the rest of the run: its runtime cannot be dropped inside a test's own.
+    fn probe_threads() -> &'static Threads {
+        Box::leak(Box::new(Threads::new().expect("a thread register")))
     }
 
     fn flag_value(args: &[String], flag: &str) -> Option<String> {
@@ -769,9 +804,16 @@ mod tests {
 
         let server = WhisperServer::new();
         let started = Instant::now();
-        let running = spawn(Path::new(&exe), Path::new(&model), "probe", server.job())
-            .await
-            .expect("the server should start");
+        let running = spawn(
+            &|spec, tree| crate::helper::spawn_helper(None, tree, spec),
+            probe_threads(),
+            Path::new(&exe),
+            Path::new(&model),
+            "probe",
+            server.job(),
+        )
+        .await
+        .expect("the server should start");
         println!("server ready in {:?}", started.elapsed());
 
         // Half a second of a 440 Hz tone. The transcript is expected to be
@@ -882,9 +924,16 @@ mod tests {
         };
 
         let server = WhisperServer::new();
-        let running = spawn(Path::new(&exe), Path::new(&model), "probe", server.job())
-            .await
-            .expect("the server should start");
+        let running = spawn(
+            &|spec, tree| crate::helper::spawn_helper(None, tree, spec),
+            probe_threads(),
+            Path::new(&exe),
+            Path::new(&model),
+            "probe",
+            server.job(),
+        )
+        .await
+        .expect("the server should start");
         println!("WHISPER_PID={}", running.child.id());
         println!("HARNESS_PID={}", std::process::id());
         *server.inner.running.lock().unwrap() = Some(running);
@@ -906,13 +955,11 @@ mod tests {
     /// whisper-server so leases can be tested without a model.
     #[cfg(windows)]
     fn serving(model_id: &str) -> WhisperServer {
-        let mut command = Command::new("ping");
-        command
-            .args(["-n", "60", "127.0.0.1"])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        no_window(&mut command);
-        let child = command.spawn().expect("ping should start");
+        let mut spec = Spec::new("ping");
+        spec.args(["-n", "60", "127.0.0.1"])
+            .creation_flags(crate::helper::CREATE_NO_WINDOW);
+        let child =
+            crate::helper::spawn_helper(None, None, &spec).expect("ping should start");
 
         let server = WhisperServer::new();
         *server.inner.running.lock().unwrap() = Some(Running {

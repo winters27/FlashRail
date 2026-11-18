@@ -18,8 +18,9 @@
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
 
+use crate::core::Core;
 use crate::dictation::error::{DictationError, Result};
 use crate::dictation::fetch;
 use crate::dictation::models::SetupProgress;
@@ -228,22 +229,17 @@ impl Model {
     }
 }
 
-/// Where models live: `<app data>/whisper-models/`.
-fn models_dir(app: &AppHandle) -> Result<PathBuf> {
-    let dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| DictationError::Platform(format!("app data dir: {e}")))?
-        .join("whisper-models");
-    Ok(dir)
+/// Where models live: `whisper-models` in the core's data folder.
+fn models_dir(core: &Core) -> PathBuf {
+    core.paths.data_dir().join("whisper-models")
 }
 
 /// Path a model occupies once installed, whether or not it is there yet: the
 /// file for a whisper model, the directory for Parakeet.
-pub fn model_path(app: &AppHandle, id: &str) -> Result<PathBuf> {
+pub fn model_path(core: &Core, id: &str) -> Result<PathBuf> {
     let model = model(id)
         .ok_or_else(|| DictationError::NotFound(format!("Unknown dictation model '{id}'")))?;
-    Ok(model.path_in(&models_dir(app)?))
+    Ok(model.path_in(&models_dir(core)))
 }
 
 /// Which engine runs `id`. Unknown ids are whisper's, which is what every
@@ -260,19 +256,14 @@ pub fn list(app: &AppHandle) -> Vec<WhisperModel> {
             id: model.id.to_string(),
             label: model.label.to_string(),
             size_bytes: model.size_bytes(),
-            installed: models_dir(app)
-                .map(|dir| model.installed_in(&dir))
-                .unwrap_or(false),
+            installed: model.installed_in(&models_dir(crate::core::of(app))),
             engine: model.engine,
         })
         .collect()
 }
 
 pub fn is_installed(app: &AppHandle, id: &str) -> bool {
-    match (model(id), models_dir(app)) {
-        (Some(model), Ok(dir)) => model.installed_in(&dir),
-        _ => false,
-    }
+    model(id).is_some_and(|model| model.installed_in(&models_dir(crate::core::of(app))))
 }
 
 /// Downloads `id` if it is not already present.
@@ -282,7 +273,7 @@ pub fn is_installed(app: &AppHandle, id: &str) -> bool {
 pub async fn ensure(app: &AppHandle, id: &str) -> Result<PathBuf> {
     let model = model(id)
         .ok_or_else(|| DictationError::NotFound(format!("Unknown dictation model '{id}'")))?;
-    let dir = models_dir(app)?;
+    let dir = models_dir(crate::core::of(app));
     if model.installed_in(&dir) {
         return Ok(model.path_in(&dir));
     }
@@ -339,7 +330,7 @@ pub async fn ensure(app: &AppHandle, id: &str) -> Result<PathBuf> {
 pub fn remove(app: &AppHandle, id: &str) -> Result<bool> {
     let model = model(id)
         .ok_or_else(|| DictationError::NotFound(format!("Unknown dictation model '{id}'")))?;
-    let path = model.path_in(&models_dir(app)?);
+    let path = model.path_in(&models_dir(crate::core::of(app)));
     match model.dir {
         Some(_) if path.is_dir() => std::fs::remove_dir_all(&path)?,
         None if path.is_file() => std::fs::remove_file(&path)?,

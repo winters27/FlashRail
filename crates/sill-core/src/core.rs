@@ -91,6 +91,8 @@ pub struct Core {
     pub sapi: crate::tts::sapi::Sapi,
     /// Dictation's settings and the recording in progress.
     pub dictation: crate::dictation::service::DictationService,
+    /// The local whisper.cpp server, started by the first dictation that needs it.
+    pub whisper: crate::dictation::server::WhisperServer,
     /// The clipboard history, with the recording rules the preferences set.
     ///
     /// `None` when its store in the data folder could not be opened, which
@@ -159,6 +161,7 @@ impl Core {
             expander,
             sapi: crate::tts::sapi::Sapi::default(),
             dictation: crate::dictation::service::DictationService::new(),
+            whisper: crate::dictation::server::WhisperServer::new(),
             clipboard_history,
             session_job: OnceLock::new(),
             started: AtomicBool::new(false),

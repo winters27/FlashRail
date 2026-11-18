@@ -5501,6 +5501,8 @@
         "calls::commands::extension_updates::quiesce",
         "calls::dictation::engine::probe",
         "calls::dictation::history::record",
+        "calls::dictation::server::ensure",
+        "calls::dictation::service::local_provider_config",
         "calls::everything_ipc::search_newest_answered",
         "calls::exthost::grants::allow",
         "calls::exthost::grants::allow_together",
