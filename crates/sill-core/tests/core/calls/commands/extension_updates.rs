@@ -200,6 +200,21 @@ fn now_current() {
         vec![behind("beta", "beta", "bbb1", "bbb2")],
         "the file says so too"
     );
+
+    // An install before anything of this run has read the list keeps the rest of it.
+    let unread = crate::support::data_dir();
+    checked(
+        unread.path(),
+        1_700_000_000,
+        vec![behind("alpha", "alpha", "aaa1", "aaa2"), behind("beta", "beta", "bbb1", "bbb2")],
+    );
+    let fresh = core_in(unread.path()).core;
+    extension_updates::now_current(fresh, "alpha");
+    assert_eq!(
+        updates::load(unread.path()).behind,
+        vec![behind("beta", "beta", "bbb1", "bbb2")],
+        "only the one installed left the file"
+    );
 }
 
 /// Switched off, an unforced check does nothing; forced with nothing from the store, it only notes the time.

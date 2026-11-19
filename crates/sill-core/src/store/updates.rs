@@ -504,8 +504,13 @@ impl ExtensionUpdates {
     }
 
     /// Takes one extension out of the list, because it is now current.
+    ///
+    /// Reads the file first when nothing has yet, because what is written back
+    /// is the whole list: an install before the first read of a run would
+    /// otherwise save an empty one over everything else that is behind.
     pub fn applied(&self, data_dir: &Path, extension: &str) {
         let mut held = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        Self::ensure_loaded(&mut held, data_dir);
         held.known.behind.retain(|it| it.extension != extension);
 
         if let Err(err) = save(data_dir, &held.known) {
