@@ -1311,7 +1311,7 @@ impl TabRow {
     ///
     /// The field stays private: everything else reads this through JSON, and
     /// a reader inside Rust would be a second way to get at a value whose only
-    /// consumer is a `#[tauri::command]`'s answer.
+    /// consumer is a command's answer.
     #[cfg(test)]
     pub(crate) fn entrypoint(&self) -> &str {
         &self.entrypoint

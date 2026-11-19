@@ -5630,6 +5630,7 @@
         "calls::commands::launch::run_action",
         "calls::commands::launch::search_destinations",
         "calls::commands::launch::undo_action",
+        "calls::commands::mcp::mcp_tools",
         "calls::commands::notes::note_forget",
         "calls::commands::notes::note_read",
         "calls::commands::notes::note_write",
