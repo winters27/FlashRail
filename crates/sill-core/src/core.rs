@@ -256,8 +256,9 @@ impl Core {
     ///
     /// Starts, in order: publishing what extensions ask the window for; the
     /// clipboard history's prune and count cap, and its watcher when recording
-    /// is on; reading the platform's events, and registering every hotkey the
-    /// preferences name, as jobs on the UI thread.
+    /// is on; reading the platform's events, registering every hotkey the
+    /// preferences name and putting the tray icon up when they want it, as
+    /// jobs on the UI thread.
     pub fn start(&'static self) -> bool {
         if self.stopping.load(Ordering::SeqCst) || self.started.swap(true, Ordering::SeqCst) {
             return false;
@@ -265,6 +266,7 @@ impl Core {
         crate::host::forward_events(self);
         crate::clipboard::monitor::start(self);
         crate::hotkey_host::start(self);
+        crate::tray::start(self);
         true
     }
 

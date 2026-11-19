@@ -111,6 +111,7 @@ pub mod text;
 pub mod threads;
 pub mod timers;
 pub mod timing;
+pub mod tray;
 pub mod tts;
 pub mod uia;
 pub mod update;
@@ -601,111 +602,6 @@ pub fn apply_dictation(
             settings.cancel_key
         ),
         Err(err) => crate::say!("could not arm the dictation hook: {err}"),
-    }
-}
-
-pub(crate) const TRAY_ID: &str = "sill-tray";
-
-/// The one tray trouble, named once so the row that switches it on and the
-/// report that says it did not appear agree about which failure they mean.
-const TRAY_TROUBLE: &str = "tray";
-
-/// Shows or hides the notification area icon.
-///
-/// The tray is the only visible sign that a launcher is running: it has no
-/// taskbar button by design, so without it there is nothing to click and no
-/// way to tell it apart from not running at all.
-pub(crate) fn apply_tray(app: &AppHandle, enabled: bool) {
-    use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-
-    if !enabled {
-        app.remove_tray_by_id(TRAY_ID);
-        // Turning it off is not a failure to create it, and leaving the report
-        // standing would mark the row that had just been used correctly.
-        status::resolved(crate::core::of(app), TRAY_TROUBLE);
-        return;
-    }
-
-    if app.tray_by_id(TRAY_ID).is_some() {
-        status::resolved(crate::core::of(app), TRAY_TROUBLE);
-        return;
-    }
-
-    let Some(icon) = app.default_window_icon().cloned() else {
-        status::report(
-            crate::core::of(app),
-            TRAY_TROUBLE,
-            "Sill has no bundled icon, so there is nothing to put in the notification area.",
-            Some("general"),
-        );
-        return;
-    };
-
-    let build = || -> tauri::Result<()> {
-        TrayIconBuilder::with_id(TRAY_ID)
-            .icon(icon)
-            .tooltip("Sill")
-            /*
-             * No `tauri::menu::Menu`, deliberately.
-             *
-             * A native menu is drawn by the shell in the system font at the
-             * system size, and takes none of Sill's design: no glass, no
-             * keycaps, no glyphs. This is the one surface somebody meets
-             * without opening the launcher, so it gets a real window instead.
-             */
-            .on_tray_icon_event(|tray, event| {
-                // A click reports both the press and the release. Acting on
-                // both would summon and immediately dismiss again.
-                let TrayIconEvent::Click {
-                    button,
-                    button_state: MouseButtonState::Up,
-                    position,
-                    ..
-                } = event
-                else {
-                    return;
-                };
-
-                match button {
-                    MouseButton::Left => summon::toggle_main(
-                        crate::core::of(tray.app_handle()),
-                        std::time::Instant::now(),
-                    ),
-                    MouseButton::Right => show_tray_menu(
-                        crate::core::of(tray.app_handle()),
-                        (position.x as i32, position.y as i32),
-                    ),
-                    MouseButton::Middle => {}
-                }
-            })
-            .build(app)?;
-
-        Ok(())
-    };
-
-    /*
-     * Reported, because the toggle is on and there is nothing there.
-     *
-     * This is the failure with the least to go on. Sill has no taskbar button
-     * by design, so with no tray icon a running launcher and a launcher that
-     * never started look identical, and the setting that was supposed to
-     * produce one still reads as on. It cannot be reported in the tray, which
-     * is the thing that failed, so the settings row is the whole of it.
-     */
-    match build() {
-        Ok(()) => {
-            status::resolved(crate::core::of(app), TRAY_TROUBLE);
-            // The icon was built with its own tooltip, so anything already
-            // wrong has just been painted over. Turning the tray on must not
-            // be what silences the rest of the surface.
-            status::refresh(crate::core::of(app));
-        }
-        Err(err) => status::report(
-            crate::core::of(app),
-            TRAY_TROUBLE,
-            format!("Sill could not create its notification area icon: {err}"),
-            Some("general"),
-        ),
     }
 }
 

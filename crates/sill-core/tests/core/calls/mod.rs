@@ -34,6 +34,7 @@ pub mod stores;
 pub mod summon;
 pub mod system;
 pub mod terminals;
+pub mod tray;
 pub mod tts;
 pub mod update;
 pub mod windowing;

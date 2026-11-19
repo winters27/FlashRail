@@ -1,11 +1,13 @@
 //! The operating system's own objects behind [`Platform`], for the running program.
 //!
-//! The hotkey crate hands every event to one handler per process, and its
-//! handler slot is set by the first event as much as by the first install: an
-//! event that arrives before a handler is installed leaves the slot empty for
-//! the life of the process, and every later hotkey is lost with no error. So
-//! [`RealPlatform::new`] installs the handler before any hotkey can exist, and
-//! a process makes one.
+//! The hotkey and tray crates hand every event to one handler per process,
+//! and each handler slot is set by the first event as much as by the first
+//! install: an event that arrives before a handler is installed leaves the
+//! slot empty for the life of the process, and every later one is lost with
+//! no error. So [`RealPlatform::new`] installs both handlers before any hotkey
+//! or icon can exist, and a process makes one. No menu is ever attached to
+//! the icon (the tray menu is a Sill window), so the menu crate's handler has
+//! nothing to hear and is not installed.
 //!
 //! The handler forwards into the channel [`Platform::take_events`] hands out,
 //! so an event raised before the brain reads it waits there instead.
@@ -17,14 +19,45 @@ use std::sync::Mutex;
 
 use global_hotkey::hotkey::HotKey;
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
+use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 use crate::dictation::capture::Sink;
 use crate::dictation::models::{AudioInputDevice, CaptureFormat};
 use crate::main_thread::OnMain;
 use crate::platform::{
     ClipboardImage, ClipboardUnwatch, HotkeyId, MicrophoneEnd, Platform, PlatformError,
-    PlatformEvent, RunEntry,
+    PlatformEvent, RunEntry, TrayButton,
 };
+
+/// The program's own icon, the one its executable carries.
+pub const ICON_RESOURCE: u16 = 32512;
+
+/// What the brain hears of a tray event: a click, once its button is up.
+///
+/// The press is dropped, or one click would summon and dismiss; so are a
+/// double click, which Windows reports after its two clicks, and the pointer
+/// entering, moving over and leaving the icon, which the crate reports on a
+/// timer while it hovers and which would wake the brain for nothing.
+pub fn forwarded(event: &TrayIconEvent) -> Option<PlatformEvent> {
+    let TrayIconEvent::Click {
+        button,
+        button_state: MouseButtonState::Up,
+        position,
+        ..
+    } = event
+    else {
+        return None;
+    };
+    let button = match button {
+        MouseButton::Left => TrayButton::Left,
+        MouseButton::Right => TrayButton::Right,
+        MouseButton::Middle => TrayButton::Middle,
+    };
+    Some(PlatformEvent::Tray {
+        button,
+        at: (position.x as i32, position.y as i32),
+    })
+}
 
 /// Whether this process has made its platform.
 static MADE: AtomicBool = AtomicBool::new(false);
@@ -41,17 +74,18 @@ pub struct RealPlatform {
     raise: Sender<PlatformEvent>,
     events: Mutex<Option<Receiver<PlatformEvent>>>,
     hotkeys: OnMain<RefCell<Hotkeys>>,
+    tray: OnMain<RefCell<Option<TrayIcon>>>,
 }
 
 impl RealPlatform {
-    /// Installs the event handler, before any hotkey exists, on the calling thread, which is the UI thread.
+    /// Installs the event handlers, before any hotkey or icon exists, on the calling thread, which is the UI thread.
     ///
-    /// A second one in the same process is refused: its handler could not be
-    /// installed, and its hotkeys would never be heard.
+    /// A second one in the same process is refused: its handlers could not be
+    /// installed, and its hotkeys and clicks would never be heard.
     pub fn new() -> Result<RealPlatform, PlatformError> {
         if MADE.swap(true, Ordering::SeqCst) {
             return Err(PlatformError(
-                "this process already made its platform, and the hotkey handler can be installed only once"
+                "this process already made its platform, and the event handlers can be installed only once"
                     .to_string(),
             ));
         }
@@ -64,10 +98,17 @@ impl RealPlatform {
                 let _ = hotkey.send(PlatformEvent::Hotkey(event.id));
             }
         }));
+        let tray = raise.clone();
+        TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
+            if let Some(event) = forwarded(&event) {
+                let _ = tray.send(event);
+            }
+        }));
         Ok(RealPlatform {
             raise,
             events: Mutex::new(Some(events)),
             hotkeys: OnMain::new(RefCell::new(Hotkeys::default())),
+            tray: OnMain::new(RefCell::new(None)),
         })
     }
 
@@ -75,6 +116,14 @@ impl RealPlatform {
         self.hotkeys
             .get()
             .map_err(|_| PlatformError("hotkeys are registered on the UI thread".to_string()))
+    }
+
+    fn tray(&self) -> Option<&RefCell<Option<TrayIcon>>> {
+        let tray = self.tray.get().ok();
+        if tray.is_none() {
+            crate::say!("the tray was reached from a thread other than the UI thread");
+        }
+        tray
     }
 }
 
@@ -112,17 +161,45 @@ impl Platform for RealPlatform {
         }
     }
 
-    fn create_tray(&self, _tooltip: &str) -> Result<(), PlatformError> {
-        Err(PlatformError("this build has no notification area icon yet".to_string()))
+    fn create_tray(&self, tooltip: &str) -> Result<(), PlatformError> {
+        let Some(tray) = self.tray() else {
+            return Err(PlatformError("the tray is made on the UI thread".to_string()));
+        };
+        if tray.borrow().is_some() {
+            return Ok(());
+        }
+        let icon = tray_icon::Icon::from_resource(ICON_RESOURCE, None).map_err(|err| {
+            PlatformError(format!("the program carries no icon to show: {err}"))
+        })?;
+        let made = TrayIconBuilder::new()
+            .with_icon(icon)
+            .with_tooltip(tooltip)
+            .build()
+            .map_err(|err| PlatformError(err.to_string()))?;
+        *tray.borrow_mut() = Some(made);
+        Ok(())
     }
 
-    fn destroy_tray(&self) {}
+    fn destroy_tray(&self) {
+        if let Some(tray) = self.tray() {
+            // Dropping the icon takes it out of the notification area.
+            tray.borrow_mut().take();
+        }
+    }
 
     fn tray_exists(&self) -> bool {
-        false
+        self.tray().is_some_and(|tray| tray.borrow().is_some())
     }
 
-    fn set_tray_tooltip(&self, _tooltip: &str) {}
+    fn set_tray_tooltip(&self, tooltip: &str) {
+        if let Some(tray) = self.tray() {
+            if let Some(icon) = tray.borrow().as_ref() {
+                if let Err(err) = icon.set_tooltip(Some(tooltip)) {
+                    crate::say!("could not change the tray's tooltip: {err}");
+                }
+            }
+        }
+    }
 
     fn read_run_entry(&self) -> Result<RunEntry, PlatformError> {
         crate::autostart::registry::read(

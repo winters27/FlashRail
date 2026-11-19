@@ -5580,6 +5580,9 @@
         "calls::summon::went_away",
         "calls::system::ask_windows",
         "calls::terminals::now",
+        "calls::tray::apply",
+        "calls::tray::clicked",
+        "calls::tray::start",
         "calls::tts::aloud",
         "calls::tts::piper::run",
         "calls::tts::settings_of",
@@ -5769,7 +5772,8 @@
     "sill-core/test/platform": {
       "ignored": [],
       "run": [
-        "a_press_before_the_brain_reads_is_kept_and_so_is_one_after"
+        "a_press_before_the_brain_reads_is_kept_and_so_is_one_after",
+        "the_tray_forwards_a_click_on_its_release_and_nothing_else"
       ]
     },
     "sill-core/test/probes": {

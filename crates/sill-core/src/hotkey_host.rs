@@ -208,7 +208,9 @@ fn serve(core: &'static Core) {
                 }
                 match event {
                     PlatformEvent::Hotkey(id) => pressed(core, id),
-                    PlatformEvent::Tray { .. } | PlatformEvent::Menu(_) | PlatformEvent::Wake => {}
+                    PlatformEvent::Tray { button, at } => crate::tray::clicked(core, button, at),
+                    // No native menu is ever attached to the icon.
+                    PlatformEvent::Menu(_) | PlatformEvent::Wake => {}
                 }
             }
         });

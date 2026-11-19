@@ -1,7 +1,7 @@
 //! Reading and writing Sill's own preferences, and the window that edits them.
 
 use crate::hotkeys::Target;
-use crate::{apply_autostart, apply_dictation, apply_tray, apply_window_size, same_dictation};
+use crate::{apply_autostart, apply_dictation, apply_window_size, same_dictation};
 
 use tauri::{AppHandle, Manager, State};
 
@@ -143,7 +143,7 @@ pub(crate) async fn set_preferences(
     }
 
     if previous.general.show_in_tray != prefs.general.show_in_tray {
-        apply_tray(&app, prefs.general.show_in_tray);
+        crate::tray::apply(crate::core::of(&app), prefs.general.show_in_tray);
     }
 
     // Unconditionally, unlike its neighbours. It is one relaxed store, and a

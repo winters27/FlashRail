@@ -89,6 +89,62 @@ fn presses(events: &Receiver<PlatformEvent>) -> Vec<PlatformEvent> {
     seen
 }
 
+/// What the tray handler forwards: a click once its button is up, with where it
+/// was; never the press, a double click, or the pointer passing over.
+#[test]
+fn the_tray_forwards_a_click_on_its_release_and_nothing_else() {
+    use sill_core::platform::TrayButton;
+    use sill_core::real_platform::forwarded;
+    use tray_icon::dpi::{PhysicalPosition, PhysicalSize};
+    use tray_icon::{MouseButton, MouseButtonState, Rect, TrayIconEvent, TrayIconId};
+
+    let id = TrayIconId::new("sill-test");
+    let position = PhysicalPosition::new(1900.4, 1050.6);
+    let rect = Rect {
+        size: PhysicalSize::new(32, 32),
+        position: PhysicalPosition::new(1890.0, 1040.0),
+    };
+    let click = |button, button_state| TrayIconEvent::Click {
+        id: id.clone(),
+        position,
+        rect,
+        button,
+        button_state,
+    };
+
+    assert_eq!(
+        forwarded(&click(MouseButton::Left, MouseButtonState::Up)),
+        Some(PlatformEvent::Tray {
+            button: TrayButton::Left,
+            at: (1900, 1050)
+        })
+    );
+    assert_eq!(
+        forwarded(&click(MouseButton::Right, MouseButtonState::Up)),
+        Some(PlatformEvent::Tray {
+            button: TrayButton::Right,
+            at: (1900, 1050)
+        })
+    );
+    assert_eq!(forwarded(&click(MouseButton::Left, MouseButtonState::Down)), None);
+    assert_eq!(
+        forwarded(&TrayIconEvent::DoubleClick {
+            id: id.clone(),
+            position,
+            rect,
+            button: MouseButton::Left
+        }),
+        None
+    );
+    for hover in [
+        TrayIconEvent::Enter { id: id.clone(), position, rect },
+        TrayIconEvent::Move { id: id.clone(), position, rect },
+        TrayIconEvent::Leave { id: id.clone(), position, rect },
+    ] {
+        assert_eq!(forwarded(&hover), None, "{hover:?} woke the brain");
+    }
+}
+
 /// A press made before anything reads the events is delivered once they are
 /// read, and so is one made after; the release is never forwarded; a second
 /// platform in the process is refused.
