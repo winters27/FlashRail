@@ -164,7 +164,7 @@ pub async fn clipboard_paste(
 
     // The same step aside and settle the dictation paste needs: writing and
     // immediately pasting races the target application's read of the clipboard.
-    crate::dictation::paste::deliver(core);
+    crate::dictation::paste::deliver(core).await;
     Ok(())
 }
 

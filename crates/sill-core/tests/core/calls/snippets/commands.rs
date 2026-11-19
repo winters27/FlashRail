@@ -29,6 +29,11 @@ fn saved(core: &'static Core, snippets: &[Snippet]) {
     store::save(&store::path(core), snippets).expect("the snippets are saved");
 }
 
+/// Runs a command's future on the core's runtime, as the presenter does.
+fn on<T>(core: &'static Core, work: impl std::future::Future<Output = T>) -> T {
+    core.threads.handle().block_on(work)
+}
+
 /// The ids the search index holds as snippets, in its order.
 fn indexed(core: &'static Core) -> Vec<String> {
     core.registry.index().snippets.iter().map(|it| it.id.clone()).collect()
@@ -44,7 +49,7 @@ fn export() {
     let out = temp.path().join("chosen.json");
     built.shell.answer(DialogAnswer::Paths(vec![out.clone()]));
     assert_eq!(
-        commands::export(built.core),
+        on(built.core, commands::export(built.core)),
         Ok(Some(out.to_string_lossy().into_owned()))
     );
     assert!(
@@ -55,7 +60,7 @@ fn export() {
     );
 
     assert_eq!(
-        commands::export(built.core),
+        on(built.core, commands::export(built.core)),
         Ok(None),
         "a cancelled picker writes nothing and is no failure"
     );
@@ -80,7 +85,7 @@ fn export_snippets() {
     let built = core_in(temp.path());
 
     assert_eq!(
-        commands::export_snippets(built.core),
+        on(built.core, commands::export_snippets(built.core)),
         Err("There are no snippets to export.".to_string())
     );
     assert!(built.shell.calls().is_empty(), "no dialog");
@@ -88,7 +93,10 @@ fn export_snippets() {
     saved(built.core, &[snippet("sig", ";sig", "Best wishes", 0)]);
     let out = temp.path().join("out.json");
     built.shell.answer(DialogAnswer::Paths(vec![out.clone()]));
-    assert_eq!(commands::export_snippets(built.core), Ok(Some(out.to_string_lossy().into_owned())));
+    assert_eq!(
+        on(built.core, commands::export_snippets(built.core)),
+        Ok(Some(out.to_string_lossy().into_owned()))
+    );
 }
 
 /// Most used first, then by name.
@@ -154,10 +162,12 @@ fn import_snippets() {
     )
     .expect("the file to import");
 
-    assert_eq!(commands::import_snippets(core), Ok(None), "the picker was cancelled");
+    assert_eq!(on(core, commands::import_snippets(core)), Ok(None), "the picker was cancelled");
 
     built.shell.answer(DialogAnswer::Paths(vec![file]));
-    let summary = commands::import_snippets(core).expect("imported").expect("a summary");
+    let summary = on(core, commands::import_snippets(core))
+        .expect("imported")
+        .expect("a summary");
     assert_eq!((summary.added, summary.keywords_taken), (2, 1));
     assert_eq!(store::load(&store::path(core)).len(), 3);
     assert_eq!(indexed(core).len(), 3, "the index has them");
@@ -225,7 +235,13 @@ fn paste_snippet_filled() {
     saved(core, &[snippet("hi", ";hi", "Hi {who}", 0)]);
 
     let values = BTreeMap::from([("who".to_string(), "Ada".to_string())]);
-    assert_eq!(commands::paste_snippet_filled(core, "hi".into(), values), Ok("Pasted".to_string()));
+    let _presenter = crate::support::presenting(&built.shell);
+    assert_eq!(
+        core.threads
+            .handle()
+            .block_on(commands::paste_snippet_filled(core, "hi".into(), values)),
+        Ok("Pasted".to_string())
+    );
 
     let calls = built.platform.calls();
     assert_eq!(calls.first(), Some(&PlatformCall::SetClipboardText("Hi Ada".to_string())));

@@ -50,6 +50,38 @@ pub fn core_with(data: &Path, install: Install, startup: FakeStartup) -> Built {
     }
 }
 
+/// The fake shell's UI-thread jobs and dismissals carried out on a thread of
+/// their own while this is held, as a presenter's drain would; for a case
+/// whose brain call waits for the launcher to be put away.
+pub struct Presenting {
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+pub fn presenting(shell: &Arc<FakeShell>) -> Presenting {
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (until, shell) = (stop.clone(), shell.clone());
+    let thread = std::thread::spawn(move || {
+        while !until.load(std::sync::atomic::Ordering::SeqCst) {
+            shell.run_pending();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    });
+    Presenting {
+        stop,
+        thread: Some(thread),
+    }
+}
+
+impl Drop for Presenting {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
 /// A data folder of its own for one core, under the target folder.
 ///
 /// Not the system's temporary folder: a core lives as long as the test binary,

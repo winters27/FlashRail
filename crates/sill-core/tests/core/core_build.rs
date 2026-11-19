@@ -44,6 +44,43 @@ fn build_applies_private_mode_to_dictation() {
     assert_eq!(settings.retain_days, 3);
 }
 
+/// A brain future driven through the core runs on the core's runtime, whatever
+/// thread asked; one waited for on the UI thread is refused unstarted; after
+/// the shutdown, nothing runs.
+#[test]
+fn run_drives_brain_work_on_the_runtime() {
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let core = built.core;
+
+    // Timers are the runtime's own: awaited anywhere else, this panics.
+    let on = core.wait(async {
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        std::thread::current().name().map(str::to_string)
+    });
+    assert_eq!(on, Some(Some(sill_core::threads::WORKER_NAME.to_string())));
+
+    let ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let marked = ran.clone();
+    let on_ui = std::thread::spawn(move || {
+        sill_core::main_thread::mark();
+        core.wait(async move { marked.store(true, std::sync::atomic::Ordering::SeqCst) })
+    })
+    .join()
+    .expect("the UI thread's wait returned");
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    assert_eq!(on_ui, None);
+    assert!(!ran.load(std::sync::atomic::Ordering::SeqCst), "work waited on from the UI thread ran");
+
+    core.shutdown();
+    let late = ran.clone();
+    assert_eq!(
+        core.wait(async move { late.store(true, std::sync::atomic::Ordering::SeqCst) }),
+        None
+    );
+    assert!(!ran.load(std::sync::atomic::Ordering::SeqCst), "work ran after the shutdown");
+}
+
 /// After the shutdown nothing starts: no helper process, and no call outside the register.
 #[test]
 fn nothing_starts_after_shutdown() {

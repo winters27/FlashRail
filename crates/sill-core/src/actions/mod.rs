@@ -1639,7 +1639,7 @@ impl Action for PasteSnippet {
         // No undo. The text has already gone into somebody else's window, and
         // sending Ctrl+Z on their behalf would be a guess about an
         // application Sill knows nothing about.
-        crate::dictation::paste::deliver(ctx.core);
+        crate::dictation::paste::deliver(ctx.core).await;
         Ok(Outcome::done(format!("Pasted {}", object.title)))
     }
 }
@@ -1688,7 +1688,7 @@ impl Action for PasteEmoji {
         // No undo. It has gone into somebody else's window, and sending Ctrl+Z
         // on their behalf would be a guess about an application Sill knows
         // nothing about.
-        crate::dictation::paste::deliver(ctx.core);
+        crate::dictation::paste::deliver(ctx.core).await;
         Ok(Outcome::done(format!("Pasted {}", object.target)))
     }
 }

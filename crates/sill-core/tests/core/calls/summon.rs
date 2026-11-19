@@ -99,7 +99,7 @@ fn dismiss() {
     let core = built.core;
 
     let before = core.launcher.stamp();
-    sill_core::summon::dismiss(core, Dismiss::Restore);
+    drop(sill_core::summon::dismiss(core, Dismiss::Restore));
     settled(core);
 
     assert_eq!(core.launcher.stamp(), before + 1, "the dismissal was counted");
@@ -122,7 +122,7 @@ fn blurred() {
     assert_eq!(core.launcher.stamp(), stamped + 1, "and is counted as a dismissal");
 
     let stale = core.launcher.stamp();
-    sill_core::summon::dismiss(core, Dismiss::Restore);
+    drop(sill_core::summon::dismiss(core, Dismiss::Restore));
     assert!(
         !sill_core::summon::blurred(core, stale),
         "the loss of focus a dismissal caused is that dismissal's own"

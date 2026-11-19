@@ -71,7 +71,7 @@ pub fn quit_app(core: &'static Core) {
 
 /// Puts the launcher away. Bound to Escape in the UI.
 pub fn dismiss(core: &'static Core) {
-    summon::dismiss(core, crate::presenter::Dismiss::Restore);
+    drop(summon::dismiss(core, crate::presenter::Dismiss::Restore));
 }
 
 /// Puts the picking overlay over every screen.

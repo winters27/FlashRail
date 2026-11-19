@@ -152,13 +152,20 @@ pub mod commands {
         let built = core_in(temp.path());
         let core = built.core;
 
-        assert_eq!(quicklinks::export_quicklinks(core), Err("There are no quicklinks to export.".to_string()));
+        let runtime = core.threads.handle();
+        assert_eq!(
+            runtime.block_on(quicklinks::export_quicklinks(core)),
+            Err("There are no quicklinks to export.".to_string())
+        );
         assert!(built.shell.calls().is_empty(), "no dialog");
 
         saved(core, &[link("docs", "https://docs.example.org/", "")]);
         let out = temp.path().join("links.json");
         built.shell.answer(DialogAnswer::Paths(vec![out.clone()]));
-        assert_eq!(quicklinks::export_quicklinks(core), Ok(Some(out.to_string_lossy().into_owned())));
+        assert_eq!(
+            runtime.block_on(quicklinks::export_quicklinks(core)),
+            Ok(Some(out.to_string_lossy().into_owned()))
+        );
         assert!(std::fs::read_to_string(&out).expect("written").contains("https://docs.example.org/"));
         assert_eq!(
             built.shell.calls(),
@@ -185,12 +192,17 @@ pub mod commands {
             .expect("the file to import");
 
         assert!(
-            matches!(quicklinks::import_quicklinks(core), Ok(None)),
+            matches!(core.threads.handle().block_on(quicklinks::import_quicklinks(core)), Ok(None)),
             "the picker was cancelled"
         );
 
         built.shell.answer(DialogAnswer::Paths(vec![file]));
-        let summary = quicklinks::import_quicklinks(core).expect("imported").expect("a summary");
+        let summary = core
+            .threads
+            .handle()
+            .block_on(quicklinks::import_quicklinks(core))
+            .expect("imported")
+            .expect("a summary");
         assert_eq!(summary.added, 1);
         assert_eq!(store::load(&store::path(&store::data_dir(core))).len(), 2);
         assert_eq!(indexed(core).len(), 2, "the index has both");

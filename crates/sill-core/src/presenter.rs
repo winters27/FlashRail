@@ -7,6 +7,11 @@
 //! its work and returns, and none waits for the UI thread, so a worker and the
 //! UI can never wait on each other.
 //!
+//! The other way round, the presenter drives a brain future only through
+//! [`Core::run`](crate::core::Core::run), which runs it on the core's runtime:
+//! the brain's async functions need that runtime's timers, blocking pool and
+//! pipes, and none of them may run on the UI thread.
+//!
 //! [`FakeShell`] is the recording implementation the tests use. It is
 //! ordinary public code so every crate's tests can build a `Core` with it.
 
@@ -200,12 +205,30 @@ impl DialogAnswer {
     }
 }
 
+impl DialogRequest {
+    /// What the person answered by cancelling: no for a message, nothing chosen for a picker.
+    pub fn cancelled(&self) -> DialogAnswer {
+        match self {
+            DialogRequest::Message { .. } => DialogAnswer::Pressed(false),
+            _ => DialogAnswer::Paths(Vec::new()),
+        }
+    }
+}
+
 /// Asks, and waits for the answer on the calling thread.
 ///
-/// For code that is not async, on a thread that is not one of the runtime's
-/// workers: the wait parks this thread, and the presenter answers on its own.
-pub fn ask_and_wait(core: &crate::core::Core, request: DialogRequest) -> DialogAnswer {
-    core.threads.handle().block_on(core.shell.dialog(request))
+/// For code that is not async, on a thread that may wait, such as the
+/// blocking pool the extension bridge runs on; async code awaits
+/// [`Shell::dialog`] itself. The presenter answers on the UI thread, so asked
+/// from there the answer could never come: it is then cancelled at once,
+/// without asking, and said in the log.
+pub fn ask_and_wait(core: &'static crate::core::Core, request: DialogRequest) -> DialogAnswer {
+    let cancelled = request.cancelled();
+    if crate::main_thread::is_marked() {
+        crate::say!("a dialog was asked for and waited on from the UI thread, which answers it, so it was cancelled without asking");
+        return cancelled;
+    }
+    core.wait(core.shell.dialog(request)).unwrap_or(cancelled)
 }
 
 /// A dialog's answer, arriving later.
@@ -222,7 +245,10 @@ pub type MainJob = Box<dyn FnOnce() + Send + 'static>;
 /// What the brain asks of the presenter. Every method may be called from any thread.
 pub trait Shell: Send + Sync {
     fn summon(&self, request: Summon);
-    fn dismiss(&self, how: Dismiss);
+    /// Puts the launcher away. The answer arrives once it is hidden and,
+    /// for [`Dismiss::Restore`], the window in front before it has the focus
+    /// back, for a caller about to type into that window.
+    fn dismiss(&self, how: Dismiss) -> PutAway;
     fn visible(&self, window: Window) -> bool;
     fn anything_visible(&self) -> bool;
     /// The launcher's window handle, for monitor lookups and foreground checks.
@@ -284,6 +310,8 @@ pub struct FakeShell {
     owned: Mutex<Vec<isize>>,
     answers: Mutex<Vec<DialogAnswer>>,
     jobs: Mutex<Vec<MainJob>>,
+    /// The dismissals not yet carried out: each is answered by the next [`FakeShell::run_pending`].
+    put_aways: Mutex<Vec<tokio::sync::oneshot::Sender<()>>>,
 }
 
 impl FakeShell {
@@ -333,12 +361,18 @@ impl FakeShell {
         self.answers.lock().unwrap_or_else(|p| p.into_inner()).push(answer);
     }
 
-    /// Runs the queued UI-thread jobs, in order, on the calling thread. Returns how many ran.
+    /// Runs the queued UI-thread jobs, in order, on the calling thread, then
+    /// answers every dismissal asked for so far, as a presenter's drain does.
+    /// Returns how many jobs ran.
     pub fn run_pending(&self) -> usize {
         let jobs = std::mem::take(&mut *self.jobs.lock().unwrap_or_else(|p| p.into_inner()));
         let count = jobs.len();
         for job in jobs {
             job();
+        }
+        let put_away = std::mem::take(&mut *self.put_aways.lock().unwrap_or_else(|p| p.into_inner()));
+        for done in put_away {
+            let _ = done.send(());
         }
         count
     }
@@ -353,8 +387,16 @@ impl Shell for FakeShell {
         self.record(Call::Summon(request));
     }
 
-    fn dismiss(&self, how: Dismiss) {
+    fn dismiss(&self, how: Dismiss) -> PutAway {
         self.record(Call::Dismiss(how));
+        let (done, put_away) = tokio::sync::oneshot::channel();
+        self.put_aways
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(done);
+        Box::pin(async move {
+            let _ = put_away.await;
+        })
     }
 
     fn visible(&self, window: Window) -> bool {
@@ -425,10 +467,7 @@ impl Shell for FakeShell {
     }
 
     fn dialog(&self, request: DialogRequest) -> DialogFuture {
-        let cancelled = match &request {
-            DialogRequest::Message { .. } => DialogAnswer::Pressed(false),
-            _ => DialogAnswer::Paths(Vec::new()),
-        };
+        let cancelled = request.cancelled();
         self.record(Call::Dialog(request));
         let mut answers = self.answers.lock().unwrap_or_else(|p| p.into_inner());
         let answer = if answers.is_empty() {

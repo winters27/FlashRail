@@ -403,6 +403,59 @@ impl Core {
         self.stopping.load(Ordering::SeqCst)
     }
 
+    /// Drives `work` on the core's runtime: the one way a presenter runs a brain future.
+    ///
+    /// The brain's async functions use the runtime's timers, its blocking
+    /// pool and its process pipes, which exist only on its own threads, so
+    /// one awaited on another executor panics or is refused there. The
+    /// handle may be awaited on any executor. Its answer is `None` when the
+    /// shutdown had begun before the work was reached, which then never runs.
+    pub fn run<F>(&'static self, work: F) -> tokio::task::JoinHandle<Option<F::Output>>
+    where
+        F: std::future::Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        self.threads.handle().spawn(async move {
+            if self.stopping() {
+                return None;
+            }
+            Some(work.await)
+        })
+    }
+
+    /// Runs `work` on the core's runtime and waits for its answer on this thread.
+    ///
+    /// For code that is not async, on a thread that may wait (the blocking
+    /// pool, a thread of the brain's own). Refused on the UI thread, whose
+    /// own jobs the work may be waiting for: `None` and a log line, with
+    /// nothing started. `None` too once the shutdown has begun.
+    pub fn wait<F>(&'static self, work: F) -> Option<F::Output>
+    where
+        F: std::future::Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        if crate::main_thread::is_marked() {
+            crate::say!("brain work was to be waited for on the UI thread, which it may need, so it did not run");
+            return None;
+        }
+        let (send, answer) = std::sync::mpsc::channel();
+        drop(self.run(async move {
+            let _ = send.send(work.await);
+        }));
+        // On a worker of a multi-threaded runtime, the task just spawned sits
+        // in this worker's own slot, which no other worker takes: the worker
+        // hands its tasks on before it waits, or the wait never ends.
+        let on_a_worker = tokio::runtime::Handle::try_current().is_ok_and(|runtime| {
+            runtime.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread
+                && tokio::task::try_id().is_some()
+        });
+        if on_a_worker {
+            tokio::task::block_in_place(|| answer.recv().ok())
+        } else {
+            answer.recv().ok()
+        }
+    }
+
     /// Hands over the session job. Once; a second job is refused and handed back.
     pub fn set_session_job(&self, job: SessionJob) -> Result<(), SessionJob> {
         self.session_job.set(job)

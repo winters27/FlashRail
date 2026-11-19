@@ -42,11 +42,12 @@ const SETTLE: std::time::Duration = std::time::Duration::from_millis(60);
 /// pasting without stepping aside delivers the text into the search field.
 ///
 /// The dismissal is a request the presenter carries out on its own thread,
-/// hide then hand back the focus; the settle below is longer than that takes.
-pub fn deliver(core: &'static crate::core::Core) {
-    crate::summon::dismiss(core, crate::presenter::Dismiss::Restore);
+/// hide then hand back the focus, so the paste waits for its answer, then
+/// for the settle, and only then presses Ctrl+V. On the core's runtime.
+pub async fn deliver(core: &'static crate::core::Core) {
+    crate::summon::dismiss(core, crate::presenter::Dismiss::Restore).await;
 
-    std::thread::sleep(SETTLE);
+    tokio::time::sleep(SETTLE).await;
     core.platform.paste();
 }
 

@@ -141,22 +141,22 @@ pub fn quicklink_scheme_to_allow(link: String) -> Option<String> {
 ///
 /// A dialog rather than a fixed location, because the point of an export is
 /// that it goes somewhere the person can find it again.
-pub fn export_quicklinks(core: &'static Core) -> Result<Option<String>, String> {
+pub async fn export_quicklinks(core: &'static Core) -> Result<Option<String>, String> {
     let links = store::load(&store::path(&store::data_dir(core)));
     if links.is_empty() {
         return Err("There are no quicklinks to export.".to_string());
     }
 
-    let chosen = crate::presenter::ask_and_wait(
-        core,
-        crate::presenter::DialogRequest::save_file(
+    let chosen = core
+        .shell
+        .dialog(crate::presenter::DialogRequest::save_file(
             "Export quicklinks",
             "quicklinks.json",
             "Quicklinks",
             &["json"],
-        ),
-    )
-    .path();
+        ))
+        .await
+        .path();
 
     // Nothing chosen is not a failure. Somebody opened the dialog and changed
     // their mind, which is an ordinary thing to do and needs no message.
@@ -175,12 +175,18 @@ pub fn export_quicklinks(core: &'static Core) -> Result<Option<String>, String> 
 /// Additive, always. Whatever the file contains, every link already held is
 /// still there afterwards: an import that could quietly delete somebody's set
 /// is not something to offer behind a single button.
-pub fn import_quicklinks(core: &'static Core) -> Result<Option<super::transfer::Summary>, String> {
-    let chosen = crate::presenter::ask_and_wait(
-        core,
-        crate::presenter::DialogRequest::pick_file("Import quicklinks", "Quicklinks", &["json"]),
-    )
-    .path();
+pub async fn import_quicklinks(
+    core: &'static Core,
+) -> Result<Option<super::transfer::Summary>, String> {
+    let chosen = core
+        .shell
+        .dialog(crate::presenter::DialogRequest::pick_file(
+            "Import quicklinks",
+            "Quicklinks",
+            &["json"],
+        ))
+        .await
+        .path();
 
     let Some(path) = chosen else {
         return Ok(None);

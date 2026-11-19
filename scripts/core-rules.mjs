@@ -579,6 +579,86 @@ export function appRules(files) {
   return found;
 }
 
+const ASYNC_FN = /\bpub\s+async\s+fn\s+([A-Za-z_]\w*)/g;
+const USE_CORE = /\buse\s+sill_core\s*::([^;]*);/g;
+
+/** The names of the brain's public async functions, from its sources' code outside tests. */
+export function brainAsyncNames(files) {
+  const names = new Set();
+  for (const { path, text } of files) {
+    if (!path.startsWith("crates/sill-core/src/")) continue;
+    for (const hit of code(withoutTestItems(text)).matchAll(ASYNC_FN)) names.add(hit[1]);
+  }
+  return names;
+}
+
+/** For each `(` in `text`, the index of the `(` that encloses it, or -1. */
+function enclosingParens(text) {
+  const parent = new Map();
+  const open = [];
+  for (let at = 0; at < text.length; at += 1) {
+    const c = text[at];
+    if (c === "(") {
+      parent.set(at, open.length ? open[open.length - 1] : -1);
+      open.push(at);
+    } else if (c === ")") {
+      open.pop();
+    }
+  }
+  return parent;
+}
+
+/**
+ * The app drives a brain future only through `Core::run` (or `Core::wait`).
+ *
+ * The brain's async functions need the core's runtime: its timers, its
+ * blocking pool and its pipes exist only on its own threads, so one awaited on
+ * GPUI's executor panics there. Every call in the app's code of a
+ * `sill_core` async function, named by its path, imported by name, imported
+ * under another name, or reached through an imported module, sits inside the
+ * argument of a `.run(` or `.wait(` call.
+ */
+export function brainFutureRules(files, asyncNames) {
+  const found = [];
+  for (const { path, text } of files) {
+    if (!path.startsWith("crates/sill-native/src/")) continue;
+    const lexed = code(withoutTestItems(text));
+    // Names this file can call a brain function by, and modules it reached the brain through.
+    const local = new Map();
+    const modules = new Set();
+    for (const use of lexed.matchAll(USE_CORE)) {
+      const tree = use[1];
+      for (const leaf of tree.matchAll(/\b([A-Za-z_]\w*)(?:\s+as\s+([A-Za-z_]\w*))?\s*(?=[,}]|$)/g)) {
+        const [, name, alias] = leaf;
+        if (asyncNames.has(name)) local.set(alias ?? name, name);
+        else if (name !== "self" && /^[a-z]/.test(name)) modules.add(alias ?? name);
+      }
+    }
+    const parents = enclosingParens(lexed);
+    const call = /((?:\b[A-Za-z_]\w*\s*::\s*)*)\b([A-Za-z_]\w*)\s*\(/g;
+    for (const hit of lexed.matchAll(call)) {
+      const [, prefix, name] = hit;
+      const segments = prefix.split("::").map((one) => one.trim()).filter(Boolean);
+      const viaPath = segments[0] === "sill_core" && asyncNames.has(name);
+      const viaModule = segments.length > 0 && modules.has(segments[0]) && asyncNames.has(name);
+      const viaImport = segments.length === 0 && local.has(name) && lexed[hit.index - 1] !== ".";
+      if (!viaPath && !viaModule && !viaImport) continue;
+      const paren = hit.index + hit[0].length - 1;
+      let inside = false;
+      for (let up = parents.get(paren); up !== undefined && up >= 0; up = parents.get(up)) {
+        if (/(?:\.|::)\s*(?:run|wait)\s*$/.test(lexed.slice(Math.max(0, up - 16), up))) {
+          inside = true;
+          break;
+        }
+      }
+      if (!inside) {
+        found.push(problem(path, lineOf(text, hit.index), `calls the brain's async ${local.get(name) ?? name} outside Core::run, so it would run on the presenter's executor without the core's runtime`));
+      }
+    }
+  }
+  return found;
+}
+
 export function coreProblems() {
   const found = [];
   const launches = JSON.parse(readText(LAUNCHES));
@@ -601,6 +681,10 @@ export function coreProblems() {
   found.push(...eventRules([...brain, ...app].map((path) => ({ path, text: readText(path) })), JSON.parse(readText(EVENTS))));
   found.push(...supervisorRules(supervisor.map((path) => ({ path, text: readText(path) })), launches));
   found.push(...appRules(app.map((path) => ({ path, text: readText(path) }))));
+  const brainFiles = brain.map((path) => ({ path, text: readText(path) }));
+  const asyncNames = brainAsyncNames(brainFiles);
+  if (asyncNames.size < 100) found.push(problem(THIS, null, `found ${asyncNames.size} async functions in the brain, fewer than 100, so the walk is not reading them`));
+  found.push(...brainFutureRules(app.map((path) => ({ path, text: readText(path) })), asyncNames));
   found.push(...listedFiles(launches, (path) => existsSync(join(root, path))));
   found.push(...crateSpawnsCurrent(readText("Cargo.lock"), JSON.parse(readText(CRATE_SPAWNS))));
   counts["crates/sill-native"] = app.length;
@@ -730,6 +814,20 @@ export function selfTests() {
   expect("the app names a fake shell", appRules(rs(native, "let shell = sill_core::presenter::FakeShell::new();\n")), true);
   expect("the app's tests use the fakes", appRules(rs(native, "#[cfg(test)]\nmod tests { fn t() { let p = FakePlatform::new(); } }\n")), false);
   expect("a fake in a brain file is not the app's", appRules(rs("crates/sill-core/src/x.rs", "let s = FakeStartup::new();\n")), false);
+  const asyncs = new Set(["set_preferences", "search"]);
+  const app = (text) => rs("crates/sill-native/src/ui.rs", text);
+  expect("a brain future inside Core::run", brainFutureRules(app("fn f(core: &'static Core) { core.run(async move { sill_core::commands::settings::set_preferences(core, p).await }); }\n"), asyncs), false);
+  expect("a brain future inside Core::wait", brainFutureRules(app("fn f() { let a = core.wait(sill_core::commands::search::search(core, q)); }\n"), asyncs), false);
+  expect("a brain future by its path, awaited on the executor", brainFutureRules(app("async fn f() { sill_core::commands::settings::set_preferences(core, p).await; }\n"), asyncs), true);
+  expect("a brain future imported by name", brainFutureRules(app("use sill_core::commands::settings::set_preferences;\nasync fn f() { set_preferences(core, p).await; }\n"), asyncs), true);
+  expect("a brain future imported in a group", brainFutureRules(app("use sill_core::commands::{search::search, settings};\nasync fn f() { search(core, q).await; }\n"), asyncs), true);
+  expect("a brain future imported under another name", brainFutureRules(app("use sill_core::commands::settings::set_preferences as save;\nasync fn f() { save(core, p).await; }\n"), asyncs), true);
+  expect("a brain future through an imported module", brainFutureRules(app("use sill_core::commands::settings;\nasync fn f() { settings::set_preferences(core, p).await; }\n"), asyncs), true);
+  expect("a brain future through an imported module, inside run", brainFutureRules(app("use sill_core::commands::settings;\nfn f() { core.run(async move { settings::set_preferences(core, p).await }); }\n"), asyncs), false);
+  expect("a method of the app's own with a brain function's name", brainFutureRules(app("use sill_core::commands::search::search;\nfn f(v: &View) { v.search(q); }\n"), asyncs), false);
+  expect("a brain future in the app's tests", brainFutureRules(app("#[cfg(test)]\nmod tests { async fn t() { sill_core::commands::search::search(core, q).await; } }\n"), asyncs), false);
+  expect("a brain future in a brain file is not the app's", brainFutureRules(rs("crates/sill-core/src/x.rs", "async fn f() { crate::search(core, q).await; }\n"), asyncs), false);
+  expect("the brain's async names are read", brainAsyncNames(rs("crates/sill-core/src/x.rs", "pub async fn alpha() {}\npub fn beta() {}\n#[cfg(test)]\nmod tests { pub async fn gamma() {} }\n")).size === 1 ? [] : [1], false);
   expect("a listed file that is gone", listedFiles(launches, () => false), true);
   expect("a listed file with no reason", listedFiles({ ...launches, supervisor: [{ file: "a" }] }, () => true), true);
 

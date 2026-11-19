@@ -56,29 +56,29 @@ pub fn delete_snippet(core: &'static Core, id: String) -> Result<(), String> {
 ///
 /// A dialog rather than a fixed location, because the point of an export is
 /// that it goes somewhere the person can find it again.
-pub fn export_snippets(core: &'static Core) -> Result<Option<String>, String> {
-    export(core)
+pub async fn export_snippets(core: &'static Core) -> Result<Option<String>, String> {
+    export(core).await
 }
 
 /// Writes every snippet to the file the person picks, and says where it went.
 ///
-/// Waits for the picker on the calling thread, which is never a runtime worker.
-pub fn export(core: &crate::core::Core) -> Result<Option<String>, String> {
+/// Awaits the picker, on the core's runtime.
+pub async fn export(core: &'static crate::core::Core) -> Result<Option<String>, String> {
     let snippets = store::load(&store::path(core));
     if snippets.is_empty() {
         return Err("There are no snippets to export.".to_string());
     }
 
-    let chosen = crate::presenter::ask_and_wait(
-        core,
-        crate::presenter::DialogRequest::save_file(
+    let chosen = core
+        .shell
+        .dialog(crate::presenter::DialogRequest::save_file(
             "Export snippets",
             "snippets.json",
             "Snippets",
             &["json"],
-        ),
-    )
-    .path();
+        ))
+        .await
+        .path();
 
     // Nothing chosen is not a failure. Somebody opened the dialog and changed
     // their mind, which is an ordinary thing to do and needs no message.
@@ -97,12 +97,18 @@ pub fn export(core: &crate::core::Core) -> Result<Option<String>, String> {
 /// Additive, always. Whatever the file contains, every snippet already held is
 /// still there afterwards: an import that could quietly delete somebody's
 /// collection is not something to offer behind a single button.
-pub fn import_snippets(core: &'static Core) -> Result<Option<super::transfer::Summary>, String> {
-    let chosen = crate::presenter::ask_and_wait(
-        core,
-        crate::presenter::DialogRequest::pick_file("Import snippets", "Snippets", &["json"]),
-    )
-    .path();
+pub async fn import_snippets(
+    core: &'static Core,
+) -> Result<Option<super::transfer::Summary>, String> {
+    let chosen = core
+        .shell
+        .dialog(crate::presenter::DialogRequest::pick_file(
+            "Import snippets",
+            "Snippets",
+            &["json"],
+        ))
+        .await
+        .path();
 
     let Some(path) = chosen else {
         return Ok(None);
@@ -423,7 +429,7 @@ mod tests {
 /// because an action takes an object and nothing else: threading a map of
 /// answers through the registry would put a snippet's shape into every action
 /// that will never have one.
-pub fn paste_snippet_filled(
+pub async fn paste_snippet_filled(
     core: &'static Core,
     id: String,
     values: std::collections::BTreeMap<String, String>,
@@ -434,6 +440,6 @@ pub fn paste_snippet_filled(
         .set_clipboard_text(&expansion.text)
         .map_err(|err| format!("Could not copy the snippet: {err}"))?;
 
-    crate::dictation::paste::deliver(core);
+    crate::dictation::paste::deliver(core).await;
     Ok("Pasted".to_string())
 }

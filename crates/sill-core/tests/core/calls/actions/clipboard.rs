@@ -273,6 +273,7 @@ fn copy_url() {
 fn paste_emoji() {
     let temp = crate::support::data_dir();
     let built = core_in(temp.path());
+    let _presenter = crate::support::presenting(&built.shell);
 
     run(
         &built,
@@ -337,6 +338,7 @@ fn paste_snippet() {
     let file = temp.path().join("snippets.json");
     sill_core::snippets::store::save(&file, &[snippet]).expect("the snippets are saved");
 
+    let _presenter = crate::support::presenting(&built.shell);
     let outcome = run(
         &built,
         "sill.pasteSnippet",

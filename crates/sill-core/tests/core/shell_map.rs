@@ -102,12 +102,32 @@ fn a_loss_of_focus_is_hidden_by_the_presenter_that_saw_it() {
     );
 }
 
-/// The second half of every paste: the launcher out of the way, then Ctrl+V.
+/// The second half of every paste: the launcher out of the way, then Ctrl+V,
+/// and not before the presenter has put it away.
 #[test]
 fn a_paste_puts_the_launcher_away_first() {
     let (_temp, built) = built();
-    sill_core::dictation::paste::deliver(built.core);
+    let delivering = built
+        .core
+        .threads
+        .handle()
+        .spawn(sill_core::dictation::paste::deliver(built.core));
+    // Several times the settle: a paste that timed itself from the request
+    // rather than from the answer would have pressed Ctrl+V by now.
+    std::thread::sleep(std::time::Duration::from_millis(400));
     assert_eq!(built.shell.calls(), vec![Call::Dismiss(Dismiss::Restore)]);
+    assert!(
+        built.platform.calls().is_empty(),
+        "pasted before the launcher was put away"
+    );
+
+    built.shell.run_pending();
+    built
+        .core
+        .threads
+        .handle()
+        .block_on(delivering)
+        .expect("the paste ran");
     assert_eq!(built.platform.calls(), vec![PlatformCall::Paste]);
 }
 
@@ -115,6 +135,7 @@ fn a_paste_puts_the_launcher_away_first() {
 #[test]
 fn an_extension_paste_steps_the_launcher_aside() {
     let (_temp, built) = built();
+    let _presenter = crate::support::presenting(&built.shell);
     let bridge = SillBridge::new(built.core);
     bridge
         .clipboard_paste(&Clip {
@@ -144,14 +165,23 @@ fn an_extension_opening_something_steps_the_launcher_aside() {
 #[test]
 fn the_row_count_resizes_the_launcher() {
     let (_temp, built) = built();
-    let appearance = sill_core::preferences::Appearance::default();
+    let mut appearance = sill_core::preferences::Appearance::default();
     sill_core::apply_window_size(built.core, &appearance);
+    appearance.visible_rows = 6;
+    sill_core::apply_window_size(built.core, &appearance);
+    // 109 pixels of chrome and 40 a row: ten rows by default, then six.
     assert_eq!(
         built.shell.calls(),
-        vec![Call::ResizeLauncher(LauncherSize {
-            width: f64::from(appearance.window_width.clamp(560, 1100)),
-            height: appearance.window_height(),
-        })]
+        vec![
+            Call::ResizeLauncher(LauncherSize {
+                width: 750.0,
+                height: 509.0,
+            }),
+            Call::ResizeLauncher(LauncherSize {
+                width: 750.0,
+                height: 349.0,
+            }),
+        ]
     );
 }
 

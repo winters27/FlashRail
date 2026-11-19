@@ -26,6 +26,7 @@ pub mod hotkey_host;
 pub mod load_registry;
 pub mod outside;
 pub mod placement;
+pub mod presenter;
 pub mod privacy;
 pub mod quicklinks;
 pub mod reach;
@@ -70,7 +71,8 @@ fn apply_window_size() {
     appearance.window_width = 640;
     sill_core::apply_window_size(built.core, &appearance);
 
-    let height = appearance.window_height();
+    // 109 pixels of chrome and 40 for each of the default ten rows.
+    let height = 509.0;
     assert_eq!(
         built.shell.calls(),
         vec![

@@ -1061,7 +1061,7 @@ pub fn apply_backdrops(
 /// Used by the built-ins that act on another application: a dictation started
 /// from the launcher would otherwise be pasted into the launcher.
 pub fn dismiss_main(core: &'static core::Core) {
-    summon::dismiss(core, presenter::Dismiss::Restore);
+    drop(summon::dismiss(core, presenter::Dismiss::Restore));
 }
 
 /// Keeps the launcher on screen while a capture surface has the keyboard.

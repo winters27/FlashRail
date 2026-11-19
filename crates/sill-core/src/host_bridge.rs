@@ -29,7 +29,7 @@ impl SillBridge {
     /// frontmost when an extension runs, so anything typed or pasted from one
     /// would otherwise arrive in the launcher rather than in the work.
     fn step_aside(&self) {
-        crate::summon::dismiss(self.core, crate::presenter::Dismiss::Restore);
+        drop(crate::summon::dismiss(self.core, crate::presenter::Dismiss::Restore));
     }
 
     fn write(&self, clip: &Clip) -> Result<(), String> {
@@ -97,8 +97,11 @@ impl Bridge for SillBridge {
 
     fn clipboard_paste(&self, clip: &Clip) -> Result<(), String> {
         self.write(clip)?;
-        crate::dictation::paste::deliver(self.core);
-        Ok(())
+        // Called on the blocking pool, which may wait for the launcher to be
+        // put away; never on the UI thread, which would have to do it.
+        self.core
+            .wait(crate::dictation::paste::deliver(self.core))
+            .ok_or_else(|| "the paste was not delivered".to_string())
     }
 
     fn open(&self, target: &str, with: Option<&str>) -> Result<(), String> {

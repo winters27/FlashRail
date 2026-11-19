@@ -62,7 +62,7 @@ fn a_dismissal_while_a_deactivation_is_queued_goes_away_once() {
     let core = built.core;
 
     let queued = core.launcher.stamp();
-    sill_core::summon::dismiss(core, Dismiss::Restore);
+    drop(sill_core::summon::dismiss(core, Dismiss::Restore));
     assert!(!sill_core::summon::blurred(core, queued));
     assert_eq!(core.launcher.went_away_count(), 1);
 

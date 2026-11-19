@@ -775,11 +775,13 @@ pub fn show_welcome(core: &'static Core) {
 /// what has to happen however the launcher went away, its file writes behind;
 /// then one request to the presenter, which hides the window and, unless the
 /// focus already went somewhere the person chose, hands it back to the window
-/// that had it. Nothing here waits for the presenter.
-pub fn dismiss(core: &'static Core, how: Dismiss) {
+/// that had it. Nothing here waits for the presenter; the answer arrives once
+/// it has done both, for a caller about to type into that window. Dropping the
+/// answer does not stop the dismissal.
+pub fn dismiss(core: &'static Core, how: Dismiss) -> crate::presenter::PutAway {
     core.launcher.advance();
     went_away(core);
-    core.shell.dismiss(how);
+    core.shell.dismiss(how)
 }
 
 /// The launcher lost the focus; whether that dismisses it.

@@ -110,7 +110,9 @@ fn clipboard_paste() {
     );
     assert!(built.shell.calls().is_empty(), "nothing was pasted");
 
+    let presenter = crate::support::presenting(&built.shell);
     assert_eq!(runtime.block_on(clipboard::clipboard_paste(core, id, true, Some(true))), Ok(()));
+    drop(presenter);
     assert_eq!(built.platform.calls().last(), Some(&PlatformCall::Paste));
     assert!(built.shell.calls().contains(&Call::Dismiss(Dismiss::Restore)));
 
