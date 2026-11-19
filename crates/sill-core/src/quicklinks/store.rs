@@ -7,7 +7,6 @@
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager};
 
 use crate::json_store;
 
@@ -79,10 +78,8 @@ pub fn path(data_dir: &Path) -> PathBuf {
     data_dir.join("quicklinks.json")
 }
 
-pub fn data_dir(app: &AppHandle) -> PathBuf {
-    app.path()
-        .app_data_dir()
-        .unwrap_or_else(|_| PathBuf::from("."))
+pub fn data_dir(core: &crate::core::Core) -> PathBuf {
+    core.paths.data_dir().to_path_buf()
 }
 
 /// How the file is kept. See `json_store` for what each part buys.

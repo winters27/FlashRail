@@ -64,7 +64,7 @@ pub fn announce(core: &Core, standing: Standing) {
 /// to six hours of the launcher saying something untrue about a thing somebody
 /// had just done.
 pub fn now_current(app: &AppHandle, extension: &str) {
-    let data_dir = crate::state::data_dir(app);
+    let data_dir = crate::state::data_dir(crate::core::of(app));
     let updates = app.state::<ExtensionUpdates>();
 
     updates.applied(&data_dir, extension);
@@ -80,7 +80,7 @@ pub(crate) async fn extension_updates(
     app: AppHandle,
     updates: State<'_, ExtensionUpdates>,
 ) -> Result<Standing, String> {
-    Ok(updates.read(&crate::state::data_dir(&app)))
+    Ok(updates.read(&crate::state::data_dir(crate::core::of(&app))))
 }
 
 /// Asks the store whether anything installed here is behind.
@@ -99,7 +99,7 @@ pub(crate) async fn check_extension_updates(app: AppHandle, force: bool) {
 
 /// The check itself, so the summon path and the auto-apply path share one.
 pub async fn check(app: AppHandle, force: bool) {
-    let data_dir = crate::state::data_dir(&app);
+    let data_dir = crate::state::data_dir(crate::core::of(&app));
     let now = crate::state::now_seconds();
 
     let (check_on, auto_on) = {
@@ -306,7 +306,7 @@ pub(crate) async fn apply_extension_updates(
 }
 
 async fn apply(app: AppHandle, only: Option<String>) {
-    let data_dir = crate::state::data_dir(&app);
+    let data_dir = crate::state::data_dir(crate::core::of(&app));
 
     let wanted: Vec<Behind> = app
         .state::<ExtensionUpdates>()
@@ -440,7 +440,7 @@ async fn apply_one(
     quiesce(crate::core::of(app), &one.extension).await;
 
     let esbuild =
-        crate::extension_install::esbuild_exe(app).ok_or(crate::extension_install::NO_ESBUILD)?;
+        crate::extension_install::esbuild_exe(crate::core::of(app)).ok_or(crate::extension_install::NO_ESBUILD)?;
     let node = crate::host::node(crate::core::of(app)).ok_or(crate::host::NO_NODE)?;
 
     // npm is a subprocess of seconds and esbuild is one per command, so it goes

@@ -40,7 +40,7 @@ pub(crate) fn open_log(app: AppHandle) -> Result<(), String> {
 /// Reveals the folder holding preferences, the index cache and the log.
 #[tauri::command]
 pub(crate) fn open_data_folder(app: AppHandle) -> Result<(), String> {
-    let dir = data_dir(&app);
+    let dir = data_dir(crate::core::of(&app));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
 
     crate::reach::open(crate::core::of(&app), &dir.to_string_lossy(), None)
@@ -1480,7 +1480,7 @@ pub(crate) fn save_workspace(app: tauri::AppHandle, name: String) -> Result<usiz
         return Err("Nothing is open to arrange.".to_string());
     }
 
-    let file = crate::profiles_store::path(&app);
+    let file = crate::profiles_store::path(crate::core::of(&app));
     let all = crate::profiles_store::put(crate::profiles_store::load(&file), profile);
 
     crate::profiles_store::save(&file, &all)
@@ -1507,7 +1507,7 @@ pub(crate) fn make_workspace_portable(
     app: tauri::AppHandle,
     name: String,
 ) -> Result<usize, String> {
-    let file = crate::profiles_store::path(&app);
+    let file = crate::profiles_store::path(crate::core::of(&app));
     let all = crate::profiles_store::load(&file);
 
     let profile = all
@@ -1540,7 +1540,7 @@ pub(crate) async fn restore_workspace(
     app: tauri::AppHandle,
     name: String,
 ) -> Result<usize, String> {
-    let file = crate::profiles_store::path(&app);
+    let file = crate::profiles_store::path(crate::core::of(&app));
 
     let profile = crate::profiles_store::load(&file)
         .into_iter()
@@ -1620,7 +1620,7 @@ async fn wait_for_windows(profile: &crate::profiles::Profile) {
 /// Forgets one.
 #[tauri::command]
 pub(crate) fn forget_workspace(app: tauri::AppHandle, name: String) -> Result<(), String> {
-    let file = crate::profiles_store::path(&app);
+    let file = crate::profiles_store::path(crate::core::of(&app));
 
     let left: Vec<crate::profiles::Profile> = crate::profiles_store::load(&file)
         .into_iter()

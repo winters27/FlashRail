@@ -11,7 +11,6 @@
 //! A cue is a nicety, and failing a dictation over one would be absurd.
 
 use std::path::PathBuf;
-use tauri::{AppHandle, Manager};
 
 /// Which cue to play.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,19 +30,16 @@ impl Cue {
 }
 
 /// Plays `cue`.
-pub fn play(app: &AppHandle, cue: Cue) {
-    let Some(path) = resolve(app, cue) else {
+pub fn play(core: &crate::core::Core, cue: Cue) {
+    let Some(path) = resolve(core, cue) else {
         return;
     };
     play_file(&path);
 }
 
 /// The bundled file for this cue.
-fn resolve(app: &AppHandle, cue: Cue) -> Option<PathBuf> {
-    let bundled = app
-        .path()
-        .resolve(cue.resource(), tauri::path::BaseDirectory::Resource)
-        .ok()?;
+fn resolve(core: &crate::core::Core, cue: Cue) -> Option<PathBuf> {
+    let bundled = core.paths.resource(cue.resource())?;
     bundled.is_file().then_some(bundled)
 }
 

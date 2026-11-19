@@ -222,7 +222,7 @@ impl Ledger {
 
     /// Writes it out and reports it when that does not work.
     pub fn save(&self, app: &tauri::AppHandle) {
-        match self.write_to(&crate::state::data_dir(app)) {
+        match self.write_to(&crate::state::data_dir(crate::core::of(app))) {
             Ok(()) => crate::status::resolved(crate::core::of(app), TROUBLE),
             Err(err) => crate::status::report(
                 crate::core::of(app),

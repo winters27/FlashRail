@@ -8,7 +8,6 @@
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager};
 
 use crate::json_store;
 
@@ -84,11 +83,8 @@ impl Default for Snippet {
     }
 }
 
-pub fn path(app: &AppHandle) -> PathBuf {
-    app.path()
-        .app_data_dir()
-        .unwrap_or_else(|_| PathBuf::from("."))
-        .join("snippets.json")
+pub fn path(core: &crate::core::Core) -> PathBuf {
+    core.paths.data_dir().join("snippets.json")
 }
 
 /// How the file is kept. See `json_store` for what each part buys.

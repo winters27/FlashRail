@@ -6,16 +6,12 @@
 
 use std::path::{Path, PathBuf};
 
-use tauri::{AppHandle, Manager};
 
 use crate::json_store;
 use crate::profiles::Profile;
 
-pub fn path(app: &AppHandle) -> PathBuf {
-    app.path()
-        .app_data_dir()
-        .unwrap_or_else(|_| PathBuf::from("."))
-        .join("workspaces.json")
+pub fn path(core: &crate::core::Core) -> PathBuf {
+    core.paths.data_dir().join("workspaces.json")
 }
 
 /// How the file is kept. See `json_store` for what each part buys.

@@ -389,7 +389,7 @@ pub(crate) async fn search_commands(
 
     let past = crate::sums::matched(&query, || {
         app.state::<crate::sums::Sums>()
-            .recall(&crate::sums::path(&crate::state::data_dir(&app)))
+            .recall(&crate::sums::path(&crate::state::data_dir(crate::core::of(&app))))
     });
 
     if !past.is_empty() {
@@ -523,7 +523,7 @@ pub(crate) async fn search_commands(
 
         let standing = app
             .state::<crate::store::updates::ExtensionUpdates>()
-            .read(&crate::state::data_dir(&app));
+            .read(&crate::state::data_dir(crate::core::of(&app)));
 
         if !standing.behind.is_empty() {
             let titles: Vec<String> = standing
@@ -1474,7 +1474,7 @@ pub(crate) async fn search_elsewhere(
         (prefs.files.clone(), prefs.browsers.clone())
     };
 
-    let scratch = crate::state::data_dir(&app).join("browser-copies");
+    let scratch = crate::state::data_dir(crate::core::of(&app)).join("browser-copies");
     // Cloned out of the guard so the snapshot can be handed to a task that
     // outlives this borrow.
     let catalog = std::sync::Arc::clone(&catalog.inner.load_full());

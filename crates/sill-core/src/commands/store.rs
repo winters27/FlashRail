@@ -58,7 +58,7 @@ async fn catalog_of(
     // Read once, shared from here on. The `Arc` is made before anything else
     // sees it, so the catalogue is never copied: not to hold it, and not to
     // answer with it.
-    let fetched = std::sync::Arc::new(catalog::load(&crate::state::data_dir(app), refresh).await?);
+    let fetched = std::sync::Arc::new(catalog::load(&crate::state::data_dir(crate::core::of(app)), refresh).await?);
     state.hold(fetched.clone());
     start_idle_watchdog(app.clone());
     Ok(fetched)
@@ -152,7 +152,7 @@ pub(crate) async fn store_browse(
 
     // Read once per browse rather than once per row. Three thousand directory
     // probes on a keystroke is not a keystroke budget.
-    let home = store::extensions_home(&crate::state::data_dir(&app));
+    let home = store::extensions_home(&crate::state::data_dir(crate::core::of(&app)));
     let pins = store::pins(&home);
 
     Ok(store::browse(
@@ -275,7 +275,7 @@ pub(crate) async fn store_prepare(
     // somebody accepts.
     let core = crate::core::of(&app);
     let prepared = install::prepare(
-        &crate::state::data_dir(&app),
+        &crate::state::data_dir(crate::core::of(&app)),
         &listing,
         token.as_deref(),
         &|progress| core.bus.publish::<StoreInstall>(progress),
@@ -321,8 +321,8 @@ pub(crate) async fn store_install(
     }
 
     let esbuild =
-        crate::extension_install::esbuild_exe(&app).ok_or(crate::extension_install::NO_ESBUILD)?;
-    let data_dir = crate::state::data_dir(&app);
+        crate::extension_install::esbuild_exe(crate::core::of(&app)).ok_or(crate::extension_install::NO_ESBUILD)?;
+    let data_dir = crate::state::data_dir(crate::core::of(&app));
 
     // Found here rather than inside the install, for the same reason esbuild
     // is: finding Node means running it, and this is the layer that holds the
@@ -394,7 +394,7 @@ pub(crate) async fn store_discard(
     app: AppHandle,
     state: State<'_, store::StoreState>,
 ) -> Result<(), String> {
-    install::discard(&crate::state::data_dir(&app));
+    install::discard(&crate::state::data_dir(crate::core::of(&app)));
     // Walking away from the screen is the other way the person's turn ends.
     state.release_staging(store::Staging::Person);
     Ok(())
@@ -489,7 +489,7 @@ pub(crate) async fn installed_extensions(
     app: AppHandle,
     grants: State<'_, crate::exthost::grants::Grants>,
 ) -> Result<Vec<Installed>, String> {
-    let home = store::extensions_home(&crate::state::data_dir(&app));
+    let home = store::extensions_home(&crate::state::data_dir(crate::core::of(&app)));
     let index = crate::registry::load_index(&store::index_file(&home));
 
     // Grouped by extension, keeping the index's order inside each one.
@@ -616,7 +616,7 @@ pub(crate) async fn extension_preferences(
     app: AppHandle,
     extension: String,
 ) -> Result<Vec<ExtensionPreference>, String> {
-    let data_dir = crate::state::data_dir(&app);
+    let data_dir = crate::state::data_dir(crate::core::of(&app));
     let home = store::extensions_home(&data_dir);
     let held = crate::exthost::preferences::load(&data_dir);
 
@@ -720,7 +720,7 @@ pub(crate) async fn set_extension_preference(
     name: String,
     value: serde_json::Value,
 ) -> Result<(), String> {
-    let data_dir = crate::state::data_dir(&app);
+    let data_dir = crate::state::data_dir(crate::core::of(&app));
     let home = store::extensions_home(&data_dir);
 
     // The declaration decides whether this is a secret, so it is looked up
@@ -788,7 +788,7 @@ pub(crate) struct Pinned {
 
 #[tauri::command]
 pub(crate) async fn store_pins(app: AppHandle) -> Result<Vec<Pinned>, String> {
-    let home = store::extensions_home(&crate::state::data_dir(&app));
+    let home = store::extensions_home(&crate::state::data_dir(crate::core::of(&app)));
 
     let mut pinned: Vec<Pinned> = store::pins(&home)
         .into_iter()

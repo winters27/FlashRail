@@ -154,13 +154,10 @@ impl bus::Event for RegistryUpdated {
 ///
 /// A missing index is normal on a fresh checkout: nothing has been built yet,
 /// so the root list is simply empty rather than an error.
-fn load_registry(app: &tauri::App, handle: &AppHandle) {
+fn load_registry(handle: &AppHandle) {
     let handle = handle.clone();
 
-    let data_dir = app
-        .path()
-        .app_data_dir()
-        .unwrap_or_else(|_| PathBuf::from("."));
+    let data_dir = core::of(&handle).paths.data_dir().to_path_buf();
     let frecency_path = registry::frecency_path(&data_dir);
     let cache_path = registry::cache_path(&data_dir);
 
@@ -174,7 +171,7 @@ fn load_registry(app: &tauri::App, handle: &AppHandle) {
         )
     };
     let index_paths = index_paths(&handle);
-    let workspaces = profiles_store::path(&handle);
+    let workspaces = profiles_store::path(crate::core::of(&handle));
 
     tauri::async_runtime::spawn(async move {
         /*
@@ -873,7 +870,7 @@ pub fn show_tray_menu(core: &'static core::Core, at: (i32, i32)) {
 /// One function because they must never disagree: a snippet the launcher can
 /// find but the hook cannot expand, or the reverse, is worse than neither.
 pub(crate) fn reload_snippets(app: &AppHandle) {
-    let loaded = snippets::store::load(&snippets::store::path(app));
+    let loaded = snippets::store::load(&snippets::store::path(crate::core::of(app)));
 
     if let Some(expander) = app.try_state::<snippets::expander::Expander>() {
         expander.set_snippets(loaded.clone());
@@ -891,7 +888,7 @@ pub(crate) fn reload_snippets(app: &AppHandle) {
 
 /// Reloads quicklinks into the search index.
 pub(crate) fn reload_quicklinks(app: &AppHandle) {
-    let dir = quicklinks::store::data_dir(app);
+    let dir = quicklinks::store::data_dir(crate::core::of(app));
     let loaded = quicklinks::store::load(&quicklinks::store::path(&dir));
 
     let records: Vec<CommandRecord> = loaded
@@ -1058,7 +1055,7 @@ pub(crate) fn reload_index(app: &AppHandle) {
 
     let prefs = app.state::<PrefsState>().inner.clone();
     let index_paths = index_paths(app);
-    let workspaces = profiles_store::path(app);
+    let workspaces = profiles_store::path(crate::core::of(app));
 
     tauri::async_runtime::spawn(async move {
         loop {
@@ -1412,7 +1409,7 @@ pub fn capture_over(core: &'static core::Core) {
 /// still, and everything the launcher holds that a first paint cannot reach is
 /// still built in `setup` where it belongs.
 fn manage_before_windows(app: &tauri::App) {
-    let data_dir = state::data_dir(app.handle());
+    let data_dir = state::data_dir(crate::core::of(app.handle()));
 
     // Before anything that might have something to report, which now includes
     // reading the preferences file.

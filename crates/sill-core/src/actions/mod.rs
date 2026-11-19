@@ -1798,7 +1798,7 @@ impl Action for CopyAnswer {
         // A history that could not be written is said, not failed over: the
         // answer is already on the clipboard, which is what was asked for.
         if let Some(input) = ctx.argument() {
-            let path = crate::sums::path(&crate::state::data_dir(&ctx.app()));
+            let path = crate::sums::path(&crate::state::data_dir(ctx.core));
             let sums = ctx.app().state::<crate::sums::Sums>();
             if let Err(why) =
                 sums.remember(&path, input, &object.target, crate::state::now_seconds())
@@ -2776,7 +2776,7 @@ impl Action for RemoveExtension {
     }
 
     async fn run(&self, ctx: &ActionCtx, object: &Object) -> Result<Outcome, String> {
-        let data_dir = crate::state::data_dir(&ctx.app());
+        let data_dir = crate::state::data_dir(ctx.core);
         let home = crate::store::extensions_home(&data_dir);
 
         /*

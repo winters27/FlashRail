@@ -179,7 +179,7 @@ impl DictationService {
         spawn_meter_pump(core, &session, Arc::clone(&meter_running));
 
         if settings.sound_enabled && !muted {
-            crate::dictation::sound::play(app, sound::Cue::Start);
+            crate::dictation::sound::play(crate::core::of(app), sound::Cue::Start);
         }
         panel::show(crate::core::of(app), PanelStatus::Listening)?;
         self.cancel_armed.store(false, Ordering::SeqCst);
@@ -209,7 +209,7 @@ impl DictationService {
             crate::dictation::audio::mute(false);
         }
         if settings.sound_enabled {
-            crate::dictation::sound::play(app, sound::Cue::Stop);
+            crate::dictation::sound::play(crate::core::of(app), sound::Cue::Stop);
         }
         let context = recording.context.clone();
         let target = recording.target;
@@ -272,7 +272,7 @@ impl DictationService {
                 crate::dictation::audio::mute(false);
             }
             if self.settings().sound_enabled {
-                sound::play(app, sound::Cue::Stop);
+                sound::play(crate::core::of(app), sound::Cue::Stop);
             }
             // Dropping the session ends the stream; the samples go with it.
             drop(recording.session);

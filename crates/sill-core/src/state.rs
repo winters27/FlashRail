@@ -7,7 +7,6 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use tauri::{AppHandle, Manager};
 
 use crate::core::Core;
 use crate::exthost::ExtHost;
@@ -1105,10 +1104,8 @@ pub fn remember_destination(core: &Core, folder: &str) {
     save_ranking_soon(core, &path, text);
 }
 
-pub(crate) fn data_dir(app: &AppHandle) -> PathBuf {
-    app.path()
-        .app_data_dir()
-        .unwrap_or_else(|_| PathBuf::from("."))
+pub(crate) fn data_dir(core: &crate::core::Core) -> PathBuf {
+    core.paths.data_dir().to_path_buf()
 }
 
 #[cfg(test)]

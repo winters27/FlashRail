@@ -26,6 +26,7 @@ pub mod shell;
 pub mod sleep;
 pub mod state;
 pub mod status;
+pub mod stores;
 pub mod summon;
 pub mod system;
 pub mod terminals;

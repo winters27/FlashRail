@@ -59,7 +59,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
 
 use crate::json_store;
 
@@ -331,7 +331,7 @@ impl Notes {
             return;
         }
 
-        let file = path(&data_dir(app));
+        let file = path(&data_dir(crate::core::of(app)));
         let broken = file.with_extension("json.broken");
         let was_broken = broken.exists();
 
@@ -381,7 +381,7 @@ impl Notes {
             .unwrap_or_else(|held| held.into_inner())
             .clone();
 
-        json_store::save_atomic(&path(&data_dir(app)), &all, &SCHEMA)
+        json_store::save_atomic(&path(&data_dir(crate::core::of(app))), &all, &SCHEMA)
             .map_err(|why| format!("could not save that note: {why}"))
     }
 }
@@ -404,10 +404,8 @@ fn read(file: &Path) -> Vec<Note> {
     json_store::load_list(file, &SCHEMA)
 }
 
-pub fn data_dir(app: &AppHandle) -> PathBuf {
-    app.path()
-        .app_data_dir()
-        .unwrap_or_else(|_| PathBuf::from("."))
+pub fn data_dir(core: &crate::core::Core) -> PathBuf {
+    core.paths.data_dir().to_path_buf()
 }
 
 /// An id nothing else in the file already answers to.

@@ -1617,7 +1617,7 @@ fn from_rayconfig(app: &AppHandle, bytes: &[u8]) -> Result<Imported, String> {
     };
 
     if !found.snippets.is_empty() {
-        let file = snippets::store::path(app);
+        let file = snippets::store::path(crate::core::of(app));
         let (merged, summary) = snippets::transfer::merge(
             &snippets::store::load(&file),
             found.snippets,
@@ -1630,7 +1630,7 @@ fn from_rayconfig(app: &AppHandle, bytes: &[u8]) -> Result<Imported, String> {
     }
 
     if !found.quicklinks.is_empty() {
-        let file = crate::quicklinks::store::path(&crate::quicklinks::store::data_dir(app));
+        let file = crate::quicklinks::store::path(&crate::quicklinks::store::data_dir(crate::core::of(app)));
         let (merged, summary) = crate::quicklinks::transfer::merge(
             &crate::quicklinks::store::load(&file),
             found.quicklinks,

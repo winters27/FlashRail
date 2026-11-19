@@ -122,7 +122,7 @@ pub(crate) async fn export_diagnostics(
 ) -> Result<String, String> {
     let facts = gather(crate::core::of(&app));
     let report = timings.report();
-    let dir = data_dir(&app);
+    let dir = data_dir(crate::core::of(&app));
 
     let troubles = app
         .try_state::<crate::status::Status>()

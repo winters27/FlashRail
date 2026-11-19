@@ -9,7 +9,7 @@ use crate::snippets::store::{self, Snippet};
 /// The snippets, in the order they are shown: most used first.
 #[tauri::command]
 pub fn list_snippets(app: AppHandle) -> Vec<Snippet> {
-    let mut snippets = store::load(&store::path(&app));
+    let mut snippets = store::load(&store::path(crate::core::of(&app)));
     snippets.sort_by(|a, b| b.uses.cmp(&a.uses).then_with(|| a.name.cmp(&b.name)));
     snippets
 }
@@ -21,7 +21,7 @@ pub fn save_snippet(
     expander: State<'_, Expander>,
     snippet: Snippet,
 ) -> Result<(), String> {
-    let file = store::path(&app);
+    let file = store::path(crate::core::of(&app));
     let mut snippets = store::load(&file);
 
     if !store::keyword_is_free(&snippets, &snippet.id, &snippet.keyword) {
@@ -56,7 +56,7 @@ pub fn delete_snippet(
     expander: State<'_, Expander>,
     id: String,
 ) -> Result<(), String> {
-    let file = store::path(&app);
+    let file = store::path(crate::core::of(&app));
     let mut snippets = store::load(&file);
     snippets.retain(|snippet| snippet.id != id);
 
@@ -74,7 +74,7 @@ pub fn delete_snippet(
 pub fn export_snippets(app: AppHandle) -> Result<Option<String>, String> {
     use tauri_plugin_dialog::DialogExt;
 
-    let snippets = store::load(&store::path(&app));
+    let snippets = store::load(&store::path(crate::core::of(&app)));
     if snippets.is_empty() {
         return Err("There are no snippets to export.".to_string());
     }
@@ -138,7 +138,7 @@ pub fn import_snippets(
         return Err("That file has no snippets in it.".to_string());
     }
 
-    let file = store::path(&app);
+    let file = store::path(crate::core::of(&app));
     let (merged, summary) = super::transfer::merge(&store::load(&file), arriving, now_seconds());
 
     store::save(&file, &merged).map_err(|err| err.to_string())?;
@@ -155,7 +155,7 @@ pub fn import_snippets(
 /// first would mean expanding twice.
 #[tauri::command]
 pub fn snippet_fields(app: AppHandle, id: String) -> Result<Vec<String>, String> {
-    let snippet = store::load(&store::path(&app))
+    let snippet = store::load(&store::path(crate::core::of(&app)))
         .into_iter()
         .find(|snippet| snippet.id == id)
         .ok_or_else(|| "That snippet no longer exists".to_string())?;
@@ -186,7 +186,7 @@ pub(crate) fn expand_within(
     values: Option<std::collections::BTreeMap<String, String>>,
     held: Option<&crate::selection::Held>,
 ) -> Result<Expansion, String> {
-    let file = store::path(app);
+    let file = store::path(crate::core::of(app));
     let mut snippets = store::load(&file);
 
     let snippet = snippets

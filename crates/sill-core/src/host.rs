@@ -46,7 +46,7 @@ pub(crate) fn index_paths(app: &AppHandle) -> Vec<PathBuf> {
     // Named rather than assembled, because the installer writes to the same
     // place and two spellings of one path is the shape that disagrees.
     let mut paths = vec![crate::store::index_file(&crate::store::extensions_home(
-        &data_dir(app),
+        &data_dir(crate::core::of(app)),
     ))];
 
     let dev = dev_root()

@@ -12,7 +12,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
 
 use crate::core::Core;
 use crate::dictation::error::{DictationError, Result};
@@ -98,12 +98,8 @@ impl Range {
     }
 }
 
-pub fn path(app: &AppHandle) -> Result<PathBuf> {
-    Ok(file_in(
-        &app.path()
-            .app_data_dir()
-            .map_err(|e| DictationError::Platform(format!("app data dir: {e}")))?,
-    ))
+pub fn path(core: &crate::core::Core) -> Result<PathBuf> {
+    Ok(file_in(core.paths.data_dir()))
 }
 
 /// The history file in a data folder.
@@ -145,7 +141,9 @@ pub fn record(core: &Core, entry: &Entry) -> Result<()> {
 
 /// Every entry, newest first.
 pub fn load(app: &AppHandle) -> Vec<Entry> {
-    path(app).map(|file| read(&file)).unwrap_or_default()
+    path(crate::core::of(app))
+        .map(|file| read(&file))
+        .unwrap_or_default()
 }
 
 /// The most recent transcript, if there is one.
@@ -155,7 +153,7 @@ pub fn last(app: &AppHandle) -> Option<Entry> {
 
 /// Deletes the whole history. Returns how many entries went.
 pub fn clear(app: &AppHandle) -> Result<usize> {
-    let file = path(app)?;
+    let file = path(crate::core::of(app))?;
     let count = read(&file).len();
     if file.is_file() {
         std::fs::remove_file(&file)?;
@@ -165,7 +163,7 @@ pub fn clear(app: &AppHandle) -> Result<usize> {
 
 /// Removes one entry by timestamp. Returns whether anything matched.
 pub fn remove(app: &AppHandle, at: i64) -> Result<bool> {
-    let file = path(app)?;
+    let file = path(crate::core::of(app))?;
     let mut entries = read(&file);
     let before = entries.len();
     entries.retain(|entry| entry.at != at);

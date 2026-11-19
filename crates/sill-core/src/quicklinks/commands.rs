@@ -9,7 +9,7 @@ use crate::snippets::commands::context;
 /// Everything saved, newest first.
 #[tauri::command]
 pub fn list_quicklinks(app: AppHandle) -> Vec<Quicklink> {
-    let dir = store::data_dir(&app);
+    let dir = store::data_dir(crate::core::of(&app));
     store::load(&store::path(&dir))
 }
 
@@ -20,7 +20,7 @@ pub fn list_quicklinks(app: AppHandle) -> Vec<Quicklink> {
 /// the same form with the same fields.
 #[tauri::command]
 pub fn save_quicklink(app: AppHandle, link: Quicklink) -> Result<Vec<Quicklink>, String> {
-    let dir = store::data_dir(&app);
+    let dir = store::data_dir(crate::core::of(&app));
     let path = store::path(&dir);
     let mut links = store::load(&path);
 
@@ -49,7 +49,7 @@ pub fn save_quicklink(app: AppHandle, link: Quicklink) -> Result<Vec<Quicklink>,
 
 #[tauri::command]
 pub fn delete_quicklink(app: AppHandle, id: String) -> Result<Vec<Quicklink>, String> {
-    let dir = store::data_dir(&app);
+    let dir = store::data_dir(crate::core::of(&app));
     let path = store::path(&dir);
     let mut links = store::load(&path);
     links.retain(|link| link.id != id);
@@ -66,7 +66,7 @@ pub fn delete_quicklink(app: AppHandle, id: String) -> Result<Vec<Quicklink>, St
 /// that did not open at all.
 #[tauri::command]
 pub fn open_quicklink(app: AppHandle, id: String, query: String) -> Result<String, String> {
-    let dir = store::data_dir(&app);
+    let dir = store::data_dir(crate::core::of(&app));
     let path = store::path(&dir);
     let mut links = store::load(&path);
 
@@ -147,7 +147,7 @@ pub fn quicklink_scheme_to_allow(link: String) -> Option<String> {
 pub fn export_quicklinks(app: AppHandle) -> Result<Option<String>, String> {
     use tauri_plugin_dialog::DialogExt;
 
-    let links = store::load(&store::path(&store::data_dir(&app)));
+    let links = store::load(&store::path(&store::data_dir(crate::core::of(&app))));
     if links.is_empty() {
         return Err("There are no quicklinks to export.".to_string());
     }
@@ -208,7 +208,7 @@ pub fn import_quicklinks(app: AppHandle) -> Result<Option<super::transfer::Summa
         return Err("That file has no quicklinks in it.".to_string());
     }
 
-    let file = store::path(&store::data_dir(&app));
+    let file = store::path(&store::data_dir(crate::core::of(&app)));
     let (merged, summary) =
         super::transfer::merge(&store::load(&file), arriving, crate::state::now_seconds());
 

@@ -64,7 +64,7 @@ pub(crate) async fn extension_asset(
         .extension_of(&session)
         .ok_or_else(|| format!("no such session: {session}"))?;
 
-    let home = crate::store::extensions_home(&crate::state::data_dir(&app));
+    let home = crate::store::extensions_home(&crate::state::data_dir(crate::core::of(&app)));
     let Some(path) = crate::extension_install::asset_path(&home, &extension, &name) else {
         return Ok(None);
     };

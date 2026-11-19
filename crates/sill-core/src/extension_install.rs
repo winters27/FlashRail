@@ -901,13 +901,8 @@ pub const BUNDLE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(
 /// that exists is returned.** Handing back a path that is not there produces a
 /// spawn failure several steps later, naming a file nobody chose.
 #[cfg(windows)]
-pub fn esbuild_exe(app: &tauri::AppHandle) -> Option<PathBuf> {
-    use tauri::Manager;
-
-    let bundled = app
-        .path()
-        .resolve("esbuild/esbuild.exe", tauri::path::BaseDirectory::Resource)
-        .ok();
+pub fn esbuild_exe(core: &crate::core::Core) -> Option<PathBuf> {
+    let bundled = core.paths.resource("esbuild/esbuild.exe");
 
     let candidates = [
         std::env::var_os("SILL_ESBUILD").map(PathBuf::from),
@@ -951,14 +946,14 @@ pub fn install(
     source: &Path,
     origin: &crate::store::Origin,
 ) -> Result<Installed, String> {
-    let Some(esbuild) = esbuild_exe(app) else {
+    let Some(esbuild) = esbuild_exe(crate::core::of(app)) else {
         return Err(NO_ESBUILD.to_string());
     };
 
     let core = crate::core::of(app);
     install_into_reporting(
         &esbuild,
-        &crate::store::extensions_home(&crate::state::data_dir(app)),
+        &crate::store::extensions_home(&crate::state::data_dir(crate::core::of(app))),
         source,
         origin,
         &|_| {},

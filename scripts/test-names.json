@@ -5554,6 +5554,7 @@
         "calls::status::report",
         "calls::status::resolved",
         "calls::status::resolved_group",
+        "calls::stores::data_folder",
         "calls::summon::blurred",
         "calls::summon::dismiss",
         "calls::summon::show",

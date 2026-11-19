@@ -843,7 +843,7 @@ impl Chat {
     /// next start, when the list of past conversations is simply short, and
     /// nothing connects that to the disk having been full an hour earlier.
     pub fn save(&self, app: &tauri::AppHandle) {
-        match self.write_to(&crate::state::data_dir(app)) {
+        match self.write_to(&crate::state::data_dir(crate::core::of(app))) {
             Ok(()) => crate::status::resolved(crate::core::of(app), TROUBLE),
             Err(err) => crate::status::report(
                 crate::core::of(app),
@@ -1325,10 +1325,7 @@ async fn through_the_cli(
             .to_string()
     })?;
 
-    let data_dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|err| format!("no data directory: {err}"))?;
+    let data_dir = crate::core::of(app).paths.data_dir().to_path_buf();
 
     let working = super::claude_code::neutral_directory(&data_dir);
     std::fs::create_dir_all(&working)
