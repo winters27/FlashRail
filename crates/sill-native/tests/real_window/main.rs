@@ -41,6 +41,11 @@ in_child!(
     a_restart_ends_the_app_with_75,
     a_thousand_dismissals_each_run_once,
     a_launch_forwarded_while_a_quit_waits_is_left_for_the_next_app,
+    enter_on_an_answer_copies_it,
+    record_keystrokes,
+    a_panic_in_a_search_answer_ends_with_76,
+    typing_into_an_unfocused_field_types_once,
+    the_tray_menu_closes_when_the_keyboard_goes_elsewhere,
     shots,
     shots_light,
 );
@@ -100,6 +105,23 @@ const CASES: &[(&str, fn())] = &[
     (
         "launcher::a_launch_forwarded_while_a_quit_waits_is_left_for_the_next_app",
         a_launch_forwarded_while_a_quit_waits_is_left_for_the_next_app,
+    ),
+    (
+        "launcher::enter_on_an_answer_copies_it",
+        enter_on_an_answer_copies_it,
+    ),
+    ("launcher::record_keystrokes", record_keystrokes),
+    (
+        "launcher::a_panic_in_a_search_answer_ends_with_76",
+        a_panic_in_a_search_answer_ends_with_76,
+    ),
+    (
+        "launcher::typing_into_an_unfocused_field_types_once",
+        typing_into_an_unfocused_field_types_once,
+    ),
+    (
+        "launcher::the_tray_menu_closes_when_the_keyboard_goes_elsewhere",
+        the_tray_menu_closes_when_the_keyboard_goes_elsewhere,
     ),
     ("launcher::shots", shots),
     ("launcher::shots_light", shots_light),

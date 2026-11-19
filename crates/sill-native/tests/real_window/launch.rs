@@ -75,9 +75,9 @@ pub fn the_stop_notice_stays_until_it_is_dismissed() {
     front.grant(supervisor.id());
     copy.wait_log(&["stop-notice: shown:"], CAP);
     let started = Instant::now();
-    let notice = loop {
-        if let Some(found) = notice_of(supervisor.id()) {
-            break found;
+    loop {
+        if notice_of(supervisor.id()).is_some() {
+            break;
         }
         assert!(
             started.elapsed() < Duration::from_secs(10),
@@ -85,7 +85,7 @@ pub fn the_stop_notice_stays_until_it_is_dismissed() {
             copy.log()
         );
         std::thread::sleep(Duration::from_millis(20));
-    };
+    }
     // Read once the box has stood a while: the box is visible before it has finished setting up.
     std::thread::sleep(Duration::from_secs(2));
     let notice = notice_of(supervisor.id()).expect("the notice went away by itself");

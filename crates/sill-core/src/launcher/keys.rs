@@ -14,8 +14,95 @@ use std::collections::BTreeMap;
 
 use crate::navigation::Move;
 
+/// One keystroke as Windows and GPUI gave it, before the brain reads it: what [`adapt`] is
+/// built from, and what the real-window suite's `record_keystrokes` captures into the fixtures.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RawKey {
+    /// The virtual key and scan code of the key's own message; 0 when there was none.
+    pub vk: u16,
+    pub scan: u32,
+    /// The modifiers Windows held for the key (its keyboard state), not GPUI's, which drops
+    /// Shift once it has made a shifted character of an OEM key.
+    pub shift: bool,
+    pub ctrl: bool,
+    pub alt: bool,
+    pub meta: bool,
+    pub caps: bool,
+    /// The right Alt held with the left Ctrl: AltGr.
+    pub altgr: bool,
+    /// `ToUnicodeEx` with flags 0x4 on the window thread's layout, Ctrl and Alt taken out unless
+    /// AltGr: its count (negative for a dead key) and its text.
+    pub unicode_count: i32,
+    pub unicode: String,
+    /// GPUI's keystroke: its key, its character, whether the key is held down, and whether it
+    /// prefers character input (a composition's keys).
+    pub gpui_key: String,
+    pub gpui_key_char: Option<String>,
+    pub held: bool,
+    pub composing: bool,
+}
+
+/// The keystroke the table reads, from what Windows and GPUI gave: the key and the chord as
+/// v0.4.8's page built them from the DOM (`acceleratorFrom`: the modifiers held, then the key
+/// the layout makes with Shift, Caps Lock and AltGr applied, upper-cased when it is one
+/// character, else the named key).
+pub fn adapt(raw: &RawKey) -> KeyInput {
+    let modifier = matches!(
+        raw.gpui_key.as_str(),
+        "control" | "alt" | "shift" | "platform" | "function" | "fn"
+    );
+    let dead = raw.unicode_count < 0;
+    let typed = raw.unicode_count > 0
+        && raw.unicode.chars().count() == 1
+        && !raw.unicode.chars().any(char::is_control);
+    let dom_key = if dead {
+        "Dead".to_string()
+    } else if typed {
+        raw.unicode.clone()
+    } else {
+        String::new()
+    };
+    let key = if modifier {
+        String::new()
+    } else if typed && dom_key != " " {
+        dom_key.to_uppercase()
+    } else {
+        key_name(&raw.gpui_key)
+    };
+    let types = key.chars().count() == 1 || raw.gpui_key == "space";
+    let produced = if types && !raw.ctrl && !raw.alt && !raw.meta {
+        raw.gpui_key_char.clone()
+    } else {
+        None
+    };
+    KeyInput {
+        chord: chord(&key, raw.ctrl, raw.alt, raw.shift, raw.meta),
+        key,
+        produced,
+        ctrl: raw.ctrl,
+        alt: raw.alt,
+        shift: raw.shift,
+        meta: raw.meta,
+        composing: raw.composing,
+        dead,
+        repeat: raw.held,
+        dom_key,
+    }
+}
+
+/// The hash a keystroke fixture records of `vendor/gpui.json` (FNV-1a, 64 bits, as hex): a
+/// fixture taken with another GPUI no longer says what this one gives.
+pub fn fixture_hash(bytes: &[u8]) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
 /// One keystroke, as the launcher's key handler saw it.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct KeyInput {
     /// The chord, as `chord` builds it: `Ctrl+Alt+Shift+Super+Key`.
     pub chord: String,
@@ -32,6 +119,11 @@ pub struct KeyInput {
     pub composing: bool,
     /// A dead key, waiting for the next to make one character.
     pub dead: bool,
+    /// The key is held down and this is its repeat.
+    pub repeat: bool,
+    /// The key as the DOM named it: the character the layout makes with Shift, Caps Lock and
+    /// AltGr, `Dead` for a dead key, or empty for a named key.
+    pub dom_key: String,
 }
 
 /// What the launcher looks like to the key handler at this keystroke.
@@ -112,7 +204,9 @@ pub const TABLE: &[Row] = &[
     },
     Row {
         name: "browser keys",
-        source: "quiet.ts:49-80",
+        // quiet.ts cancels Alt+Left and Alt+Right with Shift too; with Shift they are left to
+        // gpui-base, which selects the text by word (`shift-alt-left`), as PLAN's key list keeps.
+        source: "quiet.ts:49-80, Alt with Shift and an arrow left to gpui-base (D109)",
         rule: |input, _, walk| {
             if is_browser_key(input) {
                 walk.prevented = true;
@@ -458,6 +552,79 @@ mod tests {
         composing.composing = true;
         assert_eq!(route(&composing, &s), Outcome::Pass);
         assert_eq!(route(&KeyInput::default(), &s), Outcome::Pass);
+    }
+
+    /// The keystrokes `record_keystrokes` captured from a real launcher (Windows' keyboard state,
+    /// the layout's answer and GPUI's keystroke) read as v0.4.8's page read the same keys.
+    #[test]
+    fn captured_keystrokes_read_as_v048_read_them() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/keystrokes/en-US.json"))
+                .expect("the keystroke fixture");
+        assert_eq!(
+            fixture["gpui"].as_str(),
+            Some(fixture_hash(include_bytes!("../../../../vendor/gpui.json")).as_str()),
+            "the fixtures were taken with another GPUI: re-run `npm run fixtures:keystrokes`"
+        );
+        let mut by_name = BTreeMap::new();
+        for entry in fixture["keys"].as_array().expect("the keys") {
+            let raw: RawKey = serde_json::from_value(entry["raw"].clone()).expect("a raw key");
+            let input: KeyInput =
+                serde_json::from_value(entry["input"].clone()).expect("a key input");
+            assert_eq!(adapt(&raw), input, "{}", entry["name"]);
+            by_name.insert(entry["name"].as_str().expect("a name").to_string(), input);
+        }
+        let key = |name: &str| {
+            by_name
+                .get(name)
+                .unwrap_or_else(|| panic!("no {name} captured"))
+        };
+        let map = standard();
+        let hotkeys = ["Ctrl+Shift+?".to_string(), "Shift+!".to_string()];
+        let mut s = state(&map, &hotkeys);
+        let handled = |action| Outcome::Handled(action);
+        assert_eq!(
+            route(key("ctrl-shift-slash"), &s),
+            handled(KeyAction::PressHotkey("Ctrl+Shift+?".into())),
+            "a hotkey recorded with Shift and punctuation"
+        );
+        assert_eq!(
+            route(key("shift-1"), &s),
+            handled(KeyAction::PressHotkey("Shift+!".into()))
+        );
+        assert_eq!(route(key("down"), &s), handled(KeyAction::Move(Move::Next)));
+        assert_eq!(
+            route(key("enter"), &s),
+            handled(KeyAction::Move(Move::Open))
+        );
+        assert_eq!(
+            route(key("escape"), &s),
+            handled(KeyAction::Move(Move::Back))
+        );
+        assert_eq!(
+            route(key("home"), &s),
+            handled(KeyAction::Move(Move::First))
+        );
+        assert_eq!(
+            route(key("ctrl-comma"), &s),
+            handled(KeyAction::OpenSettings)
+        );
+        for browser in ["f5", "shift-f10", "ctrl-f", "ctrl-shift-i", "alt-left"] {
+            assert_eq!(route(key(browser), &s), Outcome::Stopped, "{browser}");
+        }
+        assert_eq!(
+            route(key("alt-shift-left"), &s),
+            Outcome::Pass,
+            "Alt+Shift+Left is gpui-base's word selection"
+        );
+        assert_eq!(route(key("a"), &s), Outcome::Pass);
+        assert_eq!(key("space").produced.as_deref(), Some(" "));
+        assert_eq!(route(key("space"), &s), Outcome::Pass);
+        s.field_focused = false;
+        assert_eq!(
+            route(key("shift-a"), &s),
+            handled(KeyAction::Insert("A".into()))
+        );
     }
 
     #[test]

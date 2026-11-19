@@ -1,0 +1,191 @@
+//! Enter on a result row, carried out: the brain's half of [`rows::enter`].
+//!
+//! The rule says what a row's kind does; this runs it with the brain's own calls, as v0.4.8's
+//! launcher ran them from the page, and says what the launcher does next. A row whose kind opens
+//! a view the launcher does not draw natively yet is refused by name, and nothing is counted for
+//! it.
+
+use crate::commands::launch::ObjectRef;
+use crate::core::Core;
+use crate::emoji::Primary;
+use crate::launcher::rows::{self, after_launch, After, Capture, Enter, Row, Then};
+
+/// What the launcher does after Enter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Follow {
+    /// Nothing more: it stays, or the brain has already put it away.
+    Nothing,
+    /// The list is searched again.
+    SearchAgain,
+    /// The field is emptied and the first row selected.
+    ClearQuery,
+}
+
+/// What Enter did: the words a status line would show, and what the launcher does next.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Opened {
+    pub message: String,
+    pub follow: Follow,
+}
+
+impl Opened {
+    fn said(message: impl Into<String>, follow: Follow) -> Opened {
+        Opened {
+            message: message.into(),
+            follow,
+        }
+    }
+}
+
+/// The words for a view the launcher does not draw natively yet.
+pub fn not_drawn(view: &str) -> String {
+    format!("{view} is not drawn natively yet")
+}
+
+fn target(row: &Row) -> ObjectRef {
+    ObjectRef {
+        id: row.id.clone(),
+        mode: row.mode.clone(),
+        target: row.target.clone(),
+        title: row.title.clone(),
+    }
+}
+
+async fn count(core: &'static Core, row: &Row, query: &str, history: bool) {
+    let typed = (!query.is_empty()).then(|| query.to_string());
+    if let Err(why) =
+        crate::commands::launch::record_use(core, row.id.clone(), typed, Some(history)).await
+    {
+        crate::say!("{} was not counted: {why}", row.id);
+    }
+}
+
+async fn run(
+    core: &'static Core,
+    action: &str,
+    row: &Row,
+    argument: Option<String>,
+) -> Result<String, String> {
+    crate::commands::launch::run_action(core, action.to_string(), target(row), argument)
+        .await
+        .map(|outcome| outcome.message)
+}
+
+/// Enter on `row`, chosen with `query` in the field.
+pub async fn open(core: &'static Core, row: Row, query: String) -> Result<Opened, String> {
+    match rows::enter(&row) {
+        Enter::Emoji => {
+            count(core, &row, &query, true).await;
+            let primary: Primary = core.prefs.inner.lock().await.emoji.primary;
+            let message = match primary {
+                Primary::Paste => {
+                    crate::commands::system::dismiss(core);
+                    run(core, "sill.emoji.paste", &row, None).await?
+                }
+                Primary::Copy => {
+                    let said = run(core, "sill.clipboard.copy", &row, None).await?;
+                    crate::commands::system::dismiss(core);
+                    said
+                }
+            };
+            Ok(Opened::said(message, Follow::ClearQuery))
+        }
+        Enter::Action {
+            action,
+            argument,
+            count: counted,
+            then,
+        } => {
+            if counted {
+                count(core, &row, &query, true).await;
+            }
+            let message = run(core, action, &row, argument).await?;
+            Ok(match then {
+                Then::Stay => Opened::said(message, Follow::Nothing),
+                Then::Dismiss => {
+                    crate::commands::system::dismiss(core);
+                    Opened::said(message, Follow::Nothing)
+                }
+                Then::SearchAgain => Opened::said(message, Follow::SearchAgain),
+            })
+        }
+        Enter::KindPrimary => {
+            let actions =
+                crate::commands::launch::actions_for(core, row.mode.clone(), None).await?;
+            let Some(primary) = actions.into_iter().find(|one| one.primary) else {
+                return Err(format!("Nothing is bound to Enter for {}", row.mode));
+            };
+            let message = run(core, &primary.id, &row, None).await?;
+            crate::commands::system::dismiss(core);
+            Ok(Opened::said(message, Follow::Nothing))
+        }
+        Enter::ApplyUpdates => {
+            crate::commands::extension_updates::apply_extension_updates(core, None).await?;
+            Ok(Opened::said("Updating extensions", Follow::Nothing))
+        }
+        Enter::SetUpFileSearch => {
+            let message = crate::commands::search::start_file_search(core).await?;
+            Ok(Opened::said(message, Follow::Nothing))
+        }
+        Enter::Capture(what) => {
+            count(core, &row, &query, true).await;
+            let message = match what {
+                Capture::Area => {
+                    crate::commands::system::begin_capture(core).await?;
+                    String::new()
+                }
+                Capture::Screen => crate::commands::system::capture_screen(core).await?,
+                Capture::MarkUp => {
+                    if crate::bindings::last_image(core).is_err() {
+                        "nothing has been copied as a picture yet".to_string()
+                    } else {
+                        return Err(not_drawn("The markup window"));
+                    }
+                }
+                Capture::ExtractText => {
+                    crate::commands::launch::extract_text_from_last_image(core).await?
+                }
+            };
+            Ok(Opened::said(message, Follow::Nothing))
+        }
+        Enter::OpenFile => {
+            count(core, &row, &query, true).await;
+            crate::commands::search::open_path(core, row.target.clone()).await?;
+            crate::commands::system::dismiss(core);
+            Ok(Opened::said(String::new(), Follow::Nothing))
+        }
+        Enter::Snippet => {
+            let holes = crate::snippets::commands::snippet_fields(core, row.target.clone())
+                .unwrap_or_default();
+            if holes.is_empty() {
+                launch(core, row, query).await
+            } else {
+                Err(not_drawn("A snippet's fields"))
+            }
+        }
+        Enter::View(view) => Err(not_drawn(&capitalised(view))),
+        Enter::Launch => launch(core, row, query).await,
+    }
+}
+
+/// Through the index, as every row with no rule of its own goes.
+async fn launch(core: &'static Core, row: Row, query: String) -> Result<Opened, String> {
+    let launched =
+        crate::commands::launch::launch_command(core, row.id.clone(), Some(query)).await?;
+    match after_launch(&launched.mode, &launched.session, launched.toggle) {
+        After::Dismiss => {
+            crate::commands::system::dismiss(core);
+            Ok(Opened::said(launched.message, Follow::Nothing))
+        }
+        After::Stay | After::Switch => Ok(Opened::said(launched.message, Follow::Nothing)),
+        After::View => Err(not_drawn(&format!("{}'s own view", launched.title))),
+    }
+}
+
+fn capitalised(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}

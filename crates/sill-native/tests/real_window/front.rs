@@ -74,19 +74,35 @@ impl Front {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         // In front is not enough to grant: Windows lets the process that had the last input do
-        // that. F24, which no keyboard has and nothing binds, pressed into this window.
+        // that (this machine's foreground lock never times out). F24, which no keyboard has and
+        // nothing binds, pressed into this window and handled. Measured: left out, the grant is
+        // refused with error 5, unless the person happens to be typing into this window.
         press_f24();
         pump();
         front
     }
 
     /// Lets process `pid`, and no other, take the foreground; fails when Windows refuses.
+    ///
+    /// A process Windows has not yet set up for windows is answered "the parameter is
+    /// incorrect" (error 87), measured on a child granted straight after its start; that one
+    /// answer is waited out, for at most 5 s. Any other refusal fails at once.
     pub fn grant(&self, pid: u32) {
-        // SAFETY: names a process and grants it a right.
-        if let Err(e) = unsafe { AllowSetForegroundWindow(pid) } {
+        let started = std::time::Instant::now();
+        loop {
+            // SAFETY: names a process and grants it a right.
+            let Err(e) = (unsafe { AllowSetForegroundWindow(pid) }) else {
+                return;
+            };
             // SAFETY: reads this thread's last error.
             let code = unsafe { GetLastError() }.0;
-            panic!("Windows refused to let process {pid} take the foreground: {e} (error {code})");
+            if code != 87 || started.elapsed() > std::time::Duration::from_secs(5) {
+                panic!(
+                    "Windows refused to let process {pid} take the foreground: {e} (error {code})"
+                );
+            }
+            pump();
+            std::thread::sleep(std::time::Duration::from_millis(5));
         }
     }
 }

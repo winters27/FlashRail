@@ -15,12 +15,14 @@ use gpui_kit::{
     FontWeight, HighlightStyle, Hsla, KeystrokeEvent, ScrollStrategy, SharedString, StyledText,
     Subscription, UniformListScrollHandle, Window,
 };
+use sill_core::launcher::enter::Follow;
 use sill_core::launcher::keys::{self, KeyAction, KeyInput, KeyState, Outcome};
 use sill_core::launcher::rows::{moved, Row};
 use sill_core::navigation::Move;
 
 use crate::shell::{Command, Sender};
 use crate::ui::brain::{Brain, KeyPrefs};
+use crate::ui::guard::{guard, polled};
 
 /// The search row's height, in logical pixels.
 pub const SEARCH_HEIGHT: f32 = 60.0;
@@ -128,9 +130,11 @@ impl LauncherView {
         let changed = cx.subscribe(
             &field,
             |view: &mut LauncherView, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    view.search(cx);
-                }
+                guard("the field's changes", || {
+                    if matches!(event, InputEvent::Change) {
+                        view.search(cx);
+                    }
+                })
             },
         );
         let mut view = LauncherView {
@@ -210,8 +214,11 @@ impl LauncherView {
     pub fn read_keys(&mut self, cx: &mut Context<Self>) {
         let answer = self.brain.keys();
         cx.spawn(async move |view, cx| {
-            let keys = answer.await;
-            let _ = view.update(cx, |view, _| view.keys = keys);
+            polled("the launcher's keys", async move {
+                let keys = answer.await;
+                let _ = view.update(cx, |view, _| view.keys = keys);
+            })
+            .await
         })
         .detach();
     }
@@ -224,8 +231,11 @@ impl LauncherView {
         let query = self.query(cx);
         let answer = self.brain.search(query.clone());
         cx.spawn(async move |view, cx| {
-            let found = answer.await;
-            let _ = view.update(cx, |view, cx| view.answered(id, query, found, cx));
+            polled("the search's answer", async move {
+                let found = answer.await;
+                let _ = view.update(cx, |view, cx| view.answered(id, query, found, cx));
+            })
+            .await
         })
         .detach();
     }
@@ -283,11 +293,30 @@ impl LauncherView {
         let Some(row) = self.rows.get(self.selected) else {
             return;
         };
-        let answer = self.brain.open(row.id.clone(), self.showing.clone());
-        cx.spawn(async move |_, _| {
-            if let Err(why) = answer.await {
-                sill_core::say!("could not open: {why}");
-            }
+        let answer = self.brain.open(row.clone(), self.showing.clone());
+        cx.spawn(async move |view, cx| {
+            polled("what Enter opened", async move {
+                let opened = match answer.await {
+                    Ok(opened) => opened,
+                    Err(why) => {
+                        sill_core::say!("could not open: {why}");
+                        return;
+                    }
+                };
+                if !opened.message.is_empty() {
+                    sill_core::say!("{}", opened.message);
+                }
+                let _ = view.update_in(cx, |view, window, cx| match opened.follow {
+                    Follow::Nothing => {}
+                    Follow::SearchAgain => view.search(cx),
+                    Follow::ClearQuery => {
+                        view.field
+                            .update(cx, |field, cx| field.set_value("", window, cx));
+                        view.selected = 0;
+                    }
+                });
+            })
+            .await
         })
         .detach();
     }
@@ -347,37 +376,95 @@ impl LauncherView {
 
 /// A GPUI keystroke as the brain's key table reads it.
 pub fn key_input(event: &KeystrokeEvent) -> KeyInput {
+    keys::adapt(&raw_key(event))
+}
+
+/// What Windows and GPUI gave for `event`: GPUI's keystroke, the keyboard state Windows holds
+/// for the key, and the layout's own answer for it.
+///
+/// GPUI handles a key message in its loop, before any window procedure sees it, and its event
+/// carries no virtual key; so the key comes back from GPUI's own name for it, through the
+/// layout (`VkKeyScanExW` for a character, space by its key), and the modifiers from the
+/// thread's keyboard state, which `GetMessageW` brought up to the key's message.
+pub fn raw_key(event: &KeystrokeEvent) -> keys::RawKey {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        GetKeyboardLayout, GetKeyboardState, MapVirtualKeyExW, ToUnicodeEx, VkKeyScanExW,
+        MAPVK_VK_TO_VSC, VK_CAPITAL, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LWIN, VK_MENU,
+        VK_RCONTROL, VK_RMENU, VK_RWIN, VK_SHIFT,
+    };
     let stroke = &event.keystroke;
     let mods = &stroke.modifiers;
-    let key = if matches!(
-        stroke.key.as_str(),
-        "control" | "alt" | "shift" | "platform" | "function" | "fn"
-    ) {
-        String::new()
-    } else {
-        keys::key_name(&stroke.key)
-    };
-    let types = key.chars().count() == 1 || stroke.key == "space";
-    let produced = if types && !mods.control && !mods.alt && !mods.platform {
-        stroke.key_char.clone()
-    } else {
-        None
-    };
-    KeyInput {
-        chord: keys::chord(&key, mods.control, mods.alt, mods.shift, mods.platform),
-        key,
-        produced,
+    let mut raw = keys::RawKey {
+        shift: mods.shift,
         ctrl: mods.control,
         alt: mods.alt,
-        shift: mods.shift,
         meta: mods.platform,
+        unicode_count: stroke.key_char.as_ref().map_or(0, |_| 1),
+        unicode: stroke.key_char.clone().unwrap_or_default(),
+        gpui_key: stroke.key.to_string(),
+        gpui_key_char: stroke.key_char.clone(),
+        held: event.is_held,
         // A composition's keys reach the field, not this handler; AltGr's text is the field's.
         composing: matches!(
             event.input_preference,
             gpui_kit::InputPreference::CharacterInput
         ),
-        dead: false,
+        ..Default::default()
+    };
+    let mut state = [0u8; 256];
+    // SAFETY: a read of this thread's keyboard state into a buffer this frame owns.
+    if unsafe { GetKeyboardState(&mut state) }.is_err() {
+        return raw;
     }
+    let down = |vk: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY| {
+        state[vk.0 as usize] & 0x80 != 0
+    };
+    // SAFETY: takes the calling thread's id (0) and answers its layout.
+    let layout = unsafe { GetKeyboardLayout(0) };
+    let mut chars = stroke.key.chars();
+    let vk = match (chars.next(), chars.next()) {
+        (Some(only), None) if (only as u32) < 0x1_0000 => {
+            // SAFETY: a read of the layout's key for a character.
+            let found = unsafe { VkKeyScanExW(only as u16, layout) };
+            (found != -1).then_some((found & 0xFF) as u16)
+        }
+        _ if stroke.key == "space" => Some(0x20),
+        _ => None,
+    };
+    raw.shift = down(VK_SHIFT);
+    raw.ctrl = down(VK_CONTROL);
+    raw.alt = down(VK_MENU);
+    raw.meta = down(VK_LWIN) || down(VK_RWIN);
+    raw.caps = state[VK_CAPITAL.0 as usize] & 0x01 != 0;
+    raw.altgr = down(VK_RMENU) && down(VK_LCONTROL);
+    // A named key: the DOM names it, and there is no character to ask the layout for.
+    let Some(vk) = vk else {
+        raw.unicode_count = 0;
+        raw.unicode = String::new();
+        return raw;
+    };
+    raw.vk = vk;
+    // SAFETY: a read of the layout's scan code for a key.
+    raw.scan = unsafe { MapVirtualKeyExW(vk as u32, MAPVK_VK_TO_VSC, Some(layout)) };
+    // Ctrl and Alt taken out, as the DOM's key leaves them out, unless they are AltGr.
+    if !raw.altgr {
+        for modifier in [
+            VK_CONTROL,
+            VK_LCONTROL,
+            VK_RCONTROL,
+            VK_MENU,
+            VK_LMENU,
+            VK_RMENU,
+        ] {
+            state[modifier.0 as usize] = 0;
+        }
+    }
+    let mut buffer = [0u16; 8];
+    // SAFETY: flags 0x4 leave the layout's dead-key state alone; the buffers are this frame's.
+    let count = unsafe { ToUnicodeEx(vk as u32, raw.scan, &state, &mut buffer, 0x4, Some(layout)) };
+    raw.unicode_count = count;
+    raw.unicode = String::from_utf16_lossy(&buffer[..count.unsigned_abs().min(8) as usize]);
+    raw
 }
 
 /// `title` with the characters at `matched` in the match colour, stronger.
@@ -484,6 +571,13 @@ fn row(row: &Row, selected: bool, colours: RowColours) -> impl IntoElement {
 
 impl Render for LauncherView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        guard("the launcher's render", || self.draw(cx))
+    }
+}
+
+impl LauncherView {
+    /// The launcher's frame: the search row, the line under it, and the list or its empty state.
+    fn draw(&mut self, cx: &mut Context<Self>) -> gpui_kit::Div {
         let colours = self.colours;
         let nothing = self.rows.is_empty() && self.answering.is_none();
         let (headline, hint) = sill_core::launcher::rows::nothing_found(&self.showing);
@@ -557,11 +651,17 @@ impl Render for LauncherView {
                                 "sill-results",
                                 self.rows.len(),
                                 cx.processor(move |view, range: Range<usize>, _, _| {
-                                    range
-                                        .map(|at| {
-                                            row(&view.rows[at], at == view.selected, view.colours)
-                                        })
-                                        .collect::<Vec<_>>()
+                                    guard("the launcher's rows", || {
+                                        range
+                                            .map(|at| {
+                                                row(
+                                                    &view.rows[at],
+                                                    at == view.selected,
+                                                    view.colours,
+                                                )
+                                            })
+                                            .collect::<Vec<_>>()
+                                    })
                                 }),
                             )
                             .size_full()

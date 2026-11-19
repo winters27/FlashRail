@@ -4252,6 +4252,7 @@
         "launcher::keys::tests::a_character_typed_while_the_field_has_let_go_goes_into_it",
         "launcher::keys::tests::a_composition_and_a_lone_modifier_always_pass",
         "launcher::keys::tests::a_sill_hotkey_pressed_in_the_launcher_runs_it",
+        "launcher::keys::tests::captured_keystrokes_read_as_v048_read_them",
         "launcher::keys::tests::chords_are_spelled_as_the_navigation_map_spells_them",
         "launcher::keys::tests::ctrl_comma_opens_the_settings_and_ctrl_digits_pick_a_row_when_asked_to",
         "launcher::keys::tests::home_and_end_are_the_carets_once_there_is_text_and_the_rows_before",
@@ -4336,6 +4337,7 @@
         "launcher::rows::tests::an_application_and_an_emoji_say_nothing_after_their_title",
         "launcher::rows::tests::an_empty_list_keeps_the_selection_and_a_shorter_one_clamps_it",
         "launcher::rows::tests::an_extension_command_names_its_extension_and_says_more_only_when_there_is_more",
+        "launcher::rows::tests::enter_on_each_kind_of_row_does_what_its_kind_does",
         "launcher::rows::tests::next_and_previous_wrap_and_a_screen_stops_at_the_ends",
         "launcher::rows::tests::nothing_found_names_the_word_typed_and_only_when_there_is_one",
         "layouts::tests::a_layout_is_found_by_id_or_by_name",
@@ -5551,7 +5553,9 @@
       ]
     },
     "sill-core/test/com": {
-      "ignored": [],
+      "ignored": [
+        "warm_call_times"
+      ],
       "run": [
         "an_extraction_leaves_no_apartment",
         "an_icon_then_the_desktops",
@@ -5896,6 +5900,7 @@
         "calls::dictation::service::local_provider_config",
         "calls::dictation::service::paste",
         "calls::dictation::service::transcribe_and_deliver",
+        "calls::enter::open",
         "calls::everything_ipc::search_newest_answered",
         "calls::exthost::grants::allow",
         "calls::exthost::grants::allow_together",
@@ -6308,6 +6313,7 @@
         "ui::events::tests::after_unsubscribe_nothing_is_written",
         "ui::events::tests::no_subscription_is_an_intent",
         "ui::guard::tests::a_callback_that_returns_answers_through_the_guard_and_leaves_no_depth",
+        "ui::guard::tests::every_poll_of_a_polled_future_runs_inside_the_guard",
         "ui::guard::tests::with_no_path_installed_a_panic_goes_on_and_the_depth_is_put_back",
         "ui::subclass::tests::active_and_click_active_are_not",
         "ui::subclass::tests::inactive_is_a_deactivation_whatever_the_high_word",
@@ -6329,6 +6335,7 @@
         "launcher::a_close_puts_it_away",
         "launcher::a_destroyed_window_is_made_again",
         "launcher::a_launch_forwarded_while_a_quit_waits_is_left_for_the_next_app",
+        "launcher::a_panic_in_a_search_answer_ends_with_76",
         "launcher::a_quit_ends_the_app_with_0",
         "launcher::a_restart_ends_the_app_with_75",
         "launcher::a_thousand_dismissals_each_run_once",
@@ -6336,12 +6343,16 @@
         "launcher::autohide_off_keeps_it_and_the_key_brings_it_forward",
         "launcher::clicking_away_dismisses_once",
         "launcher::each_dialog_is_shown_and_answered",
+        "launcher::enter_on_an_answer_copies_it",
+        "launcher::record_keystrokes",
         "launcher::shots",
         "launcher::shots_light",
         "launcher::summon_type_dismiss",
         "launcher::the_brains_own_search_answers",
+        "launcher::the_tray_menu_closes_when_the_keyboard_goes_elsewhere",
         "launcher::the_tray_menu_runs_beside_the_drain_and_a_summon_closes_it",
         "launcher::toggles_sent_before_the_drain",
+        "launcher::typing_into_an_unfocused_field_types_once",
         "launcher::typing_searches_and_enter_opens_the_selected_row"
       ]
     },

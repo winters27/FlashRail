@@ -19,6 +19,14 @@ pub struct Row {
     pub source: String,
     /// What kind of thing it is, on the row's right.
     pub kind: String,
+    /// The result's mode, which decides what Enter does with it.
+    pub mode: String,
+    /// The result's own subtitle: for a calculator answer, the sum it answers.
+    pub subtitle: String,
+    /// The result's entrypoint: a path, a panel, a stored id, a value.
+    pub target: String,
+    /// For a switch, which way it is set.
+    pub toggle: Option<bool>,
 }
 
 /// The row for `result`.
@@ -29,6 +37,117 @@ pub fn row(result: &SearchResult) -> Row {
         matched: result.matched.clone(),
         source: source(&result.mode, &result.extension_title, &result.subtitle),
         kind: kind(&result.mode, &result.extension_title).to_string(),
+        mode: result.mode.clone(),
+        subtitle: result.subtitle.clone(),
+        target: result.entrypoint.clone(),
+        toggle: result.toggle,
+    }
+}
+
+/// What Enter does with a row, in the order v0.4.8's launcher tried them, the first that
+/// matches winning. The brain carries it out (`launcher::enter`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Enter {
+    /// An emoji: counted, then pasted where the person was typing or copied, as the emoji
+    /// preference says; the launcher put away, and the field cleared.
+    Emoji,
+    /// Runs `action` on the row with `argument`, counted first when `count`; `then` follows.
+    Action {
+        action: &'static str,
+        argument: Option<String>,
+        count: bool,
+        then: Then,
+    },
+    /// The action bound to Enter for the row's kind, found with no object; then put away.
+    KindPrimary,
+    /// The extension updates applied; the launcher stays.
+    ApplyUpdates,
+    /// The file search set up; the launcher stays.
+    SetUpFileSearch,
+    /// One of the four capture rows: counted, then run where the launcher is.
+    Capture(Capture),
+    /// A file: counted, opened, and the launcher put away.
+    OpenFile,
+    /// A snippet: with holes to fill it is a view of its own, without it is a launch.
+    Snippet,
+    /// A view of its own the launcher does not draw natively yet, named.
+    View(&'static str),
+    /// Anything else: launched through the index.
+    Launch,
+}
+
+/// What follows an action Enter ran.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Then {
+    /// The launcher stays, or the action put it away itself.
+    Stay,
+    /// The launcher is put away.
+    Dismiss,
+    /// The list is searched again, staying up.
+    SearchAgain,
+}
+
+/// The capture rows, each run where the launcher is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Capture {
+    Area,
+    Screen,
+    MarkUp,
+    ExtractText,
+}
+
+/// What Enter does with `row`.
+pub fn enter(row: &Row) -> Enter {
+    let action = |action, count, then| Enter::Action {
+        action,
+        argument: None,
+        count,
+        then,
+    };
+    match row.mode.as_str() {
+        "emoji" => return Enter::Emoji,
+        "answer" => {
+            return Enter::Action {
+                action: "sill.copyAnswer",
+                argument: Some(row.subtitle.clone()),
+                count: false,
+                then: Then::Stay,
+            }
+        }
+        "media" => return action("sill.media.playPause", false, Then::SearchAgain),
+        "note" | "reminder" | "font" | "display-mode" => return Enter::KindPrimary,
+        "extensions-behind" => return Enter::ApplyUpdates,
+        "file-setup" => return Enter::SetUpFileSearch,
+        _ => {}
+    }
+    match row.id.as_str() {
+        "sill:appVolume" => return Enter::View("App Volume"),
+        "sill:processes" => return Enter::View("Processes"),
+        "sill:controls" => return Enter::View("Window Controls"),
+        "sill:save-workspace" => return Enter::View("naming an arrangement"),
+        "sill:widgets" => return Enter::View("Widgets"),
+        "sill:emoji" => return Enter::View("the emoji picker"),
+        "sill:capture-area" => return Enter::Capture(Capture::Area),
+        "sill:capture-screen" => return Enter::Capture(Capture::Screen),
+        "sill:mark-up" => return Enter::Capture(Capture::MarkUp),
+        "sill:extract-text" => return Enter::Capture(Capture::ExtractText),
+        "sill:conversations" => return Enter::View("Conversations"),
+        "sill:clipboard" => return Enter::View("the clipboard history"),
+        "sill:store" | "sill:store-updates" => return Enter::View("the store"),
+        _ => {}
+    }
+    match row.mode.as_str() {
+        "conversation" => Enter::View("the conversation"),
+        "script" | "script-arg" => Enter::View("a script's arguments and output"),
+        "snippet" => Enter::Snippet,
+        "quicklink-arg" => Enter::View("a quicklink's argument"),
+        "file" => Enter::OpenFile,
+        "terminal-profile" => action("sill.terminal.open", true, Then::Dismiss),
+        "websearch" => action("sill.searchWeb", false, Then::Stay),
+        "url" => action("sill.openUrl", false, Then::Stay),
+        "window" => action("sill.window.focus", false, Then::Dismiss),
+        "browser-tab" => action("sill.browser.tab.focus", false, Then::Dismiss),
+        _ => Enter::Launch,
     }
 }
 
@@ -207,5 +326,96 @@ mod tests {
         assert_eq!(after_launch("system", "", Some(true)), After::Switch);
         assert_eq!(after_launch("system", "", None), After::Stay);
         assert_eq!(after_launch("view", "session-1", None), After::View);
+    }
+
+    fn of(id: &str, mode: &str) -> Row {
+        Row {
+            id: id.to_string(),
+            title: "t".to_string(),
+            matched: Vec::new(),
+            source: String::new(),
+            kind: String::new(),
+            mode: mode.to_string(),
+            subtitle: "2+2".to_string(),
+            target: "4".to_string(),
+            toggle: None,
+        }
+    }
+
+    #[test]
+    fn enter_on_each_kind_of_row_does_what_its_kind_does() {
+        let action = |action, count, then| Enter::Action {
+            action,
+            argument: None,
+            count,
+            then,
+        };
+        assert_eq!(enter(&of("emoji:x", "emoji")), Enter::Emoji);
+        assert_eq!(
+            enter(&of("answer:2+2", "answer")),
+            Enter::Action {
+                action: "sill.copyAnswer",
+                argument: Some("2+2".to_string()),
+                count: false,
+                then: Then::Stay,
+            }
+        );
+        assert_eq!(
+            enter(&of("media:now", "media")),
+            action("sill.media.playPause", false, Then::SearchAgain)
+        );
+        for mode in ["note", "reminder", "font", "display-mode"] {
+            assert_eq!(enter(&of("x", mode)), Enter::KindPrimary, "{mode}");
+        }
+        assert_eq!(enter(&of("x", "extensions-behind")), Enter::ApplyUpdates);
+        assert_eq!(enter(&of("x", "file-setup")), Enter::SetUpFileSearch);
+        assert_eq!(
+            enter(&of("sill:capture-screen", "builtin")),
+            Enter::Capture(Capture::Screen)
+        );
+        assert_eq!(
+            enter(&of("sill:extract-text", "builtin")),
+            Enter::Capture(Capture::ExtractText)
+        );
+        assert_eq!(
+            enter(&of("sill:clipboard", "builtin")),
+            Enter::View("the clipboard history")
+        );
+        assert_eq!(
+            enter(&of("x", "conversation")),
+            Enter::View("the conversation")
+        );
+        assert_eq!(enter(&of("x", "snippet")), Enter::Snippet);
+        assert_eq!(enter(&of("x", "file")), Enter::OpenFile);
+        assert_eq!(
+            enter(&of("x", "terminal-profile")),
+            action("sill.terminal.open", true, Then::Dismiss)
+        );
+        assert_eq!(
+            enter(&of("x", "websearch")),
+            action("sill.searchWeb", false, Then::Stay)
+        );
+        assert_eq!(
+            enter(&of("x", "url")),
+            action("sill.openUrl", false, Then::Stay)
+        );
+        assert_eq!(
+            enter(&of("x", "window")),
+            action("sill.window.focus", false, Then::Dismiss)
+        );
+        assert_eq!(
+            enter(&of("x", "browser-tab")),
+            action("sill.browser.tab.focus", false, Then::Dismiss)
+        );
+        for mode in [
+            "app",
+            "builtin",
+            "sill-setting",
+            "system",
+            "quicklink",
+            "view",
+        ] {
+            assert_eq!(enter(&of("x", mode)), Enter::Launch, "{mode}");
+        }
     }
 }

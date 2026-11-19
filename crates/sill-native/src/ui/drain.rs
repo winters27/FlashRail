@@ -143,50 +143,53 @@ pub fn spawn(
     cx: &mut App,
 ) -> Task<()> {
     cx.spawn(async move |cx: &mut AsyncApp| {
-        let mut driver = Driver::new();
-        let first = match opened {
-            Ok(opened) => {
-                guard("the drain", || presenter.adopt(opened, cx));
-                Input::Opened
-            }
-            Err(why) => {
-                presenter.failure = Some(why);
-                Input::OpenFailed
-            }
-        };
-        guard("the drain", || feed(&mut driver, &mut presenter, first, cx));
-        let mut head: VecDeque<Command> = VecDeque::new();
-        let mut pause = Duration::from_millis(1);
-        loop {
-            let command = match head.pop_front() {
-                Some(command) => command,
-                None => match receive.recv().await {
-                    Ok(command) => command,
-                    Err(_) => break,
-                },
+        crate::ui::guard::polled("the drain", async move {
+            let mut driver = Driver::new();
+            let first = match opened {
+                Ok(opened) => {
+                    guard("the drain", || presenter.adopt(opened, cx));
+                    Input::Opened
+                }
+                Err(why) => {
+                    presenter.failure = Some(why);
+                    Input::OpenFailed
+                }
             };
-            match readiness(&presenter, &command, cx) {
-                Ready::Now => {}
-                Ready::Gone => {
-                    let gone = presenter.hwnd;
-                    if presenter.let_go(gone) {
-                        guard("the drain", || {
-                            feed(&mut driver, &mut presenter, Input::Destroyed, cx)
-                        });
+            guard("the drain", || feed(&mut driver, &mut presenter, first, cx));
+            let mut head: VecDeque<Command> = VecDeque::new();
+            let mut pause = Duration::from_millis(1);
+            loop {
+                let command = match head.pop_front() {
+                    Some(command) => command,
+                    None => match receive.recv().await {
+                        Ok(command) => command,
+                        Err(_) => break,
+                    },
+                };
+                match readiness(&presenter, &command, cx) {
+                    Ready::Now => {}
+                    Ready::Gone => {
+                        let gone = presenter.hwnd;
+                        if presenter.let_go(gone) {
+                            guard("the drain", || {
+                                feed(&mut driver, &mut presenter, Input::Destroyed, cx)
+                            });
+                        }
+                    }
+                    Ready::Later => {
+                        head.push_front(command);
+                        cx.background_executor().timer(pause).await;
+                        pause = (pause * 2).min(RETRY_AT_MOST);
+                        continue;
                     }
                 }
-                Ready::Later => {
-                    head.push_front(command);
-                    cx.background_executor().timer(pause).await;
-                    pause = (pause * 2).min(RETRY_AT_MOST);
-                    continue;
-                }
+                pause = Duration::from_millis(1);
+                guard("the drain", || {
+                    apply(&mut driver, &mut presenter, command, cx)
+                });
             }
-            pause = Duration::from_millis(1);
-            guard("the drain", || {
-                apply(&mut driver, &mut presenter, command, cx)
-            });
-        }
+        })
+        .await
     })
 }
 

@@ -86,18 +86,17 @@ pub fn open_launcher(
     let mine = hwnd;
     let weak = view.downgrade();
     let keys = cx.intercept_keystrokes(move |event, window, cx| {
-        if hwnd_of(window) != Some(mine) {
-            return;
-        }
-        let Some(view) = weak.upgrade() else {
-            return;
-        };
-        let taken = guard::guard("the launcher's keys", || {
-            view.update(cx, |view, cx| view.key(event, window, cx))
-        });
-        if taken {
-            cx.stop_propagation();
-        }
+        guard::guard("the launcher's keys", || {
+            if hwnd_of(window) != Some(mine) {
+                return;
+            }
+            let Some(view) = weak.upgrade() else {
+                return;
+            };
+            if view.update(cx, |view, cx| view.key(event, window, cx)) {
+                cx.stop_propagation();
+            }
+        })
     });
     view.update(cx, |view, _| view.hold(keys));
     // Alt+F4, or WM_CLOSE from another program, puts the launcher away
@@ -105,8 +104,10 @@ pub fn open_launcher(
     let hide = send.clone();
     let _ = window.update(cx, |_, window, cx| {
         window.on_window_should_close(cx, move |_, _| {
-            hide.send(crate::shell::Command::Hide);
-            false
+            guard::guard("the launcher's close", || {
+                hide.send(crate::shell::Command::Hide);
+                false
+            })
         })
     });
     subclass::install(hwnd, send.clone(), brain.clone());

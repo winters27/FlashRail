@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::AsyncApp;
 use sill_core::core::{Config, Core};
+use sill_core::launcher::enter::{Follow, Opened};
 use sill_core::launcher::rows::Row;
 use sill_core::paths::{Install, Paths};
 use sill_core::platform::FakePlatform;
@@ -28,10 +29,10 @@ use sill_native::ui::brain::{Answer, Brain, CoreBrain, KeyPrefs};
 use sill_native::ui::launcher::current;
 use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-use windows::Win32::UI::Input::KeyboardAndMouse::{VK_DOWN, VK_ESCAPE, VK_RETURN};
+use windows::Win32::UI::Input::KeyboardAndMouse::{VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN};
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, DestroyWindow, FindWindowW, GetForegroundWindow, IsWindow,
-    IsWindowVisible, PostMessageW, IDOK, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_KEYDOWN, WM_KEYUP,
+    DestroyWindow, FindWindowW, GetForegroundWindow, IsWindow, IsWindowVisible, PostMessageW, IDOK,
+    WM_CHAR, WM_CLOSE, WM_COMMAND, WM_KEYDOWN, WM_KEYUP,
 };
 
 /// The child cases, by name, and the code each ends its process with.
@@ -60,6 +61,14 @@ pub const CHILDREN: &[(&str, u32)] = &[
         "a_launch_forwarded_while_a_quit_waits_is_left_for_the_next_app",
         sill_supervisor::code::QUIT,
     ),
+    ("enter_on_an_answer_copies_it", 0),
+    ("record_keystrokes", 0),
+    (
+        "a_panic_in_a_search_answer_ends_with_76",
+        sill_supervisor::code::RESTART_AFTER_PANIC,
+    ),
+    ("typing_into_an_unfocused_field_types_once", 0),
+    ("the_tray_menu_closes_when_the_keyboard_goes_elsewhere", 0),
     ("shots", 0),
     ("shots_light", 0),
 ];
@@ -72,14 +81,15 @@ pub fn run_child(case: &str) {
         .find(|(name, _)| *name == case)
         .expect("a child case");
     let exe = std::env::current_exe().expect("the test's own path");
+    // This process takes the foreground first, so it can hand it to the child by name: a case
+    // that waits for the launcher to be in front then waits on its own window, never on
+    // whatever program the person (or the build) last had in front.
+    let front = crate::front::Front::take();
     // The person's streams: the child's lines reach this run's output.
     let mut spec = sill_core::helper::Spec::person(exe.as_os_str());
     spec.arg("--child").arg(case);
     let mut child = sill_core::helper::spawn_person(&spec).expect("the child starts");
-    // The child may take the foreground: a case that waits for the launcher
-    // to be in front waits for its own window, not for Windows' leave.
-    // SAFETY: takes a process id and grants that process a right.
-    let _ = unsafe { AllowSetForegroundWindow(child.id()) };
+    front.grant(child.id());
     let bound = if case == "a_thousand_dismissals_each_run_once" {
         Duration::from_secs(600)
     } else {
@@ -98,8 +108,10 @@ pub fn run_child(case: &str) {
                 bound.as_secs()
             );
         }
+        crate::front::pump();
         std::thread::sleep(Duration::from_millis(50));
     };
+    drop(front);
     assert_eq!(
         status.code(),
         Some(*code as i32),
@@ -122,16 +134,31 @@ pub fn run_child(case: &str) {
     let _ = std::fs::remove_dir_all(data_dir_of(case, child.id()));
 }
 
+/// A scripted row of mode `mode`, whose target is its title.
+fn scripted_row(id: &str, title: &str, source: &str, kind: &str, matched: &[usize]) -> Row {
+    Row {
+        id: id.to_string(),
+        title: title.to_string(),
+        matched: matched.to_vec(),
+        source: source.to_string(),
+        kind: kind.to_string(),
+        mode: id.split(':').next().unwrap_or_default().to_string(),
+        subtitle: source.to_string(),
+        target: title.to_string(),
+        toggle: None,
+    }
+}
+
 /// The rows a scripted search answers: a root list for an empty field, four
-/// for anything starting with "f", and nothing for anything else.
+/// for anything starting with "f", the calculator's answer for "2+2", and
+/// nothing for anything else.
 fn scripted(query: &str) -> Vec<Row> {
+    if query == "2+2" {
+        return vec![scripted_row("answer:2+2", "4", "2+2", "Copy", &[])];
+    }
     if query.is_empty() {
-        let row = |id: &str, title: &str, source: &str, kind: &str| Row {
-            id: id.to_string(),
-            title: title.to_string(),
-            matched: Vec::new(),
-            source: source.to_string(),
-            kind: kind.to_string(),
+        let row = |id: &str, title: &str, source: &str, kind: &str| {
+            scripted_row(id, title, source, kind, &[])
         };
         return vec![
             row("app:code", "Visual Studio Code", "", "Application"),
@@ -155,12 +182,8 @@ fn scripted(query: &str) -> Vec<Row> {
         return Vec::new();
     }
     let matched = (0..query.chars().count()).collect::<Vec<_>>();
-    let row = |id: &str, title: &str, source: &str, kind: &str| Row {
-        id: id.to_string(),
-        title: title.to_string(),
-        matched: matched.clone(),
-        source: source.to_string(),
-        kind: kind.to_string(),
+    let row = |id: &str, title: &str, source: &str, kind: &str| {
+        scripted_row(id, title, source, kind, &matched)
     };
     vec![
         row("app:firefox", "Firefox", "", "Application"),
@@ -189,6 +212,8 @@ pub struct Counting {
     pub searches: AtomicUsize,
     pub scripted: bool,
     pub opened: Mutex<Vec<(String, String)>>,
+    /// Whether each summon took the keyboard, in order.
+    pub took_focus: Mutex<Vec<bool>>,
 }
 
 impl Brain for Counting {
@@ -196,6 +221,10 @@ impl Brain for Counting {
         self.inner.showing();
     }
     fn shown(&self, took_focus: bool) {
+        self.took_focus
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(took_focus);
         self.shown.fetch_add(1, Ordering::SeqCst);
         self.inner.shown(took_focus);
     }
@@ -245,17 +274,29 @@ impl Brain for Counting {
     }
     fn search(&self, query: String) -> Answer<Result<Vec<Row>, String>> {
         self.searches.fetch_add(1, Ordering::SeqCst);
+        if query == "panic!" {
+            // Polled by the launcher's own task on the UI thread, as every answer is.
+            return Box::pin(async { panic!("on purpose: a search answer that panics") });
+        }
         if self.scripted {
             return Box::pin(std::future::ready(Ok(scripted(&query))));
         }
         self.inner.search(query)
     }
-    fn open(&self, id: String, query: String) -> Answer<Result<String, String>> {
+    fn open(&self, row: Row, query: String) -> Answer<Result<Opened, String>> {
         self.opened
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .push((id, query));
-        Box::pin(std::future::ready(Ok(String::new())))
+            .push((row.id.clone(), query.clone()));
+        // An answer is the brain's to carry out, into the fake clipboard; anything else is
+        // only recorded, so no case opens a real program.
+        if row.mode == "answer" {
+            return self.inner.open(row, query);
+        }
+        Box::pin(std::future::ready(Ok(Opened {
+            message: String::new(),
+            follow: Follow::Nothing,
+        })))
     }
     fn keys(&self) -> Answer<KeyPrefs> {
         self.inner.keys()
@@ -279,6 +320,18 @@ pub struct Case {
     /// For a case over a link of its own: the supervisor's end of the forward pipe, and a view of
     /// what the link has handed the UI thread and the forwards task has not taken yet.
     pub link: Option<(Mutex<std::io::PipeWriter>, async_channel::Receiver<In>)>,
+    /// The case's own window, in front before every summon.
+    pub other: isize,
+    /// The dismissal count when the last summon was asked for.
+    pub toggled_at: std::sync::atomic::AtomicU64,
+    /// How many summons the case asked for.
+    pub summons: AtomicUsize,
+    /// The platform the brain runs on, whose clipboard a case can read.
+    pub platform: Arc<FakePlatform>,
+    /// The session's last input when the case began.
+    pub input_at: u32,
+    /// The window in front when the case began: the parent's.
+    pub before: isize,
 }
 
 /// A link of the case's own, as the supervisor would make one: `Hello` written, the forward pipe's
@@ -363,13 +416,14 @@ pub fn child(case: &str) {
         &data,
         &sill_core::paths::workspace_root(),
     );
+    let platform = Arc::new(FakePlatform::new());
     let core = Core::build(
         Config {
             paths,
             startup: Arc::new(sill_core::startup::FakeStartup::new()),
         },
         shell.clone(),
-        Arc::new(FakePlatform::new()),
+        platform.clone(),
     )
     .expect("a core on the fake platform");
     let brain = Arc::new(Counting {
@@ -379,11 +433,30 @@ pub fn child(case: &str) {
         searches: AtomicUsize::new(0),
         scripted: case != "the_brains_own_search_answers",
         opened: Mutex::new(Vec::new()),
+        took_focus: Mutex::new(Vec::new()),
     });
+    // The parent's window, which the parent put in front: the keyboard goes back to it at the end.
+    let before = foreground();
+    // The case's own window, which every summon starts from, so no other program's activation
+    // is pending when the launcher is shown.
+    let other = other_window();
     if case == "toggles_sent_before_the_drain" {
+        // The keyboard starts in the parent's window, another process's: a hide that handed it
+        // back gives it there, while Windows' own choice after a hide is a window of this one.
+        restore(before);
+        let started = Instant::now();
+        while foreground() != before {
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "the parent's window could not be put back in front"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
         let now = Instant::now();
         shell.summon(Summon::Toggle { pressed_at: now });
         shell.summon(Summon::Toggle { pressed_at: now });
+    } else {
+        in_front(other);
     }
     let (link, case_link) =
         if case == "a_launch_forwarded_while_a_quit_waits_is_left_for_the_next_app" {
@@ -409,8 +482,13 @@ pub fn child(case: &str) {
         shell,
         brain,
         link: case_link,
+        other,
+        toggled_at: std::sync::atomic::AtomicU64::new(0),
+        summons: AtomicUsize::new(0),
+        platform,
+        input_at: last_input(),
+        before,
     };
-    let before = foreground();
     gpui_kit::application().run(move |cx| {
         sill_native::start(parts, cx);
         cx.spawn(async move |cx: &mut AsyncApp| {
@@ -451,6 +529,17 @@ pub fn child(case: &str) {
                 "a_thousand_dismissals_each_run_once" => a_thousand_dismissals(&test, cx).await,
                 "a_launch_forwarded_while_a_quit_waits_is_left_for_the_next_app" => {
                     forwarded_while_a_quit_waits(&test, cx).await
+                }
+                "enter_on_an_answer_copies_it" => enter_on_an_answer_copies_it(&test, cx).await,
+                "record_keystrokes" => record_keystrokes(&test, cx).await,
+                "a_panic_in_a_search_answer_ends_with_76" => {
+                    a_panic_in_a_search_answer_ends_with_76(&test, cx).await
+                }
+                "typing_into_an_unfocused_field_types_once" => {
+                    typing_into_an_unfocused_field_types_once(&test, cx).await
+                }
+                "the_tray_menu_closes_when_the_keyboard_goes_elsewhere" => {
+                    the_tray_menu_closes_when_the_keyboard_goes_elsewhere(&test, cx).await
                 }
                 "shots" => shots(&test, cx, "dark").await,
                 "shots_light" => shots(&test, cx, "light").await,
@@ -574,12 +663,60 @@ fn press(raw: isize, vk: u16) {
     }
 }
 
+/// Puts `window`, one of this process's, in front, and fails when Windows keeps it behind.
+fn in_front(window: isize) {
+    sill_core::summon::force_foreground(hwnd(window));
+    let started = Instant::now();
+    while foreground() != window {
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "Windows kept the case's own window behind: {:#x} is in front",
+            foreground()
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// The summon key. A summon starts from the case's own window in front, so the keyboard the
+/// launcher takes is this process's and no other program's activation is still on its way.
 fn toggle(test: &Case) {
+    // With the tray menu up the summon is what closes it, so nothing else takes the keyboard.
+    if !shown(test) {
+        // The launcher takes the keyboard from whoever has it: a key the person presses while
+        // it is up goes into its field. A summon waits until the session has been still a while.
+        until_still();
+        if tray_menu() == 0 {
+            in_front(test.other);
+        }
+        test.toggled_at
+            .store(test.core.launcher.went_away_count(), Ordering::SeqCst);
+        test.summons.fetch_add(1, Ordering::SeqCst);
+    }
     sill_core::summon::toggle_main(test.core, Instant::now());
 }
 
 /// Summoned: shown, in front, the field focused with its text selected, the paint reported.
+/// Each step that can fail says which: the summon not reported, the keyboard not taken, or a
+/// dismissal (the loss of the keyboard) right after it.
 async fn summoned(test: &Case, cx: &mut AsyncApp, painted_before: usize) {
+    let summons = test.summons.load(Ordering::SeqCst);
+    until(cx, "the summon is reported shown", |_| {
+        test.brain.shown.load(Ordering::SeqCst) >= summons
+    })
+    .await;
+    let took = test
+        .brain
+        .took_focus
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .last()
+        .copied();
+    assert_eq!(took, Some(true), "the summon did not take the keyboard");
+    assert_eq!(
+        test.core.launcher.went_away_count(),
+        test.toggled_at.load(Ordering::SeqCst),
+        "the launcher was put away right after its summon (the keyboard went elsewhere)"
+    );
     until(cx, "the launcher is shown", |_| shown(test)).await;
     until(cx, "the launcher is in front", |_| {
         foreground() == launcher(test)
@@ -591,7 +728,42 @@ async fn summoned(test: &Case, cx: &mut AsyncApp, painted_before: usize) {
     .await;
     let (query, selection, focused) = field(cx);
     assert!(focused, "the field does not have the keyboard");
-    assert_eq!(selection, 0..query.len(), "the query is not selected");
+    assert_eq!(
+        selection,
+        0..query.len(),
+        "the query {query:?} is not selected (input from the keyboard or mouse reached this \
+         session during the case: {}; the case itself only posts messages, which are not input)",
+        last_input() != test.input_at
+    );
+}
+
+/// Waits until the session has had no keyboard or mouse input for 1.5 s, for at most 120 s.
+fn until_still() {
+    let started = Instant::now();
+    loop {
+        // SAFETY: takes nothing and returns the milliseconds since the system started.
+        let now = unsafe { windows::Win32::System::SystemInformation::GetTickCount() };
+        if now.wrapping_sub(last_input()) >= 1_500 {
+            return;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(120),
+            "the person kept using the keyboard or mouse for 120 s, and a summon would take it"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// When the session last had input from a keyboard or mouse, in Windows' ticks.
+fn last_input() -> u32 {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+    let mut info = LASTINPUTINFO {
+        cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+        dwTime: 0,
+    };
+    // SAFETY: a read into a local sized as the call requires.
+    let _ = unsafe { GetLastInputInfo(&mut info) };
+    info.dwTime
 }
 
 /// Put away: hidden, and the field has let go of the keyboard, so its caret
@@ -656,6 +828,11 @@ async fn toggles_sent_before_the_drain(test: &Case, cx: &mut AsyncApp) {
         test.core.launcher.went_away_count(),
         1,
         "a press was applied twice"
+    );
+    assert_eq!(
+        foreground(),
+        test.before,
+        "the second press did not give the keyboard back to the window it came from"
     );
 }
 
@@ -834,8 +1011,20 @@ async fn typing_searches_and_enter_opens(test: &Case, cx: &mut AsyncApp) {
     })
     .await;
     assert_eq!(rows(cx).1, 0, "a new query does not start at the top");
+    // Left is the field's: the caret moves one back. Down is the table's: the caret stays,
+    // where the field's own Down would have moved it to the end.
+    press(launcher(test), VK_LEFT.0);
+    until(cx, "Left moves the caret back one", |cx| {
+        field(cx).1 == (1..1)
+    })
+    .await;
     press(launcher(test), VK_DOWN.0);
     until(cx, "Down selects the next row", |cx| rows(cx).1 == 1).await;
+    assert_eq!(
+        field(cx).1,
+        1..1,
+        "Down, which the table handled, reached the field too"
+    );
     press(launcher(test), VK_RETURN.0);
     until(cx, "Enter opens the selected row", |_| {
         !test.brain.opened.lock().unwrap().is_empty()
@@ -1016,52 +1205,290 @@ async fn the_tray_menu(test: &Case, cx: &mut AsyncApp) {
 /// A thousand dismissals of every kind, each after a summon, each counted
 /// once: the summon key, the brain's own, and the keyboard going elsewhere.
 async fn a_thousand_dismissals(test: &Case, cx: &mut AsyncApp) {
-    // Every summon starts from this case's own window in front, so a dismissal
-    // that hands the keyboard back hands it to a window on this thread, and no
-    // other program's activation arrives late in a later round.
-    let other = other_window();
+    // Each round fires two dismissals at once, in a turn of the UI thread, so the drain meets
+    // them together: the loss of the keyboard (its stamp read at that moment, by the subclass)
+    // and the brain's dismissal or the summon key, in an order that turns with the round. One
+    // of the two must count and the other must not: a loss of the keyboard stamped before the
+    // brain's dismissal is stale when the drain reaches it.
+    let other = test.other;
     for round in 0..1000u64 {
-        sill_core::summon::force_foreground(hwnd(other));
-        until(cx, "this case's window is in front", |_| {
-            foreground() == other
-        })
-        .await;
         toggle(test);
         until(cx, "the launcher is shown", |_| shown(test)).await;
         until(cx, "the launcher is in front", |_| {
             foreground() == launcher(test)
         })
         .await;
-        let kind = match round % 3 {
+        let before = test.core.launcher.went_away_count();
+        let kinds = match round % 3 {
             0 => {
-                toggle(test);
-                "the summon key"
+                sill_core::summon::force_foreground(hwnd(other));
+                drop(sill_core::summon::dismiss(test.core, Dismiss::Restore));
+                "the keyboard going elsewhere, then the brain's dismissal"
             }
             1 => {
                 drop(sill_core::summon::dismiss(test.core, Dismiss::Restore));
-                "the brain's dismissal"
+                sill_core::summon::force_foreground(hwnd(other));
+                "the brain's dismissal, then the keyboard going elsewhere"
             }
             _ => {
+                // The keyboard leaves while the summon key is on its way: the key, applied to a
+                // launcher without the keyboard, brings it forward, and the earlier loss of the
+                // keyboard dismisses nothing. Then the brain's dismissal ends the round.
+                sill_core::summon::toggle_main(test.core, Instant::now());
                 sill_core::summon::force_foreground(hwnd(other));
-                "the keyboard going elsewhere"
+                until(
+                    cx,
+                    &format!("round {round}: the summon key brings it forward"),
+                    |_| shown(test) && foreground() == launcher(test),
+                )
+                .await;
+                pause(cx, 50).await;
+                assert_eq!(
+                    test.core.launcher.went_away_count(),
+                    before,
+                    "round {round}: a loss of the keyboard from before the summon key dismissed it"
+                );
+                drop(sill_core::summon::dismiss(test.core, Dismiss::Restore));
+                "the summon key with the keyboard going elsewhere, then the brain's dismissal"
             }
         };
         until(
             cx,
-            &format!("round {round}: {kind} puts the launcher away"),
+            &format!("round {round}: {kinds} puts the launcher away"),
             |_| !shown(test),
         )
         .await;
+        pause(cx, 50).await;
         assert_eq!(
             test.core.launcher.went_away_count(),
-            round + 1,
-            "round {round}: a dismissal was not counted once"
+            before + 1,
+            "round {round}: {kinds} was not counted once"
         );
     }
     pause(cx, 200).await;
     assert_eq!(test.core.launcher.went_away_count(), 1000);
-    // SAFETY: destroys a window this case made, on its own thread.
-    unsafe { DestroyWindow(hwnd(other)) }.expect("destroyed");
+}
+
+/// The keys the fixtures hold: each name, its virtual key, and Shift, Ctrl and Alt held.
+pub const KEYSTROKES: &[(&str, u16, bool, bool, bool)] = &[
+    ("a", 0x41, false, false, false),
+    ("shift-a", 0x41, true, false, false),
+    ("space", 0x20, false, false, false),
+    ("enter", 0x0D, false, false, false),
+    ("escape", 0x1B, false, false, false),
+    ("down", 0x28, false, false, false),
+    ("home", 0x24, false, false, false),
+    ("f5", 0x74, false, false, false),
+    ("shift-f10", 0x79, true, false, false),
+    ("ctrl-f", 0x46, false, true, false),
+    ("ctrl-shift-i", 0x49, true, true, false),
+    ("ctrl-comma", 0xBC, false, true, false),
+    ("ctrl-3", 0x33, false, true, false),
+    ("ctrl-space", 0x20, false, true, false),
+    ("shift-1", 0x31, true, false, false),
+    ("ctrl-shift-slash", 0xBF, true, true, false),
+    ("alt-left", 0x25, false, false, true),
+    ("alt-shift-left", 0x25, true, false, true),
+    ("alt-space", 0x20, false, false, true),
+];
+
+/// Every keystroke of [`KEYSTROKES`], pressed into the launcher's window with its modifiers set
+/// in this thread's keyboard state, as Windows and GPUI give it to the key table, read by an
+/// interceptor of the case's own. With `SILL_KEYSTROKES_OUT` set, they are written there (the
+/// fixtures, `npm run fixtures:keystrokes`); otherwise each must match the committed fixture.
+async fn record_keystrokes(test: &Case, cx: &mut AsyncApp) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        MapVirtualKeyW, SetKeyboardState, MAPVK_VK_TO_VSC, VK_CONTROL, VK_LCONTROL, VK_LMENU,
+        VK_LSHIFT, VK_MENU, VK_SHIFT,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{WM_SYSKEYDOWN, WM_SYSKEYUP};
+    toggle(test);
+    summoned(test, cx, 0).await;
+    let seen: Arc<Mutex<Vec<sill_core::launcher::keys::RawKey>>> = Arc::default();
+    let into = seen.clone();
+    let _recorder = cx.update(|cx| {
+        cx.intercept_keystrokes(move |event, _, _| {
+            into.lock()
+                .unwrap()
+                .push(sill_native::ui::launcher::raw_key(event));
+        })
+    });
+    let raw = launcher(test);
+    let mut entries = Vec::new();
+    for (name, vk, shift, ctrl, alt) in KEYSTROKES {
+        let mut state = [0u8; 256];
+        for (on, keys) in [
+            (*shift, [VK_SHIFT, VK_LSHIFT]),
+            (*ctrl, [VK_CONTROL, VK_LCONTROL]),
+            (*alt, [VK_MENU, VK_LMENU]),
+        ] {
+            if on {
+                for key in keys {
+                    state[key.0 as usize] = 0x80;
+                }
+            }
+        }
+        // SAFETY: this thread's keyboard state, from a buffer this frame owns.
+        unsafe { SetKeyboardState(&state) }.expect("the modifiers are set");
+        // SAFETY: a read of the layout's scan code for a key.
+        let scan = unsafe { MapVirtualKeyW(*vk as u32, MAPVK_VK_TO_VSC) };
+        let context: u32 = if *alt { 1 << 29 } else { 0 };
+        let (down, up) = if *alt {
+            (WM_SYSKEYDOWN, WM_SYSKEYUP)
+        } else {
+            (WM_KEYDOWN, WM_KEYUP)
+        };
+        let before = seen.lock().unwrap().len();
+        // SAFETY: posts to a window of this process.
+        unsafe {
+            PostMessageW(
+                Some(hwnd(raw)),
+                down,
+                WPARAM(*vk as usize),
+                LPARAM((1 | (scan << 16) | context) as i32 as isize),
+            )
+            .expect("the key is posted");
+        }
+        within(cx, 5, &format!("{name} reaches the key table"), |_| {
+            seen.lock().unwrap().len() > before
+        })
+        .await;
+        // SAFETY: posts to a window of this process.
+        unsafe {
+            PostMessageW(
+                Some(hwnd(raw)),
+                up,
+                WPARAM(*vk as usize),
+                LPARAM((1 | (scan << 16) | context | (3u32 << 30)) as i32 as isize),
+            )
+            .expect("the key is let go");
+        }
+        pause(cx, 50).await;
+        // SAFETY: as above, every key let go.
+        unsafe { SetKeyboardState(&[0u8; 256]) }.expect("the modifiers are cleared");
+        let key = seen.lock().unwrap()[before].clone();
+        let input = sill_core::launcher::keys::adapt(&key);
+        entries.push(serde_json::json!({ "name": name, "raw": key, "input": input }));
+        // Whatever the key did is undone, so the next starts from the same place.
+        drop(sill_core::summon::dismiss(test.core, Dismiss::Restore));
+        put_away(test, cx, "hidden between keys").await;
+        toggle(test);
+        summoned(test, cx, test.summons.load(Ordering::SeqCst) - 1).await;
+    }
+    let fixture = serde_json::json!({
+        "gpui": sill_core::launcher::keys::fixture_hash(include_bytes!("../../../../vendor/gpui.json")),
+        "keys": entries,
+    });
+    match std::env::var_os("SILL_KEYSTROKES_OUT") {
+        Some(out) => {
+            let text = serde_json::to_string_pretty(&fixture).expect("the fixture") + "\n";
+            std::fs::write(&out, text).expect("the fixture is written");
+            println!("record_keystrokes: wrote {} keys", KEYSTROKES.len());
+        }
+        None => {
+            let committed: serde_json::Value = serde_json::from_str(include_str!(
+                "../../../sill-core/tests/fixtures/keystrokes/en-US.json"
+            ))
+            .expect("the committed fixture");
+            assert_eq!(
+                committed, fixture,
+                "Windows or GPUI now gives these keys otherwise: re-run `npm run fixtures:keystrokes`"
+            );
+        }
+    }
+}
+
+/// A panic in an async callback of the launcher's (a search's answer, polled on the UI thread)
+/// takes the caught path: the brain stopped and the process ended with 76, never 101.
+async fn a_panic_in_a_search_answer_ends_with_76(test: &Case, cx: &mut AsyncApp) {
+    toggle(test);
+    summoned(test, cx, 0).await;
+    type_into(launcher(test), "panic!");
+    pause(cx, 10_000).await;
+    panic!("the panic did not end the app");
+}
+
+/// Enter on the calculator's answer copies the answer, through the brain's own Enter for an
+/// answer row (its copy action), not the index's launch, which knows no such row.
+async fn enter_on_an_answer_copies_it(test: &Case, cx: &mut AsyncApp) {
+    toggle(test);
+    summoned(test, cx, 0).await;
+    type_into(launcher(test), "2+2");
+    until(cx, "the answer row is drawn", |cx| {
+        rows(cx).0 == ["answer:2+2"] && field(cx).0 == "2+2"
+    })
+    .await;
+    press(launcher(test), VK_RETURN.0);
+    within(cx, 10, "Enter copies the answer", |_| {
+        test.platform.clipboard().text.as_deref() == Some("4")
+    })
+    .await;
+    assert_eq!(
+        test.brain.opened.lock().unwrap().as_slice(),
+        [("answer:2+2".to_string(), "2+2".to_string())]
+    );
+}
+
+/// A character typed while the field has let go of the keyboard goes into it once: the key's
+/// own message is taken by the table, and the character message after it, which Windows makes
+/// of every key it translates, does not type it a second time.
+async fn typing_into_an_unfocused_field_types_once(test: &Case, cx: &mut AsyncApp) {
+    toggle(test);
+    summoned(test, cx, 0).await;
+    let windows = cx.update(|cx| cx.windows());
+    for window in windows {
+        let _ = window.update(cx, |_, window, cx| window.blur(cx));
+    }
+    until(cx, "the field lets go of the keyboard", |cx| !field(cx).2).await;
+    let raw = launcher(test);
+    // SAFETY: posts to a window of this process: A's key, then its character, as
+    // TranslateMessage makes it.
+    unsafe {
+        PostMessageW(
+            Some(hwnd(raw)),
+            WM_KEYDOWN,
+            WPARAM(0x41),
+            LPARAM(0x001E_0001),
+        )
+        .expect("the key is posted");
+        PostMessageW(Some(hwnd(raw)), WM_CHAR, WPARAM(0x61), LPARAM(0x001E_0001))
+            .expect("the character is posted");
+        PostMessageW(
+            Some(hwnd(raw)),
+            WM_KEYUP,
+            WPARAM(0x41),
+            LPARAM(0xC01E_0001u32 as i32 as isize),
+        )
+        .expect("the key is let go");
+    }
+    until(cx, "the character reaches the field", |cx| {
+        !field(cx).0.is_empty()
+    })
+    .await;
+    pause(cx, 300).await;
+    let (text, _, focused) = field(cx);
+    assert_eq!(
+        text, "a",
+        "one key typed into the unfocused field gave {text:?}"
+    );
+    assert!(focused, "the field did not take the keyboard back");
+}
+
+/// The tray menu closes, choosing nothing, when the keyboard goes to another window.
+async fn the_tray_menu_closes_when_the_keyboard_goes_elsewhere(test: &Case, cx: &mut AsyncApp) {
+    until(cx, "the window is made", |_| launcher(test) != 0).await;
+    test.shell.tray_menu((400, 400));
+    until(cx, "the menu is up", |_| tray_menu() != 0).await;
+    sill_core::summon::force_foreground(hwnd(test.other));
+    within(
+        cx,
+        1,
+        "the menu closes when the keyboard goes elsewhere",
+        |_| tray_menu() == 0,
+    )
+    .await;
+    pause(cx, 200).await;
+    assert!(!shown(test), "closing the menu chose Open Sill");
 }
 
 /// A launch the link hands on in the same turn a quit is queued is neither given to the brain

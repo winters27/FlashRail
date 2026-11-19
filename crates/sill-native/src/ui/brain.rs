@@ -16,7 +16,8 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use sill_core::core::Core;
-use sill_core::launcher::rows::{after_launch, row, After, Row};
+use sill_core::launcher::enter::{Follow, Opened};
+use sill_core::launcher::rows::{row, Row};
 use sill_core::navigation::Move;
 use sill_core::preferences::{Appearance, SummonOn};
 use sill_core::presenter::{LauncherSize, Look};
@@ -76,10 +77,10 @@ pub trait Brain: Send + Sync + 'static {
     fn shutdown(&self);
     /// The root search's rows for `query`.
     fn search(&self, query: String) -> Answer<Result<Vec<Row>, String>>;
-    /// Opens the row `id`, chosen with `query` in the field, and puts the
-    /// launcher away when what opened is finished with it. Answers what the
-    /// launch said it did.
-    fn open(&self, id: String, query: String) -> Answer<Result<String, String>>;
+    /// Enter on `row`, chosen with `query` in the field: what the row's kind
+    /// does, the launcher put away when what opened is finished with it.
+    /// Answers what it said it did and what the launcher does next.
+    fn open(&self, row: Row, query: String) -> Answer<Result<Opened, String>>;
     /// The navigation chords, the hotkeys and the rest the key handler reads.
     fn keys(&self) -> Answer<KeyPrefs>;
     /// Runs Sill's global hotkey `accelerator`, pressed while the launcher had the keyboard.
@@ -220,23 +221,9 @@ impl Brain for CoreBrain {
         })
     }
 
-    fn open(&self, id: String, query: String) -> Answer<Result<String, String>> {
+    fn open(&self, row: Row, query: String) -> Answer<Result<Opened, String>> {
         let core = self.0;
-        let work = core.run(async move {
-            let launched =
-                sill_core::commands::launch::launch_command(core, id, Some(query)).await?;
-            let after = after_launch(&launched.mode, &launched.session, launched.toggle);
-            if after == After::Dismiss {
-                sill_core::commands::system::dismiss(core);
-            }
-            if after == After::View {
-                sill_core::say!(
-                    "{} opens a view of its own, which is not drawn natively yet",
-                    launched.title
-                );
-            }
-            Ok(launched.message)
-        });
+        let work = core.run(sill_core::launcher::enter::open(core, row, query));
         Box::pin(async move {
             work.await
                 .ok()
@@ -455,9 +442,12 @@ impl Brain for FakeBrain {
         Box::pin(std::future::ready(Ok(rows)))
     }
 
-    fn open(&self, id: String, query: String) -> Answer<Result<String, String>> {
-        self.record(BrainCall::Open(id, query));
-        Box::pin(std::future::ready(Ok(String::new())))
+    fn open(&self, row: Row, query: String) -> Answer<Result<Opened, String>> {
+        self.record(BrainCall::Open(row.id, query));
+        Box::pin(std::future::ready(Ok(Opened {
+            message: String::new(),
+            follow: Follow::Nothing,
+        })))
     }
 
     fn keys(&self) -> Answer<KeyPrefs> {

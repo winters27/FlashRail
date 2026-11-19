@@ -632,6 +632,76 @@ export function appRules(files) {
   return found;
 }
 
+/** A call to the UI thread's panic guard, by any path to it: the sync form or the polled one. */
+const GUARD_CALL = /^\s*(?:\{\s*)?(?:(?:crate|sill_native)\s*::\s*)?(?:ui\s*::\s*)?(?:guard\s*::\s*)?(guard|polled)\s*\(/;
+/** The callbacks GPUI or Windows runs on the UI thread, each found by the call that hands one over. */
+const CALLBACKS = /\b(?:cx|window)\s*\.\s*(subscribe|subscribe_in|observe|observe_in|spawn|spawn_in|on_next_frame|intercept_keystrokes|on_window_should_close|on_app_quit|processor|listener)\s*\(/g;
+const RENDER = /\bimpl\s+Render\s+for\s+[A-Za-z_]\w*\s*\{\s*fn\s+render\s*\(/g;
+const EXTERN_SYSTEM = /\bextern\s+"\s*"\s+fn\s+[A-Za-z_]\w*\s*\(/g;
+
+/** From `from`, the closure handed over: whether it is async, and where its body starts. */
+function closureBody(lexed, from) {
+  const bar = lexed.indexOf("|", from);
+  if (bar === -1) return null;
+  const before = lexed.slice(from, bar);
+  // The closure must be this call's argument: no other call opens before it.
+  if (/[;{}]/.test(before)) return null;
+  const end = lexed[bar + 1] === "|" ? bar + 1 : lexed.indexOf("|", bar + 1);
+  if (end === -1) return null;
+  // Past a return type, to the body's first character.
+  let at = end + 1;
+  const arrow = /^\s*->\s*[^{]*/.exec(lexed.slice(at));
+  if (arrow) at += arrow[0].length;
+  return { async: /\basync\b/.test(before), body: at };
+}
+
+/** From a function's parameter list at `open`, where its body starts. */
+function fnBodyStart(lexed, open) {
+  let depth = 0;
+  for (let k = open; k < lexed.length; k += 1) {
+    if (lexed[k] === "(") depth += 1;
+    else if (lexed[k] === ")" && --depth === 0) {
+      const brace = lexed.indexOf("{", k);
+      return brace === -1 ? null : brace;
+    }
+  }
+  return null;
+}
+
+/**
+ * Every callback the app hands GPUI or Windows runs its body inside the UI thread's panic
+ * guard (`ui::guard::guard`, or `guard::polled` for an async body, which guards every poll):
+ * the first thing in the body is the guard. A panic outside it ends the app with 101 and runs
+ * no shutdown, so a writer is cut mid-write and an acknowledged launch is replayed.
+ */
+export function guardRules(files) {
+  const found = [];
+  for (const { path, text } of files) {
+    if (!path.startsWith("crates/sill-native/src/") || path === "crates/sill-native/src/ui/guard.rs") continue;
+    const lexed = code(withoutTestItems(text));
+    for (const hit of lexed.matchAll(CALLBACKS)) {
+      const closure = closureBody(lexed, hit.index + hit[0].length);
+      if (!closure) continue;
+      const guarded = GUARD_CALL.exec(lexed.slice(closure.body));
+      if (!guarded) {
+        found.push(problem(path, lineOf(text, hit.index), `a callback handed to ${hit[1]} does not begin with the UI thread's guard (ui::guard::guard, or guard::polled for an async body)`));
+      } else if (closure.async && guarded[1] !== "polled") {
+        found.push(problem(path, lineOf(text, hit.index), `an async callback handed to ${hit[1]} is guarded by the sync guard, which does not cover its later polls; use guard::polled`));
+      }
+    }
+    for (const pattern of [RENDER, EXTERN_SYSTEM]) {
+      for (const hit of lexed.matchAll(pattern)) {
+        const start = fnBodyStart(lexed, hit.index + hit[0].length - 1);
+        if (start === null) continue;
+        if (!/^\{\s*(?:unsafe\s*\{\s*)?(?:(?:crate|sill_native)\s*::\s*)?(?:ui\s*::\s*)?(?:guard\s*::\s*)?guard\s*\(/.test(lexed.slice(start))) {
+          found.push(problem(path, lineOf(text, hit.index), `${pattern === RENDER ? "a render" : "a window procedure"} does not begin with the UI thread's guard`));
+        }
+      }
+    }
+  }
+  return found;
+}
+
 const ASYNC_FN = /\bpub\s+async\s+fn\s+([A-Za-z_]\w*)/g;
 const USE_CORE = /\buse\s+sill_core\s*::([^;]*);/g;
 
@@ -755,6 +825,7 @@ export function coreProblems() {
   found.push(...eventRules([...brain, ...app].map((path) => ({ path, text: readText(path) })), JSON.parse(readText(EVENTS))));
   found.push(...supervisorRules(supervisor.map((path) => ({ path, text: readText(path) })), launches));
   found.push(...appRules(app.map((path) => ({ path, text: readText(path) }))));
+  found.push(...guardRules(app.map((path) => ({ path, text: readText(path) }))));
   const brainFiles = brain.map((path) => ({ path, text: readText(path) }));
   const asyncNames = brainAsyncNames(brainFiles);
   if (asyncNames.size < 100) found.push(problem(THIS, null, `found ${asyncNames.size} async functions in the brain, fewer than 100, so the walk is not reading them`));
@@ -918,6 +989,25 @@ export function selfTests() {
   expect("the brain's async names are read", brainAsyncNames(rs("crates/sill-core/src/x.rs", "pub async fn alpha() {}\npub fn beta() {}\n#[cfg(test)]\nmod tests { pub async fn gamma() {} }\n")).size === 1 ? [] : [1], false);
   expect("a listed file that is gone", listedFiles(launches, () => false), true);
   expect("a listed file with no reason", listedFiles({ ...launches, supervisor: [{ file: "a" }] }, () => true), true);
+
+  const ui = (text) => rs("crates/sill-native/src/ui/x.rs", text);
+  expect("a guarded subscription", guardRules(ui("let s = cx.subscribe(&f, |v, _, e, cx| {\n    guard::guard(\"x\", || v.go(cx))\n});\n")), false);
+  expect("an unguarded subscription", guardRules(ui("let s = cx.subscribe(&f, |v, _, e, cx| {\n    v.go(cx);\n});\n")), true);
+  expect("a polled spawn", guardRules(ui("cx.spawn(async move |v, cx| {\n    guard::polled(\"x\", async move { a.await; }).await\n}).detach();\n")), false);
+  expect("an unguarded spawn", guardRules(ui("cx.spawn(async move |v, cx| {\n    let k = a.await;\n}).detach();\n")), true);
+  expect("a spawn under the sync guard", guardRules(ui("cx.spawn(async move |v, cx| {\n    guard::guard(\"x\", || 1)\n}).detach();\n")), true);
+  expect("an unguarded next frame", guardRules(ui("window.on_next_frame(move |w, cx| { paint(w); });\n")), true);
+  expect("an unguarded interceptor", guardRules(ui("cx.intercept_keystrokes(move |e, w, cx| {\n    if e.x { return; }\n    guard::guard(\"k\", || 1);\n});\n")), true);
+  expect("an unguarded close", guardRules(ui("window.on_window_should_close(cx, move |_, _| {\n    hide.send(1);\n    false\n})\n")), true);
+  expect("an unguarded quit", guardRules(ui("cx.on_app_quit(|_| exit_now()).detach();\n")), true);
+  expect("a guarded quit", guardRules(ui("cx.on_app_quit(|_| ui::guard::guard(\"q\", exit_now)).detach();\n")), false);
+  expect("an unguarded processor", guardRules(ui("cx.processor(move |v, r: Range<usize>, _, _| {\n    r.map(f).collect()\n})\n")), true);
+  expect("an unguarded render", guardRules(ui("impl Render for V {\n    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {\n        div()\n    }\n}\n")), true);
+  expect("a guarded render", guardRules(ui("impl Render for V {\n    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {\n        guard(\"r\", || div())\n    }\n}\n")), false);
+  expect("an unguarded window procedure", guardRules(ui("unsafe extern \"system\" fn p(h: HWND, m: u32) -> LRESULT {\n    let d = get(h);\n    LRESULT(0)\n}\n")), true);
+  expect("a guarded window procedure", guardRules(ui("unsafe extern \"system\" fn p(h: HWND, m: u32) -> LRESULT {\n    crate::ui::guard::guard(\"p\", || LRESULT(0))\n}\n")), false);
+  expect("a thread's spawn is not a callback", guardRules(ui("core.threads.spawn(\"t\", w, move |_| { core.start(); });\n")), false);
+  expect("a callback in the app's tests", guardRules(ui("#[cfg(test)]\nmod tests { fn t() { cx.on_app_quit(|_| exit_now()); } }\n")), false);
 
   return { problems: failed, ran };
 }

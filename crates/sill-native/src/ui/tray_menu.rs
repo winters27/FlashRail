@@ -157,28 +157,28 @@ unsafe extern "system" fn procedure(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    // SAFETY: the window's data is 0 or the `Held` `Owner::new` set.
-    let data = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut Held;
-    if message == WM_NCDESTROY && !data.is_null() {
-        // SAFETY: the window is ending, so nothing reaches its data again.
-        unsafe {
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-            drop(Box::from_raw(data));
-        }
-    }
-    if message != SHOW || data.is_null() {
-        // SAFETY: the arguments are the ones Windows handed in, unchanged.
-        return unsafe { DefWindowProcW(hwnd, message, wparam, lparam) };
-    }
-    // SAFETY: set by `Owner::new`, freed only at WM_NCDESTROY above.
-    let held = unsafe { &*data };
     crate::ui::guard::guard("the tray menu", || {
+        // SAFETY: the window's data is 0 or the `Held` `Owner::new` set.
+        let data = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut Held;
+        if message == WM_NCDESTROY && !data.is_null() {
+            // SAFETY: the window is ending, so nothing reaches its data again.
+            unsafe {
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                drop(Box::from_raw(data));
+            }
+        }
+        if message != SHOW || data.is_null() {
+            // SAFETY: the arguments are the ones Windows handed in, unchanged.
+            return unsafe { DefWindowProcW(hwnd, message, wparam, lparam) };
+        }
+        // SAFETY: set by `Owner::new`, freed only at WM_NCDESTROY above.
+        let held = unsafe { &*data };
         let (x, y) = unpack(lparam.0);
         // SAFETY: a menu this frame makes and destroys, tracked on this thread
         // for this window, which has to be in front for a click elsewhere to close it.
         let id = unsafe {
             let Ok(menu) = CreatePopupMenu() else {
-                return;
+                return LRESULT(0);
             };
             let _ = AppendMenuW(menu, MF_STRING, OPEN, w!("Open Sill"));
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
@@ -203,8 +203,8 @@ unsafe extern "system" fn procedure(
         if let Some(command) = chosen(id) {
             held.send.send(command);
         }
-    });
-    LRESULT(0)
+        LRESULT(0)
+    })
 }
 
 #[cfg(test)]

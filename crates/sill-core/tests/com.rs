@@ -50,7 +50,11 @@ fn initialisations_per_call() {
             1,
             "a warm extraction initialised other than once"
         );
-        assert_eq!(apartment(), None, "the extraction left its apartment behind");
+        assert_eq!(
+            apartment(),
+            None,
+            "the extraction left its apartment behind"
+        );
 
         let _ = sill_core::desktops::on_current(0);
         let warm = sill_core::com::initialised();
@@ -85,14 +89,20 @@ fn the_desktops_then_an_icon() {
         (during, apartment())
     });
     assert_eq!(during, Some(APTTYPE_MTA));
-    assert_eq!(after, Some(APTTYPE_MTA), "the extraction changed the thread's apartment");
+    assert_eq!(
+        after,
+        Some(APTTYPE_MTA),
+        "the extraction changed the thread's apartment"
+    );
 }
 
 /// On the marked UI thread nothing is made, and off it the same call makes the object.
 #[test]
 fn nothing_is_made_on_the_ui_thread() {
     use windows::Win32::Media::Audio::{IMMDeviceEnumerator, MMDeviceEnumerator};
-    use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED};
+    use windows::Win32::System::Com::{
+        CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
+    };
 
     let (marked, unmarked) = on_a_thread(|| {
         // SAFETY: entered and left on this thread around the two calls.
@@ -167,12 +177,19 @@ fn winrt_is_never_reached_from_the_ui_thread() {
             sill_core::radios::set_radio("wifi", true),
             Err("the radios: refused on the UI thread".to_string())
         );
-        assert!(matches!(sill_core::hello::available(), Availability::Unknown));
+        assert!(matches!(
+            sill_core::hello::available(),
+            Availability::Unknown
+        ));
         assert!(matches!(
             sill_core::hello::verify(0, "a test", std::time::Duration::from_secs(1)),
             Verdict::Trouble(said) if said == "Windows Hello: refused on the UI thread"
         ));
-        assert_eq!(apartment(), None, "a refused entry point entered an apartment");
+        assert_eq!(
+            apartment(),
+            None,
+            "a refused entry point entered an apartment"
+        );
     });
 }
 
@@ -185,6 +202,59 @@ fn an_extraction_leaves_no_apartment() {
         let _ = sill_core::icons::Icons::new(None).data_uri(ICON);
         apartment()
     });
-    assert_ne!(after, Some(APTTYPE_STA), "the extraction left the thread single-threaded");
+    assert_ne!(
+        after,
+        Some(APTTYPE_STA),
+        "the extraction left the thread single-threaded"
+    );
     assert_eq!(after, None);
 }
+
+/// The median of 50 runs of `call`, after one that warms it.
+fn median_of_50(mut call: impl FnMut()) -> std::time::Duration {
+    call();
+    let mut times: Vec<_> = (0..50)
+        .map(|_| {
+            let started = std::time::Instant::now();
+            call();
+            started.elapsed()
+        })
+        .collect();
+    times.sort();
+    times[25]
+}
+
+/// What a warm virtual-desktop call and a warm icon extraction take: the median of 50 of each,
+/// printed, and held to three times the figure first recorded (PROOF.md, the L1.1 fix pass), a
+/// bound wide enough for an ordinary machine's noise and narrow enough for a cost that grew.
+#[test]
+#[ignore = "a timing bench: run it by hand, on a quiet machine"]
+fn warm_call_times() {
+    let (desktops, extraction) = on_a_thread(|| {
+        let desktops = median_of_50(|| {
+            let _ = sill_core::desktops::on_current(0);
+        });
+        let extraction = median_of_50(|| {
+            assert!(sill_core::icons::Icons::new(None).data_uri(ICON).is_some());
+        });
+        (desktops, extraction)
+    });
+    println!(
+        "warm_call_times: desktops median {} us, extraction median {} us",
+        desktops.as_micros(),
+        extraction.as_micros()
+    );
+    assert!(
+        desktops <= RECORDED_DESKTOPS * 3,
+        "a warm virtual-desktop call takes {desktops:?}, more than three times {RECORDED_DESKTOPS:?}"
+    );
+    assert!(
+        extraction <= RECORDED_EXTRACTION * 3,
+        "a warm icon extraction takes {extraction:?}, more than three times {RECORDED_EXTRACTION:?}"
+    );
+}
+
+/// The first recorded medians of `warm_call_times` (2026-11-19, with other builds running, so
+/// on the high side).
+const RECORDED_DESKTOPS: std::time::Duration = std::time::Duration::from_micros(940);
+const RECORDED_EXTRACTION: std::time::Duration = std::time::Duration::from_micros(5_392);

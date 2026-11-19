@@ -18,6 +18,7 @@ pub mod bindings;
 pub mod clipboard;
 pub mod commands;
 pub mod dictation;
+pub mod enter;
 pub mod everything_ipc;
 pub mod exthost;
 pub mod host;

@@ -4,6 +4,7 @@
 //! means is decided in this module, as plain functions over plain values where
 //! it can be, so every rule can be read and tested without a window.
 
+pub mod enter;
 pub mod keys;
 pub mod lifecycle;
 #[cfg(windows)]

@@ -69,29 +69,31 @@ unsafe extern "system" fn procedure(
     _id: usize,
     data: usize,
 ) -> LRESULT {
-    // SAFETY: `install` set the data to a live `Held`, which only
-    // WM_NCDESTROY below frees, after its last use.
-    let held = unsafe { &*(data as *const Held) };
-    match message {
-        WM_ACTIVATE if is_deactivation(wparam.0) => {
-            let stamp = crate::ui::guard::guard("the launcher's subclass", || held.brain.stamp());
-            held.send.send(Command::Blur { stamp });
+    crate::ui::guard::guard("the launcher's subclass", || {
+        // SAFETY: `install` set the data to a live `Held`, which only
+        // WM_NCDESTROY below frees, after its last use.
+        let held = unsafe { &*(data as *const Held) };
+        match message {
+            WM_ACTIVATE if is_deactivation(wparam.0) => {
+                let stamp = held.brain.stamp();
+                held.send.send(Command::Blur { stamp });
+            }
+            // Answered: nothing below this window acts on an Alt character.
+            WM_SYSCHAR => return LRESULT(0),
+            WM_NCDESTROY => {
+                held.send.send(Command::Destroyed {
+                    hwnd: hwnd.0 as isize,
+                });
+                // SAFETY: removing this subclass from the window it was installed on.
+                let _ = unsafe { RemoveWindowSubclass(hwnd, Some(procedure), ID) };
+                // SAFETY: the subclass is gone, so nothing reaches `held` again.
+                drop(unsafe { Box::from_raw(data as *mut Held) });
+            }
+            _ => {}
         }
-        // Answered: nothing below this window acts on an Alt character.
-        WM_SYSCHAR => return LRESULT(0),
-        WM_NCDESTROY => {
-            held.send.send(Command::Destroyed {
-                hwnd: hwnd.0 as isize,
-            });
-            // SAFETY: removing this subclass from the window it was installed on.
-            let _ = unsafe { RemoveWindowSubclass(hwnd, Some(procedure), ID) };
-            // SAFETY: the subclass is gone, so nothing reaches `held` again.
-            drop(unsafe { Box::from_raw(data as *mut Held) });
-        }
-        _ => {}
-    }
-    // SAFETY: the arguments are the ones Windows handed in, unchanged.
-    unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
+        // SAFETY: the arguments are the ones Windows handed in, unchanged.
+        unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
+    })
 }
 
 #[cfg(test)]

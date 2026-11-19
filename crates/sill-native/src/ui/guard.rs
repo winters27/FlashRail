@@ -12,8 +12,11 @@
 //! as it would have, so the test sees it.
 
 use std::cell::Cell;
+use std::future::Future;
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
+use std::pin::Pin;
 use std::sync::OnceLock;
+use std::task::{Context, Poll};
 
 thread_local! {
     /// How many guards this thread is inside.
@@ -55,6 +58,32 @@ pub fn guard<R>(place: &'static str, f: impl FnOnce() -> R) -> R {
     }
 }
 
+/// `future`, the body of an async callback reached from `place`, with every poll of it run
+/// inside the guard: a panic in any of its stretches between awaits takes the caught path, as
+/// one in a sync callback does.
+pub fn polled<F: Future>(place: &'static str, future: F) -> Polled<F> {
+    Polled { place, future }
+}
+
+/// See [`polled`].
+pub struct Polled<F> {
+    place: &'static str,
+    future: F,
+}
+
+impl<F: Future> Future for Polled<F> {
+    type Output = F::Output;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
+        // SAFETY: `future` is never moved out of the pinned value; it is only polled in place.
+        let this = unsafe { self.get_unchecked_mut() };
+        let place = this.place;
+        // SAFETY: as above, the field stays where the pin put it.
+        let future = unsafe { Pin::new_unchecked(&mut this.future) };
+        guard(place, || future.poll(cx))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -63,6 +92,32 @@ mod tests {
     fn a_callback_that_returns_answers_through_the_guard_and_leaves_no_depth() {
         assert_eq!(depth(), 0);
         assert_eq!(guard("a test", || depth()), 1);
+        assert_eq!(depth(), 0);
+    }
+
+    #[test]
+    fn every_poll_of_a_polled_future_runs_inside_the_guard() {
+        struct Depths(u32);
+        impl Future for Depths {
+            type Output = u32;
+            fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<u32> {
+                if self.0 == 0 {
+                    self.0 = depth();
+                    cx.waker().wake_by_ref();
+                    return Poll::Pending;
+                }
+                Poll::Ready(self.0 + depth())
+            }
+        }
+        let mut polled = std::pin::pin!(polled("a test", Depths(0)));
+        let waker = std::task::Waker::noop();
+        let mut cx = Context::from_waker(waker);
+        assert!(polled.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(
+            polled.as_mut().poll(&mut cx),
+            Poll::Ready(2),
+            "a poll ran outside the guard"
+        );
         assert_eq!(depth(), 0);
     }
 

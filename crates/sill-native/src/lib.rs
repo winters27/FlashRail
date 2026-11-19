@@ -176,8 +176,11 @@ pub fn run(args: &[OsString]) -> Result<(), StartError> {
         // On the loop's first turn: the launcher answers its key before the
         // brain starts any of its background work.
         cx.spawn(async move |_| {
-            brain.ready(started.elapsed());
-            brain.start();
+            ui::guard::polled("the first turn", async move {
+                brain.ready(started.elapsed());
+                brain.start();
+            })
+            .await
         })
         .detach();
     });
@@ -241,17 +244,18 @@ pub fn start(parts: Parts, cx: &mut App) {
     if let (Some(link), Some(from_link)) = (link, from_link) {
         forwards(link, from_link, brain, send, cx);
     }
-    cx.on_app_quit(|_| exit_now()).detach();
+    cx.on_app_quit(|_| ui::guard::guard("the quit", exit_now))
+        .detach();
 }
 
 /// Follows the brain's changes for the launcher's view: new preferences give
 /// it its keys again, a new index its search again.
 fn follow(events: Arc<ui::events::Events>, cx: &mut App) {
     cx.spawn(async move |cx: &mut AsyncApp| {
-        while events.changed().await {
-            let changes = events.take();
-            cx.update(|cx| {
-                ui::guard::guard("the brain's events", || {
+        ui::guard::polled("the brain's events", async move {
+            while events.changed().await {
+                let changes = events.take();
+                cx.update(|cx| {
                     let Some(view) = ui::launcher::current(cx) else {
                         return;
                     };
@@ -263,9 +267,10 @@ fn follow(events: Arc<ui::events::Events>, cx: &mut App) {
                             view.search(cx);
                         }
                     });
-                })
-            });
-        }
+                });
+            }
+        })
+        .await
     })
     .detach();
 }
@@ -282,38 +287,41 @@ fn forwards(
     cx: &mut App,
 ) {
     cx.spawn(async move |_| {
-        while let Ok(item) = from_link.recv().await {
-            match item {
-                In::Forward { id, origin, argv } => {
-                    // A quit queued counts from when it was asked for: the drain, another task,
-                    // may not have applied it yet, and a launch taken now would be acknowledged
-                    // and then lost with the app.
-                    if link.has_quit() || send.quit_asked() {
-                        sill_core::say!("launch {id} arrived as Sill quits; the next start has it");
-                        continue;
+        ui::guard::polled("a forwarded launch", async move {
+            while let Ok(item) = from_link.recv().await {
+                match item {
+                    In::Forward { id, origin, argv } => {
+                        // A quit queued counts from when it was asked for: the drain, another task,
+                        // may not have applied it yet, and a launch taken now would be acknowledged
+                        // and then lost with the app.
+                        if link.has_quit() || send.quit_asked() {
+                            sill_core::say!(
+                                "launch {id} arrived as Sill quits; the next start has it"
+                            );
+                            continue;
+                        }
+                        // `--quit` asks a running Sill to quit: acknowledged, then quit.
+                        let quit = link::asks_to_quit(&argv);
+                        if !quit {
+                            brain.forwarded(origin == Origin::Peer, argv);
+                        }
+                        link.ack(id);
+                        if quit {
+                            send.send(Command::Quit { restart: false });
+                            return;
+                        }
                     }
-                    // `--quit` asks a running Sill to quit: acknowledged, then quit.
-                    let quit = link::asks_to_quit(&argv);
-                    if !quit {
-                        ui::guard::guard("a forwarded launch", || {
-                            brain.forwarded(origin == Origin::Peer, argv)
-                        });
-                    }
-                    link.ack(id);
-                    if quit {
+                    In::Ended => {
+                        PIPE_ENDED.store(true, Ordering::SeqCst);
+                        sill_core::say!("the supervisor's pipe ended, so Sill quits");
                         send.send(Command::Quit { restart: false });
                         return;
                     }
+                    In::Panicked(place) => caught(place),
                 }
-                In::Ended => {
-                    PIPE_ENDED.store(true, Ordering::SeqCst);
-                    sill_core::say!("the supervisor's pipe ended, so Sill quits");
-                    send.send(Command::Quit { restart: false });
-                    return;
-                }
-                In::Panicked(place) => caught(place),
             }
-        }
+        })
+        .await
     })
     .detach();
 }
@@ -357,7 +365,11 @@ fn end() -> ! {
             link.quitting(restart, session_ending);
         }
     }
-    ending.brain.shutdown();
+    // A panic in the shutdown still ends the way the quit asked for, after the log is closed:
+    // turning a quit into a crash would have the supervisor start Sill again.
+    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ending.brain.shutdown())).is_err() {
+        sill_core::say!("the brain's shutdown panicked; Sill ends as the quit asked");
+    }
     if let Some(link) = &ending.link {
         link.close(LINK_BOUND);
     }
@@ -371,7 +383,8 @@ fn end() -> ! {
 
 /// GPUI's end-session handling could not run the quit: Windows' own call ends it here.
 fn end_session() {
-    end()
+    // Inside the guard, so the panic hook lets a panic in the shutdown reach the end's own catch.
+    ui::guard::guard("the end of the session", || end())
 }
 
 /// The quit as `on_app_quit` runs it. Typed as the future it waits on, which it never reaches.
