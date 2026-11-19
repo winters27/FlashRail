@@ -4901,7 +4901,7 @@ if (tracked.status !== 0) {
 {
   const EXTENSIONS = pin("crates/sill-core/src/commands/extensions.rs");
   const text = readFileSync(EXTENSIONS, "utf8");
-  const from = text.indexOf("pub(crate) async fn pick_files");
+  const from = text.indexOf("pub async fn pick_files");
 
   if (from === -1) {
     fail(EXTENSIONS, null, "no `pick_files`, which is the extension file picker");

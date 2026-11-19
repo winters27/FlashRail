@@ -1,10 +1,9 @@
 //! Driving a loaded extension command.
 
 use serde_json::Value;
-use tauri::{AppHandle, State};
 
+use crate::core::Core;
 use crate::host::running_host;
-use crate::state::HostState;
 
 /*
  * `load_extension` used to live here and has been removed.
@@ -26,14 +25,13 @@ use crate::state::HostState;
 ///
 /// Deliberately does not start the host: a handler belongs to a session, and
 /// with no host there is no session for it to belong to.
-#[tauri::command]
-pub(crate) async fn activate_handler(
-    state: State<'_, HostState>,
+pub async fn activate_handler(
+    core: &'static Core,
     session: String,
     handler: String,
     args: Option<Value>,
 ) -> Result<Value, String> {
-    let host = running_host(&state)
+    let host = running_host(&core.host)
         .await
         .ok_or_else(|| format!("no such session: {session}"))?;
 
@@ -50,21 +48,19 @@ pub(crate) async fn activate_handler(
 /// behind the session, refuses a name that climbs out of `assets`, and reads
 /// the picture the way command icons are read at install. `None` for a name
 /// that is not a picture Sill can read, which the window letters as before.
-#[tauri::command]
-pub(crate) async fn extension_asset(
-    app: AppHandle,
-    state: State<'_, HostState>,
+pub async fn extension_asset(
+    core: &'static Core,
     session: String,
     name: String,
 ) -> Result<Option<String>, String> {
-    let host = running_host(&state)
+    let host = running_host(&core.host)
         .await
         .ok_or_else(|| format!("no such session: {session}"))?;
     let extension = host
         .extension_of(&session)
         .ok_or_else(|| format!("no such session: {session}"))?;
 
-    let home = crate::store::extensions_home(&crate::state::data_dir(crate::core::of(&app)));
+    let home = crate::store::extensions_home(&crate::state::data_dir(core));
     let Some(path) = crate::extension_install::asset_path(&home, &extension, &name) else {
         return Ok(None);
     };
@@ -81,12 +77,8 @@ pub(crate) async fn extension_asset(
 /// Also does not start the host. The window unloads on its way back to the
 /// root list, and after an idle shutdown that would otherwise respawn Node
 /// purely to be told the session it is closing no longer exists.
-#[tauri::command]
-pub(crate) async fn unload_extension(
-    state: State<'_, HostState>,
-    session: String,
-) -> Result<bool, String> {
-    let Some(host) = running_host(&state).await else {
+pub async fn unload_extension(core: &'static Core, session: String) -> Result<bool, String> {
+    let Some(host) = running_host(&core.host).await else {
         return Ok(false);
     };
 
@@ -100,16 +92,14 @@ pub(crate) async fn unload_extension(
 /// per command and a large extension is long enough to be worth not holding
 /// the window still for.
 #[cfg(windows)]
-#[tauri::command]
-pub(crate) async fn install_extension(
-    app: tauri::AppHandle,
+pub async fn install_extension(
+    core: &'static Core,
     folder: String,
 ) -> Result<crate::extension_install::Installed, String> {
     let source = std::path::PathBuf::from(folder);
-    let core = crate::core::of(&app);
 
-    // Off the UI thread: esbuild is a subprocess and the index is a file.
-    tauri::async_runtime::spawn_blocking(move || {
+    // Off the runtime's workers: esbuild is a subprocess and the index is a file.
+    tokio::task::spawn_blocking(move || {
         let origin = crate::store::Origin::folder(&source, crate::state::now_seconds());
         crate::extension_install::install(core, &source, &origin)
     })
@@ -125,7 +115,7 @@ pub(crate) async fn install_extension(
 /// four commands is the reason.
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct ExtensionCost {
+pub struct ExtensionCost {
     pub extension: String,
     /// Milliseconds to first screen, averaged, when Sill had to start Node.
     pub cold_ms: Option<u64>,
@@ -157,14 +147,10 @@ pub(crate) struct ExtensionCost {
 /// nobody asks between runs: somebody working out which of their extensions is
 /// the slow one opens them and looks, and the comparison they want is of this
 /// machine as it is now rather than of an average taken over a month.
-#[tauri::command]
-pub(crate) async fn extension_resources(
-    state: State<'_, HostState>,
-    timings: State<'_, crate::timing::Timings>,
-) -> Result<Vec<ExtensionCost>, String> {
-    let openings = timings.report().extensions;
+pub async fn extension_resources(core: &'static Core) -> Result<Vec<ExtensionCost>, String> {
+    let openings = core.timings.report().extensions;
 
-    let running = match running_host(&state).await {
+    let running = match running_host(&core.host).await {
         Some(host) => host.worker_readings().await,
         None => Vec::new(),
     };
@@ -220,27 +206,24 @@ fn gather_costs(
 /// settings window, so the screen that lists a permission and the card that
 /// asked for it cannot describe the same thing differently.
 #[derive(serde::Serialize)]
-pub(crate) struct Permission {
-    capability: crate::action::Capability,
-    plainly: &'static str,
+pub struct Permission {
+    pub capability: crate::action::Capability,
+    pub plainly: &'static str,
 }
 
 /// What one extension has been allowed to reach.
 #[derive(serde::Serialize)]
-pub(crate) struct GrantedTo {
-    extension: String,
-    permissions: Vec<Permission>,
+pub struct GrantedTo {
+    pub extension: String,
+    pub permissions: Vec<Permission>,
 }
 
 /// What every extension has been allowed to reach.
 ///
 /// The screen this feeds is the one the audit said nobody in this category
 /// has: not a list of what is installed, but of what each one can touch.
-#[tauri::command]
-pub(crate) fn extension_grants(
-    grants: State<'_, crate::exthost::grants::Grants>,
-) -> Vec<GrantedTo> {
-    grants
+pub fn extension_grants(core: &'static Core) -> Vec<GrantedTo> {
+    core.grants
         .everything()
         .into_iter()
         .map(|(extension, held)| GrantedTo {
@@ -260,13 +243,11 @@ pub(crate) fn extension_grants(
 ///
 /// The extension is asked again the next time it tries, rather than being
 /// refused from then on: revoking is "ask me about this again", not "never".
-#[tauri::command]
-pub(crate) fn revoke_extension_grant(
-    app: tauri::AppHandle,
+pub fn revoke_extension_grant(
+    core: &'static Core,
     extension: String,
     capability: crate::action::Capability,
 ) {
-    let core = crate::core::of(&app);
     core.grants.revoke(core, &extension, &capability);
 }
 
@@ -313,24 +294,22 @@ launcher for as long as the dialog is up and lets go whatever happens,
 including when the dialog is dismissed with nothing chosen; the setting itself
 is left as the person set it.
 */
-#[tauri::command]
-pub(crate) async fn pick_files(
-    app: tauri::AppHandle,
-    state: State<'_, HostState>,
+pub async fn pick_files(
+    core: &'static Core,
     session: String,
     directories: bool,
     multiple: bool,
 ) -> Result<Vec<String>, String> {
     use crate::presenter::DialogRequest;
 
-    if crate::host::extension_of(&state, &session).await.is_none() {
+    if crate::host::extension_of(&core.host, &session).await.is_none() {
         return Err("that picker does not belong to a running extension".to_string());
     }
 
     // Held while the dialog is up, and let go when this returns, however it
     // returns. The setting itself is never written here: switching it off and
     // back on turned dismissal on for somebody who had turned it off.
-    let _held = crate::core::of(&app)
+    let _held = core
         .dismiss_on_blur
         .hold(crate::summon::Holder::Picker(session.clone()));
 
@@ -346,7 +325,7 @@ pub(crate) async fn pick_files(
             multiple,
         }
     };
-    let chosen = crate::core::of(&app).shell.dialog(request).await.paths();
+    let chosen = core.shell.dialog(request).await.paths();
 
     // Nothing chosen is an empty list rather than an error. Somebody opened the
     // dialog and changed their mind, which is an ordinary thing to do, and a
@@ -473,13 +452,12 @@ mod what_they_cost {
 ///
 /// Empty for a command nobody has used, which is the same shape as one whose
 /// fields are all fresh, and the window treats both the same way.
-#[tauri::command]
-pub(crate) fn extension_stored_fields(
-    state: State<'_, HostState>,
+pub fn extension_stored_fields(
+    core: &'static Core,
     extension: String,
     command: String,
 ) -> serde_json::Map<String, Value> {
-    state.storage.fields_for(&extension, &command)
+    core.host.storage.fields_for(&extension, &command)
 }
 
 /// Remembers what a field was set to, for the next time the command runs.
@@ -488,9 +466,8 @@ pub(crate) fn extension_stored_fields(
 /// feed from a dropdown, the choice has already been made and acted on, and
 /// there is nothing they could do with "the launcher could not write that
 /// down" except see an error about something that worked.
-#[tauri::command]
-pub(crate) fn remember_extension_field(
-    state: State<'_, HostState>,
+pub fn remember_extension_field(
+    core: &'static Core,
     extension: String,
     command: String,
     id: String,
@@ -498,7 +475,8 @@ pub(crate) fn remember_extension_field(
 ) {
     let key = crate::exthost::storage::field_key(&extension, &command, &id);
 
-    if let Err(err) = state
+    if let Err(err) = core
+        .host
         .storage
         .set(crate::exthost::storage::FIELDS, &key, &value)
     {
