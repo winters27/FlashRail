@@ -350,16 +350,57 @@ mod tests {
         assert!(read_handles(&args(&["the-app.exe"])).is_err());
     }
 
+    /// Two real pipes and a real job pass; a file where a pipe belongs is refused by the pipe
+    /// check, and a file where the job belongs by the job check, each with its own words.
     #[test]
-    fn a_handle_that_is_not_a_pipe_is_refused() {
-        // This process's standard input under the test runner is not one of the
-        // supervisor's pipes, and 4 is no job.
-        assert!(check_handles(Handles {
-            forward: 4,
-            ack: 4,
-            job: 4
-        })
-        .is_err());
+    fn a_handle_that_is_not_a_pipe_or_not_a_job_is_refused() {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::System::JobObjects::CreateJobObjectW;
+        let (read, write) = std::io::pipe().expect("a pipe");
+        let path = std::env::temp_dir().join(format!("sill-link-test-{}", std::process::id()));
+        let file = File::create(&path).expect("a file");
+        // SAFETY: an unnamed job with default security; closed when the test process ends.
+        let job = unsafe { CreateJobObjectW(None, None) }.expect("a job");
+        let raw = |h: *mut core::ffi::c_void| h as isize;
+        let (read, write, file) = (
+            raw(read.as_raw_handle()),
+            raw(write.as_raw_handle()),
+            raw(file.as_raw_handle()),
+        );
+        let job = job.0 as isize;
+        assert_eq!(
+            check_handles(Handles {
+                forward: read,
+                ack: write,
+                job
+            }),
+            Ok(())
+        );
+        assert_eq!(
+            check_handles(Handles {
+                forward: file,
+                ack: write,
+                job
+            }),
+            Err("--app's forward handle is not a pipe".to_string())
+        );
+        assert_eq!(
+            check_handles(Handles {
+                forward: read,
+                ack: file,
+                job
+            }),
+            Err("--app's acknowledgement handle is not a pipe".to_string())
+        );
+        assert_eq!(
+            check_handles(Handles {
+                forward: read,
+                ack: write,
+                job: file
+            }),
+            Err("--app's job handle is not a job".to_string())
+        );
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]
