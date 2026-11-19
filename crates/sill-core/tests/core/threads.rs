@@ -82,7 +82,7 @@ fn a_quit_does_not_wait_for_an_abandoned_call() {
     // Stands for a call blocked in the kernel: it ends only when this case lets it.
     let (release, stuck) = std::sync::mpsc::channel::<()>();
     let (entered, blocked) = std::sync::mpsc::channel();
-    let call = abandonable("sill-test-stuck-call", move || {
+    let call = abandonable(&threads.quitting(), "sill-test-stuck-call", move || {
         let _ = entered.send(());
         let _ = stuck.recv();
         true
@@ -115,7 +115,7 @@ fn a_quit_does_not_wait_for_an_abandoned_call() {
 fn an_abandoned_call_answers_its_waiter_in_time_or_not_at_all() {
     let stop = sill_core::threads::Stop::default();
     assert_eq!(
-        abandonable("sill-test-quick-call", || 7)
+        abandonable(&stop, "sill-test-quick-call", || 7)
             .expect("the call starts")
             .wait(&stop, Some(Duration::from_secs(5))),
         Some(7)
@@ -123,7 +123,7 @@ fn an_abandoned_call_answers_its_waiter_in_time_or_not_at_all() {
 
     let (release, stuck) = std::sync::mpsc::channel::<()>();
     let started = Instant::now();
-    let late = abandonable("sill-test-late-call", move || stuck.recv().is_ok())
+    let late = abandonable(&stop, "sill-test-late-call", move || stuck.recv().is_ok())
         .expect("the call starts")
         .wait(&stop, Some(Duration::from_millis(100)));
     assert_eq!(late, None, "no answer within the wait");

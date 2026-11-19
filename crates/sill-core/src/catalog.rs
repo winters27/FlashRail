@@ -466,7 +466,7 @@ fn answers_within(
     // rebuild, blocked in the kernel rather than spinning, and SMB does
     // eventually answer. Abandoning it is the point: the walk stops waiting,
     // and a quit never waits for it.
-    let asked = match crate::threads::abandonable("sill-share-probe", ask) {
+    let asked = match crate::threads::abandonable(stop, "sill-share-probe", ask) {
         Ok(asked) => asked,
         Err(err) => {
             crate::say!("a network root was not asked about: {err}");

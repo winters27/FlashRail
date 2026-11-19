@@ -413,11 +413,15 @@ impl Core {
     }
 
     /// Starts a helper inside the session job and, when given, its own tree job.
+    ///
+    /// Refused once the shutdown has begun, so no helper starts after a quit
+    /// and outlives it or holds up the wait for the job to empty.
     pub fn spawn_helper(
         &'static self,
         spec: &Spec,
         tree: Option<&Job>,
     ) -> Result<Helper, SpawnError> {
+        self.refuse_when_stopping(spec)?;
         let spawned = crate::helper::spawn_helper(self.session_job(), tree, spec);
         self.helper_started(spec, spawned.as_ref().err());
         spawned
@@ -429,9 +433,24 @@ impl Core {
         spec: &Spec,
         tree: Option<&Job>,
     ) -> Result<AsyncHelper, SpawnError> {
+        self.refuse_when_stopping(spec)?;
         let spawned = crate::helper::spawn_helper_async(self.session_job(), tree, spec);
         self.helper_started(spec, spawned.as_ref().err());
         spawned
+    }
+
+    /// Nothing is started once the shutdown has begun.
+    fn refuse_when_stopping(&self, spec: &Spec) -> Result<(), SpawnError> {
+        if !self.stopping() {
+            return Ok(());
+        }
+        Err(SpawnError {
+            jobs: false,
+            error: std::io::Error::other(format!(
+                "{} was not started: Sill is stopping",
+                std::path::Path::new(spec.program()).display()
+            )),
+        })
     }
 
     /// Reports a helper its jobs refused, and withdraws the report once one starts.

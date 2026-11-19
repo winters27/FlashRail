@@ -133,6 +133,8 @@ pub struct StopReport {
 pub struct Threads {
     entries: Mutex<Vec<Entry>>,
     stopping: AtomicBool,
+    /// Raised when the stop begins, for work outside the register to refuse on.
+    quitting: Stop,
     runtime: Mutex<Option<Runtime>>,
     handle: Handle,
     workers: Arc<AtomicUsize>,
@@ -161,6 +163,7 @@ impl Threads {
         Ok(Threads {
             entries: Mutex::new(Vec::new()),
             stopping: AtomicBool::new(false),
+            quitting: Stop::default(),
             runtime: Mutex::new(Some(runtime)),
             handle,
             workers,
@@ -170,6 +173,17 @@ impl Threads {
     /// The runtime's handle. After a stop, what is spawned on it never runs.
     pub fn handle(&self) -> &Handle {
         &self.handle
+    }
+
+    /// Whether the stop has begun.
+    pub fn stopping(&self) -> bool {
+        self.stopping.load(Ordering::SeqCst)
+    }
+
+    /// A stop raised when [`Threads::stop_all`] begins, for work started
+    /// outside the register (an [`abandonable`] call) to refuse on.
+    pub fn quitting(&self) -> Stop {
+        self.quitting.clone()
     }
 
     /// Runtime workers alive now.
@@ -241,6 +255,7 @@ impl Threads {
             self.stopping.store(true, Ordering::SeqCst);
             std::mem::take(&mut *entries)
         };
+        self.quitting.0.raise();
         for entry in &entries {
             entry.stop.0.raise();
         }
@@ -290,11 +305,20 @@ pub struct Abandoned<T> {
 /// never waits on the call. `scripts/core-rules.mjs` names every place
 /// allowed one. A panic in the call is caught and logged, and the wait then
 /// answers `None`.
-pub fn abandonable<T, F>(name: &str, call: F) -> std::io::Result<Abandoned<T>>
+///
+/// Refused once `stop` is raised, so nothing starts after the work asking
+/// for it has been told to stop: a core's callers pass their own thread's
+/// stop or [`Threads::quitting`].
+pub fn abandonable<T, F>(stop: &Stop, name: &str, call: F) -> std::io::Result<Abandoned<T>>
 where
     T: Send + 'static,
     F: FnOnce() -> T + Send + 'static,
 {
+    if stop.requested() {
+        return Err(std::io::Error::other(format!(
+            "the {name} call was not started: the work asking for it is stopping"
+        )));
+    }
     let (send, answer) = std::sync::mpsc::channel();
     let thread_name = name.to_string();
     std::thread::Builder::new()

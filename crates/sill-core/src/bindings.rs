@@ -234,8 +234,11 @@ pub async fn fire(core: &'static crate::core::Core, binding: &Binding) {
      * gives up on its own after `explorer::PATIENCE`.
      */
     let files: Vec<Object> = if binding.source.reads_explorer() {
-        tokio::task::spawn_blocking(|| crate::explorer::objects_from(&crate::explorer::selection()))
-            .await
+        let quitting = core.threads.quitting();
+        tokio::task::spawn_blocking(move || {
+            crate::explorer::objects_from(&crate::explorer::selection(&quitting))
+        })
+        .await
             .unwrap_or_default()
     } else {
         Vec::new()
@@ -456,7 +459,8 @@ pub async fn resolve(
          * `explorer::PATIENCE` the same way the selection read is.
          */
         Source::ExplorerFolder => {
-            let path = tokio::task::block_in_place(crate::explorer::folder_in_front)
+            let quitting = core.threads.quitting();
+            let path = tokio::task::block_in_place(|| crate::explorer::folder_in_front(&quitting))
                 .ok_or_else(|| "no Explorer window has a folder open".to_string())?;
 
             Ok((

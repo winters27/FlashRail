@@ -44,6 +44,38 @@ fn build_applies_private_mode_to_dictation() {
     assert_eq!(settings.retain_days, 3);
 }
 
+/// After the shutdown nothing starts: no helper process, and no call outside the register.
+#[test]
+fn nothing_starts_after_shutdown() {
+    let _alone = SPAWNING.lock().unwrap_or_else(|p| p.into_inner());
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let core = built.core;
+    core.shutdown();
+    let before = children();
+
+    let mut spec = sill_core::helper::Spec::new("cmd.exe");
+    spec.arg("/c").arg("exit 0");
+    let refused = core.spawn_helper(&spec, None);
+    assert!(
+        refused.as_ref().is_err_and(|err| !err.jobs),
+        "a helper started after the shutdown"
+    );
+    assert!(core.spawn_helper_async(&spec, None).is_err(), "an async helper started after the shutdown");
+
+    let ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let marked = ran.clone();
+    let call = sill_core::threads::abandonable(&core.threads.quitting(), "sill-test-late-call", move || {
+        marked.store(true, std::sync::atomic::Ordering::SeqCst);
+    });
+    assert!(call.is_err(), "a call outside the register started after the shutdown");
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert!(!ran.load(std::sync::atomic::Ordering::SeqCst), "the late call ran");
+
+    let started: Vec<u32> = children().into_iter().filter(|pid| !before.contains(pid)).collect();
+    assert!(started.is_empty(), "a process started after the shutdown: {started:?}");
+}
+
 #[test]
 fn build_starts_nothing() {
     let _alone = SPAWNING.lock().unwrap_or_else(|p| p.into_inner());

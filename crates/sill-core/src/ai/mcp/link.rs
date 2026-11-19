@@ -299,7 +299,7 @@ pub fn bridge() -> i32 {
     // Everything the client says, on a call of its own that nothing can wake:
     // a read of stdin returns only when the client writes or closes it. This
     // process builds no core, and its exit ends the call.
-    let reading = crate::threads::abandonable("sill-mcp-bridge-in", move || {
+    let reading = crate::threads::abandonable(&crate::threads::Stop::default(), "sill-mcp-bridge-in", move || {
         let _ = copy(&mut stdin().lock(), &mut out);
         // Closing stdin is how a client asks a server to stop. Half closing
         // the socket passes that on rather than dropping the whole connection

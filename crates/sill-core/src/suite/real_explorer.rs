@@ -52,7 +52,7 @@ fn what_is_selected_in_the_window_in_front() {
     std::thread::sleep(wait());
 
     let started = std::time::Instant::now();
-    let selected = crate::explorer::selection();
+    let selected = crate::explorer::selection(&crate::threads::Stop::default());
     let took = started.elapsed();
 
     println!("read the selection in {took:?}");
@@ -121,7 +121,7 @@ fn which_folder_is_open_behind() {
     std::thread::sleep(wait());
 
     let started = std::time::Instant::now();
-    let folder = crate::explorer::folder_in_front();
+    let folder = crate::explorer::folder_in_front(&crate::threads::Stop::default());
     let took = started.elapsed();
 
     println!("read the folder in {took:?}");
@@ -157,7 +157,7 @@ fn what_the_miss_costs() {
 
     for run in 0..5 {
         let started = std::time::Instant::now();
-        let selected = crate::explorer::selection();
+        let selected = crate::explorer::selection(&crate::threads::Stop::default());
         let took = started.elapsed();
         worst = worst.max(took);
 

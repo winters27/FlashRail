@@ -5901,6 +5901,7 @@
         "core_build::build_applies_private_mode_to_dictation",
         "core_build::build_leaves_the_calling_thread_without_com",
         "core_build::build_starts_nothing",
+        "core_build::nothing_starts_after_shutdown",
         "core_build::on_main_dropped_on_another_thread_leaks_without_running_its_drop",
         "core_build::on_main_refuses_another_thread",
         "core_build::shutdown_runs_once_and_refuses_new_threads",

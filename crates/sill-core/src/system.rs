@@ -361,7 +361,7 @@ impl Power {
 /// a line about: hibernation turned off, and a driver refusing to suspend.
 #[cfg(windows)]
 fn suspend(hibernate: bool, threads: &crate::threads::Threads) -> Result<(), String> {
-    let went = crate::threads::abandonable("sill-suspend-call", move || {
+    let went = crate::threads::abandonable(&threads.quitting(), "sill-suspend-call", move || {
         // SAFETY: three flags in and a success code out. It touches nothing
         // this process owns and borrows nothing.
         //

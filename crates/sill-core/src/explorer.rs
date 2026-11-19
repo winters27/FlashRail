@@ -242,8 +242,10 @@ pub fn objects_from(items: &[Selected]) -> Vec<Object> {
 /// Empty for everything else, which is the signal the caller falls through on:
 /// no Explorer, no selection, a selection of things that are not on disk, or
 /// an Explorer that did not answer in time.
+///
+/// Asks nothing once `stop` is raised.
 #[cfg(windows)]
-pub fn selection() -> Vec<Selected> {
+pub fn selection(stop: &crate::threads::Stop) -> Vec<Selected> {
     let front = foreground_handle();
     if front == 0 {
         return Vec::new();
@@ -255,7 +257,7 @@ pub fn selection() -> Vec<Selected> {
         return Vec::new();
     }
 
-    match within_patience("sill-explorer-selection", move || windows_impl::read(front)) {
+    match within_patience("sill-explorer-selection", stop, move || windows_impl::read(front)) {
         Some(found) => found,
         None => {
             crate::say!("Explorer did not say what was selected within {PATIENCE:?}");
@@ -273,11 +275,12 @@ pub fn selection() -> Vec<Selected> {
 /// thread is an abandonable one, which a quit does not wait for.
 fn within_patience<T: Send + 'static>(
     name: &str,
+    stop: &crate::threads::Stop,
     ask: impl FnOnce() -> T + Send + 'static,
 ) -> Option<T> {
     let within = PATIENCE;
-    match crate::threads::abandonable(name, ask) {
-        Ok(asked) => asked.wait(&crate::threads::Stop::default(), Some(within)),
+    match crate::threads::abandonable(stop, name, ask) {
+        Ok(asked) => asked.wait(stop, Some(within)),
         Err(err) => {
             crate::say!("could not ask Explorer: {err}");
             None
@@ -286,12 +289,12 @@ fn within_patience<T: Send + 'static>(
 }
 
 #[cfg(not(windows))]
-pub fn selection() -> Vec<Selected> {
+pub fn selection(_stop: &crate::threads::Stop) -> Vec<Selected> {
     Vec::new()
 }
 
 #[cfg(not(windows))]
-pub fn folder_in_front() -> Option<String> {
+pub fn folder_in_front(_stop: &crate::threads::Stop) -> Option<String> {
     None
 }
 
@@ -313,7 +316,7 @@ pub fn folder_in_front() -> Option<String> {
 /// reason: a shell that is stuck on a disconnected drive must not take the
 /// launcher with it.
 #[cfg(windows)]
-pub fn folder_in_front() -> Option<String> {
+pub fn folder_in_front(stop: &crate::threads::Stop) -> Option<String> {
     let order = windows_impl::folder_windows();
 
     // Nothing to ask, so nothing is created. The common miss on a machine
@@ -322,7 +325,7 @@ pub fn folder_in_front() -> Option<String> {
         return None;
     }
 
-    match within_patience("sill-explorer-folder", move || windows_impl::read_folder(&order)) {
+    match within_patience("sill-explorer-folder", stop, move || windows_impl::read_folder(&order)) {
         Some(found) => found,
         None => {
             crate::say!("Explorer did not say which folder was open within {PATIENCE:?}");
@@ -625,7 +628,8 @@ mod tests {
     #[test]
     fn an_explorer_that_does_not_answer_is_walked_away_from() {
         let started = std::time::Instant::now();
-        let stuck = within_patience("sill-test-stuck-explorer", || {
+        let stop = crate::threads::Stop::default();
+        let stuck = within_patience("sill-test-stuck-explorer", &stop, || {
             std::thread::sleep(PATIENCE * 4);
             "too late"
         });
@@ -633,7 +637,19 @@ mod tests {
         assert_eq!(stuck, None, "a late answer was waited for");
         assert!(waited < PATIENCE * 3, "waited {waited:?} for a stuck Explorer");
 
-        assert_eq!(within_patience("sill-test-explorer", || "here"), Some("here"));
+        assert_eq!(within_patience("sill-test-explorer", &stop, || "here"), Some("here"));
+
+        // Once Sill is stopping, nothing is asked at all.
+        let threads = crate::threads::Threads::new().expect("a runtime");
+        threads.stop_all(std::time::Instant::now() + std::time::Duration::from_secs(1));
+        let asked = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let marked = asked.clone();
+        let answer = within_patience("sill-test-late-explorer", &threads.quitting(), move || {
+            marked.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert_eq!(answer, None);
+        assert!(!asked.load(std::sync::atomic::Ordering::SeqCst), "Explorer was asked after the stop");
     }
 
     /// The zip.
