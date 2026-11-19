@@ -393,7 +393,7 @@ pub async fn run(app: &AppHandle, name: &str, args: &Value) -> Value {
         "what_can_be_done" => what_can_be_done(app, &text("target"), &text("kind")),
         "run_action" => {
             run_action(
-                app,
+                crate::core::of(app),
                 &text("action"),
                 &text("target"),
                 &text("kind"),
@@ -859,13 +859,8 @@ fn what_can_be_done(app: &AppHandle, target: &str, kind: &str) -> Value {
 /// while Sill is running, and a gate consulting a copy taken at startup is a
 /// gate somebody turned off an hour ago and a gate somebody turned on an hour
 /// ago, in whichever direction is worse.
-///
-/// **No settings is a yes.** It is a state Sill should not be in, and the other
-/// default would make an unreachable preferences file a way round the prompt.
-async fn hello_wanted(app: &AppHandle) -> bool {
-    let Some(prefs) = app.try_state::<crate::state::PrefsState>() else {
-        return true;
-    };
+pub async fn hello_wanted(core: &'static crate::core::Core) -> bool {
+    let prefs = &core.prefs;
 
     // Held for one field read and let go. The turn below waits up to ninety
     // seconds, and holding the settings lock across that would stop anything
@@ -924,15 +919,15 @@ here is Hello declining rather than Hello being absent, and the fallback for
 being absent was decided one function earlier in [`super::acting::gate`].
 */
 async fn prove_somebody_is_there(
-    app: &AppHandle,
+    core: &'static crate::core::Core,
     title: &str,
     subject: &str,
     touches: &str,
 ) -> Option<Value> {
     let message = super::acting::hello_message(title, subject, touches);
-    let window = standing_in_front_of(crate::core::of(app));
+    let window = standing_in_front_of(core);
 
-    let answered = tauri::async_runtime::spawn_blocking(move || {
+    let answered = tokio::task::spawn_blocking(move || {
         crate::hello::verify(window, &message, crate::hello::PATIENCE)
     })
     .await;
@@ -1004,8 +999,8 @@ async fn prove_somebody_is_there(
 /// The answer says what happened either way, including when somebody said no.
 /// A refusal is information the turn should carry: the model can say what it
 /// did not do rather than claiming it did, and it can offer something else.
-async fn run_action(
-    app: &AppHandle,
+pub async fn run_action(
+    core: &'static crate::core::Core,
     action: &str,
     target: &str,
     kind: &str,
@@ -1020,11 +1015,9 @@ async fn run_action(
         Err(why) => return json!({ "error": why }),
     };
 
-    // Looked up and copied out before anything awaits. The registry is managed
-    // state borrowed from the app, and holding that borrow across an await is
-    // what stops this compiling.
+    // Looked up and copied out before anything awaits.
     let found = {
-        let registry = app.state::<crate::action::ActionRegistry>();
+        let registry = &core.actions;
         registry.get(action).map(|found| {
             (
                 found.title().to_string(),
@@ -1055,12 +1048,12 @@ async fn run_action(
      * would buy a call per window move for an answer nothing reads, and the
      * two questions are read off one list in `acting` so they cannot drift.
      */
-    let machine = if super::acting::wants_a_person(capabilities) && hello_wanted(app).await {
+    let machine = if super::acting::wants_a_person(capabilities) && hello_wanted(core).await {
         // Blocking, on a thread that is allowed to block. The turn's own
         // worker stays free, which matters more on the branch below where the
         // wait is up to ninety seconds.
         Some(
-            tauri::async_runtime::spawn_blocking(crate::hello::available)
+            tokio::task::spawn_blocking(crate::hello::available)
                 .await
                 // Not `None`, which here means the person switched the gate
                 // off. A task that failed to run leaves the machine unknown,
@@ -1086,14 +1079,14 @@ async fn run_action(
                 _ => None,
             };
 
-            let pending = app.state::<super::approval::Pending>();
+            let pending = &core.approval;
             let id = pending.next_id();
 
             // Raised rather than emitted. Over MCP the caller may be something
             // with no window of its own, and a card nobody can see is a refusal
             // ninety seconds later rather than a decision.
             super::approval::raise(
-                crate::core::of(app),
+                core,
                 super::approval::Asking {
                     id: id.clone(),
                     title: title.to_string(),
@@ -1125,7 +1118,7 @@ async fn run_action(
 
         super::acting::Gate::Hello => {
             if let Some(refused) =
-                prove_somebody_is_there(app, &title, &object.title, touches).await
+                prove_somebody_is_there(core, &title, &object.title, touches).await
             {
                 return refused;
             }
@@ -1135,7 +1128,7 @@ async fn run_action(
     // The answer to whatever the action asks for, when the model gave one.
     // Renaming and moving are reachable from here at all because of this: they
     // were commands the window called, so the model had no way to run them.
-    let ctx = crate::action::ActionCtx::answering(crate::core::of(app), Some(argument.to_string()));
+    let ctx = crate::action::ActionCtx::answering(core, Some(argument.to_string()));
 
     /*
      * Through the registry, exactly as the launcher and a bound key are.
@@ -1151,7 +1144,7 @@ async fn run_action(
      * reason it was copied out of in the first place.
      */
     let outcome = {
-        let registry = app.state::<crate::action::ActionRegistry>();
+        let registry = &core.actions;
         let Some(found) = registry.get(action) else {
             return json!({ "error": format!("Sill has no action called {action}.") });
         };

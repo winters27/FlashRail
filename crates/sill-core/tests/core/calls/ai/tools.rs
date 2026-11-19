@@ -121,3 +121,66 @@ fn system_state() {
         assert!(state.get(key).is_some(), "{key} is said");
     }
 }
+
+/// A data folder whose preferences ask for no Windows Hello prompt and name no hotkey.
+fn without_hello() -> tempfile::TempDir {
+    let temp = crate::support::data_dir();
+    std::fs::write(
+        temp.path().join("preferences.json"),
+        r#"{ "ai": { "helloForHeavyActions": false },
+             "hotkey": { "summon": "", "switcher": "", "capture": "", "captureScreen": "" } }"#,
+    )
+    .expect("the preferences are written");
+    temp
+}
+
+/// Hello is wanted unless the preferences the core read say otherwise.
+#[test]
+fn hello_wanted() {
+    let temp = crate::support::data_dir();
+    let core = core_in(temp.path()).core;
+    assert!(core.threads.handle().block_on(sill_core::ai::tools::hello_wanted(core)));
+
+    let off = without_hello();
+    let core = core_in(off.path()).core;
+    assert!(!core.threads.handle().block_on(sill_core::ai::tools::hello_wanted(core)));
+}
+
+/// What reads or copies runs straight away; what opens something waits on a card, and a no does nothing.
+#[test]
+fn run_action() {
+    use sill_core::ai::tools::run_action;
+
+    let temp = without_hello();
+    let built = core_in(temp.path());
+    let core = built.core;
+    let runtime = core.threads.handle();
+
+    assert_eq!(
+        runtime.block_on(run_action(core, "", "x", "text", "")),
+        json!({ "error": "Name an action. what_can_be_done lists them." })
+    );
+    assert_eq!(
+        runtime.block_on(run_action(core, "sill.nothing", "x", "text", "")),
+        json!({ "error": "Sill has no action called sill.nothing." })
+    );
+
+    let copied = runtime.block_on(run_action(core, "sill.clipboard.copy", "hello there", "text", ""));
+    assert_eq!(copied["done"], json!(true), "{copied}");
+    assert_eq!(built.platform.clipboard().text.as_deref(), Some("hello there"));
+    assert_eq!(core.approval.outstanding(), None, "a copy raises no card");
+
+    let url = "https://example.com/quillwort";
+    let refused = answered(core, false, run_action(core, "sill.openUrl", url, "url", ""));
+    assert_eq!(refused["refused"], json!(true), "{refused}");
+    assert!(
+        !built.platform.calls().iter().any(|call| matches!(call, PlatformCall::Open { .. })),
+        "a no opened something"
+    );
+    let opened = answered(core, true, run_action(core, "sill.openUrl", url, "url", ""));
+    assert_eq!(opened["done"], json!(true), "{opened}");
+    assert!(built.platform.calls().contains(&PlatformCall::Open {
+        target: url.to_string(),
+        with: None
+    }));
+}
