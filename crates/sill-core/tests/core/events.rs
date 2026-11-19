@@ -171,6 +171,14 @@ fn every_event() -> Vec<Sample> {
             },
         ),
         sample::<sill_core::RegistryUpdated>("RegistryUpdated", 1234),
+        sample::<sill_core::session::SystemSettingChanged>(
+            "SystemSettingChanged",
+            sill_core::session::SystemSettings {
+                reduce_motion: true,
+                caret_blink_ms: Some(530),
+                caret_timeout_ms: None,
+            },
+        ),
         sample::<StatusChanged>(
             "StatusChanged",
             vec![Trouble {

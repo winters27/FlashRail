@@ -312,6 +312,9 @@ impl Brain for Counting {
     fn summon_on(&self) -> sill_core::preferences::SummonOn {
         self.inner.summon_on()
     }
+    fn system_settings(&self) -> sill_core::session::SystemSettings {
+        self.inner.system_settings()
+    }
     fn appearance(
         &self,
     ) -> (

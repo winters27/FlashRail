@@ -66,6 +66,9 @@ pub trait Brain: Send + Sync + 'static {
     fn summon_on(&self) -> SummonOn;
     /// The launcher's size and look as the preferences set them.
     fn appearance(&self) -> (LauncherSize, Look);
+    /// Whether Windows asks for less motion, and how its caret blinks; every later change
+    /// arrives as `SystemSettingChanged`.
+    fn system_settings(&self) -> sill_core::session::SystemSettings;
     /// The window could not be made: say so, and keep the tray up so the person can quit.
     fn window_failed(&self, why: &str);
     /// The window was made: anything said about it not being made is over.
@@ -190,6 +193,10 @@ impl Brain for CoreBrain {
 
     fn summon_on(&self) -> SummonOn {
         self.0.placement.get()
+    }
+
+    fn system_settings(&self) -> sill_core::session::SystemSettings {
+        sill_core::session::settings(self.0)
     }
 
     fn appearance(&self) -> (LauncherSize, Look) {
@@ -565,6 +572,7 @@ pub struct FakeBrain {
     switched: Mutex<bool>,
     past: Mutex<Vec<String>>,
     notice: Mutex<Option<String>>,
+    settings: Mutex<sill_core::session::SystemSettings>,
 }
 
 impl Default for FakeBrain {
@@ -588,6 +596,7 @@ impl Default for FakeBrain {
             switched: Mutex::new(true),
             past: Mutex::new(Vec::new()),
             notice: Mutex::new(None),
+            settings: Mutex::new(sill_core::session::SystemSettings::default()),
         }
     }
 }
@@ -650,6 +659,11 @@ impl FakeBrain {
     /// The notice the next summon's status line shows, given once, as the brain withdraws it.
     pub fn set_notice(&self, notice: &str) {
         *self.notice.lock().unwrap_or_else(|p| p.into_inner()) = Some(notice.to_string());
+    }
+
+    /// The system settings `system_settings` answers from now on.
+    pub fn set_system_settings(&self, settings: sill_core::session::SystemSettings) {
+        *self.settings.lock().unwrap_or_else(|p| p.into_inner()) = settings;
     }
 
     /// Which way every switch reads from now on.
@@ -729,6 +743,10 @@ impl Brain for FakeBrain {
     fn appearance(&self) -> (LauncherSize, Look) {
         self.record(BrainCall::Appearance);
         appearance_of(&self.appearance.lock().unwrap_or_else(|p| p.into_inner()))
+    }
+
+    fn system_settings(&self) -> sill_core::session::SystemSettings {
+        *self.settings.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     fn window_failed(&self, why: &str) {

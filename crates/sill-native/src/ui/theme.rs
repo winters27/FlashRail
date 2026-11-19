@@ -15,6 +15,7 @@
 //! drawn in the accent's deepest step, at least 3:1 on a row and a selected row; and on both,
 //! the footer's words a step under a heading's ink.
 
+use gpui_kit::base::input::CursorBlink;
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::{hsla, App, Hsla};
 
@@ -236,10 +237,63 @@ pub fn apply(theme: sill_core::preferences::Theme, satoshi: bool, cx: &mut App) 
     });
 }
 
+/// The caret's blink as Windows has it: each phase of the blink time, stopping once the caret
+/// timeout has passed since the last keystroke; steady when Windows does not blink it.
+pub fn caret_blink(settings: sill_core::session::SystemSettings) -> CursorBlink {
+    match settings.caret_blink_ms {
+        None => CursorBlink::steady(),
+        Some(ms) => {
+            let blink = CursorBlink::blinking(std::time::Duration::from_millis(ms.into()));
+            match settings.caret_timeout_ms {
+                Some(timeout) => {
+                    blink.with_idle_timeout(std::time::Duration::from_millis(timeout.into()))
+                }
+                None => blink,
+            }
+        }
+    }
+}
+
+/// Writes the caret's blink into GPUI's theme, which every field reads.
+pub fn apply_caret(settings: sill_core::session::SystemSettings, cx: &mut App) {
+    let blink = caret_blink(settings);
+    Theme::update(cx, |current| {
+        if current.cursor_blink != blink {
+            current.cursor_blink = blink;
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use sill_core::preferences::Theme;
+
+    /// The caret blinks at Windows' blink time and stops at its timeout; a caret Windows
+    /// does not blink is steady.
+    #[test]
+    fn the_caret_blinks_as_windows_has_it() {
+        use sill_core::session::SystemSettings;
+        use std::time::Duration;
+        let windows = SystemSettings {
+            reduce_motion: false,
+            caret_blink_ms: Some(530),
+            caret_timeout_ms: Some(5_000),
+        };
+        let blink = caret_blink(windows);
+        assert_eq!(blink.interval(), Some(Duration::from_millis(530)));
+        assert_eq!(blink.idle_timeout(), Some(Duration::from_secs(5)));
+        let forever = caret_blink(SystemSettings {
+            caret_timeout_ms: None,
+            ..windows
+        });
+        assert_eq!(forever.idle_timeout(), None);
+        let steady = caret_blink(SystemSettings {
+            caret_blink_ms: None,
+            ..windows
+        });
+        assert!(steady.is_steady());
+    }
 
     /// `over` laid on `under` at its own opacity, as sRGB channels from 0 to 1.
     fn over(colour: Hsla, under: [f32; 3]) -> [f32; 3] {

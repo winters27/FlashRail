@@ -235,6 +235,7 @@ pub fn start(parts: Parts, cx: &mut App) {
     ui::guard::install(Box::new(caught));
     gpui_windows::set_end_session_fallback(end_session);
     ui::theme::apply(presenter.look.theme, satoshi, cx);
+    ui::theme::apply_caret(brain.system_settings(), cx);
     let opened = presenter.open(cx);
     match ui::tray_menu::Owner::new(send.clone()) {
         Ok(owner) => presenter.tray = Some(owner),
@@ -253,13 +254,16 @@ pub fn start(parts: Parts, cx: &mut App) {
 
 /// Follows the brain's changes for the launcher's view: new preferences give
 /// it its keys again, a new index its search again, an update's progress its
-/// pill.
+/// pill, new system settings the caret's blink and the popovers' motion.
 fn follow(events: Arc<ui::events::Events>, cx: &mut App) {
     cx.spawn(async move |cx: &mut AsyncApp| {
         ui::guard::polled("the brain's events", async move {
             while events.changed().await {
                 let changes = events.take();
                 cx.update(|cx| {
+                    if let Some(settings) = changes.system_settings {
+                        ui::theme::apply_caret(settings, cx);
+                    }
                     let Some(view) = ui::launcher::current(cx) else {
                         return;
                     };
@@ -272,6 +276,9 @@ fn follow(events: Arc<ui::events::Events>, cx: &mut App) {
                         }
                         if let Some(progress) = &changes.update {
                             view.set_update(progress, cx);
+                        }
+                        if let Some(settings) = changes.system_settings {
+                            view.set_reduce_motion(settings.reduce_motion);
                         }
                     });
                 });

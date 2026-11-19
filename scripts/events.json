@@ -24,6 +24,7 @@
     { "name": "sill://registry-updated", "type": "RegistryUpdated", "file": "crates/sill-core/src/lib.rs", "class": "change" },
     { "name": "sill://ui", "type": "ExtensionUi", "file": "crates/sill-core/src/host.rs", "class": "change" },
     { "name": "sill://status-changed", "type": "StatusChanged", "file": "crates/sill-core/src/status.rs", "class": "change" },
+    { "name": "sill://system-setting-changed", "type": "SystemSettingChanged", "file": "crates/sill-core/src/session.rs", "class": "change" },
     { "name": "sill://update-changed", "type": "UpdateChanged", "file": "crates/sill-core/src/update.rs", "class": "change" }
   ],
   "intents": [

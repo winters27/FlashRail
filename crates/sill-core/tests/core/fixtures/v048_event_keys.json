@@ -24,6 +24,7 @@
     "RegistryUpdated": { "kind": "number", "from": "src-tauri/src/lib.rs:271" },
     "ExtensionUi": { "kind": "tagged", "tag": "kind", "variants": { "render": ["session", "ops"], "showToast": ["session", "id", "title", "message", "style", "actions"], "updateToast": ["session", "id", "title", "message", "style", "actions"], "hideToast": ["session", "id"], "showHud": ["session", "text"], "setSearchText": ["session", "text"], "navigation": ["session", "depth", "pop"], "popToRoot": ["session"], "closeMainWindow": ["session"], "crashed": ["session", "reason"], "closed": ["session", "reason"] }, "from": "src-tauri/src/exthost/api.rs:26 UiEvent" },
     "StatusChanged": { "kind": "array", "items": ["id", "message", "section"], "from": "src-tauri/src/status.rs:40 Trouble" },
+    "SystemSettingChanged": { "kind": "object", "keys": ["reduceMotion", "caretBlinkMs", "caretTimeoutMs"], "from": "none: v0.4.8 sent no such event (its page asked the browser for reduced motion, and the browser drew the caret); the shape is the native app's own" },
     "UpdateChanged": { "kind": "tagged", "tag": "kind", "variants": { "available": ["version", "notes"], "downloading": ["version", "percent"], "ready": ["version"], "failed": ["why"], "unknown": [], "upToDate": [] }, "from": "src-tauri/src/update.rs:60 Progress" }
   }
 }

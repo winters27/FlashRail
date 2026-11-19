@@ -128,6 +128,8 @@ pub struct Core {
     pub expander: crate::snippets::expander::Expander,
     /// What each keyboard hook looked like the last time anybody asked whether it is alive.
     pub hook_watch: crate::hooks::Watch,
+    /// The system settings a launcher draws with, as last read.
+    pub system_settings: crate::session::Seen,
     /// The voice Windows has, started by the first thing it reads aloud.
     pub sapi: crate::tts::sapi::Sapi,
     /// Dictation's settings and the recording in progress.
@@ -306,6 +308,7 @@ impl Core {
             host,
             expander,
             hook_watch: crate::hooks::Watch::default(),
+            system_settings: crate::session::Seen::default(),
             sapi: crate::tts::sapi::Sapi::default(),
             dictation,
             updates: crate::update::Updates::default(),

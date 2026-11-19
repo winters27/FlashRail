@@ -298,6 +298,8 @@ pub struct LauncherView {
     gap: Option<Row>,
     /// The update pill, drawn where the status line is while it says nothing.
     update: Option<footer::UpdatePill>,
+    /// Windows asks for less motion: the popovers appear and go at once.
+    reduce_motion: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -333,6 +335,7 @@ impl LauncherView {
             },
         );
         let update = footer::update_pill(&brain.update_progress());
+        let reduce_motion = brain.system_settings().reduce_motion;
         let mut view = LauncherView {
             field,
             colours,
@@ -364,6 +367,7 @@ impl LauncherView {
             walked: None,
             gap: None,
             update,
+            reduce_motion,
             _subscriptions: vec![changed],
         };
         view.read_keys(cx);
@@ -461,6 +465,16 @@ impl LauncherView {
     pub fn set_update(&mut self, progress: &sill_core::update::Progress, cx: &mut Context<Self>) {
         self.update = footer::update_pill(progress);
         cx.notify();
+    }
+
+    /// Windows asked for less motion, or stopped asking.
+    pub fn set_reduce_motion(&mut self, reduce: bool) {
+        self.reduce_motion = reduce;
+    }
+
+    /// Whether the popovers move as they appear and go.
+    pub fn reduce_motion(&self) -> bool {
+        self.reduce_motion
     }
 
     /// The update pill pressed: what it does is the brain's; a failure goes on the status line.

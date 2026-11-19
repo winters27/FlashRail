@@ -50,3 +50,38 @@ fn watch() {
 
     assert!(!sill_core::session::watch(built.core, 0), "no window, nothing watched");
 }
+
+const WM_SETTINGCHANGE: u32 = 0x001A;
+
+/// A settings broadcast publishes the system settings only when they read differently
+/// from the last reading, which watching took.
+#[test]
+fn a_settings_broadcast_publishes_only_a_change() {
+    use sill_core::session::{SystemSettingChanged, SystemSettings};
+    use std::sync::{Arc, Mutex};
+
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let heard: Arc<Mutex<Vec<SystemSettings>>> = Arc::default();
+    let _listening = built.core.bus.subscribe::<SystemSettingChanged>({
+        let heard = heard.clone();
+        move |settings| heard.lock().unwrap().push(*settings)
+    });
+    let window = OwnWindow::open(200, 100);
+    assert!(sill_core::session::watch(built.core, window.hwnd));
+    let now = sill_core::session::read();
+    assert_eq!(built.core.system_settings.current(), Some(now), "watching reads them");
+
+    window.send(WM_SETTINGCHANGE, 0, 0);
+    assert!(heard.lock().unwrap().is_empty(), "a broadcast that changed nothing was published");
+
+    // As if the last reading had been taken with less motion asked for the other way.
+    let other = SystemSettings {
+        reduce_motion: !now.reduce_motion,
+        ..now
+    };
+    built.core.system_settings.changed(other);
+    window.send(WM_SETTINGCHANGE, 0, 0);
+    window.send(WM_SETTINGCHANGE, 0, 0);
+    assert_eq!(*heard.lock().unwrap(), [now], "the change was published once, as it reads now");
+}

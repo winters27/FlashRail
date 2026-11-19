@@ -16,6 +16,7 @@ use sill_core::bus::{Bus, Event, Subscription};
 use sill_core::commands::extension_updates::ExtensionUpdatesChanged;
 use sill_core::commands::settings::PreferencesChanged;
 use sill_core::commands::store::StoreInstall;
+use sill_core::session::SystemSettingChanged;
 use sill_core::update::UpdateChanged;
 use sill_core::RegistryUpdated;
 
@@ -49,6 +50,8 @@ pub struct Changes {
     pub store_install: Option<<StoreInstall as Event>::Payload>,
     /// The approval card waiting on the person: `Some(None)` means the last one went away.
     pub ai_asking: Option<Option<Asking>>,
+    /// Less motion asked for, or the caret's blink changed.
+    pub system_settings: Option<<SystemSettingChanged as Event>::Payload>,
 }
 
 impl Changes {
@@ -60,6 +63,7 @@ impl Changes {
             && self.extension_updates.is_none()
             && self.store_install.is_none()
             && self.ai_asking.is_none()
+            && self.system_settings.is_none()
     }
 }
 
@@ -71,19 +75,21 @@ pub struct Events {
     extension_updates: Slot<ExtensionUpdatesChanged>,
     store_install: Slot<StoreInstall>,
     ai_asking: Slot<AiAsking>,
+    system_settings: Slot<SystemSettingChanged>,
     wake: async_channel::Sender<()>,
     woken: async_channel::Receiver<()>,
     subscriptions: Mutex<Vec<Subscription>>,
 }
 
 /// The names of the events [`Events::subscribe`] listens to, as the brain publishes them.
-pub const SUBSCRIBED: [&str; 6] = [
+pub const SUBSCRIBED: [&str; 7] = [
     PreferencesChanged::NAME,
     RegistryUpdated::NAME,
     UpdateChanged::NAME,
     ExtensionUpdatesChanged::NAME,
     StoreInstall::NAME,
     AiAsking::NAME,
+    SystemSettingChanged::NAME,
 ];
 
 impl Events {
@@ -97,6 +103,7 @@ impl Events {
             extension_updates: Slot::default(),
             store_install: Slot::default(),
             ai_asking: Slot::default(),
+            system_settings: Slot::default(),
             wake,
             woken,
             subscriptions: Mutex::new(Vec::new()),
@@ -108,6 +115,7 @@ impl Events {
             follow::<ExtensionUpdatesChanged>(bus, &events, |e| &e.extension_updates),
             follow::<StoreInstall>(bus, &events, |e| &e.store_install),
             follow::<AiAsking>(bus, &events, |e| &e.ai_asking),
+            follow::<SystemSettingChanged>(bus, &events, |e| &e.system_settings),
         ];
         *events
             .subscriptions
@@ -135,6 +143,7 @@ impl Events {
             extension_updates: self.extension_updates.take(),
             store_install: self.store_install.take(),
             ai_asking: self.ai_asking.take(),
+            system_settings: self.system_settings.take(),
         }
     }
 
@@ -185,6 +194,28 @@ mod tests {
         let events = Events::subscribe(&bus);
         bus.publish::<AiAsking>(None);
         assert_eq!(events.take().ai_asking, Some(None));
+    }
+
+    /// The seven events each reach their own slot, and the system settings are the seventh.
+    #[test]
+    fn each_of_the_seven_reaches_its_own_slot() {
+        use sill_core::session::SystemSettings;
+        let bus = Bus::new();
+        let events = Events::subscribe(&bus);
+        let settings = SystemSettings {
+            reduce_motion: true,
+            caret_blink_ms: None,
+            caret_timeout_ms: Some(5_000),
+        };
+        bus.publish::<SystemSettingChanged>(settings);
+        assert!(events.pending(), "the settings woke the launcher");
+        let changes = events.take();
+        assert_eq!(changes.system_settings, Some(settings));
+        assert!(changes.registry.is_none() && changes.update.is_none());
+        assert_eq!(SUBSCRIBED.len(), 7);
+        assert_eq!(bus.subscribers::<SystemSettingChanged>(), 1);
+        events.unsubscribe();
+        assert_eq!(bus.subscribers::<SystemSettingChanged>(), 0);
     }
 
     /// Unsubscribing stops the slots being written and ends the wait.
