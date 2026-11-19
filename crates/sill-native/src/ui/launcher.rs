@@ -102,6 +102,9 @@ pub const CONTROL_HEIGHT: f32 = 30.0;
 pub const CONTROL_RADIUS: f32 = 8.0;
 pub const CONTROL_INSET: f32 = 8.0;
 pub const MENU_MARK: f32 = 20.0;
+/// The update pill's inset and corners.
+pub const PILL_INSET: f32 = 12.0;
+pub const PILL_RADIUS: f32 = 12.0;
 /// The rule between the footer's two segments.
 pub const SPLIT_HEIGHT: f32 = 16.0;
 /// The Sill menu: its width, its inset from the window's edge and above the footer, its
@@ -216,6 +219,14 @@ pub struct RowColours {
     pub meta: Hsla,
     /// The footer's words, a step under `meta`.
     pub footer: Hsla,
+    /// The update pill: its words, its face and its face under the pointer, its rim, the
+    /// light along its top and the shade along its foot.
+    pub info: Hsla,
+    pub info_fill: Hsla,
+    pub info_fill_strong: Hsla,
+    pub info_rim: Hsla,
+    pub info_top: Hsla,
+    pub info_foot: Hsla,
     /// A lettered tile, and its letter.
     pub tile: Hsla,
     pub tile_text: Hsla,
@@ -285,6 +296,8 @@ pub struct LauncherView {
     walked: history::Walked,
     /// The row standing in for files that cannot be searched, asked again at every summon.
     gap: Option<Row>,
+    /// The update pill, drawn where the status line is while it says nothing.
+    update: Option<footer::UpdatePill>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -319,6 +332,7 @@ impl LauncherView {
                 })
             },
         );
+        let update = footer::update_pill(&brain.update_progress());
         let mut view = LauncherView {
             field,
             colours,
@@ -349,6 +363,7 @@ impl LauncherView {
             past: Vec::new(),
             walked: None,
             gap: None,
+            update,
             _subscriptions: vec![changed],
         };
         view.read_keys(cx);
@@ -435,6 +450,81 @@ impl LauncherView {
     /// The status line's words.
     pub fn status(&self) -> &str {
         &self.status
+    }
+
+    /// The update pill as it is drawn while the status line says nothing.
+    pub fn update_pill_shown(&self) -> Option<&footer::UpdatePill> {
+        self.update.as_ref().filter(|_| self.status.is_empty())
+    }
+
+    /// Where an update stands changed.
+    pub fn set_update(&mut self, progress: &sill_core::update::Progress, cx: &mut Context<Self>) {
+        self.update = footer::update_pill(progress);
+        cx.notify();
+    }
+
+    /// The update pill pressed: what it does is the brain's; a failure goes on the status line.
+    pub fn press_update(&mut self, cx: &mut Context<Self>) {
+        let Some(press) = self.update.as_ref().and_then(|pill| pill.press) else {
+            return;
+        };
+        let answer = self.brain.start_update(press);
+        cx.spawn(async move |view, cx| {
+            polled("the update's press", async move {
+                if let Err(why) = answer.await {
+                    let _ = view.update(cx, |view, cx| {
+                        view.status = footer::update_failed(press, &why);
+                        cx.notify();
+                    });
+                }
+            })
+            .await
+        })
+        .detach();
+    }
+
+    /// The update pill: lit glass in the info colour, pressable only when it offers something.
+    fn update_pill(
+        &self,
+        pill: footer::UpdatePill,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        let colours = self.colours;
+        let face = div()
+            .flex_none()
+            .h(px(CONTROL_HEIGHT))
+            .px(px(PILL_INSET))
+            .flex()
+            .items_center()
+            .rounded(px(PILL_RADIUS))
+            .bg(colours.info_fill)
+            .shadow(vec![
+                edge(colours.info_top, 0., 1.),
+                edge(colours.info_foot, 0., -1.),
+                BoxShadow {
+                    color: colours.info_rim,
+                    offset: point(px(0.), px(0.)),
+                    blur_radius: px(0.),
+                    spread_radius: px(1.),
+                    inset: true,
+                },
+            ])
+            .text_color(colours.info)
+            .whitespace_nowrap()
+            .child(pill.words);
+        if pill.press.is_none() {
+            return face.into_any_element();
+        }
+        face.id("update-pill")
+            .cursor_pointer()
+            .hover(|style| style.bg(colours.info_fill_strong).text_color(colours.text))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|view, _: &MouseDownEvent, _, cx| {
+                    guard("a press on the update pill", || view.press_update(cx))
+                }),
+            )
+            .into_any_element()
     }
 
     /// The Sill menu's selected entry, while it is open.
@@ -1887,6 +1977,11 @@ impl LauncherView {
                 .text_ellipsis()
                 .child(self.status.clone())
         });
+        // The status line beats the pill; the pill comes back when the status clears.
+        let pill = self
+            .update_pill_shown()
+            .cloned()
+            .map(|pill| self.update_pill(pill, cx));
         let open_row = self.segment(
             "footer-open",
             "Open",
@@ -1929,7 +2024,8 @@ impl LauncherView {
                     .items_center()
                     .gap(px(CHIN_INSET))
                     .child(button)
-                    .children(status),
+                    .children(status)
+                    .children(pill),
             )
             .child(
                 div()

@@ -121,3 +121,49 @@ fn the_sill_menu_takes_its_keys_and_runs_its_entry(cx: &mut TestAppContext) {
         "Escape with the menu open closed the launcher"
     );
 }
+
+#[gpui::test]
+fn the_update_pill_gives_way_to_the_status_line_and_its_press_failing_says_why(
+    cx: &mut TestAppContext,
+) {
+    use sill_core::launcher::footer::UpdatePress;
+    use sill_core::update::Progress;
+    let brain = std::sync::Arc::new(FakeBrain::new());
+    brain.set_update(Progress::Available {
+        version: "0.5.0".into(),
+        notes: None,
+    });
+    brain.set_rows(vec![row("app", "Firefox", "", "Application")]);
+    let mut launcher = open_over(cx, brain.clone());
+    let shown = |launcher: &mut Launcher| {
+        launcher.view.read_with(launcher.cx, |view, _| {
+            view.update_pill_shown().map(|pill| pill.words.clone())
+        })
+    };
+    assert_eq!(shown(&mut launcher).as_deref(), Some("Update to 0.5.0"));
+    let view = launcher.view.clone();
+    launcher
+        .cx
+        .update(|_, cx| view.update(cx, |view, cx| view.press_update(cx)));
+    launcher.cx.run_until_parked();
+    assert!(brain
+        .calls()
+        .contains(&BrainCall::StartUpdate(UpdatePress::Install)));
+    assert_eq!(
+        status(&mut launcher),
+        "the update could not be installed: offline"
+    );
+    assert_eq!(shown(&mut launcher), None, "the status line beats the pill");
+    summoned_again(&mut launcher);
+    assert_eq!(
+        shown(&mut launcher).as_deref(),
+        Some("Update to 0.5.0"),
+        "the pill returns when the status clears"
+    );
+    launcher.cx.update(|_, cx| {
+        view.update(cx, |view, cx| {
+            view.set_update(&Progress::UpToDate, cx);
+        })
+    });
+    assert_eq!(shown(&mut launcher), None, "nothing newer, nothing said");
+}

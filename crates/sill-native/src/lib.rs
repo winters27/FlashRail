@@ -252,7 +252,8 @@ pub fn start(parts: Parts, cx: &mut App) {
 }
 
 /// Follows the brain's changes for the launcher's view: new preferences give
-/// it its keys again, a new index its search again.
+/// it its keys again, a new index its search again, an update's progress its
+/// pill.
 fn follow(events: Arc<ui::events::Events>, cx: &mut App) {
     cx.spawn(async move |cx: &mut AsyncApp| {
         ui::guard::polled("the brain's events", async move {
@@ -268,6 +269,9 @@ fn follow(events: Arc<ui::events::Events>, cx: &mut App) {
                         }
                         if changes.registry.is_some() {
                             view.index_changed(cx);
+                        }
+                        if let Some(progress) = &changes.update {
+                            view.set_update(progress, cx);
                         }
                     });
                 });

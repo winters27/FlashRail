@@ -136,6 +136,14 @@ pub fn row_colours(theme: sill_core::preferences::Theme) -> RowColours {
         matched: matched(light),
         meta: text_muted(light),
         footer: text_footer(light),
+        // v0.4.8's `--info` family on every theme: `--accent-blue` (#6b9dff), its face at 13 %
+        // and 22 %, `--info-lit`'s rim, catch and shade. Its outer bloom is left out (no glows).
+        info: gpui_kit::rgb(0x6b9dff).into(),
+        info_fill: gpui_kit::rgba(0x6b9dff21).into(),
+        info_fill_strong: gpui_kit::rgba(0x6b9dff38).into(),
+        info_rim: gpui_kit::rgba(0x6b9dff38).into(),
+        info_top: white(0.18),
+        info_foot: black(0.35),
         tile: tile_fill(light),
         tile_text: text_secondary(light),
         hover: ink(light, 0.04),

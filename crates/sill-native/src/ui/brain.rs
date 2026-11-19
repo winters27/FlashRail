@@ -90,6 +90,14 @@ pub trait Brain: Send + Sync + 'static {
     /// The row standing in for files that cannot be searched now, or none when they can or
     /// file search is off.
     fn file_search_gap(&self) -> Answer<Option<Row>>;
+    /// Where an update to Sill stands now.
+    fn update_progress(&self) -> sill_core::update::Progress;
+    /// The update pill pressed: the newer Sill fetched and installed, or Sill restarted into
+    /// the one already installed.
+    fn start_update(
+        &self,
+        press: sill_core::launcher::footer::UpdatePress,
+    ) -> Answer<Result<(), String>>;
     /// Enter on `row`, chosen with `query` in the field: what the row's kind
     /// does, the launcher put away when what opened is finished with it.
     /// Answers what it said it did and what the launcher does next.
@@ -303,6 +311,33 @@ impl Brain for CoreBrain {
         })
     }
 
+    fn update_progress(&self) -> sill_core::update::Progress {
+        sill_core::commands::update::update_state(self.0).progress
+    }
+
+    fn start_update(
+        &self,
+        press: sill_core::launcher::footer::UpdatePress,
+    ) -> Answer<Result<(), String>> {
+        use sill_core::launcher::footer::UpdatePress;
+        let core = self.0;
+        match press {
+            UpdatePress::Restart => {
+                sill_core::commands::update::restart_for_update(core);
+                Box::pin(std::future::ready(Ok(())))
+            }
+            UpdatePress::Install => {
+                let work = core.run(sill_core::commands::update::install_update());
+                Box::pin(async move {
+                    work.await
+                        .ok()
+                        .flatten()
+                        .unwrap_or(Err(STOPPING.to_string()))
+                })
+            }
+        }
+    }
+
     fn open(&self, row: Row, query: String) -> Answer<Result<Opened, String>> {
         let core = self.0;
         let work = core.run(sill_core::launcher::enter::open(core, row, query));
@@ -491,6 +526,8 @@ pub enum BrainCall {
     Elsewhere(String),
     Offers(String),
     FileSearchGap,
+    UpdateProgress,
+    StartUpdate(sill_core::launcher::footer::UpdatePress),
     Open(String, String),
     Keys,
     Icon(String),
@@ -519,6 +556,7 @@ pub struct FakeBrain {
     found: Mutex<Result<Vec<Row>, String>>,
     offered: Mutex<Vec<Row>>,
     gap: Mutex<Option<Row>>,
+    update: Mutex<sill_core::update::Progress>,
     icons: Mutex<std::collections::HashMap<String, Result<Option<Vec<u8>>, String>>>,
     building: Mutex<bool>,
     opened: Mutex<Option<Result<Opened, String>>>,
@@ -541,6 +579,7 @@ impl Default for FakeBrain {
             found: Mutex::new(Ok(Vec::new())),
             offered: Mutex::new(Vec::new()),
             gap: Mutex::new(None),
+            update: Mutex::new(sill_core::update::Progress::Unknown),
             icons: Mutex::new(std::collections::HashMap::new()),
             building: Mutex::new(false),
             opened: Mutex::new(None),
@@ -590,6 +629,11 @@ impl FakeBrain {
         *self.found.lock().unwrap_or_else(|p| p.into_inner()) = found;
         *self.offered.lock().unwrap_or_else(|p| p.into_inner()) = offered;
         *self.gap.lock().unwrap_or_else(|p| p.into_inner()) = gap;
+    }
+
+    /// Where an update stands, as `update_progress` answers from now on.
+    pub fn set_update(&self, progress: sill_core::update::Progress) {
+        *self.update.lock().unwrap_or_else(|p| p.into_inner()) = progress;
     }
 
     /// The actions every row has from now on, and what running one says and leaves to undo.
@@ -737,6 +781,22 @@ impl Brain for FakeBrain {
         self.record(BrainCall::FileSearchGap);
         let gap = self.gap.lock().unwrap_or_else(|p| p.into_inner()).clone();
         Box::pin(std::future::ready(gap))
+    }
+
+    fn update_progress(&self) -> sill_core::update::Progress {
+        self.record(BrainCall::UpdateProgress);
+        self.update
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    fn start_update(
+        &self,
+        press: sill_core::launcher::footer::UpdatePress,
+    ) -> Answer<Result<(), String>> {
+        self.record(BrainCall::StartUpdate(press));
+        Box::pin(std::future::ready(Err("offline".to_string())))
     }
 
     fn open(&self, row: Row, query: String) -> Answer<Result<Opened, String>> {

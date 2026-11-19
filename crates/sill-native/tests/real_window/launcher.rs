@@ -362,6 +362,16 @@ impl Brain for Counting {
     fn file_search_gap(&self) -> Answer<Option<Row>> {
         Box::pin(std::future::ready(None))
     }
+    // No update pill, and nothing a case does reaches the network or restarts.
+    fn update_progress(&self) -> sill_core::update::Progress {
+        sill_core::update::Progress::Unknown
+    }
+    fn start_update(
+        &self,
+        _press: sill_core::launcher::footer::UpdatePress,
+    ) -> Answer<Result<(), String>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
     fn open(&self, row: Row, query: String) -> Answer<Result<Opened, String>> {
         self.opened
             .lock()

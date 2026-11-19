@@ -14,6 +14,55 @@ pub fn search_failed(why: &str) -> String {
     format!("search failed: {why}")
 }
 
+/// What pressing the update pill does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UpdatePress {
+    /// Fetches and installs the newer Sill.
+    Install,
+    /// Closes Sill and starts the one already installed.
+    Restart,
+}
+
+/// The update pill on the footer's left, when no status line takes its place: its words, and
+/// what pressing it does (`None` for words only).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpdatePill {
+    pub words: String,
+    pub press: Option<UpdatePress>,
+}
+
+/// The pill for `progress`: a button for an update to fetch or one fetched, words while it
+/// arrives, nothing when there is nothing newer or nothing is known.
+pub fn update_pill(progress: &crate::update::Progress) -> Option<UpdatePill> {
+    use crate::update::Progress;
+    let pill = |words: String, press| Some(UpdatePill { words, press });
+    match progress {
+        Progress::Available { version, .. } => {
+            pill(format!("Update to {version}"), Some(UpdatePress::Install))
+        }
+        Progress::Downloading {
+            version,
+            percent: None,
+        } => pill(format!("Updating to {version}"), None),
+        Progress::Downloading {
+            version,
+            percent: Some(percent),
+        } => pill(format!("Updating to {version}, {percent}%"), None),
+        Progress::Ready { version } => {
+            pill(format!("Restart for {version}"), Some(UpdatePress::Restart))
+        }
+        Progress::Unknown | Progress::UpToDate | Progress::Failed { .. } => None,
+    }
+}
+
+/// What the status line says when pressing the update pill failed.
+pub fn update_failed(press: UpdatePress, why: &str) -> String {
+    match press {
+        UpdatePress::Install => format!("the update could not be installed: {why}"),
+        UpdatePress::Restart => format!("Could not restart for the update: {why}"),
+    }
+}
+
 /// What the status line says when the search outside the index failed.
 pub fn file_search_failed(why: &str) -> String {
     format!("file search failed: {why}")
@@ -233,6 +282,65 @@ pub fn standing(query: &str, building: bool) -> (String, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// v0.4.8's `Footer.svelte.test.ts` cases for the pill, as words and presses.
+    #[test]
+    fn the_update_pill_offers_what_can_be_done_and_says_nothing_when_nothing_is_newer() {
+        use crate::update::Progress;
+        let pill = |progress: Progress| update_pill(&progress);
+        // Draws the button an available update carries, and no sentence beside it.
+        assert_eq!(
+            pill(Progress::Available {
+                version: "0.5.0".into(),
+                notes: Some("notes".into())
+            }),
+            Some(UpdatePill {
+                words: "Update to 0.5.0".into(),
+                press: Some(UpdatePress::Install)
+            })
+        );
+        // Offers a restart once it is downloaded.
+        assert_eq!(
+            pill(Progress::Ready {
+                version: "0.5.0".into()
+            }),
+            Some(UpdatePill {
+                words: "Restart for 0.5.0".into(),
+                press: Some(UpdatePress::Restart)
+            })
+        );
+        // Shows the download moving with no button on it.
+        assert_eq!(
+            pill(Progress::Downloading {
+                version: "0.5.0".into(),
+                percent: Some(40)
+            }),
+            Some(UpdatePill {
+                words: "Updating to 0.5.0, 40%".into(),
+                press: None
+            })
+        );
+        assert_eq!(
+            pill(Progress::Downloading {
+                version: "0.5.0".into(),
+                percent: None
+            })
+            .map(|p| p.words),
+            Some("Updating to 0.5.0".into())
+        );
+        // Says nothing at all when there is nothing newer.
+        assert_eq!(pill(Progress::Unknown), None);
+        assert_eq!(pill(Progress::UpToDate), None);
+        assert_eq!(pill(Progress::Failed { why: "x".into() }), None);
+        assert_eq!(
+            update_failed(UpdatePress::Install, "offline"),
+            "the update could not be installed: offline"
+        );
+        assert_eq!(
+            update_failed(UpdatePress::Restart, "busy"),
+            "Could not restart for the update: busy"
+        );
+    }
 
     #[test]
     fn a_successful_search_clears_only_a_searchs_failure() {
