@@ -90,6 +90,8 @@ pub struct Core {
     pub fresh_zones: crate::state::Fresh<Arc<Vec<crate::zones::Zone>>>,
     /// The installed fonts, read the first time `font` is typed.
     pub fresh_fonts: crate::state::Fresh<Arc<Vec<String>>>,
+    /// The last weather reading, handed back while it is recent.
+    pub forecast: crate::weather::Forecast,
     /// Which installed extensions the store has newer versions of, and what is being done about it.
     pub extension_updates: crate::store::updates::ExtensionUpdates,
     /// Whether this is the first run here, and whether the summon key has been asked for yet.
@@ -263,6 +265,7 @@ impl Core {
             fresh_traces: crate::state::Fresh::new(crate::files::RECENT_FRESH_FOR),
             fresh_zones: crate::state::Fresh::new(crate::zones::FRESH_FOR),
             fresh_fonts: crate::state::Fresh::new(crate::fonts::FRESH_FOR),
+            forecast: crate::weather::Forecast::default(),
             extension_updates: crate::store::updates::ExtensionUpdates::default(),
             first_run,
             catalog: crate::state::CatalogState {

@@ -1,10 +1,9 @@
 //! Everything the launcher can do to itself or to the machine.
 
 
-use tauri::{AppHandle, Manager, State};
-
+use crate::core::Core;
 use crate::registry::Frecency;
-use crate::state::{data_dir, RegistryState};
+use crate::state::data_dir;
 use crate::{log, summon};
 
 /// Rescans every enabled source.
@@ -12,9 +11,8 @@ use crate::{log, summon};
 /// Returns as soon as the scan is queued rather than waiting for it: the
 /// launcher keeps answering from the old index and re-queries when
 /// `sill://registry-updated` lands.
-#[tauri::command]
-pub(crate) fn rebuild_index(app: AppHandle) {
-    crate::reload_index(crate::core::of(&app));
+pub fn rebuild_index(core: &'static Core) {
+    crate::reload_index(core);
 }
 
 /// Summons the launcher, optionally with something to run on arrival.
@@ -23,32 +21,28 @@ pub(crate) fn rebuild_index(app: AppHandle) {
 /// is an intent expressed from outside the launcher. The command is a thin
 /// adapter over `summon::show_with`; which screen "clipboard" means is the
 /// page's business, not Rust's.
-#[tauri::command]
-pub(crate) fn summon_with(app: AppHandle, command: Option<String>) {
-    summon::show_with(crate::core::of(&app), command);
+pub fn summon_with(core: &'static Core, command: Option<String>) {
+    summon::show_with(core, command);
 }
 
 /// Opens the log in whatever reads a text file.
-#[tauri::command]
-pub(crate) fn open_log(app: AppHandle) -> Result<(), String> {
+pub fn open_log(core: &'static Core) -> Result<(), String> {
     let path = log::path().ok_or_else(|| "The log has not been opened".to_string())?;
 
-    crate::reach::open(crate::core::of(&app), &path.to_string_lossy(), None)
+    crate::reach::open(core, &path.to_string_lossy(), None)
 }
 
 /// Reveals the folder holding preferences, the index cache and the log.
-#[tauri::command]
-pub(crate) fn open_data_folder(app: AppHandle) -> Result<(), String> {
-    let dir = data_dir(crate::core::of(&app));
+pub fn open_data_folder(core: &'static Core) -> Result<(), String> {
+    let dir = data_dir(core);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
 
-    crate::reach::open(crate::core::of(&app), &dir.to_string_lossy(), None)
+    crate::reach::open(core, &dir.to_string_lossy(), None)
 }
 
 /// Forgets which entries have been launched, so ranking starts over.
-#[tauri::command]
-pub(crate) async fn clear_usage_history(registry: State<'_, RegistryState>) -> Result<(), String> {
-    let (path, text) = registry.record(|ranking| {
+pub async fn clear_usage_history(core: &'static Core) -> Result<(), String> {
+    let (path, text) = core.registry.record(|ranking| {
         ranking.frecency = Frecency::default();
         ranking.path.clone()
     });
@@ -62,34 +56,27 @@ pub(crate) async fn clear_usage_history(registry: State<'_, RegistryState>) -> R
 /// Requested lazily per row rather than resolved for the whole index: a
 /// machine has hundreds of Start Menu entries and only a handful are ever on
 /// screen. Results are cached, misses included.
-#[tauri::command]
-pub(crate) async fn app_icon(app: AppHandle, path: String) -> Result<Option<String>, String> {
+pub async fn app_icon(core: &'static Core, path: String) -> Result<Option<String>, String> {
     // Nothing here fails; the `Result` is the shape the window already reads.
-    Ok(crate::core::of(&app).icons.data_uri(&path))
+    Ok(core.icons.data_uri(&path))
 }
 
 /// Closes Sill entirely.
 ///
 /// A launcher is normally dismissed rather than quit, so this is deliberately
 /// only reachable from the menu: there is no accidental path to it.
-#[tauri::command]
-pub(crate) fn quit_app(app: AppHandle) {
-    app.exit(0);
+pub fn quit_app(core: &'static Core) {
+    core.shell.exit(0);
 }
 
 /// Puts the launcher away. Bound to Escape in the UI.
-#[tauri::command]
-pub(crate) fn dismiss(window: tauri::WebviewWindow) {
-    summon::dismiss(
-        crate::core::of(window.app_handle()),
-        crate::presenter::Dismiss::Restore,
-    );
+pub fn dismiss(core: &'static Core) {
+    summon::dismiss(core, crate::presenter::Dismiss::Restore);
 }
 
 /// Puts the picking overlay over every screen.
-#[tauri::command]
-pub(crate) async fn begin_capture(app: AppHandle) -> Result<(), String> {
-    put_overlay_up(crate::core::of(&app)).await
+pub async fn begin_capture(core: &'static Core) -> Result<(), String> {
+    put_overlay_up(core).await
 }
 
 /// Freezes the screen and asks for the picking overlay over it.
@@ -181,9 +168,8 @@ pub fn overlay_shown(core: &'static crate::core::Core, took_focus: bool) {
 /// while somebody is choosing.
 ///
 /// The overlay itself is left out, or it would be the answer everywhere.
-#[tauri::command]
-pub(crate) async fn capture_targets(app: AppHandle) -> Result<Vec<CaptureTarget>, String> {
-    Ok(capture_targets_of(crate::core::of(&app), crate::windowing::list()))
+pub async fn capture_targets(core: &'static Core) -> Result<Vec<CaptureTarget>, String> {
+    Ok(capture_targets_of(core, crate::windowing::list()))
 }
 
 /// The windows of `listed` a capture can offer: not minimised, and none of Sill's own.
@@ -302,9 +288,7 @@ pub fn cancel_overlay(core: &'static crate::core::Core) {
 }
 
 /// Copies one window, whole, even where something is sitting on top of it.
-#[tauri::command]
-pub(crate) async fn capture_window(app: AppHandle, id: isize) -> Result<String, String> {
-    let core = crate::core::of(&app);
+pub async fn capture_window(core: &'static Core, id: isize) -> Result<String, String> {
     take_overlay_down(core).await;
 
     // Read again rather than trusting what the overlay was told: a handle can
@@ -341,9 +325,7 @@ pub(crate) async fn capture_window(app: AppHandle, id: isize) -> Result<String, 
 }
 
 /// Copies one whole display.
-#[tauri::command]
-pub(crate) async fn capture_display(app: AppHandle, index: usize) -> Result<String, String> {
-    let core = crate::core::of(&app);
+pub async fn capture_display(core: &'static Core, index: usize) -> Result<String, String> {
     take_overlay_down(core).await;
 
     let screen = crate::windowing::monitors()
@@ -367,9 +349,8 @@ pub(crate) async fn capture_display(app: AppHandle, index: usize) -> Result<Stri
 }
 
 /// Takes the overlay away without capturing anything.
-#[tauri::command]
-pub(crate) async fn cancel_capture(app: AppHandle) -> Result<(), String> {
-    cancel_overlay(crate::core::of(&app));
+pub async fn cancel_capture(core: &'static Core) -> Result<(), String> {
+    cancel_overlay(core);
     Ok(())
 }
 
@@ -421,9 +402,8 @@ pub fn forget_choice(core: &'static crate::core::Core) {
 }
 
 /// Which purpose the overlay is up for right now.
-#[tauri::command]
-pub(crate) fn capture_purpose(app: AppHandle) -> Purpose {
-    overlay_purpose(crate::core::of(&app))
+pub fn capture_purpose(core: &'static Core) -> Purpose {
+    overlay_purpose(core)
 }
 
 /// Which purpose the overlay is up for right now. Copying, unless somebody
@@ -438,16 +418,15 @@ pub fn overlay_purpose(core: &'static crate::core::Core) -> Purpose {
 }
 
 /// The overlay handing a rectangle back to whoever asked for one.
-#[tauri::command]
-pub(crate) async fn chose_area(
-    app: AppHandle,
+pub async fn chose_area(
+    core: &'static Core,
     left: i32,
     top: i32,
     width: i32,
     height: i32,
 ) -> Result<(), String> {
     hand_back(
-        crate::core::of(&app),
+        core,
         Region {
             left,
             top,
@@ -563,15 +542,13 @@ mod choosing {
 /// The overlay is off the screen before anything is read
 /// (`take_overlay_down`): it is a window like any other and would otherwise
 /// be in its own picture, dimming included.
-#[tauri::command]
-pub(crate) async fn capture_area(
-    app: AppHandle,
+pub async fn capture_area(
+    core: &'static Core,
     left: i32,
     top: i32,
     width: i32,
     height: i32,
 ) -> Result<String, String> {
-    let core = crate::core::of(&app);
     let frozen = forget_frozen(core);
     take_overlay_down(core).await;
 
@@ -599,9 +576,8 @@ pub(crate) async fn capture_area(
 }
 
 /// Copies the whole of every screen at once.
-#[tauri::command]
-pub(crate) async fn capture_screen(app: AppHandle) -> Result<String, String> {
-    copy_every_screen(crate::core::of(&app)).await
+pub async fn capture_screen(core: &'static Core) -> Result<String, String> {
+    copy_every_screen(core).await
 }
 
 /// Copies the whole of every screen at once, and says how big the picture was.
@@ -727,9 +703,8 @@ pub struct Pinning(pub std::sync::Mutex<Option<Pinned>>);
 const PIN_SCALE: std::ops::RangeInclusive<f64> = 0.25..=2.0;
 
 /// Leaves a picture floating over everything until it is closed.
-#[tauri::command]
-pub(crate) async fn pin_shot(app: AppHandle, png: String) -> Result<(), String> {
-    pin(crate::core::of(&app), &png)
+pub async fn pin_shot(core: &'static Core, png: String) -> Result<(), String> {
+    pin(core, &png)
 }
 
 /// Holds a picture for the pin window and asks for it.
@@ -826,11 +801,10 @@ fn forget_pin(core: &'static crate::core::Core) {
 }
 
 /// The picture the pin window should be showing, as a data URI.
-#[tauri::command]
-pub(crate) async fn pin_image(app: AppHandle) -> Result<Option<String>, String> {
+pub async fn pin_image(core: &'static Core) -> Result<Option<String>, String> {
     use base64::Engine;
 
-    let held = crate::core::of(&app)
+    let held = core
         .pinning
         .0
         .lock()
@@ -845,18 +819,16 @@ pub(crate) async fn pin_image(app: AppHandle) -> Result<Option<String>, String> 
 }
 
 /// Scales the pinned picture, and the window with it.
-#[tauri::command]
-pub(crate) async fn scale_pin(app: AppHandle, scale: f64) -> Result<f64, String> {
+pub async fn scale_pin(core: &'static Core, scale: f64) -> Result<f64, String> {
     // Answered rather than assumed, so the page draws at the scale that was
     // actually applied instead of the one it asked for and was refused. The
     // window's size for it is whatever draws the pin's to apply.
-    fit_pin(crate::core::of(&app), scale).map(|fit| fit.scale)
+    fit_pin(core, scale).map(|fit| fit.scale)
 }
 
 /// Takes the pin off the screen and gives its picture back.
-#[tauri::command]
-pub(crate) async fn close_pin(app: AppHandle) -> Result<(), String> {
-    unpin(crate::core::of(&app));
+pub async fn close_pin(core: &'static Core) -> Result<(), String> {
+    unpin(core);
     Ok(())
 }
 
@@ -873,9 +845,8 @@ pub fn unpin(core: &'static crate::core::Core) {
 ///
 /// The one place that knows, shared with the key bindings, so two ways of
 /// saying "the last picture" cannot mean two different pictures.
-#[tauri::command]
-pub(crate) async fn last_image_entry(app: AppHandle) -> Result<Option<i64>, String> {
-    match crate::bindings::last_image(crate::core::of(&app)) {
+pub async fn last_image_entry(core: &'static Core) -> Result<Option<i64>, String> {
+    match crate::bindings::last_image(core) {
         Ok(object) => Ok(object.id.parse().ok()),
         // Nothing copied yet is an ordinary state, not a failure.
         Err(_) => Ok(None),
@@ -883,9 +854,8 @@ pub(crate) async fn last_image_entry(app: AppHandle) -> Result<Option<i64>, Stri
 }
 
 /// Opens the markup window on a picture from the clipboard history.
-#[tauri::command]
-pub(crate) async fn open_markup(app: AppHandle, entry: i64) -> Result<(), String> {
-    mark_up(crate::core::of(&app), entry)
+pub async fn open_markup(core: &'static Core, entry: i64) -> Result<(), String> {
+    mark_up(core, entry)
 }
 
 /// Puts a picture from the clipboard history in the markup window.
@@ -931,11 +901,10 @@ pub fn mark_up(core: &'static crate::core::Core, entry: i64) -> Result<(), Strin
 ///
 /// A data URI rather than bytes: it goes straight into an `img`, and the
 /// alternative is the window decoding a byte array it was handed over IPC.
-#[tauri::command]
-pub(crate) async fn markup_image(app: AppHandle) -> Result<Option<String>, String> {
+pub async fn markup_image(core: &'static Core) -> Result<Option<String>, String> {
     use base64::Engine;
 
-    let held = crate::core::of(&app)
+    let held = core
         .marking
         .0
         .lock()
@@ -977,13 +946,12 @@ fn png_bytes(png: &str) -> Result<Vec<u8>, String> {
 /// The clipboard is not touched and the window stays open. Saving and copying
 /// are two intents rather than two names for one, and a save that closed the
 /// editor would cost the marks to anybody who wanted both.
-#[tauri::command]
-pub(crate) async fn save_markup(app: AppHandle, png: String) -> Result<Option<String>, String> {
+pub async fn save_markup(core: &'static Core, png: String) -> Result<Option<String>, String> {
     // Decoded before the dialog, so a picture that cannot be read says so
     // rather than after somebody has chosen where to put it.
     let bytes = png_bytes(&png)?;
 
-    let chosen = crate::core::of(&app)
+    let chosen = core
         .shell
         .dialog(crate::presenter::DialogRequest::save_file(
             "Save screenshot",
@@ -1018,17 +986,12 @@ pub(crate) async fn save_markup(app: AppHandle, png: String) -> Result<Option<St
 /// Private mode is asked the same way a capture asks. Refusing to photograph
 /// the screen while still being willing to publish a photograph of it would be
 /// a gap in the same promise.
-#[tauri::command]
-pub(crate) async fn upload_markup(app: AppHandle, png: String) -> Result<String, String> {
+pub async fn upload_markup(core: &'static Core, png: String) -> Result<String, String> {
     use crate::upload::Target;
 
-    crate::privacy::allow(&crate::core::of(&app).privacy)?;
+    crate::privacy::allow(&core.privacy)?;
 
-    let settings = {
-        let prefs = app.state::<crate::state::PrefsState>();
-        let held = prefs.inner.lock().await;
-        held.screenshot.upload.clone()
-    };
+    let settings = core.prefs.inner.lock().await.screenshot.upload.clone();
 
     let target = crate::upload::target(&settings).map_err(|why| why.reason().to_string())?;
     let bytes = png_bytes(&png)?;
@@ -1106,19 +1069,15 @@ pub(crate) async fn upload_markup(app: AppHandle, png: String) -> Result<String,
     let link = crate::upload::link_in(&body, &json_path)?;
 
     // The link is the whole point, so it goes where a link is used from.
-    {
-        let board = &crate::core::of(&app).platform;
-        crate::selection::traced("copy link", || board.set_clipboard_text(&link))
-            .map_err(|err| format!("could not copy the link: {err}"))?;
-    }
+    crate::selection::traced("copy link", || core.platform.set_clipboard_text(&link))
+        .map_err(|err| format!("could not copy the link: {err}"))?;
 
     Ok(link)
 }
 
 /// Takes the marked-up picture back, and puts it on the clipboard.
-#[tauri::command]
-pub(crate) async fn finish_markup(app: AppHandle, png: String) -> Result<String, String> {
-    finish_marking(crate::core::of(&app), &png)
+pub async fn finish_markup(core: &'static Core, png: String) -> Result<String, String> {
+    finish_marking(core, &png)
 }
 
 /// Puts the marked-up picture on the clipboard, puts the editor away and
@@ -1161,9 +1120,8 @@ pub fn forget_marking(core: &'static crate::core::Core) {
 }
 
 /// Closes the markup window without keeping anything.
-#[tauri::command]
-pub(crate) async fn cancel_markup(app: AppHandle) -> Result<(), String> {
-    cancel_marking(crate::core::of(&app));
+pub async fn cancel_markup(core: &'static Core) -> Result<(), String> {
+    cancel_marking(core);
     Ok(())
 }
 
@@ -1175,9 +1133,9 @@ pub fn cancel_marking(core: &'static crate::core::Core) {
 }
 
 /// Which downloaded voices are present, for the Speech settings panel.
-#[derive(serde::Serialize)]
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct VoiceStatus {
+pub struct VoiceStatus {
     pub id: String,
     pub label: String,
     pub locale: String,
@@ -1187,22 +1145,21 @@ pub(crate) struct VoiceStatus {
     pub bytes: u64,
 }
 
-#[tauri::command]
-pub(crate) fn piper_voices(app: tauri::AppHandle) -> Vec<VoiceStatus> {
+pub fn piper_voices(core: &'static Core) -> Vec<VoiceStatus> {
     crate::tts::piper::VOICES
         .iter()
         .map(|voice| {
             // The engine is fetched once and shared, so only the first
             // download pays for it. Saying "82 MB" beside every voice after
             // the first would be a number nobody is going to be charged.
-            let engine_too = !crate::tts::piper::exe(crate::core::of(&app)).is_file();
+            let engine_too = !crate::tts::piper::exe(core).is_file();
 
             VoiceStatus {
                 id: voice.id.to_string(),
                 label: voice.label.to_string(),
                 locale: voice.locale.to_string(),
                 note: voice.note.to_string(),
-                installed: crate::tts::piper::is_installed(crate::core::of(&app), voice.id),
+                installed: crate::tts::piper::is_installed(core, voice.id),
                 bytes: crate::tts::piper::VOICE_BYTES
                     + if engine_too {
                         crate::tts::piper::ENGINE_BYTES
@@ -1219,12 +1176,7 @@ pub(crate) fn piper_voices(app: tauri::AppHandle) -> Vec<VoiceStatus> {
 /// Progress is an event rather than a return value, for the reason the model
 /// download already is one: a bar that only moves when the call finishes is a
 /// bar that never moves.
-#[tauri::command]
-pub(crate) async fn install_piper_voice(
-    app: tauri::AppHandle,
-    voice: String,
-) -> Result<(), String> {
-    let core = crate::core::of(&app);
+pub async fn install_piper_voice(core: &'static Core, voice: String) -> Result<(), String> {
     crate::tts::piper::install(core, &voice, move |fraction, stage| {
         core.bus.publish::<VoiceDownload>(VoiceDownloading {
             fraction,
@@ -1249,16 +1201,14 @@ pub struct VoiceDownloading {
     pub stage: String,
 }
 
-#[tauri::command]
-pub(crate) fn remove_piper_voice(app: tauri::AppHandle, voice: String) -> Result<bool, String> {
-    crate::tts::piper::remove(crate::core::of(&app), &voice)
+pub fn remove_piper_voice(core: &'static Core, voice: String) -> Result<bool, String> {
+    crate::tts::piper::remove(core, &voice)
 }
 
 /// Says something in whichever voice is set up, for the settings panel's
 /// preview button.
-#[tauri::command]
-pub(crate) async fn speak_sample(app: tauri::AppHandle, text: String) -> Result<(), String> {
-    crate::tts::aloud(crate::core::of(&app), &text).await
+pub async fn speak_sample(core: &'static Core, text: String) -> Result<(), String> {
+    crate::tts::aloud(core, &text).await
 }
 
 /// Speaks in one downloaded voice, whether or not it is the chosen one.
@@ -1266,22 +1216,18 @@ pub(crate) async fn speak_sample(app: tauri::AppHandle, text: String) -> Result<
 /// Its own command rather than reusing `speak_sample`, because the point of
 /// the button is to hear a voice **before** picking it. Making somebody select
 /// a voice to find out what it sounds like is the thing this avoids.
-#[tauri::command]
-pub(crate) async fn speak_piper_sample(
-    app: tauri::AppHandle,
+pub async fn speak_piper_sample(
+    core: &'static Core,
     voice: String,
     text: String,
 ) -> Result<(), String> {
-    let core = crate::core::of(&app);
     let wav = crate::tts::piper::speak(core, &voice, &text).await?;
     crate::tts::play_bytes(core, &wav)
 }
 
 /// What Sill has done this run, newest first.
-#[tauri::command]
-pub(crate) fn activity(app: tauri::AppHandle) -> Vec<crate::activity::Done> {
-    use tauri::Manager;
-    app.state::<crate::activity::Activity>().recent()
+pub fn activity(core: &'static Core) -> Vec<crate::activity::Done> {
+    core.activity.recent()
 }
 
 /// Takes back one thing, named by its entry rather than by its descriptor.
@@ -1289,27 +1235,21 @@ pub(crate) fn activity(app: tauri::AppHandle) -> Vec<crate::activity::Done> {
 /// The window sends an id, never an undo token. A token is an instruction to
 /// change the machine, and one held by the page is one that can be replayed
 /// after the log has moved on.
-#[tauri::command]
-pub(crate) async fn undo_activity(app: tauri::AppHandle, id: u64) -> Result<String, String> {
-    use tauri::Manager;
-
-    let undo = app
-        .state::<crate::activity::Activity>()
+pub async fn undo_activity(core: &'static Core, id: u64) -> Result<String, String> {
+    let undo = core
+        .activity
         .take(id)
         .ok_or("That cannot be taken back any more.")?;
 
-    crate::action::undo(crate::core::of(&app), &undo)
+    crate::action::undo(core, &undo)
 }
 
-#[tauri::command]
-pub(crate) fn clear_activity(app: tauri::AppHandle) {
-    use tauri::Manager;
-    app.state::<crate::activity::Activity>().clear();
+pub fn clear_activity(core: &'static Core) {
+    core.activity.clear();
 }
 
 /// Looks a place up by name, for the weather widget's setting.
-#[tauri::command]
-pub(crate) async fn find_place(name: String) -> Result<crate::weather::Place, String> {
+pub async fn find_place(name: String) -> Result<crate::weather::Place, String> {
     crate::weather::find(&name).await
 }
 
@@ -1369,9 +1309,8 @@ fn monitor_of(_hwnd: isize) -> Option<(i32, i32, i32, i32)> {
 }
 
 /// Throws confetti over the screen the launcher is on.
-#[tauri::command]
-pub(crate) async fn throw_confetti(app: AppHandle) -> Result<(), String> {
-    confetti(crate::core::of(&app))
+pub async fn throw_confetti(core: &'static Core) -> Result<(), String> {
+    confetti(core)
 }
 
 /// Asks for the confetti window, which starts falling as it opens.
@@ -1391,9 +1330,8 @@ pub fn confetti(core: &'static crate::core::Core) -> Result<(), String> {
 }
 
 /// The confetti window putting itself away once the last piece has fallen.
-#[tauri::command]
-pub(crate) async fn finish_confetti(app: AppHandle) -> Result<(), String> {
-    confetti_fallen(crate::core::of(&app));
+pub async fn finish_confetti(core: &'static Core) -> Result<(), String> {
+    confetti_fallen(core);
     Ok(())
 }
 
@@ -1409,22 +1347,14 @@ pub fn confetti_fallen(core: &'static crate::core::Core) {
 /// never on a tick: the ticking is the machine's own time formatted for a
 /// zone the browser already knows, so a minute passing asks Rust nothing.
 /// The zone table is read on the first ask and held for an hour.
-#[tauri::command]
-pub(crate) async fn world_clocks(
-    app: AppHandle,
-    zones: State<'_, crate::state::Fresh<std::sync::Arc<Vec<crate::zones::Zone>>>>,
-) -> Result<Vec<crate::zones::Shown>, String> {
-    let wanted = {
-        let prefs = app.state::<crate::state::PrefsState>();
-        let held = prefs.inner.lock().await;
-        held.widgets.clocks.clone()
-    };
+pub async fn world_clocks(core: &'static Core) -> Result<Vec<crate::zones::Shown>, String> {
+    let wanted = core.prefs.inner.lock().await.widgets.clocks.clone();
 
     if wanted.is_empty() {
         return Ok(Vec::new());
     }
 
-    let table = zones.get(|| std::sync::Arc::new(crate::zones::all()));
+    let table = core.fresh_zones.get(|| std::sync::Arc::new(crate::zones::all()));
 
     Ok(crate::zones::shown(&wanted, &table, crate::zones::iana_of))
 }
@@ -1434,19 +1364,15 @@ pub(crate) async fn world_clocks(
 /// Reads the place out of preferences rather than taking it as an argument, so
 /// the window never has to hold a location and cannot ask about one that was
 /// never set up.
-#[tauri::command]
-pub(crate) async fn weather_now(app: tauri::AppHandle) -> Result<crate::weather::Weather, String> {
-    use tauri::Manager;
-
+pub async fn weather_now(core: &'static Core) -> Result<crate::weather::Weather, String> {
     // Refused when nothing is on screen: this is a network call, and a
     // reading nobody can see is work done for nobody.
-    if !crate::summon::anything_visible(crate::core::of(&app)) {
+    if !crate::summon::anything_visible(core) {
         return Err("Nothing is on screen to show the weather in.".to_string());
     }
 
     let (place, fahrenheit) = {
-        let prefs = app.state::<crate::state::PrefsState>();
-        let held = prefs.inner.lock().await;
+        let held = core.prefs.inner.lock().await;
         (held.widgets.place.clone(), held.widgets.fahrenheit)
     };
 
@@ -1454,14 +1380,11 @@ pub(crate) async fn weather_now(app: tauri::AppHandle) -> Result<crate::weather:
         return Err("No place is set. Choose one in Settings under Widgets.".to_string());
     }
 
-    app.state::<crate::weather::Forecast>()
-        .at(&place, fahrenheit)
-        .await
+    core.forecast.at(&place, fahrenheit).await
 }
 
 /// Saves the current arrangement of windows under a name.
-#[tauri::command]
-pub(crate) fn save_workspace(app: tauri::AppHandle, name: String) -> Result<usize, String> {
+pub fn save_workspace(core: &'static Core, name: String) -> Result<usize, String> {
     let name = name.trim();
 
     if name.is_empty() {
@@ -1480,13 +1403,13 @@ pub(crate) fn save_workspace(app: tauri::AppHandle, name: String) -> Result<usiz
         return Err("Nothing is open to arrange.".to_string());
     }
 
-    let file = crate::profiles_store::path(crate::core::of(&app));
+    let file = crate::profiles_store::path(core);
     let all = crate::profiles_store::put(crate::profiles_store::load(&file), profile);
 
     crate::profiles_store::save(&file, &all)
         .map_err(|err| format!("could not save the workspace: {err}"))?;
 
-    crate::reload_index(crate::core::of(&app));
+    crate::reload_index(core);
     Ok(count)
 }
 
