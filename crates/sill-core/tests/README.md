@@ -26,6 +26,7 @@ cannot be merged, or one added, without a row saying why.
 | `platform` | makes the process's one `RealPlatform`, whose hotkey handler is the process's, and registers a real hotkey |
 | `probes` | the hand-run `#[ignore]` diagnostics, one binary rather than one per probe |
 | `reads_the_real_files` | an `#[ignore]` tool pointed at a real profile |
+| `real_platform` | makes the process's one `RealPlatform` and runs each case in a child process of its own, moved onto a window station of its own so the clipboard it writes is not the person's |
 | `store_audit` | fetches from the network and runs npm |
 | `store_install` | fetches from the network and runs npm |
 | `window_control` | creates a real window and pumps its messages |

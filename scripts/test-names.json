@@ -3423,6 +3423,7 @@
         "catalog::tests::a_size_reads_its_comparator_and_its_unit",
         "catalog::tests::a_skipped_name_is_matched_the_way_windows_matches_names",
         "catalog::tests::a_tool_that_writes_constantly_does_not_rebuild_the_index",
+        "catalog::tests::a_walk_told_to_stop_finds_nothing",
         "catalog::tests::adding_a_file_that_is_already_there_does_not_list_it_twice",
         "catalog::tests::an_added_file_can_be_found",
         "catalog::tests::an_empty_query_finds_nothing_rather_than_everything",
@@ -4313,7 +4314,7 @@
         "ocr::tests::enlarging_repeats_pixels_rather_than_blending_them",
         "ocr::tests::something_that_is_not_a_picture_says_so",
         "ocr::tests::the_size_comes_back_with_it",
-        "opener::tests::a_path_names_its_program_as_it_is",
+        "opener::tests::a_named_program_is_started_by_the_shell_with_the_target_quoted",
         "opener::tests::the_shells_small_numbers_are_said_in_words",
         "outside::tests::a_link_asks_whatever_it_names",
         "outside::tests::a_shell_asks_when_something_changes",
@@ -5885,6 +5886,7 @@
         "calls::system_menu::decline_alt_space",
         "calls::terminals::now",
         "calls::tray::apply",
+        "calls::tray::apply_keeps_the_icon_while_the_window_cannot_open",
         "calls::tray::clicked",
         "calls::tray::start",
         "calls::tts::aloud",
@@ -5916,6 +5918,7 @@
         "dismissal::the_picker_leaves_the_setting_alone",
         "dismissal::turned_off_for_the_run_survives_a_save",
         "events::every_event_is_listed_and_none_is_an_intent",
+        "events::every_golden_has_the_shape_v048_sent",
         "events::every_payload_keeps_its_json",
         "helper::a_bare_name_is_searched_in_the_standard_order_and_never_in_the_current_folder",
         "helper::a_batch_command_line_is_the_standard_librarys",
@@ -6142,6 +6145,13 @@
         "what_is_written_back_is_what_was_read"
       ],
       "run": []
+    },
+    "sill-core/test/real_platform": {
+      "ignored": [],
+      "run": [
+        "the_clipboard_round_trips_each_kind",
+        "the_watch_hears_a_write_and_ends_on_its_unwatch"
+      ]
     },
     "sill-core/test/store_audit": {
       "ignored": [
@@ -6433,6 +6443,11 @@
       "binary": "sill-core/lib/sill_core",
       "name": "lazy_windows::tests::the_tray_menu_stays_declared",
       "reason": "WebView2 only; the module left with Tauri"
+    },
+    {
+      "binary": "sill-core/lib/sill_core",
+      "name": "opener::tests::a_path_names_its_program_as_it_is",
+      "reason": "the opener hands a named program to the shell, which resolves its name; program_path went with the CreateProcess start"
     }
   ]
 }
