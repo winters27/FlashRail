@@ -8,8 +8,7 @@
 //! these commands ask it, so the window and the launcher are looking at one
 //! answer rather than two copies of it.
 
-use tauri::{AppHandle, State};
-
+use crate::core::Core;
 use crate::notes::Note;
 use crate::state::{now_seconds, PrefsState};
 
@@ -32,7 +31,7 @@ pub fn show_note(core: &'static crate::core::Core, id: &str) -> Result<(), Strin
 /// Asked by every command here for the reason the actions ask it: these are
 /// reachable by anything that can invoke, and a prototype behind a switch has
 /// to be behind it on every path.
-async fn switched_on(prefs: &State<'_, PrefsState>) -> Result<(), String> {
+async fn switched_on(prefs: &PrefsState) -> Result<(), String> {
     if prefs.inner.lock().await.general.notes {
         return Ok(());
     }
@@ -41,14 +40,8 @@ async fn switched_on(prefs: &State<'_, PrefsState>) -> Result<(), String> {
 }
 
 /// One note, or nothing if it has been forgotten since the window opened.
-#[tauri::command]
-pub(crate) async fn note_read(
-    app: AppHandle,
-    prefs: State<'_, PrefsState>,
-    id: String,
-) -> Result<Option<Note>, String> {
-    switched_on(&prefs).await?;
-    let core = crate::core::of(&app);
+pub async fn note_read(core: &'static Core, id: String) -> Result<Option<Note>, String> {
+    switched_on(&core.prefs).await?;
     Ok(core.notes.one(core, &id))
 }
 
@@ -59,15 +52,8 @@ Returns the note rather than nothing, because a note that did not exist a
 moment ago now has an id and the window needs it: without that, a second save
 of a note the window thought was new would make a second note.
 */
-#[tauri::command]
-pub(crate) async fn note_write(
-    app: AppHandle,
-    prefs: State<'_, PrefsState>,
-    id: String,
-    text: String,
-) -> Result<Note, String> {
-    switched_on(&prefs).await?;
-    let core = crate::core::of(&app);
+pub async fn note_write(core: &'static Core, id: String, text: String) -> Result<Note, String> {
+    switched_on(&core.prefs).await?;
     core.notes.write(core, &id, &text, now_seconds())
 }
 
@@ -75,13 +61,7 @@ pub(crate) async fn note_write(
 ///
 /// `false` when there was nothing to remove, which is not an error: two
 /// deletes of the same note end in the state that was asked for.
-#[tauri::command]
-pub(crate) async fn note_forget(
-    app: AppHandle,
-    prefs: State<'_, PrefsState>,
-    id: String,
-) -> Result<bool, String> {
-    switched_on(&prefs).await?;
-    let core = crate::core::of(&app);
+pub async fn note_forget(core: &'static Core, id: String) -> Result<bool, String> {
+    switched_on(&core.prefs).await?;
     core.notes.forget(core, &id)
 }
