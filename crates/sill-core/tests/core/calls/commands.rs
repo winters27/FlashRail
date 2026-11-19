@@ -7,6 +7,7 @@ pub mod extension_updates;
 pub mod extensions;
 pub mod launch;
 pub mod notes;
+pub mod scripts;
 pub mod search;
 pub mod settings;
 pub mod store;

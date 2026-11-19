@@ -18,8 +18,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use serde::Serialize;
-use tauri::{AppHandle, Manager, State};
 
+use crate::core::Core;
 use crate::shell::{Ended, Stop};
 
 /// A script started from the launcher finished, whichever way it ended.
@@ -98,8 +98,7 @@ pub struct Finished {
 /// The placeholders from its own header, so the launcher can ask using the
 /// words the author chose. A script asking for "branch" should say "branch"
 /// rather than "argument 1".
-#[tauri::command]
-pub(crate) fn script_arguments(path: String) -> Vec<String> {
+pub fn script_arguments(path: String) -> Vec<String> {
     let Some(script) = crate::scripts::read(std::path::Path::new(&path)) else {
         return Vec::new();
     };
@@ -113,28 +112,20 @@ pub(crate) fn script_arguments(path: String) -> Vec<String> {
 /// makes stopping possible at all: a command that answered when the script
 /// ended could not be cancelled, because the thing that would cancel it would
 /// be waiting on it.
-#[tauri::command]
-pub(crate) async fn run_script(
-    app: AppHandle,
+pub async fn run_script(
+    core: &'static Core,
     path: String,
     args: Vec<String>,
 ) -> Result<String, String> {
     let script = crate::scripts::read(std::path::Path::new(&path))
         .ok_or_else(|| format!("{path} is not a script command"))?;
 
-    let prefs = app
-        .try_state::<crate::state::PrefsState>()
-        .map(|prefs| prefs.inner.clone());
-
-    let (timeout, allowed) = match &prefs {
-        Some(prefs) => {
-            let held = prefs.lock().await;
-            (
-                std::time::Duration::from_secs(held.scripts.timeout_seconds.max(1)),
-                held.scripts.elevated.clone(),
-            )
-        }
-        None => (crate::shell::DEFAULT_TIMEOUT, Vec::new()),
+    let (timeout, allowed) = {
+        let held = core.prefs.inner.lock().await;
+        (
+            std::time::Duration::from_secs(held.scripts.timeout_seconds.max(1)),
+            held.scripts.elevated.clone(),
+        )
     };
 
     // Before the job is made, so a script that cannot run answers the caller
@@ -144,13 +135,12 @@ pub(crate) async fn run_script(
     let plan = crate::scripts::plan(&script, &allowed)?;
 
     let stop = Stop::new();
-    let job = app.state::<Running>().start(stop.clone());
+    let job = core.running_scripts.start(stop.clone());
 
     let running = job.clone();
     let title = script.title.clone();
-    let core = crate::core::of(&app);
 
-    tauri::async_runtime::spawn(async move {
+    core.threads.handle().spawn(async move {
         let ran = crate::shell::run(
             &|spec, tree| core.spawn_helper_async(spec, tree),
             &crate::shell::Setup::new(script.shell, &path)
@@ -166,7 +156,7 @@ pub(crate) async fn run_script(
         // The job is forgotten before the result is announced. A window that
         // reacts by asking what is still running must not be told about one
         // that has just ended.
-        app.state::<Running>().finish(&running);
+        core.running_scripts.finish(&running);
 
         let finished = match ran {
             Ok(ran) => Finished {
@@ -194,7 +184,7 @@ pub(crate) async fn run_script(
             },
         };
 
-        crate::core::of(&app).bus.publish::<ScriptDone>(finished);
+        core.bus.publish::<ScriptDone>(finished);
     });
 
     Ok(job)
@@ -206,7 +196,6 @@ pub(crate) async fn run_script(
 /// race between somebody pressing stop and a script ending on its own is one
 /// the script usually wins, and reporting that as a failure would put an error
 /// on screen for the ordinary case.
-#[tauri::command]
-pub(crate) fn cancel_script(running: State<'_, Running>, job: String) -> bool {
-    running.stop(&job)
+pub fn cancel_script(core: &'static Core, job: String) -> bool {
+    core.running_scripts.stop(&job)
 }

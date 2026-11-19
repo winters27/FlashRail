@@ -173,6 +173,8 @@ pub struct Core {
     pub actions: crate::action::ActionRegistry,
     /// The hotkeys registered with Windows, what each does, and which were refused.
     pub hotkeys: crate::hotkey_host::Host,
+    /// The scripts started from the launcher that have not ended, by job.
+    pub running_scripts: crate::commands::scripts::Running,
     /// Set once by the app at start; absent where no supervisor runs.
     session_job: OnceLock<SessionJob>,
     started: AtomicBool,
@@ -315,6 +317,7 @@ impl Core {
             parakeet: crate::dictation::parakeet::Parakeet::default(),
             actions: crate::actions::builtins(),
             hotkeys: crate::hotkey_host::Host::default(),
+            running_scripts: crate::commands::scripts::Running::new(),
             session_job: OnceLock::new(),
             started: AtomicBool::new(false),
             stopping: AtomicBool::new(false),
