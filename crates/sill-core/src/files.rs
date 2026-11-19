@@ -158,19 +158,25 @@ pub(crate) fn installed() -> bool {
 /// Started detached and left alone. It puts itself in the notification area
 /// and builds its index on its own; waiting on it here would block a command
 /// the window is waiting for, to learn nothing it cannot learn by asking again.
-pub fn start() -> Result<(), String> {
-    let program = [
-        r"C:\Program Files\Everything\Everything.exe",
-        r"C:\Program Files (x86)\Everything\Everything.exe",
-    ]
-    .into_iter()
-    .find(|candidate| std::path::Path::new(candidate).is_file())
-    .ok_or_else(|| "Cannot find it to start.".to_string())?;
+pub fn start(core: &crate::core::Core) -> Result<(), String> {
+    let program = EVERYTHING
+        .into_iter()
+        .find(|candidate| std::path::Path::new(candidate).is_file())
+        .ok_or_else(|| "Cannot find it to start.".to_string())?;
 
-    crate::helper::spawn_person(&crate::helper::Spec::person(program))
-        .map(|_| ())
+    // Through the platform's open, which starts a program the way the shell
+    // would; the program is checked to be there first.
+    let program = crate::reach::target(program)?;
+    core.platform
+        .open(&program, None)
         .map_err(|e| format!("Could not start file search: {e}"))
 }
+
+/// Where Everything's installer puts it.
+pub const EVERYTHING: [&str; 2] = [
+    r"C:\Program Files\Everything\Everything.exe",
+    r"C:\Program Files (x86)\Everything\Everything.exe",
+];
 
 /// Whether file search can work at all.
 ///

@@ -621,8 +621,10 @@ pub(crate) async fn system_states(
 /// on twenty windows must not photograph twenty windows. `None` when the
 /// window has closed, is minimized, or refuses to be photographed, which is
 /// not an error worth a message: a switcher with no picture is a switcher.
-#[tauri::command]
-pub(crate) async fn window_preview(app: AppHandle, id: String) -> Result<Option<String>, String> {
+pub async fn window_preview(
+    core: &'static crate::core::Core,
+    id: String,
+) -> Result<Option<String>, String> {
     let Ok(handle) = id.parse::<isize>() else {
         return Ok(None);
     };
@@ -644,25 +646,21 @@ pub(crate) async fn window_preview(app: AppHandle, id: String) -> Result<Option<
      * that switched private mode on is what explains why. An error here would
      * put a message about Sill on screen once per arrow key.
      */
-    let Ok(allowed) = crate::privacy::allow(&crate::core::of(&app).privacy) else {
+    let Ok(allowed) = crate::privacy::allow(&core.privacy) else {
         return Ok(None);
     };
 
-    tokio::task::spawn_blocking(move || {
-        app.state::<crate::previews::Previews>()
-            .of(&allowed, handle)
-    })
-    .await
-    .map_err(|err| format!("could not photograph that window: {err}"))
+    tokio::task::spawn_blocking(move || core.previews.of(&allowed, handle))
+        .await
+        .map_err(|err| format!("could not photograph that window: {err}"))
 }
 
 /// Drops every window picture.
 ///
 /// Called when the switcher closes. A preview is a picture of a moment, and
 /// keeping them would mean showing a window as it was rather than as it is.
-#[tauri::command]
-pub(crate) fn forget_previews(previews: State<'_, crate::previews::Previews>) {
-    previews.forget();
+pub fn forget_previews(core: &'static crate::core::Core) {
+    core.previews.forget();
 }
 
 /// A look inside the one file under the cursor.
@@ -671,9 +669,8 @@ pub(crate) fn forget_previews(previews: State<'_, crate::previews::Previews>) {
 /// never for the list: arrowing through twenty results must not open twenty of
 /// somebody's files. `None` when there is nothing worth showing, which is most
 /// files and is not an error.
-#[tauri::command]
-pub(crate) async fn file_preview(
-    app: AppHandle,
+pub async fn file_preview(
+    core: &'static crate::core::Core,
     path: String,
 ) -> Result<Option<crate::previews::Look>, String> {
     /*
@@ -685,7 +682,7 @@ pub(crate) async fn file_preview(
      * parameter, for the reason `window_preview` gives: a borrow cannot cross
      * onto another thread and a handle can.
      */
-    tokio::task::spawn_blocking(move || app.state::<crate::previews::Previews>().of_file(&path))
+    tokio::task::spawn_blocking(move || core.previews.of_file(&path))
         .await
         .map_err(|err| format!("could not look inside that file: {err}"))
 }
@@ -695,9 +692,8 @@ pub(crate) async fn file_preview(
 /// Called when the list showing them goes away and when the window hides. Up to
 /// twelve of these hold up to two megabytes each of somebody's picture, and a
 /// hidden launcher holding those is exactly the shape of leak `P2-06` closed.
-#[tauri::command]
-pub(crate) fn forget_file_previews(previews: State<'_, crate::previews::Previews>) {
-    previews.forget_files();
+pub fn forget_file_previews(core: &'static crate::core::Core) {
+    core.previews.forget_files();
 }
 
 /// The window has painted, which is when a summon is actually over.
@@ -710,9 +706,8 @@ pub(crate) fn forget_file_previews(previews: State<'_, crate::previews::Previews
 /// Deliberately does nothing if no summon is in flight. A page that reloads,
 /// or a window shown some other way, would otherwise be recorded as a summon
 /// that took as long as the launcher had been sitting open.
-#[tauri::command]
-pub(crate) fn summon_painted(timings: State<'_, crate::timing::Timings>) {
-    timings.summon_painted();
+pub fn summon_painted(core: &'static crate::core::Core) {
+    core.timings.summon_painted();
 }
 
 /// One batch of readings the page took, handed over when it was put away.
@@ -730,9 +725,8 @@ pub(crate) fn summon_painted(timings: State<'_, crate::timing::Timings>) {
 /// An unrecognised name is refused rather than filed somewhere. A page and a
 /// binary that disagree about what they are measuring should say so, and the
 /// alternative is a keystroke's time appearing in an extension's row.
-#[tauri::command]
-pub(crate) fn painted(
-    timings: State<'_, crate::timing::Timings>,
+pub fn painted(
+    core: &'static crate::core::Core,
     what: String,
     took_us: Vec<u64>,
 ) -> Result<(), String> {
@@ -745,7 +739,7 @@ pub(crate) fn painted(
         .map(std::time::Duration::from_micros)
         .collect();
 
-    timings.painted_all(what, &took);
+    core.timings.painted_all(what, &took);
     Ok(())
 }
 
@@ -754,9 +748,8 @@ pub(crate) fn painted(
 /// Read by the settings window and by the probe that holds the budget. The
 /// numbers are the ones the audit refused to let anybody claim without
 /// measuring.
-#[tauri::command]
-pub(crate) fn timings(timings: State<'_, crate::timing::Timings>) -> crate::timing::Report {
-    timings.report()
+pub fn timings(core: &'static crate::core::Core) -> crate::timing::Report {
+    core.timings.report()
 }
 
 /// The programs playing sound, matching a query.
@@ -1216,8 +1209,7 @@ fn inline_emoji(
 const INLINE_EMOJI: usize = 4;
 
 /// Every display, for laying windows out.
-#[tauri::command]
-pub(crate) async fn list_monitors() -> Result<Vec<windowing::Monitor>, String> {
+pub async fn list_monitors() -> Result<Vec<windowing::Monitor>, String> {
     Ok(windowing::monitors())
 }
 
@@ -1226,8 +1218,7 @@ pub(crate) async fn list_monitors() -> Result<Vec<windowing::Monitor>, String> {
 /// So the row offering to search the web can wear the mark of the browser it
 /// will open, rather than Sill's. The row is not Sill doing something; it is
 /// Sill handing the question to that program, and it should look like it.
-#[tauri::command]
-pub(crate) async fn default_browser() -> Result<Option<String>, String> {
+pub async fn default_browser() -> Result<Option<String>, String> {
     Ok(browsers::default_browser().map(|path| path.to_string_lossy().into_owned()))
 }
 
@@ -1235,8 +1226,7 @@ pub(crate) async fn default_browser() -> Result<Option<String>, String> {
 ///
 /// Named by Rust so the list exists once. A settings pane holding its own copy
 /// is a second place to add an engine and a first place to forget one.
-#[tauri::command]
-pub(crate) async fn search_engines() -> Result<Vec<crate::websearch::Engine>, String> {
+pub async fn search_engines() -> Result<Vec<crate::websearch::Engine>, String> {
     Ok(crate::websearch::ENGINES.to_vec())
 }
 
@@ -1248,8 +1238,7 @@ pub(crate) async fn search_engines() -> Result<Vec<crate::websearch::Engine>, St
 ///
 /// Names only, and each one once: a browser with four profiles is still one
 /// browser as far as the question goes.
-#[tauri::command]
-pub(crate) async fn browser_profiles() -> Result<Vec<KnownBrowser>, String> {
+pub async fn browser_profiles() -> Result<Vec<KnownBrowser>, String> {
     let mut found: Vec<KnownBrowser> = Vec::new();
 
     for profile in browsers::profiles() {
@@ -1269,7 +1258,7 @@ pub(crate) async fn browser_profiles() -> Result<Vec<KnownBrowser>, String> {
 /// A browser Sill found, and the program behind it.
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct KnownBrowser {
+pub struct KnownBrowser {
     pub name: String,
     /// So the pane can show the browser's own mark rather than describing it.
     pub program: Option<String>,
@@ -1763,6 +1752,16 @@ pub fn merge(
     out
 }
 
+/// Finishes a path somebody is part way through typing.
+///
+/// Reads one folder, which is why it is a command rather than something the
+/// window works out: the window cannot see the disk, and asking the file
+/// index instead would answer with names from anywhere rather than from the
+/// folder that was actually typed.
+pub fn complete_path(typed: String) -> Option<String> {
+    crate::complete::complete(&typed)
+}
+
 /// What is stopping file search from answering, if anything.
 ///
 /// Asked when the launcher is summoned, not per keystroke. The answer only
@@ -1771,28 +1770,15 @@ pub fn merge(
 ///
 /// Returns nothing when file search is switched off, because then there is no
 /// problem to report: somebody turned it off on purpose.
-#[tauri::command]
-/// Finishes a path somebody is part way through typing.
-///
-/// Reads one folder, which is why it is a command rather than something the
-/// window works out: the window cannot see the disk, and asking the file
-/// index instead would answer with names from anywhere rather than from the
-/// folder that was actually typed.
-pub(crate) fn complete_path(typed: String) -> Option<String> {
-    crate::complete::complete(&typed)
-}
-
-#[tauri::command]
-pub(crate) async fn file_search_missing(
-    state: State<'_, PrefsState>,
-    catalog: State<'_, CatalogState>,
+pub async fn file_search_missing(
+    core: &'static crate::core::Core,
 ) -> Result<Option<files::Missing>, String> {
-    let enabled = state.inner.lock().await.files.enabled;
+    let enabled = core.prefs.inner.lock().await.files.enabled;
 
     Ok(files::missing(
         enabled,
-        catalog.inner.load().len(),
-        busy(&catalog),
+        core.catalog.inner.load().len(),
+        busy(&core.catalog),
     ))
 }
 
@@ -1804,9 +1790,8 @@ pub(crate) async fn file_search_missing(
 /// installed", and an empty root list once it is false is "no results for that
 /// word". They look the same on screen and mean opposite things, and the wrong
 /// one on a first run tells somebody there is nothing here.
-#[tauri::command]
-pub(crate) fn index_building(registry: State<'_, RegistryState>) -> bool {
-    registry
+pub fn index_building(core: &'static crate::core::Core) -> bool {
+    core.registry
         .first_scan
         .load(std::sync::atomic::Ordering::Acquire)
 }
@@ -1818,9 +1803,8 @@ pub(crate) fn index_building(registry: State<'_, RegistryState>) -> bool {
 /// nothing at all when Sill's own index is working. This is the other case:
 /// file search answers, and there is still a program sitting closed that would
 /// see the rest of the machine.
-#[tauri::command]
-pub(crate) async fn start_everything() -> Result<String, String> {
-    files::start().map(|()| "Starting whole drive search.".to_string())
+pub async fn start_everything(core: &'static crate::core::Core) -> Result<String, String> {
+    files::start(core).map(|()| "Starting whole drive search.".to_string())
 }
 
 /// Whether the index is being rebuilt right now.
@@ -1836,20 +1820,16 @@ fn busy(catalog: &CatalogState) -> bool {
 ///
 /// Nothing here installs anything. It used to, and the row that ran it said
 /// something else entirely while it did; see the `Absent` arm below.
-#[tauri::command]
-pub(crate) async fn start_file_search(
-    app: tauri::AppHandle,
-    state: State<'_, PrefsState>,
-    catalog: State<'_, CatalogState>,
-) -> Result<String, String> {
+pub async fn start_file_search(core: &'static crate::core::Core) -> Result<String, String> {
+    let (state, catalog) = (&core.prefs, &core.catalog);
     let enabled = state.inner.lock().await.files.enabled;
     let indexed = catalog.inner.load().len();
 
-    match files::missing(enabled, indexed, busy(&catalog)) {
+    match files::missing(enabled, indexed, busy(catalog)) {
         Some(files::Missing::Indexing) => Ok("Still reading your files.".to_string()),
         None => Ok("File search is already working.".to_string()),
         Some(files::Missing::Asleep) => {
-            files::start().map(|()| "Starting file search.".to_string())
+            files::start(core).map(|()| "Starting file search.".to_string())
         }
         /*
          * Sill's own index, turned on.
@@ -1879,7 +1859,7 @@ pub(crate) async fn start_file_search(
                 prefs.files.indexed_roots()
             };
 
-            catalog.rebuild(&crate::core::of(&app).threads, roots);
+            catalog.rebuild(&core.threads, roots);
             Ok("Reading your files. This happens once.".to_string())
         }
     }
@@ -1890,11 +1870,8 @@ pub(crate) async fn start_file_search(
 /// Asked when the settings that show them are opened, never on a timer. A
 /// drive appearing is something a person did, and they are looking at the
 /// list when they do it.
-#[tauri::command]
-pub(crate) async fn list_drives(
-    state: State<'_, PrefsState>,
-) -> Result<Vec<crate::catalog::Drive>, String> {
-    let roots = state.inner.lock().await.files.indexed_roots();
+pub async fn list_drives(core: &'static crate::core::Core) -> Result<Vec<crate::catalog::Drive>, String> {
+    let roots = core.prefs.inner.lock().await.files.indexed_roots();
 
     Ok(crate::catalog::drives(&roots))
 }
@@ -1904,15 +1881,12 @@ pub(crate) async fn list_drives(
 /// One command for both directions because the settings offer one switch. What
 /// it does is decided by what the folder is now, not by what the window
 /// believed when it drew itself.
-#[tauri::command]
-pub(crate) async fn index_folder(
-    app: tauri::AppHandle,
-    state: State<'_, PrefsState>,
-    catalog: State<'_, CatalogState>,
-    watching: State<'_, crate::state::Watching>,
+pub async fn index_folder(
+    core: &'static crate::core::Core,
     path: String,
     wanted: bool,
 ) -> Result<Vec<String>, String> {
+    let (state, catalog, watching) = (&core.prefs, &core.catalog, &core.watching);
     let path = path.trim().to_string();
     if path.is_empty() {
         return Err("No folder given.".to_string());
@@ -1964,19 +1938,17 @@ pub(crate) async fn index_folder(
     // the list held at startup, so a folder added here was walked once and
     // then never noticed again, and a folder removed went on waking the
     // index up.
-    let threads = &crate::core::of(&app).threads;
-    watching.re_root(threads, catalog.inner().clone(), indexed.clone());
-    catalog.rebuild(threads, indexed);
+    watching.re_root(&core.threads, catalog.clone(), indexed.clone());
+    catalog.rebuild(&core.threads, indexed);
 
     Ok(roots.roots)
 }
 
 /// Opens a file or folder in its default application.
-#[tauri::command]
-pub(crate) async fn open_path(app: AppHandle, path: String) -> Result<(), String> {
+pub async fn open_path(core: &'static crate::core::Core, path: String) -> Result<(), String> {
     // The extension host reaches this one, so the argument is whatever an
     // extension put in an action, and an extension is third-party code.
-    crate::reach::open(crate::core::of(&app), &path, None)
+    crate::reach::open(core, &path, None)
 }
 
 #[cfg(test)]

@@ -440,6 +440,11 @@ pub(crate) fn take_repeat(
 }
 
 impl CatalogState {
+    /// How many entries the index holds now.
+    pub fn indexed(&self) -> usize {
+        self.inner.load().len()
+    }
+
     /// Reads last run's index, so searching works before the walk finishes.
     ///
     /// Walking a whole drive takes nine seconds and a home folder over one.

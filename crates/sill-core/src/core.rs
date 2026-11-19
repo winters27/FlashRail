@@ -78,6 +78,8 @@ pub struct Core {
     pub store: crate::store::StoreState,
     /// The notes, read from the data folder when first asked.
     pub notes: crate::notes::Notes,
+    /// The window pictures and file looks the switcher and the launcher have shown.
+    pub previews: crate::previews::Previews,
     /// Whether this is the first run here, and whether the summon key has been asked for yet.
     pub first_run: crate::FirstRun,
     /// The file index of the folders the preferences name, and where it is cached.
@@ -243,6 +245,7 @@ impl Core {
             chat,
             store: crate::store::StoreState::default(),
             notes: crate::notes::Notes::default(),
+            previews: crate::previews::Previews::new(),
             first_run,
             catalog: crate::state::CatalogState {
                 cache: Arc::new(Some(file_index)),
