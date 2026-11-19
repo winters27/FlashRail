@@ -3,9 +3,10 @@
  *
  * One convenient dependency is enough to pull Tauri back into a crate that is
  * meant to be free of it, and `cargo tree -i` cannot say so: it exits 101
- * both when the crate is absent and on a typo. So this walks the resolve graph
- * `cargo metadata` prints for the Windows target, over normal and build edges with every feature on,
- * from each root in `scripts/deps-gate.json`, and fails on any package named
+ * both when the crate is absent and on a typo. So this walks, from each root in
+ * `scripts/deps-gate.json`, the graph a build of that root alone resolves for the Windows target
+ * over normal and build edges with every feature of the root on (`shipped-graph.mjs`: no feature
+ * only a test turns on, and no other workspace crate's), and fails on any package named
  * `tauri` or `tauri-*` (`tauri-utils` and `tauri-macros` included, which
  * reach none of the others), `tao`, `wry` or `webview2-com*`.
  *
@@ -29,6 +30,7 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { selfTests as graphSelfTests, shippedGraph } from "./shipped-graph.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 
@@ -92,10 +94,12 @@ export function tooFew(reached, minimum) {
  * Returns the problems, and one line per root saying how far its walk reached.
  */
 export function judge(meta, config) {
+  // One graph for every root, or each root's own.
+  const graphOf = typeof meta === "function" ? meta : () => meta;
   const problems = [];
   const notes = [];
   for (const name of config.roots) {
-    const { reached, hits } = walk(meta, name, config.alsoForbidden?.[name] ?? [], config.allow ?? []);
+    const { reached, hits } = walk(graphOf(name), name, config.alsoForbidden?.[name] ?? [], config.allow ?? []);
     const minimum = config.minimums?.[name];
     if (minimum === undefined) {
       problems.push(`${name}: scripts/deps-gate.json has no minimum for it`);
@@ -111,7 +115,7 @@ export function judge(meta, config) {
       problems.push(`${name}: pending with no alsoForbidden names, so its walk would check nothing`);
       continue;
     }
-    const { reached, hits } = walk(meta, name, extra, config.allow ?? [], { tauri: false });
+    const { reached, hits } = walk(graphOf(name), name, extra, config.allow ?? [], { tauri: false });
     problems.push(...hits);
     notes.push(`${name} reaches ${reached} packages, checked for ${extra.join(", ")} only: ${reason}`);
   }
@@ -179,20 +183,27 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   console.log(`deps-gate: ${compiler}`);
 
   const config = JSON.parse(readFileSync(join(root, "scripts", "deps-gate.json"), "utf8"));
-  // Only the edges the Windows build compiles: the lock also lists every other platform's
-  // dependencies, such as GPUI's Linux backend, which this app never builds.
-  const run = spawnSync("cargo", ["metadata", "--format-version", "1", "--locked", "--all-features", "--filter-platform", "x86_64-pc-windows-msvc"], {
-    cwd: root,
-    encoding: "utf8",
-    maxBuffer: 512 * 1024 * 1024,
-  });
-  if (run.status !== 0) {
-    console.error(`  cargo metadata failed: ${(run.stderr ?? String(run.error)).trim()}`);
+  const graphMissed = graphSelfTests();
+  if (graphMissed.length) {
+    for (const name of graphMissed) console.error(`  shipped-graph self-test: ${name}`);
     process.exit(1);
   }
-  const meta = JSON.parse(run.stdout);
+  // Only the edges the Windows build compiles (the lock also lists every other platform's
+  // dependencies, such as GPUI's Linux backend), each root's graph read once.
+  const graphs = new Map();
+  const graphOf = (name) => {
+    if (!graphs.has(name)) {
+      try {
+        graphs.set(name, shippedGraph(root, [name], { edges: "normal,build", allFeatures: true }));
+      } catch (e) {
+        console.error(`  ${e.message}`);
+        process.exit(1);
+      }
+    }
+    return graphs.get(name);
+  };
 
-  const { problems, notes } = judge(meta, config);
+  const { problems, notes } = judge(graphOf, config);
   for (const note of notes) console.log(`deps-gate: ${note}`);
   for (const problem of problems) console.error(`  ${problem}`);
   if (problems.length) {

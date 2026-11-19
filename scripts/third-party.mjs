@@ -1,9 +1,10 @@
 /**
  * The third-party notices the native build ships with.
  *
- * Writes two files from what `Cargo.lock` resolves for Windows, starting at the crates that make
- * the shipped executables (`sill-native`, which is the app, and `sill-supervisor`) and following
- * normal dependencies only (build and dev dependencies do not ship):
+ * Writes two files from what a build of the crates that make the shipped executables
+ * (`sill-native`, which is the app, and `sill-supervisor`) resolves for Windows, following normal
+ * dependencies only (build and dev dependencies do not ship) with the features that build turns
+ * on, read by `shipped-graph.mjs`:
  *
  * - `resources/THIRD-PARTY.txt`: every crate, its version, its licence as it declares it, where it
  *   comes from; then the licence and notice files of every crate whose licence asks for its notice
@@ -30,10 +31,10 @@
  *   node scripts/third-party.mjs          write both files
  *   node scripts/third-party.mjs --check  fail if either file differs from what would be written
  */
-import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { selfTests as graphSelfTests, shippedGraph } from "./shipped-graph.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 const OUT = join(root, "resources", "THIRD-PARTY.txt");
@@ -88,10 +89,6 @@ const UNPACKAGED_FILES = {
   seahash: {
     version: "4.1.0",
     source: "https://gitlab.redox-os.org/redox-os/seahash/-/blob/3088c5c912b70b586d27bf553fbe964e025a2c89/LICENSE",
-  },
-  simd_helpers: {
-    version: "0.1.0",
-    source: "https://github.com/lu-zero/simd_helpers/blob/82040194cd05affb060bf94d6f19f82a771d07fb/LICENSE",
   },
   taffy: {
     version: "0.15.1",
@@ -337,17 +334,17 @@ function selfTest() {
 }
 
 function shipped() {
-  const r = spawnSync(
-    "cargo",
-    ["metadata", "--format-version", "1", "--locked", "--filter-platform", "x86_64-pc-windows-msvc"],
-    { cwd: root, encoding: "utf8", maxBuffer: 1 << 30 },
-  );
-  if (r.status !== 0) {
-    console.error(r.stderr);
-    fail(`cargo metadata exited ${r.status}`);
+  const graphMissed = graphSelfTests();
+  if (graphMissed.length) fail(`shipped-graph self-test: ${graphMissed.join("; ")}`);
+  let meta;
+  try {
+    // The graph a build of the roots resolves, not the workspace's: a feature only a test turns
+    // on would otherwise bring its packages into the notice.
+    meta = shippedGraph(root, ROOTS, { edges: "normal" });
+  } catch (e) {
+    fail(e.message);
     process.exit(1);
   }
-  const meta = JSON.parse(r.stdout);
   const byId = new Map(meta.packages.map((p) => [p.id, p]));
   const nodes = new Map(meta.resolve.nodes.map((n) => [n.id, n]));
   const members = new Set(meta.workspace_members);

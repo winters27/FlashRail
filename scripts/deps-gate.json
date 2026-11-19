@@ -1,9 +1,9 @@
 {
   "roots": ["sill-core", "sill-native", "sill-supervisor"],
   "minimums": {
-    "sill-core": 354,
-    "sill-native": 560,
-    "sill-supervisor": 41
+    "sill-core": 279,
+    "sill-native": 502,
+    "sill-supervisor": 33
   },
   "pending": {},
   "alsoForbidden": {
