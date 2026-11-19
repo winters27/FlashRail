@@ -279,7 +279,9 @@ fn relay_body(gen: u32, file: &mut Option<File>, hello: &mut Option<Vec<u8>>, st
         if let Some(f) = file.as_mut() {
             if let Err(e) = f.write_all(&bytes) {
                 log::line(&format!("gen={gen}: Hello could not be written: {e}"));
+                // Dropping the file closes the pipe, which is this thread's end of it either way.
                 *file = None;
+                log::line(&format!("gen={gen}: relay closed the forward pipe"));
             }
         }
     }
