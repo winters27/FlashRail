@@ -212,3 +212,200 @@ fn reference_sections() {
     assert_eq!(after[0].keys[0].chord, "Alt+Space");
     assert!(after[0].keys[0].refused, "the refused summon key is drawn as working");
 }
+
+use sill_core::commands::settings as settings;
+
+/// The settings window reads the core's preferences as the file holds them.
+#[test]
+fn get_preferences() {
+    let temp = crate::support::data_dir();
+    std::fs::write(
+        temp.path().join("preferences.json"),
+        r#"{ "appearance": { "visibleRows": 6 } }"#,
+    )
+    .expect("the preferences are written");
+    let built = core_in(temp.path());
+    let read = built
+        .core
+        .threads
+        .handle()
+        .block_on(settings::get_preferences(built.core))
+        .expect("read");
+    assert_eq!(read.appearance.visible_rows, 6);
+}
+
+/// The editor's five defaults are written to the core's file and nothing else moves.
+#[test]
+fn set_markup_defaults() {
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let core = built.core;
+    core.threads
+        .handle()
+        .block_on(settings::set_markup_defaults(
+            core,
+            "arrow".into(),
+            "#ff0000".into(),
+            4,
+            true,
+            "round".into(),
+        ))
+        .expect("saved");
+    let shot = on_disk(&built).screenshot;
+    assert_eq!(
+        (shot.tool.as_str(), shot.colour.as_str(), shot.weight, shot.fill, shot.tip.as_str()),
+        ("arrow", "#ff0000", 4, true, "round")
+    );
+    assert!(built.shell.calls().is_empty(), "no window is told");
+}
+
+/// Opening settings is the presenter's open at the section's route.
+#[test]
+fn open_settings() {
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let _ = built
+        .core
+        .threads
+        .handle()
+        .block_on(settings::open_settings(built.core, Some("clipboard".into())));
+    assert_eq!(
+        built.shell.calls(),
+        vec![Call::Open(
+            sill_core::presenter::Window::Settings,
+            "settings?section=clipboard".to_string()
+        )]
+    );
+}
+
+#[test]
+fn list_own_settings() {
+    let all = settings::list_own_settings();
+    assert_eq!(all.len(), sill_core::settings_index::SETTINGS.len());
+    assert!(all.iter().all(|one| !one.title.is_empty()));
+}
+
+/// A key Windows refused is listed, and so are the chords the hook watches.
+#[test]
+fn hotkey_conflicts() {
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let core = built.core;
+    let runtime = core.threads.handle();
+    assert!(runtime.block_on(settings::hotkey_conflicts(core)).is_empty());
+
+    built.platform.refuse("Alt+Space");
+    sill_core::hotkey_host::register(core, "Alt+Space", Target::Summon);
+    built.shell.run_pending();
+    assert_eq!(runtime.block_on(settings::hotkey_conflicts(core)), vec!["Alt+Space".to_string()]);
+}
+
+#[test]
+fn hotkey_chords() {
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let chords = built
+        .core
+        .threads
+        .handle()
+        .block_on(settings::hotkey_chords(built.core))
+        .expect("read");
+    assert!(chords.contains(&"Alt+Space".to_string()), "the default summon key: {chords:?}");
+}
+
+/// A window's failed read is a trouble on the core's surface, withdrawn when it reads again.
+#[test]
+fn note_unreadable() {
+    use sill_core::status::Surface;
+
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let core = built.core;
+    let runtime = core.threads.handle();
+
+    runtime.block_on(settings::note_unreadable(
+        core,
+        settings::Unreadable {
+            surface: Surface::Settings,
+            what: "the search engines".into(),
+            reason: "denied".into(),
+            section: "websearch".into(),
+        },
+    ));
+    let troubles = runtime.block_on(settings::status_troubles(core));
+    assert_eq!(troubles.len(), 1);
+    assert!(troubles[0].message.contains("the search engines"), "{}", troubles[0].message);
+    assert_eq!(troubles[0].section.as_deref(), Some("websearch"));
+
+    runtime.block_on(settings::forget_unreadable(core, Surface::Launcher));
+    assert_eq!(runtime.block_on(settings::status_troubles(core)).len(), 1, "another window's");
+    runtime.block_on(settings::forget_unreadable(core, Surface::Settings));
+    assert!(runtime.block_on(settings::status_troubles(core)).is_empty());
+}
+
+#[test]
+fn forget_unreadable() {
+    note_unreadable();
+}
+
+#[test]
+fn status_troubles() {
+    note_unreadable();
+}
+
+#[test]
+fn emoji_tones() {
+    let runtime = tokio::runtime::Builder::new_current_thread().build().expect("a runtime");
+    let tones = runtime.block_on(settings::emoji_tones());
+    assert_eq!(tones.len(), sill_core::emoji::Tone::ALL.len());
+    assert!(tones.iter().all(|one| !one.swatch.is_empty()));
+}
+
+#[test]
+fn resettable_panels() {
+    let runtime = tokio::runtime::Builder::new_current_thread().build().expect("a runtime");
+    let panels = runtime.block_on(settings::resettable_panels());
+    assert!(panels.contains(&"appearance") && panels.contains(&"general"));
+}
+
+/// Nothing chosen to save to is nothing written, and no file appears.
+#[test]
+fn export_preferences() {
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let saved = built
+        .core
+        .threads
+        .handle()
+        .block_on(settings::export_preferences(built.core))
+        .expect("an unanswered dialog is not a failure");
+    assert_eq!(saved, None);
+    assert!(built.shell.calls().iter().any(|call| matches!(call, Call::Dialog(_))));
+}
+
+/// No welcome until the summon key was asked for; then once, naming the key, and again on request.
+#[test]
+fn welcome() {
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let core = built.core;
+    let runtime = core.threads.handle();
+
+    assert!(matches!(runtime.block_on(settings::welcome(core, false)), Ok(None)), "not yet");
+    sill_core::hotkey_host::start(core);
+    built.shell.run_pending();
+
+    let welcome = runtime
+        .block_on(settings::welcome(core, false))
+        .expect("read")
+        .expect("a first run is welcomed");
+    assert!(!welcome.summon_taken);
+    assert!(
+        matches!(runtime.block_on(settings::welcome(core, false)), Ok(None)),
+        "handed over once"
+    );
+    assert!(
+        runtime.block_on(settings::welcome(core, true)).expect("read").is_some(),
+        "a welcome already on screen is refreshed"
+    );
+}

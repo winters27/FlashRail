@@ -71,11 +71,10 @@ impl crate::bus::Event for PreferencesChanged {
     type Payload = preferences::Preferences;
 }
 
-#[tauri::command]
-pub(crate) async fn get_preferences(
-    state: State<'_, PrefsState>,
+pub async fn get_preferences(
+    core: &'static crate::core::Core,
 ) -> Result<preferences::Preferences, String> {
-    Ok(state.inner.lock().await.clone())
+    Ok(core.prefs.inner.lock().await.clone())
 }
 
 /// Saves preferences and applies whatever can change without a restart.
@@ -358,9 +357,8 @@ pub async fn set_preferences(
 ///
 /// The editor is the only thing that writes these and the only thing that
 /// reads them, which is what makes a command this narrow the honest shape.
-#[tauri::command]
-pub(crate) async fn set_markup_defaults(
-    state: State<'_, PrefsState>,
+pub async fn set_markup_defaults(
+    core: &'static crate::core::Core,
     tool: String,
     colour: String,
     weight: u32,
@@ -369,6 +367,7 @@ pub(crate) async fn set_markup_defaults(
 ) -> Result<(), String> {
     // Mutated under the lock and saved outside it, as `set_preferences` does:
     // the save is a blocking file write and nothing else should wait on it.
+    let state = &core.prefs;
     let snapshot = {
         let mut prefs = state.inner.lock().await;
         prefs.screenshot.tool = tool;
@@ -427,9 +426,11 @@ pub fn centre_in(outer: (u32, u32), origin: (i32, i32), work: (u32, u32)) -> (i3
 /// A separate window rather than a view inside the launcher: settings are read
 /// and edited slowly, while the launcher is built to disappear the moment it
 /// loses focus.
-#[tauri::command]
-pub(crate) async fn open_settings(app: AppHandle, section: Option<String>) -> Result<(), String> {
-    settings_window(crate::core::of(&app), section.as_deref())
+pub async fn open_settings(
+    core: &'static crate::core::Core,
+    section: Option<String>,
+) -> Result<(), String> {
+    settings_window(core, section.as_deref())
 }
 
 /// Opens the settings window at a section, or brings it forward and moves it
@@ -459,8 +460,7 @@ pub fn settings_window(core: &'static crate::core::Core, section: Option<&str>) 
 ///
 /// Read from the same catalogue the launcher searches, so the two can never
 /// disagree about what exists or which panel it is in.
-#[tauri::command]
-pub(crate) fn list_own_settings() -> Vec<settings_index::Setting> {
+pub fn list_own_settings() -> Vec<settings_index::Setting> {
     settings_index::SETTINGS.to_vec()
 }
 
@@ -469,36 +469,32 @@ pub(crate) fn list_own_settings() -> Vec<settings_index::Setting> {
 /// Read by the settings window so a key that could not be bound says so, in
 /// the row that set it, rather than working silently in the log and nowhere
 /// else. Windows does not say which application took it, so neither does this.
-#[tauri::command]
-pub(crate) async fn hotkey_conflicts(app: AppHandle) -> Vec<String> {
-    crate::core::of(&app).hotkeys.conflicts.all()
+pub async fn hotkey_conflicts(core: &'static crate::core::Core) -> Vec<String> {
+    core.hotkeys.conflicts.all()
 }
 
 /// Everything Sill is quietly not doing.
 ///
 /// Read by the settings window, which is the surface with room to say what is
 /// wrong and where to fix it. The tray only ever gets a line.
-#[tauri::command]
-pub(crate) async fn status_troubles(app: AppHandle) -> Vec<crate::status::Trouble> {
-    app.try_state::<crate::status::Status>()
-        .map(|status| status.all())
-        .unwrap_or_default()
+pub async fn status_troubles(core: &'static crate::core::Core) -> Vec<crate::status::Trouble> {
+    core.status.all()
 }
 
 /// One thing a window asked Rust for and did not get.
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Unreadable {
+pub struct Unreadable {
     /// Which window, so it can withdraw its own reports without touching
     /// anybody else's.
-    surface: crate::status::Surface,
+    pub surface: crate::status::Surface,
     /// The thing, named the way a sentence would name it, so the message reads
     /// as English rather than as a command name.
-    what: String,
-    reason: String,
+    pub what: String,
+    pub reason: String,
     /// The settings panel that holds the control this is about, so the band
     /// showing it can offer to go there. Empty when there is no such panel.
-    section: String,
+    pub section: String,
 }
 
 /// Records that a window could not read something it needs.
@@ -512,10 +508,9 @@ pub(crate) struct Unreadable {
 ///
 /// The window still gets its fallback and still draws. The difference is that
 /// somewhere on screen says the list is not the truth.
-#[tauri::command]
-pub(crate) async fn note_unreadable(app: AppHandle, failed: Unreadable) {
+pub async fn note_unreadable(core: &'static crate::core::Core, failed: Unreadable) {
     crate::status::unreadable(
-        crate::core::of(&app),
+        core,
         failed.surface,
         &failed.what,
         &failed.reason,
@@ -530,9 +525,8 @@ pub(crate) async fn note_unreadable(app: AppHandle, failed: Unreadable) {
 /// answer arrives. Clearing them individually would mean the window
 /// remembering which ones it had reported, which is a second copy of state
 /// Rust already holds.
-#[tauri::command]
-pub(crate) async fn forget_unreadable(app: AppHandle, surface: crate::status::Surface) {
-    crate::status::readable_again(crate::core::of(&app), surface);
+pub async fn forget_unreadable(core: &'static crate::core::Core, surface: crate::status::Surface) {
+    crate::status::readable_again(core, surface);
 }
 
 /// Gives a command a name of the user's own, or takes one away.
@@ -825,11 +819,8 @@ pub(crate) async fn key_owners(
 /// A Sill window in front receives its own keystrokes as a page, and honours
 /// the global hotkeys from there (see `src/lib/quiet.ts`). This is the same
 /// table the hook reads, so the two cannot disagree about what is a hotkey.
-#[tauri::command]
-pub(crate) async fn hotkey_chords(
-    prefs: State<'_, crate::state::PrefsState>,
-) -> Result<Vec<String>, String> {
-    let prefs = prefs.inner.lock().await;
+pub async fn hotkey_chords(core: &'static crate::core::Core) -> Result<Vec<String>, String> {
+    let prefs = core.prefs.inner.lock().await;
     Ok(crate::hotkeys::from_prefs(&prefs)
         .into_iter()
         .map(|one| one.accelerator)
@@ -1000,13 +991,11 @@ pub async fn reference_sections(
 /// `again` is for a welcome that is already on screen. The rows offer to fix
 /// the very things the words above them describe, so coming back from Settings
 /// with a working key should not leave the page still saying it is taken.
-#[tauri::command]
-pub(crate) async fn welcome(
-    app: AppHandle,
-    prefs: State<'_, crate::state::PrefsState>,
+pub async fn welcome(
+    core: &'static crate::core::Core,
     again: bool,
 ) -> Result<Option<crate::welcome::Welcome>, String> {
-    let first = &crate::core::of(&app).first_run;
+    let (first, prefs) = (&core.first_run, &core.prefs);
 
     if !first.answerable() {
         return Ok(None);
@@ -1028,7 +1017,7 @@ pub(crate) async fn welcome(
         )
     };
 
-    let conflicts: &crate::HotkeyConflicts = &crate::core::of(&app).hotkeys.conflicts;
+    let conflicts: &crate::HotkeyConflicts = &core.hotkeys.conflicts;
     let summon_taken = conflicts.all().iter().any(|key| key == &summon);
 
     Ok(Some(crate::welcome::greeting(&crate::welcome::Facts {
@@ -1424,8 +1413,7 @@ pub(crate) struct ActionShortcut {
 /// is a fact about Unicode, not about the window. Naming them in words is both
 /// awkward and less clear than the thing: nobody picks "medium-light" off a
 /// list, they pick the one that looks right.
-#[tauri::command]
-pub(crate) async fn emoji_tones() -> Vec<ToneChoice> {
+pub async fn emoji_tones() -> Vec<ToneChoice> {
     crate::emoji::Tone::ALL
         .into_iter()
         .map(|tone| ToneChoice {
@@ -1437,7 +1425,7 @@ pub(crate) async fn emoji_tones() -> Vec<ToneChoice> {
 
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct ToneChoice {
+pub struct ToneChoice {
     pub id: crate::emoji::Tone,
     pub swatch: String,
 }
@@ -1466,17 +1454,13 @@ pub struct Imported {
 /// The dialog runs in Rust rather than in the window, which is why nothing in
 /// `capabilities/file-picker.json` grants a save: a window that could choose
 /// where to write is a window that could be talked into writing somewhere.
-#[tauri::command]
-pub(crate) async fn export_preferences(
-    app: AppHandle,
-    state: State<'_, PrefsState>,
-) -> Result<Option<String>, String> {
+pub async fn export_preferences(core: &'static crate::core::Core) -> Result<Option<String>, String> {
     let text = {
-        let prefs = state.inner.lock().await;
+        let prefs = core.prefs.inner.lock().await;
         preferences_transfer::to_json(&prefs)?
     };
 
-    let chosen = crate::core::of(&app)
+    let chosen = core
         .shell
         .dialog(crate::presenter::DialogRequest::save_file(
             "Export settings",
@@ -1641,8 +1625,7 @@ pub async fn reset_panel(core: &'static crate::core::Core, panel: String) -> Res
 /// Asked of Rust rather than listed in the window, so the button appears
 /// exactly where `reset_panel` would do something. A panel with nothing to
 /// reset showing a Reset button is a promise the backend then refuses.
-#[tauri::command]
-pub(crate) async fn resettable_panels() -> Vec<&'static str> {
+pub async fn resettable_panels() -> Vec<&'static str> {
     preferences_transfer::PANELS
         .iter()
         .map(|panel| panel.id)

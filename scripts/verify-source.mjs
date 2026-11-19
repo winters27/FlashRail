@@ -3221,7 +3221,7 @@ for (const file of walked(CORE_SRC)) {
 
   if (PINNED.has(WHERE)) {
     const text = readFileSync(WHERE, "utf8");
-    const at = text.indexOf("pub(crate) async fn welcome(");
+    const at = text.indexOf("pub async fn welcome(");
 
     if (at < 0) {
       fail(WHERE, null, "the welcome command is gone, and with it the first run");
