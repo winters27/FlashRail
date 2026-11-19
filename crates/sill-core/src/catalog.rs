@@ -508,9 +508,14 @@ impl Catalog {
         let mut entries = Vec::new();
 
         for root in roots {
+            // A quit ends the walk: what it found so far is not an index.
+            if stop.requested() {
+                break;
+            }
             if !reachable(root, stop) {
                 continue;
             }
+            let quitting = stop.clone();
 
             let mut walker = ignore::WalkBuilder::new(root);
             walker
@@ -523,7 +528,10 @@ impl Catalog {
                 .hidden(true)
                 .follow_links(false)
                 .threads(threads())
-                .filter_entry(|entry| {
+                .filter_entry(move |entry| {
+                    if quitting.requested() {
+                        return false;
+                    }
                     let Some(name) = entry.file_name().to_str() else {
                         return false;
                     };
@@ -1768,6 +1776,21 @@ mod tests {
             waited < std::time::Duration::from_secs(2),
             "waited {waited:?}, which is the block this exists to stop"
         );
+    }
+
+    /// A walk whose stop is raised finds nothing, so a quit never saves a partial index.
+    #[test]
+    fn a_walk_told_to_stop_finds_nothing() {
+        let dir = tempfile::tempdir().expect("a folder");
+        std::fs::create_dir_all(dir.path().join("inner")).expect("a folder inside");
+        std::fs::write(dir.path().join("inner").join("alpha-note.txt"), "x").expect("a file");
+        let roots = vec![dir.path().to_path_buf()];
+
+        assert!(Catalog::build(&roots, &Stop::default()).len() >= 2, "the folder's own files");
+
+        let threads = crate::threads::Threads::new().expect("a runtime");
+        threads.stop_all(std::time::Instant::now() + std::time::Duration::from_secs(1));
+        assert_eq!(Catalog::build(&roots, &threads.quitting()).len(), 0);
     }
 
     /// And a share that does answer is believed.

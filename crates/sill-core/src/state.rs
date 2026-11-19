@@ -376,6 +376,13 @@ impl CatalogState {
         let started = threads.spawn("sill-file-index", Writes::Yes, move |stop| loop {
             let started = std::time::Instant::now();
             let catalog = crate::catalog::Catalog::build(&roots, &stop);
+            // A walk a quit cut short is not the index: nothing is swapped in
+            // or saved, and the next start walks again from what it reads.
+            if stop.requested() {
+                building.store(false, Ordering::Release);
+                crate::say!("file index: the walk stopped for the quit, so nothing was saved");
+                return;
+            }
             cost.store(started.elapsed().as_millis() as u64, Ordering::Release);
 
             crate::say!(
