@@ -5898,6 +5898,7 @@
         "calls::windowing::recent_records",
         "calls::windowing::refresh_behind",
         "core_build::a_start_racing_the_shutdown_starts_nothing",
+        "core_build::build_applies_private_mode_to_dictation",
         "core_build::build_leaves_the_calling_thread_without_com",
         "core_build::build_starts_nothing",
         "core_build::on_main_dropped_on_another_thread_leaks_without_running_its_drop",

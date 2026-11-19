@@ -6,6 +6,44 @@ use sill_core::threads::Writes;
 
 use crate::support::{children, core_in, SPAWNING};
 
+/// A core built in private mode refuses the microphone before anything has
+/// started, and one with dictation history off keeps no transcript: both
+/// halves are set from the preferences file at build.
+#[test]
+fn build_applies_private_mode_to_dictation() {
+    let temp = crate::support::data_dir();
+    std::fs::write(
+        temp.path().join("preferences.json"),
+        r#"{ "privacy": { "paused": true }, "dictation": { "keepHistory": false, "retainDays": 3 } }"#,
+    )
+    .expect("the preferences are written");
+    let built = core_in(temp.path());
+    let dictation = &built.core.dictation;
+
+    assert!(
+        matches!(
+            dictation.may_listen(),
+            Err(sill_core::dictation::error::DictationError::Validation(said))
+                if said == sill_core::privacy::REFUSED_LISTENING
+        ),
+        "private mode let the microphone open"
+    );
+    assert!(dictation.start(built.core).is_err(), "a dictation started in private mode");
+    assert_eq!(built.platform.recording(), 0, "the microphone was opened");
+    assert!(
+        !built
+            .platform
+            .calls()
+            .iter()
+            .any(|call| matches!(call, sill_core::platform::PlatformCall::RecordMicrophone(_))),
+        "a recording was asked for"
+    );
+    assert!(!dictation.is_listening());
+    let settings = dictation.settings();
+    assert!(!settings.keep_history, "a transcript would be kept with history off");
+    assert_eq!(settings.retain_days, 3);
+}
+
 #[test]
 fn build_starts_nothing() {
     let _alone = SPAWNING.lock().unwrap_or_else(|p| p.into_inner());

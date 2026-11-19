@@ -247,7 +247,12 @@ impl Core {
         // mode never photographs the screen while the setting is on its way.
         let privacy = crate::privacy::Privacy::default();
         privacy.set(read.privacy.paused);
+        // And before anything can listen: private mode's other half is the
+        // service's own refusal to open the microphone, and its settings say
+        // whether a transcript is kept. Memory only; the hook is the start's.
         let dictation = crate::dictation::service::DictationService::new();
+        dictation.set_settings(crate::privacy::dictation_settings(&read));
+        dictation.set_paused(read.privacy.paused);
         let icons = crate::icons::Icons::new(Some(config.paths.data_dir().join("icons.json")));
         // What was said before Sill was last closed, so the list of past
         // conversations is not empty every morning. Nothing is opened.
