@@ -45,6 +45,9 @@ in_child!(
     record_keystrokes,
     a_summon_keeps_the_query_unselected_when_asked,
     a_panic_in_a_search_answer_ends_with_76,
+    a_panic_in_the_launchers_render_ends_with_76,
+    a_panic_in_the_fields_observer_ends_with_76,
+    a_panic_in_a_drained_command_ends_with_76,
     typing_into_an_unfocused_field_types_once,
     the_tray_menu_closes_when_the_keyboard_goes_elsewhere,
     shots,
@@ -123,6 +126,18 @@ const CASES: &[(&str, fn())] = &[
     (
         "launcher::a_panic_in_a_search_answer_ends_with_76",
         a_panic_in_a_search_answer_ends_with_76,
+    ),
+    (
+        "launcher::a_panic_in_the_launchers_render_ends_with_76",
+        a_panic_in_the_launchers_render_ends_with_76,
+    ),
+    (
+        "launcher::a_panic_in_the_fields_observer_ends_with_76",
+        a_panic_in_the_fields_observer_ends_with_76,
+    ),
+    (
+        "launcher::a_panic_in_a_drained_command_ends_with_76",
+        a_panic_in_a_drained_command_ends_with_76,
     ),
     (
         "launcher::typing_into_an_unfocused_field_types_once",

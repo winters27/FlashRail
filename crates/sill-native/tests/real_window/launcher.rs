@@ -70,6 +70,18 @@ pub const CHILDREN: &[(&str, u32)] = &[
         "a_panic_in_a_search_answer_ends_with_76",
         sill_supervisor::code::RESTART_AFTER_PANIC,
     ),
+    (
+        "a_panic_in_the_launchers_render_ends_with_76",
+        sill_supervisor::code::RESTART_AFTER_PANIC,
+    ),
+    (
+        "a_panic_in_the_fields_observer_ends_with_76",
+        sill_supervisor::code::RESTART_AFTER_PANIC,
+    ),
+    (
+        "a_panic_in_a_drained_command_ends_with_76",
+        sill_supervisor::code::RESTART_AFTER_PANIC,
+    ),
     ("typing_into_an_unfocused_field_types_once", 0),
     ("the_tray_menu_closes_when_the_keyboard_goes_elsewhere", 0),
     ("shots", 0),
@@ -345,6 +357,19 @@ impl Brain for Counting {
     }
     fn search(&self, query: String) -> Answer<Result<Vec<Row>, String>> {
         self.searches.fetch_add(1, Ordering::SeqCst);
+        if query == OBSERVER_PANIC {
+            // Asked for by the field's change observer, on the UI thread, before any answer.
+            panic!("on purpose: a search asked for in the field's observer that panics");
+        }
+        if query == RENDER_PANIC {
+            // A row whose icon is asked for while the list is drawn.
+            let mut row = scripted_row("app:render", "Render", "", "Application", &[]);
+            row.icon = sill_core::launcher::marks::Icon::File {
+                path: RENDER_PANIC.into(),
+                letter: "R".into(),
+            };
+            return Box::pin(std::future::ready(Ok(vec![row])));
+        }
         if query == "panic!" {
             // Polled by the launcher's own task on the UI thread, as every answer is.
             return Box::pin(async { panic!("on purpose: a search answer that panics") });
@@ -394,6 +419,10 @@ impl Brain for Counting {
         self.inner.keys()
     }
     fn icon(&self, path: String) -> Answer<Result<Option<Vec<u8>>, String>> {
+        if path == RENDER_PANIC {
+            // Asked for by the list's drawing, inside the launcher's render.
+            panic!("on purpose: an icon asked for in the launcher's render that panics");
+        }
         self.inner.icon(path)
     }
     fn press_hotkey(&self, accelerator: String) {
@@ -683,6 +712,15 @@ pub fn child(case: &str) {
                 }
                 "a_panic_in_a_search_answer_ends_with_76" => {
                     a_panic_in_a_search_answer_ends_with_76(&test, cx).await
+                }
+                "a_panic_in_the_launchers_render_ends_with_76" => {
+                    a_panic_typed(&test, cx, RENDER_PANIC).await
+                }
+                "a_panic_in_the_fields_observer_ends_with_76" => {
+                    a_panic_typed(&test, cx, OBSERVER_PANIC).await
+                }
+                "a_panic_in_a_drained_command_ends_with_76" => {
+                    a_panic_in_a_drained_command(&test, cx).await
                 }
                 "typing_into_an_unfocused_field_types_once" => {
                     typing_into_an_unfocused_field_types_once(&test, cx).await
@@ -1586,6 +1624,31 @@ async fn a_panic_in_a_search_answer_ends_with_76(test: &Case, cx: &mut AsyncApp)
     toggle(test, cx).await;
     summoned(test, cx, 0).await;
     type_into(launcher(test), "panic!");
+    pause(cx, 10_000).await;
+    panic!("the panic did not end the app");
+}
+
+/// The query whose row's icon panics when the list's drawing asks for it.
+const RENDER_PANIC: &str = "renderpanic!";
+/// The query whose search panics when the field's change observer asks for it.
+const OBSERVER_PANIC: &str = "observerpanic!";
+
+/// A panic in the launcher's render, or in the field's change observer, ends the app with
+/// 76: `query` typed makes the brain panic on the UI thread inside that callback.
+async fn a_panic_typed(test: &Case, cx: &mut AsyncApp, query: &str) {
+    toggle(test, cx).await;
+    summoned(test, cx, 0).await;
+    type_into(launcher(test), query);
+    pause(cx, 10_000).await;
+    panic!("the panic did not end the app");
+}
+
+/// A panic in a command the drain applies ends the app with 76.
+async fn a_panic_in_a_drained_command(test: &Case, cx: &mut AsyncApp) {
+    until(cx, "the window is made", |_| launcher(test) != 0).await;
+    test.shell.run_on_main(Box::new(|| {
+        panic!("on purpose: a job the drain runs that panics")
+    }));
     pause(cx, 10_000).await;
     panic!("the panic did not end the app");
 }
