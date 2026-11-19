@@ -9,8 +9,7 @@
 //! The alternative is the window asking four questions per keystroke, which is
 //! the chatter rule 18 exists to stop.
 
-use tauri::{AppHandle, Manager, State};
-
+use crate::core::Core;
 use crate::state::PrefsState;
 use crate::store::{self, catalog, install, Browse, Query};
 
@@ -44,11 +43,14 @@ async fn token_of(prefs: &PrefsState) -> Option<String> {
 /// `refresh` is the store's own refresh action. Without it this never reaches
 /// the network while the store is open, which is what makes typing in the
 /// store cost nothing.
+///
+/// `index` is the store's paged index, [`catalog::INDEX`] outside a case.
 async fn catalog_of(
-    app: &AppHandle,
-    state: &store::StoreState,
+    core: &'static Core,
     refresh: bool,
+    index: &str,
 ) -> Result<std::sync::Arc<catalog::Catalog>, String> {
+    let state = &core.store;
     if !refresh {
         if let Some(held) = state.held() {
             return Ok(held);
@@ -58,9 +60,11 @@ async fn catalog_of(
     // Read once, shared from here on. The `Arc` is made before anything else
     // sees it, so the catalogue is never copied: not to hold it, and not to
     // answer with it.
-    let fetched = std::sync::Arc::new(catalog::load(&crate::state::data_dir(crate::core::of(app)), refresh).await?);
+    let fetched = std::sync::Arc::new(
+        catalog::load_at(&crate::state::data_dir(core), refresh, index).await?,
+    );
     state.hold(fetched.clone());
-    start_idle_watchdog(crate::core::of(app));
+    start_idle_watchdog(core);
     Ok(fetched)
 }
 
@@ -126,17 +130,13 @@ pub fn watch_idle(
 /// not carry, or one the store has no pictures for, is an empty gallery
 /// rather than an error: the detail screen simply has nothing to show under
 /// the description.
-#[tauri::command]
-pub(crate) async fn store_gallery(
-    app: AppHandle,
-    name: String,
-) -> Result<Vec<String>, String> {
-    let state = &crate::core::of(&app).store;
+pub async fn store_gallery(core: &'static Core, name: String) -> Result<Vec<String>, String> {
+    let state = &core.store;
     if let Some(known) = state.gallery(&name) {
         return Ok(known);
     }
 
-    let catalog = catalog_of(&app, state, false).await?;
+    let catalog = catalog_of(core, false, catalog::INDEX).await?;
     let Some(listing) = catalog.listings.iter().find(|one| one.name == name) else {
         return Ok(Vec::new());
     };
@@ -150,17 +150,26 @@ pub(crate) async fn store_gallery(
     Ok(urls)
 }
 
-#[tauri::command]
-pub(crate) async fn store_browse(
-    app: AppHandle,
+pub async fn store_browse(
+    core: &'static Core,
     query: Query,
     refresh: bool,
 ) -> Result<Browse, String> {
-    let catalog = catalog_of(&app, &crate::core::of(&app).store, refresh).await?;
+    store_browse_at(core, query, refresh, catalog::INDEX).await
+}
+
+/// [`store_browse`], fetching from the index at `index` when it fetches.
+pub async fn store_browse_at(
+    core: &'static Core,
+    query: Query,
+    refresh: bool,
+    index: &str,
+) -> Result<Browse, String> {
+    let catalog = catalog_of(core, refresh, index).await?;
 
     // Read once per browse rather than once per row. Three thousand directory
     // probes on a keystroke is not a keystroke budget.
-    let home = store::extensions_home(&crate::state::data_dir(crate::core::of(&app)));
+    let home = store::extensions_home(&crate::state::data_dir(core));
     let pins = store::pins(&home);
 
     Ok(store::browse(
@@ -240,8 +249,7 @@ fn installed_but_unlisted(
 /// The clock is what decides now. Closing stops it being touched, and the
 /// watchdog lets go five minutes later if nobody comes back, so a launcher
 /// sitting idle overnight is still holding nothing.
-#[tauri::command]
-pub(crate) async fn store_close() -> Result<(), String> {
+pub async fn store_close() -> Result<(), String> {
     Ok(())
 }
 
@@ -250,14 +258,12 @@ pub(crate) async fn store_close() -> Result<(), String> {
 /// Nothing is executed here and nothing is installed. What comes back is shown
 /// to the person deciding, and [`store_install`] is what happens if they say
 /// yes.
-#[tauri::command]
-pub(crate) async fn store_prepare(
-    app: AppHandle,
-    prefs: State<'_, PrefsState>,
+pub async fn store_prepare(
+    core: &'static Core,
     name: String,
 ) -> Result<install::Preparation, String> {
-    let state = &crate::core::of(&app).store;
-    let catalog = catalog_of(&app, state, false).await?;
+    let state = &core.store;
+    let catalog = catalog_of(core, false, catalog::INDEX).await?;
 
     let listing = catalog
         .listings
@@ -276,14 +282,13 @@ pub(crate) async fn store_prepare(
         .hold_staging(store::Staging::Person)
         .map_err(|_| "Sill is updating extensions. Try again in a moment.".to_string())?;
 
-    let token = token_of(&prefs).await;
+    let token = token_of(&core.prefs).await;
 
     // The same event the install half reports on, so the screen has one place
     // to read from and the wait is continuous rather than starting over when
     // somebody accepts.
-    let core = crate::core::of(&app);
     let prepared = install::prepare(
-        &crate::state::data_dir(crate::core::of(&app)),
+        &crate::state::data_dir(core),
         &listing,
         token.as_deref(),
         &|progress| core.bus.publish::<StoreInstall>(progress),
@@ -311,14 +316,10 @@ pub(crate) async fn store_prepare(
 /// from what was already agreed to rather than putting it up with nothing on
 /// it. The screen is not skipped there; it is answered in advance.
 #[cfg(windows)]
-#[tauri::command]
-pub(crate) async fn store_install(
-    app: AppHandle,
-    name: String,
-) -> Result<install::Done, String> {
+pub async fn store_install(core: &'static Core, name: String) -> Result<install::Done, String> {
     // Whatever happens below, the person's turn with the staging directory
     // ends here: this is the last of the two steps.
-    let _release = Release(&crate::core::of(&app).store);
+    let _release = Release(&core.store);
 
     struct Release<'a>(&'a store::StoreState);
     impl Drop for Release<'_> {
@@ -328,13 +329,13 @@ pub(crate) async fn store_install(
     }
 
     let esbuild =
-        crate::extension_install::esbuild_exe(crate::core::of(&app)).ok_or(crate::extension_install::NO_ESBUILD)?;
-    let data_dir = crate::state::data_dir(crate::core::of(&app));
+        crate::extension_install::esbuild_exe(core).ok_or(crate::extension_install::NO_ESBUILD)?;
+    let data_dir = crate::state::data_dir(core);
 
     // Found here rather than inside the install, for the same reason esbuild
     // is: finding Node means running it, and this is the layer that holds the
     // answer.
-    let node = crate::host::node(crate::core::of(&app)).ok_or(crate::host::NO_NODE)?;
+    let node = crate::host::node(core).ok_or(crate::host::NO_NODE)?;
 
     // Off the UI thread: npm is a subprocess that takes seconds and esbuild is
     // one more per command.
@@ -343,14 +344,12 @@ pub(crate) async fn store_install(
     // result, because it is a series of things happening rather than an
     // answer. Rule 6, and the same shape `dictation::SetupProgress` already
     // uses for the other download somebody waits on.
-    let core = crate::core::of(&app);
     let say: std::sync::Arc<dyn Fn(crate::extension_install::Progress) + Send + Sync> =
         std::sync::Arc::new(move |progress| core.bus.publish::<StoreInstall>(progress));
 
     // Awaited rather than wrapped in `spawn_blocking`: placing dependencies is
     // network I/O and belongs on the runtime, and `finish_placing` puts the
     // build back on a blocking thread itself.
-    let core = crate::core::of(&app);
     let start: crate::bounded::SharedStart =
         std::sync::Arc::new(
             move |spec: &crate::helper::Spec, tree: Option<&crate::job::Job>| {
@@ -370,7 +369,6 @@ pub(crate) async fn store_install(
     // the first time it happens.
     let granting = crate::store::capability::granted_by(&done.capabilities);
     if !granting.is_empty() {
-        let core = crate::core::of(&app);
         core.grants.grant(core, &done.installed.extension, &granting);
         crate::say!(
             "granted {} to {}: {}",
@@ -387,22 +385,19 @@ pub(crate) async fn store_install(
     // Whatever the row said about this one is now out of date, and the row is
     // drawn from a file that nothing else would have corrected until the next
     // check.
-    crate::commands::extension_updates::now_current(crate::core::of(&app), &done.installed.extension);
+    crate::commands::extension_updates::now_current(core, &done.installed.extension);
 
     // The new commands are in the index file and nothing has read it yet.
-    crate::reload_index(crate::core::of(&app));
+    crate::reload_index(core);
 
     Ok(done)
 }
 
 /// Throws away a prepared install nobody accepted.
-#[tauri::command]
-pub(crate) async fn store_discard(
-    app: AppHandle,
-) -> Result<(), String> {
-    install::discard(&crate::state::data_dir(crate::core::of(&app)));
+pub async fn store_discard(core: &'static Core) -> Result<(), String> {
+    install::discard(&crate::state::data_dir(core));
     // Walking away from the screen is the other way the person's turn ends.
-    crate::core::of(&app).store.release_staging(store::Staging::Person);
+    core.store.release_staging(store::Staging::Person);
     Ok(())
 }
 
@@ -413,8 +408,7 @@ pub(crate) async fn store_discard(
 /// [`crate::action::ActionRegistry::perform`] is what puts it in the activity
 /// log: it used to do the work here, so an extension removed from the settings
 /// panel or the store's own key appeared nowhere afterwards.
-#[tauri::command]
-pub(crate) async fn store_uninstall(app: AppHandle, extension: String) -> Result<String, String> {
+pub async fn store_uninstall(core: &'static Core, extension: String) -> Result<String, String> {
     let object = crate::object::Object {
         kind: crate::object::ObjectKind::StoreListing,
         id: format!("store:{extension}"),
@@ -423,17 +417,13 @@ pub(crate) async fn store_uninstall(app: AppHandle, extension: String) -> Result
         mode: "store-listing".to_string(),
     };
 
-    let registry = app.state::<crate::action::ActionRegistry>();
+    let registry = &core.actions;
     let action = registry
         .get("sill.store.remove")
         .ok_or("removing an extension is not available")?;
 
     let outcome = registry
-        .perform(
-            &crate::action::ActionCtx::new(crate::core::of(&app)),
-            action.as_ref(),
-            &object,
-        )
+        .perform(&crate::action::ActionCtx::new(core), action.as_ref(), &object)
         .await?;
 
     Ok(outcome.message)
@@ -442,9 +432,9 @@ pub(crate) async fn store_uninstall(app: AppHandle, extension: String) -> Result
 // ------------------------------------------------------- installed, in full
 
 /// One command an installed extension contributes.
-#[derive(serde::Serialize)]
+#[derive(Debug, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct InstalledCommand {
+pub struct InstalledCommand {
     pub id: String,
     pub title: String,
     pub subtitle: String,
@@ -454,9 +444,9 @@ pub(crate) struct InstalledCommand {
 }
 
 /// One permission, and whether this extension has it.
-#[derive(serde::Serialize)]
+#[derive(Debug, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct PermissionState {
+pub struct PermissionState {
     pub capability: crate::action::Capability,
     /// What it lets the extension do, in the words the card uses.
     pub plainly: &'static str,
@@ -464,9 +454,9 @@ pub(crate) struct PermissionState {
 }
 
 /// Everything the settings screen needs about one installed extension.
-#[derive(serde::Serialize)]
+#[derive(Debug, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Installed {
+pub struct Installed {
     pub extension: String,
     pub title: String,
     /// The picture beside its bundle, when the manifest named one: the same
@@ -490,12 +480,9 @@ pub(crate) struct Installed {
 /// **It reaches no network.** The index is a file, the origins are files
 /// beside the bundles, and the grants are held in memory. Opening settings
 /// must not fetch a catalogue.
-#[tauri::command]
-pub(crate) async fn installed_extensions(
-    app: AppHandle,
-    grants: State<'_, crate::exthost::grants::Grants>,
-) -> Result<Vec<Installed>, String> {
-    let home = store::extensions_home(&crate::state::data_dir(crate::core::of(&app)));
+pub async fn installed_extensions(core: &'static Core) -> Result<Vec<Installed>, String> {
+    let grants = &core.grants;
+    let home = store::extensions_home(&crate::state::data_dir(core));
     let index = crate::registry::load_index(&store::index_file(&home));
 
     // Grouped by extension, keeping the index's order inside each one.
@@ -583,9 +570,9 @@ pub(crate) async fn installed_extensions(
 ///
 /// The declaration and the value together, in one row, because a screen that
 /// draws a control needs both and asking twice would be two calls per setting.
-#[derive(serde::Serialize)]
+#[derive(Debug, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct ExtensionPreference {
+pub struct ExtensionPreference {
     /// Which command it belongs to, or empty when the extension declares it.
     ///
     /// The scope is the whole difference between one API key serving nine
@@ -617,12 +604,11 @@ pub(crate) struct ExtensionPreference {
 /// **A password is never sent.** Its value is sealed on disk and the row says
 /// only whether one is set, because a settings window that can display an API
 /// key is a settings window somebody can read over a shoulder.
-#[tauri::command]
-pub(crate) async fn extension_preferences(
-    app: AppHandle,
+pub async fn extension_preferences(
+    core: &'static Core,
     extension: String,
 ) -> Result<Vec<ExtensionPreference>, String> {
-    let data_dir = crate::state::data_dir(crate::core::of(&app));
+    let data_dir = crate::state::data_dir(core);
     let home = store::extensions_home(&data_dir);
     let held = crate::exthost::preferences::load(&data_dir);
 
@@ -718,15 +704,14 @@ pub(crate) async fn extension_preferences(
 /// copy of this to keep in step, which is one fewer thing that can disagree,
 /// and a settings screen that saves on change is what the rest of this window
 /// already does.
-#[tauri::command]
-pub(crate) async fn set_extension_preference(
-    app: AppHandle,
+pub async fn set_extension_preference(
+    core: &'static Core,
     extension: String,
     command: String,
     name: String,
     value: serde_json::Value,
 ) -> Result<(), String> {
-    let data_dir = crate::state::data_dir(crate::core::of(&app));
+    let data_dir = crate::state::data_dir(core);
     let home = store::extensions_home(&data_dir);
 
     // The declaration decides whether this is a secret, so it is looked up
@@ -766,13 +751,11 @@ pub(crate) async fn set_extension_preference(
 /// `require` is needed while the module loads, which is synchronous and has no
 /// RPC to hang a question on, so the extension dies before anything can be
 /// offered. For those this is the only way in.
-#[tauri::command]
-pub(crate) async fn grant_extension_permission(
-    app: AppHandle,
+pub async fn grant_extension_permission(
+    core: &'static Core,
     extension: String,
     capability: crate::action::Capability,
 ) -> Result<(), String> {
-    let core = crate::core::of(&app);
     core.grants.grant(core, &extension, &[capability]);
     Ok(())
 }
@@ -782,9 +765,9 @@ pub(crate) async fn grant_extension_permission(
 /// For the settings panel, which shows provenance rather than a store. It
 /// reaches no network at all: pins are small files beside the bundles, so a
 /// panel that opens costs a directory listing.
-#[derive(serde::Serialize)]
+#[derive(Debug, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Pinned {
+pub struct Pinned {
     pub extension: String,
     pub source: String,
     pub revision: String,
@@ -792,9 +775,8 @@ pub(crate) struct Pinned {
     pub installed_at: i64,
 }
 
-#[tauri::command]
-pub(crate) async fn store_pins(app: AppHandle) -> Result<Vec<Pinned>, String> {
-    let home = store::extensions_home(&crate::state::data_dir(crate::core::of(&app)));
+pub async fn store_pins(core: &'static Core) -> Result<Vec<Pinned>, String> {
+    let home = store::extensions_home(&crate::state::data_dir(core));
 
     let mut pinned: Vec<Pinned> = store::pins(&home)
         .into_iter()
@@ -818,7 +800,6 @@ pub(crate) async fn store_pins(app: AppHandle) -> Result<Vec<Pinned>, String> {
 /// install Node while Sill is open, and the store is exactly where they would
 /// try again afterwards. Named once here so the store does not reason about
 /// Node in two places.
-#[tauri::command]
-pub(crate) async fn store_ready(app: AppHandle) -> Result<bool, String> {
-    Ok(crate::host::node(crate::core::of(&app)).is_some())
+pub async fn store_ready(core: &'static Core) -> Result<bool, String> {
+    Ok(crate::host::node(core).is_some())
 }
