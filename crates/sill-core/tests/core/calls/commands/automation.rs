@@ -2,7 +2,8 @@
 //! before anything is written to Task Scheduler.
 //!
 //! Only the refusals run here: a trigger that passes is written into this
-//! machine's Task Scheduler, which no case does.
+//! machine's Task Scheduler, and a removal that passes removes one, which no
+//! case does. Sill's folder there is read, and never written.
 
 use sill_core::automation::{Trigger, When};
 
@@ -49,4 +50,63 @@ fn schedule() {
         Err("Open Preferences cannot be done to words.".to_string()),
         "an action that does not take that kind of thing"
     );
+}
+
+/// Offered are exactly the core's actions that never stop to ask: opening preferences is, renaming a file is not.
+#[test]
+fn schedulable() {
+    let temp = crate::support::data_dir();
+    let core = core_in(temp.path()).core;
+
+    let offered: Vec<String> = sill_core::commands::automation::schedulable(core)
+        .into_iter()
+        .map(|offer| offer.id)
+        .collect();
+
+    assert!(offered.contains(&"sill.row.preferences".to_string()), "{offered:?}");
+    assert!(!offered.contains(&"sill.file.rename".to_string()), "a rename writes files");
+    let expected: Vec<String> = core
+        .actions
+        .all()
+        .into_iter()
+        .map(|(id, _, _)| id)
+        .filter(|id| {
+            let found = core.actions.get(id).expect("listed");
+            sill_core::automation::may_schedule(id, found.capabilities()).is_ok()
+        })
+        .collect();
+    assert_eq!(offered, expected);
+}
+
+/// A name that could not be one of Sill's tasks is refused before Task Scheduler is asked.
+#[test]
+fn unschedule() {
+    let temp = crate::support::data_dir();
+    let core = core_in(temp.path()).core;
+    let runtime = core.threads.handle();
+    let removed = |name: &str| runtime.block_on(sill_core::commands::automation::unschedule(name.to_string()));
+
+    assert_eq!(removed("  "), Err("Give the trigger a name.".to_string()));
+    assert_eq!(removed(r"..\Microsoft\Defrag"), Err(r"A trigger's name cannot contain \.".to_string()));
+}
+
+/// Sill's folder in Task Scheduler, read and never written: each row is vouched for or says why not.
+#[test]
+fn automations() {
+    let temp = crate::support::data_dir();
+    let core = core_in(temp.path()).core;
+
+    let rows = core
+        .threads
+        .handle()
+        .block_on(sill_core::commands::automation::automations(core))
+        .expect("the folder reads, or is absent and empty");
+
+    for row in rows {
+        assert_eq!(
+            row.title.is_some() && row.target.is_some(),
+            row.suspect.is_none(),
+            "a row is vouched for or suspect, never both: {row:?}"
+        );
+    }
 }

@@ -10,10 +10,9 @@
 //! calls a few times a day and no residency at all between them.
 
 use serde::Serialize;
-use tauri::{AppHandle, Manager};
 
-use crate::action::ActionRegistry;
 use crate::automation::{self, Trigger};
+use crate::core::Core;
 
 /// One trigger, as the panel draws it.
 #[derive(Debug, Clone, Serialize)]
@@ -50,16 +49,15 @@ Whatever is in the folder is listed, including anything Sill did not put
 there. A task the panel quietly skipped would be a task nobody could remove
 from inside Sill, sitting in a folder with Sill's name on it.
 */
-#[tauri::command]
-pub(crate) async fn automations(app: AppHandle) -> Result<Vec<Row>, String> {
+pub async fn automations(core: &'static Core) -> Result<Vec<Row>, String> {
     let exe = sill_supervisor::program();
 
     // Blocking: a COM apartment and an enumeration of a scheduler folder.
-    let held = tauri::async_runtime::spawn_blocking(automation::held)
+    let held = tokio::task::spawn_blocking(automation::held)
         .await
         .map_err(|err| format!("the trigger list did not finish: {err}"))??;
 
-    let registry = app.state::<ActionRegistry>();
+    let registry = &core.actions;
 
     Ok(held
         .into_iter()
@@ -105,9 +103,8 @@ pub(crate) async fn automations(app: AppHandle) -> Result<Vec<Row>, String> {
 /// Offered as a list rather than left to a refusal after the fact, because
 /// somebody filling a form in should not be able to complete it and then be
 /// told the whole thing was impossible.
-#[tauri::command]
-pub(crate) fn schedulable(app: AppHandle) -> Vec<Offer> {
-    let registry = app.state::<ActionRegistry>();
+pub fn schedulable(core: &'static Core) -> Vec<Offer> {
+    let registry = &core.actions;
 
     registry
         .all()
@@ -167,11 +164,10 @@ pub async fn schedule(core: &'static crate::core::Core, trigger: Trigger) -> Res
 /// The name goes through the same check it went through on the way in, so a
 /// name that arrived from somewhere other than the list cannot name a task in
 /// a different folder.
-#[tauri::command]
-pub(crate) async fn unschedule(name: String) -> Result<(), String> {
+pub async fn unschedule(name: String) -> Result<(), String> {
     let name = automation::task_name(&name)?;
 
-    tauri::async_runtime::spawn_blocking(move || automation::forget(&name))
+    tokio::task::spawn_blocking(move || automation::forget(&name))
         .await
         .map_err(|err| format!("the trigger was not removed: {err}"))?
 }
