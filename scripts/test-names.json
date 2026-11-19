@@ -6325,6 +6325,7 @@
       "ignored": [],
       "run": [
         "launch::from_pwsh_in_a_pseudoconsole_the_app_starts",
+        "launch::the_stop_notice_stays_until_it_is_dismissed",
         "launcher::a_close_puts_it_away",
         "launcher::a_destroyed_window_is_made_again",
         "launcher::a_quit_ends_the_app_with_0",

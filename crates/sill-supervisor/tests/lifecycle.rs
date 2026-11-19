@@ -43,7 +43,8 @@ use windows::Win32::System::Threading::{
     PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, STARTUPINFOW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, FindWindowW, GetWindowThreadProcessId, SendMessageW, WM_COPYDATA, WM_ENDSESSION,
+    EnumWindows, FindWindowW, GetClassNameW, GetWindowTextW, GetWindowThreadProcessId,
+    IsWindowVisible, PostMessageW, SendMessageW, IDCANCEL, WM_COMMAND, WM_COPYDATA, WM_ENDSESSION,
     WM_QUERYENDSESSION,
 };
 
@@ -256,6 +257,41 @@ impl Case {
         number_after(&line, "spawned app pid=")
     }
 
+    /// The stop notice of the kept supervisor `index`: the log says it is shown, a message box of
+    /// that process titled "Sill" is on the screen, the supervisor waits on it, and OK closes it.
+    fn dismiss_notice(&mut self, index: usize) {
+        self.wait_line("supervisor.log", &["stop-notice: shown:"], CAP);
+        let pid = self.children[index].id();
+        let until = Instant::now() + CAP;
+        let found = loop {
+            if let Some(found) = notice_window(pid) {
+                break found;
+            }
+            assert!(
+                Instant::now() < until,
+                "the stop notice is not on the screen:\n{}",
+                self.read("supervisor.log")
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(
+            self.children[index].try_wait().unwrap().is_none(),
+            "the supervisor ended while its notice was up"
+        );
+        // A one-button message box gives its OK button IDCANCEL's id, so Escape closes it too.
+        unsafe {
+            PostMessageW(
+                Some(found),
+                WM_COMMAND,
+                WPARAM(IDCANCEL.0 as usize),
+                LPARAM(0),
+            )
+        }
+        .expect("OK is pressed");
+        self.wait_line("supervisor.log", &["stop-notice: dismissed"], CAP);
+    }
+
     /// Every process whose image is under this case's folder.
     fn processes(&self) -> Vec<u32> {
         let root = self.dir.to_string_lossy().to_lowercase();
@@ -448,6 +484,35 @@ fn app_window(pid: u32) -> Option<HWND> {
     f.found
 }
 
+/// A visible message box (class `#32770`) of process `pid` titled "Sill".
+fn notice_window(pid: u32) -> Option<HWND> {
+    struct Find {
+        pid: u32,
+        found: Option<HWND>,
+    }
+    unsafe extern "system" fn each(h: HWND, lp: LPARAM) -> windows::core::BOOL {
+        let f = &mut *(lp.0 as *mut Find);
+        let mut p = 0u32;
+        GetWindowThreadProcessId(h, Some(&mut p));
+        let mut class = [0u16; 64];
+        let n = GetClassNameW(h, &mut class) as usize;
+        let class = String::from_utf16_lossy(&class[..n]);
+        let mut title = [0u16; 64];
+        let n = GetWindowTextW(h, &mut title) as usize;
+        let title = String::from_utf16_lossy(&title[..n]);
+        if p == f.pid && class == "#32770" && title == "Sill" && IsWindowVisible(h).as_bool() {
+            f.found = Some(h);
+            return false.into();
+        }
+        true.into()
+    }
+    let mut f = Find { pid, found: None };
+    unsafe {
+        let _ = EnumWindows(Some(each), LPARAM(&mut f as *mut Find as isize));
+    }
+    f.found
+}
+
 fn creation_time(pid: u32) -> FILETIME {
     unsafe {
         let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).unwrap();
@@ -598,6 +663,7 @@ fn a_spawn_failure_stops_with_last_exit_and_the_notice() {
     let mut c = Case::new("c06");
     std::fs::remove_file(c.dir.join("sill-app.exe")).unwrap();
     let sup = c.start(&[]);
+    c.dismiss_notice(sup);
     assert_eq!(c.exit_of(sup, CAP), Some(1));
     c.wait_line(
         "supervisor.log",
@@ -656,6 +722,7 @@ fn an_acks_panic_restarts_its_loop_and_the_next_forward_lands() {
 fn three_relay_panics_in_ten_seconds_take_the_stop_path() {
     let mut c = Case::new("c10").with("SILL_TEST_PANIC", "relay:3");
     let sup = c.start(&[]);
+    c.dismiss_notice(sup);
     assert_eq!(c.exit_of(sup, CAP), Some(1));
     c.wait_line(
         "supervisor.log",
@@ -677,6 +744,7 @@ fn three_relay_panics_with_no_forward_window_take_the_stop_path() {
         .with("SILL_TEST_NO_FORWARD_WINDOW", "1")
         .with("SILL_TEST_PANIC", "relay:3");
     let sup = c.start(&[]);
+    c.dismiss_notice(sup);
     assert_eq!(c.exit_of(sup, CAP), Some(1));
     c.wait_line(
         "supervisor.log",
@@ -819,6 +887,7 @@ fn an_app_that_asks_to_restart_at_every_quick_start_stops_at_the_third() {
         .with("SILL_FAKE_ACTION_AFTER_MS", "0")
         .with("SILL_FAKE_UPTO_GEN", "99");
     let sup = c.start(&[]);
+    c.dismiss_notice(sup);
     assert_eq!(c.exit_of(sup, CAP), Some(1));
     c.wait_line(
         "supervisor.log",
@@ -866,6 +935,7 @@ fn a_peer_log_filled_while_the_supervisor_runs_is_rotated_at_the_next_forward() 
 fn a_pipe_thread_that_cannot_start_stops_the_relay_it_left_running() {
     let mut c = Case::new("c57").with("SILL_TEST_PANIC", "acks-spawn:1");
     let sup = c.start(&[]);
+    c.dismiss_notice(sup);
     assert_eq!(c.exit_of(sup, CAP), Some(1));
     let closed = c.wait_line(
         "supervisor.log",
@@ -958,6 +1028,7 @@ fn a_crash_under_the_floor_stops() {
         .with("SILL_CRASH_MIN_UPTIME_MS", "20000")
         .with("SILL_FAKE_ACTION", "av");
     let sup = c.start(&[]);
+    c.dismiss_notice(sup);
     assert_eq!(c.exit_of(sup, CAP), Some(1));
     c.wait_line("supervisor.log", &["under 20000 ms: no relaunch"], CAP);
     c.wait_line("supervisor.log", &["stop-notice:"], CAP);
@@ -976,6 +1047,7 @@ fn the_third_crash_inside_the_window_is_refused() {
         .with("SILL_FAKE_ACTION", "av")
         .with("SILL_FAKE_UPTO_GEN", "99");
     let sup = c.start(&[]);
+    c.dismiss_notice(sup);
     assert_eq!(c.exit_of(sup, Duration::from_secs(60)), Some(1));
     c.wait_line(
         "supervisor.log",
@@ -1039,6 +1111,7 @@ fn a_restart_wish_then_a_crash_respawns_once() {
 fn a_development_copy_without_the_gate_never_relaunches() {
     let mut c = Case::new("c25").with("SILL_FAKE_ACTION", "av");
     let sup = c.start(&[]);
+    c.dismiss_notice(sup);
     assert_eq!(c.exit_of(sup, CAP), Some(1));
     c.wait_line("supervisor.log", &["outside the gate: no relaunch"], CAP);
     c.wait_line("supervisor.log", &["thresholds gate=false"], CAP);
@@ -1467,6 +1540,7 @@ fn nothing_is_written_after_the_release() {
     c.wait_line("writer.log", &["write"], CAP);
     std::thread::sleep(Duration::from_millis(300));
     kill(c.app_pid(1));
+    c.dismiss_notice(sup);
     assert_eq!(c.exit_of(sup, CAP), Some(1));
     let zero = c.wait_line("supervisor.log", &["gen=1: job zero reached=true"], CAP);
     let release = c.wait_line("supervisor.log", &["released the mutex"], CAP);
@@ -1650,6 +1724,7 @@ fn an_unknown_holder_of_the_app_mutex_stops() {
     c.children.push(holder);
     c.wait_line("helpers.log", &["holding"], CAP);
     let sup = c.start(&[]);
+    c.dismiss_notice(sup);
     assert_eq!(c.exit_of(sup, CAP), Some(1));
     c.wait_line("supervisor.log", &["is not the app named in app.pid"], CAP);
     c.wait_line("supervisor.log", &["stop-notice:"], CAP);

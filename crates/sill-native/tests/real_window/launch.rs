@@ -56,6 +56,127 @@ pub fn from_pwsh_in_a_pseudoconsole_the_app_starts() {
     pty.close();
 }
 
+/// A supervisor whose app cannot start takes its stop path: its notice is on the screen, on top
+/// of every window and naming the log, it stays there with the supervisor waiting on it, and the
+/// supervisor ends with 1 once it is dismissed.
+pub fn the_stop_notice_stays_until_it_is_dismissed() {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongW, PostMessageW, GWL_EXSTYLE, IDCANCEL, WM_COMMAND, WS_EX_TOPMOST,
+    };
+    let copy = Copy::new("note");
+    std::fs::remove_file(copy.dir.join("sill-app.exe")).expect("the app is taken away");
+    // The person who starts Sill is in front; so is this case, and it hands that on to the
+    // supervisor alone.
+    let front = crate::front::Front::take();
+    let mut spec = sill_core::helper::Spec::person(copy.supervisor().as_os_str());
+    spec.env("SILL_TEST_INSTANCE", copy.instance());
+    let mut supervisor = sill_core::helper::spawn_person(&spec).expect("the supervisor starts");
+    front.grant(supervisor.id());
+    copy.wait_log(&["stop-notice: shown:"], CAP);
+    let started = Instant::now();
+    let notice = loop {
+        if let Some(found) = notice_of(supervisor.id()) {
+            break found;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "the stop notice is not on the screen:\n{}",
+            copy.log()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    // Read once the box has stood a while: the box is visible before it has finished setting up.
+    std::thread::sleep(Duration::from_secs(2));
+    let notice = notice_of(supervisor.id()).expect("the notice went away by itself");
+    // SAFETY: a read of a window's style.
+    let style = unsafe { GetWindowLongW(notice.0, GWL_EXSTYLE) } as u32;
+    assert!(
+        style & WS_EX_TOPMOST.0 != 0,
+        "the notice is not above other windows (extended style {style:#x})"
+    );
+    assert!(
+        notice.1.contains("supervisor.log"),
+        "the notice does not name the log: {:?}",
+        notice.1
+    );
+    assert!(
+        supervisor.try_wait().expect("waitable").is_none(),
+        "the supervisor ended with its notice up"
+    );
+    // A one-button message box gives its OK button IDCANCEL's id.
+    // SAFETY: posts to a window of the supervisor this case started.
+    unsafe {
+        PostMessageW(
+            Some(notice.0),
+            WM_COMMAND,
+            WPARAM(IDCANCEL.0 as usize),
+            LPARAM(0),
+        )
+    }
+    .expect("OK is pressed");
+    copy.wait_log(&["stop-notice: dismissed"], CAP);
+    let status = supervisor.wait().expect("the supervisor ends");
+    assert_eq!(status.code(), Some(1), "the stop ended with {status}");
+}
+
+/// The visible message box (class `#32770`) titled "Sill" of process `pid`, and every text in it.
+fn notice_of(pid: u32) -> Option<(windows::Win32::Foundation::HWND, String)> {
+    use windows::Win32::Foundation::{HWND, LPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumChildWindows, EnumWindows, GetClassNameW, GetWindowTextW, GetWindowThreadProcessId,
+        IsWindowVisible,
+    };
+    struct Find {
+        pid: u32,
+        found: Option<HWND>,
+        text: String,
+    }
+    fn text_of(h: HWND) -> String {
+        let mut buf = [0u16; 512];
+        // SAFETY: a read into a buffer this frame owns.
+        let n = unsafe { GetWindowTextW(h, &mut buf) } as usize;
+        String::from_utf16_lossy(&buf[..n])
+    }
+    unsafe extern "system" fn child(h: HWND, lp: LPARAM) -> windows::core::BOOL {
+        // SAFETY: `lp` is the `Find` the caller handed in.
+        let f = unsafe { &mut *(lp.0 as *mut Find) };
+        f.text.push_str(&text_of(h));
+        f.text.push('\n');
+        true.into()
+    }
+    unsafe extern "system" fn each(h: HWND, lp: LPARAM) -> windows::core::BOOL {
+        // SAFETY: `lp` is the `Find` the caller handed in; the reads are of a live window.
+        unsafe {
+            let f = &mut *(lp.0 as *mut Find);
+            let mut p = 0u32;
+            GetWindowThreadProcessId(h, Some(&mut p));
+            let mut class = [0u16; 64];
+            let n = GetClassNameW(h, &mut class) as usize;
+            if p == f.pid
+                && String::from_utf16_lossy(&class[..n]) == "#32770"
+                && text_of(h) == "Sill"
+                && IsWindowVisible(h).as_bool()
+            {
+                f.found = Some(h);
+                let _ = EnumChildWindows(Some(h), Some(child), lp);
+                return false.into();
+            }
+            true.into()
+        }
+    }
+    let mut f = Find {
+        pid,
+        found: None,
+        text: String::new(),
+    };
+    // SAFETY: `f` outlives the enumeration.
+    unsafe {
+        let _ = EnumWindows(Some(each), LPARAM(&mut f as *mut Find as isize));
+    }
+    f.found.map(|h| (h, f.text))
+}
+
 /// A folder under the target folder holding `sill-native.exe` and `sill-app.exe`, with the
 /// test instance's data inside it. Dropping it ends whatever still runs from it and deletes it.
 pub struct Copy {
@@ -127,6 +248,7 @@ impl Copy {
                 cap.as_secs(),
                 self.log()
             );
+            crate::front::pump();
             std::thread::sleep(Duration::from_millis(50));
         }
     }

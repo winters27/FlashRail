@@ -13,6 +13,7 @@
 //! A case that runs GPUI runs it in a child process of this executable, started with
 //! `--child <name>`, because GPUI's loop runs once per process.
 
+mod front;
 mod launch;
 mod launcher;
 mod shot;
@@ -100,6 +101,10 @@ const CASES: &[(&str, fn())] = &[
     (
         "launch::from_pwsh_in_a_pseudoconsole_the_app_starts",
         launch::from_pwsh_in_a_pseudoconsole_the_app_starts,
+    ),
+    (
+        "launch::the_stop_notice_stays_until_it_is_dismissed",
+        launch::the_stop_notice_stays_until_it_is_dismissed,
     ),
 ];
 

@@ -7,9 +7,10 @@ use std::time::Duration;
 
 use sill_supervisor::self_exit;
 use windows::core::HSTRING;
+use windows::Win32::Foundation::GetLastError;
 use windows::Win32::System::Threading::ReleaseMutex;
 use windows::Win32::UI::WindowsAndMessaging::{
-    MessageBoxW, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND,
+    MessageBoxW, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MB_TOPMOST,
 };
 
 use crate::log;
@@ -102,8 +103,9 @@ pub fn stop(reason: &str, running: Option<Running>, last_exit: Option<(u32, Dura
     self_exit(1)
 }
 
-/// One message box naming the log, after the release so a new launch works while it shows.
-/// Under a test instance it is a `stop-notice` log line instead, so tests never block.
+/// One message box naming the log, after the release so a new launch works while it shows. On
+/// top of every window, and up until it is dismissed, under a test instance too; the log says
+/// when it was shown and when it was dismissed, so a case finds it and closes it.
 fn notice() {
     let s = sup();
     let path = s.ident.log_path();
@@ -111,16 +113,19 @@ fn notice() {
         "Sill stopped and will not start again by itself. The log is at {}.",
         path.display()
     );
-    if s.ident.test_instance {
-        log::line(&format!("stop-notice: {text}"));
-        return;
-    }
-    unsafe {
-        let _ = MessageBoxW(
+    log::line(&format!("stop-notice: shown: {text}"));
+    let answer = unsafe {
+        MessageBoxW(
             None,
             &HSTRING::from(text),
             &HSTRING::from("Sill"),
-            MB_OK | MB_ICONWARNING | MB_SETFOREGROUND,
-        );
+            MB_OK | MB_ICONWARNING | MB_SETFOREGROUND | MB_TOPMOST,
+        )
+    };
+    if answer.0 == 0 {
+        let error = unsafe { GetLastError() }.0;
+        log::line(&format!("stop-notice: could not be shown: error {error}"));
+    } else {
+        log::line("stop-notice: dismissed");
     }
 }
