@@ -20,6 +20,39 @@ fn record(title: &str, mode: &str, entrypoint: &str) -> CommandRecord {
     .expect("a command record")
 }
 
+/// An extension's question is asked through the presenter with its own labels, and its answer comes back.
+#[test]
+fn confirm() {
+    use sill_core::exthost::Alert;
+    use sill_core::presenter::{Call, DialogAnswer, DialogRequest, MessageButtons, MessageKind};
+
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let bridge = SillBridge::new(built.core);
+    let alert = Alert {
+        title: "Delete the note?".into(),
+        message: Some("It cannot be brought back.".into()),
+        primary: Some("Delete".into()),
+        dismiss: None,
+        destructive: true,
+    };
+
+    built.shell.answer(DialogAnswer::Pressed(true));
+    assert_eq!(bridge.confirm(&alert), Ok(true));
+    assert_eq!(bridge.confirm(&alert), Ok(false), "no answer queued is a cancel");
+
+    let asked = DialogRequest::Message {
+        title: "Delete the note?".into(),
+        text: "It cannot be brought back.".into(),
+        kind: MessageKind::Warning,
+        buttons: MessageButtons::OkCancelCustom("Delete".into(), "Cancel".into()),
+    };
+    assert_eq!(
+        built.shell.calls(),
+        vec![Call::Dialog(asked.clone()), Call::Dialog(asked)]
+    );
+}
+
 /// A copy lands on the platform's clipboard: formatted with its plain text, or plain; an empty one is refused.
 #[test]
 fn write() {

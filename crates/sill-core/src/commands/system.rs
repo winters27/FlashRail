@@ -976,31 +976,28 @@ fn png_bytes(png: &str) -> Result<Vec<u8>, String> {
 /// editor would cost the marks to anybody who wanted both.
 #[tauri::command]
 pub(crate) async fn save_markup(app: AppHandle, png: String) -> Result<Option<String>, String> {
-    use tauri_plugin_dialog::DialogExt;
-
     // Decoded before the dialog, so a picture that cannot be read says so
     // rather than after somebody has chosen where to put it.
     let bytes = png_bytes(&png)?;
 
-    let chosen = app
-        .dialog()
-        .file()
-        .set_title("Save screenshot")
-        // The stamp the diagnostics bundle already uses, rather than a second
-        // date format in the same application.
-        .set_file_name(format!("sill-{}.png", crate::bundle::filed()))
-        .add_filter("PNG picture", &["png"])
-        .blocking_save_file();
+    let chosen = crate::core::of(&app)
+        .shell
+        .dialog(crate::presenter::DialogRequest::save_file(
+            "Save screenshot",
+            // The stamp the diagnostics bundle already uses, rather than a
+            // second date format in the same application.
+            &format!("sill-{}.png", crate::bundle::filed()),
+            "PNG picture",
+            &["png"],
+        ))
+        .await
+        .path();
 
     // Nothing chosen is not a failure. Somebody opened the dialog and changed
     // their mind, which is an ordinary thing to do and needs no message.
-    let Some(target) = chosen else {
+    let Some(path) = chosen else {
         return Ok(None);
     };
-
-    let path = target
-        .into_path()
-        .map_err(|err| format!("that location cannot be written to: {err}"))?;
 
     std::fs::write(&path, bytes).map_err(|err| format!("could not write that file: {err}"))?;
 

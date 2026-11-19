@@ -10,10 +10,8 @@
 
 use std::sync::Arc;
 
-use tauri::AppHandle;
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
-
 use crate::core::Core;
+use crate::presenter::{DialogRequest, MessageButtons, MessageKind};
 use crate::exthost::{Alert, AppInfo, Bridge, Clip};
 
 pub struct SillBridge {
@@ -23,17 +21,6 @@ pub struct SillBridge {
 impl SillBridge {
     pub fn new(core: &'static Core) -> Arc<Self> {
         Arc::new(Self { core })
-    }
-
-    /// The Tauri app, for a method still written against Tauri.
-    ///
-    /// Never run, for the reason `ActionCtx::app` gives: a bridge for code
-    /// still written against Tauri gets its core through `core::of`, which is
-    /// unreachable, and one built on a core alone is built by a call case of
-    /// a method that no longer comes here. It leaves with the last method that
-    /// calls it.
-    fn app(&self) -> &AppHandle {
-        unreachable!("an extension bridge method still written against Tauri ran on a core")
     }
 
     /// Puts the launcher away so an action lands where the user was.
@@ -182,34 +169,36 @@ impl Bridge for SillBridge {
     fn confirm(&self, alert: &Alert) -> Result<bool, String> {
         let buttons = match (alert.primary.as_deref(), alert.dismiss.as_deref()) {
             (Some(yes), Some(no)) => {
-                MessageDialogButtons::OkCancelCustom(yes.to_string(), no.to_string())
+                MessageButtons::OkCancelCustom(yes.to_string(), no.to_string())
             }
             // Only one label given, so the other keeps the system's word for
             // it. Inventing "Cancel" in English would be wrong on a machine
             // that is not running in English.
             (Some(yes), None) => {
-                MessageDialogButtons::OkCancelCustom(yes.to_string(), "Cancel".to_string())
+                MessageButtons::OkCancelCustom(yes.to_string(), "Cancel".to_string())
             }
-            _ => MessageDialogButtons::OkCancel,
+            _ => MessageButtons::OkCancel,
         };
 
         let kind = if alert.destructive {
-            MessageDialogKind::Warning
+            MessageKind::Warning
         } else {
-            MessageDialogKind::Info
+            MessageKind::Info
         };
 
-        // Blocking is correct here and is why the API layer runs this off a
+        // Waiting is correct here and is why the API layer runs this off a
         // worker thread: the extension is awaiting an answer and there is
         // nothing to do until a person gives one.
-        Ok(self
-            .app()
-            .dialog()
-            .message(alert.message.clone().unwrap_or_default())
-            .title(&alert.title)
-            .buttons(buttons)
-            .kind(kind)
-            .blocking_show())
+        Ok(crate::presenter::ask_and_wait(
+            self.core,
+            DialogRequest::Message {
+                title: alert.title.clone(),
+                text: alert.message.clone().unwrap_or_default(),
+                kind,
+                buttons,
+            },
+        )
+        .pressed())
     }
 }
 

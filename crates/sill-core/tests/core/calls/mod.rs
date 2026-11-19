@@ -24,6 +24,7 @@ pub mod reach;
 pub mod selection;
 pub mod shell;
 pub mod sleep;
+pub mod snippets;
 pub mod state;
 pub mod status;
 pub mod stores;

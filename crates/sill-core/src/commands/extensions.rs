@@ -320,7 +320,7 @@ pub(crate) async fn pick_files(
     directories: bool,
     multiple: bool,
 ) -> Result<Vec<String>, String> {
-    use tauri_plugin_dialog::DialogExt;
+    use crate::presenter::DialogRequest;
 
     if crate::host::extension_of(&state, &session).await.is_none() {
         return Err("that picker does not belong to a running extension".to_string());
@@ -333,27 +333,26 @@ pub(crate) async fn pick_files(
         .dismiss_on_blur
         .hold(crate::summon::Holder::Picker(session.clone()));
 
-    let dialog = app.dialog().file().set_title(if directories {
-        "Choose a folder"
+    let request = if directories {
+        DialogRequest::PickFolders {
+            title: "Choose a folder".to_string(),
+            multiple,
+        }
     } else {
-        "Choose a file"
-    });
-
-    let chosen = match (directories, multiple) {
-        (true, true) => dialog.blocking_pick_folders(),
-        (true, false) => dialog.blocking_pick_folder().map(|one| vec![one]),
-        (false, true) => dialog.blocking_pick_files(),
-        (false, false) => dialog.blocking_pick_file().map(|one| vec![one]),
+        DialogRequest::PickFiles {
+            title: "Choose a file".to_string(),
+            filters: Vec::new(),
+            multiple,
+        }
     };
+    let chosen = crate::core::of(&app).shell.dialog(request).await.paths();
 
     // Nothing chosen is an empty list rather than an error. Somebody opened the
     // dialog and changed their mind, which is an ordinary thing to do, and a
     // form field that reported it as a failure would be a form that says
     // something went wrong every time somebody looks and decides not to.
     Ok(chosen
-        .unwrap_or_default()
         .into_iter()
-        .filter_map(|one| one.into_path().ok())
         .map(|one| one.to_string_lossy().into_owned())
         .collect())
 }

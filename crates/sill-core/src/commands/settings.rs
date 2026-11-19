@@ -1485,30 +1485,27 @@ pub(crate) async fn export_preferences(
     app: AppHandle,
     state: State<'_, PrefsState>,
 ) -> Result<Option<String>, String> {
-    use tauri_plugin_dialog::DialogExt;
-
     let text = {
         let prefs = state.inner.lock().await;
         preferences_transfer::to_json(&prefs)?
     };
 
-    let chosen = app
-        .dialog()
-        .file()
-        .set_title("Export settings")
-        .set_file_name("sill-settings.json")
-        .add_filter("Settings", &["json"])
-        .blocking_save_file();
+    let chosen = crate::core::of(&app)
+        .shell
+        .dialog(crate::presenter::DialogRequest::save_file(
+            "Export settings",
+            "sill-settings.json",
+            "Settings",
+            &["json"],
+        ))
+        .await
+        .path();
 
     // Nothing chosen is not a failure. Somebody opened the dialog and changed
     // their mind, which is an ordinary thing to do and needs no message.
-    let Some(target) = chosen else {
+    let Some(path) = chosen else {
         return Ok(None);
     };
-
-    let path = target
-        .into_path()
-        .map_err(|err| format!("that location cannot be written to: {err}"))?;
 
     std::fs::write(&path, text).map_err(|err| format!("could not write that file: {err}"))?;
 
@@ -1528,22 +1525,19 @@ pub(crate) async fn import_preferences(
     app: AppHandle,
     state: State<'_, PrefsState>,
 ) -> Result<Option<Imported>, String> {
-    use tauri_plugin_dialog::DialogExt;
+    let chosen = crate::core::of(&app)
+        .shell
+        .dialog(crate::presenter::DialogRequest::pick_file(
+            "Import settings",
+            "Settings a launcher wrote",
+            &["json", "rayconfig", "zip"],
+        ))
+        .await
+        .path();
 
-    let chosen = app
-        .dialog()
-        .file()
-        .set_title("Import settings")
-        .add_filter("Settings a launcher wrote", &["json", "rayconfig", "zip"])
-        .blocking_pick_file();
-
-    let Some(source) = chosen else {
+    let Some(path) = chosen else {
         return Ok(None);
     };
-
-    let path = source
-        .into_path()
-        .map_err(|err| format!("that file cannot be read: {err}"))?;
 
     let bytes = std::fs::read(&path).map_err(|err| format!("could not read that file: {err}"))?;
 

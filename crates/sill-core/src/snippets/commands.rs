@@ -72,30 +72,34 @@ pub fn delete_snippet(
 /// that it goes somewhere the person can find it again.
 #[tauri::command]
 pub fn export_snippets(app: AppHandle) -> Result<Option<String>, String> {
-    use tauri_plugin_dialog::DialogExt;
+    export(crate::core::of(&app))
+}
 
-    let snippets = store::load(&store::path(crate::core::of(&app)));
+/// Writes every snippet to the file the person picks, and says where it went.
+///
+/// Waits for the picker on the calling thread, which is never a runtime worker.
+pub fn export(core: &crate::core::Core) -> Result<Option<String>, String> {
+    let snippets = store::load(&store::path(core));
     if snippets.is_empty() {
         return Err("There are no snippets to export.".to_string());
     }
 
-    let chosen = app
-        .dialog()
-        .file()
-        .set_title("Export snippets")
-        .set_file_name("snippets.json")
-        .add_filter("Snippets", &["json"])
-        .blocking_save_file();
+    let chosen = crate::presenter::ask_and_wait(
+        core,
+        crate::presenter::DialogRequest::save_file(
+            "Export snippets",
+            "snippets.json",
+            "Snippets",
+            &["json"],
+        ),
+    )
+    .path();
 
     // Nothing chosen is not a failure. Somebody opened the dialog and changed
     // their mind, which is an ordinary thing to do and needs no message.
-    let Some(target) = chosen else {
+    let Some(path) = chosen else {
         return Ok(None);
     };
-
-    let path = target
-        .into_path()
-        .map_err(|err| format!("that location cannot be written to: {err}"))?;
 
     std::fs::write(&path, super::transfer::to_json(&snippets))
         .map_err(|err| format!("could not write that file: {err}"))?;
@@ -113,22 +117,15 @@ pub fn import_snippets(
     app: AppHandle,
     expander: State<'_, Expander>,
 ) -> Result<Option<super::transfer::Summary>, String> {
-    use tauri_plugin_dialog::DialogExt;
+    let chosen = crate::presenter::ask_and_wait(
+        crate::core::of(&app),
+        crate::presenter::DialogRequest::pick_file("Import snippets", "Snippets", &["json"]),
+    )
+    .path();
 
-    let chosen = app
-        .dialog()
-        .file()
-        .set_title("Import snippets")
-        .add_filter("Snippets", &["json"])
-        .blocking_pick_file();
-
-    let Some(source) = chosen else {
+    let Some(path) = chosen else {
         return Ok(None);
     };
-
-    let path = source
-        .into_path()
-        .map_err(|err| format!("that file cannot be read: {err}"))?;
 
     let text =
         std::fs::read_to_string(&path).map_err(|err| format!("could not read that file: {err}"))?;

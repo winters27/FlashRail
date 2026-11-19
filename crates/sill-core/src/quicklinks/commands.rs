@@ -145,30 +145,28 @@ pub fn quicklink_scheme_to_allow(link: String) -> Option<String> {
 /// that it goes somewhere the person can find it again.
 #[tauri::command]
 pub fn export_quicklinks(app: AppHandle) -> Result<Option<String>, String> {
-    use tauri_plugin_dialog::DialogExt;
-
-    let links = store::load(&store::path(&store::data_dir(crate::core::of(&app))));
+    let core = crate::core::of(&app);
+    let links = store::load(&store::path(&store::data_dir(core)));
     if links.is_empty() {
         return Err("There are no quicklinks to export.".to_string());
     }
 
-    let chosen = app
-        .dialog()
-        .file()
-        .set_title("Export quicklinks")
-        .set_file_name("quicklinks.json")
-        .add_filter("Quicklinks", &["json"])
-        .blocking_save_file();
+    let chosen = crate::presenter::ask_and_wait(
+        core,
+        crate::presenter::DialogRequest::save_file(
+            "Export quicklinks",
+            "quicklinks.json",
+            "Quicklinks",
+            &["json"],
+        ),
+    )
+    .path();
 
     // Nothing chosen is not a failure. Somebody opened the dialog and changed
     // their mind, which is an ordinary thing to do and needs no message.
-    let Some(target) = chosen else {
+    let Some(path) = chosen else {
         return Ok(None);
     };
-
-    let path = target
-        .into_path()
-        .map_err(|err| format!("that location cannot be written to: {err}"))?;
 
     std::fs::write(&path, super::transfer::to_json(&links))
         .map_err(|err| format!("could not write that file: {err}"))?;
@@ -183,22 +181,15 @@ pub fn export_quicklinks(app: AppHandle) -> Result<Option<String>, String> {
 /// is not something to offer behind a single button.
 #[tauri::command]
 pub fn import_quicklinks(app: AppHandle) -> Result<Option<super::transfer::Summary>, String> {
-    use tauri_plugin_dialog::DialogExt;
+    let chosen = crate::presenter::ask_and_wait(
+        crate::core::of(&app),
+        crate::presenter::DialogRequest::pick_file("Import quicklinks", "Quicklinks", &["json"]),
+    )
+    .path();
 
-    let chosen = app
-        .dialog()
-        .file()
-        .set_title("Import quicklinks")
-        .add_filter("Quicklinks", &["json"])
-        .blocking_pick_file();
-
-    let Some(source) = chosen else {
+    let Some(path) = chosen else {
         return Ok(None);
     };
-
-    let path = source
-        .into_path()
-        .map_err(|err| format!("that file cannot be read: {err}"))?;
 
     let text =
         std::fs::read_to_string(&path).map_err(|err| format!("could not read that file: {err}"))?;

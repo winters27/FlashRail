@@ -143,6 +143,71 @@ pub enum DialogAnswer {
     Paths(Vec<PathBuf>),
 }
 
+impl DialogRequest {
+    /// A picker for one existing file of the kinds `filter` names.
+    pub fn pick_file(title: &str, filter: &str, extensions: &[&str]) -> DialogRequest {
+        DialogRequest::PickFiles {
+            title: title.to_string(),
+            filters: vec![Filter::of(filter, extensions)],
+            multiple: false,
+        }
+    }
+
+    /// A picker for one existing folder.
+    pub fn pick_folder(title: &str) -> DialogRequest {
+        DialogRequest::PickFolders {
+            title: title.to_string(),
+            multiple: false,
+        }
+    }
+
+    /// A picker for where to write a new file, `file_name` offered.
+    pub fn save_file(title: &str, file_name: &str, filter: &str, extensions: &[&str]) -> DialogRequest {
+        DialogRequest::SaveFile {
+            title: title.to_string(),
+            file_name: Some(file_name.to_string()),
+            filters: vec![Filter::of(filter, extensions)],
+        }
+    }
+}
+
+impl Filter {
+    pub fn of(name: &str, extensions: &[&str]) -> Filter {
+        Filter {
+            name: name.to_string(),
+            extensions: extensions.iter().map(|one| one.to_string()).collect(),
+        }
+    }
+}
+
+impl DialogAnswer {
+    /// Whether a message dialog's affirmative button was pressed; never for a picker.
+    pub fn pressed(&self) -> bool {
+        matches!(self, DialogAnswer::Pressed(true))
+    }
+
+    /// What a picker chose, nothing when it was cancelled or was a message.
+    pub fn paths(self) -> Vec<PathBuf> {
+        match self {
+            DialogAnswer::Paths(paths) => paths,
+            DialogAnswer::Pressed(_) => Vec::new(),
+        }
+    }
+
+    /// The one path a single picker chose.
+    pub fn path(self) -> Option<PathBuf> {
+        self.paths().into_iter().next()
+    }
+}
+
+/// Asks, and waits for the answer on the calling thread.
+///
+/// For code that is not async, on a thread that is not one of the runtime's
+/// workers: the wait parks this thread, and the presenter answers on its own.
+pub fn ask_and_wait(core: &crate::core::Core, request: DialogRequest) -> DialogAnswer {
+    core.threads.handle().block_on(core.shell.dialog(request))
+}
+
 /// A dialog's answer, arriving later.
 pub type DialogFuture = Pin<Box<dyn Future<Output = DialogAnswer> + Send + 'static>>;
 

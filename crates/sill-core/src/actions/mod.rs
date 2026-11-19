@@ -616,26 +616,23 @@ impl Action for RunBuiltin {
 
                 crate::dismiss_main(ctx.core);
 
-                let asked = app.clone();
-                let agreed = tokio::task::spawn_blocking(move || {
-                    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
-
-                    asked
-                        .dialog()
-                        .message(format!(
+                let agreed = ctx
+                    .core
+                    .shell
+                    .dialog(crate::presenter::DialogRequest::Message {
+                        title: "Quit All Applications".to_string(),
+                        text: format!(
                             "Ask {targets} {} to close? Any with unsaved work will ask you first.",
                             if targets == 1 { "program" } else { "programs" }
-                        ))
-                        .title("Quit All Applications")
-                        .buttons(MessageDialogButtons::OkCancelCustom(
+                        ),
+                        kind: crate::presenter::MessageKind::Warning,
+                        buttons: crate::presenter::MessageButtons::OkCancelCustom(
                             "Close them".to_string(),
                             "Cancel".to_string(),
-                        ))
-                        .kind(MessageDialogKind::Warning)
-                        .blocking_show()
-                })
-                .await
-                .map_err(|err| format!("the question was not asked: {err}"))?;
+                        ),
+                    })
+                    .await
+                    .pressed();
 
                 if !agreed {
                     return Ok(Outcome::done("Left everything open"));
@@ -683,25 +680,22 @@ impl Action for RunBuiltin {
                 return Ok(Outcome::done(said));
             }
             "install-extension" => {
-                use tauri_plugin_dialog::DialogExt;
-
                 crate::dismiss_main(ctx.core);
 
-                let chosen = app
-                    .dialog()
-                    .file()
-                    .set_title("Choose an extension folder")
-                    .blocking_pick_folder();
+                let chosen = ctx
+                    .core
+                    .shell
+                    .dialog(crate::presenter::DialogRequest::pick_folder(
+                        "Choose an extension folder",
+                    ))
+                    .await
+                    .path();
 
                 // Nothing chosen is not a failure. Somebody opened the picker
                 // and changed their mind, which is an ordinary thing to do.
-                let Some(folder) = chosen else {
+                let Some(source) = chosen else {
                     return Ok(Outcome::done("Nothing installed"));
                 };
-
-                let source = folder
-                    .into_path()
-                    .map_err(|err| format!("that folder cannot be read: {err}"))?;
 
                 // Recorded even for a folder, so "where did this come from"
                 // has an answer for every installed extension rather than
@@ -4303,8 +4297,6 @@ impl Action for SetDisplayMode {
     }
 
     async fn run(&self, ctx: &ActionCtx, object: &Object) -> Result<Outcome, String> {
-        use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
-
         let wanted = crate::displays::mode_from(&object.target)?;
         let said = crate::displays::said(&wanted);
 
@@ -4318,35 +4310,24 @@ impl Action for SetDisplayMode {
         // The launcher goes away so the question is what is on screen.
         crate::dismiss_main(ctx.core);
 
-        let asked = ctx.app().clone();
-        let question = said.clone();
-        let (answered, answer) = tokio::sync::oneshot::channel::<bool>();
-        tokio::task::spawn_blocking(move || {
-            let kept = asked
-                .dialog()
-                .message(format!(
-                    "{question}. It goes back in fifteen seconds unless you keep it."
-                ))
-                .title("Keep these display settings?")
-                .buttons(MessageDialogButtons::OkCancelCustom(
-                    "Keep".to_string(),
-                    "Revert".to_string(),
-                ))
-                .kind(MessageDialogKind::Info)
-                .blocking_show();
-            let _ = answered.send(kept);
+        let mut answer = ctx.core.shell.dialog(crate::presenter::DialogRequest::Message {
+            title: "Keep these display settings?".to_string(),
+            text: format!("{said}. It goes back in fifteen seconds unless you keep it."),
+            kind: crate::presenter::MessageKind::Info,
+            buttons: crate::presenter::MessageButtons::OkCancelCustom(
+                "Keep".to_string(),
+                "Revert".to_string(),
+            ),
         });
 
-        let mut answer = answer;
         let kept = match tokio::time::timeout(crate::displays::KEEP_WITHIN, &mut answer).await {
-            Ok(Ok(kept)) => kept,
-            Ok(Err(_)) => false,
+            Ok(answered) => answered.pressed(),
             Err(_) => {
                 // No answer in time. The dialog is still on screen, and a
                 // late "Keep" is honoured by applying the mode again.
                 let again = wanted.clone();
                 tokio::spawn(async move {
-                    if let Ok(true) = answer.await {
+                    if answer.await.pressed() {
                         let _ = tokio::task::spawn_blocking(move || {
                             crate::displays::set(&again.device, &again)
                         })
