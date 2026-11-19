@@ -183,3 +183,114 @@ fn choose_region() {
     assert_eq!(chosen, Ok(Region { left: 1, top: 1, width: 1, height: 1 }));
     assert!(core.dismiss_on_blur.dismisses(), "the overlay's hold went with it");
 }
+
+/// An arrangement of one window, from a program no window on this machine belongs to.
+fn one_window(name: &str, path: &str) -> sill_core::profiles::Profile {
+    serde_json::from_value(serde_json::json!({
+        "name": name,
+        "windows": [{
+            "app": "sill-test-nothing-runs-this.exe",
+            "title": "Gone",
+            "rect": { "x": 0, "y": 0, "width": 800, "height": 600 },
+            "work": { "x": 0, "y": 0, "width": 1600, "height": 900 },
+            "maximized": false,
+            "path": path,
+        }],
+    }))
+    .expect("a profile")
+}
+
+fn saved(built: &Built) -> Vec<String> {
+    sill_core::profiles_store::load(&sill_core::profiles_store::path(built.core))
+        .into_iter()
+        .map(|one| one.name)
+        .collect()
+}
+
+/// A closed program is started through the platform, nothing on screen matches, nothing moves.
+#[test]
+fn restore_workspace() {
+    use sill_core::platform::PlatformCall;
+
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let core = built.core;
+    let program = temp.path().join("sill-test-nothing-runs-this.exe");
+    std::fs::write(&program, b"").expect("a stand-in program file");
+    let program = program.to_string_lossy().into_owned();
+    sill_core::profiles_store::save(
+        &sill_core::profiles_store::path(core),
+        &[one_window("Desk", &program)],
+    )
+    .expect("the arrangement is saved");
+    let runtime = core.threads.handle();
+
+    assert_eq!(
+        runtime.block_on(sill_core::commands::system::restore_workspace(core, "desk".into())),
+        Ok(0),
+        "its window never appeared, so there was nothing to place"
+    );
+    assert_eq!(
+        built.platform.calls(),
+        vec![PlatformCall::Open {
+            target: program,
+            with: None
+        }]
+    );
+    assert_eq!(
+        runtime.block_on(sill_core::commands::system::restore_workspace(core, "Other".into())),
+        Err("There is no workspace called \"Other\".".to_string())
+    );
+}
+
+/// An arrangement with nothing in a named position names nothing, and is saved again whole.
+#[test]
+fn make_workspace_portable() {
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let core = built.core;
+    let empty: sill_core::profiles::Profile =
+        serde_json::from_value(serde_json::json!({ "name": "Bare", "windows": [] })).expect("a profile");
+    sill_core::profiles_store::save(&sill_core::profiles_store::path(core), &[empty])
+        .expect("the arrangement is saved");
+
+    assert_eq!(
+        sill_core::commands::system::make_workspace_portable(core, "Bare".into()),
+        Ok(0)
+    );
+    assert_eq!(saved(&built), vec!["Bare".to_string()]);
+    assert_eq!(
+        sill_core::commands::system::make_workspace_portable(core, "Other".into()),
+        Err("There is no workspace called \"Other\".".to_string())
+    );
+}
+
+/// One arrangement goes from the file, the other stays, and the index is rebuilt without it.
+///
+/// The rebuild is a real scan of this machine, waited for, as `reload_index`'s case says.
+#[test]
+fn forget_workspace() {
+    let _spawning = crate::support::SPAWNING.lock().unwrap_or_else(|e| e.into_inner());
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let core = built.core;
+    sill_core::profiles_store::save(
+        &sill_core::profiles_store::path(core),
+        &[one_window("Desk", ""), one_window("Sofa", "")],
+    )
+    .expect("the arrangements are saved");
+    let (tx, rx) = std::sync::mpsc::channel();
+    let tx = std::sync::Mutex::new(tx);
+    let _heard = core.bus.subscribe::<sill_core::RegistryUpdated>(move |total| {
+        let _ = tx.lock().unwrap().send(*total);
+    });
+
+    assert_eq!(sill_core::commands::system::forget_workspace(core, " desk ".into()), Ok(()));
+    assert_eq!(saved(&built), vec!["Sofa".to_string()]);
+
+    rx.recv_timeout(std::time::Duration::from_secs(120))
+        .expect("the index was rebuilt");
+    let ids: Vec<String> = core.registry.index().commands.iter().map(|one| one.id.clone()).collect();
+    assert!(ids.contains(&"workspace:Sofa".to_string()), "the arrangement left is a row");
+    assert!(!ids.contains(&"workspace:Desk".to_string()), "the one forgotten is not");
+}

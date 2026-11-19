@@ -1,5 +1,6 @@
 //! `commands`: the services of the command modules.
 
+pub mod automation;
 pub mod diagnostics;
 pub mod extension_updates;
 pub mod settings;

@@ -2452,7 +2452,12 @@ for (const file of walked(CORE_SRC)) {
    * search starts at the enclosing `#[tauri::command]` rather than at the top.
    */
   for (const found of writes) {
-    const boundary = door.lastIndexOf("#[tauri::command]", found.index);
+    // The enclosing function: its attribute while it has one, its header once it does not.
+    const boundary = Math.max(
+      door.lastIndexOf("#[tauri::command]", found.index),
+      door.lastIndexOf("\npub async fn ", found.index),
+      door.lastIndexOf("\npub fn ", found.index),
+    );
     const inside = door.slice(boundary === -1 ? 0 : boundary, found.index);
 
     if (inside.includes("may_schedule(")) continue;

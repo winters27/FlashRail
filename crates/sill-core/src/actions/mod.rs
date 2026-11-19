@@ -1727,7 +1727,7 @@ impl Action for OpenQuicklink {
         // collects the text and calls `open_quicklink` itself, because the
         // asking is the feature.
         crate::quicklinks::commands::open_quicklink(
-            ctx.app().clone(),
+            ctx.core,
             object.target.clone(),
             String::new(),
         )?;
@@ -2465,7 +2465,7 @@ impl Action for RestoreWorkspace {
 
     async fn run(&self, ctx: &ActionCtx, object: &Object) -> Result<Outcome, String> {
         let moved =
-            crate::commands::system::restore_workspace(ctx.app().clone(), object.target.clone())
+            crate::commands::system::restore_workspace(ctx.core, object.target.clone())
                 .await?;
 
         Ok(Outcome::done(match moved {
@@ -2503,7 +2503,7 @@ impl Action for MakeWorkspacePortable {
 
     async fn run(&self, ctx: &ActionCtx, object: &Object) -> Result<Outcome, String> {
         let named = crate::commands::system::make_workspace_portable(
-            ctx.app().clone(),
+            ctx.core,
             object.target.clone(),
         )?;
 
@@ -2546,7 +2546,7 @@ impl Action for ForgetWorkspace {
     }
 
     async fn run(&self, ctx: &ActionCtx, object: &Object) -> Result<Outcome, String> {
-        crate::commands::system::forget_workspace(ctx.app().clone(), object.target.clone())?;
+        crate::commands::system::forget_workspace(ctx.core, object.target.clone())?;
         Ok(Outcome::done(format!("Forgot {}", object.title)))
     }
 }
@@ -3555,7 +3555,7 @@ impl Action for MarkUp {
             .parse()
             .map_err(|_| "that clipboard row cannot be looked up".to_string())?;
 
-        crate::commands::system::open_markup(ctx.app().clone(), entry).await?;
+        crate::commands::system::mark_up(ctx.core, entry)?;
 
         // No undo: nothing has changed yet. The window is open and whatever
         // comes out of it is a new picture on the clipboard, which the
@@ -5001,7 +5001,7 @@ impl Action for SetReminder {
          * for four times.
          */
         let said = crate::commands::automation::schedule(
-            ctx.app().clone(),
+            ctx.core,
             crate::automation::Trigger {
                 // The message, repaired into something Task Scheduler takes.
                 // The time is in it so two reminders with the same words at

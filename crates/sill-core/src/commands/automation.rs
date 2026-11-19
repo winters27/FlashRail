@@ -129,16 +129,15 @@ with a typo in it becomes a task that fires at nine in the morning, fails, and
 files a line in the status surface nobody was awake for; the same typo caught
 now is a sentence under the field.
 */
-#[tauri::command]
-pub(crate) async fn schedule(app: AppHandle, trigger: Trigger) -> Result<String, String> {
+pub async fn schedule(core: &'static crate::core::Core, trigger: Trigger) -> Result<String, String> {
     let exe = sill_supervisor::program();
     let name = automation::task_name(&trigger.name)?;
 
     let object = crate::ai::acting::object_for(&trigger.target, trigger.kind.as_deref())?;
 
     {
-        let registry = app.state::<ActionRegistry>();
-        let found = registry
+        let found = core
+            .actions
             .get(&trigger.action)
             .ok_or_else(|| format!("Sill has no action called {}.", trigger.action))?;
 
@@ -156,7 +155,7 @@ pub(crate) async fn schedule(app: AppHandle, trigger: Trigger) -> Result<String,
     let xml = automation::definition(&exe, &trigger)?;
     let said = trigger.when.said();
 
-    tauri::async_runtime::spawn_blocking(move || automation::register(&name, &xml))
+    tokio::task::spawn_blocking(move || automation::register(&name, &xml))
         .await
         .map_err(|err| format!("the trigger was not written down: {err}"))??;
 

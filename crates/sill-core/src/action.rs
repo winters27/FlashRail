@@ -15,7 +15,6 @@
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use tauri::AppHandle;
 
 use crate::core::Core;
 use crate::object::{Object, ObjectKind};
@@ -306,19 +305,6 @@ impl ActionCtx {
     /// What was answered, when anything was.
     pub fn argument(&self) -> Option<&str> {
         self.argument.as_deref()
-    }
-
-    /// The Tauri app, for an action body still written against Tauri.
-    ///
-    /// Never run. A context built for a caller still written against Tauri
-    /// gets its core through [`crate::core::of`], which is unreachable, so no
-    /// such context exists. One built on a core alone is built by a call case
-    /// of a body that no longer comes here, and the callers that run whatever
-    /// action they are named (`outside`, a key binding, the model's tool, the
-    /// launch commands) take the core only once no body comes here. It leaves
-    /// with the last body that calls it.
-    pub fn app(&self) -> &AppHandle {
-        unreachable!("an action body still written against Tauri ran on a core")
     }
 }
 

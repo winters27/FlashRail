@@ -1502,12 +1502,8 @@ pub(crate) fn save_workspace(app: tauri::AppHandle, name: String) -> Result<usiz
 /// whether it did anything. A window that fits no slot keeps its rectangle,
 /// so this never makes an arrangement worse, only more portable where it can
 /// be.
-#[tauri::command]
-pub(crate) fn make_workspace_portable(
-    app: tauri::AppHandle,
-    name: String,
-) -> Result<usize, String> {
-    let file = crate::profiles_store::path(crate::core::of(&app));
+pub fn make_workspace_portable(core: &'static crate::core::Core, name: String) -> Result<usize, String> {
+    let file = crate::profiles_store::path(core);
     let all = crate::profiles_store::load(&file);
 
     let profile = all
@@ -1535,12 +1531,8 @@ pub(crate) fn make_workspace_portable(
 }
 
 /// Puts a saved arrangement back.
-#[tauri::command]
-pub(crate) async fn restore_workspace(
-    app: tauri::AppHandle,
-    name: String,
-) -> Result<usize, String> {
-    let file = crate::profiles_store::path(crate::core::of(&app));
+pub async fn restore_workspace(core: &'static crate::core::Core, name: String) -> Result<usize, String> {
+    let file = crate::profiles_store::path(core);
 
     let profile = crate::profiles_store::load(&file)
         .into_iter()
@@ -1564,7 +1556,7 @@ pub(crate) async fn restore_workspace(
     // An arrangement is a saved file, and a saved file can be handed to
     // somebody. Restoring one must not be a way of running an address.
     for path in &wanted {
-        let started = crate::reach::open(crate::core::of(&app), path, None);
+        let started = crate::reach::open(core, path, None);
 
         if let Err(err) = started {
             crate::say!("workspace: could not start {path}: {err}");
@@ -1618,9 +1610,8 @@ async fn wait_for_windows(profile: &crate::profiles::Profile) {
 }
 
 /// Forgets one.
-#[tauri::command]
-pub(crate) fn forget_workspace(app: tauri::AppHandle, name: String) -> Result<(), String> {
-    let file = crate::profiles_store::path(crate::core::of(&app));
+pub fn forget_workspace(core: &'static crate::core::Core, name: String) -> Result<(), String> {
+    let file = crate::profiles_store::path(core);
 
     let left: Vec<crate::profiles::Profile> = crate::profiles_store::load(&file)
         .into_iter()
@@ -1630,6 +1621,6 @@ pub(crate) fn forget_workspace(app: tauri::AppHandle, name: String) -> Result<()
     crate::profiles_store::save(&file, &left)
         .map_err(|err| format!("could not save the workspaces: {err}"))?;
 
-    crate::reload_index(crate::core::of(&app));
+    crate::reload_index(core);
     Ok(())
 }

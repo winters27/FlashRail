@@ -4,7 +4,6 @@ use tauri::AppHandle;
 
 use crate::quicklinks::resolve;
 use crate::quicklinks::store::{self, Quicklink};
-use crate::snippets::commands::context;
 
 /// Everything saved, newest first.
 #[tauri::command]
@@ -64,9 +63,12 @@ pub fn delete_quicklink(app: AppHandle, id: String) -> Result<Vec<Quicklink>, St
 /// Returns the resolved target so the caller can show what it opened, which
 /// is the only way to tell a link that went somewhere unexpected from one
 /// that did not open at all.
-#[tauri::command]
-pub fn open_quicklink(app: AppHandle, id: String, query: String) -> Result<String, String> {
-    let dir = store::data_dir(crate::core::of(&app));
+pub fn open_quicklink(
+    core: &'static crate::core::Core,
+    id: String,
+    query: String,
+) -> Result<String, String> {
+    let dir = store::data_dir(core);
     let path = store::path(&dir);
     let mut links = store::load(&path);
 
@@ -76,12 +78,12 @@ pub fn open_quicklink(app: AppHandle, id: String, query: String) -> Result<Strin
         .ok_or_else(|| "That quicklink no longer exists".to_string())?;
 
     let link = links[at].clone();
-    let mut filled = context(&app, &link.link);
+    let mut filled = crate::snippets::commands::context_within(core, &link.link, None);
     filled.query = query;
     let target = resolve::resolve(&link.link, &filled);
 
     open(
-        crate::core::of(&app),
+        core,
         &target,
         &link.open_with,
         &link.allowed_scheme,
@@ -123,8 +125,8 @@ fn open(
 
     // Named application: passed as an argument rather than through the shell,
     // so a target containing `&` or a space reaches the browser whole.
-    crate::helper::spawn_person(crate::helper::Spec::person(open_with).arg(target))
-        .map(|_| ())
+    core.platform
+        .open(target, Some(open_with))
         .map_err(|e| format!("Could not open {target} with {open_with}: {e}"))
 }
 

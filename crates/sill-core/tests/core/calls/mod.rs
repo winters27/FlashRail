@@ -25,6 +25,7 @@ pub mod host_bridge;
 pub mod hotkey_host;
 pub mod load_registry;
 pub mod privacy;
+pub mod quicklinks;
 pub mod reach;
 pub mod readopt_commands;
 pub mod reload_index;
