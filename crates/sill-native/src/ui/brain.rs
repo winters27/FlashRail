@@ -81,6 +81,15 @@ pub trait Brain: Send + Sync + 'static {
     fn shutdown(&self);
     /// The root search's rows for `query`.
     fn search(&self, query: String) -> Answer<Result<Vec<Row>, String>>;
+    /// The files, open tabs and remembered pages found outside the index for `query`, as rows
+    /// in that order.
+    fn elsewhere(&self, query: String) -> Answer<Result<Vec<Row>, String>>;
+    /// The offers for what was typed: open it as an address, open it as a path, search the web
+    /// for it, each only where it applies.
+    fn offers(&self, typed: String) -> Answer<Vec<Row>>;
+    /// The row standing in for files that cannot be searched now, or none when they can or
+    /// file search is off.
+    fn file_search_gap(&self) -> Answer<Option<Row>>;
     /// Enter on `row`, chosen with `query` in the field: what the row's kind
     /// does, the launcher put away when what opened is finished with it.
     /// Answers what it said it did and what the launcher does next.
@@ -255,6 +264,41 @@ impl Brain for CoreBrain {
                     sill_core::launcher::rows::one_per_id(results.iter().map(row).collect())
                 }),
                 _ => Err(STOPPING.to_string()),
+            }
+        })
+    }
+
+    fn elsewhere(&self, query: String) -> Answer<Result<Vec<Row>, String>> {
+        let core = self.0;
+        let work = core.run(sill_core::commands::search::search_elsewhere(core, query));
+        Box::pin(async move {
+            match work.await {
+                Ok(Some(found)) => found.map(|found| found.rows()),
+                _ => Err(STOPPING.to_string()),
+            }
+        })
+    }
+
+    fn offers(&self, typed: String) -> Answer<Vec<Row>> {
+        let core = self.0;
+        let work = core.run(async move {
+            let web_search = core.prefs.inner.lock().await.web_search.enabled;
+            let browser = sill_core::commands::search::default_browser()
+                .await
+                .ok()
+                .flatten();
+            sill_core::launcher::elsewhere::offers(&typed, web_search, browser.as_deref())
+        });
+        Box::pin(async move { work.await.ok().flatten().unwrap_or_default() })
+    }
+
+    fn file_search_gap(&self) -> Answer<Option<Row>> {
+        let core = self.0;
+        let work = core.run(sill_core::commands::search::file_search_missing(core));
+        Box::pin(async move {
+            match work.await {
+                Ok(Some(Ok(why))) => why.map(sill_core::launcher::elsewhere::gap_row),
+                _ => None,
             }
         })
     }
@@ -444,6 +488,9 @@ pub enum BrainCall {
     Start,
     Shutdown,
     Search(String),
+    Elsewhere(String),
+    Offers(String),
+    FileSearchGap,
     Open(String, String),
     Keys,
     Icon(String),
@@ -469,6 +516,9 @@ pub struct FakeBrain {
     summon_on: Mutex<SummonOn>,
     appearance: Mutex<Appearance>,
     rows: Mutex<Vec<Row>>,
+    found: Mutex<Result<Vec<Row>, String>>,
+    offered: Mutex<Vec<Row>>,
+    gap: Mutex<Option<Row>>,
     icons: Mutex<std::collections::HashMap<String, Result<Option<Vec<u8>>, String>>>,
     building: Mutex<bool>,
     opened: Mutex<Option<Result<Opened, String>>>,
@@ -488,6 +538,9 @@ impl Default for FakeBrain {
             summon_on: Mutex::new(SummonOn::Primary),
             appearance: Mutex::new(Appearance::default()),
             rows: Mutex::new(Vec::new()),
+            found: Mutex::new(Ok(Vec::new())),
+            offered: Mutex::new(Vec::new()),
+            gap: Mutex::new(None),
             icons: Mutex::new(std::collections::HashMap::new()),
             building: Mutex::new(false),
             opened: Mutex::new(None),
@@ -524,6 +577,19 @@ impl FakeBrain {
     /// The rows every search answers.
     pub fn set_rows(&self, rows: Vec<Row>) {
         *self.rows.lock().unwrap_or_else(|p| p.into_inner()) = rows;
+    }
+
+    /// What every search outside the index answers, the offers every query gets, and the row
+    /// standing in for files that cannot be searched, from now on.
+    pub fn set_elsewhere(
+        &self,
+        found: Result<Vec<Row>, String>,
+        offered: Vec<Row>,
+        gap: Option<Row>,
+    ) {
+        *self.found.lock().unwrap_or_else(|p| p.into_inner()) = found;
+        *self.offered.lock().unwrap_or_else(|p| p.into_inner()) = offered;
+        *self.gap.lock().unwrap_or_else(|p| p.into_inner()) = gap;
     }
 
     /// The actions every row has from now on, and what running one says and leaves to undo.
@@ -649,6 +715,28 @@ impl Brain for FakeBrain {
         self.record(BrainCall::Search(query));
         let rows = self.rows.lock().unwrap_or_else(|p| p.into_inner()).clone();
         Box::pin(std::future::ready(Ok(rows)))
+    }
+
+    fn elsewhere(&self, query: String) -> Answer<Result<Vec<Row>, String>> {
+        self.record(BrainCall::Elsewhere(query));
+        let found = self.found.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        Box::pin(std::future::ready(found))
+    }
+
+    fn offers(&self, typed: String) -> Answer<Vec<Row>> {
+        self.record(BrainCall::Offers(typed));
+        let offered = self
+            .offered
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        Box::pin(std::future::ready(offered))
+    }
+
+    fn file_search_gap(&self) -> Answer<Option<Row>> {
+        self.record(BrainCall::FileSearchGap);
+        let gap = self.gap.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        Box::pin(std::future::ready(gap))
     }
 
     fn open(&self, row: Row, query: String) -> Answer<Result<Opened, String>> {

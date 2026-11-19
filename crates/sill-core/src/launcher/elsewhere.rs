@@ -1,0 +1,474 @@
+//! What the launcher puts below the commands for a typed query: the row standing in for files
+//! that cannot be searched, the files, open tabs and remembered pages found outside the index,
+//! and the offers to open what was typed as an address or a path, or to search the web for it.
+//!
+//! The order is v0.4.8's: the commands as they were ranked; then, in the same paint, the
+//! file-search row when files cannot be searched; then, [`DELAY`] after the commands answered,
+//! the files, the tabs and the pages, in that order; then the offers, the web search always last
+//! because it answers anything. A blank query gets none of it.
+
+use std::time::Duration;
+
+use crate::browsers::Hit;
+use crate::files::{FileHit, Missing};
+use crate::launcher::rows::{row, Row};
+use crate::registry::SearchResult;
+
+/// How long after the commands answer the slower sources are asked, so a query already
+/// replaced by the next keystroke never asks them.
+pub const DELAY: Duration = Duration::from_millis(120);
+
+/// Whether `query` gets anything below its commands: something other than spaces was typed.
+pub fn wanted(query: &str) -> bool {
+    !query.trim().is_empty()
+}
+
+/// Endings a file name has that a web address does not, so `readme.md` is not offered as one.
+const FILE_ENDINGS: &[&str] = &[
+    "exe", "md", "rs", "ts", "js", "json", "html", "css", "py", "sh", "txt", "log", "zip", "pdf",
+    "png", "jpg", "gif", "mp4", "app", "dev", "sql", "yml", "yaml", "toml", "lock", "bat", "ps1",
+    "dll", "ini", "cfg",
+];
+
+/// The length of a scheme (`https://`) at the start of `text`, counting its `://`.
+fn scheme(text: &str) -> Option<usize> {
+    let mut chars = text.char_indices();
+    let (_, first) = chars.next()?;
+    if !first.is_ascii_alphabetic() {
+        return None;
+    }
+    for (at, c) in chars {
+        if c == ':' {
+            return text[at..].starts_with("://").then_some(at + 3);
+        }
+        if !(c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-')) {
+            return None;
+        }
+    }
+    None
+}
+
+/// Whether `typed` is a web address somebody means to open.
+pub fn is_url(typed: &str) -> bool {
+    let text = typed.trim();
+    if text.is_empty() || text.chars().any(char::is_whitespace) {
+        return false;
+    }
+    if scheme(text).is_some() {
+        // Whatever follows the first `//`, as v0.4.8 split it.
+        return text.split("//").nth(1).is_some_and(|rest| !rest.is_empty());
+    }
+    if text
+        .get(..4)
+        .is_some_and(|start| start.eq_ignore_ascii_case("www."))
+    {
+        return text.len() > 4;
+    }
+    let host = text.split(['/', '?', '#']).next().unwrap_or_default();
+    let Some(dot) = host.rfind('.') else {
+        return false;
+    };
+    let last = &host[dot + 1..];
+    if last.len() < 2 || !last.chars().all(|c| c.is_ascii_alphabetic()) {
+        return false;
+    }
+    !FILE_ENDINGS.contains(&last.to_ascii_lowercase().as_str())
+}
+
+/// `typed` as an address to open: as it is when it carries a scheme, else over https.
+pub fn as_url(typed: &str) -> String {
+    let text = typed.trim();
+    if scheme(text).is_some() {
+        text.to_string()
+    } else {
+        format!("https://{text}")
+    }
+}
+
+/// Whether `typed` is a path: a drive, a share, or a shell variable, each followed by a
+/// separator.
+pub fn is_path(typed: &str) -> bool {
+    let text = typed.trim();
+    let bytes = text.as_bytes();
+    let separator = |b: u8| b == b'\\' || b == b'/';
+    if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && separator(bytes[2])
+    {
+        return true;
+    }
+    if bytes.len() >= 3 && bytes[0] == b'\\' && bytes[1] == b'\\' && bytes[2] != b'\\' {
+        return true;
+    }
+    let Some(rest) = text.strip_prefix('%') else {
+        return false;
+    };
+    let Some(end) = rest.find('%') else {
+        return false;
+    };
+    let name = &rest[..end];
+    !name.is_empty()
+        && name.chars().all(|c| c.is_ascii_alphabetic() || c == '_')
+        && rest[end + 1..].bytes().next().is_some_and(separator)
+}
+
+/// A result built here rather than ranked: no match, no switch, no alias, no heading.
+fn built(
+    id: String,
+    extension: &str,
+    extension_title: &str,
+    title: String,
+    subtitle: String,
+    mode: &str,
+    entrypoint: String,
+    icon: Option<String>,
+    panel: Option<&str>,
+) -> Row {
+    row(&SearchResult {
+        id,
+        extension: extension.to_string(),
+        extension_title: extension_title.to_string(),
+        title,
+        subtitle,
+        mode: mode.to_string(),
+        entrypoint,
+        icon,
+        panel: panel.map(str::to_string),
+        toggle: None,
+        matched: Vec::new(),
+        alias: None,
+        heading: None,
+        strong: false,
+    })
+}
+
+/// The row standing in for the files that could not be searched, worded for why.
+pub fn gap_row(why: Missing) -> Row {
+    let (title, subtitle) = match why {
+        Missing::Indexing => (
+            "Reading your files",
+            "Sill is going through your folders for the first time. This takes a moment and \
+             happens once.",
+        ),
+        Missing::Absent => (
+            "Turn on file search",
+            "Sill is not indexing any folders. Choose this to start, and it will read the ones \
+             you work in.",
+        ),
+        Missing::Asleep => (
+            "Start file search",
+            "Everything is installed but not running, so there is nothing to search. Choose \
+             this to start it.",
+        ),
+    };
+    built(
+        "sill:file-search".into(),
+        "sill",
+        "Files",
+        title.into(),
+        subtitle.into(),
+        "file-setup",
+        String::new(),
+        None,
+        Some("files"),
+    )
+}
+
+/// A file or folder the file search found.
+pub fn file_row(hit: &FileHit) -> Row {
+    built(
+        format!("file:{}", hit.path),
+        "file",
+        if hit.is_dir { "Folder" } else { "File" },
+        hit.name.clone(),
+        hit.snippet.clone().unwrap_or_else(|| hit.path.clone()),
+        "file",
+        hit.path.clone(),
+        Some(hit.path.clone()),
+        None,
+    )
+}
+
+/// A page a browser remembers, from its bookmarks or its history.
+pub fn page_row(hit: &Hit) -> Row {
+    built(
+        format!("browser:{}", hit.url),
+        "browser",
+        if hit.bookmark { "Bookmarks" } else { "History" },
+        hit.title.clone(),
+        hit.url.clone(),
+        "url",
+        hit.url.clone(),
+        hit.icon.clone(),
+        None,
+    )
+}
+
+/// A tab a browser has open: `id`, `title`, the browser's name and program, whether it is the
+/// tab in front of its window, and where it is.
+#[allow(clippy::too_many_arguments)]
+pub fn tab_row(
+    id: &str,
+    title: &str,
+    browser: &str,
+    program: Option<&str>,
+    active: bool,
+    entrypoint: &str,
+) -> Row {
+    built(
+        id.to_string(),
+        "browser-tab",
+        browser,
+        title.to_string(),
+        if active {
+            format!("{browser}, in front")
+        } else {
+            browser.to_string()
+        },
+        "browser-tab",
+        entrypoint.to_string(),
+        program.map(str::to_string),
+        None,
+    )
+}
+
+/// The offers for `typed`, in order: open it as an address, open it as a path, search the web
+/// for it (when web search is on). `browser` is the default browser's program, whose mark
+/// the address and web rows wear.
+pub fn offers(typed: &str, web_search: bool, browser: Option<&str>) -> Vec<Row> {
+    let typed = typed.trim();
+    let mark = |fallback: &str| Some(browser.unwrap_or(fallback).to_string());
+    let mut offers = Vec::new();
+    if is_url(typed) {
+        let address = as_url(typed);
+        offers.push(built(
+            "url:typed".into(),
+            "websearch",
+            "Browser",
+            format!("Open {address}"),
+            String::new(),
+            "url",
+            address,
+            mark("mark:browsers"),
+            None,
+        ));
+    }
+    if is_path(typed) {
+        offers.push(built(
+            "file:typed".into(),
+            "files",
+            "Files",
+            format!("Open {typed}"),
+            String::new(),
+            "file",
+            typed.to_string(),
+            None,
+            None,
+        ));
+    }
+    if web_search {
+        offers.push(built(
+            "websearch:query".into(),
+            "websearch",
+            "Web Search",
+            format!("Search for {typed}"),
+            String::new(),
+            "websearch",
+            typed.to_string(),
+            mark("mark:websearch"),
+            None,
+        ));
+    }
+    offers
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn takes_anything_with_a_scheme() {
+        for text in [
+            "https://example.com",
+            "http://localhost:1425",
+            "https://example.com/a/b?c=d#e",
+            "ftp://files.example.org",
+        ] {
+            assert!(is_url(text), "{text} is an address");
+        }
+    }
+
+    #[test]
+    fn takes_a_bare_host() {
+        for text in ["example.com", "www.bbc.co.uk", "github.com/winters27/sill"] {
+            assert!(is_url(text), "{text} is an address");
+        }
+    }
+
+    #[test]
+    fn leaves_ordinary_queries_alone() {
+        for text in [
+            "notepad",
+            "visual studio code",
+            "how do i center a div",
+            "sill",
+            "2 + 2",
+            "",
+            "   ",
+        ] {
+            assert!(!is_url(text), "{text} is not an address");
+        }
+    }
+
+    #[test]
+    fn leaves_file_names_alone() {
+        for text in [
+            "readme.md",
+            "notepad.exe",
+            "main.rs",
+            "package.json",
+            "docker-compose.yml",
+            "screenshot.png",
+            "build.ps1",
+        ] {
+            assert!(!is_url(text), "{text} is a file name");
+        }
+    }
+
+    #[test]
+    fn does_not_offer_to_open_half_a_scheme() {
+        assert!(!is_url("https://"));
+        assert!(!is_url("http:/"));
+    }
+
+    #[test]
+    fn leaves_a_path_alone() {
+        assert!(!is_url("C:\\Users\\Brandon"));
+        assert!(!is_url("C:/Users/Brandon"));
+    }
+
+    #[test]
+    fn puts_a_scheme_on_a_bare_host_and_leaves_one_that_has_it() {
+        assert_eq!(as_url("example.com"), "https://example.com");
+        assert_eq!(as_url("  www.bbc.co.uk "), "https://www.bbc.co.uk");
+        assert_eq!(as_url("http://localhost:1425"), "http://localhost:1425");
+    }
+
+    #[test]
+    fn takes_a_drive_a_share_and_a_shell_variable() {
+        for text in [
+            "C:\\Users\\Brandon",
+            "C:/Users/Brandon",
+            "c:\\",
+            "\\\\nas\\media",
+            "%APPDATA%\\app.winters.sill",
+            "%USERPROFILE%/Desktop",
+        ] {
+            assert!(is_path(text), "{text} is a path");
+        }
+    }
+
+    #[test]
+    fn leaves_everything_else_alone() {
+        for text in ["notepad", "and/or", "C:", "https://example.com", "2/3", ""] {
+            assert!(!is_path(text), "{text} is not a path");
+        }
+    }
+
+    #[test]
+    fn a_blank_query_wants_nothing_below_its_commands() {
+        assert!(!wanted(""));
+        assert!(!wanted("  \t"));
+        assert!(wanted(" a "));
+    }
+
+    #[test]
+    fn the_offers_come_address_path_then_the_web_search_last() {
+        let ids = |rows: Vec<Row>| rows.into_iter().map(|r| r.id).collect::<Vec<_>>();
+        assert_eq!(
+            ids(offers(" example.com ", true, None)),
+            ["url:typed", "websearch:query"]
+        );
+        assert_eq!(
+            ids(offers("C:\\Users", true, None)),
+            ["file:typed", "websearch:query"]
+        );
+        assert_eq!(ids(offers("notepad", false, None)), Vec::<String>::new());
+
+        let [address, web] = <[Row; 2]>::try_from(offers("example.com", true, None)).unwrap();
+        assert_eq!(address.title, "Open https://example.com");
+        assert_eq!(address.target, "https://example.com");
+        assert_eq!(address.mode, "url");
+        assert_eq!(address.group, "Browser");
+        assert_eq!(web.title, "Search for example.com");
+        assert_eq!(web.target, "example.com");
+        assert_eq!(web.mode, "websearch");
+        assert_eq!(web.group, "Web Search");
+
+        let [path, _] = <[Row; 2]>::try_from(offers("D:/Music", true, None)).unwrap();
+        assert_eq!(path.title, "Open D:/Music");
+        assert_eq!(
+            (path.mode.as_str(), path.target.as_str()),
+            ("file", "D:/Music")
+        );
+        assert_eq!(path.group, "Files");
+    }
+
+    #[test]
+    fn the_file_search_row_says_why_files_cannot_be_searched() {
+        let indexing = gap_row(Missing::Indexing);
+        assert_eq!(indexing.id, "sill:file-search");
+        assert_eq!(indexing.mode, "file-setup");
+        assert_eq!(indexing.group, "Files");
+        assert_eq!(indexing.title, "Reading your files");
+        assert_eq!(
+            indexing.subtitle,
+            "Sill is going through your folders for the first time. This takes a moment and \
+             happens once."
+        );
+        assert_eq!(gap_row(Missing::Absent).title, "Turn on file search");
+        assert_eq!(
+            gap_row(Missing::Absent).subtitle,
+            "Sill is not indexing any folders. Choose this to start, and it will read the ones \
+             you work in."
+        );
+        assert_eq!(gap_row(Missing::Asleep).title, "Start file search");
+        assert_eq!(
+            gap_row(Missing::Asleep).subtitle,
+            "Everything is installed but not running, so there is nothing to search. Choose \
+             this to start it."
+        );
+    }
+
+    #[test]
+    fn found_rows_carry_v048s_ids_kinds_and_words() {
+        let file = file_row(&FileHit {
+            name: "notes.txt".into(),
+            path: "C:\\notes.txt".into(),
+            is_dir: false,
+            snippet: None,
+        });
+        assert_eq!(
+            (file.id.as_str(), file.mode.as_str(), file.subtitle.as_str()),
+            ("file:C:\\notes.txt", "file", "C:\\notes.txt")
+        );
+        assert_eq!(file.group, "Files");
+        let found = file_row(&FileHit {
+            name: "notes.txt".into(),
+            path: "C:\\notes.txt".into(),
+            is_dir: true,
+            snippet: Some("the line".into()),
+        });
+        assert_eq!(found.subtitle, "the line");
+
+        let tab = tab_row("browser-tab:1:k", "Inbox", "Edge", None, true, "where");
+        assert_eq!(tab.subtitle, "Edge, in front");
+        assert_eq!(
+            (tab.mode.as_str(), tab.target.as_str()),
+            ("browser-tab", "where")
+        );
+        assert_eq!(tab.group, "Open Tabs");
+        assert_eq!(
+            tab_row("t", "Inbox", "Edge", None, false, "w").subtitle,
+            "Edge"
+        );
+    }
+}

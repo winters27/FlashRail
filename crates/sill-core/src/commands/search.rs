@@ -1306,6 +1306,30 @@ pub struct TabRow {
     entrypoint: String,
 }
 
+impl Elsewhere {
+    /// The launcher's rows for what was found, in v0.4.8's order: files, then the tabs open
+    /// now, then the pages a browser remembers.
+    pub fn rows(&self) -> Vec<crate::launcher::rows::Row> {
+        use crate::launcher::elsewhere::{file_row, page_row};
+        let tabs = self.tabs.iter().map(|tab| {
+            crate::launcher::elsewhere::tab_row(
+                &tab.id,
+                &tab.title,
+                &tab.browser,
+                tab.program.as_deref(),
+                tab.active,
+                &tab.entrypoint,
+            )
+        });
+        self.files
+            .iter()
+            .map(file_row)
+            .chain(tabs)
+            .chain(self.pages.iter().map(page_row))
+            .collect()
+    }
+}
+
 impl TabRow {
     /// What the row carries, for the probe that presses Enter on one.
     ///

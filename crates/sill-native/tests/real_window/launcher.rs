@@ -351,6 +351,17 @@ impl Brain for Counting {
         }
         self.inner.search(query)
     }
+    // Nothing outside the index and no offers: a case's rows are its own, and the person's
+    // files and browser history stay unread.
+    fn elsewhere(&self, _query: String) -> Answer<Result<Vec<Row>, String>> {
+        Box::pin(std::future::ready(Ok(Vec::new())))
+    }
+    fn offers(&self, _typed: String) -> Answer<Vec<Row>> {
+        Box::pin(std::future::ready(Vec::new()))
+    }
+    fn file_search_gap(&self) -> Answer<Option<Row>> {
+        Box::pin(std::future::ready(None))
+    }
     fn open(&self, row: Row, query: String) -> Answer<Result<Opened, String>> {
         self.opened
             .lock()

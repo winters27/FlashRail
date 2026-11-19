@@ -15,6 +15,7 @@ use gpui_kit::{
     FocusHandle, Focusable, FontWeight, HighlightStyle, Hsla, KeystrokeEvent, MouseButton,
     MouseDownEvent, ObjectFit, ScrollEvent, SharedString, StyledText, Subscription, Window,
 };
+use sill_core::launcher::elsewhere;
 use sill_core::launcher::enter::Follow;
 use sill_core::launcher::footer::{self, MenuItem, MenuKey, MENU};
 use sill_core::launcher::history;
@@ -282,6 +283,8 @@ pub struct LauncherView {
     /// The queries searched before, most recent first, and where Up has walked to in them.
     past: Vec<String>,
     walked: history::Walked,
+    /// The row standing in for files that cannot be searched, asked again at every summon.
+    gap: Option<Row>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -345,6 +348,7 @@ impl LauncherView {
             undo: None,
             past: Vec::new(),
             walked: None,
+            gap: None,
             _subscriptions: vec![changed],
         };
         view.read_keys(cx);
@@ -497,6 +501,7 @@ impl LauncherView {
         self.status = self.brain.notice().unwrap_or_default();
         self.menu = None;
         self.read_history(cx);
+        self.ask_file_search_gap(cx);
         self.field.update(cx, |field, cx| {
             field.focus(window, cx);
             if select {
@@ -680,6 +685,95 @@ impl LauncherView {
             }
         };
         self.status = footer::after_search(&self.status);
+        let wanted = elsewhere::wanted(&query);
+        let mut rows = rows;
+        // In the same paint as the commands, where files would have been.
+        if let Some(gap) = self.gap.clone().filter(|_| wanted) {
+            rows.push(gap);
+        }
+        self.show(
+            sill_core::launcher::rows::one_per_id(rows),
+            query.clone(),
+            cx,
+        );
+        if wanted {
+            self.look_elsewhere(id, query, cx);
+        }
+        if self.open_when_shown.take() == Some(id) {
+            self.open_selected(cx);
+        }
+    }
+
+    /// Asks again which row stands in for files that cannot be searched.
+    fn ask_file_search_gap(&mut self, cx: &mut Context<Self>) {
+        let answer = self.brain.file_search_gap();
+        cx.spawn(async move |view, cx| {
+            polled("why files cannot be searched", async move {
+                let gap = answer.await;
+                let _ = view.update(cx, |view, _| view.gap = gap);
+            })
+            .await
+        })
+        .detach();
+    }
+
+    /// A moment after search `id`'s commands answered, while it is still the latest: the files,
+    /// tabs and pages found outside the index below them, then the offers below those.
+    fn look_elsewhere(&mut self, id: u64, query: String, cx: &mut Context<Self>) {
+        cx.spawn(async move |view, cx| {
+            polled("the search outside the index", async move {
+                cx.background_executor().timer(elsewhere::DELAY).await;
+                let current = |view: &LauncherView| view.searched == id;
+                let Ok(Some(found)) = view.update(cx, |view, _| {
+                    current(view).then(|| view.brain.elsewhere(query.clone()))
+                }) else {
+                    return;
+                };
+                let found = found.await;
+                let Ok(Some(offers)) = view.update(cx, |view, cx| {
+                    if !current(view) {
+                        return None;
+                    }
+                    match found {
+                        Ok(found) => view.show_below(found, cx),
+                        Err(why) => {
+                            view.status = footer::file_search_failed(&why);
+                            cx.notify();
+                        }
+                    }
+                    Some(view.brain.offers(query.clone()))
+                }) else {
+                    return;
+                };
+                let offers = offers.await;
+                let _ = view.update(cx, |view, cx| {
+                    if current(view) {
+                        view.show_below(offers, cx);
+                    }
+                });
+            })
+            .await
+        })
+        .detach();
+    }
+
+    /// `more` drawn below the rows on screen, for the query they answer.
+    fn show_below(&mut self, more: Vec<Row>, cx: &mut Context<Self>) {
+        if more.is_empty() {
+            return;
+        }
+        let mut rows = self.rows.clone();
+        rows.extend(more);
+        self.show(
+            sill_core::launcher::rows::one_per_id(rows),
+            self.showing.clone(),
+            cx,
+        );
+    }
+
+    /// `rows` on screen as the answer to `query`: the selection kept on the same row while the
+    /// query is the same, else the first.
+    fn show(&mut self, rows: Vec<Row>, query: String, cx: &mut Context<Self>) {
         let same_query = query == self.showing;
         let held = self.rows.get(self.selected).map(|row| row.id.clone());
         self.selected = if !same_query {
@@ -701,9 +795,6 @@ impl LauncherView {
         self.reveal();
         self.fetch_actions(cx);
         cx.notify();
-        if self.open_when_shown.take() == Some(id) {
-            self.open_selected(cx);
-        }
     }
 
     /// Opens the selected row, or, while the search for what was typed is
@@ -759,6 +850,7 @@ impl LauncherView {
                 self.search(cx);
             }
             Follow::RefreshSwitches => self.refresh_switches(cx),
+            Follow::AskFileSearchAgain => self.ask_file_search_gap(cx),
         }
     }
 

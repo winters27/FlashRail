@@ -14,6 +14,11 @@ pub fn search_failed(why: &str) -> String {
     format!("search failed: {why}")
 }
 
+/// What the status line says when the search outside the index failed.
+pub fn file_search_failed(why: &str) -> String {
+    format!("file search failed: {why}")
+}
+
 /// What the status line says after a search succeeded: a search's failure is over, anything
 /// else stays.
 pub fn after_search(status: &str) -> String {

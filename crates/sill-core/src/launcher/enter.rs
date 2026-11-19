@@ -21,6 +21,8 @@ pub enum Follow {
     ClearQuery,
     /// A switch flipped: every switch on screen reads where it is now, in place.
     RefreshSwitches,
+    /// File search was asked to start: whether files can be searched is asked again.
+    AskFileSearchAgain,
 }
 
 /// What Enter did: the words a status line would show, and what the launcher does next.
@@ -127,7 +129,8 @@ pub async fn open(core: &'static Core, row: Row, query: String) -> Result<Opened
         }
         Enter::SetUpFileSearch => {
             let message = crate::commands::search::start_file_search(core).await?;
-            Ok(Opened::said(message, Follow::Nothing))
+            // Asked again rather than assumed: starting a program is a request, not a result.
+            Ok(Opened::said(message, Follow::AskFileSearchAgain))
         }
         Enter::Capture(what) => {
             count(core, &row, &query, true).await;
