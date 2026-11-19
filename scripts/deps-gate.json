@@ -14,7 +14,8 @@
       "tauri-plugin-clipboard-manager",
       "tauri-plugin-opener",
       "tauri-plugin-dialog",
-      "tauri-plugin-single-instance"
+      "tauri-plugin-single-instance",
+      "tauri-plugin-autostart"
     ]
   },
   "allow": []

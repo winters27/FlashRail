@@ -137,7 +137,11 @@ pub(crate) async fn set_preferences(
     }
 
     if previous.general.open_at_login != prefs.general.open_at_login {
-        apply_autostart(&app, prefs.general.open_at_login);
+        apply_autostart(
+            crate::core::of(&app),
+            prefs.general.open_at_login,
+            crate::autostart::Asked::BySetting,
+        );
     }
 
     if previous.general.show_in_tray != prefs.general.show_in_tray {

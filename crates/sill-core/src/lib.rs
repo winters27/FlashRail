@@ -8,6 +8,7 @@ pub mod apps;
 pub mod apps_watch;
 pub mod audio;
 pub mod automation;
+pub mod autostart;
 pub mod bindings;
 pub mod bounded;
 pub mod browsers;
@@ -605,31 +606,11 @@ pub(crate) fn rebind_switcher(app: &AppHandle, previous: &str, next: &str) {
 
 /// Registers or removes Sill from the user's startup entries.
 ///
-/// Reads the current state first, so this is safe to call on every launch to
-/// reconcile the preference with what is actually in the registry. Somebody
-/// who removed the entry by hand should not find it silently back.
-pub(crate) fn apply_autostart(app: &AppHandle, enabled: bool) {
-    use tauri_plugin_autostart::ManagerExt;
-
-    let manager = app.autolaunch();
-
-    match manager.is_enabled() {
-        Ok(current) if current == enabled => {
-            status::resolved(crate::core::of(app), AUTOSTART_TROUBLE);
-            return;
-        }
-        // Logged and not reported. The write below is attempted anyway and its
-        // result is the one that decides whether the setting took, so a failed
-        // read on its own is nothing anybody can do anything about.
-        Err(err) => crate::say!("could not read the startup entry: {err}"),
-        _ => {}
-    }
-
-    let result = if enabled {
-        manager.enable()
-    } else {
-        manager.disable()
-    };
+/// Safe to call on every launch to reconcile the preference with what is in
+/// the registry: what it may write, and when, is `autostart::apply`'s. A
+/// program other than the installed one writes nothing and reports nothing.
+pub fn apply_autostart(core: &'static core::Core, enabled: bool, asked: autostart::Asked) {
+    let result = autostart::apply(core, enabled, asked);
 
     /*
      * Reported, because the toggle now says something untrue.
@@ -641,9 +622,9 @@ pub(crate) fn apply_autostart(app: &AppHandle, enabled: bool) {
      * Nothing about that morning suggests a setting is the reason.
      */
     match result {
-        Ok(()) => status::resolved(crate::core::of(app), AUTOSTART_TROUBLE),
+        Ok(_) => status::resolved(core, AUTOSTART_TROUBLE),
         Err(err) => status::report(
-            crate::core::of(app),
+            core,
             AUTOSTART_TROUBLE,
             format!(
                 "Sill could not change whether it opens at login, so it will not \

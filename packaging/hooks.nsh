@@ -65,6 +65,8 @@
   ; Removed always, and never subject to the question above: it is not the
   ; person's data, it is a pointer to a program that no longer exists.
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Sill"
+  ; Task Manager's record of whether that entry may run, which outlives it.
+  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" "Sill"
 
   ; The automations and reminders Sill asked Windows to run.
   ;

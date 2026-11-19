@@ -72,6 +72,13 @@ pub const LEAVINGS: &[Leaving] = &[
         theirs: false,
     },
     Leaving {
+        // Task Manager's record of whether the entry above may run. Windows
+        // keeps it after the entry goes, so it is removed with it.
+        where_it_is: r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run\Sill",
+        what_it_is: "the note Task Manager keeps of whether Sill starts when you sign in",
+        theirs: false,
+    },
+    Leaving {
         // Preferences, the clipboard history, the file index, saved
         // arrangements, quicklinks, snippets, installed extensions and the
         // dictation models. On the machine this was written on, the models

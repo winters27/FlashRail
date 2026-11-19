@@ -80,7 +80,6 @@ rqrr = { version = "0.11", default-features = false }
 # loads is CC-BY-4.0 and credited in resources/NOTICE.
 transcribe-rs = { version = "0.3.12", features = ["onnx"] }
 base64 = "0.23.1"
-tauri-plugin-autostart = "2.5.1"
 cpal = "0.18"
 rubato = "5"
 audioadapter-buffers = "5"

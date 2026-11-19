@@ -38,7 +38,12 @@
     { "name": "tauri-plugin-dialog", "from": "2.7.2", "reason": "the dialog plugin leaves: the brain asks every question through Shell::dialog, which the presenter answers" },
     { "name": "tauri-plugin-fs", "from": "2.5.1", "reason": "reached only through the dialog plugin" },
     { "name": "rfd", "from": "0.16.0", "reason": "reached only through the dialog plugin; the native presenter's Shell::dialog brings it back with its own commit" },
-    { "name": "tauri-plugin-single-instance", "from": "2.4.3", "reason": "the single-instance plugin leaves: the supervisor owns the claim, so the brain has none" }
+    { "name": "tauri-plugin-single-instance", "from": "2.4.3", "reason": "the single-instance plugin leaves: the supervisor owns the claim, so the brain has none" },
+    { "name": "tauri-plugin-autostart", "from": "2.5.1", "reason": "the autostart plugin leaves: the brain owns the login entry through its platform, and only the installed Sill writes it" },
+    { "name": "auto-launch", "from": "0.5.0", "reason": "reached only through the autostart plugin" },
+    { "name": "winreg", "from": "0.10.1", "reason": "reached only through auto-launch" },
+    { "name": "dirs", "from": "4.0.0", "reason": "reached only through auto-launch; dirs' other versions are unchanged" },
+    { "name": "dirs-sys", "from": "0.3.7", "reason": "reached only through dirs 4.0.0; dirs-sys's other versions are unchanged" }
   ],
   "additions": [
     { "name": "windows", "to": "0.57.0", "reason": "sysinfo 0.31.4 in GPUI's tree; windows 0.62.2, which Sill and Tauri use, is unchanged" },
