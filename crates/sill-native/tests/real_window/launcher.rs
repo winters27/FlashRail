@@ -832,7 +832,7 @@ fn press(raw: isize, vk: u16) {
 /// foreground meanwhile, and fails naming the window that kept it. Waits on GPUI's timers, so
 /// this thread keeps answering its windows: one that sleeps 5 s is ghosted by Windows.
 async fn in_front(window: isize, cx: &mut AsyncApp) {
-    let mut bringing = crate::front::Bringing::new(window, crate::front::BOUND);
+    let mut bringing = crate::front::Bringing::holding(window, crate::front::BOUND, Duration::ZERO);
     loop {
         match bringing.step() {
             crate::front::Step::Done(Ok(_)) => return,
@@ -1650,7 +1650,13 @@ async fn typing_into_an_unfocused_field_types_once(test: &Case, cx: &mut AsyncAp
         text, "a",
         "one key typed into the unfocused field gave {text:?}"
     );
-    assert!(focused, "the field did not take the keyboard back");
+    assert!(
+        focused,
+        "the field did not take the keyboard back ({} is in front; input from the keyboard or \
+         mouse reached this session during the case: {})",
+        crate::front::holder(),
+        last_input() != test.input_at
+    );
 }
 
 /// The tray menu closes, choosing nothing, when the keyboard goes to another window.

@@ -203,6 +203,8 @@ pub enum Step {
 pub struct Bringing {
     window: isize,
     bound: Duration,
+    /// How long the window stays in front before it counts as there.
+    hold: Duration,
     started: Instant,
     waited: Vec<Holder>,
     phase: Phase,
@@ -223,10 +225,18 @@ enum Phase {
 }
 
 impl Bringing {
+    /// Counts the window there once it has held the foreground for [`HELD`].
     pub fn new(window: isize, bound: Duration) -> Bringing {
+        Bringing::holding(window, bound, HELD)
+    }
+
+    /// Counts the window there once it has held the foreground for `hold`: a case that checks
+    /// the foreground again itself, and brings its window in front a thousand times, holds 0.
+    pub fn holding(window: isize, bound: Duration, hold: Duration) -> Bringing {
         Bringing {
             window,
             bound,
+            hold,
             started: Instant::now(),
             waited: Vec::new(),
             phase: Phase::Force,
@@ -240,6 +250,11 @@ impl Bringing {
         match &mut self.phase {
             Phase::Force => {
                 sill_core::summon::force_foreground(HWND(self.window as *mut core::ffi::c_void));
+                // SAFETY: a read of the foreground window.
+                let now_front = unsafe { GetForegroundWindow() }.0 as isize;
+                if self.hold.is_zero() && now_front == self.window {
+                    return Step::Done(Ok(std::mem::take(&mut self.waited)));
+                }
                 self.phase = Phase::Holding {
                     forced: now,
                     held: None,
@@ -248,12 +263,12 @@ impl Bringing {
             }
             Phase::Holding { forced, held } => {
                 if front == self.window {
-                    if now - *held.get_or_insert(now) >= HELD {
+                    if now - *held.get_or_insert(now) >= self.hold {
                         return Step::Done(Ok(std::mem::take(&mut self.waited)));
                     }
                     return Step::Wait(Duration::from_millis(10));
                 }
-                if held.is_none() && now - *forced < Duration::from_secs(1) + HELD {
+                if held.is_none() && now - *forced < Duration::from_secs(1) + self.hold {
                     return Step::Wait(Duration::from_millis(10));
                 }
                 // It never came, or it came and was taken away.
