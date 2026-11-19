@@ -155,7 +155,7 @@ fn pressed() {
     sill_core::hotkey_host::register(built.core, "Ctrl+Alt+F21", Target::Switcher);
     built.shell.run_pending();
 
-    sill_core::hotkey_host::pressed(built.core, 1);
+    sill_core::hotkey_host::pressed(built.core, 1, std::time::Instant::now());
 
     assert!(
         asked(&built, |call| matches!(call, Call::Summon(Summon::Switcher))),
@@ -180,10 +180,12 @@ fn start() {
         Some("Alt+Space")
     );
 
-    built.platform.raise(PlatformEvent::Hotkey(1));
+    // Pressed a while before it is read: the summon is timed from the press.
+    let at = std::time::Instant::now() - std::time::Duration::from_millis(250);
+    built.platform.raise(PlatformEvent::Hotkey(1, at));
     assert!(
-        asked(&built, |call| matches!(call, Call::Summon(Summon::Toggle { .. }))),
-        "the summon press did not reach the launcher: {:?}",
+        asked(&built, |call| matches!(call, Call::Summon(Summon::Toggle { pressed_at }) if *pressed_at == at)),
+        "the summon press did not reach the launcher stamped with its press: {:?}",
         built.shell.calls()
     );
 

@@ -95,7 +95,8 @@ impl RealPlatform {
         // would undo what the press did.
         GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
             if event.state == HotKeyState::Pressed {
-                let _ = hotkey.send(PlatformEvent::Hotkey(event.id));
+                // Stamped here, as the press arrives, not where it is read.
+                let _ = hotkey.send(PlatformEvent::Hotkey(event.id, std::time::Instant::now()));
             }
         }));
         let tray = raise.clone();

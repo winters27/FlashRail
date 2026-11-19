@@ -839,6 +839,7 @@ pub async fn press_hotkey(
         core,
         hit.target.clone(),
         crate::hotkeys::Heard::BySillsWindow,
+        std::time::Instant::now(),
     );
     Ok(true)
 }

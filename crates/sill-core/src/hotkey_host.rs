@@ -181,10 +181,10 @@ pub fn apply_bindings(core: &'static Core, previous: &[Binding], current: &[Bind
     }
 }
 
-/// A registered key was pressed: whatever it does runs.
-pub fn pressed(core: &'static Core, id: HotkeyId) {
+/// A registered key was pressed at `at`: whatever it does runs.
+pub fn pressed(core: &'static Core, id: HotkeyId, at: std::time::Instant) {
     match core.hotkeys.target(id) {
-        Some(target) => crate::hotkeys::dispatch(core, target, Heard::ByRegistration),
+        Some(target) => crate::hotkeys::dispatch(core, target, Heard::ByRegistration, at),
         None => crate::say!("hotkey {id} was pressed and nothing is registered under it"),
     }
 }
@@ -208,7 +208,7 @@ fn serve(core: &'static Core) {
                     break;
                 }
                 match event {
-                    PlatformEvent::Hotkey(id) => pressed(core, id),
+                    PlatformEvent::Hotkey(id, at) => pressed(core, id, at),
                     PlatformEvent::Tray { button, at } => crate::tray::clicked(core, button, at),
                     // No native menu is ever attached to the icon.
                     PlatformEvent::Menu(_) | PlatformEvent::Wake => {}

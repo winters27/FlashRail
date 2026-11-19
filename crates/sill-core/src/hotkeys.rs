@@ -187,7 +187,10 @@ pub fn note_no_chord(core: &'static Core, vk: u32, held: Held) {
 /// not take it, so the hook is checked afterwards, never before: nothing
 /// belongs between a key being pressed and the launcher or the overlay being
 /// on screen.
-pub fn dispatch(core: &'static Core, target: Target, heard: Heard) {
+///
+/// `pressed_at` is when the key went down, taken where it was heard, so a
+/// summon's timing counts the time the press spent reaching here.
+pub fn dispatch(core: &'static Core, target: Target, heard: Heard, pressed_at: std::time::Instant) {
     let runtime = core.threads.handle();
     let said = target.name().to_string();
     runtime.spawn(async move { crate::say!("hotkey {said} ({heard:?})") });
@@ -198,7 +201,6 @@ pub fn dispatch(core: &'static Core, target: Target, heard: Heard) {
     };
     match target {
         Target::Summon => {
-            let pressed_at = std::time::Instant::now();
             runtime.spawn(async move {
                 crate::summon::toggle_main(core, pressed_at);
                 check();

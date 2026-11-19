@@ -34,8 +34,8 @@ pub type HotkeyId = u32;
 /// Something the operating system told Sill.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PlatformEvent {
-    /// A registered hotkey was pressed (never its release).
-    Hotkey(HotkeyId),
+    /// A registered hotkey was pressed (never its release), and when.
+    Hotkey(HotkeyId, std::time::Instant),
     /// The tray icon was clicked; acted on when the button comes up.
     Tray { button: TrayButton, at: (i32, i32) },
     /// An item of the tray menu was chosen.

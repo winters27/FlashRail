@@ -159,12 +159,18 @@ fn a_press_before_the_brain_reads_is_kept_and_so_is_one_after() {
     let id = platform.register_hotkey(KEY).expect("nobody holds this key");
     let window = hotkey_window().expect("the hotkey window is this thread's");
 
+    let before = Instant::now();
     press(window, id);
     let events = platform.take_events().expect("the events, once");
-    assert_eq!(presses(&events), vec![PlatformEvent::Hotkey(id)]);
+    let heard = presses(&events);
+    assert!(
+        matches!(heard.as_slice(), [PlatformEvent::Hotkey(got, at)] if *got == id && *at >= before),
+        "{heard:?}"
+    );
 
     press(window, id);
-    assert_eq!(presses(&events), vec![PlatformEvent::Hotkey(id)]);
+    let heard = presses(&events);
+    assert!(matches!(heard.as_slice(), [PlatformEvent::Hotkey(got, _)] if *got == id), "{heard:?}");
 
     platform.release_hotkey(id).expect("the key is released");
     assert!(

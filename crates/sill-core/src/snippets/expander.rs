@@ -857,6 +857,7 @@ mod windows_impl {
                             core,
                             hit.target.clone(),
                             crate::hotkeys::Heard::ByTheHook,
+                            std::time::Instant::now(),
                         );
                         return LRESULT(1);
                     }
