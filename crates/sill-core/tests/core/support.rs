@@ -161,6 +161,57 @@ impl Drop for EndsHost {
     }
 }
 
+/// A JSON answer with a 200, closing the connection after it.
+pub fn json_ok(body: &str) -> String {
+    format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+/// Answers one request on 127.0.0.1 with each of `answers` in turn, handing back each request line.
+///
+/// Gives up on a request that has not come within [`HOST_WAIT`], so a case
+/// that asks fewer times than it was served for fails on what it saw rather
+/// than hanging.
+pub fn serving(answers: Vec<String>) -> (u16, std::thread::JoinHandle<Vec<String>>) {
+    use std::io::{Read, Write};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+    listener.set_nonblocking(true).expect("a listener that can give up");
+    let port = listener.local_addr().expect("its port").port();
+    let serving = std::thread::spawn(move || {
+        let mut asked = Vec::new();
+        for answer in answers {
+            let deadline = std::time::Instant::now() + HOST_WAIT;
+            let mut stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(_) if std::time::Instant::now() < deadline => {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    Err(_) => return asked,
+                }
+            };
+            stream.set_nonblocking(false).expect("a blocking stream");
+            let mut seen = Vec::new();
+            let mut buffer = [0u8; 8192];
+            while !String::from_utf8_lossy(&seen).contains("\r\n\r\n") {
+                let read = stream.read(&mut buffer).expect("the request reads");
+                if read == 0 {
+                    break;
+                }
+                seen.extend_from_slice(&buffer[..read]);
+            }
+            stream.write_all(answer.as_bytes()).expect("the answer is written");
+            let text = String::from_utf8_lossy(&seen).into_owned();
+            asked.push(text.lines().next().unwrap_or_default().to_string());
+        }
+        asked
+    });
+    (port, serving)
+}
+
 /// The processes whose parent is this one.
 pub fn children() -> Vec<u32> {
     use windows::Win32::Foundation::CloseHandle;

@@ -31,13 +31,25 @@
 //! already here. Reaching for the catalogue would put seven requests and 3.8 MB
 //! behind a keypress whose whole promise is that it is one keypress.
 
-use tauri::{AppHandle, Manager, State};
-
 use crate::core::Core;
-use crate::state::PrefsState;
 use crate::store::{
     self, catalog, install,
-    updates::{self, Behind, Doing, ExtensionUpdates, Standing},
+    updates::{self, Behind, Doing, Standing},
+};
+
+/// Where the store is asked: its paged index, and the listing of one extension.
+#[derive(Debug, Clone, Copy)]
+pub struct Endpoints<'a> {
+    /// The paged index the whole catalogue is read from.
+    pub index: &'a str,
+    /// Where one extension's listing is, as `{listings}/{author}/{name}`.
+    pub listings: &'a str,
+}
+
+/// Raycast's own, which is what every check outside a case asks.
+pub const STORE: Endpoints<'static> = Endpoints {
+    index: catalog::INDEX,
+    listings: updates::LISTING,
 };
 
 /// What the row reads changed: what is behind, what is being done, what failed.
@@ -63,24 +75,20 @@ pub fn announce(core: &Core, standing: Standing) {
 /// and without this the row went on naming it until the next check, which is up
 /// to six hours of the launcher saying something untrue about a thing somebody
 /// had just done.
-pub fn now_current(app: &AppHandle, extension: &str) {
-    let data_dir = crate::state::data_dir(crate::core::of(app));
-    let updates = app.state::<ExtensionUpdates>();
+pub fn now_current(core: &'static Core, extension: &str) {
+    let data_dir = crate::state::data_dir(core);
+    let updates = &core.extension_updates;
 
     updates.applied(&data_dir, extension);
-    announce(crate::core::of(app), updates.read(&data_dir));
+    announce(core, updates.read(&data_dir));
 }
 
 /// The standing right now, for a window that has just opened.
 ///
 /// Reads the file on the first call of a run, which is what lets the row appear
 /// on the first summon after a restart without a single request.
-#[tauri::command]
-pub(crate) async fn extension_updates(
-    app: AppHandle,
-    updates: State<'_, ExtensionUpdates>,
-) -> Result<Standing, String> {
-    Ok(updates.read(&crate::state::data_dir(crate::core::of(&app))))
+pub async fn extension_updates(core: &'static Core) -> Result<Standing, String> {
+    Ok(core.extension_updates.read(&crate::state::data_dir(core)))
 }
 
 /// Asks the store whether anything installed here is behind.
@@ -92,19 +100,22 @@ pub(crate) async fn extension_updates(
 /// Answers nothing, like [`crate::commands::update::check_for_update`]. What it
 /// finds goes out as an event, because two windows want it and one of them may
 /// not exist yet.
-#[tauri::command]
-pub(crate) async fn check_extension_updates(app: AppHandle, force: bool) {
-    check(app, force).await;
+pub async fn check_extension_updates(core: &'static Core, force: bool) {
+    check(core, force).await;
 }
 
 /// The check itself, so the summon path and the auto-apply path share one.
-pub async fn check(app: AppHandle, force: bool) {
-    let data_dir = crate::state::data_dir(crate::core::of(&app));
+pub async fn check(core: &'static Core, force: bool) {
+    check_at(core, STORE, force).await;
+}
+
+/// [`check`] asking the store at `at`, so a case can answer from this machine.
+pub async fn check_at(core: &'static Core, at: Endpoints<'_>, force: bool) {
+    let data_dir = crate::state::data_dir(core);
     let now = crate::state::now_seconds();
 
     let (check_on, auto_on) = {
-        let held = app.state::<PrefsState>().inner.clone();
-        let prefs = held.lock().await;
+        let prefs = core.prefs.inner.lock().await;
         (prefs.store.check_updates, prefs.store.auto_update)
     };
 
@@ -115,10 +126,8 @@ pub async fn check(app: AppHandle, force: bool) {
         return;
     }
 
-    if !app
-        .state::<ExtensionUpdates>()
-        .worth_asking(&data_dir, now, force)
-    {
+    let updates = &core.extension_updates;
+    if !updates.worth_asking(&data_dir, now, force) {
         return;
     }
 
@@ -143,40 +152,38 @@ pub async fn check(app: AppHandle, force: bool) {
     // Nothing installed from the store. No socket is opened, and the timestamp
     // still moves so this is not re-derived on every summon.
     if asking.is_empty() {
-        let updates = app.state::<ExtensionUpdates>();
         if updates.record(&data_dir, Vec::new(), now) {
-            announce(crate::core::of(&app), updates.read(&data_dir));
+            announce(core, updates.read(&data_dir));
         }
         return;
     }
 
-    if app.state::<ExtensionUpdates>().set_doing(Doing::Checking) {
+    if updates.set_doing(Doing::Checking) {
         // Deliberately not announced. A check that finds nothing must leave no
         // trace on the row, and one that finds something is drawn as what it
         // found rather than as the looking.
     }
 
-    let mut behind = match ask_the_store(&app, &data_dir, &asking).await {
+    let mut behind = match ask_the_store(core, at, &asking).await {
         Ok(behind) => behind,
         Err(err) => {
             crate::say!("could not check for extension updates: {err}");
-            app.state::<ExtensionUpdates>().set_doing(Doing::Nothing);
+            updates.set_doing(Doing::Nothing);
             return;
         }
     };
 
     titled(&home, &mut behind);
 
-    let updates = app.state::<ExtensionUpdates>();
     updates.set_doing(Doing::Nothing);
 
     let found = !behind.is_empty();
     if updates.record(&data_dir, behind, now) {
-        announce(crate::core::of(&app), updates.read(&data_dir));
+        announce(core, updates.read(&data_dir));
     }
 
     if auto_on && found {
-        apply(app, None).await;
+        apply(core, None).await;
     }
 }
 
@@ -187,19 +194,20 @@ pub async fn check(app: AppHandle, force: bool) {
 /// time: firing a batch at somebody else's index saves a few seconds and reads
 /// as a scrape.
 async fn ask_the_store(
-    app: &AppHandle,
-    data_dir: &std::path::Path,
+    core: &'static Core,
+    at: Endpoints<'_>,
     asking: &[updates::Askable],
 ) -> Result<Vec<Behind>, String> {
     if asking.len() > updates::ASK_EACH_UP_TO {
-        return from_catalog(app, data_dir, asking).await;
+        return from_catalog(core, at.index, asking).await;
     }
 
     let client = crate::dictation::fetch::client();
     let mut behind = Vec::new();
 
     for one in asking {
-        let published = updates::published(&client, &one.author, &one.listing).await?;
+        let published =
+            updates::published_at(&client, at.listings, &one.author, &one.listing).await?;
 
         match updates::compare(&one.origin, published.as_deref()) {
             updates::Asked::Newer(to) => behind.push(found(one, to)),
@@ -222,17 +230,18 @@ async fn ask_the_store(
 /// Past [`updates::ASK_EACH_UP_TO`] installs this is the cheaper of the two,
 /// and it has a second virtue: the store's own copy is refreshed by it, so
 /// somebody with a lot of extensions opens the store to a current shelf.
-async fn from_catalog(
-    app: &AppHandle,
-    data_dir: &std::path::Path,
+///
+/// `index` is the store's paged index, [`catalog::INDEX`] outside a case.
+pub async fn from_catalog(
+    core: &'static Core,
+    index: &str,
     asking: &[updates::Askable],
 ) -> Result<Vec<Behind>, String> {
-    let fetched = catalog::load(data_dir, true).await?;
+    let fetched = catalog::load_at(&crate::state::data_dir(core), true, index).await?;
 
     // The store holds whatever it is given, so a refresh made here is not
     // thrown away and then paid for again when somebody opens the store.
-    app.state::<store::StoreState>()
-        .hold(std::sync::Arc::new(fetched.clone()));
+    core.store.hold(std::sync::Arc::new(fetched.clone()));
 
     Ok(asking
         .iter()
@@ -296,20 +305,20 @@ fn titled(home: &std::path::Path, behind: &mut [Behind]) {
 /// `extension` names one, or nothing for every one that is behind. Answers
 /// immediately and reports through [`ExtensionUpdatesChanged`]: npm and esbuild are
 /// tens of seconds per extension and the launcher will be long gone.
-#[tauri::command]
-pub(crate) async fn apply_extension_updates(
-    app: AppHandle,
+pub async fn apply_extension_updates(
+    core: &'static Core,
     extension: Option<String>,
 ) -> Result<(), String> {
-    apply(app, extension).await;
+    apply(core, extension).await;
     Ok(())
 }
 
-async fn apply(app: AppHandle, only: Option<String>) {
-    let data_dir = crate::state::data_dir(crate::core::of(&app));
+/// Applies what is behind, or only `only`, one at a time, on the staging lock.
+pub async fn apply(core: &'static Core, only: Option<String>) {
+    let data_dir = crate::state::data_dir(core);
+    let updates = &core.extension_updates;
 
-    let wanted: Vec<Behind> = app
-        .state::<ExtensionUpdates>()
+    let wanted: Vec<Behind> = updates
         .read(&data_dir)
         .behind
         .into_iter()
@@ -325,13 +334,12 @@ async fn apply(app: AppHandle, only: Option<String>) {
     // deciding on an install in the store would delete the source they are
     // looking at; starting one while another batch is between its two steps
     // would delete the tree npm is running inside.
-    let store_state = app.state::<store::StoreState>();
+    let store_state = &core.store;
     if let Err(holder) = store_state.hold_staging(store::Staging::Background) {
         crate::say!("not applying extension updates: {holder:?} is already installing");
         return;
     }
 
-    let updates = app.state::<ExtensionUpdates>();
     updates.start_batch();
 
     let total = wanted.len();
@@ -341,9 +349,9 @@ async fn apply(app: AppHandle, only: Option<String>) {
             done: at + 1,
             total,
         });
-        announce(crate::core::of(&app), updates.read(&data_dir));
+        announce(core, updates.read(&data_dir));
 
-        match apply_one(&app, &data_dir, one).await {
+        match apply_one(core, one).await {
             Ok(true) => updates.applied(&data_dir, &one.extension),
             Ok(false) => updates.needs_a_look(&one.title),
             Err(err) => {
@@ -365,17 +373,14 @@ async fn apply(app: AppHandle, only: Option<String>) {
     // a PowerShell round trip and every Start Menu shortcut on it. One per
     // applied extension would be that, five times, to learn something that was
     // already true after the first.
-    crate::reload_index(crate::core::of(&app));
+    crate::reload_index(core);
 
-    announce(crate::core::of(&app), updates.read(&data_dir));
+    announce(core, updates.read(&data_dir));
 }
 
 /// One update. `Ok(false)` means it needs somebody to look at it.
-async fn apply_one(
-    app: &AppHandle,
-    data_dir: &std::path::Path,
-    one: &Behind,
-) -> Result<bool, String> {
+pub async fn apply_one(core: &'static Core, one: &Behind) -> Result<bool, String> {
+    let data_dir = &crate::state::data_dir(core);
     let listing = store::Listing::to_update(
         &one.listing,
         &one.folder,
@@ -385,8 +390,7 @@ async fn apply_one(
     );
 
     let token = {
-        let held = app.state::<PrefsState>().inner.clone();
-        let prefs = held.lock().await;
+        let prefs = core.prefs.inner.lock().await;
         prefs
             .store
             .github_token
@@ -399,7 +403,6 @@ async fn apply_one(
     // and the launcher row reuses both. Throwing it away is what made pressing
     // the row look like the launcher had died: the work was real and running,
     // and nothing on screen said so.
-    let core = crate::core::of(app);
     let say: std::sync::Arc<dyn Fn(crate::extension_install::Progress) + Send + Sync> =
         std::sync::Arc::new(move |progress| {
             core.bus
@@ -437,11 +440,11 @@ async fn apply_one(
     // **Put it down before replacing what it runs out of.** A live worker left
     // on the old bundle keeps drawing with its assets gone, which is a command
     // that looks fine and no longer works.
-    quiesce(crate::core::of(app), &one.extension).await;
+    quiesce(core, &one.extension).await;
 
     let esbuild =
-        crate::extension_install::esbuild_exe(crate::core::of(app)).ok_or(crate::extension_install::NO_ESBUILD)?;
-    let node = crate::host::node(crate::core::of(app)).ok_or(crate::host::NO_NODE)?;
+        crate::extension_install::esbuild_exe(core).ok_or(crate::extension_install::NO_ESBUILD)?;
+    let node = crate::host::node(core).ok_or(crate::host::NO_NODE)?;
 
     // npm is a subprocess of seconds and esbuild is one per command, so it goes
     // off the async runtime rather than holding it for the length of a build.
@@ -454,14 +457,11 @@ async fn apply_one(
         node,
         one.listing.clone(),
         say,
-        {
-            let core = crate::core::of(app);
-            std::sync::Arc::new(
-                move |spec: &crate::helper::Spec, tree: Option<&crate::job::Job>| {
-                    core.spawn_helper(spec, tree)
-                },
-            )
-        },
+        std::sync::Arc::new(
+            move |spec: &crate::helper::Spec, tree: Option<&crate::job::Job>| {
+                core.spawn_helper(spec, tree)
+            },
+        ),
     )
     .await?;
 
@@ -470,7 +470,6 @@ async fn apply_one(
     // normally a no-op and is here so that it cannot quietly stop being one.
     let granting = store::capability::granted_by(&done.capabilities);
     if !granting.is_empty() {
-        let core = crate::core::of(app);
         core.grants.grant(core, &done.installed.extension, &granting);
     }
 

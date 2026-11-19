@@ -286,7 +286,7 @@ pub fn newly_asks(granted: &[String], reaches: &[String]) -> Vec<String> {
 // ----------------------------------------------------------------- fetching
 
 /// The listing for one extension.
-const LISTING: &str = "https://backend.raycast.com/api/v1/extensions";
+pub const LISTING: &str = "https://backend.raycast.com/api/v1/extensions";
 
 /// The one field of it this reads.
 #[derive(Deserialize)]
@@ -307,8 +307,18 @@ pub async fn published(
     author: &str,
     listing: &str,
 ) -> Result<Option<String>, String> {
+    published_at(client, LISTING, author, listing).await
+}
+
+/// [`published`], asking the listings under `listings`.
+pub async fn published_at(
+    client: &reqwest::Client,
+    listings: &str,
+    author: &str,
+    listing: &str,
+) -> Result<Option<String>, String> {
     let response = client
-        .get(format!("{LISTING}/{author}/{listing}"))
+        .get(format!("{listings}/{author}/{listing}"))
         .header(reqwest::header::USER_AGENT, super::source::USER_AGENT)
         .send()
         .await

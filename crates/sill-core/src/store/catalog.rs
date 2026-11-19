@@ -40,7 +40,7 @@ use serde::{Deserialize, Serialize};
 use super::{ListedCommand, Listing};
 
 /// The public index every Raycast client reads.
-const INDEX: &str = "https://backend.raycast.com/api/v1/store_listings";
+pub const INDEX: &str = "https://backend.raycast.com/api/v1/store_listings";
 
 /// One listing in full, which is where the screenshots are.
 ///
@@ -83,7 +83,7 @@ pub const FRESH_FOR: i64 = 6 * 60 * 60;
 /// deserialises perfectly and every row draws a lettered tile, which is the
 /// quietest kind of wrong: nothing fails, the store just looks unfinished
 /// until the six hours are up.
-const FORMAT: u32 = 3;
+pub const FORMAT: u32 = 3;
 
 /// Statuses that are not offered.
 ///
@@ -377,10 +377,15 @@ pub async fn fetch_gallery(
 /// else's index, taken one at a time, is a polite shape and it is already fast
 /// enough. Firing them together would save four seconds and read as a scrape.
 pub async fn fetch(client: &reqwest::Client) -> Result<Catalog, String> {
+    fetch_at(client, INDEX).await
+}
+
+/// [`fetch`] from the index at `index`, so a case can answer from this machine.
+pub async fn fetch_at(client: &reqwest::Client, index: &str) -> Result<Catalog, String> {
     let mut listings = Vec::new();
 
     for page in 1..=MAX_PAGES {
-        let url = format!("{INDEX}?per_page={PAGE}&page={page}");
+        let url = format!("{index}?per_page={PAGE}&page={page}");
 
         let response = client
             .get(&url)
@@ -452,6 +457,11 @@ pub fn write_cache(path: &Path, catalog: &Catalog) {
 /// entirely. Nothing else here ever fetches: there is no timer, no warm-up and
 /// no revalidation behind the user's back.
 pub async fn load(data_dir: &Path, refresh: bool) -> Result<Catalog, String> {
+    load_at(data_dir, refresh, INDEX).await
+}
+
+/// [`load`], fetching from the index at `index` when it fetches at all.
+pub async fn load_at(data_dir: &Path, refresh: bool, index: &str) -> Result<Catalog, String> {
     let path = cache_path(data_dir);
 
     if !refresh {
@@ -464,7 +474,7 @@ pub async fn load(data_dir: &Path, refresh: bool) -> Result<Catalog, String> {
 
     let client = crate::dictation::fetch::client();
 
-    match fetch(&client).await {
+    match fetch_at(&client, index).await {
         Ok(fresh) => {
             write_cache(&path, &fresh);
             Ok(fresh)
