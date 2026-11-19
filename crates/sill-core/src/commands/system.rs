@@ -1,6 +1,5 @@
 //! Everything the launcher can do to itself or to the machine.
 
-use crate::reload_index;
 
 use tauri::{AppHandle, Manager, State};
 
@@ -15,7 +14,7 @@ use crate::{log, summon};
 /// `sill://registry-updated` lands.
 #[tauri::command]
 pub(crate) fn rebuild_index(app: AppHandle) {
-    reload_index(&app);
+    crate::reload_index(crate::core::of(&app));
 }
 
 /// Summons the launcher, optionally with something to run on arrival.
@@ -1487,7 +1486,7 @@ pub(crate) fn save_workspace(app: tauri::AppHandle, name: String) -> Result<usiz
     crate::profiles_store::save(&file, &all)
         .map_err(|err| format!("could not save the workspace: {err}"))?;
 
-    crate::reload_index(&app);
+    crate::reload_index(crate::core::of(&app));
     Ok(count)
 }
 
@@ -1631,6 +1630,6 @@ pub(crate) fn forget_workspace(app: tauri::AppHandle, name: String) -> Result<()
     crate::profiles_store::save(&file, &left)
         .map_err(|err| format!("could not save the workspaces: {err}"))?;
 
-    crate::reload_index(&app);
+    crate::reload_index(crate::core::of(&app));
     Ok(())
 }

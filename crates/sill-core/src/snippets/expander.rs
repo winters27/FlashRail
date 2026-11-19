@@ -483,7 +483,8 @@ impl Expander {
         }
     }
 
-    fn snippets(&self) -> arc_swap::Guard<Arc<Vec<Snippet>>> {
+    /// The snippets it expands, as last set.
+    pub fn snippets(&self) -> arc_swap::Guard<Arc<Vec<Snippet>>> {
         self.inner.snippets.load()
     }
 }

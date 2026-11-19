@@ -390,7 +390,7 @@ pub(crate) async fn store_install(
     crate::commands::extension_updates::now_current(&app, &done.installed.extension);
 
     // The new commands are in the index file and nothing has read it yet.
-    crate::reload_index(&app);
+    crate::reload_index(crate::core::of(&app));
 
     Ok(done)
 }

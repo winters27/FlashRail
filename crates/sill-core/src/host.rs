@@ -7,8 +7,6 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use tauri::AppHandle;
-
 use crate::core::Core;
 use crate::exthost::{ExtHost, UiEvent};
 use crate::helper::{Helper, SpawnError, Spec, CREATE_NO_WINDOW};
@@ -42,11 +40,11 @@ pub(crate) fn dev_root() -> PathBuf {
 /// directory, because they are installed rather than shipped. Extensions built
 /// from the repository live in the working tree. A developer has both, and
 /// preferring one would make the other invisible for no reason.
-pub(crate) fn index_paths(app: &AppHandle) -> Vec<PathBuf> {
+pub(crate) fn index_paths(core: &Core) -> Vec<PathBuf> {
     // Named rather than assembled, because the installer writes to the same
     // place and two spellings of one path is the shape that disagrees.
     let mut paths = vec![crate::store::index_file(&crate::store::extensions_home(
-        &data_dir(crate::core::of(app)),
+        &data_dir(core),
     ))];
 
     let dev = dev_root()

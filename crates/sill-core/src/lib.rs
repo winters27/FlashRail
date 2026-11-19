@@ -128,12 +128,12 @@ pub mod zones;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use tauri::{AppHandle, Manager};
+use tauri::Manager;
 
 use registry::{CommandRecord, Frecency};
 
 use host::index_paths;
-use state::{now_seconds, PrefsState, RegistryState};
+use state::{now_seconds, PrefsState};
 
 /// What the setting means, in one place both callers use.
 ///
@@ -159,26 +159,26 @@ impl bus::Event for RegistryUpdated {
 ///
 /// A missing index is normal on a fresh checkout: nothing has been built yet,
 /// so the root list is simply empty rather than an error.
-fn load_registry(handle: &AppHandle) {
-    let handle = handle.clone();
-
-    let data_dir = core::of(&handle).paths.data_dir().to_path_buf();
+///
+/// Called from a plain thread, never from the runtime: it waits for the
+/// preferences lock.
+pub fn load_registry(core: &'static core::Core) {
+    let data_dir = core.paths.data_dir().to_path_buf();
     let frecency_path = registry::frecency_path(&data_dir);
     let cache_path = registry::cache_path(&data_dir);
 
-    let state = handle.state::<RegistryState>().inner().clone();
+    let state = &core.registry;
     let (sources, aliases) = {
-        let prefs = handle.state::<PrefsState>();
-        let prefs = prefs.inner.blocking_lock();
+        let prefs = core.prefs.inner.blocking_lock();
         (
             prefs.sources.clone(),
             registry::Aliases::new(&prefs.aliases),
         )
     };
-    let index_paths = index_paths(&handle);
-    let workspaces = profiles_store::path(crate::core::of(&handle));
+    let index_paths = index_paths(core);
+    let workspaces = profiles_store::path(core);
 
-    tauri::async_runtime::spawn(async move {
+    core.threads.handle().spawn(async move {
         /*
          * Held for the whole of the first build, and put down however it ends.
          *
@@ -239,15 +239,14 @@ fn load_registry(handle: &AppHandle) {
         if !cached.is_empty() {
             println!("[sill] {} entries from cache", cached.len());
 
-            adopt_commands(&handle, &state, cached, Some(aliases.clone())).await;
+            adopt_commands(core, cached, Some(aliases.clone())).await;
 
-            crate::core::of(&handle).bus.publish::<RegistryUpdated>(0);
+            core.bus.publish::<RegistryUpdated>(0);
         }
 
         // The scan then rebuilds the index from scratch and replaces it
         // wholesale. Merging into the cache instead would mean an uninstalled
         // application never disappeared.
-        let core = crate::core::of(&handle);
         let fresh = tokio::task::spawn_blocking(move || {
             let start = |spec: &helper::Spec, tree: Option<&job::Job>| core.spawn_helper(spec, tree);
             scan_everything(&start, &sources, &index_paths, &workspaces)
@@ -264,10 +263,10 @@ fn load_registry(handle: &AppHandle) {
 
         // Only what the scan produced. Snippets, quicklinks and scripts are
         // somebody else's to maintain and are left exactly as they are.
-        adopt_commands(&handle, &state, fresh, Some(aliases)).await;
+        adopt_commands(core, fresh, Some(aliases)).await;
 
         if let Some(text) = text {
-            tauri::async_runtime::spawn_blocking(move || {
+            tokio::task::spawn_blocking(move || {
                 if let Err(err) = registry::write_cache(&cache_path, &text) {
                     // A missing cache only costs a slower next start.
                     crate::say!("could not write the index cache: {err}");
@@ -289,7 +288,7 @@ fn load_registry(handle: &AppHandle) {
          * results and nothing re-asks on its own, so without this the user
          * keeps looking at the older list until they happen to type.
          */
-        crate::core::of(&handle).bus.publish::<RegistryUpdated>(total);
+        core.bus.publish::<RegistryUpdated>(total);
     });
 }
 
@@ -619,26 +618,23 @@ pub fn show_tray_menu(core: &'static core::Core, at: (i32, i32)) {
 ///
 /// One function because they must never disagree: a snippet the launcher can
 /// find but the hook cannot expand, or the reverse, is worse than neither.
-pub(crate) fn reload_snippets(app: &AppHandle) {
-    let loaded = snippets::store::load(&snippets::store::path(crate::core::of(app)));
+pub fn reload_snippets(core: &'static core::Core) {
+    let loaded = snippets::store::load(&snippets::store::path(core));
 
-    if let Some(expander) = app.try_state::<snippets::expander::Expander>() {
-        expander.set_snippets(loaded.clone());
-    }
+    core.expander.set_snippets(loaded.clone());
 
     let records: Vec<CommandRecord> = loaded
         .iter()
         .map(|snippet| registry::snippet_record(snippet))
         .collect();
 
-    if let Some(state) = app.try_state::<RegistryState>() {
-        state.update_index(move |index| index.snippets = records);
-    }
+    core.registry
+        .update_index(move |index| index.snippets = records);
 }
 
 /// Reloads quicklinks into the search index.
-pub(crate) fn reload_quicklinks(app: &AppHandle) {
-    let dir = quicklinks::store::data_dir(crate::core::of(app));
+pub fn reload_quicklinks(core: &'static core::Core) {
+    let dir = quicklinks::store::data_dir(core);
     let loaded = quicklinks::store::load(&quicklinks::store::path(&dir));
 
     let records: Vec<CommandRecord> = loaded
@@ -655,9 +651,8 @@ pub(crate) fn reload_quicklinks(app: &AppHandle) {
         })
         .collect();
 
-    if let Some(state) = app.try_state::<RegistryState>() {
-        state.update_index(move |index| index.quicklinks = records);
-    }
+    core.registry
+        .update_index(move |index| index.quicklinks = records);
 }
 
 /// Rescans the script folders into the search index.
@@ -666,17 +661,10 @@ pub(crate) fn reload_quicklinks(app: &AppHandle) {
 /// it happens when something changes rather than per keystroke, exactly as
 /// snippets and quicklinks do. Off means no folders are touched at all, not
 /// that the results are hidden afterwards.
-pub(crate) fn reload_scripts(app: &AppHandle) {
-    let (Some(prefs), Some(state)) = (
-        app.try_state::<PrefsState>(),
-        app.try_state::<RegistryState>(),
-    ) else {
-        return;
-    };
+pub fn reload_scripts(core: &'static core::Core) {
+    let (prefs, registry) = (&core.prefs.inner, &core.registry);
 
-    let (prefs, registry) = (prefs.inner.clone(), (*state).clone());
-
-    tauri::async_runtime::spawn(async move {
+    core.threads.handle().spawn(async move {
         let (enabled, folders) = {
             let held = prefs.lock().await;
             (held.scripts.enabled, held.scripts.folders.clone())
@@ -736,9 +724,8 @@ Reading the MCP declarations here rather than taking them as a parameter is
 what keeps the preferences the one source of truth for them. Nothing is started
 and nothing is asked of any server: see [`actions::mcp::contributed`].
 */
-pub(crate) async fn adopt_commands(
-    app: &AppHandle,
-    state: &RegistryState,
+pub async fn adopt_commands(
+    core: &'static core::Core,
     commands: Vec<registry::CommandRecord>,
     aliases: Option<registry::Aliases>,
 ) {
@@ -747,24 +734,18 @@ pub(crate) async fn adopt_commands(
     // Held for one clone and let go, before anything else here runs. The
     // settings lock is taken by every save and by the AI gate, and this is on
     // the path a rescan takes.
-    let servers = match app.try_state::<PrefsState>() {
-        Some(prefs) => prefs.inner.lock().await.mcp.servers.clone(),
-        // Only reachable before preferences are managed, which is before any
-        // scan has run. An empty list is the honest answer rather than a panic.
-        None => Vec::new(),
-    };
+    let servers = core.prefs.inner.lock().await.mcp.servers.clone();
 
     contributed.extend(actions::mcp::contributed(&servers));
 
-    state.update_index(move |index| {
+    core.registry.update_index(move |index| {
         index.commands = commands;
         if let Some(aliases) = aliases {
             index.aliases = aliases;
         }
     });
 
-    app.state::<action::ActionRegistry>()
-        .contribute(contributed);
+    core.actions.contribute(contributed);
 }
 
 /// Rebuilds what is contributed, without rescanning anything.
@@ -774,19 +755,17 @@ pub(crate) async fn adopt_commands(
 /// rather than a second route being opened to the action registry: the whole
 /// point of `adopt_commands` being the only caller of `contribute` is that
 /// there is nowhere else for the two halves to come apart.
-pub(crate) async fn readopt_commands(app: &AppHandle) {
-    let state = app.state::<RegistryState>().inner().clone();
-    let commands = state.index().commands.clone();
+pub async fn readopt_commands(core: &'static core::Core) {
+    let commands = core.registry.index().commands.clone();
 
-    adopt_commands(app, &state, commands, None).await;
+    adopt_commands(core, commands, None).await;
 }
 
-/// Rebuilds the index in the background.
-pub(crate) fn reload_index(app: &AppHandle) {
+/// Rebuilds the index in the background, on the core's runtime.
+pub fn reload_index(core: &'static core::Core) {
     use std::sync::atomic::Ordering;
 
-    let handle = app.clone();
-    let state = app.state::<RegistryState>().inner().clone();
+    let state = &core.registry;
 
     // One scan at a time. Six source switches pressed in a row are six saves,
     // and each scan is a PowerShell round trip plus every Start Menu shortcut
@@ -803,18 +782,17 @@ pub(crate) fn reload_index(app: &AppHandle) {
         return;
     }
 
-    let prefs = app.state::<PrefsState>().inner.clone();
-    let index_paths = index_paths(app);
-    let workspaces = profiles_store::path(crate::core::of(app));
+    let prefs = &core.prefs.inner;
+    let index_paths = index_paths(core);
+    let workspaces = profiles_store::path(core);
 
-    tauri::async_runtime::spawn(async move {
+    core.threads.handle().spawn(async move {
         loop {
             // Read per pass rather than once, because the pass exists to pick
             // up whatever changed while the previous one was running.
             let sources = prefs.lock().await.sources.clone();
             let (paths, places) = (index_paths.clone(), workspaces.clone());
 
-            let core = crate::core::of(&handle);
             let fresh = tokio::task::spawn_blocking(move || {
                 let start =
                     |spec: &helper::Spec, tree: Option<&job::Job>| core.spawn_helper(spec, tree);
@@ -825,9 +803,9 @@ pub(crate) fn reload_index(app: &AppHandle) {
 
             if !fresh.is_empty() {
                 let total = fresh.len();
-                adopt_commands(&handle, &state, fresh, None).await;
+                adopt_commands(core, fresh, None).await;
                 println!("[sill] reindexed {total} entries");
-                crate::core::of(&handle).bus.publish::<RegistryUpdated>(total);
+                core.bus.publish::<RegistryUpdated>(total);
             }
 
             state.scanning.store(false, Ordering::Release);

@@ -225,7 +225,7 @@ impl Drop for Taking {
 /// The user's own preferences.
 #[derive(Clone)]
 pub struct PrefsState {
-    pub(crate) inner: Arc<tokio::sync::Mutex<preferences::Preferences>>,
+    pub inner: Arc<tokio::sync::Mutex<preferences::Preferences>>,
     pub(crate) path: Arc<PathBuf>,
 }
 
@@ -839,7 +839,7 @@ impl RegistryState {
     }
 
     /// A snapshot of everything searchable. Cheap, and never blocks.
-    pub(crate) fn index(&self) -> arc_swap::Guard<Arc<Index>> {
+    pub fn index(&self) -> arc_swap::Guard<Arc<Index>> {
         self.index.load()
     }
 
@@ -974,7 +974,7 @@ pub struct Ranking {
     pub frecency: Frecency,
     /// Where it is written. Set once, at startup, and carried here so a
     /// caller holding a snapshot needs nothing else to save it.
-    pub(crate) path: PathBuf,
+    pub path: PathBuf,
 }
 
 /// Everything a search can find.
@@ -991,17 +991,17 @@ pub struct Index {
     /// Held here rather than read per query: the previous version parsed
     /// `snippets.json` off disk on every keystroke, which is a filesystem
     /// round trip per character typed. Refreshed whenever a snippet changes.
-    pub(crate) snippets: Vec<CommandRecord>,
+    pub snippets: Vec<CommandRecord>,
     /// Quicklinks, shaped as commands. Held for the same reason as snippets.
-    pub(crate) quicklinks: Vec<CommandRecord>,
+    pub quicklinks: Vec<CommandRecord>,
     /// Script commands found in the folders somebody chose to scan.
-    pub(crate) scripts: Vec<CommandRecord>,
+    pub scripts: Vec<CommandRecord>,
     /// The names the user has chosen for things.
     ///
     /// Here rather than beside frecency because it changes when a preference
     /// changes, not when something is launched, which is the line these two
     /// halves are split along.
-    pub(crate) aliases: crate::registry::Aliases,
+    pub aliases: crate::registry::Aliases,
 }
 
 impl Index {

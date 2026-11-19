@@ -2,8 +2,6 @@
 
 use tauri::{AppHandle, State};
 
-use tauri::Manager;
-
 use crate::ai::chat::{Summary, Turn};
 use crate::ai::openai::Attached;
 use crate::ai::provider::{self, chosen, what_is_missing, Provider};

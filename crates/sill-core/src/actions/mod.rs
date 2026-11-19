@@ -553,7 +553,7 @@ impl Action for RunBuiltin {
         match object.target.as_str() {
             "settings" => crate::commands::settings::open_settings(app.clone(), None).await?,
             "ask" => crate::commands::ai::open_ask(app.clone()).await?,
-            "reload" => crate::reload_index(app),
+            "reload" => crate::reload_index(ctx.core),
             // The overlay hands back one pixel, read once it is gone, and the
             // hex lands on the clipboard. Typing that hex into the launcher
             // then offers the other forms. The privacy check is the picture's
@@ -2802,7 +2802,7 @@ impl Action for RemoveExtension {
         .map_err(|err| format!("the removal did not finish: {err}"))??;
 
         // Its commands are in the index and nothing has read it since.
-        crate::reload_index(&ctx.app());
+        crate::reload_index(ctx.core);
 
         Ok(Outcome::done(if had {
             format!("Removed {}", object.title)

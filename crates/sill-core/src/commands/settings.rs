@@ -247,7 +247,7 @@ pub(crate) async fn set_preferences(
      * work bought for nothing.
      */
     if previous.mcp != prefs.mcp {
-        crate::readopt_commands(&app).await;
+        crate::readopt_commands(crate::core::of(&app)).await;
     }
 
     if previous.bindings != prefs.bindings {
@@ -316,11 +316,11 @@ pub(crate) async fn set_preferences(
     let redo = preferences::Redo::between(&previous, &prefs);
 
     if redo.sources {
-        crate::reload_index(&app);
+        crate::reload_index(crate::core::of(&app));
     }
 
     if redo.scripts {
-        crate::reload_scripts(&app);
+        crate::reload_scripts(crate::core::of(&app));
     }
 
     if let Some(roots) = redo.file_roots {
@@ -1618,7 +1618,7 @@ fn from_rayconfig(app: &AppHandle, bytes: &[u8]) -> Result<Imported, String> {
         );
 
         snippets::store::save(&file, &merged).map_err(|err| err.to_string())?;
-        crate::reload_snippets(app);
+        crate::reload_snippets(crate::core::of(app));
         done.snippets = Some(summary);
     }
 
@@ -1631,7 +1631,7 @@ fn from_rayconfig(app: &AppHandle, bytes: &[u8]) -> Result<Imported, String> {
         );
 
         crate::quicklinks::store::save(&file, &merged).map_err(|err| err.to_string())?;
-        crate::reload_quicklinks(app);
+        crate::reload_quicklinks(crate::core::of(app));
         done.quicklinks = Some(summary);
     }
 

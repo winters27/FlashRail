@@ -4291,7 +4291,7 @@ if (tracked.status !== 0) {
   const LIB = pin("crates/sill-core/src/lib.rs");
   const text = readFileSync(LIB, "utf8");
 
-  const funnel = text.match(/pub\(crate\) async fn adopt_commands\([\s\S]*?\n\}/)?.[0];
+  const funnel = text.match(/pub async fn adopt_commands\([\s\S]*?\n\}/)?.[0];
 
   if (funnel === undefined) {
     fail(LIB, null, "`adopt_commands` is gone, so nothing is keeping the two lists in step");
@@ -4431,7 +4431,7 @@ if (tracked.status !== 0) {
    * too, so the funnel cannot be left half filled.
    */
   const lib = readFileSync(pin("crates/sill-core/src/lib.rs"), "utf8");
-  const funnel = lib.match(/pub\(crate\) async fn adopt_commands\([\s\S]*?\n\}/)?.[0];
+  const funnel = lib.match(/pub async fn adopt_commands\([\s\S]*?\n\}/)?.[0];
 
   for (const found of lib.matchAll(/actions::mcp::contributed\(/g)) {
     const inside =
@@ -4467,7 +4467,7 @@ if (tracked.status !== 0) {
    */
   const settings = readFileSync(pin("crates/sill-core/src/commands/settings.rs"), "utf8");
 
-  if (!/previous\.mcp != prefs\.mcp[\s\S]{0,200}readopt_commands\(&app\)/.test(settings)) {
+  if (!/previous\.mcp != prefs\.mcp[\s\S]{0,200}readopt_commands\((?:&app|crate::core::of\(&app\)|core)\)/.test(settings)) {
     fail(
       pin("crates/sill-core/src/commands/settings.rs"),
       null,

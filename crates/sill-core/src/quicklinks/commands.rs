@@ -43,7 +43,7 @@ pub fn save_quicklink(app: AppHandle, link: Quicklink) -> Result<Vec<Quicklink>,
     }
 
     store::save(&path, &links).map_err(|e| format!("Could not save the quicklink: {e}"))?;
-    crate::reload_index(&app);
+    crate::reload_index(crate::core::of(&app));
     Ok(links)
 }
 
@@ -55,7 +55,7 @@ pub fn delete_quicklink(app: AppHandle, id: String) -> Result<Vec<Quicklink>, St
     links.retain(|link| link.id != id);
 
     store::save(&path, &links).map_err(|e| format!("Could not save the quicklinks: {e}"))?;
-    crate::reload_index(&app);
+    crate::reload_index(crate::core::of(&app));
     Ok(links)
 }
 
@@ -204,7 +204,7 @@ pub fn import_quicklinks(app: AppHandle) -> Result<Option<super::transfer::Summa
         super::transfer::merge(&store::load(&file), arriving, crate::state::now_seconds());
 
     store::save(&file, &merged).map_err(|err| err.to_string())?;
-    crate::reload_quicklinks(&app);
+    crate::reload_quicklinks(crate::core::of(&app));
 
     Ok(Some(summary))
 }

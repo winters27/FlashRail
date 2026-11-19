@@ -8,7 +8,7 @@
 //! these commands ask it, so the window and the launcher are looking at one
 //! answer rather than two copies of it.
 
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, State};
 
 use crate::notes::Note;
 use crate::state::{now_seconds, PrefsState};

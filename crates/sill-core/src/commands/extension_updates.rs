@@ -365,7 +365,7 @@ async fn apply(app: AppHandle, only: Option<String>) {
     // a PowerShell round trip and every Start Menu shortcut on it. One per
     // applied extension would be that, five times, to learn something that was
     // already true after the first.
-    crate::reload_index(&app);
+    crate::reload_index(crate::core::of(&app));
 
     announce(crate::core::of(&app), updates.read(&data_dir));
 }

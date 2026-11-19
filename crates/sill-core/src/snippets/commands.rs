@@ -46,7 +46,7 @@ pub fn save_snippet(
     // back to the file, so a change has to be pushed to both or a new snippet
     // is invisible to one of them.
     let _ = expander;
-    crate::reload_snippets(&app);
+    crate::reload_snippets(crate::core::of(&app));
     Ok(())
 }
 
@@ -62,7 +62,7 @@ pub fn delete_snippet(
 
     store::save(&file, &snippets).map_err(|e| e.to_string())?;
     let _ = expander;
-    crate::reload_snippets(&app);
+    crate::reload_snippets(crate::core::of(&app));
     Ok(())
 }
 
@@ -140,7 +140,7 @@ pub fn import_snippets(
 
     store::save(&file, &merged).map_err(|err| err.to_string())?;
     let _ = expander;
-    crate::reload_snippets(&app);
+    crate::reload_snippets(crate::core::of(&app));
 
     Ok(Some(summary))
 }
