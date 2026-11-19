@@ -135,6 +135,8 @@ pub struct Core {
     pub updates: crate::update::Updates,
     /// The local whisper.cpp server, started by the first dictation that needs it.
     pub whisper: crate::dictation::server::WhisperServer,
+    /// Which whisper.cpp builds are installed and what upstream last said, cached.
+    pub engine_updates: crate::dictation::engine_update::EngineUpdates,
     /// The clipboard history, with the recording rules the preferences set.
     ///
     /// `None` when its store in the data folder could not be opened, which
@@ -296,6 +298,7 @@ impl Core {
             dictation: crate::dictation::service::DictationService::new(),
             updates: crate::update::Updates::default(),
             whisper: crate::dictation::server::WhisperServer::new(),
+            engine_updates: crate::dictation::engine_update::EngineUpdates::default(),
             clipboard_history,
             icons,
             asked: crate::system::Asked::default(),

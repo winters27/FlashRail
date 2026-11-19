@@ -30,13 +30,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager};
 
+use crate::core::Core;
 use crate::dictation::engine::{self, Build};
 use crate::dictation::error::{DictationError, Result};
 use crate::dictation::models::SetupProgress;
-use crate::dictation::server::{SwitchFailed, WhisperServer};
-use crate::dictation::service::DictationService;
+use crate::dictation::server::SwitchFailed;
 use crate::dictation::{assets, fetch, upstream};
 
 /// How long an answer is good for.
@@ -163,14 +162,14 @@ pub struct EngineUpdates {
 
 impl EngineUpdates {
     /// The build that runs.
-    pub fn active(&self, app: &AppHandle) -> Option<String> {
+    pub fn active(&self, core: &'static Core) -> Option<String> {
         if let Ok(cached) = self.active.lock() {
             if let Some(active) = cached.as_ref() {
                 return active.clone();
             }
         }
 
-        let active = engine::active(crate::core::of(app)).map(|engine| engine.version);
+        let active = engine::active(core).map(|engine| engine.version);
         if let Ok(mut cached) = self.active.lock() {
             *cached = Some(active.clone());
         }
@@ -219,14 +218,14 @@ impl EngineUpdates {
     }
 
     /// The standing right now. Never asks anything.
-    pub fn standing(&self, app: &AppHandle) -> EngineStanding {
-        let known = self.known(&engine::engines_dir(crate::core::of(app)));
-        standing(self.active(app).as_deref(), &known)
+    pub fn standing(&self, core: &'static Core) -> EngineStanding {
+        let known = self.known(&engine::engines_dir(core));
+        standing(self.active(core).as_deref(), &known)
     }
 
     /// Bytes a first setup would download for the engine.
-    pub fn first_download_bytes(&self, app: &AppHandle) -> u64 {
-        self.known(&engine::engines_dir(crate::core::of(app)))
+    pub fn first_download_bytes(&self, core: &'static Core) -> u64 {
+        self.known(&engine::engines_dir(core))
             .latest
             .map_or(engine::baseline().bytes, |build| build.bytes)
     }
@@ -263,22 +262,22 @@ pub async fn github_token(core: &crate::core::Core) -> Option<String> {
 /// `force` is somebody asking to look again, which is entitled to a fresh
 /// answer. Nothing is asked for an engine that is not installed, or not the
 /// one dictation uses.
-pub async fn check(app: &AppHandle, force: bool) -> EngineStanding {
-    let updates = app.state::<EngineUpdates>();
+pub async fn check(core: &'static Core, force: bool) -> EngineStanding {
+    let updates = &core.engine_updates;
 
-    let root = engine::engines_dir(crate::core::of(app));
-    if !runs_locally(crate::core::of(app)) || updates.active(app).is_none() {
-        return updates.standing(app);
+    let root = engine::engines_dir(core);
+    if !runs_locally(core) || updates.active(core).is_none() {
+        return updates.standing(core);
     }
     if !force && updates.known(&root).is_fresh(crate::state::now_seconds()) {
-        return updates.standing(app);
+        return updates.standing(core);
     }
     // An install or update is running and will leave its own answer.
     let Ok(_working) = updates.working.try_lock() else {
-        return updates.standing(app);
+        return updates.standing(core);
     };
 
-    let token = github_token(crate::core::of(app)).await;
+    let token = github_token(core).await;
     let asked = upstream::latest(&fetch::client(), token.as_deref()).await;
 
     let mut known = updates.known(&root);
@@ -298,25 +297,25 @@ pub async fn check(app: &AppHandle, force: bool) -> EngineStanding {
     }
     updates.remember(&root, known);
 
-    updates.standing(app)
+    updates.standing(core)
 }
 
 /// Replaces the running engine with the newer build the last check found.
 ///
 /// `retry` installs a build that already failed here, for somebody who wants
 /// to try it again after fixing whatever it was.
-pub async fn apply(app: &AppHandle, retry: bool) -> Result<()> {
-    let updates = app.state::<EngineUpdates>();
+pub async fn apply(core: &'static Core, retry: bool) -> Result<()> {
+    let updates = &core.engine_updates;
     let Ok(_working) = updates.working.try_lock() else {
         return Err(DictationError::Validation(
             "whisper.cpp is already being installed".to_string(),
         ));
     };
 
-    let root = engine::engines_dir(crate::core::of(app));
+    let root = engine::engines_dir(core);
     let known = updates.known(&root);
     let active = updates
-        .active(app)
+        .active(core)
         .ok_or_else(|| DictationError::NotFound("whisper.cpp is not installed yet".to_string()))?;
 
     let build = known
@@ -333,13 +332,13 @@ pub async fn apply(app: &AppHandle, retry: bool) -> Result<()> {
         }
     }
 
-    SetupProgress::Engine.publish(crate::core::of(app));
-    let installed = engine::install(app, &build, |done, total| {
+    SetupProgress::Engine.publish(core);
+    let installed = engine::install(core, &build, |done, total| {
         SetupProgress::EngineDownload {
             bytes_downloaded: done,
             total_bytes: total,
         }
-        .publish(crate::core::of(app));
+        .publish(core);
     })
     .await;
 
@@ -351,27 +350,27 @@ pub async fn apply(app: &AppHandle, retry: bool) -> Result<()> {
         }
     };
 
-    if let Err(err) = prove(app, &new).await {
+    if let Err(err) = prove(core, &new).await {
         return Err(match err {
             // Nothing is wrong with the build; the old server is still
             // running and still serving.
             SwitchFailed::NotTried(err) => err,
             SwitchFailed::Failed(err) => {
-                let _ = engine::remove(app, &build.version);
+                let _ = engine::remove(core, &build.version);
                 updates.reject(&root, &build, &err);
                 err
             }
         });
     }
 
-    engine::activate(app, &build.version)?;
+    engine::activate(core, &build.version)?;
     updates.installed_changed();
 
     let mut known = updates.known(&root);
     known.rejected = None;
     updates.remember(&root, known);
 
-    let removed = engine::sweep(app, &build.version);
+    let removed = engine::sweep(core, &build.version);
     crate::say!(
         "whisper.cpp is now {}; removed {}",
         build.version,
@@ -390,27 +389,27 @@ pub async fn apply(app: &AppHandle, retry: bool) -> Result<()> {
 /// The model is the one already loaded when a server is running, otherwise
 /// the one selected. With no model downloaded at all there is nothing to load,
 /// and the `--help` check [`engine::install`] ran is all the proof there is.
-async fn prove(app: &AppHandle, new: &engine::Engine) -> std::result::Result<(), SwitchFailed> {
-    let server = app.state::<WhisperServer>();
+pub async fn prove(core: &'static Core, new: &engine::Engine) -> std::result::Result<(), SwitchFailed> {
+    let server = &core.whisper;
     let running = server.snapshot().map(|live| live.model_id);
 
     let model_id = running
         .clone()
-        .or_else(|| Some(app.state::<DictationService>().settings().model_id))
-        .filter(|id| assets::is_installed(crate::core::of(app), id));
+        .or_else(|| Some(core.dictation.settings().model_id))
+        .filter(|id| assets::is_installed(core, id));
     let Some(model_id) = model_id else {
         return Ok(());
     };
 
-    SetupProgress::Starting.publish(crate::core::of(app));
-    match server.switch(crate::core::of(app), &new.exe, &model_id).await {
+    SetupProgress::Starting.publish(core);
+    match server.switch(core, &new.exe, &model_id).await {
         Ok(()) => Ok(()),
         Err(SwitchFailed::NotTried(err)) => Err(SwitchFailed::NotTried(err)),
         Err(SwitchFailed::Failed(err)) => {
             // The old server was stopped to make room. Bring it back if it
             // was up, so a failed update costs nothing but the attempt.
             if let Some(model_id) = running {
-                if let Err(back) = server.ensure(crate::core::of(app), &model_id).await {
+                if let Err(back) = server.ensure(core, &model_id).await {
                     crate::say!("could not restart the previous whisper.cpp: {back}");
                 }
             }
@@ -425,35 +424,34 @@ async fn prove(app: &AppHandle, new: &engine::Engine) -> std::result::Result<(),
 /// measured by hand when GitHub cannot be asked or the newest does not work
 /// here. So setup ends with dictation working even when upstream has
 /// published something broken.
-pub async fn setup(app: &AppHandle, model_id: &str) -> Result<()> {
+pub async fn setup(core: &'static Core, model_id: &str) -> Result<()> {
     // Parakeet needs neither whisper.cpp nor its server: the model, then a
     // load into Sill so the first dictation does not wait for it.
     if assets::engine_of(model_id) == assets::Engine::Parakeet {
-        assets::ensure(app, model_id).await?;
-        SetupProgress::Starting.publish(crate::core::of(app));
-        let core = crate::core::of(app);
+        assets::ensure(core, model_id).await?;
+        SetupProgress::Starting.publish(core);
         return core.parakeet.preload(core, model_id).await;
     }
 
-    let updates = app.state::<EngineUpdates>();
-    let server = app.state::<WhisperServer>();
+    let updates = &core.engine_updates;
+    let server = &core.whisper;
 
     let fresh = {
         let _working = updates.working.lock().await;
-        if updates.active(app).is_some() {
+        if updates.active(core).is_some() {
             None
         } else {
-            Some(install_first(app, &updates).await?)
+            Some(install_first(core, &updates).await?)
         }
     };
 
-    assets::ensure(app, model_id).await?;
+    assets::ensure(core, model_id).await?;
 
     // Started here rather than on the first dictation, so the model load is
     // paid while the user is looking at a progress indicator instead of
     // while they are holding a hotkey down waiting to speak.
-    SetupProgress::Starting.publish(crate::core::of(app));
-    let started = server.ensure(crate::core::of(app), model_id).await.map(drop);
+    SetupProgress::Starting.publish(core);
+    let started = server.ensure(core, model_id).await.map(drop);
 
     match (started, fresh) {
         (Ok(()), _) => Ok(()),
@@ -461,17 +459,17 @@ pub async fn setup(app: &AppHandle, model_id: &str) -> Result<()> {
         // Swap it for the measured one rather than leave setup failed.
         (Err(err), Some(build)) if build.version != engine::baseline().version => {
             let _working = updates.working.lock().await;
-            let root = engine::engines_dir(crate::core::of(app));
+            let root = engine::engines_dir(core);
             updates.reject(&root, &build, &err);
-            let _ = engine::remove(app, &build.version);
+            let _ = engine::remove(core, &build.version);
 
             let baseline = engine::baseline();
-            install_one(app, &baseline).await?;
-            engine::activate(app, &baseline.version)?;
+            install_one(core, &baseline).await?;
+            engine::activate(core, &baseline.version)?;
             updates.installed_changed();
 
-            SetupProgress::Starting.publish(crate::core::of(app));
-            server.ensure(crate::core::of(app), model_id).await.map(drop)
+            SetupProgress::Starting.publish(core);
+            server.ensure(core, model_id).await.map(drop)
         }
         (Err(err), _) => Err(err),
     }
@@ -479,9 +477,9 @@ pub async fn setup(app: &AppHandle, model_id: &str) -> Result<()> {
 
 /// Installs and activates the first engine this machine has. Returns the
 /// build that went in.
-async fn install_first(app: &AppHandle, updates: &EngineUpdates) -> Result<Build> {
-    let root = engine::engines_dir(crate::core::of(app));
-    let token = github_token(crate::core::of(app)).await;
+async fn install_first(core: &'static Core, updates: &EngineUpdates) -> Result<Build> {
+    let root = engine::engines_dir(core);
+    let token = github_token(core).await;
 
     let mut candidates = Vec::new();
     match upstream::latest(&fetch::client(), token.as_deref()).await {
@@ -510,9 +508,9 @@ async fn install_first(app: &AppHandle, updates: &EngineUpdates) -> Result<Build
 
     let mut last = None;
     for build in candidates {
-        match install_one(app, &build).await {
+        match install_one(core, &build).await {
             Ok(()) => {
-                engine::activate(app, &build.version)?;
+                engine::activate(core, &build.version)?;
                 updates.installed_changed();
                 return Ok(build);
             }
@@ -526,14 +524,14 @@ async fn install_first(app: &AppHandle, updates: &EngineUpdates) -> Result<Build
     Err(last.unwrap_or_else(|| DictationError::Other("No whisper.cpp build to install".into())))
 }
 
-async fn install_one(app: &AppHandle, build: &Build) -> Result<()> {
-    SetupProgress::Engine.publish(crate::core::of(app));
-    engine::install(app, build, |done, total| {
+async fn install_one(core: &'static Core, build: &Build) -> Result<()> {
+    SetupProgress::Engine.publish(core);
+    engine::install(core, build, |done, total| {
         SetupProgress::EngineDownload {
             bytes_downloaded: done,
             total_bytes: total,
         }
-        .publish(crate::core::of(app));
+        .publish(core);
     })
     .await
     .map(drop)

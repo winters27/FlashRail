@@ -6,31 +6,24 @@
 
 use crate::dictation::assets::{self, WhisperModel};
 use crate::dictation::capture::microphones;
-use crate::dictation::engine_update::{self, EngineStanding, EngineUpdates};
+use crate::dictation::engine_update::{self, EngineStanding};
 use crate::dictation::history;
 use crate::dictation::models::{
     AudioInputDevice, DictationSettings, LocalSetupStatus, SetupProgress,
 };
-use crate::dictation::server::WhisperServer;
-use crate::dictation::service::DictationService;
-use tauri::{AppHandle, State};
+use crate::core::Core;
 
 /// Every microphone the user could choose in settings.
-#[tauri::command]
-pub fn list_audio_input_devices(app: AppHandle) -> Result<Vec<AudioInputDevice>, String> {
-    Ok(microphones(crate::core::of(&app))?)
+pub fn list_audio_input_devices(core: &'static Core) -> Result<Vec<AudioInputDevice>, String> {
+    Ok(microphones(core)?)
 }
 
 /// Pushes the settings tab's state down to Rust and re-arms the trigger.
 ///
 /// Called on startup and on every change, because the hook fires on a thread
 /// with no route back to the frontend's store.
-#[tauri::command]
-pub fn set_dictation_settings(
-    app: AppHandle,
-    state: State<'_, DictationService>,
-    settings: DictationSettings,
-) -> Result<(), String> {
+pub fn set_dictation_settings(core: &'static Core, settings: DictationSettings) -> Result<(), String> {
+    let state = &core.dictation;
     let enabled = settings.enabled;
     crate::say!(
         "settings: enabled={} shortcut={:?}+{:?} provider={} device={:?}",
@@ -70,7 +63,7 @@ pub fn set_dictation_settings(
         Some(chord) => {
             crate::say!("arming hook for {chord:?}");
             state
-                .enable_hotkey(crate::core::of(&app), chord)
+                .enable_hotkey(core, chord)
                 .map_err(String::from)?;
             crate::say!("hook installed");
         }
@@ -84,25 +77,22 @@ pub fn set_dictation_settings(
     {
         // The low-level hook is Windows-only for now; elsewhere the commands
         // below still drive dictation from the launcher.
-        let _ = (&app, enabled);
+        let _ = (core, enabled);
     }
 
     Ok(())
 }
 
-#[tauri::command]
-pub fn get_dictation_settings(state: State<'_, DictationService>) -> DictationSettings {
-    state.settings()
+pub fn get_dictation_settings(core: &'static Core) -> DictationSettings {
+    core.dictation.settings()
 }
 
 /// Current panel status, for the panel route to recover on mount.
 ///
 /// See `PanelState`: without this the first dictation after launch shows an
 /// empty pill, because the status event outran the route's listener.
-#[tauri::command]
-pub fn get_dictation_panel_status(app: AppHandle) -> Option<String> {
-    crate::core::of(&app)
-        .dictation_panel
+pub fn get_dictation_panel_status(core: &'static Core) -> Option<String> {
+    core.dictation_panel
         .0
         .lock()
         .ok()
@@ -115,55 +105,45 @@ pub fn get_dictation_panel_status(app: AppHandle) -> Option<String> {
         })
 }
 
-#[tauri::command]
-pub fn is_dictation_listening(state: State<'_, DictationService>) -> bool {
-    state.is_listening()
+pub fn is_dictation_listening(core: &'static Core) -> bool {
+    core.dictation.is_listening()
 }
 
 /// Starts a dictation without the hotkey, for the launcher command and for
 /// platforms with no hook yet.
-#[tauri::command]
-pub fn start_dictation(app: AppHandle, state: State<'_, DictationService>) -> Result<(), String> {
-    state.start(crate::core::of(&app)).map_err(String::from)
+pub fn start_dictation(core: &'static Core) -> Result<(), String> {
+    core.dictation.start(core).map_err(String::from)
 }
 
-#[tauri::command]
-pub fn confirm_dictation(app: AppHandle, state: State<'_, DictationService>) -> Result<(), String> {
-    state.confirm(crate::core::of(&app)).map_err(String::from)
+pub fn confirm_dictation(core: &'static Core) -> Result<(), String> {
+    core.dictation.confirm(core).map_err(String::from)
 }
 
-#[tauri::command]
-pub fn cancel_dictation(app: AppHandle, state: State<'_, DictationService>) {
-    state.cancel(crate::core::of(&app));
+pub fn cancel_dictation(core: &'static Core) {
+    core.dictation.cancel(core);
 }
 
 /// Every whisper model offered, with whether it is already downloaded.
-#[tauri::command]
-pub fn list_whisper_models(app: AppHandle) -> Vec<WhisperModel> {
-    assets::list(&app)
+pub fn list_whisper_models(core: &'static Core) -> Vec<WhisperModel> {
+    assets::list(core)
 }
 
 /// What local dictation still needs before it can run.
 ///
 /// Polled every two seconds while the panel is open, so the engine half is
 /// read from `EngineUpdates`' cache rather than from the disk each time.
-#[tauri::command]
-pub fn get_local_dictation_status(
-    app: AppHandle,
-    whisper: State<'_, WhisperServer>,
-    state: State<'_, DictationService>,
-    engines: State<'_, EngineUpdates>,
-) -> LocalSetupStatus {
-    let model_id = state.settings().model_id;
+pub fn get_local_dictation_status(core: &'static Core) -> LocalSetupStatus {
+    let (whisper, engines) = (&core.whisper, &core.engine_updates);
+    let model_id = core.dictation.settings().model_id;
     let runs_on = assets::engine_of(&model_id);
     let in_process = runs_on == assets::Engine::Parakeet;
-    let engine = engines.standing(&app);
+    let engine = engines.standing(core);
     // Parakeet runs inside Sill, so there is no whisper.cpp for it to need.
     let engine_installed = in_process || engine.active.is_some();
     // Asked once and reused: `snapshot` reaps a dead child, so calling it
     // twice could report a server that the first call just cleared.
     let snapshot = if in_process { None } else { whisper.snapshot() };
-    let model_installed = assets::is_installed(crate::core::of(&app), &model_id);
+    let model_installed = assets::is_installed(core, &model_id);
 
     LocalSetupStatus {
         engine_installed,
@@ -175,14 +155,14 @@ pub fn get_local_dictation_status(
         }) + if engine_installed {
             0
         } else {
-            engines.first_download_bytes(&app)
+            engines.first_download_bytes(core)
         },
         // Not offered for Parakeet: the update card is about whisper.cpp.
         engine_version: if in_process { None } else { engine.active.clone() },
         engine,
         runs_on,
         loaded: in_process
-            && crate::core::of(&app).parakeet.loaded().as_deref() == Some(model_id.as_str()),
+            && core.parakeet.loaded().as_deref() == Some(model_id.as_str()),
         model_label: assets::label_of(&model_id).unwrap_or(&model_id).to_string(),
         model_memory_bytes: assets::memory_of(&model_id).unwrap_or(0),
         model_id,
@@ -196,10 +176,9 @@ pub fn get_local_dictation_status(
 /// Split into visible stages because the model download is hundreds of
 /// megabytes and the first model load takes seconds: without progress this
 /// looks like a button that does nothing.
-#[tauri::command]
-pub async fn install_local_dictation(app: AppHandle, model_id: String) -> Result<(), String> {
-    let outcome = engine_update::setup(&app, &model_id).await;
-    report(&app, &outcome);
+pub async fn install_local_dictation(core: &'static Core, model_id: String) -> Result<(), String> {
+    let outcome = engine_update::setup(core, &model_id).await;
+    report(core, &outcome);
     outcome.map_err(String::from)
 }
 
@@ -207,54 +186,46 @@ pub async fn install_local_dictation(app: AppHandle, model_id: String) -> Result
 ///
 /// Called when the local server's settings come on screen. `force` asks again
 /// regardless.
-#[tauri::command]
-pub async fn check_whisper_engine(app: AppHandle, force: bool) -> EngineStanding {
-    engine_update::check(&app, force).await
+pub async fn check_whisper_engine(core: &'static Core, force: bool) -> EngineStanding {
+    engine_update::check(core, force).await
 }
 
 /// Installs the newer whisper.cpp the last check found, and switches to it.
 ///
 /// `retry` tries a build that already failed here once more.
-#[tauri::command]
-pub async fn update_whisper_engine(app: AppHandle, retry: bool) -> Result<(), String> {
-    let outcome = engine_update::apply(&app, retry).await;
-    report(&app, &outcome);
+pub async fn update_whisper_engine(core: &'static Core, retry: bool) -> Result<(), String> {
+    let outcome = engine_update::apply(core, retry).await;
+    report(core, &outcome);
     outcome.map_err(String::from)
 }
 
 /// Ends a run of `dictation:setup` stages, one way or the other.
-fn report(app: &AppHandle, outcome: &crate::dictation::error::Result<()>) {
+fn report(core: &'static Core, outcome: &crate::dictation::error::Result<()>) {
     match outcome {
-        Ok(()) => SetupProgress::Ready.publish(crate::core::of(app)),
+        Ok(()) => SetupProgress::Ready.publish(core),
         Err(e) => SetupProgress::Failed {
             error: e.to_string(),
         }
-        .publish(crate::core::of(app)),
+        .publish(core),
     }
 }
 
 /// Deletes a downloaded model. Stops the server first when it is the one
 /// being served, since the file is open and Windows will not delete it.
-#[tauri::command]
-pub fn remove_whisper_model(
-    app: AppHandle,
-    whisper: State<'_, WhisperServer>,
-    state: State<'_, DictationService>,
-    model_id: String,
-) -> Result<bool, String> {
-    let parakeet = &crate::core::of(&app).parakeet;
-    if state.settings().model_id == model_id {
-        whisper.stop();
+pub fn remove_whisper_model(core: &'static Core, model_id: String) -> Result<bool, String> {
+    let parakeet = &core.parakeet;
+    if core.dictation.settings().model_id == model_id {
+        core.whisper.stop();
     }
     // Its files are open while it is loaded, and Windows will not delete them.
     if parakeet.loaded().as_deref() == Some(model_id.as_str()) {
         parakeet.unload();
     }
-    assets::remove(&app, &model_id).map_err(String::from)
+    assets::remove(core, &model_id).map_err(String::from)
 }
 
 /// What the keyboard hook currently believes.
-#[derive(serde::Serialize)]
+#[derive(Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HookState {
     /// `SetWindowsHookExW` returned a handle and it has not been released.
@@ -298,8 +269,7 @@ pub struct HookState {
     pub last_modifiers: Option<String>,
 }
 
-#[tauri::command]
-pub fn dictation_hook_state(state: State<'_, DictationService>) -> HookState {
+pub fn dictation_hook_state(core: &'static Core) -> HookState {
     #[cfg(windows)]
     let facts = crate::dictation::hotkey::HotkeyListener::state();
     #[cfg(not(windows))]
@@ -319,7 +289,7 @@ pub fn dictation_hook_state(state: State<'_, DictationService>) -> HookState {
         armed: facts.installed,
         listening: facts.listening,
         trigger_held: facts.trigger_held,
-        recording: state.is_listening(),
+        recording: core.dictation.is_listening(),
         keys_seen: facts.keys_seen,
         injected_seen: facts.injected_seen,
         own_seen: facts.own_seen,
@@ -330,51 +300,44 @@ pub fn dictation_hook_state(state: State<'_, DictationService>) -> HookState {
 }
 
 /// Puts the hook back to idle, for when it has got stuck.
-#[tauri::command]
-pub fn reset_dictation_hook(app: AppHandle, state: State<'_, DictationService>) {
+pub fn reset_dictation_hook(core: &'static Core) {
     #[cfg(windows)]
     crate::dictation::hotkey::HotkeyListener::reset_state();
 
-    state.cancel(crate::core::of(&app));
+    core.dictation.cancel(core);
     crate::say!("dictation hook reset by hand");
 }
 
 /// Every finished dictation, newest first.
-#[tauri::command]
-pub fn dictation_history(app: AppHandle) -> Vec<history::Entry> {
-    history::load(crate::core::of(&app))
+pub fn dictation_history(core: &'static Core) -> Vec<history::Entry> {
+    history::load(core)
 }
 
 /// Counted totals for one window of history.
-#[tauri::command]
-pub fn dictation_stats(app: AppHandle, range: history::Range) -> history::Stats {
+pub fn dictation_stats(core: &'static Core, range: history::Range) -> history::Stats {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
-    history::stats(&history::load(crate::core::of(&app)), range, now)
+    history::stats(&history::load(core), range, now)
 }
 
 /// The most recent transcript, for the launcher command of the same name.
-#[tauri::command]
-pub fn last_transcription(app: AppHandle) -> Option<history::Entry> {
-    history::last(crate::core::of(&app))
+pub fn last_transcription(core: &'static Core) -> Option<history::Entry> {
+    history::last(core)
 }
 
 /// Deletes one entry. Returns whether anything matched.
-#[tauri::command]
-pub fn forget_transcription(app: AppHandle, at: i64) -> Result<bool, String> {
-    history::remove(crate::core::of(&app), at).map_err(String::from)
+pub fn forget_transcription(core: &'static Core, at: i64) -> Result<bool, String> {
+    history::remove(core, at).map_err(String::from)
 }
 
 /// Deletes the whole history. Returns how many entries went.
-#[tauri::command]
-pub fn clear_dictation_history(app: AppHandle) -> Result<usize, String> {
-    history::clear(crate::core::of(&app)).map_err(String::from)
+pub fn clear_dictation_history(core: &'static Core) -> Result<usize, String> {
+    history::clear(core).map_err(String::from)
 }
 
 /// Stops the local server, releasing the model's memory.
-#[tauri::command]
-pub fn stop_whisper_server(whisper: State<'_, WhisperServer>) {
-    whisper.stop();
+pub fn stop_whisper_server(core: &'static Core) {
+    core.whisper.stop();
 }

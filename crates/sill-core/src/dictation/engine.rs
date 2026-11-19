@@ -22,7 +22,6 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use tauri::AppHandle;
 
 use crate::core::Core;
 
@@ -119,13 +118,13 @@ pub fn active(core: &Core) -> Option<Engine> {
 }
 
 /// Marks `version` as the build to run from now on.
-pub fn activate(app: &AppHandle, version: &str) -> Result<()> {
-    set_active_in(&engines_dir(crate::core::of(app)), version)
+pub fn activate(core: &'static crate::core::Core, version: &str) -> Result<()> {
+    set_active_in(&engines_dir(core), version)
 }
 
 /// Deletes one build. Not an error when it is already gone.
-pub fn remove(app: &AppHandle, version: &str) -> Result<()> {
-    let dir = engines_dir(crate::core::of(app)).join(version);
+pub fn remove(core: &'static crate::core::Core, version: &str) -> Result<()> {
+    let dir = engines_dir(core).join(version);
     match std::fs::remove_dir_all(&dir) {
         Ok(()) => Ok(()),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -138,8 +137,8 @@ pub fn remove(app: &AppHandle, version: &str) -> Result<()> {
 /// Best effort: a virus scanner holding a DLL open for a moment is a reason to
 /// try again next time, not a reason to fail an update that has already
 /// succeeded. Returns what went.
-pub fn sweep(app: &AppHandle, keep: &str) -> Vec<String> {
-    sweep_in(&engines_dir(crate::core::of(app)), keep)
+pub fn sweep(core: &'static crate::core::Core, keep: &str) -> Vec<String> {
+    sweep_in(&engines_dir(core), keep)
 }
 
 /// Downloads, checks and unpacks `build` beside whatever is installed, without
@@ -150,11 +149,10 @@ pub fn sweep(app: &AppHandle, keep: &str) -> Vec<String> {
 /// passes. On any failure the half-installed directory is removed, so a
 /// broken build never sits on disk looking installed.
 pub async fn install(
-    app: &AppHandle,
+    core: &'static crate::core::Core,
     build: &Build,
     progress: impl FnMut(u64, u64),
 ) -> Result<Engine> {
-    let core = crate::core::of(app);
     let start: crate::bounded::SharedStart =
         std::sync::Arc::new(
             move |spec: &crate::helper::Spec, tree: Option<&crate::job::Job>| {

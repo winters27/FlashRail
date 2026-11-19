@@ -18,7 +18,6 @@
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
-use tauri::AppHandle;
 
 use crate::core::Core;
 use crate::dictation::error::{DictationError, Result};
@@ -249,14 +248,14 @@ pub fn engine_of(id: &str) -> Engine {
 }
 
 /// Every model, with whether it is downloaded.
-pub fn list(app: &AppHandle) -> Vec<WhisperModel> {
+pub fn list(core: &'static Core) -> Vec<WhisperModel> {
     MODELS
         .iter()
         .map(|model| WhisperModel {
             id: model.id.to_string(),
             label: model.label.to_string(),
             size_bytes: model.size_bytes(),
-            installed: model.installed_in(&models_dir(crate::core::of(app))),
+            installed: model.installed_in(&models_dir(core)),
             engine: model.engine,
         })
         .collect()
@@ -270,10 +269,10 @@ pub fn is_installed(core: &Core, id: &str) -> bool {
 ///
 /// Progress goes out as `dictation:setup` so the settings panel can draw a
 /// bar for a download that takes minutes.
-pub async fn ensure(app: &AppHandle, id: &str) -> Result<PathBuf> {
+pub async fn ensure(core: &'static Core, id: &str) -> Result<PathBuf> {
     let model = model(id)
         .ok_or_else(|| DictationError::NotFound(format!("Unknown dictation model '{id}'")))?;
-    let dir = models_dir(crate::core::of(app));
+    let dir = models_dir(core);
     if model.installed_in(&dir) {
         return Ok(model.path_in(&dir));
     }
@@ -313,11 +312,11 @@ pub async fn ensure(app: &AppHandle, id: &str) -> Result<PathBuf> {
                 // must not render as a full bar, and the sizes are known here.
                 total_bytes: total,
             }
-            .publish(crate::core::of(app));
+            .publish(core);
         })
         .await?;
 
-        SetupProgress::Verifying.publish(crate::core::of(app));
+        SetupProgress::Verifying.publish(core);
         fetch::verify(&staging, part.sha256)?;
         fetch::commit(&staging, &destination)?;
         before += part.size_bytes;
@@ -327,10 +326,10 @@ pub async fn ensure(app: &AppHandle, id: &str) -> Result<PathBuf> {
 }
 
 /// Deletes `id` if it is installed. Returns whether anything was removed.
-pub fn remove(app: &AppHandle, id: &str) -> Result<bool> {
+pub fn remove(core: &'static Core, id: &str) -> Result<bool> {
     let model = model(id)
         .ok_or_else(|| DictationError::NotFound(format!("Unknown dictation model '{id}'")))?;
-    let path = model.path_in(&models_dir(crate::core::of(app)));
+    let path = model.path_in(&models_dir(core));
     match model.dir {
         Some(_) if path.is_dir() => std::fs::remove_dir_all(&path)?,
         None if path.is_file() => std::fs::remove_file(&path)?,
