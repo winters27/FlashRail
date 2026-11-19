@@ -211,7 +211,11 @@ export function abandonRules(files, allowed = ABANDONABLE) {
   const listed = new Map(allowed.map((one) => [one.file, one.count]));
   for (const { path, text } of files) {
     if (path === THREADS || !/^crates\/sill-(core|native)\/src\//.test(path)) continue;
-    const hits = [...code(withoutTestItems(text)).matchAll(ABANDON)];
+    const lexed = code(withoutTestItems(text));
+    for (const hit of lexed.matchAll(/\babandonable\s+as\b/g)) {
+      found.push(problem(path, lineOf(text, hit.index), "renames abandonable on import, which hides its calls from this rule"));
+    }
+    const hits = [...lexed.matchAll(ABANDON)];
     const want = listed.get(path) ?? 0;
     if (hits.length !== want) {
       found.push(
@@ -232,7 +236,7 @@ export function abandonRules(files, allowed = ABANDONABLE) {
 }
 
 const COM = "crates/sill-core/src/com.rs";
-const MAKES_COM = /\b(?:CoCreateInstance|CoCreateInstanceEx|CoGetClassObject)\b/g;
+const MAKES_COM = /\b(?:CoCreateInstance|CoCreateInstanceEx|CoCreateInstanceFromApp|CoGetClassObject)\b/g;
 
 /**
  * Every COM object the brain and the app make goes through `com::create`,
@@ -274,6 +278,32 @@ export const WINRT_ENTRIES = [
 ];
 
 const WINRT_PATH = /\bwindows::(?!Win32\b|core\b)([A-Z][A-Za-z0-9_]*)/g;
+/** `use windows::{..}`: each item of the group is a path of its own. */
+const WINDOWS_GROUP = /\buse\s+windows\s*::\s*\{/g;
+/** `use windows as w;`, after which `w::Media::..` names WinRT under another name. */
+const WINDOWS_RENAMED = /\buse\s+windows\s+as\b|\buse\s+windows\s*::\s*\{[^;]*\bself\s+as\b/g;
+
+/** The top-level items of the brace group that opens at `open` in `text`. */
+function groupItems(text, open) {
+  const items = [];
+  let depth = 0;
+  let start = open + 1;
+  for (let at = open; at < text.length; at += 1) {
+    const c = text[at];
+    if (c === "{") depth += 1;
+    else if (c === "}") {
+      depth -= 1;
+      if (depth === 0) {
+        items.push(text.slice(start, at));
+        break;
+      }
+    } else if (c === "," && depth === 1) {
+      items.push(text.slice(start, at));
+      start = at + 1;
+    }
+  }
+  return items.map((one) => one.trim()).filter(Boolean);
+}
 const WINRT_GUARD = /^\{\s*(?:if\s+)?(?:let\s+Err\s*\([^)]*\)\s*=\s*)?crate::com::winrt\s*\(/;
 
 /**
@@ -302,6 +332,18 @@ export function winrtRules(files, entries = WINRT_ENTRIES) {
             `names windows::${hit[1]}, a WinRT path, outside ${COM} and the files of the WinRT entry points; list the entry point in ${THIS}'s WINRT_ENTRIES and start it with crate::com::winrt`,
           ),
         );
+      }
+      for (const hit of lexed.matchAll(WINDOWS_GROUP)) {
+        const open = hit.index + hit[0].length - 1;
+        for (const item of groupItems(lexed, open)) {
+          const first = item.match(/^[A-Za-z_]\w*/)?.[0];
+          if (first && first !== "Win32" && first !== "core") {
+            found.push(problem(path, lineOf(text, hit.index), `imports windows::{${first}..}, a path outside Win32 and core, in a group, which reaches WinRT outside ${COM} and the entry points' files`));
+          }
+        }
+      }
+      for (const hit of lexed.matchAll(WINDOWS_RENAMED)) {
+        found.push(problem(path, lineOf(text, hit.index), "renames the windows crate on import, which hides a WinRT path from this rule"));
       }
       continue;
     }
@@ -337,6 +379,10 @@ const RENAMED = /\bprocess::(?:Command\s+as\b|\{[^}]*\bCommand\s+as\b)/g;
 const CREATE = /\bCreateProcess(?:W|A|AsUserW|WithLogonW|WithTokenW)\b/g;
 const SHELL = /\bShellExecute(?:Ex)?W\b/g;
 const THREAD = /\bthread::spawn\b|\bthread::Builder\b|\bthread::scope\b|\bthread::\{[^}]*\b(?:spawn|Builder|scope)\b/g;
+/** `use std::thread as t;` and `thread::{spawn as go}`: the thread functions under another name. */
+const THREAD_RENAMED = /\bthread\s+as\b|\bthread::\{[^}]*\bas\b/g;
+/** `type Run = std::process::Command;`, after which `Run::new` starts a process. */
+const COMMAND_ALIAS = /\btype\s+[A-Za-z_]\w*\s*=\s*(?:[A-Za-z_]\w*\s*::\s*)*Command\b/g;
 
 /**
  * The start rules over the brain's and the app's files, given as `{ path, text }`.
@@ -370,6 +416,9 @@ export function startRules(files, launches, pending = PENDING) {
     for (const hit of body.matchAll(RENAMED)) {
       found.push(problem(path, lineOf(text, hit.index), "renames Command on import, which hides it from this rule"));
     }
+    for (const hit of body.matchAll(COMMAND_ALIAS)) {
+      found.push(problem(path, lineOf(text, hit.index), "names Command through a type alias, which hides its starts from this rule"));
+    }
 
     if (!createAllowed.has(path)) {
       for (const hit of body.matchAll(CREATE)) {
@@ -384,6 +433,9 @@ export function startRules(files, launches, pending = PENDING) {
     }
 
     if (path.startsWith("crates/sill-core/src/") && path !== THREADS && !path.startsWith("crates/sill-core/src/suite/")) {
+      for (const hit of code(withoutTestItems(text)).matchAll(THREAD_RENAMED)) {
+        found.push(problem(path, lineOf(text, hit.index), "renames the thread functions on import, which hides a thread start from this rule"));
+      }
       const threads = [...code(withoutTestItems(text)).matchAll(THREAD)];
       const owedThreads = pendingCount(path, "thread");
       if (owedThreads !== undefined) {
@@ -806,6 +858,17 @@ export function selfTests() {
   expect("an event in a test module is not the brain's", eventRules(rs(x, declared() + "#[cfg(test)]\nmod tests {\n" + declared("t:x", "Probe") + "}\n"), events()), false);
   expect("an event in a comment is not declared", eventRules(rs(x, declared() + "// impl Event for Gone {}\n"), events()), false);
   expect("an event in sill-native is held to the list", eventRules(rs("crates/sill-native/src/x.rs", declared()), events()), true);
+  const x2 = "crates/sill-core/src/x.rs";
+  expect("WinRT in a grouped import", winrtRules(rs(x2, "use windows::{Media::Ocr::OcrEngine};\n"), entry), true);
+  expect("WinRT beside Win32 in a grouped import", winrtRules(rs(x2, "use windows::{Win32::Foundation::HWND, Foundation::Uri};\n"), entry), true);
+  expect("Win32 and core in a grouped import", winrtRules(rs(x2, "use windows::{core::GUID, Win32::{Foundation::HWND, UI::Shell}};\n"), entry), false);
+  expect("the windows crate renamed", winrtRules(rs(x2, "use windows as w;\nfn f() { w::Media::Ocr::OcrEngine::new(); }\n"), entry), true);
+  expect("abandonable renamed", abandonRules(rs(x2, "use crate::threads::abandonable as quiet;\nfn f() { quiet(&s, \"n\", || 1); }\n"), []), true);
+  expect("std::thread renamed", startRules(rs(x2, "use std::thread as t;\nfn f() { t::spawn(|| {}); }\n"), launches, []), true);
+  expect("thread::spawn renamed in a group", startRules(rs(x2, "use std::thread::{spawn as go, sleep};\n"), launches, []), true);
+  expect("std::thread imported plainly", startRules(rs(x2, "use std::thread::{self, sleep};\nfn f() { thread::sleep(d); }\n"), launches, []), false);
+  expect("Command behind a type alias", startRules(rs(x2, "type C = std::process::Command;\nfn f() { C::new(\"a\"); }\n"), launches, []), true);
+  expect("CoCreateInstanceFromApp elsewhere", comRules(rs(x2, "CoCreateInstanceFromApp(&A, None, CLSCTX_ALL, None, &mut r)?;")), true);
   const native = "crates/sill-native/src/lib.rs";
   const real = "let core = Core::build(Config { paths, startup: Arc::new(RealStartup) }, shell, platform);\n";
   expect("the app builds the core on the real start", appRules(rs(native, real)), false);
