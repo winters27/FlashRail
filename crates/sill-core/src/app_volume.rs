@@ -50,7 +50,7 @@ mod platform {
         IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator,
     };
     use windows::Win32::System::Com::{
-        CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
+        CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
         COINIT_APARTMENTTHREADED,
     };
     use windows::Win32::System::Threading::{
@@ -129,7 +129,7 @@ mod platform {
             // interface releases on Drop.
             unsafe {
                 let enumerator: IMMDeviceEnumerator =
-                    CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+                    crate::com::create(&MMDeviceEnumerator, CLSCTX_ALL)?;
                 let device = enumerator.GetDefaultAudioEndpoint(eRender, eConsole)?;
                 let manager: IAudioSessionManager2 = device.Activate(CLSCTX_ALL, None)?;
                 let sessions = manager.GetSessionEnumerator()?;

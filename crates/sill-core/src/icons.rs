@@ -320,48 +320,55 @@ fn extract(path: &str) -> Option<String> {
     image_file(path)
 }
 
-/// Makes sure COM is available on this thread.
+/// An apartment for one extraction, left when the extraction is done.
 ///
-/// `SHGetFileInfoW` is a shell call and needs an initialised apartment. Tauri's
-/// main thread has one, but any other thread (a Tokio worker, a test thread)
-/// does not, and the call then quietly returns no icon. Initialising is
-/// idempotent: a thread already in an apartment gets `S_FALSE` or
-/// `RPC_E_CHANGED_MODE`, both of which mean COM is usable and are ignored.
-///
-/// Deliberately never uninitialised. The thread may make more shell calls, and
-/// tearing the apartment down under them is worse than leaving it up.
-///
-/// Declared by hand rather than through the `windows` crate's
-/// `Win32_System_Com` feature: that feature is enormous, and enabling it on
-/// top of the shell and GDI ones pushed rustc into an out-of-memory abort on
-/// this machine. One extern declaration costs nothing to compile.
+/// `SHGetFileInfoW` is a shell call and needs an initialised apartment, which
+/// a pool or test thread does not have, and the call then quietly returns no
+/// icon. Entered single-threaded for the extraction and left after it, so a
+/// pool thread that extracted an icon is never left single-threaded for a
+/// later virtual-desktop call, which crosses into the shell's process and
+/// would wait without pumping. A thread already in the multithreaded
+/// apartment (where `desktops` leaves it) answers `RPC_E_CHANGED_MODE`; the
+/// extraction runs there, and nothing is left because nothing was entered.
 #[cfg(windows)]
-fn ensure_com() {
-    use std::cell::Cell;
+struct ScopedCom {
+    entered: bool,
+}
 
+// Declared by hand rather than through the `windows` crate's
+// `Win32_System_Com` feature for this module: one extern declaration costs
+// nothing to compile.
+#[cfg(windows)]
+#[link(name = "ole32")]
+extern "system" {
+    fn CoInitializeEx(reserved: *mut core::ffi::c_void, flags: u32) -> i32;
+    fn CoUninitialize();
+}
+
+#[cfg(windows)]
+fn ensure_com() -> ScopedCom {
     const COINIT_APARTMENTTHREADED: u32 = 0x2;
 
-    #[link(name = "ole32")]
-    extern "system" {
-        fn CoInitializeEx(reserved: *mut core::ffi::c_void, flags: u32) -> i32;
+    // SAFETY: a null reserved pointer is what the API expects. `S_OK` and
+    // `S_FALSE` (zero and one) both count an initialisation this thread must
+    // undo; any failure means none was counted.
+    let result = unsafe { CoInitializeEx(std::ptr::null_mut(), COINIT_APARTMENTTHREADED) };
+    let entered = result >= 0;
+    if entered {
+        crate::com::note_initialised();
     }
+    ScopedCom { entered }
+}
 
-    thread_local! {
-        static DONE: Cell<bool> = const { Cell::new(false) };
+#[cfg(windows)]
+impl Drop for ScopedCom {
+    fn drop(&mut self) {
+        if self.entered {
+            // SAFETY: matches the initialise in `ensure_com`, on the same
+            // thread; every shell object of the extraction is released.
+            unsafe { CoUninitialize() };
+        }
     }
-
-    DONE.with(|done| {
-        if done.get() {
-            return;
-        }
-        // SAFETY: a null reserved pointer is what the API expects, and the
-        // HRESULT is deliberately ignored: every failure mode here means COM
-        // is already usable on this thread.
-        unsafe {
-            CoInitializeEx(std::ptr::null_mut(), COINIT_APARTMENTTHREADED);
-        }
-        done.set(true);
-    });
 }
 
 /// Whether touching this file would pull it down from the cloud.
@@ -467,7 +474,8 @@ fn extract(path: &str) -> Option<String> {
 
     use windows::Win32::UI::WindowsAndMessaging::DestroyIcon;
 
-    ensure_com();
+    // Held to the end of the extraction, and left then.
+    let _apartment = ensure_com();
 
     /*
      * Order matters, cheapest reliable source first.

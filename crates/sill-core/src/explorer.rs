@@ -351,7 +351,7 @@ mod windows_impl {
 
     use windows::core::{Interface, GUID};
     use windows::Win32::System::Com::{
-        CoCreateInstance, CoInitializeEx, CoUninitialize, IServiceProvider, CLSCTX_ALL,
+        CoInitializeEx, CoUninitialize, IServiceProvider, CLSCTX_ALL,
         COINIT_APARTMENTTHREADED,
     };
     use windows::Win32::System::SystemServices::{SFGAO_FLAGS, SFGAO_FOLDER, SFGAO_STREAM};
@@ -413,7 +413,7 @@ mod windows_impl {
     ///
     /// Must be called with COM initialised on this thread.
     unsafe fn open_windows() -> windows::core::Result<(Vec<IWebBrowserApp>, Vec<isize>)> {
-        let shell: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_ALL)?;
+        let shell: IShellWindows = crate::com::create(&ShellWindows, CLSCTX_ALL)?;
         let count = shell.Count()?;
 
         // Every open Explorer window's handle, in the order the shell lists

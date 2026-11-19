@@ -322,7 +322,7 @@ mod windows_impl {
 
     use windows::core::Interface;
     use windows::Win32::Foundation::HWND;
-    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
+    use windows::Win32::System::Com::CLSCTX_ALL;
     use windows::Win32::UI::Accessibility::{
         CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationElement,
         IUIAutomationInvokePattern, IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern,
@@ -566,7 +566,7 @@ mod windows_impl {
             // SAFETY: every interface below comes from the call above it and
             // releases on Drop before COM is torn down.
             unsafe {
-                let automation: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_ALL)?;
+                let automation: IUIAutomation = crate::com::create(&CUIAutomation, CLSCTX_ALL)?;
                 let asking = asking_for(&automation)?;
                 let root = automation.ElementFromHandle(HWND(window as *mut _))?;
 
@@ -591,7 +591,7 @@ mod windows_impl {
         crate::uia::with_com(|| {
             // SAFETY: as `read`.
             unsafe {
-                let automation: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_ALL)?;
+                let automation: IUIAutomation = crate::com::create(&CUIAutomation, CLSCTX_ALL)?;
                 let asking = asking_for(&automation)?;
                 let root = automation.ElementFromHandle(HWND(want.window as *mut _))?;
                 let found = walk(&automation, &asking, &root, want.window);
@@ -668,7 +668,7 @@ mod windows_impl {
         crate::uia::with_com(|| {
             // SAFETY: as `read`.
             unsafe {
-                let automation: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_ALL)?;
+                let automation: IUIAutomation = crate::com::create(&CUIAutomation, CLSCTX_ALL)?;
                 let asking = asking_for(&automation)?;
                 let root = automation.ElementFromHandle(HWND(want.window as *mut _))?;
                 let found = walk(&automation, &asking, &root, want.window);

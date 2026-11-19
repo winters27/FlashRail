@@ -598,7 +598,7 @@ fn with_endpoint<T>(
         eConsole, eRender, IMMDeviceEnumerator, MMDeviceEnumerator,
     };
     use windows::Win32::System::Com::{
-        CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_APARTMENTTHREADED,
+        CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_APARTMENTTHREADED,
     };
 
     // SAFETY: COM is initialised and uninitialised on the same thread around
@@ -610,7 +610,7 @@ fn with_endpoint<T>(
 
         let result = (|| -> windows::core::Result<T> {
             let enumerator: IMMDeviceEnumerator =
-                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+                crate::com::create(&MMDeviceEnumerator, CLSCTX_ALL)?;
             let device = enumerator.GetDefaultAudioEndpoint(eRender, eConsole)?;
             let volume: IAudioEndpointVolume = device.Activate(CLSCTX_ALL, None)?;
             work(&volume)

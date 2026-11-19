@@ -5458,6 +5458,17 @@
         "the_store::typing_in_the_store_stays_within_one_keystroke"
       ]
     },
+    "sill-core/test/com": {
+      "ignored": [],
+      "run": [
+        "an_extraction_leaves_no_apartment",
+        "an_icon_then_the_desktops",
+        "initialisations_per_call",
+        "nothing_is_made_on_the_ui_thread",
+        "the_desktops_then_an_icon",
+        "the_helpers_refuse_on_the_ui_thread"
+      ]
+    },
     "sill-core/test/compare_ranking": {
       "ignored": [
         "rank_the_real_index"

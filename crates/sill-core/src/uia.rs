@@ -363,7 +363,7 @@ mod windows_impl {
     use windows::core::Interface;
     use windows::Win32::Foundation::HWND;
     use windows::Win32::System::Com::{
-        CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
+        CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
     };
     use windows::Win32::System::Ole::{
         SafeArrayDestroy, SafeArrayGetElement, SafeArrayGetLBound, SafeArrayGetUBound,
@@ -412,6 +412,10 @@ mod windows_impl {
     pub(crate) fn with_com<T>(
         work: impl FnOnce() -> windows::core::Result<T>,
     ) -> windows::core::Result<T> {
+        // Never on the UI thread, where a cross-process wait pumps the
+        // window's messages.
+        crate::com::refuse_on_ui_thread(&"UI Automation")?;
+
         // SAFETY: initialised and uninitialised on the same thread around the
         // whole call, and every interface is released by its own Drop before
         // the uninitialise below.
@@ -614,7 +618,7 @@ mod windows_impl {
             // SAFETY: every interface below comes from the call above it and
             // releases on Drop before COM is torn down.
             unsafe {
-                let automation: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_ALL)?;
+                let automation: IUIAutomation = crate::com::create(&CUIAutomation, CLSCTX_ALL)?;
                 let asking = asking_for(&automation)?;
                 let mut out = Vec::new();
 
@@ -664,7 +668,7 @@ mod windows_impl {
         with_com(|| {
             // SAFETY: as `read`.
             unsafe {
-                let automation: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_ALL)?;
+                let automation: IUIAutomation = crate::com::create(&CUIAutomation, CLSCTX_ALL)?;
                 let asking = asking_for(&automation)?;
                 let root = automation.ElementFromHandle(HWND(want.window as *mut _))?;
                 let items = tab_items(&automation, &asking, &root);
@@ -715,7 +719,7 @@ mod windows_impl {
             // SAFETY: as `read`.
             unsafe {
                 let at = Instant::now();
-                let automation: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_ALL)?;
+                let automation: IUIAutomation = crate::com::create(&CUIAutomation, CLSCTX_ALL)?;
                 let asking = asking_for(&automation)?;
                 out.push_str(&format!("  client stood up   {:?}\n", at.elapsed()));
 
@@ -787,7 +791,7 @@ mod windows_impl {
         let _ = with_com(|| {
             // SAFETY: as `read`.
             unsafe {
-                let automation: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_ALL)?;
+                let automation: IUIAutomation = crate::com::create(&CUIAutomation, CLSCTX_ALL)?;
                 let asking = asking_for(&automation)?;
                 let root = automation.ElementFromHandle(HWND(handle as *mut _))?;
 

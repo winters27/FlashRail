@@ -13,6 +13,7 @@ cannot be merged, or one added, without a row saying why.
 | --- | --- |
 | `actions` | builds `dyn Action`s, which reach the dialog plugin's `TaskDialogIndirect`; only `tests/` targets get the Common-Controls 6 manifest from `build.rs` |
 | `budgets` | a wall-clock budget must not share a run with other tests |
+| `com` | puts its threads into and out of COM apartments and marks one as the UI thread |
 | `compare_ranking` | an `#[ignore]` tool pointed at a real profile |
 | `core` | the ordinary cases of the brain that need a `Core` or the real process table: `Core::build` on fakes, the thread register, helpers started in jobs, paths, the persisted shapes |
 | `expander` | installs a system-wide low-level keyboard hook |
@@ -56,5 +57,5 @@ Lines are `crates/sill-core/src` as the brain arrived.
 | `SPAWN_LOCK`, `COUNT` | `helper.rs` | every process start; held only while one is created, so it carries nothing from one test to the next |
 
 Per-thread state is not listed: `desktops.rs:341`, `everything_ipc.rs:90`,
-`icons.rs:350` and the snippet hook's `HOOKED` are `thread_local!`, one copy
-per thread.
+`com.rs`'s initialisation count and the snippet hook's `HOOKED` are
+`thread_local!`, one copy per thread.

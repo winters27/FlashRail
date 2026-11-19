@@ -698,7 +698,7 @@ mod edge {
 
     use windows::core::BSTR;
     use windows::Win32::System::Com::{
-        CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_APARTMENTTHREADED,
+        CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_APARTMENTTHREADED,
     };
     use windows::Win32::System::TaskScheduler::{
         ITaskFolder, ITaskService, TaskScheduler, TASK_CREATE_OR_UPDATE,
@@ -731,7 +731,7 @@ mod edge {
     /// Every argument empty, which is what connects locally with the calling
     /// account. Naming a user would mean holding a password.
     unsafe fn service() -> windows::core::Result<ITaskService> {
-        let service: ITaskService = CoCreateInstance(&TaskScheduler, None, CLSCTX_ALL)?;
+        let service: ITaskService = crate::com::create(&TaskScheduler, CLSCTX_ALL)?;
 
         service.Connect(
             &VARIANT::default(),

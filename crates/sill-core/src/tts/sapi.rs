@@ -114,7 +114,7 @@ fn start(core: &'static crate::core::Core) -> Result<Sender<Say>, String> {
         ISpVoice, SpVoice, SPF_ASYNC, SPF_IS_NOT_XML, SPF_PURGEBEFORESPEAK,
     };
     use windows::Win32::System::Com::{
-        CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_APARTMENTTHREADED,
+        CoInitializeEx, CLSCTX_ALL, COINIT_APARTMENTTHREADED,
     };
 
     let (tx, rx) = channel::<Say>();
@@ -133,7 +133,7 @@ fn start(core: &'static crate::core::Core) -> Result<Sender<Say>, String> {
                 // Apartment threaded, because that is what an object with an
                 // audio output and its own message pump expects.
                 let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-                CoCreateInstance::<_, ISpVoice>(&SpVoice, None, CLSCTX_ALL)
+                crate::com::create::<ISpVoice>(&SpVoice, CLSCTX_ALL)
             };
 
             let voice = match made {

@@ -19,6 +19,7 @@ pub mod capture;
 pub mod catalog;
 pub mod clipboard;
 pub mod colour;
+pub mod com;
 pub mod commands;
 pub mod complete;
 pub mod content;

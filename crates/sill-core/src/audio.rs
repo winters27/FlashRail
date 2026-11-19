@@ -44,7 +44,7 @@ mod platform {
         DEVICE_STATE_ACTIVE,
     };
     use windows::Win32::System::Com::{
-        CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
+        CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
         COINIT_APARTMENTTHREADED, STGM_READ,
     };
     // Under Foundation, not PropertiesSystem where the docs group it.
@@ -107,7 +107,7 @@ mod platform {
             // one allocation that is handed over is freed below.
             unsafe {
                 let enumerator: IMMDeviceEnumerator =
-                    CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+                    crate::com::create(&MMDeviceEnumerator, CLSCTX_ALL)?;
 
                 // The one in use, so a row can say which it is rather than
                 // making somebody switch to find out.
@@ -158,7 +158,7 @@ mod platform {
             // SAFETY: the id is a null-terminated wide string that outlives the
             // call, and the interface is released by its own Drop.
             unsafe {
-                let policy: IPolicyConfig = CoCreateInstance(&POLICY_CONFIG, None, CLSCTX_ALL)?;
+                let policy: IPolicyConfig = crate::com::create(&POLICY_CONFIG, CLSCTX_ALL)?;
 
                 /*
                  * All three roles, or the switch half happens.

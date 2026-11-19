@@ -222,7 +222,7 @@ mod platform {
     use windows::core::{IUnknown, Interface, GUID, HRESULT};
     use windows::Win32::Foundation::HWND;
     use windows::Win32::System::Com::{
-        CoCreateInstance, CoInitializeEx, IServiceProvider, CLSCTX_ALL, COINIT_MULTITHREADED,
+        CoInitializeEx, IServiceProvider, CLSCTX_ALL, COINIT_MULTITHREADED,
     };
     use windows::Win32::UI::Shell::Common::IObjectArray;
     use windows::Win32::UI::Shell::{IVirtualDesktopManager, VirtualDesktopManager};
@@ -320,9 +320,11 @@ mod platform {
     the last reference tearing the multi-threaded apartment's RPC machinery
     down, so that the next call had to build it again.
 
-    Never uninitialised, then, which is exactly what `icons::ensure_com` does
-    and for the same reason: the thread will make more shell calls and tearing
-    the apartment down under them costs more than leaving it up. What stays
+    Never uninitialised, then: the thread will make more of these calls and
+    tearing the apartment down under them costs more than leaving it up. The
+    icon extraction, which has no such measurement, enters and leaves its own
+    apartment instead, and on a thread this one left multithreaded it runs in
+    that apartment. What stays
     resident is an apartment. **Nothing here holds a manager, a desktop or a
     list between calls**, so there is still no cached answer to go stale, and
     a window that moves desktop is somewhere else the next time anybody looks.
@@ -334,8 +336,14 @@ mod platform {
     already have put this thread in a different apartment, which is fine to
     work in and must not be touched.
     */
+    ///
+    /// Never on the UI thread: a cross-process call there would pump the
+    /// window's messages while it waits, so it is refused before anything is
+    /// entered.
     fn with_com<T>(work: impl FnOnce() -> windows::core::Result<T>) -> windows::core::Result<T> {
         use std::cell::Cell;
+
+        crate::com::refuse_on_ui_thread(&"the virtual desktops")?;
 
         thread_local! {
             static DONE: Cell<bool> = const { Cell::new(false) };
@@ -352,6 +360,7 @@ mod platform {
             unsafe {
                 let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
             }
+            crate::com::note_initialised();
 
             done.set(true);
         });
@@ -360,9 +369,9 @@ mod platform {
     }
 
     fn manager() -> windows::core::Result<IVirtualDesktopManager> {
-        // SAFETY: a documented shell object with no arguments. COM is up,
-        // because every caller is inside `with_com`.
-        unsafe { CoCreateInstance(&VirtualDesktopManager, None, CLSCTX_ALL) }
+        // A documented shell object with no arguments. COM is up, because
+        // every caller is inside `with_com`.
+        crate::com::create(&VirtualDesktopManager, CLSCTX_ALL)
     }
 
     /// Which desktop a window is on, as the documented interface answers.
@@ -482,7 +491,7 @@ mod platform {
             // Every pointer below is taken ownership of immediately, so each
             // is released exactly once.
             unsafe {
-                let host: IServiceProvider = CoCreateInstance(&IMMERSIVE_SHELL, None, CLSCTX_ALL)?;
+                let host: IServiceProvider = crate::com::create(&IMMERSIVE_SHELL, CLSCTX_ALL)?;
                 let internal: Internal = host.QueryService(&DESKTOP_SERVICE)?;
 
                 let mut count = 0u32;

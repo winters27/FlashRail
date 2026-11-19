@@ -231,6 +231,32 @@ export function abandonRules(files, allowed = ABANDONABLE) {
   return found;
 }
 
+const COM = "crates/sill-core/src/com.rs";
+const MAKES_COM = /\b(?:CoCreateInstance|CoCreateInstanceEx|CoGetClassObject)\b/g;
+
+/**
+ * Every COM object the brain and the app make goes through `com::create`,
+ * which refuses on the UI thread: the three calls that make one are named
+ * nowhere but `com.rs`, in code, tests included, so a caller cannot reach COM
+ * around the refusal whatever thread it later runs on.
+ */
+export function comRules(files) {
+  const found = [];
+  for (const { path, text } of files) {
+    if (path === COM || !/^crates\/sill-(core|native)\//.test(path)) continue;
+    for (const hit of code(text).matchAll(MAKES_COM)) {
+      found.push(
+        problem(
+          path,
+          lineOf(text, hit.index),
+          `names ${hit[0]}, which only ${COM} may; make the object with crate::com::create, which refuses on the UI thread`,
+        ),
+      );
+    }
+  }
+  return found;
+}
+
 const START = /\bCommand::new\s*\(/g;
 const RENAMED = /\bprocess::(?:Command\s+as\b|\{[^}]*\bCommand\s+as\b)/g;
 const CREATE = /\bCreateProcess(?:W|A|AsUserW|WithLogonW|WithTokenW)\b/g;
@@ -475,6 +501,7 @@ export function coreProblems() {
   found.push(...startRules([...brain, ...app].map((path) => ({ path, text: readText(path) })), launches));
   found.push(...tauriApp(brain.map((path) => ({ path, text: readText(path) }))));
   found.push(...abandonRules([...brain, ...app].map((path) => ({ path, text: readText(path) }))));
+  found.push(...comRules([...brain, ...app].map((path) => ({ path, text: readText(path) }))));
   found.push(...eventRules([...brain, ...app].map((path) => ({ path, text: readText(path) })), JSON.parse(readText(EVENTS))));
   found.push(...supervisorRules(supervisor.map((path) => ({ path, text: readText(path) })), launches));
   found.push(...listedFiles(launches, (path) => existsSync(join(root, path))));
@@ -509,6 +536,13 @@ export function selfTests() {
   expect("crate spawns read from another lock", crateSpawnsCurrent(lockB, readAt(lockA)), true);
   expect("crate spawns with no lock stamp", crateSpawnsCurrent(lockA, { read: {} }), true);
 
+  expect("CoCreateInstance in com.rs", comRules(rs(COM, "unsafe { CoCreateInstance(class, None, context) }")), false);
+  expect("CoCreateInstance elsewhere", comRules(rs("crates/sill-core/src/x.rs", "let a: IA = CoCreateInstance(&A, None, CLSCTX_ALL)?;")), true);
+  expect("CoCreateInstanceEx elsewhere", comRules(rs("crates/sill-core/src/x.rs", "CoCreateInstanceEx(&A, None, CLSCTX_ALL, None, &mut r)?;")), true);
+  expect("CoGetClassObject elsewhere", comRules(rs("crates/sill-native/src/x.rs", "CoGetClassObject(&A, CLSCTX_ALL, None)?;")), true);
+  expect("CoCreateInstance imported elsewhere", comRules(rs("crates/sill-core/src/x.rs", "use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};")), true);
+  expect("CoCreateInstance in a test", comRules(rs("crates/sill-core/tests/x.rs", "CoCreateInstance(&A, None, CLSCTX_ALL)")), true);
+  expect("CoCreateInstance in a comment", comRules(rs("crates/sill-core/src/x.rs", "// made through CoCreateInstance\nfn f() {}")), false);
   expect("Command::new inside spawn_person", startRules(rs(HELPER, person), launches, []), false);
   expect("std Command::new elsewhere", startRules(rs("crates/sill-core/src/x.rs", "fn f() { std::process::Command::new(\"a\"); }"), launches, []), true);
   expect("tokio Command::new elsewhere", startRules(rs("crates/sill-core/src/x.rs", "fn f() { tokio::process::Command::new(\"a\"); }"), launches, []), true);
