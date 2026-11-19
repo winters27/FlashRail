@@ -40,7 +40,12 @@ pub enum PlatformEvent {
     Tray { button: TrayButton, at: (i32, i32) },
     /// An item of the tray menu was chosen.
     Menu(String),
+    /// Nothing happened: sent by [`Platform::wake_events`] so a reader
+    /// blocked on the channel looks at its stop.
+    Wake,
 }
+
+pub use crate::real_platform::RealPlatform;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrayButton {
@@ -91,6 +96,8 @@ pub trait Platform: Send + Sync {
     fn write_run_approved(&self, bytes: &[u8]) -> Result<(), PlatformError>;
     /// The events channel, taken once by the brain.
     fn take_events(&self) -> Option<Receiver<PlatformEvent>>;
+    /// Sends [`PlatformEvent::Wake`] down the events channel, from any thread.
+    fn wake_events(&self);
 
     /// The text on the clipboard, `None` when it holds none (a picture, files, nothing).
     ///
@@ -504,6 +511,10 @@ impl Platform for FakePlatform {
 
     fn take_events(&self) -> Option<Receiver<PlatformEvent>> {
         self.events.lock().unwrap_or_else(|p| p.into_inner()).take()
+    }
+
+    fn wake_events(&self) {
+        let _ = self.raise.send(PlatformEvent::Wake);
     }
 
     fn clipboard_text(&self) -> Result<Option<String>, PlatformError> {

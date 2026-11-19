@@ -1,9 +1,7 @@
 //! Reading and writing Sill's own preferences, and the window that edits them.
 
-use crate::{
-    apply_autostart, apply_dictation, apply_tray, apply_window_size, rebind_capture, rebind_summon,
-    rebind_switcher, same_dictation,
-};
+use crate::hotkeys::Target;
+use crate::{apply_autostart, apply_dictation, apply_tray, apply_window_size, same_dictation};
 
 use tauri::{AppHandle, Manager, State};
 
@@ -253,28 +251,28 @@ pub(crate) async fn set_preferences(
     }
 
     if previous.bindings != prefs.bindings {
-        crate::bindings::apply(&app, &previous.bindings, &prefs.bindings);
+        crate::hotkey_host::apply_bindings(
+            crate::core::of(&app),
+            &previous.bindings,
+            &prefs.bindings,
+        );
     }
 
-    if previous.hotkey.summon != prefs.hotkey.summon {
-        rebind_summon(&app, &previous.hotkey.summon, &prefs.hotkey.summon);
-    }
-
-    if previous.hotkey.switcher != prefs.hotkey.switcher {
-        rebind_switcher(&app, &previous.hotkey.switcher, &prefs.hotkey.switcher);
-    }
-
-    if previous.hotkey.capture != prefs.hotkey.capture {
-        rebind_capture(&app, &previous.hotkey.capture, &prefs.hotkey.capture, false);
-    }
-
-    if previous.hotkey.capture_screen != prefs.hotkey.capture_screen {
-        rebind_capture(
-            &app,
+    let core = crate::core::of(&app);
+    let keys = [
+        (&previous.hotkey.summon, &prefs.hotkey.summon, Target::Summon),
+        (&previous.hotkey.switcher, &prefs.hotkey.switcher, Target::Switcher),
+        (&previous.hotkey.capture, &prefs.hotkey.capture, Target::Capture),
+        (
             &previous.hotkey.capture_screen,
             &prefs.hotkey.capture_screen,
-            true,
-        );
+            Target::CaptureScreen,
+        ),
+    ];
+    for (before, now, target) in keys {
+        if before != now {
+            crate::hotkey_host::rebind(core, before, now, target);
+        }
     }
 
     // Read on every summon rather than at startup, so moving this takes the
@@ -478,9 +476,7 @@ pub(crate) fn list_own_settings() -> Vec<settings_index::Setting> {
 /// else. Windows does not say which application took it, so neither does this.
 #[tauri::command]
 pub(crate) async fn hotkey_conflicts(app: AppHandle) -> Vec<String> {
-    app.try_state::<crate::HotkeyConflicts>()
-        .map(|conflicts| conflicts.all())
-        .unwrap_or_default()
+    crate::core::of(&app).hotkeys.conflicts.all()
 }
 
 /// Everything Sill is quietly not doing.
@@ -813,10 +809,10 @@ pub(crate) async fn set_pinned(
 #[tauri::command]
 pub(crate) async fn keyboard_reference(
     app: AppHandle,
-    actions: State<'_, crate::action::ActionRegistry>,
-    prefs: State<'_, crate::state::PrefsState>,
+    _actions: State<'_, crate::action::ActionRegistry>,
+    _prefs: State<'_, crate::state::PrefsState>,
 ) -> Result<Vec<crate::keysheet::KeySection>, String> {
-    Ok(reference_sections(&app, &actions, &prefs).await)
+    Ok(reference_sections(crate::core::of(&app)).await)
 }
 
 /// What already runs on a key, from the same sheet the reference draws.
@@ -830,10 +826,10 @@ pub(crate) async fn keyboard_reference(
 pub(crate) async fn key_owners(
     accelerator: String,
     app: AppHandle,
-    actions: State<'_, crate::action::ActionRegistry>,
-    prefs: State<'_, crate::state::PrefsState>,
+    _actions: State<'_, crate::action::ActionRegistry>,
+    _prefs: State<'_, crate::state::PrefsState>,
 ) -> Result<Vec<crate::keysheet::KeyOwner>, String> {
-    let sections = reference_sections(&app, &actions, &prefs).await;
+    let sections = reference_sections(crate::core::of(&app)).await;
     Ok(crate::keysheet::owners_of(&sections, &accelerator))
 }
 
@@ -885,13 +881,12 @@ pub(crate) async fn press_hotkey(
 ///
 /// Shared by the reference and by `key_owners`, so what the sheet shows and
 /// what a recorder calls taken are one reading of one set of facts.
-async fn reference_sections(
-    app: &AppHandle,
-    actions: &crate::action::ActionRegistry,
-    prefs: &crate::state::PrefsState,
+pub async fn reference_sections(
+    core: &'static crate::core::Core,
 ) -> Vec<crate::keysheet::KeySection> {
+    let actions = &core.actions;
     let (hotkey, bindings, navigation, keys) = {
-        let current = prefs.inner.lock().await;
+        let current = core.prefs.inner.lock().await;
         (
             current.hotkey.clone(),
             current.bindings.clone(),
@@ -902,10 +897,8 @@ async fn reference_sections(
 
     // What Windows would not register. A key in here is set and does nothing,
     // and the sheet says so rather than promising it.
-    let refused: std::collections::HashSet<String> = app
-        .try_state::<crate::HotkeyConflicts>()
-        .map(|conflicts| conflicts.all().into_iter().collect())
-        .unwrap_or_default();
+    let refused: std::collections::HashSet<String> =
+        core.hotkeys.conflicts.all().into_iter().collect();
 
     // Titles by id, so a binding reads as what it runs rather than as an id.
     let titles: std::collections::HashMap<String, String> = actions
@@ -1048,10 +1041,8 @@ pub(crate) async fn welcome(
         )
     };
 
-    let summon_taken = app
-        .try_state::<crate::HotkeyConflicts>()
-        .map(|conflicts| conflicts.all().iter().any(|key| key == &summon))
-        .unwrap_or(false);
+    let conflicts: &crate::HotkeyConflicts = &crate::core::of(&app).hotkeys.conflicts;
+    let summon_taken = conflicts.all().iter().any(|key| key == &summon);
 
     Ok(Some(crate::welcome::greeting(&crate::welcome::Facts {
         summon: &summon,

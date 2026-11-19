@@ -13,7 +13,6 @@
 //! the foreground application when that happens.
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager};
 
 use crate::action::ActionCtx;
 use crate::object::{Object, ObjectKind};
@@ -215,86 +214,6 @@ pub fn wanted(action: &str) -> Wanted<'_> {
         PANEL => Wanted::Panel,
         PRIMARY => Wanted::Primary,
         other => Wanted::Named(other),
-    }
-}
-
-/// Registers every binding, releasing whatever was registered before.
-///
-/// Called on startup and whenever the bindings change. Releasing first matters:
-/// leaving a stale accelerator registered means the old key keeps working,
-/// which looks exactly like the setting having been ignored.
-pub fn apply(app: &AppHandle, previous: &[Binding], current: &[Binding]) {
-    use tauri_plugin_global_shortcut::GlobalShortcutExt;
-
-    for binding in previous {
-        // Only the ones that are actually going away. Unregistering and
-        // immediately re-registering an unchanged accelerator leaves a window
-        // in which the key does nothing.
-        if !current.iter().any(|b| b.accelerator == binding.accelerator) {
-            let _ = app
-                .global_shortcut()
-                .unregister(binding.accelerator.as_str());
-        }
-    }
-
-    for binding in current {
-        if previous.iter().any(|b| b == binding) {
-            continue;
-        }
-
-        // Changed rather than new: release the old meaning before binding it.
-        if previous
-            .iter()
-            .any(|b| b.accelerator == binding.accelerator)
-        {
-            let _ = app
-                .global_shortcut()
-                .unregister(binding.accelerator.as_str());
-        }
-
-        let handle = app.clone();
-        let bound = binding.clone();
-
-        let result =
-            app.global_shortcut()
-                .on_shortcut(binding.accelerator.as_str(), move |_, _, event| {
-                    // Fires on press and release; acting on both runs everything
-                    // twice, which for a transform means transforming the result.
-                    if event.state() != tauri_plugin_global_shortcut::ShortcutState::Pressed {
-                        return;
-                    }
-
-                    let handle = handle.clone();
-                    let bound = bound.clone();
-                    tauri::async_runtime::spawn(async move {
-                        fire(crate::core::of(&handle), &bound).await
-                    });
-                });
-
-        /*
-         * Recorded where settings can show it.
-         *
-         * The summon, switcher and capture keys have always been noted; a
-         * per-command key was not, so a shortcut Windows refused looked
-         * exactly like one that worked. The row showed the key, the key did
-         * nothing, and the only sign was a line in a log nobody has open.
-         *
-         * Before the match below, which consumes the result.
-         */
-        if let Some(conflicts) = app.try_state::<crate::HotkeyConflicts>() {
-            conflicts.note(&binding.accelerator, result.is_ok());
-        }
-
-        match result {
-            Ok(()) => println!(
-                "[sill] {} runs {} on {:?}",
-                binding.accelerator, binding.action, binding.source
-            ),
-            // Another application already holds the combination. Reported
-            // rather than fatal: one unusable key is not a reason to refuse
-            // to start.
-            Err(err) => crate::say!("could not bind {}: {err}", binding.accelerator),
-        }
     }
 }
 

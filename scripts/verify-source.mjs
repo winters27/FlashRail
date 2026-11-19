@@ -1239,6 +1239,11 @@ else if (Number(css[1]) !== Number(rust[1])) {
     ],
     "snippets/expander.rs": ["KEYS_SEEN", "START"],
 
+    // The hotkey crate's event handler is the process's and can be installed
+    // once, so whether this process has made its platform is the process's
+    // fact too: a second platform would install nothing and hear nothing.
+    "real_platform.rs": ["MADE"],
+
     // A window procedure is the same constraint as a hook callback: Windows
     // calls a bare `extern "system" fn` and the only context it offers is the
     // `usize` handed to `SetWindowSubclass`, which cannot hold an `AppHandle`.
@@ -1751,19 +1756,40 @@ else if (Number(css[1]) !== Number(rust[1])) {
  * machine the summon key itself had been refused for weeks with nothing but a
  * log line to say so.
  *
- * Registration lives in two files, so this checks both rather than the one
- * that happens to be correct today.
+ * Registration lives in the hotkey host and nowhere else: a register or
+ * rebind call anywhere else in the brain fails, so a second place cannot
+ * grow that forgets to record. Finding none in the host fails too, so the
+ * rule cannot pass by matching nothing after a rename.
  */
 {
-  for (const file of [pin("crates/sill-core/src/lib.rs"), pin("crates/sill-core/src/bindings.rs")]) {
-    const text = readFileSync(file, "utf8");
-    const registrations = Array.from(text.matchAll(/\.on_shortcut\(/g));
+  const HOST = pin("crates/sill-core/src/hotkey_host.rs");
+  // The trait's own default rebind is a release and a register; it is the
+  // platform, not a caller of it.
+  const PLATFORM = pin("crates/sill-core/src/platform.rs");
+  const REGISTERS = /\.\s*(?:register_hotkey|rebind_hotkey)\s*\(/g;
+  let inHost = 0;
 
-    for (const at of registrations) {
-      // The result is recorded near the call, before or just after whatever
-      // logs it. A whole file's worth of slack would let an unrelated
+  for (const file of walked(CORE_SRC)) {
+    const path = file.replace(/\\/g, "/");
+    if (path === PLATFORM) continue;
+    const text = readFileSync(file, "utf8");
+
+    for (const at of text.matchAll(REGISTERS)) {
+      if (path !== HOST) {
+        fail(
+          file,
+          lineOf(text, at.index),
+          "a hotkey is registered outside the hotkey host, where nothing records whether " +
+            "Windows gave it; register through `hotkey_host::register`",
+        );
+        continue;
+      }
+      inHost += 1;
+
+      // The result is recorded right after the call, before anything logs
+      // it. A whole file's worth of slack would let an unrelated
       // registration borrow another's `note`.
-      const nearby = text.slice(at.index, at.index + 1600);
+      const nearby = text.slice(at.index, at.index + 400);
       if (nearby.includes("conflicts.note(")) continue;
 
       fail(
@@ -1773,6 +1799,15 @@ else if (Number(css[1]) !== Number(rust[1])) {
           "so a key another application owns will look bound and do nothing",
       );
     }
+  }
+
+  if (inHost === 0) {
+    fail(
+      HOST,
+      null,
+      "found no hotkey registration in the host to check, so the record of what Windows " +
+        "refused is checking nothing; the platform's register call was renamed and this rule was not",
+    );
   }
 }
 
@@ -5634,7 +5669,7 @@ if (tracked.status !== 0) {
  * went.
  */
 {
-  const PINS_EXPECTED = 39;
+  const PINS_EXPECTED = 40;
   const RETIRED = [
     "the cold-start rule: its anchors were in the Tauri app's run(), which left with the move; " +
       "it comes back over sill_native::run()",

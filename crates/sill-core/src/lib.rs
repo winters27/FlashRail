@@ -44,6 +44,7 @@ pub mod helper;
 pub mod hooks;
 pub mod host;
 pub mod host_bridge;
+pub mod hotkey_host;
 pub mod hotkeys;
 pub mod hyper;
 pub mod icons;
@@ -81,6 +82,7 @@ pub mod qr;
 pub mod quicklinks;
 pub mod radios;
 pub mod reach;
+pub mod real_platform;
 pub mod recycle_bin;
 pub mod registry;
 pub mod scripts;
@@ -476,132 +478,6 @@ pub(crate) fn scan_everything(
     );
 
     registry::one_per_id(out)
-}
-
-/// Swaps one summon key for another.
-///
-/// The old binding is released first: leaving it registered means the previous
-/// combination keeps summoning the launcher, which looks like the setting was
-/// ignored.
-pub(crate) fn rebind_summon(app: &AppHandle, previous: &str, next: &str) {
-    use tauri_plugin_global_shortcut::GlobalShortcutExt;
-
-    if let Err(err) = app.global_shortcut().unregister(previous) {
-        crate::say!("could not release {previous}: {err}");
-    }
-
-    register_summon_shortcut(app, next);
-}
-
-/// Picks an area of the screen, without the launcher appearing first.
-///
-/// The whole value of a screenshot key is that it is one press, so this goes
-/// straight to the overlay rather than opening the launcher on a command.
-fn register_capture_shortcut(app: &AppHandle, accelerator: &str, whole_screen: bool) {
-    use tauri_plugin_global_shortcut::GlobalShortcutExt;
-
-    if accelerator.trim().is_empty() {
-        return;
-    }
-
-    let handle = app.clone();
-    let result = app
-        .global_shortcut()
-        .on_shortcut(accelerator, move |_, _, event| {
-            if event.state() != tauri_plugin_global_shortcut::ShortcutState::Pressed {
-                return;
-            }
-
-            let app = handle.clone();
-            tauri::async_runtime::spawn(async move {
-                let done = if whole_screen {
-                    commands::system::capture_screen(app.clone()).await
-                } else {
-                    commands::system::begin_capture(app.clone())
-                        .await
-                        .map(|()| String::new())
-                };
-
-                if let Err(reason) = done {
-                    crate::say!("capture key: {reason}");
-                }
-
-                /*
-                 * After the picture, never before it, for the reason the summon
-                 * key gives at the same call.
-                 *
-                 * This registration is the backstop. It only fires at all when
-                 * the hook did not take the key first, and the hook taking
-                 * every key is the whole design, so arriving here is itself the
-                 * evidence that something is wrong with the hook.
-                 */
-                hooks::check(crate::core::of(&app), hooks::Cause::Typed);
-            });
-        });
-
-    if let Some(conflicts) = app.try_state::<HotkeyConflicts>() {
-        conflicts.note(accelerator, result.is_ok());
-    }
-
-    match result {
-        Ok(()) => println!("[sill] capture key registered: {accelerator}"),
-        Err(err) => crate::say!("could not register {accelerator}: {err}"),
-    }
-}
-
-/// Swaps one capture key for another.
-pub(crate) fn rebind_capture(app: &AppHandle, previous: &str, next: &str, whole_screen: bool) {
-    use tauri_plugin_global_shortcut::GlobalShortcutExt;
-
-    if !previous.trim().is_empty() {
-        if let Err(err) = app.global_shortcut().unregister(previous) {
-            crate::say!("could not release {previous}: {err}");
-        }
-    }
-
-    register_capture_shortcut(app, next, whole_screen);
-}
-
-/// Opens the launcher straight into the window switcher.
-///
-/// An empty accelerator means the feature is off, which is not the same as a
-/// bad one: registering "" fails and would log an error every launch.
-fn register_switcher_shortcut(app: &AppHandle, accelerator: &str) {
-    use tauri_plugin_global_shortcut::GlobalShortcutExt;
-
-    if accelerator.trim().is_empty() {
-        return;
-    }
-
-    let handle = app.clone();
-    let result = app
-        .global_shortcut()
-        .on_shortcut(accelerator, move |_, _, event| {
-            if event.state() == tauri_plugin_global_shortcut::ShortcutState::Pressed {
-                summon::show_switcher(crate::core::of(&handle));
-            }
-        });
-
-    if let Some(conflicts) = app.try_state::<HotkeyConflicts>() {
-        conflicts.note(accelerator, result.is_ok());
-    }
-
-    match result {
-        Ok(()) => println!("[sill] switcher key registered: {accelerator}"),
-        Err(err) => crate::say!("could not register {accelerator}: {err}"),
-    }
-}
-
-pub(crate) fn rebind_switcher(app: &AppHandle, previous: &str, next: &str) {
-    use tauri_plugin_global_shortcut::GlobalShortcutExt;
-
-    if !previous.trim().is_empty() {
-        if let Err(err) = app.global_shortcut().unregister(previous) {
-            crate::say!("could not release {previous}: {err}");
-        }
-    }
-
-    register_switcher_shortcut(app, next);
 }
 
 /// Registers or removes Sill from the user's startup entries.
@@ -1212,11 +1088,16 @@ const SUMMON_SECTION: &str = "general";
 /// **Except on a first run**, where the welcome is about to say the same thing
 /// with more room and the fix on it. `welcome::also_open_settings` holds that
 /// rule and a test says so.
-fn report_summon_trouble(app: &AppHandle, summon: &str, first_run: bool) {
-    let taken = app
-        .try_state::<HotkeyConflicts>()
-        .map(|conflicts| conflicts.all().iter().any(|key| key == summon))
-        .unwrap_or(false);
+///
+/// What Windows answered is recorded when the registration job runs on the UI
+/// thread, so the app calls this as a job queued after `Core::start`.
+pub fn report_summon_trouble(core: &'static core::Core, summon: &str, first_run: bool) {
+    let taken = core
+        .hotkeys
+        .conflicts
+        .all()
+        .iter()
+        .any(|key| key == summon);
 
     if !taken {
         return;
@@ -1233,7 +1114,7 @@ fn report_summon_trouble(app: &AppHandle, summon: &str, first_run: bool) {
      * than one thing wrong.
      */
     status::report(
-        crate::core::of(app),
+        core,
         "summon-hotkey",
         format!(
             "{summon} is taken by another application, so there is no way to summon Sill. \
@@ -1246,68 +1127,8 @@ fn report_summon_trouble(app: &AppHandle, summon: &str, first_run: bool) {
         return;
     }
 
-    let handle = app.clone();
-    tauri::async_runtime::spawn(async move {
-        let _ = commands::settings::open_settings(handle, Some(SUMMON_SECTION.to_string())).await;
-    });
-}
-
-fn register_summon_shortcut(app: &AppHandle, accelerator: &str) {
-    use tauri_plugin_global_shortcut::GlobalShortcutExt;
-
-    let handle = app.clone();
-    let result = app
-        .global_shortcut()
-        .on_shortcut(accelerator, move |_, _, event| {
-            // Fires on both press and release; acting on both would toggle twice
-            // and leave the window exactly as it was.
-            if event.state() == tauri_plugin_global_shortcut::ShortcutState::Pressed {
-                summon::toggle_main(crate::core::of(&handle), std::time::Instant::now());
-
-                /*
-                 * After the window, never before it.
-                 *
-                 * This is the one keystroke Sill can be certain somebody made,
-                 * which makes it the only moment a keyboard hook that has
-                 * counted nothing is provably not being called. It is two
-                 * atomic loads and a comparison, and it still goes after the
-                 * summon, because nothing belongs between a key being pressed
-                 * and the launcher being on screen.
-                 */
-                hooks::check(crate::core::of(&handle), hooks::Cause::Typed);
-            }
-        });
-
-    if let Some(conflicts) = app.try_state::<HotkeyConflicts>() {
-        conflicts.note(accelerator, result.is_ok());
-    }
-
-    match result {
-        Ok(()) => {
-            // Rebinding to a key that works is the fix for the trouble the
-            // startup check reported, so it withdraws it. Without this the
-            // tray would keep saying Sill cannot be summoned by the key that
-            // had just summoned it.
-            status::resolved(crate::core::of(app), "summon-hotkey");
-            /*
-             * In the log rather than only on a console, unlike the failure
-             * below, which was already there.
-             *
-             * The asymmetry was the problem: the log said when the key could
-             * not be taken and never said which key was taken, so the one
-             * fact that decides whether the launcher can be reached at all
-             * was the one fact nothing recorded. It matters because the key
-             * is a setting and because registration can be refused by
-             * whatever else on the machine already owns the chord, so what
-             * the preferences ask for and what actually answers are two
-             * different things. `measure-keystroke.ps1` presses what this
-             * line names; assuming Alt+Space, which is what
-             * `measure-summon.ps1` does, presses nothing on a machine where
-             * somebody changed it.
-             */
-            crate::say!("summon key registered: {accelerator}");
-        }
-        Err(err) => crate::say!("could not register {accelerator}: {err}"),
+    if let Err(err) = commands::settings::settings_window(core, Some(SUMMON_SECTION)) {
+        crate::say!("could not open settings at the summon key: {err}");
     }
 }
 

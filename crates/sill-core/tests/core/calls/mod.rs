@@ -21,6 +21,7 @@ pub mod everything_ipc;
 pub mod exthost;
 pub mod host;
 pub mod host_bridge;
+pub mod hotkey_host;
 pub mod privacy;
 pub mod reach;
 pub mod selection;
@@ -107,5 +108,46 @@ fn capture_over() {
     assert!(
         core.dismiss_on_blur.dismisses(),
         "an end with no capture holding lets go of nothing it did not take"
+    );
+}
+
+/// The crate root's: a summon key Windows refused is a trouble, and the settings
+/// open at its row, except on a first run, where the welcome says it.
+#[test]
+fn report_summon_trouble() {
+    use sill_core::hotkeys::Target;
+    use sill_core::presenter::Window;
+
+    let temp = crate::support::data_dir();
+    let built = crate::support::core_in(temp.path());
+    // The report also queues the tray's tooltip; only the windows opened count here.
+    let opened = || -> Vec<Call> {
+        built
+            .shell
+            .calls()
+            .into_iter()
+            .filter(|call| matches!(call, Call::Open(..)))
+            .collect()
+    };
+
+    sill_core::report_summon_trouble(built.core, "Alt+Space", false);
+    assert!(built.shell.calls().is_empty(), "a key that was never refused reported something");
+
+    built.platform.refuse("Alt+Space");
+    sill_core::hotkey_host::register(built.core, "Alt+Space", Target::Summon);
+    built.shell.run_pending();
+    built.shell.clear();
+
+    sill_core::report_summon_trouble(built.core, "Alt+Space", true);
+    assert!(
+        built.core.status.all().iter().any(|one| one.id == "summon-hotkey"),
+        "the refused summon key raised no trouble"
+    );
+    assert!(opened().is_empty(), "a first run opened settings over the welcome");
+
+    sill_core::report_summon_trouble(built.core, "Alt+Space", false);
+    assert_eq!(
+        opened(),
+        vec![Call::Open(Window::Settings, "settings?section=general".to_string())]
     );
 }

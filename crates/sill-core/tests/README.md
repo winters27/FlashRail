@@ -22,6 +22,7 @@ cannot be merged, or one added, without a row saying why.
 | `machine_index` | walks the real Start Menu and packaged apps, in minutes |
 | `mcp_bridge` | starts the real `sill-mcp-bridge.exe --mcp` and talks to that process |
 | `mcp_client` | starts a real MCP server under Node and talks to it as Sill does |
+| `platform` | makes the process's one `RealPlatform`, whose hotkey handler is the process's, and registers a real hotkey |
 | `probes` | the hand-run `#[ignore]` diagnostics, one binary rather than one per probe |
 | `reads_the_real_files` | an `#[ignore]` tool pointed at a real profile |
 | `store_audit` | fetches from the network and runs npm |
@@ -45,8 +46,8 @@ Lines are `crates/sill-core/src` as the brain arrived.
 | `WRITTEN` | `log.rs:255` | every log write |
 | `QUERIES` | `everything_ipc.rs:100` | the first Everything query (`tests/files.rs`) |
 | `CHORD`, `SENDER`, `TRIGGER_HELD`, `HOOK_INSTALLED`, `KEYS_SEEN`, `TRIGGERS_SEEN`, `OWN_SEEN`, `INJECTED_SEEN`, `CHORD_KEY_SEEN`, `LAST_MODS`, `LISTENING`, `GENERATION` | `dictation/hotkey.rs:310` to `:350` | the dictation hook's install and its callback |
-| `EXPANDER`, `APP` | `snippets/expander.rs:517`, `:518` | the snippet hook's install (`tests/expander.rs`) |
 | `KEYS_SEEN` | `snippets/expander.rs:609` | the snippet hook's callback |
+| `MADE` | `real_platform.rs` | the process's one `RealPlatform::new` (`tests/platform.rs`) |
 | `START` | `snippets/expander.rs:939` | the first `now_ms` call |
 | `APP` | `session.rs:64` | the session window's subclass |
 | `GENERATIONS` | `sleep.rs:111` | every webview suspend and wake |
@@ -54,5 +55,6 @@ Lines are `crates/sill-core/src` as the brain arrived.
 | `WATCHING` | `commands/store.rs:74` | the store's idle watchdog |
 | `SPAWN_LOCK`, `COUNT` | `helper.rs` | every process start; held only while one is created, so it carries nothing from one test to the next |
 
-Per-thread state is not listed: `desktops.rs:341`, `everything_ipc.rs:90` and
-`icons.rs:350` are `thread_local!`, one copy per thread.
+Per-thread state is not listed: `desktops.rs:341`, `everything_ipc.rs:90`,
+`icons.rs:350` and the snippet hook's `HOOKED` are `thread_local!`, one copy
+per thread.

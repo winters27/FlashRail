@@ -346,6 +346,10 @@
   "deleted": {
     "commands::store::drop": "Never a service: the staging guard's drop inside store_install reads no state, and was listed because the reader runs a body to the next header, which took in the command's lookup of the host's Node. That lookup is now crate::host::node on the core; store_install itself is a command and converts with the commands.",
     "dictation::panel::position_at_bottom_center": "The webview panel's placement. Whatever draws the panel places it at the bottom centre of the work area of the screen the core's placement names (placement::area_for and placement::bottom_centre); the brain's panel is dictation::panel::show and hide, with their cases calls::dictation::panel::show and hide.",
+    "bindings::apply": "The keys bound to actions are registered by hotkey_host::apply_bindings through the platform, which records what Windows refused in the core's hotkeys.conflicts, with its case calls::hotkey_host::apply_bindings.",
+    "register_capture_shortcut": "The capture keys are registered by hotkey_host::register through the platform, and pressing one runs hotkeys::dispatch, which puts the overlay up or copies every screen and then checks the hooks; cases calls::hotkey_host::register and calls::hotkey_host::pressed.",
+    "register_summon_shortcut": "The summon key is registered by hotkey_host::register through the platform, which withdraws the summon trouble when it takes; a press toggles the launcher and then checks the hooks. Cases calls::hotkey_host::rebind and calls::hotkey_host::start.",
+    "register_switcher_shortcut": "The switcher key is registered by hotkey_host::register through the platform; a press shows the switcher. Case calls::hotkey_host::pressed.",
     "watch_focus": "The focus handler wired on the launcher's webview. Whatever draws the launcher wires its own loss of focus and asks summon::blurred, which holds the brain's half of it (the dismissal count and DismissOnBlur, built by Core::build from the preference and SILL_NO_AUTOHIDE), with its case calls::summon::blurred."
   }
 }

@@ -50,7 +50,9 @@
     { "name": "derive_arbitrary", "from": "1.4.2", "reason": "reached only through zip 4.6.1" },
     { "name": "xattr", "from": "1.6.1", "reason": "reached only through the updater plugin (Unix only)" },
     { "name": "osakit", "from": "0.3.1", "reason": "reached only through the updater plugin (macOS only)" },
-    { "name": "objc2-osa-kit", "from": "0.3.2", "reason": "reached only through osakit (macOS only)" }
+    { "name": "objc2-osa-kit", "from": "0.3.2", "reason": "reached only through osakit (macOS only)" },
+    { "name": "tauri-plugin-global-shortcut", "from": "2.3.2", "reason": "the global-shortcut plugin leaves: the brain registers its hotkeys through its platform with global-hotkey 0.8.0, the version the plugin used" },
+    { "name": "tauri-plugin", "from": "2.6.3", "reason": "the plugins' build helper, reached only through the plugins; the global-shortcut plugin was the last" }
   ],
   "additions": [
     { "name": "windows", "to": "0.57.0", "reason": "sysinfo 0.31.4 in GPUI's tree; windows 0.62.2, which Sill and Tauri use, is unchanged" },

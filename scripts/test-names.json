@@ -5520,6 +5520,7 @@
         "calls::commands::diagnostics::gather",
         "calls::commands::extension_updates::announce",
         "calls::commands::extension_updates::quiesce",
+        "calls::commands::settings::reference_sections",
         "calls::commands::system::after_capture",
         "calls::commands::system::choose_region",
         "calls::commands::system::forget_choice",
@@ -5551,10 +5552,17 @@
         "calls::host_bridge::confirm",
         "calls::host_bridge::default_application",
         "calls::host_bridge::write",
+        "calls::hotkey_host::apply_bindings",
+        "calls::hotkey_host::pressed",
+        "calls::hotkey_host::rebind",
+        "calls::hotkey_host::register",
+        "calls::hotkey_host::release",
+        "calls::hotkey_host::start",
         "calls::keep_main_through_capture",
         "calls::privacy::report",
         "calls::reach::open",
         "calls::reach::open_missing",
+        "calls::report_summon_trouble",
         "calls::selection::finish",
         "calls::selection::take",
         "calls::shell::run",
@@ -5756,6 +5764,12 @@
         "a_tool_that_says_it_failed_is_a_failure",
         "a_tool_the_server_does_not_have_is_refused_by_name",
         "the_server_does_not_outlive_the_call"
+      ]
+    },
+    "sill-core/test/platform": {
+      "ignored": [],
+      "run": [
+        "a_press_before_the_brain_reads_is_kept_and_so_is_one_after"
       ]
     },
     "sill-core/test/probes": {

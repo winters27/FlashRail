@@ -131,6 +131,8 @@ pub struct Core {
     pub parakeet: crate::dictation::parakeet::Parakeet,
     /// Every action Sill ships, and those extensions and MCP servers add.
     pub actions: crate::action::ActionRegistry,
+    /// The hotkeys registered with Windows, what each does, and which were refused.
+    pub hotkeys: crate::hotkey_host::Host,
     /// Set once by the app at start; absent where no supervisor runs.
     session_job: OnceLock<SessionJob>,
     started: AtomicBool,
@@ -239,6 +241,7 @@ impl Core {
             pinning: crate::commands::system::Pinning::default(),
             parakeet: crate::dictation::parakeet::Parakeet::default(),
             actions: crate::actions::builtins(),
+            hotkeys: crate::hotkey_host::Host::default(),
             session_job: OnceLock::new(),
             started: AtomicBool::new(false),
             stopping: AtomicBool::new(false),
@@ -253,13 +256,15 @@ impl Core {
     ///
     /// Starts, in order: publishing what extensions ask the window for; the
     /// clipboard history's prune and count cap, and its watcher when recording
-    /// is on.
+    /// is on; reading the platform's events, and registering every hotkey the
+    /// preferences name, as jobs on the UI thread.
     pub fn start(&'static self) -> bool {
         if self.stopping.load(Ordering::SeqCst) || self.started.swap(true, Ordering::SeqCst) {
             return false;
         }
         crate::host::forward_events(self);
         crate::clipboard::monitor::start(self);
+        crate::hotkey_host::start(self);
         true
     }
 
