@@ -70,6 +70,13 @@ impl Queue {
         self.entries.is_empty()
     }
 
+    /// Whether any entry waiting hands the foreground on to the app.
+    pub fn hands_the_foreground(&self) -> bool {
+        self.entries
+            .iter()
+            .any(|e| crate::claim::hands_the_foreground(&e.payload))
+    }
+
     /// The oldest entry not yet written to generation `gen`, marked as written to it.
     pub fn take_unwritten(&mut self, gen: u32) -> Option<Entry> {
         let e = self.entries.iter_mut().find(|e| e.written_to != gen)?;

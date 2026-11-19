@@ -4,6 +4,7 @@
 
 #![windows_subsystem = "windows"]
 
+mod foreground;
 mod log;
 mod mcp;
 mod orphan;

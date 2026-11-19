@@ -43,6 +43,12 @@ impl Generation {
     }
 }
 
+/// The process a forward's right to take the foreground goes to: the running app of `gen`, never
+/// anybody else, and nobody while no app runs.
+pub fn foreground_for(gen: &Generation) -> Option<u32> {
+    (gen.number > 0 && gen.pid != 0 && !gen.pipe_ended).then_some(gen.pid)
+}
+
 /// How the app ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppExit {
@@ -235,6 +241,18 @@ mod tests {
     }
     fn is_end(o: &Outcome) -> bool {
         matches!(o, Outcome::End(_))
+    }
+
+    #[test]
+    fn the_foreground_goes_to_the_running_app_alone() {
+        let running = Generation::new(3, 4242, "job".into());
+        assert_eq!(foreground_for(&running), Some(4242));
+        assert_eq!(foreground_for(&Generation::none()), None);
+        let ended = Generation {
+            pipe_ended: true,
+            ..running
+        };
+        assert_eq!(foreground_for(&ended), None);
     }
 
     #[test]

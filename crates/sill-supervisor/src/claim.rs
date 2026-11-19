@@ -142,9 +142,23 @@ pub fn only_lifecycle(payload: &str) -> bool {
     !rest.is_empty() && rest.iter().all(|a| crate::flags::LIFECYCLE.contains(a))
 }
 
+/// Whether a forward hands the right to take the foreground on to the app: a launch the person
+/// started does; one that carries only lifecycle flags (dropped) or asks Sill to quit shows nothing.
+pub fn hands_the_foreground(payload: &str) -> bool {
+    !only_lifecycle(payload) && !payload.split('|').skip(2).any(|a| a == crate::flags::QUIT)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_launch_that_shows_something_hands_the_foreground_on() {
+        assert!(hands_the_foreground("C:\\|sill-native.exe"));
+        assert!(hands_the_foreground("C:\\|sill-native.exe|sill://open"));
+        assert!(!hands_the_foreground("C:\\|sill-native.exe|--quit"));
+        assert!(!hands_the_foreground("C:\\|sill-native.exe|--restarted"));
+    }
 
     #[test]
     fn every_create_result_has_its_step() {

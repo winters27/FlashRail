@@ -5,8 +5,11 @@ use std::ffi::c_void;
 use std::io::Write;
 use std::time::{Duration, Instant};
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use sill_supervisor::claim::{
-    on_create, on_send, on_wait, payload, AfterWait, ClaimStep, Create, PeerStep, Sent, Waited,
+    hands_the_foreground, on_create, on_send, on_wait, payload, AfterWait, ClaimStep, Create,
+    PeerStep, Sent, Waited,
 };
 use sill_supervisor::{self_exit, Identity, Thresholds, CLOSING_GRACE, COPYDATA_ID, PEER_BUDGET};
 use windows::core::HSTRING;
@@ -20,7 +23,8 @@ use windows::Win32::System::Threading::{
     SYNCHRONIZATION_SYNCHRONIZE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, FindWindowW, IsWindow, SendMessageW, ASFW_ANY, WM_COPYDATA,
+    AllowSetForegroundWindow, FindWindowW, GetWindowThreadProcessId, IsWindow, SendMessageW,
+    WM_COPYDATA,
 };
 
 use crate::sys::H;
@@ -72,18 +76,49 @@ fn find(ident: &Identity) -> Option<HWND> {
     }
 }
 
+/// Whether this peer said what its grant of the foreground came to; once per peer.
+static GRANT_SAID: AtomicBool = AtomicBool::new(false);
+
+/// The person started this launch, so it may bring a window to the front. Handed on to the
+/// supervisor that owns `hwnd`, and by it to its app, the launcher comes up in front rather than
+/// behind the window the person was in, which would put it straight away again. Only for a launch
+/// that shows something, and only to that one process.
+fn hand_the_foreground(ident: &Identity, hwnd: HWND, bytes: &[u8]) {
+    let text = std::str::from_utf8(bytes.strip_suffix(&[0]).unwrap_or(bytes)).unwrap_or("");
+    if !hands_the_foreground(text) {
+        return;
+    }
+    let mut pid = 0u32;
+    let granted = unsafe {
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        AllowSetForegroundWindow(pid)
+    };
+    if !GRANT_SAID.swap(true, Ordering::SeqCst) {
+        match granted {
+            Ok(()) => record(
+                ident,
+                &format!("the foreground handed to the supervisor pid={pid}"),
+            ),
+            Err(e) => record(
+                ident,
+                &format!(
+                    "the foreground could not be handed to the supervisor pid={pid}: {}",
+                    sill_supervisor::hresult(&e)
+                ),
+            ),
+        }
+    }
+}
+
 /// One send, with the last error cleared first so a 0 answer can be read.
-fn send(hwnd: HWND, bytes: &[u8]) -> Sent {
+fn send(ident: &Identity, hwnd: HWND, bytes: &[u8]) -> Sent {
     let cds = COPYDATASTRUCT {
         dwData: COPYDATA_ID,
         cbData: bytes.len() as u32,
         lpData: bytes.as_ptr() as *mut c_void,
     };
+    hand_the_foreground(ident, hwnd, bytes);
     unsafe {
-        // The person started this launch, so it may bring a window to the front; handed on,
-        // the running app's launcher comes up in front rather than behind the window the person
-        // was in, which would put it straight away again.
-        let _ = AllowSetForegroundWindow(ASFW_ANY);
         SetLastError(WIN32_ERROR(0));
         let r = SendMessageW(
             hwnd,
@@ -130,7 +165,7 @@ pub fn claim(ident: &Identity, th: &Thresholds, args: &[String]) -> H {
         ClaimStep::PeerLoop => peer_loop(ident, th, args, H::of(handle.unwrap())),
         ClaimStep::PeerOnce => {
             let bytes = this_payload(args);
-            let step = find(ident).map(|hwnd| on_send(send(hwnd, &bytes)));
+            let step = find(ident).map(|hwnd| on_send(send(ident, hwnd, &bytes)));
             match step {
                 Some(PeerStep::Done) => self_exit(0),
                 other => {
@@ -173,7 +208,7 @@ fn peer_loop(ident: &Identity, th: &Thresholds, args: &[String], mutex: H) -> H 
                 std::thread::sleep(th.pause_before_send);
             }
             spent += mark.elapsed();
-            let r = send(hwnd, &bytes);
+            let r = send(ident, hwnd, &bytes);
             mark = Instant::now();
             match on_send(r) {
                 PeerStep::Done => {
@@ -247,7 +282,7 @@ pub fn quit(ident: &Identity, th: &Thresholds, args: &[String]) -> ! {
     loop {
         if let Some(hwnd) = find(ident) {
             spent += mark.elapsed();
-            let r = send(hwnd, &bytes);
+            let r = send(ident, hwnd, &bytes);
             mark = Instant::now();
             match on_send(r) {
                 PeerStep::Done => break,

@@ -257,9 +257,15 @@ pub fn spawn_app(
     };
     let started = Instant::now();
     H::of(pi.hThread).close();
-    {
+    let hands = {
         let mut st = lock();
         st.gen = sill_supervisor::decide::Generation::new(gen, pi.dwProcessId, job_name.clone());
+        st.queue.hands_the_foreground()
+    };
+    // The launches waiting for this app (the first one, or those left by the last) reach it
+    // before any later forward could hand it the right.
+    if hands {
+        crate::foreground::grant(Some(pi.dwProcessId), &format!("gen={gen}"));
     }
     let hello = Frame::Hello {
         build: BUILD.to_string(),

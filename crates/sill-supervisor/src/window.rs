@@ -6,7 +6,8 @@
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::Ordering;
 
-use sill_supervisor::claim::{only_lifecycle, parse_copydata};
+use sill_supervisor::claim::{hands_the_foreground, only_lifecycle, parse_copydata};
+use sill_supervisor::decide::foreground_for;
 use sill_supervisor::frames::Origin;
 use sill_supervisor::queue::Push;
 use sill_supervisor::COPYDATA_ID;
@@ -159,10 +160,16 @@ fn on_copydata(lp: LPARAM) -> isize {
         log::line("a forward arrived while closing: answered 2");
         return 2;
     }
+    let hands = hands_the_foreground(&payload);
     match st.queue.push(Origin::Peer, payload) {
         Push::Queued(id) => {
+            let app = foreground_for(&st.gen);
             drop(st);
             log::line(&format!("forward queued id={id}"));
+            // Before the relay can write it, so the app may come up in front when it handles it.
+            if hands {
+                crate::foreground::grant(app, &format!("forward id={id}"));
+            }
             unsafe {
                 let _ = SetEvent(sup().queue_event.get());
             }

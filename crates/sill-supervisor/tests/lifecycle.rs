@@ -530,6 +530,52 @@ fn creation_time(pid: u32) -> FILETIME {
 
 // ------------------------------------------------------------------ relaunch and recovery
 
+/// The right to take the foreground goes by name: the peer to the supervisor's pid, the supervisor
+/// to its app's, for a launch that shows something and not for a quit or a lifecycle flag. Whether
+/// Windows lets this test's processes grant it does not matter here: each line names its receiver.
+#[test]
+fn a_launch_hands_the_foreground_to_the_app_alone() {
+    let mut c = Case::new("c01f");
+    let sup = c.start(&[]);
+    c.wait_line("supervisor.log", &["gen=1: ack id=1"], CAP);
+    let app = c.app_pid(1);
+    let supervisor = c.children[sup].id();
+    c.wait_line(
+        "supervisor.log",
+        &["gen=1: the foreground", &format!("app pid={app}")],
+        CAP,
+    );
+    assert_eq!(c.peer(&["second"]), 0);
+    c.wait_line("supervisor.log", &["gen=1: ack id=2"], CAP);
+    c.wait_line(
+        "supervisor.log",
+        &["forward id=2: the foreground", &format!("app pid={app}")],
+        CAP,
+    );
+    c.wait_line(
+        "peer.log",
+        &[
+            "the foreground",
+            &format!("to the supervisor pid={supervisor}"),
+        ],
+        CAP,
+    );
+    assert_eq!(c.peer(&["--restarted"]), 0);
+    assert_eq!(c.peer(&["--quit"]), 0);
+    assert_eq!(c.exit_of(sup, CAP), Some(0));
+    assert_eq!(
+        c.count("supervisor.log", &["the foreground"]),
+        2,
+        "a quit or a lifecycle flag handed the foreground on"
+    );
+    assert_eq!(
+        c.count("peer.log", &["the foreground"]),
+        1,
+        "a quit or a lifecycle flag handed the foreground on"
+    );
+    c.finish();
+}
+
 #[test]
 fn the_first_launch_is_the_start_forward_then_a_peer_lands() {
     let mut c = Case::new("c01");
