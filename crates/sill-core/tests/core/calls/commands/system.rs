@@ -1313,3 +1313,25 @@ fn save_workspace() {
     let ids: Vec<String> = core.registry.index().commands.iter().map(|one| one.id.clone()).collect();
     assert!(ids.contains(&"workspace:Desk".to_string()), "the arrangement is a row");
 }
+
+/// A program's icon comes back as PNG bytes, and a path with no file behind it as none.
+#[test]
+fn app_icon_png() {
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let run = |path: &str| {
+        built
+            .core
+            .threads
+            .handle()
+            .block_on(sill_core::commands::system::app_icon_png(
+                built.core,
+                path.to_string(),
+            ))
+            .expect("the icon is read")
+    };
+    let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".to_string());
+    let png = run(&format!("{windir}\\System32\\notepad.exe")).expect("notepad has an icon");
+    assert_eq!(&png[..4], &[0x89, b'P', b'N', b'G']);
+    assert_eq!(run("C:\\no\\such\\program.exe"), None);
+}

@@ -61,6 +61,15 @@ pub async fn app_icon(core: &'static Core, path: String) -> Result<Option<String
     Ok(core.icons.data_uri(&path))
 }
 
+/// The icon for a launchable as PNG bytes, extracted where blocking is allowed: the native
+/// launcher's ask, which draws the image itself.
+pub async fn app_icon_png(core: &'static Core, path: String) -> Result<Option<Vec<u8>>, String> {
+    let found = tokio::task::spawn_blocking(move || core.icons.data_uri(&path))
+        .await
+        .map_err(|why| format!("the icon could not be read: {why}"))?;
+    Ok(found.as_deref().and_then(crate::launcher::marks::png_of))
+}
+
 /// Closes Sill entirely.
 ///
 /// A launcher is normally dismissed rather than quit, so this is deliberately

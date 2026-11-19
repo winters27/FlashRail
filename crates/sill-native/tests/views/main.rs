@@ -7,6 +7,7 @@
 //! real-window suite's.
 
 mod journey;
+mod list;
 
 use std::sync::Arc;
 
@@ -104,17 +105,19 @@ impl Launcher<'_> {
     }
 }
 
-/// A row of `mode` titled `title`, whose id is `<mode>:<title>`, from `source`, `kind`.
+/// A row of `mode` titled `title`, whose id is `<mode>:<title>`, from `source`, `kind`, filed
+/// under its kind's heading and lettered.
 pub fn row(mode: &str, title: &str, source: &str, kind: &str) -> Row {
     Row {
         id: format!("{mode}:{title}"),
         title: title.to_string(),
-        matched: Vec::new(),
         source: source.to_string(),
         kind: kind.to_string(),
         mode: mode.to_string(),
         subtitle: source.to_string(),
         target: title.to_string(),
-        toggle: None,
+        group: sill_core::launcher::rows::group(None, mode, kind),
+        icon: sill_core::launcher::marks::Icon::Letter(sill_core::launcher::marks::letter(title)),
+        ..Row::default()
     }
 }

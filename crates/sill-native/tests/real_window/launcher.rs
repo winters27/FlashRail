@@ -137,16 +137,20 @@ pub fn run_child(case: &str) {
 
 /// A scripted row of mode `mode`, whose target is its title.
 fn scripted_row(id: &str, title: &str, source: &str, kind: &str, matched: &[usize]) -> Row {
+    let mode = id.split(':').next().unwrap_or_default().to_string();
     Row {
         id: id.to_string(),
         title: title.to_string(),
         matched: matched.to_vec(),
         source: source.to_string(),
         kind: kind.to_string(),
-        mode: id.split(':').next().unwrap_or_default().to_string(),
         subtitle: source.to_string(),
         target: title.to_string(),
-        toggle: None,
+        group: sill_core::launcher::rows::group(None, &mode, kind),
+        icon: sill_core::launcher::marks::icon_of(&mode, None, None, source, title, title),
+        answer: mode == "answer",
+        mode,
+        ..Row::default()
     }
 }
 
@@ -301,6 +305,9 @@ impl Brain for Counting {
     }
     fn keys(&self) -> Answer<KeyPrefs> {
         self.inner.keys()
+    }
+    fn icon(&self, path: String) -> Answer<Result<Option<Vec<u8>>, String>> {
+        self.inner.icon(path)
     }
     fn press_hotkey(&self, accelerator: String) {
         self.inner.press_hotkey(accelerator);

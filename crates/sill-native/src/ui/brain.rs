@@ -86,6 +86,8 @@ pub trait Brain: Send + Sync + 'static {
     fn open(&self, row: Row, query: String) -> Answer<Result<Opened, String>>;
     /// The navigation chords, the hotkeys and the rest the key handler reads.
     fn keys(&self) -> Answer<KeyPrefs>;
+    /// The icon of the file at `path`, as PNG bytes, or none when it has none.
+    fn icon(&self, path: String) -> Answer<Result<Option<Vec<u8>>, String>>;
     /// Runs Sill's global hotkey `accelerator`, pressed while the launcher had the keyboard.
     fn press_hotkey(&self, accelerator: String);
     /// Opens Sill's settings.
@@ -219,7 +221,9 @@ impl Brain for CoreBrain {
         let work = core.run(sill_core::commands::search::search_commands(core, query));
         Box::pin(async move {
             match work.await {
-                Ok(Some(found)) => found.map(|results| results.iter().map(row).collect()),
+                Ok(Some(found)) => found.map(|results| {
+                    sill_core::launcher::rows::one_per_id(results.iter().map(row).collect())
+                }),
                 _ => Err(STOPPING.to_string()),
             }
         })
@@ -260,6 +264,17 @@ impl Brain for CoreBrain {
             }
         });
         Box::pin(async move { work.await.ok().flatten().unwrap_or_default() })
+    }
+
+    fn icon(&self, path: String) -> Answer<Result<Option<Vec<u8>>, String>> {
+        let core = self.0;
+        let work = core.run(sill_core::commands::system::app_icon_png(core, path));
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or(Err(STOPPING.to_string()))
+        })
     }
 
     fn press_hotkey(&self, accelerator: String) {
@@ -308,6 +323,7 @@ pub enum BrainCall {
     Search(String),
     Open(String, String),
     Keys,
+    Icon(String),
     PressHotkey(String),
     OpenSettings,
     Forwarded(bool, Vec<String>),
@@ -321,6 +337,7 @@ pub struct FakeBrain {
     summon_on: Mutex<SummonOn>,
     appearance: Mutex<Appearance>,
     rows: Mutex<Vec<Row>>,
+    icons: Mutex<std::collections::HashMap<String, Result<Option<Vec<u8>>, String>>>,
 }
 
 impl Default for FakeBrain {
@@ -332,6 +349,7 @@ impl Default for FakeBrain {
             summon_on: Mutex::new(SummonOn::Primary),
             appearance: Mutex::new(Appearance::default()),
             rows: Mutex::new(Vec::new()),
+            icons: Mutex::new(std::collections::HashMap::new()),
         }
     }
 }
@@ -360,6 +378,14 @@ impl FakeBrain {
     /// The rows every search answers.
     pub fn set_rows(&self, rows: Vec<Row>) {
         *self.rows.lock().unwrap_or_else(|p| p.into_inner()) = rows;
+    }
+
+    /// What an icon ask for `path` answers from now on; a path never set answers none.
+    pub fn set_icon(&self, path: &str, answer: Result<Option<Vec<u8>>, String>) {
+        self.icons
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(path.to_string(), answer);
     }
 
     fn record(&self, call: BrainCall) {
@@ -464,6 +490,18 @@ impl Brain for FakeBrain {
             page: 10,
             ..KeyPrefs::default()
         }))
+    }
+
+    fn icon(&self, path: String) -> Answer<Result<Option<Vec<u8>>, String>> {
+        self.record(BrainCall::Icon(path.clone()));
+        let icon = self
+            .icons
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&path)
+            .cloned()
+            .unwrap_or(Ok(None));
+        Box::pin(std::future::ready(icon))
     }
 
     fn press_hotkey(&self, accelerator: String) {

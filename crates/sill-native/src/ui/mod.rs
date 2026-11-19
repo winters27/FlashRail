@@ -6,6 +6,7 @@ pub mod drain;
 pub mod driver;
 pub mod events;
 pub mod guard;
+pub mod icons;
 pub mod launcher;
 pub mod subclass;
 pub mod theme;

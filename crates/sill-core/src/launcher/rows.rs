@@ -4,11 +4,12 @@
 //! they are is decided here, from the search's own result, so every launcher
 //! that draws the list says the same thing.
 
+use crate::launcher::marks::{icon_of, Icon};
 use crate::navigation::Move;
 use crate::registry::SearchResult;
 
 /// One result as the launcher draws it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Row {
     /// The result's id, for opening it.
     pub id: String,
@@ -27,6 +28,18 @@ pub struct Row {
     pub target: String,
     /// For a switch, which way it is set.
     pub toggle: Option<bool>,
+    /// The heading the list files it under.
+    pub group: String,
+    /// The name the person gave it, drawn beside its title.
+    pub alias: Option<String>,
+    /// What its icon slot draws.
+    pub icon: Icon,
+    /// Its source is a path, cut at the front so its end stays readable.
+    pub keep_tail: bool,
+    /// A calculator or colour answer, whose title is drawn in the query's face and size.
+    pub answer: bool,
+    /// The row that offers the extensions' updates: a line under it and a dot beside its label.
+    pub update: bool,
 }
 
 /// The row for `result`.
@@ -41,7 +54,84 @@ pub fn row(result: &SearchResult) -> Row {
         subtitle: result.subtitle.clone(),
         target: result.entrypoint.clone(),
         toggle: result.toggle,
+        group: group(
+            result.heading.as_deref(),
+            &result.mode,
+            &result.extension_title,
+        ),
+        alias: result.alias.clone(),
+        icon: icon_of(
+            &result.mode,
+            result.icon.as_deref(),
+            result.panel.as_deref(),
+            &result.subtitle,
+            &result.entrypoint,
+            &result.title,
+        ),
+        keep_tail: keeps_tail(&result.mode),
+        answer: result.mode == "answer",
+        update: result.mode == "extensions-behind",
     }
+}
+
+/// The rows of a list, each id once: a repeated id keeps its first row, the ranked one.
+pub fn one_per_id(rows: Vec<Row>) -> Vec<Row> {
+    let mut seen = std::collections::HashSet::new();
+    rows.into_iter()
+        .filter(|row| seen.insert(row.id.clone()))
+        .collect()
+}
+
+/// Whether a row of `mode` shows a path as its source, cut at the front.
+pub fn keeps_tail(mode: &str) -> bool {
+    matches!(mode, "file" | "file-setup" | "destination" | "exe")
+}
+
+/// The heading a row files under: one it brought with it, else its kind's, else whatever made
+/// it.
+pub fn group(heading: Option<&str>, mode: &str, extension_title: &str) -> String {
+    heading
+        .or_else(|| heading_of(mode))
+        .unwrap_or(extension_title)
+        .to_string()
+}
+
+/// The heading each kind of row files under (v0.4.8's `HEADINGS`).
+pub fn heading_of(mode: &str) -> Option<&'static str> {
+    Some(match mode {
+        "app" => "Applications",
+        "answer" => "Answer",
+        "conversation" => "Continue",
+        "past-conversation" => "Conversations",
+        "store-listing" => "Extension Store",
+        "sill-setting" => "Sill Settings",
+        "extensions-behind" => "Updates",
+        "terminal-profile" => "Terminals",
+        "note" => "Notes",
+        "reminder" | "reminder-shown" => "Reminders",
+        "view" | "no-view" => "Extensions",
+        "builtin" => "Sill",
+        "system" => "System Controls",
+        "setting" => "Windows Settings",
+        "file" | "file-setup" => "Files",
+        "folder" | "destination" => "Folders",
+        "window" => "Open Windows",
+        "url" => "Browser",
+        "browser-tab" => "Open Tabs",
+        "control" => "On Screen",
+        "font" => "Fonts",
+        "display-mode" => "Displays",
+        "websearch" => "Web Search",
+        "emoji" => "Emoji",
+        "audio-session" => "Playing Now",
+        "media" => "Media",
+        "exe" => "Command Line",
+        "workspace" => "Arrangements",
+        "process" => "Running",
+        "text" => "Text",
+        "clipboard" => "Clipboard History",
+        _ => return None,
+    })
 }
 
 /// What Enter does with a row, in the order v0.4.8's launcher tried them, the first that
@@ -332,14 +422,47 @@ mod tests {
         Row {
             id: id.to_string(),
             title: "t".to_string(),
-            matched: Vec::new(),
-            source: String::new(),
-            kind: String::new(),
             mode: mode.to_string(),
             subtitle: "2+2".to_string(),
             target: "4".to_string(),
-            toggle: None,
+            ..Row::default()
         }
+    }
+
+    #[test]
+    fn each_kind_has_a_heading_and_an_unknown_one_files_under_what_made_it() {
+        assert_eq!(group(None, "app", "Application"), "Applications");
+        assert_eq!(group(None, "browser-tab", "Edge"), "Open Tabs");
+        assert_eq!(group(None, "url", "History"), "Browser");
+        assert_eq!(group(None, "file-setup", "Files"), "Files");
+        assert_eq!(group(None, "extensions-behind", "Sill"), "Updates");
+        assert_eq!(group(None, "media", "Spotify"), "Media");
+        assert_eq!(
+            group(None, "a-mode-nobody-knew", "Raycast Notion"),
+            "Raycast Notion"
+        );
+        assert_eq!(
+            group(Some("Recents"), "app", "Application"),
+            "Recents",
+            "a heading the row brought is filed under rather than its kind's"
+        );
+    }
+
+    #[test]
+    fn a_repeated_id_keeps_its_first_row() {
+        let mut later = of("a", "file");
+        later.title = "later".to_string();
+        let kept = one_per_id(vec![of("a", "app"), of("b", "app"), later]);
+        assert_eq!(kept.len(), 2);
+        assert_eq!(kept[0].mode, "app");
+    }
+
+    #[test]
+    fn a_path_keeps_its_end_and_anything_else_its_start() {
+        for mode in ["file", "file-setup", "destination", "exe"] {
+            assert!(keeps_tail(mode), "{mode}");
+        }
+        assert!(!keeps_tail("app"));
     }
 
     #[test]

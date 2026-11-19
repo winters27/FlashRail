@@ -11,18 +11,21 @@ use std::sync::Arc;
 
 use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::{
-    div, prelude::*, px, uniform_list, Context, Entity, EntityInputHandler, FocusHandle, Focusable,
-    FontWeight, HighlightStyle, Hsla, KeystrokeEvent, ScrollStrategy, SharedString, StyledText,
-    Subscription, UniformListScrollHandle, Window,
+    div, img, point, prelude::*, px, AnyElement, BoxShadow, Context, Entity, EntityInputHandler,
+    FocusHandle, Focusable, FontWeight, HighlightStyle, Hsla, KeystrokeEvent, MouseButton,
+    MouseDownEvent, ObjectFit, ScrollEvent, SharedString, StyledText, Subscription, Window,
 };
 use sill_core::launcher::enter::Follow;
 use sill_core::launcher::keys::{self, KeyAction, KeyInput, KeyState, Outcome};
+use sill_core::launcher::list::{self, Line};
+use sill_core::launcher::marks::Icon;
 use sill_core::launcher::rows::{moved, Row};
 use sill_core::navigation::Move;
 
 use crate::shell::{Command, Sender};
 use crate::ui::brain::{Brain, KeyPrefs};
 use crate::ui::guard::{guard, polled};
+use crate::ui::icons::{Held, Icons};
 
 /// The search row's height, in logical pixels.
 pub const SEARCH_HEIGHT: f32 = 60.0;
@@ -52,6 +55,40 @@ pub const META_SIZE: f32 = 12.0;
 /// The tile a row's first letter is drawn on, and its corners.
 pub const TILE: f32 = 26.0;
 pub const TILE_RADIUS: f32 = 5.0;
+/// A lettered tile's letter, a mark's drawing on its tile, an emoji or glyph, and the equals
+/// sign of a calculator answer.
+pub const LETTER_SIZE: f32 = 12.0;
+pub const TILE_GLYPH: f32 = 16.0;
+pub const GLYPH_SIZE: f32 = 19.0;
+pub const EQUALS_SIZE: f32 = 16.0;
+/// A heading's room below its words.
+pub const HEADING_BELOW: f32 = 8.0;
+/// The gap between the parts of a row's title line.
+pub const TITLE_GAP: f32 = 8.0;
+/// An alias chip: its text, its inset and its corners.
+pub const CHIP_SIZE: f32 = 10.0;
+pub const CHIP_INSET_X: f32 = 4.0;
+pub const CHIP_INSET_Y: f32 = 1.0;
+/// A switch, its knob, and the knob's inset.
+pub const SWITCH_WIDTH: f32 = 26.0;
+pub const SWITCH_HEIGHT: f32 = 15.0;
+pub const KNOB: f32 = 11.0;
+pub const KNOB_INSET: f32 = 2.0;
+/// A keycap: its least width, its height, its inset, its text, and its gap from a kind label.
+pub const CAP_WIDTH: f32 = 18.0;
+pub const CAP_HEIGHT: f32 = 18.0;
+pub const CAP_INSET: f32 = 5.0;
+pub const CAP_SIZE: f32 = 11.0;
+pub const CAP_GAP: f32 = 8.0;
+/// The update row's dot, and its gap from the label.
+pub const DOT: f32 = 7.0;
+pub const DOT_GAP: f32 = 8.0;
+/// The scrollbar: its track's width, and the thumb inside it.
+pub const SCROLLBAR: f32 = 10.0;
+pub const THUMB: f32 = 6.0;
+/// What one line of a wheel's turn scrolls: a notch is three lines, a hundred pixels, as the
+/// browser scrolled.
+pub const WHEEL_LINE: f32 = 100.0 / 3.0;
 /// The words when nothing was found.
 pub const EMPTY_HEADLINE_SIZE: f32 = 13.0;
 pub const EMPTY_GAP: f32 = 8.0;
@@ -63,6 +100,29 @@ pub const WINDOW_RADIUS: f32 = 8.0;
 /// The colours the launcher draws in, from the theme.
 #[derive(Clone, Copy, Debug)]
 pub struct RowColours {
+    /// Whether these are the light theme's.
+    pub light: bool,
+    /// A row under the pointer.
+    pub hover: Hsla,
+    /// The selected row's lit top edge.
+    pub catch: Hsla,
+    /// A tile's lit and shaded edges.
+    pub bevel_lit: Hsla,
+    pub bevel_shade: Hsla,
+    /// The accent itself: an on switch, the update row's dot.
+    pub accent: Hsla,
+    /// An alias chip's text, and its fill (also a switch's track and a keycap's ground).
+    pub accent_bright: Hsla,
+    pub chip: Hsla,
+    /// An on switch's knob.
+    pub knob_on: Hsla,
+    /// The scrollbar's thumb.
+    pub thumb: Hsla,
+    /// A keycap's face, its lit top, its shaded foot and the shadow it casts.
+    pub keycap: Hsla,
+    pub keycap_lit: Hsla,
+    pub keycap_shade: Hsla,
+    pub keycap_drop: Hsla,
     /// The window's surface, laid over the backdrop.
     pub fill: Hsla,
     /// The text typed, and a row's title.
@@ -117,7 +177,14 @@ pub struct LauncherView {
     /// How a keystroke is read: through Windows' keyboard state in the app, from GPUI's own
     /// fields on its test platform.
     read_key: fn(&KeystrokeEvent) -> KeyInput,
-    scroll: UniformListScrollHandle,
+    /// The rows as the list draws them, under their headings.
+    lines: Vec<Line>,
+    /// How far the list is scrolled, and how tall it was last drawn.
+    scroll_top: f32,
+    viewport: f32,
+    /// The pointer chose the selection, so it is not scrolled into view.
+    pointer_selected: bool,
+    icons: Icons,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -153,7 +220,11 @@ impl LauncherView {
             open_when_shown: None,
             keys: KeyPrefs::default(),
             read_key: key_input,
-            scroll: UniformListScrollHandle::new(),
+            lines: Vec::new(),
+            scroll_top: 0.0,
+            viewport: 0.0,
+            pointer_selected: false,
+            icons: Icons::default(),
             _subscriptions: vec![changed],
         };
         view.read_keys(cx);
@@ -206,6 +277,74 @@ impl LauncherView {
     /// The rows on screen, and which is selected.
     pub fn rows(&self) -> (&[Row], usize) {
         (&self.rows, self.selected)
+    }
+
+    /// The rows as the list draws them, under their headings.
+    pub fn lines(&self) -> &[Line] {
+        &self.lines
+    }
+
+    /// How far the list is scrolled, and how tall it was last drawn.
+    pub fn scroll(&self) -> (f32, f32) {
+        (self.scroll_top, self.viewport)
+    }
+
+    /// The file icons answered so far.
+    pub fn icons(&self) -> &Icons {
+        &self.icons
+    }
+
+    /// Brings the selected row into view, unless the pointer chose it.
+    fn reveal(&mut self) {
+        if self.pointer_selected || self.viewport <= 0.0 {
+            return;
+        }
+        self.scroll_top =
+            list::scroll_for(&self.lines, self.selected, self.scroll_top, self.viewport);
+    }
+
+    /// A press on the row at `index`: one selects it, a second opens it.
+    fn pointed(&mut self, index: usize, clicks: usize, cx: &mut Context<Self>) {
+        if index >= self.rows.len() {
+            return;
+        }
+        if clicks >= 2 {
+            self.selected = index;
+            self.pointer_selected = true;
+            cx.notify();
+            self.open_selected(cx);
+        } else if index != self.selected {
+            self.selected = index;
+            self.pointer_selected = true;
+            cx.notify();
+        }
+    }
+
+    /// The wheel turned over the list.
+    fn wheeled(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
+        let delta = f32::from(event.delta.pixel_delta(px(WHEEL_LINE)).y);
+        let to = list::wheeled(&self.lines, self.scroll_top, -delta, self.viewport);
+        if to != self.scroll_top {
+            self.scroll_top = to;
+            cx.notify();
+        }
+    }
+
+    /// Asks the brain for the icon of `path`, once, and draws again when it answers.
+    fn ask_icon(&mut self, path: String, cx: &mut Context<Self>) {
+        self.icons.asking(&path);
+        let answer = self.brain.icon(path.clone());
+        cx.spawn(async move |view, cx| {
+            polled("an icon's answer", async move {
+                let icon = answer.await;
+                let _ = view.update(cx, |view, cx| {
+                    view.icons.answered(path, icon);
+                    cx.notify();
+                });
+            })
+            .await
+        })
+        .detach();
     }
 
     /// Reads keystrokes with `reader` from now on.
@@ -285,11 +424,14 @@ impl LauncherView {
         } else {
             0
         };
+        self.lines = list::lines(&rows);
         self.rows = rows;
+        self.icons.retry_failures();
         if !same_query {
-            self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+            self.scroll_top = 0.0;
         }
         self.showing = query;
+        self.reveal();
         cx.notify();
         if self.open_when_shown.take() == Some(id) {
             self.open_selected(cx);
@@ -359,19 +501,29 @@ impl LauncherView {
             KeyAction::Move(Move::Open) => self.open_selected(cx),
             KeyAction::Move(Move::Back) => self.send.send(Command::Hide),
             KeyAction::Move(movement) => {
-                self.selected = moved(
-                    self.selected,
-                    self.rows.len(),
-                    self.keys.page.max(1),
-                    movement,
-                );
-                self.scroll
-                    .scroll_to_item(self.selected, ScrollStrategy::Nearest);
+                self.selected = match movement {
+                    Move::SectionNext if !self.rows.is_empty() => {
+                        list::section_next(&self.lines, self.selected)
+                    }
+                    Move::SectionPrevious if !self.rows.is_empty() => {
+                        list::section_previous(&self.lines, self.selected)
+                    }
+                    _ => moved(
+                        self.selected,
+                        self.rows.len(),
+                        self.keys.page.max(1),
+                        movement,
+                    ),
+                };
+                self.pointer_selected = false;
+                self.reveal();
                 cx.notify();
             }
             KeyAction::Jump(at) => {
                 if at < self.rows.len() {
                     self.selected = at;
+                    self.pointer_selected = false;
+                    self.reveal();
                     cx.notify();
                     self.open_selected(cx);
                 }
@@ -522,94 +674,388 @@ fn highlighted(title: &str, matched: &[usize], colour: Hsla) -> StyledText {
     StyledText::new(SharedString::from(title.to_string())).with_highlights(highlights)
 }
 
-/// One row of the list.
-fn row(row: &Row, selected: bool, colours: RowColours) -> impl IntoElement {
-    let letter: String = row
-        .title
-        .trim()
-        .chars()
-        .next()
-        .map(|c| c.to_uppercase().collect())
-        .unwrap_or_else(|| "?".to_string());
+/// An inset edge one pixel wide, offset by `x` and `y`: a lit or shaded edge of a tile, a row's
+/// lit top, a keycap's top and foot.
+fn edge(colour: Hsla, x: f32, y: f32) -> BoxShadow {
+    BoxShadow {
+        color: colour,
+        offset: point(px(x), px(y)),
+        blur_radius: px(0.),
+        spread_radius: px(0.),
+        inset: true,
+    }
+}
+
+/// A tile's bevel: lit along its top and left, shaded along its bottom and right.
+fn bevel(colours: RowColours) -> Vec<BoxShadow> {
+    vec![
+        edge(colours.bevel_lit, 1., 1.),
+        edge(colours.bevel_shade, -1., -1.),
+    ]
+}
+
+/// A keycap reading `text`.
+pub fn keycap(text: impl Into<SharedString>, colours: RowColours) -> gpui_kit::Div {
     div()
-        .w_full()
-        .h(px(ROW_HEIGHT))
-        .px(px(ROW_INSET))
+        .flex_none()
+        .min_w(px(CAP_WIDTH))
+        .h(px(CAP_HEIGHT))
+        .px(px(CAP_INSET))
         .flex()
         .items_center()
-        .gap(px(ROW_GAP))
-        .rounded(px(ROW_RADIUS))
-        .when(selected, |this| this.bg(colours.selected))
+        .justify_center()
+        .rounded(px(TILE_RADIUS))
+        .bg(colours.keycap)
+        .shadow(vec![
+            edge(colours.keycap_lit, 0., 1.),
+            edge(colours.keycap_shade, 0., -1.),
+            BoxShadow {
+                color: colours.keycap_drop,
+                offset: point(px(0.), px(1.)),
+                blur_radius: px(2.),
+                spread_radius: px(0.),
+                inset: false,
+            },
+        ])
+        .text_size(px(CAP_SIZE))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(colours.tile_text)
+        .whitespace_nowrap()
+        .child(text.into())
+}
+
+/// A lettered tile.
+fn lettered(letter: &str, colours: RowColours) -> gpui_kit::Div {
+    div()
+        .size_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(TILE_RADIUS))
+        .bg(colours.tile)
+        .shadow(bevel(colours))
+        .text_size(px(LETTER_SIZE))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(colours.tile_text)
+        .child(letter.to_string())
+}
+
+/// A character drawn as the icon: an emoji, or a glyph the row carries.
+fn character(text: &str, colours: RowColours) -> gpui_kit::Div {
+    div()
+        .size_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(GLYPH_SIZE))
+        .line_height(px(GLYPH_SIZE))
+        .text_color(colours.text)
+        .child(text.to_string())
+}
+
+/// A switch, on or off.
+fn switch(on: bool, colours: RowColours) -> gpui_kit::Div {
+    div()
+        .flex_none()
+        .relative()
+        .w(px(SWITCH_WIDTH))
+        .h(px(SWITCH_HEIGHT))
+        .rounded_full()
+        .bg(if on { colours.accent } else { colours.chip })
+        .when(!on, |this| {
+            this.shadow(vec![BoxShadow {
+                color: colours.hairline,
+                offset: point(px(0.), px(0.)),
+                blur_radius: px(0.),
+                spread_radius: px(1.),
+                inset: true,
+            }])
+        })
         .child(
             div()
-                .size(px(TILE))
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(TILE_RADIUS))
-                .bg(colours.tile)
-                .text_size(px(META_SIZE))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(colours.tile_text)
-                .child(letter),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .items_baseline()
-                .gap(px(8.0))
-                .overflow_hidden()
-                .child(
-                    div()
-                        .flex_shrink(1.)
-                        .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .text_size(px(TITLE_SIZE))
-                        .line_height(px(TITLE_LINE))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(colours.text)
-                        .child(highlighted(&row.title, &row.matched, colours.matched)),
-                )
-                .when(!row.source.is_empty(), |this| {
-                    this.child(
-                        // It gives up its room six times faster than the title.
-                        div()
-                            .flex_shrink(6.)
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .text_size(px(META_SIZE))
-                            .text_color(colours.meta)
-                            .child(row.source.clone()),
-                    )
+                .absolute()
+                .top(px(KNOB_INSET))
+                .left(px(if on {
+                    SWITCH_WIDTH - KNOB - KNOB_INSET
+                } else {
+                    KNOB_INSET
+                }))
+                .size(px(KNOB))
+                .rounded_full()
+                .bg(if on {
+                    colours.knob_on
+                } else {
+                    colours.tile_text
                 }),
-        )
-        .child(
-            div()
-                .flex_none()
-                .pl(px(ROW_GAP))
-                .whitespace_nowrap()
-                .text_size(px(META_SIZE))
-                .text_color(colours.meta)
-                .child(row.kind.clone()),
         )
 }
 
-impl Render for LauncherView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        guard("the launcher's render", || self.draw(cx))
+impl LauncherView {
+    /// The icon slot of the row at `index`, asking for a file's icon the first time it is drawn.
+    fn icon_slot(&mut self, index: usize, cx: &mut Context<Self>) -> gpui_kit::Div {
+        let colours = self.colours;
+        let slot = div()
+            .size(px(TILE))
+            .flex_none()
+            .rounded(px(TILE_RADIUS))
+            .overflow_hidden();
+        match self.rows[index].icon.clone() {
+            Icon::Emoji(text) | Icon::Glyph(text) => slot.child(character(&text, colours)),
+            Icon::Swatch { r, g, b, a } => {
+                let mut fill: Hsla =
+                    gpui_kit::rgb(((r as u32) << 16) | ((g as u32) << 8) | b as u32).into();
+                fill.a = a as f32 / 255.0;
+                slot.bg(fill).shadow(vec![BoxShadow {
+                    color: colours.hairline,
+                    offset: point(px(0.), px(0.)),
+                    blur_radius: px(0.),
+                    spread_radius: px(1.),
+                    inset: true,
+                }])
+            }
+            Icon::Equals => slot.child(
+                div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(EQUALS_SIZE))
+                    .text_color(colours.meta)
+                    .child("="),
+            ),
+            Icon::Tile(name) => {
+                let mark = self.icons.tables.mark(&name);
+                let drawing = (!mark.path.is_empty()).then(|| {
+                    self.icons
+                        .mark(mark.path, TILE_GLYPH as u32, (255, 255, 255, 1.0))
+                });
+                slot.child(
+                    div()
+                        .size_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(TILE_RADIUS))
+                        .bg(crate::ui::theme::tile_hue(mark.hue, colours.light))
+                        .shadow(bevel(colours))
+                        .when_some(drawing, |this, drawing| {
+                            this.child(img(drawing).size(px(TILE_GLYPH)))
+                        }),
+                )
+            }
+            Icon::File { path, letter } => match self.icons.held(&path) {
+                Held::Answered(Some(image)) => {
+                    slot.child(img(image).size_full().object_fit(ObjectFit::Contain))
+                }
+                Held::Answered(None) | Held::Failed => slot.child(lettered(&letter, colours)),
+                Held::Asking => slot,
+                Held::Unknown => {
+                    self.ask_icon(path, cx);
+                    slot
+                }
+            },
+            Icon::Letter(letter) => slot.child(lettered(&letter, colours)),
+        }
     }
+
+    /// The row at `index`.
+    fn row_element(&mut self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+        let colours = self.colours;
+        let selected = index == self.selected;
+        let numeric = self.keys.numeric && index < 9;
+        let icon = self.icon_slot(index, cx);
+        let row = &self.rows[index];
+        let title = div()
+            .flex_shrink(1.)
+            .min_w_0()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis()
+            .text_size(px(if row.answer { QUERY_SIZE } else { TITLE_SIZE }))
+            .line_height(px(TITLE_LINE))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(colours.text)
+            .child(highlighted(&row.title, &row.matched, colours.matched));
+        let alias = row.alias.clone().map(|alias| {
+            div()
+                .flex_none()
+                .self_center()
+                .px(px(CHIP_INSET_X))
+                .py(px(CHIP_INSET_Y))
+                .rounded(px(TILE_RADIUS))
+                .bg(colours.chip)
+                .text_size(px(CHIP_SIZE))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(colours.accent_bright)
+                .whitespace_nowrap()
+                .child(alias)
+        });
+        let source = (!row.source.is_empty()).then(|| {
+            // It gives up its room six times faster than the title.
+            let text = div()
+                .flex_shrink(6.)
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_size(px(META_SIZE))
+                .text_color(colours.meta)
+                .child(row.source.clone());
+            if row.keep_tail {
+                text.text_ellipsis_start()
+            } else {
+                text.text_ellipsis()
+            }
+        });
+        let right = match row.toggle {
+            Some(on) => switch(on, colours),
+            None => div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .whitespace_nowrap()
+                .text_size(px(META_SIZE))
+                .text_color(colours.meta)
+                .when(row.update, |this| {
+                    this.child(
+                        div()
+                            .size(px(DOT))
+                            .mr(px(DOT_GAP))
+                            .rounded_full()
+                            .bg(colours.accent),
+                    )
+                })
+                .child(row.kind.clone()),
+        };
+        div()
+            .size_full()
+            .px(px(ROW_INSET))
+            .flex()
+            .items_center()
+            .gap(px(ROW_GAP))
+            .rounded(px(ROW_RADIUS))
+            .when(selected, |this| {
+                this.bg(colours.selected)
+                    .shadow(vec![edge(colours.catch, 0., 1.)])
+            })
+            .when(!selected, |this| {
+                this.hover(|style| style.bg(colours.hover))
+            })
+            .when(row.update, |this| {
+                this.border_b_1().border_color(colours.hairline)
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |view, event: &MouseDownEvent, _, cx| {
+                    guard("a press on a row", || {
+                        view.pointed(index, event.click_count, cx)
+                    })
+                }),
+            )
+            .child(icon)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_baseline()
+                    .gap(px(TITLE_GAP))
+                    .overflow_hidden()
+                    .child(title)
+                    .children(alias)
+                    .children(source),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .child(right)
+                    .when(numeric, |this| {
+                        this.child(keycap(format!("Ctrl {}", index + 1), colours).ml(px(CAP_GAP)))
+                    }),
+            )
+            .into_any_element()
+    }
+
+    /// The line at `at`: a heading, or a row.
+    fn line_element(&mut self, at: usize, cx: &mut Context<Self>) -> AnyElement {
+        match self.lines[at].clone() {
+            Line::Heading(label) => div()
+                .size_full()
+                .flex()
+                .items_end()
+                .px(px(ROW_INSET))
+                .pb(px(HEADING_BELOW))
+                .text_size(px(META_SIZE))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(self.colours.meta)
+                .child(label)
+                .into_any_element(),
+            Line::Row(index) => self.row_element(index, cx),
+        }
+    }
+
+    /// The list's lines in view, each where the scroll puts it, and the scrollbar's thumb.
+    fn list(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let (tops, content) = list::tops(&self.lines);
+        let range = list::visible(&self.lines, self.scroll_top, self.viewport);
+        let mut drawn = Vec::with_capacity(range.len() + 1);
+        for at in range {
+            let top = tops[at] - self.scroll_top;
+            let tall = list::height(&self.lines, at);
+            let line = self.line_element(at, cx);
+            drawn.push(
+                div()
+                    .absolute()
+                    .top(px(top))
+                    .left(px(LIST_INSET))
+                    .right(px(LIST_INSET))
+                    .h(px(tall))
+                    .child(line)
+                    .into_any_element(),
+            );
+        }
+        if content > self.viewport && self.viewport > 0.0 {
+            let tall = (self.viewport * self.viewport / content).max(CAP_HEIGHT);
+            let travel = self.viewport - tall;
+            let at = travel * self.scroll_top / (content - self.viewport);
+            drawn.push(
+                div()
+                    .absolute()
+                    .top(px(at))
+                    .right(px((SCROLLBAR - THUMB) / 2.0))
+                    .w(px(THUMB))
+                    .h(px(tall))
+                    .rounded_full()
+                    .bg(self.colours.thumb)
+                    .into_any_element(),
+            );
+        }
+        drawn
+    }
+}
+
+impl Render for LauncherView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        guard("the launcher's render", || self.draw(window, cx))
+    }
+}
+
+/// The list's height in a window of `height`: what the search row and the line under it leave.
+pub fn list_height(height: f32) -> f32 {
+    (height - SEARCH_HEIGHT - 1.0).max(0.0)
 }
 
 impl LauncherView {
     /// The launcher's frame: the search row, the line under it, and the list or its empty state.
-    fn draw(&mut self, cx: &mut Context<Self>) -> gpui_kit::Div {
+    fn draw(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui_kit::Div {
+        let viewport = list_height(f32::from(window.viewport_size().height));
+        if viewport != self.viewport {
+            self.viewport = viewport;
+            self.scroll_top = list::wheeled(&self.lines, self.scroll_top, 0.0, viewport);
+            self.reveal();
+        }
+        let lines = self.list(cx);
         let colours = self.colours;
         let nothing = self.rows.is_empty() && self.answering.is_none();
         let (headline, hint) = sill_core::launcher::rows::nothing_found(&self.showing);
@@ -651,7 +1097,11 @@ impl LauncherView {
                 div()
                     .flex_1()
                     .min_h_0()
-                    .p(px(LIST_INSET))
+                    .relative()
+                    .overflow_hidden()
+                    .on_scroll(cx.listener(|view, event: &ScrollEvent, _, cx| {
+                        guard("the list's wheel", || view.wheeled(event, cx))
+                    }))
                     .when(nothing, |this| {
                         this.child(
                             div()
@@ -677,29 +1127,7 @@ impl LauncherView {
                                 ),
                         )
                     })
-                    .when(!nothing, |this| {
-                        this.child(
-                            uniform_list(
-                                "sill-results",
-                                self.rows.len(),
-                                cx.processor(move |view, range: Range<usize>, _, _| {
-                                    guard("the launcher's rows", || {
-                                        range
-                                            .map(|at| {
-                                                row(
-                                                    &view.rows[at],
-                                                    at == view.selected,
-                                                    view.colours,
-                                                )
-                                            })
-                                            .collect::<Vec<_>>()
-                                    })
-                                }),
-                            )
-                            .size_full()
-                            .track_scroll(&self.scroll),
-                        )
-                    }),
+                    .when(!nothing, |this| this.children(lines)),
             )
     }
 }

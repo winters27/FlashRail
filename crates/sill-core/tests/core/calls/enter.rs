@@ -9,13 +9,10 @@ fn row(id: &str, mode: &str, title: &str, subtitle: &str) -> Row {
     Row {
         id: id.to_string(),
         title: title.to_string(),
-        matched: Vec::new(),
-        source: String::new(),
-        kind: String::new(),
         mode: mode.to_string(),
         subtitle: subtitle.to_string(),
         target: title.to_string(),
-        toggle: None,
+        ..Row::default()
     }
 }
 

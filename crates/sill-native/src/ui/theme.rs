@@ -85,7 +85,10 @@ pub fn window_fill(light: bool) -> Hsla {
 /// The launcher's colours for `theme`.
 pub fn row_colours(theme: sill_core::preferences::Theme) -> RowColours {
     let light = is_light(theme);
+    let black = |alpha| hsla(0., 0., 0., alpha);
+    let white = |alpha| hsla(0., 0., 1., alpha);
     RowColours {
+        light,
         fill: window_fill(light),
         text: text(light),
         lead: text_muted(light),
@@ -95,7 +98,55 @@ pub fn row_colours(theme: sill_core::preferences::Theme) -> RowColours {
         meta: text_muted(light),
         tile: tile_fill(light),
         tile_text: text_secondary(light),
+        hover: ink(light, 0.04),
+        catch: white(0.06),
+        bevel_lit: white(if light { 0.8 } else { 0.1 }),
+        bevel_shade: black(if light { 0.07 } else { 0.18 }),
+        accent: accent(light, 1.0),
+        accent_bright: accent_bright(light),
+        chip: ink(light, 0.07),
+        knob_on: core_background(light),
+        thumb: ink(light, 0.16),
+        // v0.4.8's keycap is a radial gradient, lit at its foot; its face is drawn here as the
+        // colour the gradient settles on across the cap.
+        keycap: gpui_kit::rgb(if light { 0xd9dade } else { 0x17181a }).into(),
+        keycap_lit: white(if light { 0.9 } else { 0.12 }),
+        keycap_shade: black(if light { 0.12 } else { 0.35 }),
+        keycap_drop: black(if light { 0.12 } else { 0.45 }),
     }
+}
+
+/// The brightest step of the accent: an alias chip's text.
+pub fn accent_bright(light: bool) -> Hsla {
+    gpui_kit::rgb(if light { 0x395660 } else { 0xc8e0e8 }).into()
+}
+
+/// The theme's deepest surface: a switch's knob when it is on.
+pub fn core_background(light: bool) -> Hsla {
+    gpui_kit::rgb(if light { 0xc9cacd } else { 0x0c0c0d }).into()
+}
+
+/// A mark's tile in `hue`: one fixed lightness and a tenth of chroma, a step lighter on the
+/// light theme (`--tile-<hue>`).
+pub fn tile_hue(hue: sill_core::launcher::marks::Hue, light: bool) -> Hsla {
+    use sill_core::launcher::marks::Hue;
+    let (dark, lit) = match hue {
+        Hue::Red => (0xa45953, 0xbb6d67),
+        Hue::Orange => (0x9e6033, 0xb47548),
+        Hue::Amber => (0x906a21, 0xa67f38),
+        Hue::Olive => (0x70782c, 0x848d42),
+        Hue::Green => (0x49814c, 0x5e9660),
+        Hue::Teal => (0x28836e, 0x339a83),
+        Hue::Cyan => (0x267e90, 0x2695ac),
+        Hue::Blue => (0x4773ab, 0x5c88c1),
+        Hue::Indigo => (0x646bab, 0x7880c2),
+        Hue::Violet => (0x7b63a3, 0x8f78ba),
+        Hue::Magenta => (0x955a89, 0xab6e9e),
+        Hue::Rose => (0x9f5774, 0xb56c89),
+        Hue::Brown => (0x816249, 0x99795f),
+        Hue::Slate => (0x677380, 0x7b8895),
+    };
+    gpui_kit::rgb(if light { lit } else { dark }).into()
 }
 
 /// Writes `theme` into GPUI's theme, Satoshi as the face when it loaded.
