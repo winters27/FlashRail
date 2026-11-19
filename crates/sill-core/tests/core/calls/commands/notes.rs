@@ -6,7 +6,7 @@ use sill_core::core::Core;
 use crate::support::core_in;
 
 /// A core whose preferences have notes switched on or off, written before it is built.
-fn with_notes(on: bool) -> (tempfile::TempDir, &'static Core) {
+fn with_notes(on: bool) -> (crate::support::DataDir, &'static Core) {
     let temp = crate::support::data_dir();
     std::fs::write(
         temp.path().join("preferences.json"),

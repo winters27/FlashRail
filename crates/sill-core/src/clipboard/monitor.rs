@@ -289,6 +289,19 @@ impl Clipboard {
         }
     }
 
+    /// Lets go of the history's file, unless something still holds the store, which the end
+    /// of the process then lets go of. The end of a shutdown, which must not wait on a writer
+    /// it could not stop.
+    pub fn close(&self) {
+        match self.store.try_lock() {
+            Ok(mut store) => store.close(),
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner().close(),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                crate::say!("the clipboard history was in use at the shutdown and stays open");
+            }
+        }
+    }
+
     /// The history in a data folder, created there on the first run.
     pub fn open(data_dir: &std::path::Path) -> Option<Self> {
         let path = data_dir.join("clipboard.db");

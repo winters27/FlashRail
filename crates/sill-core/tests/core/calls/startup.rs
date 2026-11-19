@@ -21,7 +21,7 @@ fn until(what: &str, mut done: impl FnMut() -> bool) {
     }
 }
 
-fn started_on(prefs: &str) -> (tempfile::TempDir, Built) {
+fn started_on(prefs: &str) -> (crate::support::DataDir, Built) {
     let temp = crate::support::data_dir();
     std::fs::write(temp.path().join("preferences.json"), prefs).expect("the preferences");
     let built = core_in(temp.path());

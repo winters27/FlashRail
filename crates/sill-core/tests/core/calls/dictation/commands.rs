@@ -31,7 +31,7 @@ fn quiet() -> DictationSettings {
 }
 
 /// A core whose presenter draws the panel, set quiet.
-fn quietly() -> (tempfile::TempDir, Built) {
+fn quietly() -> (crate::support::DataDir, Built) {
     let temp = crate::support::data_dir();
     let built = core_in(temp.path());
     built.shell.draws(Window::Dictation);

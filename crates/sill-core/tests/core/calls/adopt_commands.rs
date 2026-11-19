@@ -21,7 +21,7 @@ pub fn counts_words() -> CommandRecord {
 }
 
 /// A data folder whose preferences configure one MCP server with one file action.
-pub fn with_a_server() -> tempfile::TempDir {
+pub fn with_a_server() -> crate::support::DataDir {
     let temp = crate::support::data_dir();
     std::fs::write(
         temp.path().join("preferences.json"),

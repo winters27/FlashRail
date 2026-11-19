@@ -42,6 +42,10 @@ pub fn core_with(data: &Path, install: Install, startup: FakeStartup) -> Built {
         platform.clone(),
     )
     .expect("a core builds on the fakes");
+    BUILT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push((data.to_path_buf(), core));
     Built {
         core,
         shell,
@@ -82,15 +86,80 @@ impl Drop for Presenting {
     }
 }
 
-/// A data folder of its own for one core, under the target folder.
+/// A case's data folder: when the case ends, every core built in it is shut down, which lets
+/// go of the databases it holds open, and the folder is removed. A folder that cannot be
+/// removed fails the case that made it, naming what is left in it.
+pub struct DataDir(Option<tempfile::TempDir>);
+
+impl DataDir {
+    pub fn path(&self) -> &Path {
+        self.0
+            .as_ref()
+            .expect("the folder until the case ends")
+            .path()
+    }
+}
+
+impl Drop for DataDir {
+    fn drop(&mut self) {
+        let Some(dir) = self.0.take() else {
+            return;
+        };
+        let path = dir.path().to_path_buf();
+        for core in built_in(&path) {
+            core.shutdown();
+        }
+        if let Err(why) = dir.close() {
+            let left: Vec<String> = walkdir(&path)
+                .into_iter()
+                .map(|file| file.display().to_string())
+                .collect();
+            if !std::thread::panicking() {
+                panic!(
+                    "the case left its data folder {}: {why}; in it: {left:?}",
+                    path.display()
+                );
+            }
+        }
+    }
+}
+
+/// Every file under `path`.
+fn walkdir(path: &Path) -> Vec<std::path::PathBuf> {
+    let mut files = Vec::new();
+    let mut folders = vec![path.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                folders.push(entry.path());
+            } else {
+                files.push(entry.path());
+            }
+        }
+    }
+    files
+}
+
+/// The cores built so far whose data folder is not yet removed, with their folders.
+static BUILT: std::sync::Mutex<Vec<(std::path::PathBuf, &'static Core)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Takes out the cores built in `folder` or under it.
+fn built_in(folder: &Path) -> Vec<&'static Core> {
+    let mut built = BUILT.lock().unwrap_or_else(|e| e.into_inner());
+    let (inside, others): (Vec<_>, Vec<_>) = built
+        .drain(..)
+        .partition(|(data, _)| data.starts_with(folder));
+    *built = others;
+    inside.into_iter().map(|(_, core)| core).collect()
+}
+
+/// A data folder of its own for one case, under the target folder.
 ///
-/// Not the system's temporary folder: a core lives as long as the test binary,
-/// and the clipboard history it opens holds its store open until the process
-/// ends, so the folder cannot be removed when the case ends. Under `target`
-/// they go with it, and each run first removes the folders earlier runs left,
-/// passing over any touched in the last ten minutes, which another run may
-/// still have open.
-pub fn data_dir() -> tempfile::TempDir {
+/// Under `target` so a run that is killed leaves its folders with the build
+/// output; each run first removes the folders earlier runs left, passing over
+/// any touched in the last ten minutes, which another run may still have open.
+pub fn data_dir() -> DataDir {
     static SWEPT: std::sync::Once = std::sync::Once::new();
     let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("core-data");
     SWEPT.call_once(|| {
@@ -110,10 +179,12 @@ pub fn data_dir() -> tempfile::TempDir {
         }
     });
     std::fs::create_dir_all(&root).expect("the data folders' parent");
-    tempfile::Builder::new()
-        .prefix("core-")
-        .tempdir_in(&root)
-        .expect("a data folder")
+    DataDir(Some(
+        tempfile::Builder::new()
+            .prefix("core-")
+            .tempdir_in(&root)
+            .expect("a data folder"),
+    ))
 }
 
 /// A name no other case or run uses, for a named kernel object.

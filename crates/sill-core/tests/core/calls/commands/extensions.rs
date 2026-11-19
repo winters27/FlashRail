@@ -8,7 +8,7 @@ use sill_core::presenter::{Call, DialogAnswer, DialogRequest};
 use crate::support::{core_in, Built, EndsHost};
 
 /// A core whose preferences name no hotkey, so starting it arms nothing.
-fn quiet_core(temp: &tempfile::TempDir) -> Built {
+fn quiet_core(temp: &crate::support::DataDir) -> Built {
     std::fs::write(
         temp.path().join("preferences.json"),
         r#"{ "hotkey": { "summon": "", "switcher": "", "capture": "", "captureScreen": "" } }"#,

@@ -6,7 +6,7 @@ use sill_core::object::{Object, ObjectKind};
 use crate::support::{core_in, Built};
 
 /// A data folder holding one conversation of one question and one answer.
-fn with_one_conversation() -> tempfile::TempDir {
+fn with_one_conversation() -> crate::support::DataDir {
     let temp = crate::support::data_dir();
     std::fs::write(
         temp.path().join("conversations.json"),

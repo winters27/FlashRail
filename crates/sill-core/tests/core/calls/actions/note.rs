@@ -7,7 +7,7 @@ use sill_core::presenter::{Call, Window};
 use crate::support::{core_in, Built};
 
 /// A core whose preferences have notes switched on.
-fn with_notes(temp: &tempfile::TempDir) -> Built {
+fn with_notes(temp: &crate::support::DataDir) -> Built {
     std::fs::write(
         temp.path().join("preferences.json"),
         r#"{ "general": { "notes": true } }"#,

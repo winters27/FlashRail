@@ -7,7 +7,7 @@ use sill_core::presenter::{Call, Window};
 use crate::support::{core_in, Built};
 
 /// A core whose presenter draws the overlay, over a 4 by 2 screen starting left of the primary.
-fn drawn() -> (tempfile::TempDir, Built) {
+fn drawn() -> (crate::support::DataDir, Built) {
     let temp = crate::support::data_dir();
     let built = core_in(temp.path());
     built.shell.draws(Window::Capture);

@@ -13,7 +13,7 @@ use sill_core::presenter::{Call, Dismiss, LauncherSize, Look, Summon, Window};
 
 use crate::support::{core_in, Built};
 
-fn built() -> (tempfile::TempDir, Built) {
+fn built() -> (crate::support::DataDir, Built) {
     let temp = crate::support::data_dir();
     let built = core_in(temp.path());
     (temp, built)

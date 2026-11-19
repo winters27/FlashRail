@@ -64,7 +64,7 @@ fn answering(times: usize, answer: String) -> (u16, std::thread::JoinHandle<Vec<
 }
 
 /// A data folder whose preferences choose the model served at `port`.
-fn set_up(port: u16) -> tempfile::TempDir {
+fn set_up(port: u16) -> crate::support::DataDir {
     let temp = crate::support::data_dir();
     std::fs::write(
         temp.path().join("preferences.json"),
@@ -77,7 +77,7 @@ fn set_up(port: u16) -> tempfile::TempDir {
 }
 
 /// A core that has asked "hello" once and been answered "bonjour".
-fn talked() -> (tempfile::TempDir, &'static Core) {
+fn talked() -> (crate::support::DataDir, &'static Core) {
     let (port, serving) = answering(1, BONJOUR.to_string());
     let temp = set_up(port);
     let core = core_in(temp.path()).core;

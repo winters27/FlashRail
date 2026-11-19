@@ -123,7 +123,7 @@ fn system_state() {
 }
 
 /// A data folder whose preferences ask for no Windows Hello prompt and name no hotkey.
-fn without_hello() -> tempfile::TempDir {
+fn without_hello() -> crate::support::DataDir {
     let temp = crate::support::data_dir();
     std::fs::write(
         temp.path().join("preferences.json"),

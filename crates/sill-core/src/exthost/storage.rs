@@ -38,6 +38,28 @@ impl Storage {
         Self::from_connection(Connection::open(path)?)
     }
 
+    /// Lets go of the store's file, its log folded in: anything asked of it afterwards fails.
+    /// The end of a shutdown, which must not wait on a writer it could not stop: a store
+    /// still in use stays open for the end of the process to let go of.
+    pub fn close(&self) {
+        let mut held = match self.connection.try_lock() {
+            Ok(held) => held,
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                crate::say!("extension storage was in use at the shutdown and stays open");
+                return;
+            }
+        };
+        let Ok(closed) = Connection::open_in_memory() else {
+            return;
+        };
+        let open = std::mem::replace(&mut *held, closed);
+        drop(held);
+        if let Err((_, why)) = open.close() {
+            crate::say!("extension storage did not close cleanly: {why}");
+        }
+    }
+
     /// A store that exists only for the length of a test.
     pub fn memory() -> rusqlite::Result<Self> {
         Self::from_connection(Connection::open_in_memory()?)

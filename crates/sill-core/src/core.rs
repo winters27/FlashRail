@@ -394,6 +394,12 @@ impl Core {
                     report.workers_left
                 );
             }
+            // The databases' files are let go last, once nothing that writes them runs, so the
+            // data folder holds nothing open after a shutdown.
+            if let Some(history) = &self.clipboard_history {
+                history.close();
+            }
+            self.host.storage.close();
             report
         })
     }

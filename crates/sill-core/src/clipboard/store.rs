@@ -151,6 +151,18 @@ pub struct Recording<'a> {
 const SCHEMA: u32 = 1;
 
 impl Store {
+    /// Lets go of the history's file, its log folded in: anything asked of the store afterwards
+    /// fails as it would against a history that is not there. The end of a shutdown.
+    pub fn close(&mut self) {
+        let Ok(closed) = Connection::open_in_memory() else {
+            return;
+        };
+        let open = std::mem::replace(&mut self.connection, closed);
+        if let Err((_, why)) = open.close() {
+            crate::say!("the clipboard history did not close cleanly: {why}");
+        }
+    }
+
     /// Opens the history, creating it if this is the first run.
     pub fn open(path: &Path) -> rusqlite::Result<Self> {
         if let Some(parent) = path.parent() {

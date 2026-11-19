@@ -26,7 +26,7 @@ fn perform(built: &Built, id: &str, argument: Option<&str>) -> Result<Outcome, S
 }
 
 /// A core whose hotkeys are all off, so a save installs no keyboard hook in this binary.
-fn quiet() -> (tempfile::TempDir, Built) {
+fn quiet() -> (crate::support::DataDir, Built) {
     let temp = crate::support::data_dir();
     let built = core_in(temp.path());
     let core = built.core;
