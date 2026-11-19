@@ -1749,16 +1749,13 @@ async fn shots(test: &Case, cx: &mut AsyncApp, theme: &str) {
     until(cx, "a screen down is selected", |cx| rows(cx).1 == 10).await;
     pause(cx, 400).await;
     take(rect, "10-thirty-rows-page-down");
-    // The status line: Enter on the calculator's answer copies it and says so.
-    on_view(cx, |view, window, cx| view.set_query("2+2", window, cx));
-    until(cx, "the answer is drawn", |cx| rows(cx).0.len() == 1).await;
+    // The status line: Enter on a launch says it is opening it (this brain only records it).
+    on_view(cx, |view, window, cx| view.set_query("fire", window, cx));
+    until(cx, "the rows are drawn", |cx| rows(cx).0.len() == 4).await;
     press(launcher(test), VK_RETURN.0);
     pause(cx, 600).await;
     take(rect, "11-status-line");
     // The action panel over a row, then the Sill menu.
-    on_view(cx, |view, window, cx| view.set_query("fire", window, cx));
-    until(cx, "the rows are drawn", |cx| rows(cx).0.len() == 4).await;
-    pause(cx, 600).await;
     on_view(cx, |view, _, cx| view.toggle_panel(cx));
     pause(cx, 400).await;
     take(rect, "12-action-panel");

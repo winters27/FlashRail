@@ -82,6 +82,7 @@ pub const CAP_WIDTH: f32 = 18.0;
 pub const CAP_HEIGHT: f32 = 18.0;
 pub const CAP_INSET: f32 = 5.0;
 pub const CAP_SIZE: f32 = 11.0;
+pub const CAP_SYMBOL_SIZE: f32 = 14.0;
 pub const CAP_GAP: f32 = 8.0;
 /// The update row's dot, and its gap from the label.
 pub const DOT: f32 = 7.0;
@@ -1212,6 +1213,11 @@ fn bevel(colours: RowColours) -> Vec<BoxShadow> {
 
 /// A keycap reading `text`.
 pub fn keycap(text: impl Into<SharedString>, colours: RowColours) -> gpui_kit::Div {
+    let text: SharedString = text.into();
+    // A lone arrow is drawn from a symbol font whose glyph sits small and low at the cap's
+    // text size, so it is drawn larger, on a line the cap's own height.
+    let symbol =
+        text.chars().count() == 1 && text.chars().all(|c| ('\u{2190}'..='\u{23ff}').contains(&c));
     div()
         .flex_none()
         .min_w(px(CAP_WIDTH))
@@ -1233,11 +1239,12 @@ pub fn keycap(text: impl Into<SharedString>, colours: RowColours) -> gpui_kit::D
                 inset: false,
             },
         ])
-        .text_size(px(CAP_SIZE))
+        .text_size(px(if symbol { CAP_SYMBOL_SIZE } else { CAP_SIZE }))
+        .when(symbol, |this| this.line_height(px(CAP_HEIGHT)))
         .font_weight(FontWeight::MEDIUM)
         .text_color(colours.tile_text)
         .whitespace_nowrap()
-        .child(text.into())
+        .child(text)
 }
 
 /// A lettered tile.
@@ -1516,6 +1523,10 @@ impl LauncherView {
         let (tops, content) = list::tops(&self.lines);
         let range = list::visible(&self.lines, self.scroll_top, self.viewport);
         let mut drawn = Vec::with_capacity(range.len() + 1);
+        // A list that overflows gives its scrollbar's track its own room at the right, as the
+        // browser's scrollbar took from the list's width, so no row runs under the thumb.
+        let overflows = content > self.viewport && self.viewport > 0.0;
+        let right = LIST_INSET + if overflows { SCROLLBAR } else { 0.0 };
         for at in range {
             let top = tops[at] - self.scroll_top;
             let tall = list::height(&self.lines, at);
@@ -1525,7 +1536,7 @@ impl LauncherView {
                     .absolute()
                     .top(px(top))
                     .left(px(LIST_INSET))
-                    .right(px(LIST_INSET))
+                    .right(px(right))
                     .h(px(tall))
                     .child(line)
                     .into_any_element(),
