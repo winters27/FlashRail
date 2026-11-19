@@ -22,6 +22,7 @@ use sill_core::platform::FakePlatform;
 use sill_core::presenter::{
     DialogAnswer, DialogRequest, Dismiss, MessageButtons, MessageKind, Shell, Summon,
 };
+use sill_native::link::In;
 use sill_native::shell::NativeShell;
 use sill_native::ui::brain::{Answer, Brain, CoreBrain, KeyPrefs};
 use sill_native::ui::launcher::current;
@@ -55,6 +56,10 @@ pub const CHILDREN: &[(&str, u32)] = &[
         sill_supervisor::code::RESTART,
     ),
     ("a_thousand_dismissals_each_run_once", 0),
+    (
+        "a_launch_forwarded_while_a_quit_waits_is_left_for_the_next_app",
+        sill_supervisor::code::QUIT,
+    ),
     ("shots", 0),
     ("shots_light", 0),
 ];
@@ -100,6 +105,19 @@ pub fn run_child(case: &str) {
         Some(*code as i32),
         "{case} exited with {status}"
     );
+    if case == "a_launch_forwarded_while_a_quit_waits_is_left_for_the_next_app" {
+        let written = std::fs::read_to_string(data_dir_of(case, child.id()).join("acks.log"))
+            .unwrap_or_default();
+        assert!(
+            written.contains("Quitting"),
+            "the app never said it was quitting: {written:?}"
+        );
+        assert!(
+            !written.contains("Ack { id: 7 }"),
+            "a launch that arrived while the quit waited was acknowledged, so the supervisor would \
+             give it to nobody: {written:?}"
+        );
+    }
     // The child's core held its data folder open until it ended.
     let _ = std::fs::remove_dir_all(data_dir_of(case, child.id()));
 }
@@ -258,6 +276,57 @@ pub struct Case {
     pub core: &'static Core,
     pub shell: Arc<NativeShell>,
     pub brain: Arc<Counting>,
+    /// For a case over a link of its own: the supervisor's end of the forward pipe, and a view of
+    /// what the link has handed the UI thread and the forwards task has not taken yet.
+    pub link: Option<(Mutex<std::io::PipeWriter>, async_channel::Receiver<In>)>,
+}
+
+/// A link of the case's own, as the supervisor would make one: `Hello` written, the forward pipe's
+/// write end kept, and every frame the app writes back appended to `acks.log` in `data` as it
+/// arrives.
+fn fake_link(
+    data: &std::path::Path,
+) -> (
+    Arc<sill_native::link::Link>,
+    async_channel::Receiver<In>,
+    std::io::PipeWriter,
+) {
+    use sill_supervisor::frames::{read_frame, Frame};
+    use std::io::Write;
+    use std::os::windows::io::IntoRawHandle;
+    let (forward_out, mut forward_in) = std::io::pipe().expect("the forward pipe");
+    let (mut ack_out, ack_in) = std::io::pipe().expect("the acknowledgement pipe");
+    let identity = sill_supervisor::identity();
+    forward_in
+        .write_all(
+            &Frame::Hello {
+                build: sill_supervisor::BUILD.to_string(),
+                identity: identity.id.clone(),
+                forwards_enabled: true,
+                previous_exit: None,
+                session_job: String::new(),
+            }
+            .encode(),
+        )
+        .expect("Hello is written");
+    let handles = sill_native::link::Handles {
+        forward: forward_out.into_raw_handle() as isize,
+        ack: ack_in.into_raw_handle() as isize,
+        job: 0,
+    };
+    let (link, from_link) = sill_native::link::open(handles, &identity).expect("the link opens");
+    let log = data.join("acks.log");
+    std::thread::spawn(move || {
+        while let Ok(frame) = read_frame(&mut ack_out) {
+            let mut file = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&log)
+                .expect("acks.log opens");
+            let _ = writeln!(file, "{frame:?}");
+        }
+    });
+    (Arc::new(link), from_link, forward_in)
 }
 
 /// The data folder of the child `pid` running `case`, under the target folder.
@@ -316,16 +385,31 @@ pub fn child(case: &str) {
         shell.summon(Summon::Toggle { pressed_at: now });
         shell.summon(Summon::Toggle { pressed_at: now });
     }
+    let (link, case_link) =
+        if case == "a_launch_forwarded_while_a_quit_waits_is_left_for_the_next_app" {
+            let (link, from_link, forward_in) = fake_link(&data);
+            (
+                Some((link, from_link.clone())),
+                Some((Mutex::new(forward_in), from_link)),
+            )
+        } else {
+            (None, None)
+        };
     let parts = sill_native::Parts {
         brain: brain.clone(),
         shell: shell.clone(),
         send,
         receive,
         core: Some(core),
-        link: None,
+        link,
     };
     let case_name = case.to_string();
-    let test = Case { core, shell, brain };
+    let test = Case {
+        core,
+        shell,
+        brain,
+        link: case_link,
+    };
     let before = foreground();
     gpui_kit::application().run(move |cx| {
         sill_native::start(parts, cx);
@@ -365,6 +449,9 @@ pub fn child(case: &str) {
                     panic!("the restart did not end the app");
                 }
                 "a_thousand_dismissals_each_run_once" => a_thousand_dismissals(&test, cx).await,
+                "a_launch_forwarded_while_a_quit_waits_is_left_for_the_next_app" => {
+                    forwarded_while_a_quit_waits(&test, cx).await
+                }
                 "shots" => shots(&test, cx, "dark").await,
                 "shots_light" => shots(&test, cx, "light").await,
                 other => panic!("no child case {other}"),
@@ -975,6 +1062,41 @@ async fn a_thousand_dismissals(test: &Case, cx: &mut AsyncApp) {
     assert_eq!(test.core.launcher.went_away_count(), 1000);
     // SAFETY: destroys a window this case made, on its own thread.
     unsafe { DestroyWindow(hwnd(other)) }.expect("destroyed");
+}
+
+/// A launch the link hands on in the same turn a quit is queued is neither given to the brain
+/// nor acknowledged, so the supervisor would give it to the next app; the quit ends the app
+/// with 0. The parent reads what the app wrote back.
+async fn forwarded_while_a_quit_waits(test: &Case, cx: &mut AsyncApp) {
+    use sill_supervisor::frames::{Frame, Origin};
+    use std::io::Write;
+    until(cx, "the window is made", |_| launcher(test) != 0).await;
+    let (forward_in, waiting) = test.link.as_ref().expect("the case's own link");
+    forward_in
+        .lock()
+        .unwrap()
+        .write_all(
+            &Frame::Forward {
+                id: 7,
+                origin: Origin::Peer,
+                payload: "C:\\|sill-native.exe".to_string(),
+            }
+            .encode(),
+        )
+        .expect("the forward is written");
+    // On the UI thread: neither the forwards task nor the drain runs until this returns, so the
+    // forward waits for the forwards task while the quit waits for the drain.
+    let started = Instant::now();
+    while waiting.is_empty() {
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the link never handed the forward on"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    test.shell.exit(0);
+    pause(cx, 10_000).await;
+    panic!("the quit did not end the app");
 }
 
 /// Every state the launcher has, each held to its assertions; with

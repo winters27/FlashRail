@@ -40,6 +40,7 @@ in_child!(
     a_quit_ends_the_app_with_0,
     a_restart_ends_the_app_with_75,
     a_thousand_dismissals_each_run_once,
+    a_launch_forwarded_while_a_quit_waits_is_left_for_the_next_app,
     shots,
     shots_light,
 );
@@ -95,6 +96,10 @@ const CASES: &[(&str, fn())] = &[
     (
         "launcher::a_thousand_dismissals_each_run_once",
         a_thousand_dismissals_each_run_once,
+    ),
+    (
+        "launcher::a_launch_forwarded_while_a_quit_waits_is_left_for_the_next_app",
+        a_launch_forwarded_while_a_quit_waits_is_left_for_the_next_app,
     ),
     ("launcher::shots", shots),
     ("launcher::shots_light", shots_light),

@@ -271,9 +271,9 @@ fn follow(events: Arc<ui::events::Events>, cx: &mut App) {
 }
 
 /// Hands each launch the supervisor forwards to the brain, in order, and
-/// acknowledges it once the brain has it. A launch that arrives once the
-/// quit has begun is neither handled nor acknowledged, so the supervisor
-/// gives it to the next app. The pipe ending quits Sill.
+/// acknowledges it once the brain has it. A launch that arrives once a quit
+/// is asked for is neither handled nor acknowledged, so the supervisor gives
+/// it to the next app. The pipe ending quits Sill.
 fn forwards(
     link: Arc<Link>,
     from_link: async_channel::Receiver<In>,
@@ -285,7 +285,10 @@ fn forwards(
         while let Ok(item) = from_link.recv().await {
             match item {
                 In::Forward { id, origin, argv } => {
-                    if link.has_quit() {
+                    // A quit queued counts from when it was asked for: the drain, another task,
+                    // may not have applied it yet, and a launch taken now would be acknowledged
+                    // and then lost with the app.
+                    if link.has_quit() || send.quit_asked() {
                         sill_core::say!("launch {id} arrived as Sill quits; the next start has it");
                         continue;
                     }

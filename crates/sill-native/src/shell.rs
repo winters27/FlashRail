@@ -10,7 +10,8 @@
 //! The reads (`visible`, `launcher_hwnd`, `own_windows`) are Win32 reads of the
 //! one handle the shell holds, answered on the caller's thread.
 
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::Arc;
 
 use sill_core::presenter::{
     DialogFuture, DialogRequest, Dismiss, LauncherSize, Look, MainJob, NotNative, PutAway, Shell,
@@ -74,12 +75,25 @@ impl std::fmt::Debug for Command {
 
 /// The sending half of the queue, cheap to clone and usable from any thread.
 #[derive(Clone)]
-pub struct Sender(async_channel::Sender<Command>);
+pub struct Sender {
+    queue: async_channel::Sender<Command>,
+    /// Raised when a quit is queued, before the drain applies it: from then on no new work is
+    /// taken on, though the drain may not have reached the quit yet.
+    quit: Arc<AtomicBool>,
+}
 
 impl Sender {
     /// Queues `command`. Once the drain has gone, it is dropped: Sill is quitting.
     pub fn send(&self, command: Command) {
-        let _ = self.0.try_send(command);
+        if matches!(command, Command::Quit { .. }) {
+            self.quit.store(true, Ordering::SeqCst);
+        }
+        let _ = self.queue.try_send(command);
+    }
+
+    /// Whether a quit has been queued on this queue, applied or not.
+    pub fn quit_asked(&self) -> bool {
+        self.quit.load(Ordering::SeqCst)
     }
 }
 
@@ -89,7 +103,13 @@ pub type Receiver = async_channel::Receiver<Command>;
 /// The queue: the sender for the shell and the subclass, the receiver for the drain.
 pub fn queue() -> (Sender, Receiver) {
     let (send, receive) = async_channel::unbounded();
-    (Sender(send), receive)
+    (
+        Sender {
+            queue: send,
+            quit: Arc::new(AtomicBool::new(false)),
+        },
+        receive,
+    )
 }
 
 /// The presenter's side of every request the brain makes.
