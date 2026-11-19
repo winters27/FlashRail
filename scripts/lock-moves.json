@@ -37,7 +37,8 @@
     { "name": "tauri-plugin-opener", "from": "2.5.4", "reason": "the opener plugin leaves: the brain opens through its platform, whose Windows opener is ShellExecuteW; `open` 5.4.2 stays, reached by GPUI's Linux backend" },
     { "name": "tauri-plugin-dialog", "from": "2.7.2", "reason": "the dialog plugin leaves: the brain asks every question through Shell::dialog, which the presenter answers" },
     { "name": "tauri-plugin-fs", "from": "2.5.1", "reason": "reached only through the dialog plugin" },
-    { "name": "rfd", "from": "0.16.0", "reason": "reached only through the dialog plugin; the native presenter's Shell::dialog brings it back with its own commit" }
+    { "name": "rfd", "from": "0.16.0", "reason": "reached only through the dialog plugin; the native presenter's Shell::dialog brings it back with its own commit" },
+    { "name": "tauri-plugin-single-instance", "from": "2.4.3", "reason": "the single-instance plugin leaves: the supervisor owns the claim, so the brain has none" }
   ],
   "additions": [
     { "name": "windows", "to": "0.57.0", "reason": "sysinfo 0.31.4 in GPUI's tree; windows 0.62.2, which Sill and Tauri use, is unchanged" },
