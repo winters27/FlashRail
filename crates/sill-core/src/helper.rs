@@ -1355,6 +1355,14 @@ pub fn make_command_line(argv0: &OsStr, args: &[OsString]) -> io::Result<Vec<u16
 }
 
 /// One argument quoted for `CommandLineToArgvW`, as the standard library quotes it.
+/// One argument quoted as a program's command line reads it back, for a
+/// command line handed to something other than `CreateProcessW`.
+pub(crate) fn quoted_arg(arg: &OsStr) -> io::Result<OsString> {
+    let mut quoted = Vec::new();
+    append_arg(&mut quoted, arg)?;
+    Ok(OsString::from_wide(&quoted))
+}
+
 fn append_arg(cmd: &mut Vec<u16>, arg: &OsStr) -> io::Result<()> {
     ensure_no_nuls(arg)?;
     let bytes = arg.as_encoded_bytes();

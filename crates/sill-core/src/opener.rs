@@ -11,35 +11,78 @@ use crate::platform::PlatformError;
 ///
 /// With no program, the shell decides: an address goes to its protocol's
 /// handler, a file to its default application, a folder to Explorer. With
-/// one, the program is started with the target as its one argument, never
-/// through the shell, so a target holding `&` or a space reaches it whole. A
-/// bare program name (`chrome.exe`, `code`) is looked up where Windows records
-/// installed programs, then on `PATH`.
+/// one, the shell starts that program with the target as its one argument,
+/// as v0.4.8's opener did: so a program that needs administrator rights asks
+/// for them, a shortcut can be the program, and a bare name (`chrome.exe`,
+/// `code`) is found where Windows records installed programs, then on `PATH`.
+/// The target is quoted, so one holding a space reaches the program whole,
+/// which v0.4.8's unquoted parameters split.
 pub fn open(target: &str, with: Option<&str>) -> Result<(), PlatformError> {
     match with.map(str::trim).filter(|program| !program.is_empty()) {
-        Some(program) => {
-            let program = program_path(program);
-            crate::helper::spawn_person(crate::helper::Spec::person(&program).arg(target))
-                .map(|_| ())
-                .map_err(|err| PlatformError(format!("could not start {program}: {err}")))
-        }
+        Some(program) => shell_start(&with_program(target, program)?),
         None => shell_open(target),
     }
 }
 
-/// The program a name stands for: a path as it is, a bare name through App Paths.
-fn program_path(program: &str) -> String {
-    if program.contains(['\\', '/']) {
-        return program.to_string();
-    }
-    let exe = if program.to_ascii_lowercase().ends_with(".exe") {
-        program.to_string()
-    } else {
-        format!("{program}.exe")
+/// What the shell is asked to run when a program is named.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShellStart {
+    /// The program, as named: the shell resolves a bare name, a path and a shortcut.
+    pub file: String,
+    /// The target, quoted as the program's command line reads it back.
+    pub parameters: String,
+    /// The verb, or `None` for the program's default, which is to run it.
+    pub verb: Option<&'static str>,
+}
+
+/// The request that starts `program` on `target`.
+pub fn with_program(target: &str, program: &str) -> Result<ShellStart, PlatformError> {
+    let parameters = crate::helper::quoted_arg(std::ffi::OsStr::new(target))
+        .map_err(|err| PlatformError(format!("that cannot be handed to {program}: {err}")))?;
+    Ok(ShellStart {
+        file: program.to_string(),
+        parameters: parameters.to_string_lossy().into_owned(),
+        verb: None,
+    })
+}
+
+/// Hands a [`ShellStart`] to the shell.
+#[cfg(windows)]
+fn shell_start(request: &ShellStart) -> Result<(), PlatformError> {
+    use windows::core::{HSTRING, PCWSTR};
+    use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW};
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let file = HSTRING::from(request.file.as_str());
+    let parameters = HSTRING::from(request.parameters.as_str());
+    let verb = request.verb.map(HSTRING::from);
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        // Returns once the start is done, since the caller may be a thread
+        // that ends straight afterwards.
+        fMask: SEE_MASK_NOASYNC,
+        lpVerb: verb.as_ref().map_or(PCWSTR::null(), |verb| PCWSTR(verb.as_ptr())),
+        lpFile: PCWSTR(file.as_ptr()),
+        lpParameters: PCWSTR(parameters.as_ptr()),
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
     };
-    crate::browsers::app_path(&exe)
-        .map(|path| path.to_string_lossy().into_owned())
-        .unwrap_or_else(|| program.to_string())
+    // SAFETY: every pointer is a live wide string held above for the call,
+    // the struct is sized as the call asks, and no owner window is named.
+    match unsafe { ShellExecuteExW(&mut info) } {
+        Ok(()) => Ok(()),
+        // `ERROR_CANCELLED` as an `HRESULT`: the person said no to the
+        // administrator prompt.
+        Err(err) if err.code().0 as u32 == 0x8007_04C7 => Err(
+            PlatformError(format!("{} was not started: the request for administrator rights was declined", request.file)),
+        ),
+        Err(err) => Err(PlatformError(format!("could not start {}: {}", request.file, err.message()))),
+    }
+}
+
+#[cfg(not(windows))]
+fn shell_start(request: &ShellStart) -> Result<(), PlatformError> {
+    Err(PlatformError(format!("there is no shell to start {} with", request.file)))
 }
 
 /// Hands `target` to the shell's default verb.
@@ -107,12 +150,29 @@ mod tests {
         assert_eq!(shell_error(11), "error 11");
     }
 
+    /// A named program goes to the shell as named, with the target quoted
+    /// when it holds a space and the program's own verb.
     #[test]
-    fn a_path_names_its_program_as_it_is() {
+    fn a_named_program_is_started_by_the_shell_with_the_target_quoted() {
         assert_eq!(
-            program_path(r"C:\Tools\viewer.exe"),
-            r"C:\Tools\viewer.exe"
+            with_program(r"C:\My Notes\plan.txt", "notepad.exe"),
+            Ok(ShellStart {
+                file: "notepad.exe".to_string(),
+                parameters: r#""C:\My Notes\plan.txt""#.to_string(),
+                verb: None,
+            })
         );
-        assert_eq!(program_path("tools/viewer"), "tools/viewer");
+        assert_eq!(
+            with_program("https://example.org/?a=1&b=2", r"C:\Tools\Browser.lnk")
+                .expect("a request")
+                .parameters,
+            "https://example.org/?a=1&b=2",
+            "a target with no space is passed as it is"
+        );
+        assert_eq!(
+            with_program(r#"say "hi""#, "echo.exe").expect("a request").parameters,
+            r#""say \"hi\"""#,
+            "an inner quote is escaped"
+        );
     }
 }

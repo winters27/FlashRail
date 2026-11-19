@@ -18,8 +18,8 @@
     },
     {
       "file": "crates/sill-core/src/opener.rs",
-      "count": 2,
-      "reason": "the real platform's open: an address, file or folder `reach` checked, handed to the shell's default verb as a double-click would; it inherits nothing"
+      "count": 4,
+      "reason": "the real platform's open: an address, file or folder `reach` checked, handed to the shell's default verb as a double-click would (ShellExecuteW), or to the program somebody named, which the shell starts so it can ask for administrator rights or be a shortcut (ShellExecuteExW); it inherits nothing"
     }
   ],
   "supervisor": [
