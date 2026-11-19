@@ -101,6 +101,21 @@ pub fn moved(selected: usize, count: usize, page: usize, movement: Move) -> usiz
     }
 }
 
+/// What the list says when the search found nothing: a headline naming what
+/// was typed, when anything was, and a hint.
+pub fn nothing_found(query: &str) -> (String, String) {
+    let typed = query.trim();
+    let headline = if typed.is_empty() {
+        "No results".to_string()
+    } else {
+        format!("No results for {typed}")
+    };
+    (
+        headline,
+        "Try fewer letters, or a word from further along the name.".to_string(),
+    )
+}
+
 /// What the launcher does once a launch has answered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum After {
@@ -131,14 +146,20 @@ mod tests {
 
     #[test]
     fn an_extension_command_names_its_extension_and_says_more_only_when_there_is_more() {
-        assert_eq!(source("view", "Notion", "Search pages"), "Notion \u{b7} Search pages");
+        assert_eq!(
+            source("view", "Notion", "Search pages"),
+            "Notion \u{b7} Search pages"
+        );
         assert_eq!(source("no-view", "Notion", "Notion"), "Notion");
         assert_eq!(source("view", "Notion", ""), "Notion");
     }
 
     #[test]
     fn an_application_and_an_emoji_say_nothing_after_their_title() {
-        assert_eq!(source("app", "Applications", "C:\\Program Files\\x.exe"), "");
+        assert_eq!(
+            source("app", "Applications", "C:\\Program Files\\x.exe"),
+            ""
+        );
         assert_eq!(source("emoji", "Emoji", "\u{1f525}"), "");
         assert_eq!(source("setting", "Windows Settings", "Display"), "Display");
     }
@@ -148,7 +169,10 @@ mod tests {
         assert_eq!(kind("builtin", "Sill"), "Command");
         assert_eq!(kind("quicklink-arg", "Quicklinks"), "Quicklink");
         assert_eq!(kind("app", "Application"), "Application");
-        assert_eq!(kind("a-mode-nobody-knew", "Whatever made it"), "Whatever made it");
+        assert_eq!(
+            kind("a-mode-nobody-knew", "Whatever made it"),
+            "Whatever made it"
+        );
     }
 
     #[test]
@@ -167,6 +191,13 @@ mod tests {
         assert_eq!(moved(3, 0, 10, Move::Next), 3);
         assert_eq!(moved(9, 4, 10, Move::Next), 0);
         assert_eq!(moved(9, 4, 10, Move::Open), 3);
+    }
+
+    #[test]
+    fn nothing_found_names_the_word_typed_and_only_when_there_is_one() {
+        assert_eq!(nothing_found("  zqx ").0, "No results for zqx");
+        assert_eq!(nothing_found("   ").0, "No results");
+        assert!(nothing_found("a").1.starts_with("Try fewer letters"));
     }
 
     #[test]

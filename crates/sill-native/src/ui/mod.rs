@@ -1,6 +1,130 @@
 //! Everything Sill draws, and the UI thread's side of every request the brain makes.
 
 pub mod brain;
+pub mod dialog;
+pub mod drain;
 pub mod driver;
 pub mod events;
 pub mod guard;
+pub mod launcher;
+pub mod subclass;
+pub mod theme;
+pub mod tray_menu;
+
+use std::sync::Arc;
+
+use gpui_kit::{
+    prelude::*, px, size, AnyWindowHandle, App, Bounds, Entity, TitlebarOptions,
+    WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions,
+};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use sill_core::presenter::{LauncherSize, Look};
+
+use crate::ui::brain::Brain;
+use crate::ui::launcher::LauncherView;
+
+/// The launcher's window title. A tool window shows no caption, but AccessKit names the window's
+/// accessibility root from it, so a screen reader says "Sill".
+pub const WINDOW_TITLE: &str = "Sill";
+
+/// The launcher's window: a borderless tool window, clear, hidden, unfocused,
+/// titled "Sill", at `launcher`'s logical size, centred until a summon places it.
+pub fn launcher_options(launcher: LauncherSize, cx: &App) -> WindowOptions {
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+            None,
+            size(px(launcher.width as f32), px(launcher.height as f32)),
+            cx,
+        ))),
+        titlebar: Some(TitlebarOptions {
+            title: Some(WINDOW_TITLE.into()),
+            appears_transparent: true,
+            traffic_light_position: None,
+        }),
+        kind: WindowKind::PopUp,
+        focus: false,
+        show: false,
+        is_movable: false,
+        is_resizable: false,
+        is_minimizable: false,
+        window_background: WindowBackgroundAppearance::Transparent,
+        ..Default::default()
+    }
+}
+
+/// The launcher's window, made and dressed: its handle, its view and its HWND.
+pub struct Opened {
+    pub window: AnyWindowHandle,
+    pub view: Entity<LauncherView>,
+    pub hwnd: isize,
+}
+
+/// Makes the launcher's window, hidden, at `launcher`'s size and with `look`,
+/// and dresses it: the key handler, the subclass, the backdrop, and the
+/// brain's own watches on it. Called on the UI thread.
+pub fn open_launcher(
+    brain: &Arc<dyn Brain>,
+    send: &crate::shell::Sender,
+    core: Option<&'static sill_core::core::Core>,
+    (launcher, look): (LauncherSize, Look),
+    cx: &mut App,
+) -> Result<Opened, String> {
+    let colours = theme::row_colours(look.theme);
+    let mut hwnd = 0isize;
+    let (view_brain, view_send) = (brain.clone(), send.clone());
+    let (window, view) = gpui_kit::open_window(launcher_options(launcher, cx), cx, |window, cx| {
+        hwnd = hwnd_of(window).unwrap_or(0);
+        cx.new(|cx| LauncherView::new(colours, view_brain, view_send, window, cx))
+    })
+    .map_err(|e| e.to_string())?;
+    if hwnd == 0 {
+        return Err("GPUI's window has no Win32 handle".to_string());
+    }
+    launcher::set_current(&view, cx);
+    // Every keystroke in this window reaches the brain's key table before
+    // anything else: what the table takes, nothing below it sees.
+    let mine = hwnd;
+    let weak = view.downgrade();
+    let keys = cx.intercept_keystrokes(move |event, window, cx| {
+        if hwnd_of(window) != Some(mine) {
+            return;
+        }
+        let Some(view) = weak.upgrade() else {
+            return;
+        };
+        let taken = guard::guard("the launcher's keys", || {
+            view.update(cx, |view, cx| view.key(event, window, cx))
+        });
+        if taken {
+            cx.stop_propagation();
+        }
+    });
+    view.update(cx, |view, _| view.hold(keys));
+    // Alt+F4, or WM_CLOSE from another program, puts the launcher away
+    // rather than destroying it: Sill never closes its launcher.
+    let hide = send.clone();
+    let _ = window.update(cx, |_, window, cx| {
+        window.on_window_should_close(cx, move |_, _| {
+            hide.send(crate::shell::Command::Hide);
+            false
+        })
+    });
+    subclass::install(hwnd, send.clone(), brain.clone());
+    // The backdrop is applied after the view's background is clear, and
+    // nothing changes the window's background appearance after it.
+    sill_core::summon::apply_backdrop(hwnd, look.backdrop, look.tint_alpha, look.theme);
+    sill_core::system_menu::decline_alt_space(hwnd);
+    if let Some(core) = core {
+        sill_core::session::watch(core, hwnd);
+    }
+    Ok(Opened { window, view, hwnd })
+}
+
+/// The Win32 handle of a GPUI window.
+pub fn hwnd_of(window: &gpui_kit::Window) -> Option<isize> {
+    // The trait's method by name: `Window` has an inherent `window_handle` that answers GPUI's own handle.
+    match HasWindowHandle::window_handle(window).ok()?.as_raw() {
+        RawWindowHandle::Win32(win32) => Some(win32.hwnd.get()),
+        _ => None,
+    }
+}

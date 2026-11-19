@@ -4,14 +4,99 @@
 //! passes, so a type error here still turns `npm run verify` red without a window ever
 //! opening on a build agent. `npm run verify:native-real` runs it with `SILL_REAL_WINDOW=1`.
 //! `--list` and `--list --ignored` answer in libtest's format, which `scripts/test-names.mjs`
-//! reads. It holds no cases yet.
+//! reads.
 //!
 //! A positional argument filters the cases as libtest's does (a name containing it, or equal to it
 //! with `--exact`; `--skip` leaves names containing its value out), so a filtered `cargo test`
 //! run, such as command-bodies' `-- calls::`, never opens a window for a case it did not name.
+//!
+//! A case that runs GPUI runs it in a child process of this executable, started with
+//! `--child <name>`, because GPUI's loop runs once per process.
+
+mod launcher;
+mod shot;
+
+/// A case that runs the child case of the same name.
+macro_rules! in_child {
+    ($($name:ident),* $(,)?) => {
+        $(fn $name() { launcher::run_child(stringify!($name)) })*
+    };
+}
+
+in_child!(
+    summon_type_dismiss,
+    toggles_sent_before_the_drain,
+    a_close_puts_it_away,
+    a_destroyed_window_is_made_again,
+    a_window_gpui_removed_is_made_again,
+    clicking_away_dismisses_once,
+    autohide_off_keeps_it_and_the_key_brings_it_forward,
+    typing_searches_and_enter_opens_the_selected_row,
+    the_brains_own_search_answers,
+    each_dialog_is_shown_and_answered,
+    the_tray_menu_runs_beside_the_drain_and_a_summon_closes_it,
+    a_quit_ends_the_app_with_0,
+    a_restart_ends_the_app_with_75,
+    a_thousand_dismissals_each_run_once,
+    shots,
+    shots_light,
+);
 
 /// Every case: its name as `--list` prints it, and its body, which panics to fail.
-const CASES: &[(&str, fn())] = &[];
+const CASES: &[(&str, fn())] = &[
+    ("launcher::summon_type_dismiss", summon_type_dismiss),
+    (
+        "launcher::toggles_sent_before_the_drain",
+        toggles_sent_before_the_drain,
+    ),
+    ("launcher::a_close_puts_it_away", a_close_puts_it_away),
+    (
+        "launcher::a_destroyed_window_is_made_again",
+        a_destroyed_window_is_made_again,
+    ),
+    (
+        "launcher::a_window_gpui_removed_is_made_again",
+        a_window_gpui_removed_is_made_again,
+    ),
+    (
+        "launcher::clicking_away_dismisses_once",
+        clicking_away_dismisses_once,
+    ),
+    (
+        "launcher::autohide_off_keeps_it_and_the_key_brings_it_forward",
+        autohide_off_keeps_it_and_the_key_brings_it_forward,
+    ),
+    (
+        "launcher::typing_searches_and_enter_opens_the_selected_row",
+        typing_searches_and_enter_opens_the_selected_row,
+    ),
+    (
+        "launcher::the_brains_own_search_answers",
+        the_brains_own_search_answers,
+    ),
+    (
+        "launcher::each_dialog_is_shown_and_answered",
+        each_dialog_is_shown_and_answered,
+    ),
+    (
+        "launcher::the_tray_menu_runs_beside_the_drain_and_a_summon_closes_it",
+        the_tray_menu_runs_beside_the_drain_and_a_summon_closes_it,
+    ),
+    (
+        "launcher::a_quit_ends_the_app_with_0",
+        a_quit_ends_the_app_with_0,
+    ),
+    (
+        "launcher::a_restart_ends_the_app_with_75",
+        a_restart_ends_the_app_with_75,
+    ),
+    (
+        "launcher::a_thousand_dismissals_each_run_once",
+        a_thousand_dismissals_each_run_once,
+    ),
+    ("launcher::shots", shots),
+    ("launcher::shots_light", shots_light),
+];
 
 /// libtest options that take a value, so the value is not read as a filter.
 const VALUED: &[&str] = &[
@@ -47,6 +132,16 @@ fn selected<'a>(cases: &'a [(&'a str, fn())], args: &[String]) -> Vec<&'a (&'a s
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let [flag, case] = args.as_slice() {
+        if flag == "--child" {
+            assert!(
+                launcher::CHILDREN.iter().any(|(name, _)| name == case),
+                "no child case {case}"
+            );
+            launcher::child(case);
+            return;
+        }
+    }
     selection_holds();
     let cases = selected(CASES, &args);
     if args.iter().any(|a| a == "--list") {

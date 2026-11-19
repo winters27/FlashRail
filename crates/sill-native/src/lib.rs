@@ -1,23 +1,25 @@
 //! Sill's native front end: the GPUI program the supervisor starts with `--app`.
 //!
-//! At this stage it is a skeleton: the main thread put in the single-threaded apartment, GPUI on
-//! it, the interface fonts registered, the theme's background made clear, and one hidden window
-//! titled "Sill", the shell the launcher will draw into. The brain, the link to the supervisor and
-//! every view are not here yet.
+//! It draws the launcher over the brain, `sill_core`'s `Core`: the brain is
+//! built before GPUI's loop starts and started on the loop's first turn, once
+//! the launcher can be summoned. Every request the brain makes of what draws
+//! it arrives through [`shell::NativeShell`] and is applied on the UI thread
+//! by the drain in [`ui::drain`].
 
 pub mod fonts;
 pub mod launch;
 pub mod shell;
 pub mod ui;
 
-use gpui_kit::{
-    div, prelude::*, px, size, App, Bounds, Context, TitlebarOptions, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions,
-};
+use std::sync::Arc;
+use std::time::Instant;
 
-/// The launcher window's title. A tool window shows no caption, but AccessKit names the window's
-/// accessibility root from it, so a screen reader says "Sill".
-pub const WINDOW_TITLE: &str = "Sill";
+use gpui_kit::{App, AsyncApp};
+
+use crate::shell::NativeShell;
+use crate::ui::brain::{Brain, CoreBrain};
+
+pub use crate::ui::WINDOW_TITLE;
 
 /// Why [`run`] refused to start. Every one is a refused start, exit 1 to the supervisor.
 #[derive(Debug)]
@@ -27,8 +29,10 @@ pub enum StartError {
     Ole(windows::core::Error),
     /// The thread is not in a single-threaded apartment after `OleInitialize`.
     Apartment(String),
-    /// GPUI could not open the window.
-    Window(String),
+    /// The hotkey and tray handlers could not be installed.
+    Platform(String),
+    /// The brain could not be built.
+    Brain(std::io::Error),
 }
 
 impl std::fmt::Display for StartError {
@@ -38,7 +42,8 @@ impl std::fmt::Display for StartError {
             StartError::Apartment(what) => {
                 write!(f, "the main thread is not single-threaded: {what}")
             }
-            StartError::Window(e) => write!(f, "the window did not open: {e}"),
+            StartError::Platform(e) => write!(f, "the hotkey and tray handlers: {e}"),
+            StartError::Brain(e) => write!(f, "the brain could not be built: {e}"),
         }
     }
 }
@@ -64,80 +69,135 @@ pub fn enter_apartment() -> Result<(), StartError> {
     }
 }
 
+/// What a launcher is drawn over: the brain, what reaches it, and the queue its requests come back on.
+pub struct Parts {
+    pub brain: Arc<dyn Brain>,
+    pub shell: Arc<NativeShell>,
+    pub send: shell::Sender,
+    pub receive: shell::Receiver,
+    /// The brain itself, for its own watches on the window and its events; `None` over a fake brain.
+    pub core: Option<&'static sill_core::core::Core>,
+}
+
 /// Runs the app on the calling thread, which must be the process's main thread. Returns when
-/// GPUI's loop ends. A refused start returns its reason before any window exists; a window that
-/// cannot open ends the process with exit 1 from inside the loop.
+/// GPUI's loop ends. A refused start returns its reason before any window exists.
 pub fn run() -> Result<(), StartError> {
+    let started = Instant::now();
     enter_apartment()?;
-    gpui_kit::application().run(|cx: &mut App| {
-        gpui_kit::init(cx);
-        // The launcher hides and is never closed, but GPUI's default on Windows ends the loop when
-        // the last window closes; Sill quits only when it decides to.
-        cx.set_quit_mode(gpui_kit::QuitMode::Explicit);
-        let mut satoshi = false;
-        for (family, outcome) in fonts::register(cx) {
-            match outcome {
-                Ok(()) => satoshi |= family == fonts::SATOSHI_FAMILY,
-                Err(why) => eprintln!("Sill: font {family}: {why}"),
-            }
-        }
-        dress(cx, satoshi);
-        if let Err(e) = open_launcher(cx) {
-            eprintln!("Sill: refused to start: {e}");
-            sill_supervisor::self_exit(sill_supervisor::code::REFUSED);
-        }
+    sill_core::main_thread::mark();
+    let identity = sill_supervisor::identity();
+    let paths = sill_core::paths::Paths::from_identity(&identity);
+    sill_core::log::open(paths.data_dir());
+    // Before any hotkey, icon or menu exists: an event that arrived first
+    // would leave the crates' handlers unset for the life of the process.
+    let platform =
+        sill_core::platform::RealPlatform::new().map_err(|e| StartError::Platform(e.0))?;
+    let (send, receive) = shell::queue();
+    let shell = Arc::new(NativeShell::new(send.clone()));
+    let core = sill_core::core::Core::build(
+        sill_core::core::Config {
+            paths,
+            startup: Arc::new(sill_core::startup::RealStartup),
+        },
+        shell.clone(),
+        Arc::new(platform),
+    )
+    .map_err(StartError::Brain)?;
+    let parts = Parts {
+        brain: Arc::new(CoreBrain(core)),
+        shell,
+        send,
+        receive,
+        core: Some(core),
+    };
+    gpui_kit::application().run(move |cx: &mut App| {
+        let brain = parts.brain.clone();
+        start(parts, cx);
+        // On the loop's first turn: the launcher answers its key before the
+        // brain starts any of its background work.
+        cx.spawn(async move |_| {
+            brain.ready(started.elapsed());
+            brain.start();
+        })
+        .detach();
     });
     Ok(())
 }
 
-/// The theme the launcher draws with at this stage: Satoshi when it loaded, and a clear background,
-/// because gpui-component's root paints the theme's background under the view and the launcher's
-/// backdrop has to show through it.
-fn dress(cx: &mut App, satoshi: bool) {
-    let theme = gpui_kit::component::Theme::global_mut(cx);
-    if satoshi {
-        theme.font_family = fonts::SATOSHI_FAMILY.into();
+/// Starts the launcher inside GPUI's loop: the theme, the window, the drain,
+/// the brain's events, and what quitting does. Returns once the drain is running.
+pub fn start(parts: Parts, cx: &mut App) {
+    gpui_kit::init(cx);
+    // The launcher hides and is never closed, but GPUI's default on Windows ends the loop when
+    // the last window closes; Sill quits only when it decides to.
+    cx.set_quit_mode(gpui_kit::QuitMode::Explicit);
+    let mut satoshi = false;
+    for (family, outcome) in fonts::register(cx) {
+        match outcome {
+            Ok(()) => satoshi |= family == fonts::SATOSHI_FAMILY,
+            Err(why) => sill_core::say!("font {family}: {why}"),
+        }
     }
-    theme.tokens.background = gpui_kit::transparent_black().into();
+    let Parts {
+        brain,
+        shell,
+        send,
+        receive,
+        core,
+    } = parts;
+    let mut presenter =
+        ui::drain::Presenter::new(brain.clone(), shell, send.clone(), core, satoshi);
+    ui::theme::apply(presenter.look.theme, satoshi, cx);
+    let opened = presenter.open(cx);
+    match ui::tray_menu::Owner::new(send) {
+        Ok(owner) => presenter.tray = Some(owner),
+        Err(why) => sill_core::say!("the tray menu has no window: {why}"),
+    }
+    if let Some(core) = core {
+        follow(ui::events::Events::subscribe(&core.bus), cx);
+    }
+    let restart = presenter.restart.clone();
+    ui::drain::spawn(presenter, opened, receive, cx).detach();
+    let quitting = brain.clone();
+    cx.on_app_quit(move |_| {
+        quitting.shutdown();
+        let code = if restart.load(std::sync::atomic::Ordering::SeqCst) {
+            sill_supervisor::code::RESTART
+        } else {
+            sill_supervisor::code::QUIT
+        };
+        exit_now(code)
+    })
+    .detach();
 }
 
-/// The window the launcher will draw into: a borderless tool window, clear, hidden, unfocused,
-/// titled "Sill". The size is the spike's launcher size, centred, until the launcher sets its own.
-pub fn launcher_options(cx: &App) -> WindowOptions {
-    WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-            None,
-            size(px(750.), px(509.)),
-            cx,
-        ))),
-        titlebar: Some(TitlebarOptions {
-            title: Some(WINDOW_TITLE.into()),
-            appears_transparent: true,
-            traffic_light_position: None,
-        }),
-        kind: WindowKind::PopUp,
-        focus: false,
-        show: false,
-        is_movable: false,
-        is_resizable: false,
-        is_minimizable: false,
-        window_background: WindowBackgroundAppearance::Transparent,
-        ..Default::default()
-    }
+/// Follows the brain's changes for the launcher's view: new preferences give
+/// it its keys again, a new index its search again.
+fn follow(events: Arc<ui::events::Events>, cx: &mut App) {
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        while events.changed().await {
+            let changes = events.take();
+            cx.update(|cx| {
+                ui::guard::guard("the brain's events", || {
+                    let Some(view) = ui::launcher::current(cx) else {
+                        return;
+                    };
+                    view.update(cx, |view, cx| {
+                        if changes.preferences.is_some() {
+                            view.read_keys(cx);
+                        }
+                        if changes.registry.is_some() {
+                            view.search(cx);
+                        }
+                    });
+                })
+            });
+        }
+    })
+    .detach();
 }
 
-fn open_launcher(cx: &mut App) -> Result<(), StartError> {
-    let options = launcher_options(cx);
-    gpui_kit::open_window(options, cx, |_, cx| cx.new(|_| LauncherShell))
-        .map(|_| ())
-        .map_err(|e| StartError::Window(e.to_string()))
-}
-
-/// The launcher's view until it has content: nothing drawn.
-pub struct LauncherShell;
-
-impl Render for LauncherShell {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().size_full()
-    }
+/// Ends the process with `code`. Typed as the future `on_app_quit` waits on, which it never reaches.
+fn exit_now(code: u32) -> std::future::Ready<()> {
+    sill_supervisor::self_exit(code)
 }

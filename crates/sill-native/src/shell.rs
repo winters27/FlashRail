@@ -45,7 +45,10 @@ pub enum Command {
     /// Run this on the UI thread.
     Job(MainJob),
     /// Ask the person, and answer on the request's own channel.
-    Dialog(DialogRequest, async_channel::Sender<sill_core::presenter::DialogAnswer>),
+    Dialog(
+        DialogRequest,
+        async_channel::Sender<sill_core::presenter::DialogAnswer>,
+    ),
     /// Quit, and when `restart`, ask to be started again.
     Quit { restart: bool },
 }
@@ -209,7 +212,6 @@ impl Shell for NativeShell {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::future::Future;
 
     /// Every request made before anything reads the queue waits there, in the
     /// order it was made, and is read once.
@@ -266,7 +268,10 @@ mod tests {
         let mut put_away = shell.dismiss(Dismiss::Restore);
         let waker = std::task::Waker::noop();
         let mut context = std::task::Context::from_waker(waker);
-        assert!(put_away.as_mut().poll(&mut context).is_pending(), "answered before the drain");
+        assert!(
+            put_away.as_mut().poll(&mut context).is_pending(),
+            "answered before the drain"
+        );
         let Ok(Command::Dismiss(Dismiss::Restore, done)) = receive.try_recv() else {
             panic!("the dismissal was not queued");
         };
@@ -274,6 +279,9 @@ mod tests {
         assert!(put_away.as_mut().poll(&mut context).is_ready());
         drop(receive);
         let mut dropped = shell.dismiss(Dismiss::Blur);
-        assert!(dropped.as_mut().poll(&mut context).is_ready(), "a quit left it waiting");
+        assert!(
+            dropped.as_mut().poll(&mut context).is_ready(),
+            "a quit left it waiting"
+        );
     }
 }

@@ -4337,6 +4337,7 @@
         "launcher::rows::tests::an_empty_list_keeps_the_selection_and_a_shorter_one_clamps_it",
         "launcher::rows::tests::an_extension_command_names_its_extension_and_says_more_only_when_there_is_more",
         "launcher::rows::tests::next_and_previous_wrap_and_a_screen_stops_at_the_ends",
+        "launcher::rows::tests::nothing_found_names_the_word_typed_and_only_when_there_is_one",
         "layouts::tests::a_layout_is_found_by_id_or_by_name",
         "layouts::tests::a_layout_never_leaves_the_work_area",
         "layouts::tests::a_layout_too_small_to_see_is_widened",
@@ -6286,6 +6287,8 @@
         "shell::tests::a_job_is_queued_not_run",
         "shell::tests::no_window_shows_nothing",
         "shell::tests::requests_before_the_drain_wait_in_order",
+        "ui::dialog::tests::each_filter_becomes_one_pattern_list",
+        "ui::dialog::tests::with_no_brain_a_request_is_answered_as_cancelled",
         "ui::driver::tests::a_show_before_the_window_is_applied_once_it_exists",
         "ui::driver::tests::a_summon_after_the_window_was_destroyed_makes_it_and_shows_it",
         "ui::driver::tests::a_window_that_could_not_be_made_is_tried_again_by_the_next_summon",
@@ -6297,7 +6300,11 @@
         "ui::events::tests::after_unsubscribe_nothing_is_written",
         "ui::events::tests::no_subscription_is_an_intent",
         "ui::guard::tests::a_callback_that_returns_answers_through_the_guard_and_leaves_no_depth",
-        "ui::guard::tests::with_no_path_installed_a_panic_goes_on_and_the_depth_is_put_back"
+        "ui::guard::tests::with_no_path_installed_a_panic_goes_on_and_the_depth_is_put_back",
+        "ui::subclass::tests::active_and_click_active_are_not",
+        "ui::subclass::tests::inactive_is_a_deactivation_whatever_the_high_word",
+        "ui::tray_menu::tests::a_point_survives_the_message",
+        "ui::tray_menu::tests::open_summons_and_quit_quits"
       ]
     },
     "sill-native/test/fonts": {
@@ -6308,7 +6315,24 @@
     },
     "sill-native/test/real_window": {
       "ignored": [],
-      "run": []
+      "run": [
+        "launcher::a_close_puts_it_away",
+        "launcher::a_destroyed_window_is_made_again",
+        "launcher::a_quit_ends_the_app_with_0",
+        "launcher::a_restart_ends_the_app_with_75",
+        "launcher::a_thousand_dismissals_each_run_once",
+        "launcher::a_window_gpui_removed_is_made_again",
+        "launcher::autohide_off_keeps_it_and_the_key_brings_it_forward",
+        "launcher::clicking_away_dismisses_once",
+        "launcher::each_dialog_is_shown_and_answered",
+        "launcher::shots",
+        "launcher::shots_light",
+        "launcher::summon_type_dismiss",
+        "launcher::the_brains_own_search_answers",
+        "launcher::the_tray_menu_runs_beside_the_drain_and_a_summon_closes_it",
+        "launcher::toggles_sent_before_the_drain",
+        "launcher::typing_searches_and_enter_opens_the_selected_row"
+      ]
     },
     "sill-native/test/vsync_park": {
       "ignored": [],

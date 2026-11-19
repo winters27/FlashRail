@@ -237,7 +237,12 @@ impl Brain for CoreBrain {
             }
             Ok(launched.message)
         });
-        Box::pin(async move { work.await.ok().flatten().unwrap_or(Err(STOPPING.to_string())) })
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or(Err(STOPPING.to_string()))
+        })
     }
 
     fn keys(&self) -> Answer<KeyPrefs> {
@@ -245,7 +250,10 @@ impl Brain for CoreBrain {
         let work = core.run(async move {
             let (numeric, page) = {
                 let prefs = core.prefs.inner.lock().await;
-                (prefs.navigation.numeric, prefs.appearance.visible_rows as usize)
+                (
+                    prefs.navigation.numeric,
+                    prefs.appearance.visible_rows as usize,
+                )
             };
             KeyPrefs {
                 navigation: sill_core::commands::settings::navigation_chords(core)

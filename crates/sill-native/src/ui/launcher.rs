@@ -1,0 +1,617 @@
+//! The launcher's view: the search row, the field the person types into, and
+//! the list of what the search found.
+//!
+//! The view holds only what drawing needs: the field, the rows of the last
+//! answer, the selection and the keys the brain's preferences give it. What a
+//! key means, what a row says and where the selection moves are the brain's
+//! (`sill_core::launcher`); the view asks and draws the answer.
+
+use std::ops::Range;
+use std::sync::Arc;
+
+use gpui_kit::base::input::{Input, InputEvent, InputState};
+use gpui_kit::{
+    div, prelude::*, px, uniform_list, Context, Entity, EntityInputHandler, FocusHandle, Focusable,
+    FontWeight, HighlightStyle, Hsla, KeystrokeEvent, ScrollStrategy, SharedString, StyledText,
+    Subscription, UniformListScrollHandle, Window,
+};
+use sill_core::launcher::keys::{self, KeyAction, KeyInput, KeyState, Outcome};
+use sill_core::launcher::rows::{moved, Row};
+use sill_core::navigation::Move;
+
+use crate::shell::{Command, Sender};
+use crate::ui::brain::{Brain, KeyPrefs};
+
+/// The search row's height, in logical pixels.
+pub const SEARCH_HEIGHT: f32 = 60.0;
+/// The space either side of the search row's contents.
+pub const SEARCH_INSET: f32 = 16.0;
+/// The gap between the search row's lead slot and the field.
+pub const SEARCH_GAP: f32 = 12.0;
+/// The lead slot's box, and the magnifier drawn in it.
+pub const LEAD_BOX: f32 = 26.0;
+pub const LEAD_GLYPH: f32 = 20.0;
+/// The field's text size.
+pub const QUERY_SIZE: f32 = 18.0;
+/// The field's prompt while it is empty.
+pub const PLACEHOLDER: &str = "Search for apps and commands\u{2026}";
+
+/// The list's inset from the window's edges.
+pub const LIST_INSET: f32 = 4.0;
+/// A row: its height, its inset, the gap between its parts and its corners.
+pub const ROW_HEIGHT: f32 = 40.0;
+pub const ROW_INSET: f32 = 12.0;
+pub const ROW_GAP: f32 = 12.0;
+pub const ROW_RADIUS: f32 = 8.0;
+/// A row's title, its source and its kind.
+pub const TITLE_SIZE: f32 = 15.0;
+pub const TITLE_LINE: f32 = 20.0;
+pub const META_SIZE: f32 = 12.0;
+/// The tile a row's first letter is drawn on, and its corners.
+pub const TILE: f32 = 26.0;
+pub const TILE_RADIUS: f32 = 5.0;
+/// The words when nothing was found.
+pub const EMPTY_HEADLINE_SIZE: f32 = 13.0;
+pub const EMPTY_GAP: f32 = 8.0;
+pub const EMPTY_PADDING_Y: f32 = 24.0;
+
+/// The window's corner radius, matching the one DWM rounds the window to.
+pub const WINDOW_RADIUS: f32 = 8.0;
+
+/// The colours the launcher draws in, from the theme.
+#[derive(Clone, Copy, Debug)]
+pub struct RowColours {
+    /// The window's surface, laid over the backdrop.
+    pub fill: Hsla,
+    /// The text typed, and a row's title.
+    pub text: Hsla,
+    /// The magnifier.
+    pub lead: Hsla,
+    /// The line under the search row.
+    pub hairline: Hsla,
+    /// The selected row's fill.
+    pub selected: Hsla,
+    /// The letters of a title the query matched.
+    pub matched: Hsla,
+    /// A row's source and kind, and the hint when nothing was found.
+    pub meta: Hsla,
+    /// A lettered tile, and its letter.
+    pub tile: Hsla,
+    pub tile_text: Hsla,
+}
+
+/// The launcher's view now, as the app holds it: replaced when a destroyed window is made again.
+struct Current(Option<gpui_kit::WeakEntity<LauncherView>>);
+
+impl gpui_kit::Global for Current {}
+
+/// Records `view` as the launcher's view.
+pub fn set_current(view: &Entity<LauncherView>, cx: &mut gpui_kit::App) {
+    cx.set_global(Current(Some(view.downgrade())));
+}
+
+/// The launcher's view, while its window exists.
+pub fn current(cx: &gpui_kit::App) -> Option<Entity<LauncherView>> {
+    cx.try_global::<Current>()?.0.as_ref()?.upgrade()
+}
+
+/// The launcher's view.
+pub struct LauncherView {
+    field: Entity<InputState>,
+    colours: RowColours,
+    brain: Arc<dyn Brain>,
+    send: Sender,
+    /// The rows on screen, and the query they answer.
+    rows: Vec<Row>,
+    showing: String,
+    selected: usize,
+    /// Bumped by every search; an answer for an older one is dropped.
+    searched: u64,
+    /// The search still running, if any.
+    answering: Option<u64>,
+    /// An Enter pressed while that search ran, opened once it answers.
+    open_when_shown: Option<u64>,
+    keys: KeyPrefs,
+    scroll: UniformListScrollHandle,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl LauncherView {
+    pub fn new(
+        colours: RowColours,
+        brain: Arc<dyn Brain>,
+        send: Sender,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let field = cx.new(|cx| InputState::new(window, cx).placeholder(PLACEHOLDER));
+        let changed = cx.subscribe(
+            &field,
+            |view: &mut LauncherView, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    view.search(cx);
+                }
+            },
+        );
+        let mut view = LauncherView {
+            field,
+            colours,
+            brain,
+            send,
+            rows: Vec::new(),
+            showing: String::new(),
+            selected: 0,
+            searched: 0,
+            answering: None,
+            open_when_shown: None,
+            keys: KeyPrefs::default(),
+            scroll: UniformListScrollHandle::new(),
+            _subscriptions: vec![changed],
+        };
+        view.read_keys(cx);
+        view.search(cx);
+        view
+    }
+
+    /// The field's focus handle, for a summon to give it the keyboard.
+    pub fn field_focus(&self, cx: &gpui_kit::App) -> FocusHandle {
+        self.field.read(cx).focus_handle(cx)
+    }
+
+    /// What a summon does to the view before the window is shown: the field
+    /// focused, and its text selected so the next key replaces it.
+    pub fn summoned(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.field.update(cx, |field, cx| {
+            field.focus(window, cx);
+            field.select_all(window, cx);
+        });
+        cx.notify();
+    }
+
+    /// What the view does as the window is put away: the field lets go of the
+    /// keyboard, so nothing in it, the caret's blink included, runs while hidden.
+    /// Its text and selection stay for the next summon.
+    pub fn put_away(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.blur(cx);
+        cx.notify();
+    }
+
+    /// Whether the field has the keyboard in `window`.
+    pub fn field_focused(&self, window: &Window, cx: &gpui_kit::App) -> bool {
+        self.field_focus(cx).is_focused(window)
+    }
+
+    /// The text in the field.
+    pub fn query(&self, cx: &gpui_kit::App) -> String {
+        self.field.read(cx).value().to_string()
+    }
+
+    /// The selected part of the field's text, as a byte range.
+    pub fn selection(&self, cx: &gpui_kit::App) -> Range<usize> {
+        self.field.read(cx).selected_range()
+    }
+
+    /// The rows on screen, and which is selected.
+    pub fn rows(&self) -> (&[Row], usize) {
+        (&self.rows, self.selected)
+    }
+
+    /// Keeps `subscription` for as long as the view lives.
+    pub fn hold(&mut self, subscription: Subscription) {
+        self._subscriptions.push(subscription);
+    }
+
+    pub fn set_colours(&mut self, colours: RowColours, cx: &mut Context<Self>) {
+        self.colours = colours;
+        cx.notify();
+    }
+
+    /// Reads the keys again, after the preferences changed.
+    pub fn read_keys(&mut self, cx: &mut Context<Self>) {
+        let answer = self.brain.keys();
+        cx.spawn(async move |view, cx| {
+            let keys = answer.await;
+            let _ = view.update(cx, |view, _| view.keys = keys);
+        })
+        .detach();
+    }
+
+    /// Searches again for what is in the field, after the index changed.
+    pub fn search(&mut self, cx: &mut Context<Self>) {
+        self.searched += 1;
+        let id = self.searched;
+        self.answering = Some(id);
+        let query = self.query(cx);
+        let answer = self.brain.search(query.clone());
+        cx.spawn(async move |view, cx| {
+            let found = answer.await;
+            let _ = view.update(cx, |view, cx| view.answered(id, query, found, cx));
+        })
+        .detach();
+    }
+
+    /// A search answered. An older one than the latest is dropped; a failed
+    /// one keeps the rows there were.
+    fn answered(
+        &mut self,
+        id: u64,
+        query: String,
+        found: Result<Vec<Row>, String>,
+        cx: &mut Context<Self>,
+    ) {
+        if id != self.searched {
+            return;
+        }
+        self.answering = None;
+        let rows = match found {
+            Ok(rows) => rows,
+            Err(why) => {
+                sill_core::say!("the search failed: {why}");
+                self.open_when_shown = None;
+                return;
+            }
+        };
+        let same_query = query == self.showing;
+        let held = self.rows.get(self.selected).map(|row| row.id.clone());
+        self.selected = if !same_query {
+            0
+        } else if let Some(at) = held.and_then(|id| rows.iter().position(|row| row.id == id)) {
+            at
+        } else if self.selected < rows.len() {
+            self.selected
+        } else {
+            0
+        };
+        self.rows = rows;
+        if !same_query {
+            self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        }
+        self.showing = query;
+        cx.notify();
+        if self.open_when_shown.take() == Some(id) {
+            self.open_selected(cx);
+        }
+    }
+
+    /// Opens the selected row, or, while the search for what was typed is
+    /// still running, once it answers.
+    fn open_selected(&mut self, cx: &mut Context<Self>) {
+        if let Some(running) = self.answering {
+            self.open_when_shown = Some(running);
+            return;
+        }
+        let Some(row) = self.rows.get(self.selected) else {
+            return;
+        };
+        let answer = self.brain.open(row.id.clone(), self.showing.clone());
+        cx.spawn(async move |_, _| {
+            if let Err(why) = answer.await {
+                sill_core::say!("could not open: {why}");
+            }
+        })
+        .detach();
+    }
+
+    /// A keystroke in the launcher's window, before anything else sees it.
+    /// Answers whether it was taken.
+    pub fn key(
+        &mut self,
+        event: &KeystrokeEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let input = key_input(event);
+        let state = KeyState {
+            navigation: &self.keys.navigation,
+            hotkeys: &self.keys.hotkeys,
+            has_query: !self.query(cx).is_empty(),
+            field_focused: self.field_focused(window, cx),
+            numeric: self.keys.numeric,
+        };
+        let action = match keys::route(&input, &state) {
+            Outcome::Pass => return false,
+            Outcome::Stopped => return true,
+            Outcome::Handled(action) => action,
+        };
+        match action {
+            KeyAction::Move(Move::Open) => self.open_selected(cx),
+            KeyAction::Move(Move::Back) => self.send.send(Command::Hide),
+            KeyAction::Move(movement) => {
+                self.selected = moved(
+                    self.selected,
+                    self.rows.len(),
+                    self.keys.page.max(1),
+                    movement,
+                );
+                self.scroll
+                    .scroll_to_item(self.selected, ScrollStrategy::Nearest);
+                cx.notify();
+            }
+            KeyAction::Jump(at) => {
+                if at < self.rows.len() {
+                    self.selected = at;
+                    cx.notify();
+                    self.open_selected(cx);
+                }
+            }
+            KeyAction::Insert(text) => self.field.update(cx, |field, cx| {
+                field.replace_text_in_range(None, &text, window, cx);
+                field.focus(window, cx);
+            }),
+            KeyAction::OpenSettings => self.brain.open_settings(),
+            KeyAction::PressHotkey(accelerator) => self.brain.press_hotkey(accelerator),
+        }
+        true
+    }
+}
+
+/// A GPUI keystroke as the brain's key table reads it.
+pub fn key_input(event: &KeystrokeEvent) -> KeyInput {
+    let stroke = &event.keystroke;
+    let mods = &stroke.modifiers;
+    let key = if matches!(
+        stroke.key.as_str(),
+        "control" | "alt" | "shift" | "platform" | "function" | "fn"
+    ) {
+        String::new()
+    } else {
+        keys::key_name(&stroke.key)
+    };
+    let types = key.chars().count() == 1 || stroke.key == "space";
+    let produced = if types && !mods.control && !mods.alt && !mods.platform {
+        stroke.key_char.clone()
+    } else {
+        None
+    };
+    KeyInput {
+        chord: keys::chord(&key, mods.control, mods.alt, mods.shift, mods.platform),
+        key,
+        produced,
+        ctrl: mods.control,
+        alt: mods.alt,
+        shift: mods.shift,
+        meta: mods.platform,
+        // A composition's keys reach the field, not this handler; AltGr's text is the field's.
+        composing: matches!(
+            event.input_preference,
+            gpui_kit::InputPreference::CharacterInput
+        ),
+        dead: false,
+    }
+}
+
+/// `title` with the characters at `matched` in the match colour, stronger.
+fn highlighted(title: &str, matched: &[usize], colour: Hsla) -> StyledText {
+    let mut highlights: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
+    for (at, (start, ch)) in title.char_indices().enumerate() {
+        if !matched.contains(&at) {
+            continue;
+        }
+        let end = start + ch.len_utf8();
+        match highlights.last_mut() {
+            Some((range, _)) if range.end == start => range.end = end,
+            _ => highlights.push((
+                start..end,
+                HighlightStyle {
+                    color: Some(colour),
+                    font_weight: Some(FontWeight::SEMIBOLD),
+                    ..Default::default()
+                },
+            )),
+        }
+    }
+    StyledText::new(SharedString::from(title.to_string())).with_highlights(highlights)
+}
+
+/// One row of the list.
+fn row(row: &Row, selected: bool, colours: RowColours) -> impl IntoElement {
+    let letter: String = row
+        .title
+        .trim()
+        .chars()
+        .next()
+        .map(|c| c.to_uppercase().collect())
+        .unwrap_or_else(|| "?".to_string());
+    div()
+        .w_full()
+        .h(px(ROW_HEIGHT))
+        .px(px(ROW_INSET))
+        .flex()
+        .items_center()
+        .gap(px(ROW_GAP))
+        .rounded(px(ROW_RADIUS))
+        .when(selected, |this| this.bg(colours.selected))
+        .child(
+            div()
+                .size(px(TILE))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(TILE_RADIUS))
+                .bg(colours.tile)
+                .text_size(px(META_SIZE))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(colours.tile_text)
+                .child(letter),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_baseline()
+                .gap(px(8.0))
+                .overflow_hidden()
+                .child(
+                    div()
+                        .flex_shrink(1.)
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_size(px(TITLE_SIZE))
+                        .line_height(px(TITLE_LINE))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(colours.text)
+                        .child(highlighted(&row.title, &row.matched, colours.matched)),
+                )
+                .when(!row.source.is_empty(), |this| {
+                    this.child(
+                        // It gives up its room six times faster than the title.
+                        div()
+                            .flex_shrink(6.)
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_size(px(META_SIZE))
+                            .text_color(colours.meta)
+                            .child(row.source.clone()),
+                    )
+                }),
+        )
+        .child(
+            div()
+                .flex_none()
+                .pl(px(ROW_GAP))
+                .whitespace_nowrap()
+                .text_size(px(META_SIZE))
+                .text_color(colours.meta)
+                .child(row.kind.clone()),
+        )
+}
+
+impl Render for LauncherView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colours = self.colours;
+        let nothing = self.rows.is_empty() && self.answering.is_none();
+        let (headline, hint) = sill_core::launcher::rows::nothing_found(&self.showing);
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .rounded(px(WINDOW_RADIUS))
+            .bg(colours.fill)
+            .child(
+                div()
+                    .h(px(SEARCH_HEIGHT))
+                    .flex_none()
+                    .px(px(SEARCH_INSET))
+                    .flex()
+                    .items_center()
+                    .gap(px(SEARCH_GAP))
+                    .child(
+                        div()
+                            .size(px(LEAD_BOX))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(magnifier(colours.lead)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(px(QUERY_SIZE))
+                            .text_color(colours.text)
+                            .child(Input::new(&self.field)),
+                    ),
+            )
+            // The window's edge is the one-pixel line Windows draws around the
+            // frame; a second line of Sill's inside it would read as a box.
+            .child(div().h(px(1.)).w_full().flex_none().bg(colours.hairline))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .p(px(LIST_INSET))
+                    .when(nothing, |this| {
+                        this.child(
+                            div()
+                                .size_full()
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .justify_center()
+                                .gap(px(EMPTY_GAP))
+                                .py(px(EMPTY_PADDING_Y))
+                                .child(
+                                    div()
+                                        .text_size(px(EMPTY_HEADLINE_SIZE))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(colours.tile_text)
+                                        .child(headline),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(META_SIZE))
+                                        .text_color(colours.meta)
+                                        .child(hint),
+                                ),
+                        )
+                    })
+                    .when(!nothing, |this| {
+                        this.child(
+                            uniform_list(
+                                "sill-results",
+                                self.rows.len(),
+                                cx.processor(move |view, range: Range<usize>, _, _| {
+                                    range
+                                        .map(|at| {
+                                            row(&view.rows[at], at == view.selected, view.colours)
+                                        })
+                                        .collect::<Vec<_>>()
+                                }),
+                            )
+                            .size_full()
+                            .track_scroll(&self.scroll),
+                        )
+                    }),
+            )
+    }
+}
+
+/// The magnifier's stroke, in the units of its 24-unit box.
+pub const GLYPH_STROKE: f32 = 1.25;
+
+/// The search row's magnifier: a ring and a round-capped handle on a 24-unit
+/// box, scaled to the lead glyph's size.
+fn magnifier(colour: Hsla) -> impl IntoElement {
+    gpui_kit::canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let unit = bounds.size.width / 24.0;
+            let at = |x: f32, y: f32| {
+                gpui_kit::point(bounds.origin.x + unit * x, bounds.origin.y + unit * y)
+            };
+            let mut stroke = gpui_kit::PathBuilder::stroke(unit * GLYPH_STROKE);
+            let radius = gpui_kit::point(unit * 6.75, unit * 6.75);
+            stroke.move_to(at(10.5 - 6.75, 10.5));
+            stroke.arc_to(radius, px(0.), false, true, at(10.5 + 6.75, 10.5));
+            stroke.arc_to(radius, px(0.), false, true, at(10.5 - 6.75, 10.5));
+            stroke.move_to(at(15.4, 15.4));
+            stroke.line_to(at(20.5, 20.5));
+            if let Ok(path) = stroke.build() {
+                window.paint_path(path, colour);
+            }
+            // The handle's round caps: a disc the stroke's width across at each end.
+            let cap = unit * (GLYPH_STROKE / 2.0);
+            let caps = gpui_kit::point(cap, cap);
+            let mut ends = gpui_kit::PathBuilder::fill();
+            for (x, y) in [(15.4, 15.4), (20.5, 20.5)] {
+                let centre = at(x, y);
+                let left = gpui_kit::point(centre.x - cap, centre.y);
+                let right = gpui_kit::point(centre.x + cap, centre.y);
+                ends.move_to(left);
+                ends.arc_to(caps, px(0.), false, true, right);
+                ends.arc_to(caps, px(0.), false, true, left);
+                ends.close();
+            }
+            if let Ok(path) = ends.build() {
+                window.paint_path(path, colour);
+            }
+        },
+    )
+    .size(px(LEAD_GLYPH))
+}

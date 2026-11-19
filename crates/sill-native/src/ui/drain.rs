@@ -1,0 +1,497 @@
+//! The UI thread's drain: every [`Command`] the shell queued, applied in order.
+//!
+//! One GPUI task reads the queue. It runs between GPUI's updates, so the
+//! Win32 calls that send messages back into GPUI's own window procedure
+//! (`ShowWindow`, `SetWindowPos`, `SetForegroundWindow`, `WM_DPICHANGED`) are
+//! made here and never inside an update, where GPUI drops the callbacks they
+//! cause. A view change is made in its own short update before or after.
+//!
+//! A command is applied only while GPUI's app can be updated. If it cannot
+//! while the window still exists, the command goes back at the head of the
+//! queue and is tried again after a pause that doubles up to 100 ms, so
+//! nothing is lost or reordered. If the window has gone, it is let go first
+//! and the command applied without it, so a window GPUI removed never leaves
+//! the drain waiting for it.
+
+use std::collections::VecDeque;
+use std::sync::Arc;
+use std::time::Duration;
+
+use gpui_kit::{AnyWindowHandle, App, AsyncApp, Entity, Task, Window};
+use sill_core::launcher::place;
+use sill_core::presenter::{Dismiss, LauncherSize, Look, Summon};
+use windows::Win32::Foundation::HWND;
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetForegroundWindow, IsWindow, ShowWindow, SW_HIDE, SW_SHOW,
+};
+
+use crate::shell::{is_visible, Command, NativeShell, Receiver, Sender};
+use crate::ui::brain::Brain;
+use crate::ui::driver::{Driver, Input, Ops};
+use crate::ui::guard::guard;
+use crate::ui::launcher::LauncherView;
+use crate::ui::{theme, tray_menu};
+
+/// How many frames a summon waits for the field to be focused in an active
+/// window before it stops waiting to report the paint.
+pub const PAINT_WAIT_FRAMES: u32 = 120;
+
+/// The longest pause before a command is tried again while GPUI is busy.
+pub const RETRY_AT_MOST: Duration = Duration::from_millis(100);
+
+/// What the drain tells the supervisor as Sill quits; nothing where no supervisor runs.
+pub type Quitting = Arc<dyn Fn(bool) + Send + Sync>;
+
+/// The launcher as the UI thread holds it.
+pub struct Presenter {
+    pub brain: Arc<dyn Brain>,
+    pub shell: Arc<NativeShell>,
+    pub send: Sender,
+    pub core: Option<&'static sill_core::core::Core>,
+    pub window: Option<AnyWindowHandle>,
+    pub view: Option<Entity<LauncherView>>,
+    pub hwnd: isize,
+    /// The size and look, read from the brain once and then changed only by
+    /// a resize or a restyle, so every window made draws the same.
+    pub size: LauncherSize,
+    pub look: Look,
+    pub satoshi: bool,
+    pub tray: Option<tray_menu::Owner>,
+    /// Said to the supervisor as the quit begins, with whether it is a restart.
+    pub quitting: Option<Quitting>,
+    /// Set by a recreate: whether the new window was made, read after the step that asked.
+    recreated: Option<bool>,
+    /// Why the window could not be made, for the step that says so.
+    failure: Option<String>,
+    /// Set by a quit: whether Sill asked to be started again.
+    pub restart: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Presenter {
+    /// The presenter of a launcher not made yet, with the brain's size and look.
+    pub fn new(
+        brain: Arc<dyn Brain>,
+        shell: Arc<NativeShell>,
+        send: Sender,
+        core: Option<&'static sill_core::core::Core>,
+        satoshi: bool,
+    ) -> Presenter {
+        let (size, look) = brain.appearance();
+        Presenter {
+            brain,
+            shell,
+            send,
+            core,
+            window: None,
+            view: None,
+            hwnd: 0,
+            size,
+            look,
+            satoshi,
+            tray: None,
+            quitting: None,
+            recreated: None,
+            failure: None,
+            restart: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        }
+    }
+
+    /// Makes the launcher's window with this presenter's size and look.
+    pub fn open(&self, cx: &mut App) -> Result<crate::ui::Opened, String> {
+        crate::ui::open_launcher(
+            &self.brain,
+            &self.send,
+            self.core,
+            (self.size, self.look),
+            cx,
+        )
+    }
+
+    /// Takes `opened` as the launcher's window, tells the shell its handle,
+    /// says it was made, and gives it its size on its screen before anything
+    /// shows it.
+    fn adopt(&mut self, opened: crate::ui::Opened, cx: &mut AsyncApp) {
+        self.window = Some(opened.window);
+        self.view = Some(opened.view);
+        self.hwnd = opened.hwnd;
+        self.shell.set_launcher(opened.hwnd);
+        self.brain.window_made();
+        if let Some(area) = sill_core::placement::own_area(self.hwnd) {
+            place_on(self, area, cx);
+        }
+    }
+
+    /// Lets go of the window `gone`, if it is this presenter's.
+    fn let_go(&mut self, gone: isize) -> bool {
+        if gone == 0 || gone != self.hwnd {
+            return false;
+        }
+        self.window = None;
+        self.view = None;
+        self.hwnd = 0;
+        self.shell.set_launcher(0);
+        true
+    }
+}
+
+/// Starts the drain over `receive`. The first thing it feeds is whether the
+/// window was made, so a summon queued while it was being made is applied.
+pub fn spawn(
+    mut presenter: Presenter,
+    opened: Result<crate::ui::Opened, String>,
+    receive: Receiver,
+    cx: &mut App,
+) -> Task<()> {
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        let mut driver = Driver::new();
+        let first = match opened {
+            Ok(opened) => {
+                guard("the drain", || presenter.adopt(opened, cx));
+                Input::Opened
+            }
+            Err(why) => {
+                presenter.failure = Some(why);
+                Input::OpenFailed
+            }
+        };
+        guard("the drain", || feed(&mut driver, &mut presenter, first, cx));
+        let mut head: VecDeque<Command> = VecDeque::new();
+        let mut pause = Duration::from_millis(1);
+        loop {
+            let command = match head.pop_front() {
+                Some(command) => command,
+                None => match receive.recv().await {
+                    Ok(command) => command,
+                    Err(_) => break,
+                },
+            };
+            match readiness(&presenter, &command, cx) {
+                Ready::Now => {}
+                Ready::Gone => {
+                    let gone = presenter.hwnd;
+                    if presenter.let_go(gone) {
+                        guard("the drain", || {
+                            feed(&mut driver, &mut presenter, Input::Destroyed, cx)
+                        });
+                    }
+                }
+                Ready::Later => {
+                    head.push_front(command);
+                    cx.background_executor().timer(pause).await;
+                    pause = (pause * 2).min(RETRY_AT_MOST);
+                    continue;
+                }
+            }
+            pause = Duration::from_millis(1);
+            guard("the drain", || {
+                apply(&mut driver, &mut presenter, command, cx)
+            });
+        }
+    })
+}
+
+/// Whether a command can be applied now.
+enum Ready {
+    Now,
+    /// GPUI is busy with the window: try again shortly.
+    Later,
+    /// The window has gone: let it go, then apply.
+    Gone,
+}
+
+fn readiness(presenter: &Presenter, command: &Command, cx: &mut AsyncApp) -> Ready {
+    // Letting go of a window needs no update.
+    if matches!(command, Command::Destroyed { .. }) {
+        return Ready::Now;
+    }
+    let Some(window) = presenter.window else {
+        // With no window, nothing but a recreate updates the app.
+        return Ready::Now;
+    };
+    if window.update(cx, |_, _, _| ()).is_ok() {
+        return Ready::Now;
+    }
+    // SAFETY: a read of a handle; a window that has gone answers false.
+    if unsafe { IsWindow(Some(hwnd(presenter.hwnd))) }.as_bool() {
+        Ready::Later
+    } else {
+        Ready::Gone
+    }
+}
+
+/// Applies one command.
+fn apply(driver: &mut Driver, presenter: &mut Presenter, command: Command, cx: &mut AsyncApp) {
+    match command {
+        Command::Summon(request) => {
+            if let Some(tray) = &presenter.tray {
+                tray.close();
+            }
+            let input = match request {
+                Summon::Toggle { .. } => Input::Toggle,
+                Summon::Show { .. } => Input::Show,
+                other => {
+                    sill_core::say!("{other:?} is not drawn natively yet; the launcher is shown");
+                    Input::Show
+                }
+            };
+            feed(driver, presenter, input, cx);
+        }
+        Command::Dismiss(how, done) => {
+            feed(
+                driver,
+                presenter,
+                Input::Dismissed {
+                    restore: how == Dismiss::Restore,
+                },
+                cx,
+            );
+            // Hidden, and the keyboard handed back: whoever waits may type now.
+            let _ = done.try_send(());
+        }
+        Command::Hide => feed(driver, presenter, Input::Hide, cx),
+        Command::Blur { stamp } => feed(driver, presenter, Input::Deactivate { stamp }, cx),
+        Command::Destroyed { hwnd } => {
+            // A window already let go, or one replaced since, is not news.
+            if presenter.let_go(hwnd) {
+                feed(driver, presenter, Input::Destroyed, cx);
+            }
+        }
+        Command::Resize(size) => {
+            presenter.size = size;
+            if presenter.hwnd != 0 && is_visible(presenter.hwnd) {
+                let area = sill_core::placement::own_area(presenter.hwnd);
+                if let Some(area) = area {
+                    place_on(presenter, area, cx);
+                }
+            }
+        }
+        Command::Restyle(look) => {
+            presenter.look = look;
+            restyle(presenter, cx);
+        }
+        Command::Refocus => {
+            if presenter.hwnd != 0 && is_visible(presenter.hwnd) {
+                refocus(presenter, cx);
+            }
+        }
+        Command::TrayMenu(at) => match &presenter.tray {
+            Some(tray) => tray.show(at),
+            None => sill_core::say!("the tray menu has no window to open from"),
+        },
+        Command::Job(job) => job(),
+        Command::Dialog(request, answer) => {
+            crate::ui::dialog::ask(presenter.core, presenter.hwnd, request, answer)
+        }
+        Command::Quit { restart } => {
+            presenter
+                .restart
+                .store(restart, std::sync::atomic::Ordering::SeqCst);
+            if let Some(quitting) = &presenter.quitting {
+                quitting(restart);
+            }
+            feed(driver, presenter, Input::Quit, cx);
+            if presenter.hwnd != 0 {
+                // SAFETY: hides a window of this process, outside any update.
+                let _ = unsafe { ShowWindow(hwnd(presenter.hwnd), SW_HIDE) };
+            }
+            cx.update(|cx| cx.quit());
+        }
+    }
+}
+
+/// Feeds `input` to the driver with the real effects, then whatever a recreate answered.
+fn feed(driver: &mut Driver, presenter: &mut Presenter, input: Input, cx: &mut AsyncApp) {
+    driver.feed(input, &mut Effects { presenter, cx });
+    if let Some(made) = presenter.recreated.take() {
+        let next = if made {
+            Input::Opened
+        } else {
+            Input::OpenFailed
+        };
+        driver.feed(next, &mut Effects { presenter, cx });
+    }
+}
+
+fn hwnd(raw: isize) -> HWND {
+    HWND(raw as *mut core::ffi::c_void)
+}
+
+/// The view's update, or `None` when the window has gone or GPUI cannot be updated.
+fn with_view<R>(
+    presenter: &Presenter,
+    cx: &mut AsyncApp,
+    f: impl FnOnce(&mut LauncherView, &mut Window, &mut gpui_kit::Context<LauncherView>) -> R,
+) -> Option<R> {
+    let view = presenter.view.clone()?;
+    presenter
+        .window?
+        .update(cx, |_, window, cx| {
+            view.update(cx, |view, cx| f(view, window, cx))
+        })
+        .ok()
+}
+
+/// Places the launcher on `area` at its size, through the brain's placement,
+/// reporting a placement that failed.
+fn place_on(presenter: &Presenter, area: sill_core::placement::Area, cx: &mut AsyncApp) {
+    let window = presenter.window;
+    let mut scale = || window.and_then(|w| w.update(cx, |_, window, _| window.scale_factor()).ok());
+    match place::place(presenter.hwnd, area, presenter.size, &mut scale) {
+        Ok(_) => presenter.brain.placement(None),
+        Err(why) => presenter.brain.placement(Some(&why)),
+    }
+}
+
+/// The look, applied to the window and the view.
+fn restyle(presenter: &Presenter, cx: &mut AsyncApp) {
+    let look = presenter.look;
+    if presenter.hwnd != 0 {
+        sill_core::summon::apply_backdrop(
+            presenter.hwnd,
+            look.backdrop,
+            look.tint_alpha,
+            look.theme,
+        );
+    }
+    let satoshi = presenter.satoshi;
+    cx.update(|cx| theme::apply(look.theme, satoshi, cx));
+    with_view(presenter, cx, |view, _, cx| {
+        view.set_colours(theme::row_colours(look.theme), cx)
+    });
+}
+
+/// Gives the launcher the keyboard and its field the focus, its text selected.
+fn refocus(presenter: &Presenter, cx: &mut AsyncApp) -> bool {
+    with_view(presenter, cx, |view, window, cx| view.summoned(window, cx));
+    let took = sill_core::summon::force_foreground(hwnd(presenter.hwnd));
+    with_view(presenter, cx, |view, window, cx| view.summoned(window, cx));
+    took
+}
+
+/// Reports the summon's paint on the first frame drawn with the field focused
+/// in an active window, waiting at most [`PAINT_WAIT_FRAMES`] frames, and not
+/// at all once the window is hidden.
+fn await_paint(
+    window: &mut Window,
+    view: Entity<LauncherView>,
+    brain: Arc<dyn Brain>,
+    hwnd: isize,
+    left: u32,
+) {
+    window.on_next_frame(move |window, cx| {
+        guard("the summon's paint", || {
+            if view.read(cx).field_focused(window, cx) && window.is_window_active() {
+                brain.painted();
+            } else if left > 0 && is_visible(hwnd) {
+                await_paint(window, view, brain, hwnd, left - 1);
+            }
+        })
+    });
+}
+
+/// The real effects of each step.
+struct Effects<'a> {
+    presenter: &'a mut Presenter,
+    cx: &'a mut AsyncApp,
+}
+
+impl Effects<'_> {
+    /// Hides the window, hands the keyboard back when `restore`, and takes
+    /// the focus off the field, so its caret stops blinking while nobody sees it.
+    fn hide_window(&mut self, restore: bool) {
+        let hwnd = self.presenter.hwnd;
+        if hwnd == 0 {
+            return;
+        }
+        // SAFETY: hides a window of this process, outside any update.
+        let _ = unsafe { ShowWindow(self::hwnd(hwnd), SW_HIDE) };
+        if restore {
+            sill_core::summon::restore_foreground();
+        }
+        with_view(self.presenter, self.cx, |view, window, cx| {
+            view.put_away(window, cx)
+        });
+    }
+}
+
+impl Ops for Effects<'_> {
+    fn focused(&mut self) -> bool {
+        let hwnd = self.presenter.hwnd;
+        // SAFETY: takes nothing and returns a handle or null.
+        hwnd != 0 && unsafe { GetForegroundWindow() }.0 as isize == hwnd
+    }
+
+    fn summon(&mut self) {
+        let presenter = &*self.presenter;
+        presenter.brain.showing();
+        let area =
+            sill_core::placement::area_for_window(presenter.hwnd, presenter.brain.summon_on());
+        match area {
+            Some(area) => place_on(presenter, area, self.cx),
+            None => presenter
+                .brain
+                .placement(Some("Windows did not say where any screen is")),
+        }
+        with_view(presenter, self.cx, |view, window, cx| {
+            view.summoned(window, cx);
+            window.refresh();
+        });
+        // SAFETY: shows a window of this process, outside any update.
+        let _ = unsafe { ShowWindow(hwnd(presenter.hwnd), SW_SHOW) };
+        let took = sill_core::summon::force_foreground(hwnd(presenter.hwnd));
+        presenter.brain.shown(took);
+        let brain = presenter.brain.clone();
+        let raw = presenter.hwnd;
+        with_view(presenter, self.cx, move |view, window, cx| {
+            view.summoned(window, cx);
+            let entity = cx.entity();
+            await_paint(window, entity, brain, raw, PAINT_WAIT_FRAMES);
+        });
+    }
+
+    fn reapply(&mut self) {
+        refocus(self.presenter, self.cx);
+    }
+
+    fn dismiss(&mut self) {
+        self.presenter.brain.dismissing();
+        self.hide_window(true);
+    }
+
+    fn hide(&mut self, restore: bool) {
+        self.hide_window(restore);
+    }
+
+    fn blur_guard(&mut self, stamp: u64) -> bool {
+        let raw = self.presenter.hwnd;
+        // SAFETY: takes nothing and returns a handle or null.
+        let in_front = unsafe { GetForegroundWindow() }.0 as isize == raw;
+        raw != 0 && is_visible(raw) && !in_front && self.presenter.brain.blurred(stamp)
+    }
+
+    fn recreate(&mut self) {
+        let made = {
+            let presenter = &*self.presenter;
+            self.cx.update(|cx| presenter.open(cx))
+        };
+        self.presenter.recreated = Some(match made {
+            Ok(opened) => {
+                self.presenter.adopt(opened, self.cx);
+                true
+            }
+            Err(why) => {
+                self.presenter.failure = Some(why);
+                false
+            }
+        });
+    }
+
+    fn fail(&mut self) {
+        let why = self
+            .presenter
+            .failure
+            .take()
+            .unwrap_or_else(|| "the window was not made".to_string());
+        self.presenter.brain.window_failed(&why);
+    }
+}

@@ -1,0 +1,1044 @@
+//! The launcher in a real window, over a real brain built on the fake platform.
+//!
+//! Each case runs in a child process of its own (`--child <case>`), because
+//! GPUI's loop runs once per process and ends it. The parent grants the child
+//! the right to take the foreground, waits for it, and fails when it does not
+//! end with the case's code. The brain is a real `Core` with its data folder
+//! under the target folder and the fake platform, so no key is registered and
+//! no icon appears; the window, the keyboard focus and the foreground are
+//! real, every key reaches the launcher as a message posted to its own window,
+//! and every case hands the foreground back.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use gpui_kit::AsyncApp;
+use sill_core::core::{Config, Core};
+use sill_core::launcher::rows::Row;
+use sill_core::paths::{Install, Paths};
+use sill_core::platform::FakePlatform;
+use sill_core::presenter::{
+    DialogAnswer, DialogRequest, Dismiss, MessageButtons, MessageKind, Shell, Summon,
+};
+use sill_native::shell::NativeShell;
+use sill_native::ui::brain::{Answer, Brain, CoreBrain, KeyPrefs};
+use sill_native::ui::launcher::current;
+use windows::core::{w, HSTRING, PCWSTR};
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::UI::Input::KeyboardAndMouse::{VK_DOWN, VK_ESCAPE, VK_RETURN};
+use windows::Win32::UI::WindowsAndMessaging::{
+    AllowSetForegroundWindow, DestroyWindow, FindWindowW, GetForegroundWindow, IsWindow,
+    IsWindowVisible, PostMessageW, IDOK, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_KEYDOWN, WM_KEYUP,
+};
+
+/// The child cases, by name, and the code each ends its process with.
+pub const CHILDREN: &[(&str, u32)] = &[
+    ("summon_type_dismiss", 0),
+    ("toggles_sent_before_the_drain", 0),
+    ("a_close_puts_it_away", 0),
+    ("a_destroyed_window_is_made_again", 0),
+    ("a_window_gpui_removed_is_made_again", 0),
+    ("clicking_away_dismisses_once", 0),
+    ("autohide_off_keeps_it_and_the_key_brings_it_forward", 0),
+    ("typing_searches_and_enter_opens_the_selected_row", 0),
+    ("the_brains_own_search_answers", 0),
+    ("each_dialog_is_shown_and_answered", 0),
+    (
+        "the_tray_menu_runs_beside_the_drain_and_a_summon_closes_it",
+        0,
+    ),
+    ("a_quit_ends_the_app_with_0", sill_supervisor::code::QUIT),
+    (
+        "a_restart_ends_the_app_with_75",
+        sill_supervisor::code::RESTART,
+    ),
+    ("a_thousand_dismissals_each_run_once", 0),
+    ("shots", 0),
+    ("shots_light", 0),
+];
+
+/// Runs `case` in a child process and fails unless it ends with its code. A
+/// child that outlives its bound is ended first, so no window is left running.
+pub fn run_child(case: &str) {
+    let (_, code) = CHILDREN
+        .iter()
+        .find(|(name, _)| *name == case)
+        .expect("a child case");
+    let exe = std::env::current_exe().expect("the test's own path");
+    // The person's streams: the child's lines reach this run's output.
+    let mut spec = sill_core::helper::Spec::person(exe.as_os_str());
+    spec.arg("--child").arg(case);
+    let mut child = sill_core::helper::spawn_person(&spec).expect("the child starts");
+    // The child may take the foreground: a case that waits for the launcher
+    // to be in front waits for its own window, not for Windows' leave.
+    // SAFETY: takes a process id and grants that process a right.
+    let _ = unsafe { AllowSetForegroundWindow(child.id()) };
+    let bound = if case == "a_thousand_dismissals_each_run_once" {
+        Duration::from_secs(600)
+    } else {
+        Duration::from_secs(90)
+    };
+    let started = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("the child can be waited on") {
+            break status;
+        }
+        if started.elapsed() > bound {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!(
+                "{case} did not finish in {} s, and was ended",
+                bound.as_secs()
+            );
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(
+        status.code(),
+        Some(*code as i32),
+        "{case} exited with {status}"
+    );
+    // The child's core held its data folder open until it ended.
+    let _ = std::fs::remove_dir_all(data_dir_of(case, child.id()));
+}
+
+/// The rows a scripted search answers: a root list for an empty field, four
+/// for anything starting with "f", and nothing for anything else.
+fn scripted(query: &str) -> Vec<Row> {
+    if query.is_empty() {
+        let row = |id: &str, title: &str, source: &str, kind: &str| Row {
+            id: id.to_string(),
+            title: title.to_string(),
+            matched: Vec::new(),
+            source: source.to_string(),
+            kind: kind.to_string(),
+        };
+        return vec![
+            row("app:code", "Visual Studio Code", "", "Application"),
+            row("app:terminal", "Terminal", "", "Application"),
+            row(
+                "builtin:clipboard",
+                "Clipboard History",
+                "Everything you copied",
+                "Command",
+            ),
+            row("setting:display", "Display", "System", "Windows Settings"),
+            row(
+                "sill-setting:appearance:Theme",
+                "Theme",
+                "Appearance",
+                "Sill Setting",
+            ),
+        ];
+    }
+    if !query.starts_with('f') {
+        return Vec::new();
+    }
+    let matched = (0..query.chars().count()).collect::<Vec<_>>();
+    let row = |id: &str, title: &str, source: &str, kind: &str| Row {
+        id: id.to_string(),
+        title: title.to_string(),
+        matched: matched.clone(),
+        source: source.to_string(),
+        kind: kind.to_string(),
+    };
+    vec![
+        row("app:firefox", "Firefox", "", "Application"),
+        row(
+            "setting:firewall",
+            "Firewall & network protection",
+            "Windows Security",
+            "Windows Settings",
+        ),
+        row(
+            "builtin:find-files",
+            "Find Files",
+            "Search the folders Sill reads",
+            "Command",
+        ),
+        row("emoji:fire", "Fire", "", "Emoji"),
+    ]
+}
+
+/// A brain that counts what the launcher reported, and otherwise is the real
+/// one; its search answers from a script when the case asks it to.
+pub struct Counting {
+    inner: CoreBrain,
+    pub shown: AtomicUsize,
+    pub painted: AtomicUsize,
+    pub searches: AtomicUsize,
+    pub scripted: bool,
+    pub opened: Mutex<Vec<(String, String)>>,
+}
+
+impl Brain for Counting {
+    fn showing(&self) {
+        self.inner.showing();
+    }
+    fn shown(&self, took_focus: bool) {
+        self.shown.fetch_add(1, Ordering::SeqCst);
+        self.inner.shown(took_focus);
+    }
+    fn painted(&self) {
+        self.painted.fetch_add(1, Ordering::SeqCst);
+        self.inner.painted();
+    }
+    fn dismissing(&self) {
+        self.inner.dismissing();
+    }
+    fn blurred(&self, stamped: u64) -> bool {
+        self.inner.blurred(stamped)
+    }
+    fn stamp(&self) -> u64 {
+        self.inner.stamp()
+    }
+    fn summon_on(&self) -> sill_core::preferences::SummonOn {
+        self.inner.summon_on()
+    }
+    fn appearance(
+        &self,
+    ) -> (
+        sill_core::presenter::LauncherSize,
+        sill_core::presenter::Look,
+    ) {
+        self.inner.appearance()
+    }
+    fn window_failed(&self, why: &str) {
+        panic!("the launcher's window could not be made: {why}");
+    }
+    fn window_made(&self) {
+        self.inner.window_made();
+    }
+    fn placement(&self, failed: Option<&str>) {
+        if let Some(why) = failed {
+            panic!("the launcher could not be placed: {why}");
+        }
+    }
+    fn ready(&self, since_start: Duration) {
+        self.inner.ready(since_start);
+    }
+    fn start(&self) {
+        self.inner.start();
+    }
+    fn shutdown(&self) {
+        self.inner.shutdown();
+    }
+    fn search(&self, query: String) -> Answer<Result<Vec<Row>, String>> {
+        self.searches.fetch_add(1, Ordering::SeqCst);
+        if self.scripted {
+            return Box::pin(std::future::ready(Ok(scripted(&query))));
+        }
+        self.inner.search(query)
+    }
+    fn open(&self, id: String, query: String) -> Answer<Result<String, String>> {
+        self.opened
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push((id, query));
+        Box::pin(std::future::ready(Ok(String::new())))
+    }
+    fn keys(&self) -> Answer<KeyPrefs> {
+        self.inner.keys()
+    }
+    fn press_hotkey(&self, accelerator: String) {
+        self.inner.press_hotkey(accelerator);
+    }
+    fn open_settings(&self) {
+        self.inner.open_settings();
+    }
+    fn forwarded(&self, from_a_second_launch: bool, argv: Vec<String>) {
+        self.inner.forwarded(from_a_second_launch, argv);
+    }
+}
+
+/// One child case's brain and shell.
+pub struct Case {
+    pub core: &'static Core,
+    pub shell: Arc<NativeShell>,
+    pub brain: Arc<Counting>,
+}
+
+/// The data folder of the child `pid` running `case`, under the target folder.
+fn data_dir_of(case: &str, pid: u32) -> PathBuf {
+    PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join("native-real")
+        .join(format!("{case}-{pid}"))
+}
+
+/// Runs the child case `case` to its end, which ends the process.
+pub fn child(case: &str) {
+    if case == "autohide_off_keeps_it_and_the_key_brings_it_forward" {
+        // Read once, by the core's build.
+        // SAFETY: nothing else runs in this process yet.
+        unsafe { std::env::set_var("SILL_NO_AUTOHIDE", "1") };
+    }
+    sill_native::enter_apartment().expect("the apartment");
+    sill_core::main_thread::mark();
+    let data = data_dir_of(case, std::process::id());
+    std::fs::create_dir_all(&data).expect("a data folder");
+    if case == "shots_light" {
+        // The one light theme, as the preferences file names it.
+        std::fs::write(
+            data.join("preferences.json"),
+            r#"{ "appearance": { "theme": "frost-light" } }"#,
+        )
+        .expect("the preferences are written");
+    }
+    let (send, receive) = sill_native::shell::queue();
+    let shell = Arc::new(NativeShell::new(send.clone()));
+    let paths = Paths::new(
+        data.clone(),
+        Install::Development,
+        &data,
+        &sill_core::paths::workspace_root(),
+    );
+    let core = Core::build(
+        Config {
+            paths,
+            startup: Arc::new(sill_core::startup::FakeStartup::new()),
+        },
+        shell.clone(),
+        Arc::new(FakePlatform::new()),
+    )
+    .expect("a core on the fake platform");
+    let brain = Arc::new(Counting {
+        inner: CoreBrain(core),
+        shown: AtomicUsize::new(0),
+        painted: AtomicUsize::new(0),
+        searches: AtomicUsize::new(0),
+        scripted: case != "the_brains_own_search_answers",
+        opened: Mutex::new(Vec::new()),
+    });
+    if case == "toggles_sent_before_the_drain" {
+        let now = Instant::now();
+        shell.summon(Summon::Toggle { pressed_at: now });
+        shell.summon(Summon::Toggle { pressed_at: now });
+    }
+    let parts = sill_native::Parts {
+        brain: brain.clone(),
+        shell: shell.clone(),
+        send,
+        receive,
+        core: Some(core),
+    };
+    let case_name = case.to_string();
+    let test = Case { core, shell, brain };
+    let before = foreground();
+    gpui_kit::application().run(move |cx| {
+        sill_native::start(parts, cx);
+        cx.spawn(async move |cx: &mut AsyncApp| {
+            match case_name.as_str() {
+                "summon_type_dismiss" => summon_type_dismiss(&test, cx).await,
+                "toggles_sent_before_the_drain" => toggles_sent_before_the_drain(&test, cx).await,
+                "a_close_puts_it_away" => a_close_puts_it_away(&test, cx).await,
+                "a_destroyed_window_is_made_again" => {
+                    a_destroyed_window_is_made_again(&test, cx).await
+                }
+                "a_window_gpui_removed_is_made_again" => {
+                    a_window_gpui_removed_is_made_again(&test, cx).await
+                }
+                "clicking_away_dismisses_once" => clicking_away_dismisses_once(&test, cx).await,
+                "autohide_off_keeps_it_and_the_key_brings_it_forward" => {
+                    autohide_off_keeps_it(&test, cx).await
+                }
+                "typing_searches_and_enter_opens_the_selected_row" => {
+                    typing_searches_and_enter_opens(&test, cx).await
+                }
+                "the_brains_own_search_answers" => the_brains_own_search_answers(&test, cx).await,
+                "each_dialog_is_shown_and_answered" => each_dialog_is_answered(&test, cx).await,
+                "the_tray_menu_runs_beside_the_drain_and_a_summon_closes_it" => {
+                    the_tray_menu(&test, cx).await
+                }
+                "a_quit_ends_the_app_with_0" => {
+                    restore(before);
+                    test.shell.exit(0);
+                    pause(cx, 10_000).await;
+                    panic!("the quit did not end the app");
+                }
+                "a_restart_ends_the_app_with_75" => {
+                    restore(before);
+                    test.shell.restart();
+                    pause(cx, 10_000).await;
+                    panic!("the restart did not end the app");
+                }
+                "a_thousand_dismissals_each_run_once" => a_thousand_dismissals(&test, cx).await,
+                "shots" => shots(&test, cx, "dark").await,
+                "shots_light" => shots(&test, cx, "light").await,
+                other => panic!("no child case {other}"),
+            }
+            restore(before);
+            println!("child {case_name}: ok");
+            sill_supervisor::self_exit(0);
+        })
+        .detach();
+    });
+}
+
+fn hwnd(raw: isize) -> HWND {
+    HWND(raw as *mut core::ffi::c_void)
+}
+
+fn foreground() -> isize {
+    // SAFETY: takes nothing and returns a handle or null.
+    unsafe { GetForegroundWindow() }.0 as isize
+}
+
+fn restore(window: isize) {
+    if window != 0 {
+        sill_core::summon::force_foreground(hwnd(window));
+    }
+}
+
+async fn pause(cx: &mut AsyncApp, ms: u64) {
+    cx.background_executor()
+        .timer(Duration::from_millis(ms))
+        .await;
+}
+
+/// Waits up to `seconds` for `holds`, checking every 10 ms; fails naming `what`.
+async fn within(
+    cx: &mut AsyncApp,
+    seconds: u64,
+    what: &str,
+    mut holds: impl FnMut(&mut AsyncApp) -> bool,
+) {
+    let started = Instant::now();
+    while !holds(cx) {
+        assert!(
+            started.elapsed() < Duration::from_secs(seconds),
+            "never: {what}"
+        );
+        pause(cx, 10).await;
+    }
+}
+
+/// Waits up to 5 s for `holds`.
+async fn until(cx: &mut AsyncApp, what: &str, holds: impl FnMut(&mut AsyncApp) -> bool) {
+    within(cx, 5, what, holds).await;
+}
+
+fn launcher(test: &Case) -> isize {
+    test.shell.launcher_hwnd().unwrap_or(0)
+}
+
+fn shown(test: &Case) -> bool {
+    let raw = launcher(test);
+    raw != 0 && sill_native::shell::is_visible(raw)
+}
+
+/// The field's text, its selection, and whether it has the keyboard.
+fn field(cx: &mut AsyncApp) -> (String, std::ops::Range<usize>, bool) {
+    let windows = cx.update(|cx| cx.windows());
+    for window in windows {
+        let read = window.update(cx, |_, window, cx| {
+            current(cx).map(|view| {
+                let view = view.read(cx);
+                (
+                    view.query(cx),
+                    view.selection(cx),
+                    view.field_focused(window, cx),
+                )
+            })
+        });
+        if let Ok(Some(state)) = read {
+            return state;
+        }
+    }
+    (String::new(), 0..0, false)
+}
+
+/// The rows on screen, by id, and the selected one.
+fn rows(cx: &mut AsyncApp) -> (Vec<String>, usize) {
+    cx.update(|cx| {
+        current(cx)
+            .map(|view| {
+                let (rows, selected) = view.read(cx).rows();
+                (rows.iter().map(|row| row.id.clone()).collect(), selected)
+            })
+            .unwrap_or_default()
+    })
+}
+
+/// Types `text` into the window `raw`, one posted character at a time.
+fn type_into(raw: isize, text: &str) {
+    for unit in text.encode_utf16() {
+        // SAFETY: posts to a window of this process.
+        unsafe { PostMessageW(Some(hwnd(raw)), WM_CHAR, WPARAM(unit as usize), LPARAM(1)) }
+            .expect("the character is posted");
+    }
+}
+
+/// Presses and lets go of the key `vk` in the window `raw`.
+fn press(raw: isize, vk: u16) {
+    // SAFETY: posts to a window of this process.
+    unsafe {
+        PostMessageW(Some(hwnd(raw)), WM_KEYDOWN, WPARAM(vk as usize), LPARAM(1))
+            .expect("the key is posted");
+        PostMessageW(
+            Some(hwnd(raw)),
+            WM_KEYUP,
+            WPARAM(vk as usize),
+            LPARAM(0xC000_0001u32 as i32 as isize),
+        )
+        .expect("the key is let go");
+    }
+}
+
+fn toggle(test: &Case) {
+    sill_core::summon::toggle_main(test.core, Instant::now());
+}
+
+/// Summoned: shown, in front, the field focused with its text selected, the paint reported.
+async fn summoned(test: &Case, cx: &mut AsyncApp, painted_before: usize) {
+    until(cx, "the launcher is shown", |_| shown(test)).await;
+    until(cx, "the launcher is in front", |_| {
+        foreground() == launcher(test)
+    })
+    .await;
+    until(cx, "the paint is reported", |_| {
+        test.brain.painted.load(Ordering::SeqCst) > painted_before
+    })
+    .await;
+    let (query, selection, focused) = field(cx);
+    assert!(focused, "the field does not have the keyboard");
+    assert_eq!(selection, 0..query.len(), "the query is not selected");
+}
+
+/// Put away: hidden, and the field has let go of the keyboard, so its caret
+/// does not blink while nobody sees it.
+async fn put_away(test: &Case, cx: &mut AsyncApp, what: &str) {
+    until(cx, what, |_| !shown(test)).await;
+    until(cx, "the field lets go of the keyboard", |cx| !field(cx).2).await;
+}
+
+/// The window's client size, in physical pixels.
+fn client_size(raw: isize) -> (i32, i32) {
+    let mut rect = windows::Win32::Foundation::RECT::default();
+    // SAFETY: a local the call only writes into.
+    unsafe { windows::Win32::UI::WindowsAndMessaging::GetClientRect(hwnd(raw), &mut rect) }
+        .expect("the client rectangle");
+    (rect.right - rect.left, rect.bottom - rect.top)
+}
+
+/// Summon, type, dismiss, and summon again: the text is kept and selected.
+async fn summon_type_dismiss(test: &Case, cx: &mut AsyncApp) {
+    until(cx, "the window is made", |_| launcher(test) != 0).await;
+    let (size, _) = test.brain.appearance();
+    let dpi = sill_core::launcher::place::window_dpi(launcher(test));
+    assert_eq!(
+        client_size(launcher(test)),
+        sill_core::launcher::place::physical(size, dpi),
+        "the window was made at another size than the launcher's"
+    );
+    toggle(test);
+    summoned(test, cx, 0).await;
+    type_into(launcher(test), "fire");
+    until(cx, "the text reaches the field", |cx| field(cx).0 == "fire").await;
+    toggle(test);
+    put_away(test, cx, "the launcher hides on a second press").await;
+    assert_eq!(test.core.launcher.went_away_count(), 1);
+    toggle(test);
+    summoned(test, cx, 1).await;
+    assert_eq!(field(cx).0, "fire", "a summon cleared the query");
+    drop(sill_core::summon::dismiss(test.core, Dismiss::Restore));
+    put_away(test, cx, "the brain's dismissal hides it").await;
+    assert_eq!(
+        test.core.launcher.went_away_count(),
+        2,
+        "the brain's dismissal was not counted once"
+    );
+}
+
+/// Two presses sent before the drain started show the launcher, then put it away, once each.
+async fn toggles_sent_before_the_drain(test: &Case, cx: &mut AsyncApp) {
+    until(cx, "both presses are applied", |_| {
+        test.core.launcher.went_away_count() == 1
+    })
+    .await;
+    assert!(!shown(test));
+    assert_eq!(
+        test.brain.shown.load(Ordering::SeqCst),
+        1,
+        "shown more than once"
+    );
+    pause(cx, 200).await;
+    assert_eq!(
+        test.core.launcher.went_away_count(),
+        1,
+        "a press was applied twice"
+    );
+}
+
+/// A close request hides the launcher and keeps its window; a summon brings it back typeable.
+async fn a_close_puts_it_away(test: &Case, cx: &mut AsyncApp) {
+    toggle(test);
+    summoned(test, cx, 0).await;
+    let first = launcher(test);
+    // SAFETY: posts to a window of this process.
+    unsafe { PostMessageW(Some(hwnd(first)), WM_CLOSE, WPARAM(0), LPARAM(0)) }.expect("posted");
+    until(cx, "the close hides it", |_| !shown(test)).await;
+    // SAFETY: a read of a handle.
+    assert!(
+        unsafe { IsWindow(Some(hwnd(first))) }.as_bool(),
+        "the close destroyed the window"
+    );
+    toggle(test);
+    summoned(test, cx, 1).await;
+    assert_eq!(launcher(test), first);
+    type_into(first, "x");
+    until(cx, "the text reaches the field", |cx| field(cx).0 == "x").await;
+}
+
+/// A window something else destroyed is made again by the next summon, which shows it typeable.
+async fn a_destroyed_window_is_made_again(test: &Case, cx: &mut AsyncApp) {
+    toggle(test);
+    summoned(test, cx, 0).await;
+    let first = launcher(test);
+    test.core.shell.run_on_main(Box::new(move || {
+        // SAFETY: destroys a window of this process on its own thread.
+        unsafe { DestroyWindow(hwnd(first)) }.expect("the window is destroyed");
+    }));
+    until(cx, "the shell lets go of the window", |_| {
+        launcher(test) == 0
+    })
+    .await;
+    toggle(test);
+    until(cx, "a new window is made", |_| {
+        let now = launcher(test);
+        now != 0 && now != first
+    })
+    .await;
+    summoned(test, cx, 1).await;
+    type_into(launcher(test), "y");
+    until(cx, "the text reaches the new field", |cx| {
+        field(cx).0 == "y"
+    })
+    .await;
+}
+
+/// A window GPUI itself removed, which GPUI forgets before Windows destroys
+/// it, is let go by the next command rather than waited on, and the summon
+/// that command carries makes a new one and shows it typeable.
+async fn a_window_gpui_removed_is_made_again(test: &Case, cx: &mut AsyncApp) {
+    toggle(test);
+    summoned(test, cx, 0).await;
+    let first = launcher(test);
+    let windows = cx.update(|cx| cx.windows());
+    for window in windows {
+        let _ = window.update(cx, |_, window, _| window.remove_window());
+    }
+    toggle(test);
+    until(cx, "a new window is made", |_| {
+        let now = launcher(test);
+        now != 0 && now != first
+    })
+    .await;
+    summoned(test, cx, 1).await;
+    type_into(launcher(test), "z");
+    until(cx, "the text reaches the new field", |cx| {
+        field(cx).0 == "z"
+    })
+    .await;
+}
+
+/// A plain top-level window of this process, shown, to take the foreground from the launcher.
+fn other_window() -> isize {
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, RegisterClassW, ShowWindow, SW_SHOW, WINDOW_EX_STYLE,
+        WNDCLASSW, WS_OVERLAPPEDWINDOW,
+    };
+    unsafe extern "system" fn procedure(
+        hwnd: HWND,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> windows::Win32::Foundation::LRESULT {
+        // SAFETY: the arguments Windows handed in, unchanged.
+        unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+    }
+    // SAFETY: plain Win32 calls with values owned by this frame.
+    unsafe {
+        let instance = GetModuleHandleW(None).expect("the module");
+        let class = w!("SillRealWindowOther");
+        RegisterClassW(&WNDCLASSW {
+            lpfnWndProc: Some(procedure),
+            hInstance: instance.into(),
+            lpszClassName: class,
+            ..Default::default()
+        });
+        let window = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            class,
+            w!("Sill real-window: another window"),
+            WS_OVERLAPPEDWINDOW,
+            40,
+            40,
+            320,
+            200,
+            None,
+            None,
+            Some(instance.into()),
+            None,
+        )
+        .expect("another window");
+        let _ = ShowWindow(window, SW_SHOW);
+        window.0 as isize
+    }
+}
+
+/// Clicking away hides the launcher once, and leaves the keyboard where it went.
+async fn clicking_away_dismisses_once(test: &Case, cx: &mut AsyncApp) {
+    toggle(test);
+    summoned(test, cx, 0).await;
+    let other = other_window();
+    sill_core::summon::force_foreground(hwnd(other));
+    until(cx, "losing the keyboard hides it", |_| !shown(test)).await;
+    pause(cx, 200).await;
+    assert_eq!(
+        test.core.launcher.went_away_count(),
+        1,
+        "one dismissal ran twice"
+    );
+    assert_eq!(
+        foreground(),
+        other,
+        "the keyboard was taken back from where it went"
+    );
+    // SAFETY: destroys a window this case made, on its own thread.
+    unsafe { DestroyWindow(hwnd(other)) }.expect("destroyed");
+}
+
+/// With dismissal on blur forced off, the launcher stays behind another
+/// window, and the summon key brings it to the front rather than hiding it.
+async fn autohide_off_keeps_it(test: &Case, cx: &mut AsyncApp) {
+    toggle(test);
+    summoned(test, cx, 0).await;
+    let other = other_window();
+    sill_core::summon::force_foreground(hwnd(other));
+    until(cx, "the other window is in front", |_| {
+        foreground() == other
+    })
+    .await;
+    pause(cx, 200).await;
+    assert!(shown(test), "the launcher hid with dismissal forced off");
+    toggle(test);
+    until(cx, "the key brings it forward", |_| {
+        foreground() == launcher(test)
+    })
+    .await;
+    assert!(shown(test));
+    assert_eq!(test.core.launcher.went_away_count(), 0);
+    // SAFETY: destroys a window this case made, on its own thread.
+    unsafe { DestroyWindow(hwnd(other)) }.expect("destroyed");
+}
+
+/// Typing asks the brain and draws its rows; Down selects the next, Enter
+/// opens it with what was typed, and Escape puts the launcher away.
+async fn typing_searches_and_enter_opens(test: &Case, cx: &mut AsyncApp) {
+    toggle(test);
+    summoned(test, cx, 0).await;
+    type_into(launcher(test), "fi");
+    until(cx, "the rows for what was typed are drawn", |cx| {
+        rows(cx).0.len() == 4 && field(cx).0 == "fi"
+    })
+    .await;
+    assert_eq!(rows(cx).1, 0, "a new query does not start at the top");
+    press(launcher(test), VK_DOWN.0);
+    until(cx, "Down selects the next row", |cx| rows(cx).1 == 1).await;
+    press(launcher(test), VK_RETURN.0);
+    until(cx, "Enter opens the selected row", |_| {
+        !test.brain.opened.lock().unwrap().is_empty()
+    })
+    .await;
+    assert_eq!(
+        test.brain.opened.lock().unwrap().as_slice(),
+        [("setting:firewall".to_string(), "fi".to_string())],
+        "Enter opened another row, or with another query"
+    );
+    assert_eq!(
+        field(cx).0,
+        "fi",
+        "a key the table handled reached the field"
+    );
+    press(launcher(test), VK_ESCAPE.0);
+    put_away(test, cx, "Escape puts it away").await;
+    assert_eq!(test.core.launcher.went_away_count(), 1);
+    toggle(test);
+    summoned(test, cx, 1).await;
+    // The query is selected, so what is typed replaces it.
+    type_into(launcher(test), "q");
+    until(cx, "no rows are drawn for what nothing matches", |cx| {
+        rows(cx).0.is_empty() && field(cx).0 == "q"
+    })
+    .await;
+}
+
+/// The brain's own search answers the launcher: Sill's settings are found by name.
+async fn the_brains_own_search_answers(test: &Case, cx: &mut AsyncApp) {
+    toggle(test);
+    summoned(test, cx, 0).await;
+    type_into(launcher(test), "appearance");
+    within(cx, 15, "the brain's search answers with rows", |cx| {
+        !rows(cx).0.is_empty() && field(cx).0 == "appearance"
+    })
+    .await;
+    println!(
+        "the brain's search for appearance: {} rows, first {:?}",
+        rows(cx).0.len(),
+        rows(cx).0.first()
+    );
+    // Selected, so the next key replaces it: the brain is asked for what is in the field.
+    toggle(test);
+    put_away(test, cx, "hidden").await;
+    toggle(test);
+    summoned(test, cx, 1).await;
+    type_into(launcher(test), "zqxvj");
+    within(
+        cx,
+        15,
+        "the brain finds nothing for what nothing is called",
+        |cx| rows(cx).0.is_empty() && field(cx).0 == "zqxvj",
+    )
+    .await;
+}
+
+/// Finds the dialog titled `title` of this process, if it is on the screen.
+fn dialog(title: &str) -> isize {
+    let title = HSTRING::from(title);
+    // SAFETY: two strings that outlive the call.
+    let found = unsafe { FindWindowW(w!("#32770"), PCWSTR(title.as_ptr())) }.unwrap_or_default();
+    // SAFETY: a read of a handle.
+    if found.0.is_null() || !unsafe { IsWindowVisible(found) }.as_bool() {
+        0
+    } else {
+        found.0 as isize
+    }
+}
+
+/// Each kind of dialog the brain asks for is shown and answers what the person did.
+async fn each_dialog_is_answered(test: &Case, cx: &mut AsyncApp) {
+    let core = test.core;
+    let ask = |request: DialogRequest| {
+        std::thread::spawn(move || sill_core::presenter::ask_and_wait(core, request))
+    };
+    let message = ask(DialogRequest::Message {
+        title: "Sill real-window: a message".into(),
+        text: "Press OK.".into(),
+        kind: MessageKind::Info,
+        buttons: MessageButtons::OkCancel,
+    });
+    within(cx, 10, "the message is shown", |_| {
+        dialog("Sill real-window: a message") != 0
+    })
+    .await;
+    // SAFETY: posts to a dialog of this process.
+    unsafe {
+        PostMessageW(
+            Some(hwnd(dialog("Sill real-window: a message"))),
+            WM_COMMAND,
+            WPARAM(IDOK.0 as usize),
+            LPARAM(0),
+        )
+    }
+    .expect("OK is pressed");
+    within(cx, 10, "the message answers", |_| message.is_finished()).await;
+    assert_eq!(message.join().unwrap(), DialogAnswer::Pressed(true));
+    for (title, request) in [
+        (
+            "Sill real-window: a folder",
+            DialogRequest::PickFolders {
+                title: "Sill real-window: a folder".into(),
+                multiple: false,
+            },
+        ),
+        (
+            "Sill real-window: files",
+            DialogRequest::PickFiles {
+                title: "Sill real-window: files".into(),
+                filters: vec![sill_core::presenter::Filter {
+                    name: "Text".into(),
+                    extensions: vec!["txt".into()],
+                }],
+                multiple: true,
+            },
+        ),
+        (
+            "Sill real-window: save",
+            DialogRequest::SaveFile {
+                title: "Sill real-window: save".into(),
+                file_name: Some("notes.txt".into()),
+                filters: Vec::new(),
+            },
+        ),
+    ] {
+        let picker = ask(request);
+        within(cx, 15, "the picker is shown", |_| dialog(title) != 0).await;
+        // SAFETY: posts to a dialog of this process.
+        unsafe { PostMessageW(Some(hwnd(dialog(title))), WM_CLOSE, WPARAM(0), LPARAM(0)) }
+            .expect("the picker is closed");
+        within(cx, 10, "the picker answers", |_| picker.is_finished()).await;
+        assert_eq!(
+            picker.join().unwrap(),
+            DialogAnswer::Paths(Vec::new()),
+            "{title} closed answered something chosen"
+        );
+    }
+}
+
+/// The tray menu of this process, while it is on the screen.
+fn tray_menu() -> isize {
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+    // SAFETY: the menu class's name, and a read of the window it finds.
+    unsafe {
+        let Ok(found) = FindWindowW(w!("#32768"), PCWSTR::null()) else {
+            return 0;
+        };
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(found, Some(&mut pid));
+        if pid == std::process::id() && IsWindowVisible(found).as_bool() {
+            found.0 as isize
+        } else {
+            0
+        }
+    }
+}
+
+/// The tray menu opens beside the drain: GPUI's tasks go on while it is up,
+/// and a summon closes it and brings the launcher up.
+async fn the_tray_menu(test: &Case, cx: &mut AsyncApp) {
+    until(cx, "the window is made", |_| launcher(test) != 0).await;
+    test.shell.tray_menu((400, 400));
+    until(cx, "the menu is up", |_| tray_menu() != 0).await;
+    // This case's own waits are GPUI tasks: each one ran while the menu was up.
+    let at = Instant::now();
+    pause(cx, 100).await;
+    assert!(
+        at.elapsed() < Duration::from_secs(2),
+        "GPUI's tasks waited for the menu"
+    );
+    assert!(tray_menu() != 0, "the menu closed by itself");
+    toggle(test);
+    until(cx, "a summon closes the menu", |_| tray_menu() == 0).await;
+    summoned(test, cx, 0).await;
+}
+
+/// A thousand dismissals of every kind, each after a summon, each counted
+/// once: the summon key, the brain's own, and the keyboard going elsewhere.
+async fn a_thousand_dismissals(test: &Case, cx: &mut AsyncApp) {
+    // Every summon starts from this case's own window in front, so a dismissal
+    // that hands the keyboard back hands it to a window on this thread, and no
+    // other program's activation arrives late in a later round.
+    let other = other_window();
+    for round in 0..1000u64 {
+        sill_core::summon::force_foreground(hwnd(other));
+        until(cx, "this case's window is in front", |_| {
+            foreground() == other
+        })
+        .await;
+        toggle(test);
+        until(cx, "the launcher is shown", |_| shown(test)).await;
+        until(cx, "the launcher is in front", |_| {
+            foreground() == launcher(test)
+        })
+        .await;
+        let kind = match round % 3 {
+            0 => {
+                toggle(test);
+                "the summon key"
+            }
+            1 => {
+                drop(sill_core::summon::dismiss(test.core, Dismiss::Restore));
+                "the brain's dismissal"
+            }
+            _ => {
+                sill_core::summon::force_foreground(hwnd(other));
+                "the keyboard going elsewhere"
+            }
+        };
+        until(
+            cx,
+            &format!("round {round}: {kind} puts the launcher away"),
+            |_| !shown(test),
+        )
+        .await;
+        assert_eq!(
+            test.core.launcher.went_away_count(),
+            round + 1,
+            "round {round}: a dismissal was not counted once"
+        );
+    }
+    pause(cx, 200).await;
+    assert_eq!(test.core.launcher.went_away_count(), 1000);
+    // SAFETY: destroys a window this case made, on its own thread.
+    unsafe { DestroyWindow(hwnd(other)) }.expect("destroyed");
+}
+
+/// Every state the launcher has, each held to its assertions; with
+/// `SILL_SHOTS_DIR` set, a picture of each too, named `<theme>-<n>-<state>`.
+async fn shots(test: &Case, cx: &mut AsyncApp, theme: &str) {
+    let dir = std::env::var_os("SILL_SHOTS_DIR").map(PathBuf::from);
+    let take = |rect: (i32, i32, i32, i32), name: &str| {
+        if let Some(dir) = &dir {
+            crate::shot::take(rect, &dir.join(format!("{theme}-{name}.bmp")));
+        }
+    };
+    toggle(test);
+    summoned(test, cx, 0).await;
+    assert_eq!(field(cx).0, "", "a fresh launcher has text in its field");
+    pause(cx, 400).await;
+    let rect = crate::shot::window_rect(launcher(test));
+    take(rect, "1-empty");
+    type_into(launcher(test), "fire");
+    until(cx, "the rows are drawn", |cx| {
+        field(cx).0 == "fire" && rows(cx).0.len() == 4
+    })
+    .await;
+    pause(cx, 400).await;
+    take(rect, "2-results");
+    press(launcher(test), VK_DOWN.0);
+    press(launcher(test), VK_DOWN.0);
+    until(cx, "the third row is selected", |cx| rows(cx).1 == 2).await;
+    pause(cx, 400).await;
+    take(rect, "3-selected-row");
+    toggle(test);
+    put_away(test, cx, "hidden").await;
+    toggle(test);
+    summoned(test, cx, 1).await;
+    assert_eq!(field(cx).0, "fire", "a summon cleared the query");
+    pause(cx, 400).await;
+    take(rect, "4-summoned-again-selected");
+    type_into(launcher(test), "zqx");
+    until(cx, "nothing is found", |cx| {
+        field(cx).0 == "zqx" && rows(cx).0.is_empty()
+    })
+    .await;
+    pause(cx, 400).await;
+    take(rect, "5-no-results");
+    test.shell
+        .tray_menu((rect.0 + rect.2 / 2, rect.1 + rect.3 + 120));
+    until(cx, "the menu is up", |_| tray_menu() != 0).await;
+    pause(cx, 400).await;
+    let menu_rect = crate::shot::window_rect(tray_menu());
+    take(
+        (
+            menu_rect.0 - 16,
+            menu_rect.1 - 16,
+            menu_rect.2 + 32,
+            menu_rect.3 + 32,
+        ),
+        "6-tray-menu",
+    );
+    toggle(test);
+    until(cx, "a summon closes the menu", |_| tray_menu() == 0).await;
+    until(cx, "the launcher is back in front", |_| {
+        shown(test) && foreground() == launcher(test)
+    })
+    .await;
+    toggle(test);
+    put_away(test, cx, "hidden").await;
+    pause(cx, 400).await;
+    take(rect, "7-hidden");
+}

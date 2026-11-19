@@ -201,6 +201,7 @@ export const ABANDONABLE = [
   { file: "crates/sill-core/src/catalog.rs", count: 1, call: "is_dir on a network root, which waits for SMB to give up" },
   { file: "crates/sill-core/src/explorer.rs", count: 1, call: "a COM read of the Explorer window in front, which waits on Explorer while it is stuck" },
   { file: "crates/sill-core/src/system.rs", count: 1, call: "SetSuspendState, which returns when the machine wakes" },
+  { file: "crates/sill-native/src/ui/dialog.rs", count: 1, call: "a modal dialog, which returns when the person answers it" },
 ];
 
 const ABANDON = /\babandonable\s*\(/g;
@@ -634,12 +635,28 @@ export function appRules(files) {
 const ASYNC_FN = /\bpub\s+async\s+fn\s+([A-Za-z_]\w*)/g;
 const USE_CORE = /\buse\s+sill_core\s*::([^;]*);/g;
 
-/** The names of the brain's public async functions, from its sources' code outside tests. */
+/**
+ * The names of the brain's public async functions, from its sources' code outside tests. The set
+ * also carries, as `modules`, each name's modules (`commands::settings`), so a call by its whole
+ * path is judged by the function it names rather than by a name another module shares.
+ */
 export function brainAsyncNames(files) {
   const names = new Set();
+  names.modules = new Map();
   for (const { path, text } of files) {
     if (!path.startsWith("crates/sill-core/src/")) continue;
-    for (const hit of code(withoutTestItems(text)).matchAll(ASYNC_FN)) names.add(hit[1]);
+    const module = path
+      .slice("crates/sill-core/src/".length)
+      .replace(/\.rs$/, "")
+      .replace(/\/(mod|lib)$/, "")
+      .replace(/^(lib|main)$/, "")
+      .split("/")
+      .join("::");
+    for (const hit of code(withoutTestItems(text)).matchAll(ASYNC_FN)) {
+      names.add(hit[1]);
+      if (!names.modules.has(hit[1])) names.modules.set(hit[1], new Set());
+      names.modules.get(hit[1]).add(module);
+    }
   }
   return names;
 }
@@ -691,7 +708,12 @@ export function brainFutureRules(files, asyncNames) {
     for (const hit of lexed.matchAll(call)) {
       const [, prefix, name] = hit;
       const segments = prefix.split("::").map((one) => one.trim()).filter(Boolean);
-      const viaPath = segments[0] === "sill_core" && asyncNames.has(name);
+      // By its whole path: the module it names has an async function of that name.
+      const module = segments.slice(1).join("::");
+      const viaPath =
+        segments[0] === "sill_core" &&
+        asyncNames.has(name) &&
+        (!asyncNames.modules || asyncNames.modules.get(name)?.has(module));
       const viaModule = segments.length > 0 && modules.has(segments[0]) && asyncNames.has(name);
       const viaImport = segments.length === 0 && local.has(name) && lexed[hit.index - 1] !== ".";
       if (!viaPath && !viaModule && !viaImport) continue;
@@ -889,6 +911,9 @@ export function selfTests() {
   expect("a brain future through an imported module, inside run", brainFutureRules(app("use sill_core::commands::settings;\nfn f() { core.run(async move { settings::set_preferences(core, p).await }); }\n"), asyncs), false);
   expect("a method of the app's own with a brain function's name", brainFutureRules(app("use sill_core::commands::search::search;\nfn f(v: &View) { v.search(q); }\n"), asyncs), false);
   expect("a brain future in the app's tests", brainFutureRules(app("#[cfg(test)]\nmod tests { async fn t() { sill_core::commands::search::search(core, q).await; } }\n"), asyncs), false);
+  const shared = Object.assign(new Set(["apply"]), { modules: new Map([["apply", new Set(["look"])]]) });
+  expect("a plain function by its path, sharing an async one's name", brainFutureRules(app("fn f() { sill_core::tray::apply(core, true); }\n"), shared), false);
+  expect("the async one by its path", brainFutureRules(app("fn f() { sill_core::look::apply(core, true); }\n"), shared), true);
   expect("a brain future in a brain file is not the app's", brainFutureRules(rs("crates/sill-core/src/x.rs", "async fn f() { crate::search(core, q).await; }\n"), asyncs), false);
   expect("the brain's async names are read", brainAsyncNames(rs("crates/sill-core/src/x.rs", "pub async fn alpha() {}\npub fn beta() {}\n#[cfg(test)]\nmod tests { pub async fn gamma() {} }\n")).size === 1 ? [] : [1], false);
   expect("a listed file that is gone", listedFiles(launches, () => false), true);

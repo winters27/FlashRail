@@ -144,7 +144,11 @@ pub const TABLE: &[Row] = &[
             if !state.numeric || !(input.ctrl || input.meta) {
                 return None;
             }
-            let digit = input.key.parse::<usize>().ok().filter(|d| (1..=9).contains(d))?;
+            let digit = input
+                .key
+                .parse::<usize>()
+                .ok()
+                .filter(|d| (1..=9).contains(d))?;
             Some(Outcome::Handled(KeyAction::Jump(digit - 1)))
         },
     },
@@ -211,7 +215,10 @@ fn is_browser_key(input: &KeyInput) -> bool {
             if input.shift {
                 matches!(key, "I" | "J" | "C")
             } else {
-                matches!(key, "R" | "P" | "F" | "G" | "U" | "S" | "O" | "+" | "-" | "=" | "0")
+                matches!(
+                    key,
+                    "R" | "P" | "F" | "G" | "U" | "S" | "O" | "+" | "-" | "=" | "0"
+                )
             }
         }
         _ => false,
@@ -276,7 +283,13 @@ pub fn chord(key: &str, ctrl: bool, alt: bool, shift: bool, meta: bool) -> Strin
 mod tests {
     use super::*;
 
-    fn input(gpui_key: &str, ctrl: bool, alt: bool, shift: bool, produced: Option<&str>) -> KeyInput {
+    fn input(
+        gpui_key: &str,
+        ctrl: bool,
+        alt: bool,
+        shift: bool,
+        produced: Option<&str>,
+    ) -> KeyInput {
         let key = key_name(gpui_key);
         KeyInput {
             chord: chord(&key, ctrl, alt, shift, false),
@@ -307,19 +320,40 @@ mod tests {
     fn the_arrows_enter_and_escape_move_open_and_go_back() {
         let map = standard();
         let s = state(&map, &[]);
-        assert_eq!(route(&input("down", false, false, false, None), &s), Outcome::Handled(KeyAction::Move(Move::Next)));
-        assert_eq!(route(&input("up", false, false, false, None), &s), Outcome::Handled(KeyAction::Move(Move::Previous)));
-        assert_eq!(route(&input("enter", false, false, false, None), &s), Outcome::Handled(KeyAction::Move(Move::Open)));
-        assert_eq!(route(&input("escape", false, false, false, None), &s), Outcome::Handled(KeyAction::Move(Move::Back)));
+        assert_eq!(
+            route(&input("down", false, false, false, None), &s),
+            Outcome::Handled(KeyAction::Move(Move::Next))
+        );
+        assert_eq!(
+            route(&input("up", false, false, false, None), &s),
+            Outcome::Handled(KeyAction::Move(Move::Previous))
+        );
+        assert_eq!(
+            route(&input("enter", false, false, false, None), &s),
+            Outcome::Handled(KeyAction::Move(Move::Open))
+        );
+        assert_eq!(
+            route(&input("escape", false, false, false, None), &s),
+            Outcome::Handled(KeyAction::Move(Move::Back))
+        );
     }
 
     #[test]
     fn a_character_typed_into_the_focused_field_is_the_fields() {
         let map = standard();
         let s = state(&map, &[]);
-        assert_eq!(route(&input("a", false, false, false, Some("a")), &s), Outcome::Pass);
-        assert_eq!(route(&input("space", false, false, false, Some(" ")), &s), Outcome::Pass);
-        assert_eq!(route(&input("left", false, false, false, None), &s), Outcome::Pass);
+        assert_eq!(
+            route(&input("a", false, false, false, Some("a")), &s),
+            Outcome::Pass
+        );
+        assert_eq!(
+            route(&input("space", false, false, false, Some(" ")), &s),
+            Outcome::Pass
+        );
+        assert_eq!(
+            route(&input("left", false, false, false, None), &s),
+            Outcome::Pass
+        );
     }
 
     #[test]
@@ -331,17 +365,30 @@ mod tests {
             route(&input("a", false, false, true, Some("A")), &s),
             Outcome::Handled(KeyAction::Insert("A".into()))
         );
-        assert_eq!(route(&input("a", true, false, false, None), &s), Outcome::Pass, "a chord is not typing");
+        assert_eq!(
+            route(&input("a", true, false, false, None), &s),
+            Outcome::Pass,
+            "a chord is not typing"
+        );
     }
 
     #[test]
     fn home_and_end_are_the_carets_once_there_is_text_and_the_rows_before() {
         let map = standard();
         let mut s = state(&map, &[]);
-        assert_eq!(route(&input("home", false, false, false, None), &s), Outcome::Handled(KeyAction::Move(Move::First)));
+        assert_eq!(
+            route(&input("home", false, false, false, None), &s),
+            Outcome::Handled(KeyAction::Move(Move::First))
+        );
         s.has_query = true;
-        assert_eq!(route(&input("home", false, false, false, None), &s), Outcome::Pass);
-        assert_eq!(route(&input("end", false, false, false, None), &s), Outcome::Pass);
+        assert_eq!(
+            route(&input("home", false, false, false, None), &s),
+            Outcome::Pass
+        );
+        assert_eq!(
+            route(&input("end", false, false, false, None), &s),
+            Outcome::Pass
+        );
     }
 
     #[test]
@@ -355,9 +402,17 @@ mod tests {
             ("left", false, true, false),
             ("f10", false, false, true),
         ] {
-            assert_eq!(route(&input(key, ctrl, alt, shift, None), &s), Outcome::Stopped, "{key}");
+            assert_eq!(
+                route(&input(key, ctrl, alt, shift, None), &s),
+                Outcome::Stopped,
+                "{key}"
+            );
         }
-        assert_eq!(route(&input("f", true, false, true, None), &s), Outcome::Pass, "Ctrl+Shift+F is not one");
+        assert_eq!(
+            route(&input("f", true, false, true, None), &s),
+            Outcome::Pass,
+            "Ctrl+Shift+F is not one"
+        );
     }
 
     #[test]
@@ -375,11 +430,24 @@ mod tests {
     fn ctrl_comma_opens_the_settings_and_ctrl_digits_pick_a_row_when_asked_to() {
         let map = standard();
         let mut s = state(&map, &[]);
-        assert_eq!(route(&input(",", true, false, false, None), &s), Outcome::Handled(KeyAction::OpenSettings));
-        assert_eq!(route(&input("3", true, false, false, None), &s), Outcome::Pass);
+        assert_eq!(
+            route(&input(",", true, false, false, None), &s),
+            Outcome::Handled(KeyAction::OpenSettings)
+        );
+        assert_eq!(
+            route(&input("3", true, false, false, None), &s),
+            Outcome::Pass
+        );
         s.numeric = true;
-        assert_eq!(route(&input("3", true, false, false, None), &s), Outcome::Handled(KeyAction::Jump(2)));
-        assert_eq!(route(&input("0", true, false, false, None), &s), Outcome::Stopped, "Ctrl+0 is a browser key");
+        assert_eq!(
+            route(&input("3", true, false, false, None), &s),
+            Outcome::Handled(KeyAction::Jump(2))
+        );
+        assert_eq!(
+            route(&input("0", true, false, false, None), &s),
+            Outcome::Stopped,
+            "Ctrl+0 is a browser key"
+        );
     }
 
     #[test]
@@ -394,8 +462,14 @@ mod tests {
 
     #[test]
     fn chords_are_spelled_as_the_navigation_map_spells_them() {
-        assert_eq!(chord(&key_name("down"), false, true, false, false), "Alt+Down");
-        assert_eq!(chord(&key_name("g"), true, false, true, false), "Ctrl+Shift+G");
+        assert_eq!(
+            chord(&key_name("down"), false, true, false, false),
+            "Alt+Down"
+        );
+        assert_eq!(
+            chord(&key_name("g"), true, false, true, false),
+            "Ctrl+Shift+G"
+        );
         assert_eq!(key_name("pagedown"), "PageDown");
         assert_eq!(key_name("f12"), "F12");
         assert_eq!(key_name(","), ",");
