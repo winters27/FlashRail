@@ -1,37 +1,44 @@
 //! The command layer for clipboard history.
 
 use base64::Engine;
-use tauri::{AppHandle, State};
 
 use crate::clipboard::kind::Kind;
 use crate::clipboard::monitor::{now_seconds, Clipboard};
 use crate::clipboard::store::Entry;
+use crate::core::Core;
 
 /// How many rows a query returns. The list is virtualized, but a query that
 /// walked a hundred thousand rows on every keystroke would not be.
 const LIMIT: usize = 400;
+
+/// The history, or why there is none: it did not open when the core was built.
+fn history(core: &'static Core) -> Result<&'static Clipboard, String> {
+    core.clipboard_history
+        .as_ref()
+        .ok_or_else(|| "clipboard history is not running".to_string())
+}
 
 /// One entry plus everything the preview pane shows about it.
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Detail {
     #[serde(flatten)]
-    entry: Entry,
+    pub entry: Entry,
     /// A PNG data URI, for an image entry.
-    image: Option<String>,
+    pub image: Option<String>,
     /// The source application's icon, as a data URI.
     ///
     /// Resolved here rather than stored: an icon changes when the application
     /// updates, and the path is the durable thing to keep.
-    app_icon: Option<String>,
+    pub app_icon: Option<String>,
 }
 
-#[tauri::command]
 pub fn clipboard_search(
-    clipboard: State<'_, Clipboard>,
+    core: &'static Core,
     query: String,
     kind: Option<String>,
 ) -> Result<Vec<Entry>, String> {
+    let clipboard = history(core)?;
     let filter = kind.as_deref().filter(|k| *k != "all").map(Kind::from_str);
 
     // `tag:work` narrows to the collection of that name, which is what a tag
@@ -72,12 +79,8 @@ pub fn clipboard_search(
 ///
 /// Separate from the list because a listing of four hundred rows must not
 /// carry four hundred screenshots with it.
-#[tauri::command]
-pub fn clipboard_entry(
-    clipboard: State<'_, Clipboard>,
-    app: tauri::AppHandle,
-    id: i64,
-) -> Result<Option<Detail>, String> {
+pub fn clipboard_entry(core: &'static Core, id: i64) -> Result<Option<Detail>, String> {
+    let clipboard = history(core)?;
     // The window asks for exactly the row it is showing, once, as the
     // selection settles. That makes this the one place that already knows
     // which entry somebody is looking at, and the count cap needs to know so
@@ -104,7 +107,7 @@ pub fn clipboard_entry(
     let app_icon = entry
         .app_path
         .as_deref()
-        .and_then(|path| crate::core::of(&app).icons.data_uri(path));
+        .and_then(|path| core.icons.data_uri(path));
 
     Ok(Some(Detail {
         entry,
@@ -117,10 +120,8 @@ pub fn clipboard_entry(
 ///
 /// The launcher is dismissed first: it is frontmost right now, and a paste
 /// aimed at it would land in the search field.
-#[tauri::command]
 pub async fn clipboard_paste(
-    app: AppHandle,
-    clipboard: State<'_, Clipboard>,
+    core: &'static Core,
     id: i64,
     paste: bool,
     // Put back only the text, dropping any formatting that was kept. This is
@@ -132,6 +133,7 @@ pub async fn clipboard_paste(
     plain_text: Option<bool>,
 ) -> Result<(), String> {
     let plain = plain_text.unwrap_or(false);
+    let clipboard = history(core)?;
 
     // What this entry actually is, decided in one place. An image row's text
     // is a caption, so anything that reads `entry.text` and copies it hands
@@ -150,8 +152,7 @@ pub async fn clipboard_paste(
     // Reserved for exactly this write, and taken back if the write fails: a
     // reservation nothing consumes swallows the user's next real copy.
     clipboard.own_write(|| {
-        let mut board =
-            crate::clipboard::write::PlatformBoard(&*crate::core::of(&app).platform);
+        let mut board = crate::clipboard::write::PlatformBoard(&*core.platform);
         crate::selection::traced("paste history entry", || {
             crate::clipboard::write::put(&mut board, &payload)
         })
@@ -163,52 +164,44 @@ pub async fn clipboard_paste(
 
     // The same step aside and settle the dictation paste needs: writing and
     // immediately pasting races the target application's read of the clipboard.
-    crate::dictation::paste::deliver(crate::core::of(&app));
+    crate::dictation::paste::deliver(core);
     Ok(())
 }
 
-#[tauri::command]
-pub fn clipboard_pin(clipboard: State<'_, Clipboard>, id: i64, pinned: bool) -> Result<(), String> {
-    clipboard
+pub fn clipboard_pin(core: &'static Core, id: i64, pinned: bool) -> Result<(), String> {
+    history(core)?
         .store()
         .set_pinned(id, pinned)
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
-pub fn clipboard_delete(clipboard: State<'_, Clipboard>, id: i64) -> Result<(), String> {
-    clipboard.store().delete(id).map_err(|e| e.to_string())
+pub fn clipboard_delete(core: &'static Core, id: i64) -> Result<(), String> {
+    history(core)?.store().delete(id).map_err(|e| e.to_string())
 }
 
 /// Empties the history. Pinned entries survive unless `everything`.
-#[tauri::command]
-pub fn clipboard_clear(clipboard: State<'_, Clipboard>, everything: bool) -> Result<usize, String> {
-    clipboard
+pub fn clipboard_clear(core: &'static Core, everything: bool) -> Result<usize, String> {
+    history(core)?
         .store()
         .clear(everything)
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
-pub fn clipboard_count(clipboard: State<'_, Clipboard>) -> Result<i64, String> {
-    clipboard.store().count().map_err(|e| e.to_string())
+pub fn clipboard_count(core: &'static Core) -> Result<i64, String> {
+    history(core)?.store().count().map_err(|e| e.to_string())
 }
 
 /// What was last declined for looking like a credential, if anything.
-#[tauri::command]
-pub fn clipboard_last_skipped(
-    clipboard: State<'_, Clipboard>,
-) -> Option<crate::clipboard::monitor::Skipped> {
-    clipboard.last_skipped()
+pub fn clipboard_last_skipped(core: &'static Core) -> Option<crate::clipboard::monitor::Skipped> {
+    history(core).ok()?.last_skipped()
 }
 
 /// Records what is on the clipboard now, credential-looking or not.
 ///
 /// The way back when the detector was wrong. Nothing was held anywhere to make
 /// this work: the entry is still on the clipboard, so this reads it again.
-#[tauri::command]
-pub fn clipboard_keep_current(app: tauri::AppHandle) -> Result<(), String> {
-    crate::clipboard::monitor::keep_current(crate::core::of(&app)).map(|_| ())
+pub fn clipboard_keep_current(core: &'static Core) -> Result<(), String> {
+    crate::clipboard::monitor::keep_current(core).map(|_| ())
 }
 
 /// Several entries joined into one piece of text.
@@ -217,13 +210,8 @@ pub fn clipboard_keep_current(app: tauri::AppHandle) -> Result<(), String> {
 /// the list the user picked from is not necessarily the list still on screen:
 /// a filter, a new copy or a deletion can have changed it in between. Reading
 /// the entries again means the result is what was chosen.
-#[tauri::command]
-pub fn clipboard_merge(
-    clipboard: State<'_, Clipboard>,
-    ids: Vec<i64>,
-    separator: String,
-) -> Result<String, String> {
-    clipboard
+pub fn clipboard_merge(core: &'static Core, ids: Vec<i64>, separator: String) -> Result<String, String> {
+    history(core)?
         .store()
         .merge(&ids, &separator)
         .map_err(|e| e.to_string())?
@@ -232,86 +220,69 @@ pub fn clipboard_merge(
 
 // ------------------------------------------------------------- collections
 
-#[tauri::command]
 pub fn clipboard_collections(
-    clipboard: State<'_, Clipboard>,
+    core: &'static Core,
 ) -> Result<Vec<crate::clipboard::store::Collection>, String> {
-    clipboard.store().collections().map_err(|e| e.to_string())
+    history(core)?.store().collections().map_err(|e| e.to_string())
 }
 
 /// Makes a collection, or returns the one already called that.
-#[tauri::command]
-pub fn clipboard_create_collection(
-    clipboard: State<'_, Clipboard>,
-    name: String,
-) -> Result<i64, String> {
+pub fn clipboard_create_collection(core: &'static Core, name: String) -> Result<i64, String> {
     if name.trim().is_empty() {
         return Err("a collection needs a name".to_string());
     }
 
-    clipboard
+    history(core)?
         .store()
         .create_collection(&name, now_seconds())
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
-pub fn clipboard_rename_collection(
-    clipboard: State<'_, Clipboard>,
-    id: i64,
-    name: String,
-) -> Result<(), String> {
+pub fn clipboard_rename_collection(core: &'static Core, id: i64, name: String) -> Result<(), String> {
     if name.trim().is_empty() {
         return Err("a collection needs a name".to_string());
     }
 
-    clipboard
+    history(core)?
         .store()
         .rename_collection(id, &name)
         .map_err(|e| e.to_string())
 }
 
 /// Removes a collection. The entries in it are untouched.
-#[tauri::command]
-pub fn clipboard_delete_collection(clipboard: State<'_, Clipboard>, id: i64) -> Result<(), String> {
-    clipboard
+pub fn clipboard_delete_collection(core: &'static Core, id: i64) -> Result<(), String> {
+    history(core)?
         .store()
         .delete_collection(id)
         .map_err(|e| e.to_string())
 }
 
 /// Puts entries into a collection, keeping the order they were given in.
-#[tauri::command]
 pub fn clipboard_add_to_collection(
-    clipboard: State<'_, Clipboard>,
+    core: &'static Core,
     collection: i64,
     ids: Vec<i64>,
 ) -> Result<usize, String> {
-    clipboard
+    history(core)?
         .store()
         .add_to_collection(collection, &ids)
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
 pub fn clipboard_remove_from_collection(
-    clipboard: State<'_, Clipboard>,
+    core: &'static Core,
     collection: i64,
     id: i64,
 ) -> Result<(), String> {
-    clipboard
+    history(core)?
         .store()
         .remove_from_collection(collection, id)
         .map_err(|e| e.to_string())
 }
 
 /// What is in a collection, in the order it was arranged.
-#[tauri::command]
-pub fn clipboard_collection_entries(
-    clipboard: State<'_, Clipboard>,
-    collection: i64,
-) -> Result<Vec<Entry>, String> {
-    clipboard
+pub fn clipboard_collection_entries(core: &'static Core, collection: i64) -> Result<Vec<Entry>, String> {
+    history(core)?
         .store()
         .collection_entries(collection)
         .map_err(|e| e.to_string())
