@@ -108,6 +108,8 @@ pub fn already(path: &Path, to: Format) -> bool {
 /// made rather than putting back what it removed.
 #[cfg(windows)]
 pub fn convert(path: &Path, to: Format) -> Result<PathBuf, String> {
+    crate::com::winrt("converting a picture")?;
+
     use windows::Graphics::Imaging::{
         BitmapAlphaMode, BitmapDecoder, BitmapPixelFormat, SoftwareBitmap,
     };

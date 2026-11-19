@@ -126,6 +126,56 @@ fn the_helpers_refuse_on_the_ui_thread() {
     assert_eq!(after, None, "the refused call entered an apartment");
 }
 
+/// On the marked UI thread every WinRT entry point refuses before reaching
+/// WinRT, and says so; off it the same call runs. Nothing here changes the
+/// machine: on the marked thread nothing is reached, and the one call made off
+/// it reads the text of a one-pixel picture.
+#[test]
+fn winrt_is_never_reached_from_the_ui_thread() {
+    use sill_core::hello::{Availability, Verdict};
+
+    let off = on_a_thread(|| sill_core::ocr::read_bgra(&[255, 255, 255, 255], 1, 1));
+    assert_ne!(
+        off.as_ref().err().map(String::as_str),
+        Some("text recognition: refused on the UI thread"),
+        "off the UI thread the recognition was refused"
+    );
+
+    on_a_thread(|| {
+        sill_core::main_thread::mark();
+        assert_eq!(
+            sill_core::ocr::read_bgra(&[255, 255, 255, 255], 1, 1),
+            Err("text recognition: refused on the UI thread".to_string())
+        );
+        assert_eq!(
+            sill_core::images::convert(
+                std::path::Path::new(r"C:\Windows\nothing-here.png"),
+                sill_core::images::Format::Jpeg
+            ),
+            Err("converting a picture: refused on the UI thread".to_string())
+        );
+        assert_eq!(
+            sill_core::media::play_pause(),
+            Err("the media controls: refused on the UI thread".to_string())
+        );
+        assert_eq!(
+            sill_core::media::next(),
+            Err("the media controls: refused on the UI thread".to_string())
+        );
+        assert!(sill_core::radios::radios().is_empty());
+        assert_eq!(
+            sill_core::radios::set_radio("wifi", true),
+            Err("the radios: refused on the UI thread".to_string())
+        );
+        assert!(matches!(sill_core::hello::available(), Availability::Unknown));
+        assert!(matches!(
+            sill_core::hello::verify(0, "a test", std::time::Duration::from_secs(1)),
+            Verdict::Trouble(said) if said == "Windows Hello: refused on the UI thread"
+        ));
+        assert_eq!(apartment(), None, "a refused entry point entered an apartment");
+    });
+}
+
 /// An extraction on a thread with no apartment enters a single-threaded one for
 /// itself only.
 #[test]

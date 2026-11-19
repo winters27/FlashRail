@@ -232,6 +232,9 @@ mod platform {
     /// player that refuses to say what it is playing is a player with nothing
     /// worth drawing a row for.
     pub fn now_playing() -> Option<NowPlaying> {
+        if crate::com::winrt("the media controls").is_err() {
+            return None;
+        }
         let session = current()?;
 
         let info = session.GetPlaybackInfo().ok()?;
@@ -287,6 +290,7 @@ mod platform {
     /// reading again and racing the player's own update. Asking for a
     /// direction means the answer is known before the call returns.
     pub fn play_pause() -> Result<bool, String> {
+        crate::com::winrt("the media controls")?;
         let session = current().ok_or_else(|| "nothing is playing".to_string())?;
 
         let playing = session
@@ -318,6 +322,7 @@ mod platform {
 
     /// Moves to the next track.
     pub fn next() -> Result<(), String> {
+        crate::com::winrt("the media controls")?;
         let session = current().ok_or_else(|| "nothing is playing".to_string())?;
 
         let moved = session

@@ -50,6 +50,20 @@ pub fn refuse_on_ui_thread(what: &impl std::fmt::Debug) -> windows::core::Result
     Ok(())
 }
 
+/// The same refusal for a WinRT entry point, which every one starts with.
+///
+/// Activating a WinRT object and waiting on one of its operations pumps the
+/// calling thread's messages as a COM wait does, so on the UI thread it would
+/// dispatch the window's messages in the middle of an update. `what` names the
+/// feature for the log and for the error the caller hands on.
+pub fn winrt(what: &str) -> Result<(), String> {
+    if crate::main_thread::is_marked() {
+        crate::say!("{ON_UI_THREAD}: refused {what} on the UI thread");
+        return Err(format!("{what}: refused on the UI thread"));
+    }
+    Ok(())
+}
+
 /// Records that a scoped helper entered an apartment on this thread.
 pub fn note_initialised() {
     INITIALISED.with(|count| count.set(count.get() + 1));

@@ -5466,7 +5466,8 @@
         "initialisations_per_call",
         "nothing_is_made_on_the_ui_thread",
         "the_desktops_then_an_icon",
-        "the_helpers_refuse_on_the_ui_thread"
+        "the_helpers_refuse_on_the_ui_thread",
+        "winrt_is_never_reached_from_the_ui_thread"
       ]
     },
     "sill-core/test/compare_ranking": {

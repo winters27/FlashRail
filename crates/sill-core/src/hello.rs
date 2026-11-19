@@ -159,6 +159,9 @@ mod edge {
     }
 
     pub fn available() -> Availability {
+        if crate::com::winrt("Windows Hello").is_err() {
+            return Availability::Unknown;
+        }
         let asked = match UserConsentVerifier::CheckAvailabilityAsync() {
             Ok(asked) => asked,
             Err(err) => {
@@ -188,6 +191,9 @@ mod edge {
     }
 
     pub fn verify(window: isize, message: &str, patience: std::time::Duration) -> Verdict {
+        if let Err(refused) = crate::com::winrt("Windows Hello") {
+            return Verdict::Trouble(refused);
+        }
         let operation = match start(window, message) {
             Ok(operation) => operation,
             Err(err) => return Verdict::Trouble(format!("Windows Hello would not ask: {err}")),

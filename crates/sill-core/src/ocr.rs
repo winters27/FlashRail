@@ -27,6 +27,7 @@
 /// screenshot of a photograph is a perfectly ordinary thing to try this on.
 #[cfg(windows)]
 pub fn read_bgra(pixels: &[u8], width: i32, height: i32) -> Result<String, String> {
+    crate::com::winrt("text recognition")?;
     if width <= 0 || height <= 0 {
         return Err("that picture has no size".to_string());
     }

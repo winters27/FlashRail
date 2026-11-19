@@ -49,6 +49,9 @@ mod platform {
 
     /// Every radio Sill offers to switch.
     pub fn radios() -> Vec<Radio> {
+        if crate::com::winrt("the radios").is_err() {
+            return Vec::new();
+        }
         let Ok(found) = WinRadio::GetRadiosAsync().and_then(|task| task.join()) else {
             return Vec::new();
         };
@@ -77,6 +80,7 @@ mod platform {
 
     /// Turns one on or off, and says what it ended up as.
     pub fn set_radio(kind: &str, on: bool) -> Result<bool, String> {
+        crate::com::winrt("the radios")?;
         let found = WinRadio::GetRadiosAsync()
             .and_then(|task| task.join())
             .map_err(|err| format!("could not reach the radios: {err}"))?;

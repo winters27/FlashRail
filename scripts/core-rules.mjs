@@ -257,6 +257,81 @@ export function comRules(files) {
   return found;
 }
 
+/**
+ * The WinRT entry points, each `{ file, fn }`: every function that reaches a
+ * WinRT object, and starts with `crate::com::winrt`'s refusal.
+ */
+export const WINRT_ENTRIES = [
+  { file: "crates/sill-core/src/hello.rs", fn: "available" },
+  { file: "crates/sill-core/src/hello.rs", fn: "verify" },
+  { file: "crates/sill-core/src/images.rs", fn: "convert" },
+  { file: "crates/sill-core/src/media.rs", fn: "now_playing" },
+  { file: "crates/sill-core/src/media.rs", fn: "play_pause" },
+  { file: "crates/sill-core/src/media.rs", fn: "next" },
+  { file: "crates/sill-core/src/ocr.rs", fn: "read_bgra" },
+  { file: "crates/sill-core/src/radios.rs", fn: "radios" },
+  { file: "crates/sill-core/src/radios.rs", fn: "set_radio" },
+];
+
+const WINRT_PATH = /\bwindows::(?!Win32\b|core\b)([A-Z][A-Za-z0-9_]*)/g;
+const WINRT_GUARD = /^\{\s*(?:if\s+)?(?:let\s+Err\s*\([^)]*\)\s*=\s*)?crate::com::winrt\s*\(/;
+
+/**
+ * WinRT runs only behind its entry points' refusal.
+ *
+ * Activating a WinRT object or waiting on one of its operations pumps the
+ * calling thread's messages exactly as a COM wait does, so on the UI thread
+ * it would dispatch the window's messages inside an update. A `windows::`
+ * path outside `Win32` and `core` is named only in `com.rs` and the files of
+ * the listed entry points, and each entry point has a body that starts with
+ * `crate::com::winrt`; a stand-in for another system under the same name
+ * reaches nothing and needs none. A sixth file reaching WinRT fails here.
+ */
+export function winrtRules(files, entries = WINRT_ENTRIES) {
+  const found = [];
+  const holders = new Set(entries.map((one) => one.file));
+  for (const { path, text } of files) {
+    if (path === COM || !/^crates\/sill-(core|native)\/src\//.test(path)) continue;
+    const lexed = code(withoutTestItems(text));
+    if (!holders.has(path)) {
+      for (const hit of lexed.matchAll(WINRT_PATH)) {
+        found.push(
+          problem(
+            path,
+            lineOf(text, hit.index),
+            `names windows::${hit[1]}, a WinRT path, outside ${COM} and the files of the WinRT entry points; list the entry point in ${THIS}'s WINRT_ENTRIES and start it with crate::com::winrt`,
+          ),
+        );
+      }
+      continue;
+    }
+    for (const entry of entries.filter((one) => one.file === path)) {
+      const heads = [...lexed.matchAll(new RegExp(`\\bpub\\s+fn\\s+${entry.fn}\\b`, "g"))];
+      if (heads.length === 0) {
+        found.push(problem(path, null, `has no pub fn ${entry.fn}, which ${THIS}'s WINRT_ENTRIES names`));
+        continue;
+      }
+      const guarded = heads.some((head) => {
+        const open = lexed.indexOf("{", head.index);
+        return open !== -1 && WINRT_GUARD.test(lexed.slice(open, open + 400));
+      });
+      if (!guarded) {
+        found.push(
+          problem(path, lineOf(text, heads[0].index), `pub fn ${entry.fn} reaches WinRT and does not start with crate::com::winrt, so it would run on the UI thread too`),
+        );
+      }
+    }
+  }
+  return found;
+}
+
+/** Every file `WINRT_ENTRIES` names is there, so a moved file cannot leave its entries unread. */
+export function winrtListed(present, entries = WINRT_ENTRIES) {
+  return [...new Set(entries.map((one) => one.file))]
+    .filter((file) => !present(file))
+    .map((file) => problem(THIS, null, `WINRT_ENTRIES names ${file}, which is not there`));
+}
+
 const START = /\bCommand::new\s*\(/g;
 const RENAMED = /\bprocess::(?:Command\s+as\b|\{[^}]*\bCommand\s+as\b)/g;
 const CREATE = /\bCreateProcess(?:W|A|AsUserW|WithLogonW|WithTokenW)\b/g;
@@ -502,6 +577,8 @@ export function coreProblems() {
   found.push(...tauriApp(brain.map((path) => ({ path, text: readText(path) }))));
   found.push(...abandonRules([...brain, ...app].map((path) => ({ path, text: readText(path) }))));
   found.push(...comRules([...brain, ...app].map((path) => ({ path, text: readText(path) }))));
+  found.push(...winrtRules([...brain, ...app].map((path) => ({ path, text: readText(path) }))));
+  found.push(...winrtListed((path) => existsSync(join(root, path))));
   found.push(...eventRules([...brain, ...app].map((path) => ({ path, text: readText(path) })), JSON.parse(readText(EVENTS))));
   found.push(...supervisorRules(supervisor.map((path) => ({ path, text: readText(path) })), launches));
   found.push(...listedFiles(launches, (path) => existsSync(join(root, path))));
@@ -543,6 +620,19 @@ export function selfTests() {
   expect("CoCreateInstance imported elsewhere", comRules(rs("crates/sill-core/src/x.rs", "use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};")), true);
   expect("CoCreateInstance in a test", comRules(rs("crates/sill-core/tests/x.rs", "CoCreateInstance(&A, None, CLSCTX_ALL)")), true);
   expect("CoCreateInstance in a comment", comRules(rs("crates/sill-core/src/x.rs", "// made through CoCreateInstance\nfn f() {}")), false);
+  const media = "crates/sill-core/src/media.rs";
+  const entry = [{ file: media, fn: "now_playing" }];
+  const guarded = "use windows::Media::Control::X;\npub fn now_playing() -> Option<u8> {\n    if crate::com::winrt(\"m\").is_err() { return None; }\n    None\n}\n";
+  expect("a guarded WinRT entry point", winrtRules(rs(media, guarded), entry), false);
+  expect("a WinRT entry point guarded by let Err", winrtRules(rs(media, "use windows::Media::X;\npub fn now_playing() -> V {\n    if let Err(e) = crate::com::winrt(\"m\") { return V::T(e); }\n}\n"), entry), false);
+  expect("a WinRT entry point without the guard", winrtRules(rs(media, "use windows::Media::Control::X;\npub fn now_playing() -> Option<u8> {\n    let s = current()?;\n    None\n}\n"), entry), true);
+  expect("a guard that is not first", winrtRules(rs(media, "pub fn now_playing() -> Option<u8> {\n    let s = current()?;\n    crate::com::winrt(\"m\").ok()?;\n    None\n}\n"), entry), true);
+  expect("a listed entry point that is gone", winrtRules(rs(media, "pub fn other() {}\n"), entry), true);
+  expect("WinRT in a sixth file", winrtRules(rs("crates/sill-core/src/x.rs", "use windows::Media::Ocr::OcrEngine;\n"), entry), true);
+  expect("Win32 in any file", winrtRules(rs("crates/sill-core/src/x.rs", "use windows::Win32::Foundation::HWND;\nuse windows::core::GUID;\n"), entry), false);
+  expect("WinRT in com.rs", winrtRules(rs(COM, "use windows::Foundation::IAsyncAction;\n"), entry), false);
+  expect("a WinRT entry file that moved", winrtListed(() => false, entry), true);
+  expect("WinRT entry files all there", winrtListed(() => true, entry), false);
   expect("Command::new inside spawn_person", startRules(rs(HELPER, person), launches, []), false);
   expect("std Command::new elsewhere", startRules(rs("crates/sill-core/src/x.rs", "fn f() { std::process::Command::new(\"a\"); }"), launches, []), true);
   expect("tokio Command::new elsewhere", startRules(rs("crates/sill-core/src/x.rs", "fn f() { tokio::process::Command::new(\"a\"); }"), launches, []), true);
