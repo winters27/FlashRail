@@ -160,3 +160,66 @@ fn a_switch_reads_where_it_is_after_an_action_without_a_search(cx: &mut TestAppC
     assert_eq!(toggle, Some(true));
     assert_eq!(searches(&launcher), before, "the list was searched again");
 }
+
+/// A frame drawn `after_ms` from now: how far shown the Sill menu and the action panel are.
+fn drawn_after(launcher: &mut Launcher, after_ms: u64) -> (Option<f32>, Option<f32>) {
+    launcher
+        .cx
+        .executor()
+        .advance_clock(std::time::Duration::from_millis(after_ms));
+    launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
+    launcher
+        .view
+        .read_with(launcher.cx, |view, _| view.popovers_drawn())
+}
+
+/// The action panel and the Sill menu appear over 150 ms and go over 100 ms, still drawn
+/// while they go, as v0.4.8's popovers did.
+#[gpui::test]
+fn the_popovers_appear_over_150_ms_and_go_over_100(cx: &mut TestAppContext) {
+    let mut launcher = open_over(cx, brain());
+    launcher.pressed("ctrl-k");
+    let (_, opened) = drawn_after(&mut launcher, 0);
+    assert_eq!(opened, Some(0.0), "the panel starts hidden");
+    let (_, half) = drawn_after(&mut launcher, 75);
+    assert!(
+        half.is_some_and(|t| (t - 0.875).abs() < 0.01),
+        "half way in: {half:?}"
+    );
+    assert_eq!(drawn_after(&mut launcher, 75).1, Some(1.0));
+    launcher.pressed("escape");
+    assert_eq!(panel(&mut launcher), None);
+    assert_eq!(
+        drawn_after(&mut launcher, 0).1,
+        Some(1.0),
+        "it starts going at the next frame"
+    );
+    let (_, going) = drawn_after(&mut launcher, 50);
+    assert!(
+        going.is_some_and(|t| t > 0.0 && t < 0.2),
+        "half way out the panel is still drawn, nearly gone: {going:?}"
+    );
+    assert_eq!(drawn_after(&mut launcher, 50).1, None, "gone at 100 ms");
+
+    let view = launcher.view.clone();
+    launcher
+        .cx
+        .update(|_, cx| view.update(cx, |view, cx| view.toggle_menu(cx)));
+    assert_eq!(drawn_after(&mut launcher, 0).0, Some(0.0));
+    assert_eq!(drawn_after(&mut launcher, 150).0, Some(1.0));
+}
+
+/// With less motion asked for, a popover is there at once and gone at once.
+#[gpui::test]
+fn with_less_motion_a_popover_comes_and_goes_at_once(cx: &mut TestAppContext) {
+    let brain = brain();
+    brain.set_system_settings(sill_core::session::SystemSettings {
+        reduce_motion: true,
+        ..Default::default()
+    });
+    let mut launcher = open_over(cx, brain);
+    launcher.pressed("ctrl-k");
+    assert_eq!(drawn_after(&mut launcher, 0).1, Some(1.0));
+    launcher.pressed("escape");
+    assert_eq!(drawn_after(&mut launcher, 0).1, None);
+}

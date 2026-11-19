@@ -8,6 +8,7 @@ pub mod events;
 pub mod guard;
 pub mod icons;
 pub mod launcher;
+pub mod motion;
 pub mod subclass;
 pub mod theme;
 pub mod tray_menu;

@@ -4372,6 +4372,7 @@
         "launcher::marks::tests::every_mark_with_a_hue_has_a_drawing_and_every_hue_is_one_of_the_fourteen",
         "launcher::marks::tests::the_icon_slot_takes_the_first_choice_that_fits",
         "launcher::marks::tests::the_inked_mark_is_all_ink_with_its_dark_box_gone_and_its_metal_kept",
+        "launcher::motion::tests::a_popover_moves_as_v048s_did",
         "launcher::panel::tests::a_row_is_asked_for_once_by_its_mode_id_and_alias",
         "launcher::panel::tests::a_shortcut_wants_exactly_its_modifiers",
         "launcher::panel::tests::the_filter_matches_titles_ignoring_case",
@@ -6442,7 +6443,9 @@
         "panel::an_actions_own_chord_runs_it",
         "panel::the_action_key_says_when_there_is_nothing_to_act_on",
         "panel::the_filter_takes_the_keys_and_escape_clears_it_then_closes",
-        "panel::the_panel_opens_moves_runs_and_offers_the_undo"
+        "panel::the_panel_opens_moves_runs_and_offers_the_undo",
+        "panel::the_popovers_appear_over_150_ms_and_go_over_100",
+        "panel::with_less_motion_a_popover_comes_and_goes_at_once"
       ]
     },
     "sill-native/test/vsync_park": {

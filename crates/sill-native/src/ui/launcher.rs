@@ -30,6 +30,7 @@ use crate::shell::{Command, Sender};
 use crate::ui::brain::{Brain, KeyPrefs};
 use crate::ui::guard::{guard, polled};
 use crate::ui::icons::{Held, Icons};
+use crate::ui::motion::{Pop, Scaled};
 
 /// The search row's height, in logical pixels.
 pub const SEARCH_HEIGHT: f32 = 60.0;
@@ -300,6 +301,12 @@ pub struct LauncherView {
     update: Option<footer::UpdatePill>,
     /// Windows asks for less motion: the popovers appear and go at once.
     reduce_motion: bool,
+    /// The Sill menu's and the action panel's transitions.
+    menu_pop: Pop<usize>,
+    panel_pop: Pop<Panel>,
+    /// How far shown each was in the last frame drawn.
+    menu_last: Option<f32>,
+    panel_last: Option<f32>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -368,6 +375,10 @@ impl LauncherView {
             gap: None,
             update,
             reduce_motion,
+            menu_pop: Pop::default(),
+            panel_pop: Pop::default(),
+            menu_last: None,
+            panel_last: None,
             _subscriptions: vec![changed],
         };
         view.read_keys(cx);
@@ -475,6 +486,12 @@ impl LauncherView {
     /// Whether the popovers move as they appear and go.
     pub fn reduce_motion(&self) -> bool {
         self.reduce_motion
+    }
+
+    /// How far shown the Sill menu and the action panel were drawn last, each `None` when
+    /// it was not drawn: open, or closed and still going.
+    pub fn popovers_drawn(&self) -> (Option<f32>, Option<f32>) {
+        (self.menu_last, self.panel_last)
     }
 
     /// The update pill pressed: what it does is the brain's; a failure goes on the status line.
@@ -1841,8 +1858,26 @@ impl LauncherView {
         let nothing = self.rows.is_empty() && self.answering.is_none();
         let (headline, hint) = footer::standing(&self.showing, self.building);
         let chin = self.chin(cx);
-        let menu = self.menu.map(|selected| self.menu_element(selected, cx));
-        let action_panel = self.panel_element(f32::from(window.viewport_size().height), cx);
+        // A popover that opened or closed since the last frame starts its transition here,
+        // and asks for frames until it is done.
+        let now = cx.background_executor().now();
+        let menu_drawn = self
+            .menu_pop
+            .step(self.menu.as_ref(), now, self.reduce_motion);
+        let panel_drawn = self
+            .panel_pop
+            .step(self.panel.as_ref(), now, self.reduce_motion);
+        if menu_drawn.as_ref().is_some_and(|d| d.moving)
+            || panel_drawn.as_ref().is_some_and(|d| d.moving)
+        {
+            window.request_animation_frame();
+        }
+        self.menu_last = menu_drawn.as_ref().map(|drawn| drawn.shown);
+        self.panel_last = panel_drawn.as_ref().map(|drawn| drawn.shown);
+        let menu = menu_drawn.map(|drawn| self.menu_element(drawn.state, drawn.shown, cx));
+        let height = f32::from(window.viewport_size().height);
+        let action_panel =
+            panel_drawn.map(|drawn| self.panel_element(height, drawn.state, drawn.shown, cx));
         div()
             .size_full()
             .relative()
@@ -2095,8 +2130,14 @@ impl LauncherView {
     }
 
     /// The action panel over the window, at its bottom right, its scrim closing it.
-    fn panel_element(&mut self, window_height: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let open = self.panel.clone()?;
+    fn panel_element(
+        &mut self,
+        window_height: f32,
+        open: Panel,
+        shown: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let motion = sill_core::launcher::motion::frame(shown);
         let colours = self.colours;
         let shown = panel::shown(&self.actions, &open.filter);
         let mut entries: Vec<AnyElement> = Vec::new();
@@ -2223,48 +2264,51 @@ impl LauncherView {
                 )
         });
         let tallest = (window_height * PANEL_MAX_SHARE).max(MENU_ITEM);
-        Some(
-            div()
-                .id("action-panel-scrim")
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .occlude()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|view, _: &MouseDownEvent, _, cx| {
-                        guard("a press beside the action panel", || {
-                            view.panel = None;
-                            cx.notify();
-                        })
-                    }),
-                )
-                .child(
-                    self.popover("action-panel")
-                        .right(px(MENU_EDGE))
-                        .max_h(px(tallest))
-                        .child(
-                            div()
-                                .id("action-panel-entries")
-                                .flex_1()
-                                .min_h_0()
-                                .overflow_y_scroll()
-                                .p(px(MENU_PADDING))
-                                .flex()
-                                .flex_col()
-                                .children(entries)
-                                .children(empty),
-                        )
-                        .children(filter),
-                )
-                .into_any_element(),
-        )
+        div()
+            .id("action-panel-scrim")
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .occlude()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|view, _: &MouseDownEvent, _, cx| {
+                    guard("a press beside the action panel", || {
+                        view.panel = None;
+                        cx.notify();
+                    })
+                }),
+            )
+            .child(Scaled::new(
+                self.popover("action-panel")
+                    .right(px(MENU_EDGE))
+                    .bottom(px(MENU_ABOVE - motion.lowered))
+                    .opacity(motion.opacity)
+                    .max_h(px(tallest))
+                    .child(
+                        div()
+                            .id("action-panel-entries")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .p(px(MENU_PADDING))
+                            .flex()
+                            .flex_col()
+                            .children(entries)
+                            .children(empty),
+                    )
+                    .children(filter),
+                gpui_kit::Anchor::BottomRight,
+                motion.scale,
+            ))
+            .into_any_element()
     }
 
     /// The Sill menu over the window, its scrim closing it on a press outside.
-    fn menu_element(&mut self, selected: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn menu_element(&mut self, selected: usize, shown: f32, cx: &mut Context<Self>) -> AnyElement {
         let colours = self.colours;
+        let motion = sill_core::launcher::motion::frame(shown);
         let mut entries: Vec<AnyElement> = Vec::new();
         for (at, entry) in MENU.iter().enumerate() {
             if entry.after_a_line {
@@ -2364,12 +2408,13 @@ impl LauncherView {
                     })
                 }),
             )
-            .child(
+            .child(Scaled::new(
                 div()
                     .id("sill-menu-surface")
                     .absolute()
                     .left(px(MENU_EDGE))
-                    .bottom(px(MENU_ABOVE))
+                    .bottom(px(MENU_ABOVE - motion.lowered))
+                    .opacity(motion.opacity)
                     .w(px(MENU_WIDTH))
                     .p(px(MENU_PADDING))
                     .flex()
@@ -2404,7 +2449,9 @@ impl LauncherView {
                         guard("a press on the Sill menu's edge", || cx.stop_propagation())
                     })
                     .children(entries),
-            )
+                gpui_kit::Anchor::BottomLeft,
+                motion.scale,
+            ))
             .into_any_element()
     }
 }
