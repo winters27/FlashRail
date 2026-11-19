@@ -29,9 +29,28 @@ use sill_core::snippets::expander::{arm, armed, facts, stop, Expander};
 /// A core of its own on the fakes, whose expander a case arms.
 ///
 /// The hook belongs to the core it reaches through, so each case gets one.
-/// Its data folder is under the target folder, as the core binary's are.
+/// Its data folder is under the target folder, as the core binary's are, and
+/// outlives the case with the core; each run first removes the folders
+/// earlier runs left, passing over any touched in the last ten minutes.
 fn fresh_core() -> &'static Core {
+    static SWEPT: std::sync::Once = std::sync::Once::new();
     let root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("expander-data");
+    SWEPT.call_once(|| {
+        let Ok(entries) = std::fs::read_dir(&root) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let old = entry
+                .metadata()
+                .and_then(|meta| meta.modified())
+                .ok()
+                .and_then(|at| at.elapsed().ok())
+                .is_some_and(|age| age > Duration::from_secs(600));
+            if old {
+                let _ = std::fs::remove_dir_all(entry.path());
+            }
+        }
+    });
     std::fs::create_dir_all(&root).expect("the data folders' parent");
     let data = tempfile::Builder::new()
         .prefix("core-")
