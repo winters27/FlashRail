@@ -1788,7 +1788,8 @@ else if (Number(css[1]) !== Number(rust[1])) {
   const withdrawn = new Set();
   const reported = [];
 
-  for (const file of walked(CORE_SRC)) {
+  // The brain and the app: the app reports the troubles its window raises.
+  for (const file of [...walked(CORE_SRC), ...walked(NATIVE_CRATE)]) {
     // `status.rs` builds the one id that is not a plain name, and owns the
     // call that withdraws it, so reading it here would only find itself.
     if (extname(file) !== ".rs" || file.endsWith("status.rs")) continue;
@@ -5638,6 +5639,100 @@ if (tracked.status !== 0) {
 }
 
 /*
+ * The launcher's window is moved, shown and given the keyboard only between
+ * GPUI's updates, and the brain starts only once the launcher can be summoned.
+ *
+ * `ShowWindow`, `SetWindowPos`, `SetForegroundWindow` and a sent
+ * `WM_DPICHANGED` all call back into GPUI's own window procedure, and GPUI
+ * drops those callbacks while an update holds the app. The drain runs between
+ * updates, so in the app these calls live in the drain and in the tray menu's
+ * own window; the brain's placement, which makes them too, is called only by
+ * the drain. A popup menu's modal loop is the tray menu's window's, never the
+ * drain's. Nothing in the app changes the window's background appearance or
+ * the theme's mode behind `ui/theme.rs`, which would paint over the backdrop,
+ * and nothing activates the launcher through GPUI, which would place and show
+ * it by GPUI's rules.
+ *
+ * The start order: `run()` reports the launcher ready before it starts the
+ * brain's background work, so the summon key answers before any cold read.
+ * This is the property of the cold-start rule that left with the Tauri app.
+ */
+{
+  const NATIVE_SRC = `${NATIVE_CRATE}/src`;
+  const RUN = pin(`${NATIVE_SRC}/lib.rs`);
+  const BETWEEN_UPDATES = [pin(`${NATIVE_SRC}/ui/drain.rs`), pin(`${NATIVE_SRC}/ui/tray_menu.rs`)];
+  const REENTRANT = /\b(ShowWindow|SetWindowPos|SetForegroundWindow|force_foreground|restore_foreground|TrackPopupMenu|WM_DPICHANGED)\b/g;
+  const NEVER = /\b(set_background_appearance|sync_system_appearance|activate_window)\b|Theme::change\b|Theme::global_mut\b/g;
+
+  /** The text with every `//` comment blanked, so prose naming a call is not a call. */
+  const code = (text) => text.replace(/\r\n/g, "\n").replace(/\/\/[^\n]*/g, "");
+
+  /** Problems in one file of the app's source: [line, what]. */
+  const launcherProblems = (path, text) => {
+    const body = code(text);
+    const out = [];
+    const allowed = BETWEEN_UPDATES.includes(path);
+    for (const m of allowed ? [] : body.matchAll(REENTRANT)) {
+      out.push([lineOf(body, m.index), `calls ${m[1]} outside the drain; it sends messages into GPUI's window procedure, which GPUI drops inside an update`]);
+    }
+    for (const m of body.matchAll(NEVER)) {
+      out.push([lineOf(body, m.index), `uses ${m[0]}, which paints over the backdrop or shows the launcher by GPUI's rules`]);
+    }
+    return out;
+  };
+
+  /**
+   * Whether the app reports the launcher ready before it starts the brain:
+   * `lib.rs` starts the brain once, inside `run()`, after the ready report.
+   */
+  const readyFirst = (text) => {
+    const body = code(text);
+    const from = body.indexOf("pub fn run(");
+    const to = body.indexOf("\npub fn ", from + 1);
+    const run = from >= 0 ? body.slice(from, to > from ? to : undefined) : "";
+    const starts = [...body.matchAll(/\.start\(\)/g)].length;
+    const ready = run.indexOf(".ready(");
+    const start = run.indexOf(".start()");
+    return starts === 1 && ready >= 0 && start > ready;
+  };
+
+  // Self-tests: each rule red on what it exists to refuse.
+  if (launcherProblems(`${NATIVE_SRC}/ui/launcher.rs`, "fn f() { unsafe { ShowWindow(h, SW_SHOW) }; }").length !== 1) {
+    fail("scripts/verify-source.mjs", null, "the launcher rule no longer sees ShowWindow outside the drain (self-test)");
+  }
+  if (launcherProblems(`${NATIVE_SRC}/ui/drain.rs`, "fn f() { unsafe { ShowWindow(h, SW_SHOW) }; }").length !== 0) {
+    fail("scripts/verify-source.mjs", null, "the launcher rule refuses ShowWindow in the drain (self-test)");
+  }
+  if (launcherProblems(`${NATIVE_SRC}/ui/drain.rs`, "fn f(w: &mut Window) { w.activate_window(); }").length !== 1) {
+    fail("scripts/verify-source.mjs", null, "the launcher rule no longer sees activate_window (self-test)");
+  }
+  if (launcherProblems(`${NATIVE_SRC}/ui/launcher.rs`, "// ShowWindow is the drain's\nfn f() {}").length !== 0) {
+    fail("scripts/verify-source.mjs", null, "the launcher rule reads a comment as a call (self-test)");
+  }
+  if (
+    readyFirst("pub fn run() {\n    brain.start();\n    brain.ready(t);\n}\n") ||
+    readyFirst("pub fn run() {\n    brain.ready(t);\n    brain.start();\n}\npub fn start() {\n    brain.start();\n}\n") ||
+    !readyFirst("pub fn run() {\n    brain.ready(t);\n    brain.start();\n}\n")
+  ) {
+    fail("scripts/verify-source.mjs", null, "the start-order rule no longer tells the two orders apart (self-test)");
+  }
+
+  for (const file of walked(NATIVE_CRATE)) {
+    const path = file.split(sep).join("/");
+    if (!path.startsWith(`${NATIVE_SRC}/`) || extname(path) !== ".rs") continue;
+    for (const [line, what] of launcherProblems(path, readFileSync(file, "utf8"))) fail(path, line, what);
+  }
+  if (!readyFirst(existsSync(RUN) ? readFileSync(RUN, "utf8") : "")) {
+    fail(
+      RUN,
+      null,
+      "the brain is not started exactly once, inside run(), after the launcher reports it is ready: " +
+        "the summon key would wait on the brain's cold reads",
+    );
+  }
+}
+
+/*
  * The pins that ran, and the helpers refusing what they exist to refuse.
  *
  * A rule that stops reading its file checks nothing and stays green, so the
@@ -5647,10 +5742,8 @@ if (tracked.status !== 0) {
  * went.
  */
 {
-  const PINS_EXPECTED = 41;
+  const PINS_EXPECTED = 44;
   const RETIRED = [
-    "the cold-start rule: its anchors were in the Tauri app's run(), which left with the move; " +
-      "it comes back over sill_native::run()",
     "the renderer-exemption rule (`suspend` asks `may_suspend`): the renderer timer it guarded " +
       "left sleep.rs with the webview, and whatever draws the dictation panel keeps it painted",
     "the wake-before-show rule (every `.show()` has `sleep::wake` above it): the WebView2 renderer " +
