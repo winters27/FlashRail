@@ -296,9 +296,37 @@ pub fn is_newer(candidate: &str, current: &str) -> bool {
         std::cmp::Ordering::Less => false,
         std::cmp::Ordering::Equal => match (new_pre, now_pre) {
             (None, Some(_)) => true,
-            (Some(new_pre), Some(now_pre)) => new_pre > now_pre,
+            (Some(new_pre), Some(now_pre)) => pre_release_order(new_pre, now_pre).is_gt(),
             _ => false,
         },
+    }
+}
+
+/// Semantic versioning's order of two pre-release labels: dot by dot, a
+/// number against a number by value (`rc.9` before `rc.10`), a number before
+/// a word, words by their text, and a label that runs out first is earlier.
+fn pre_release_order(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+
+    let mut a = a.split('.');
+    let mut b = b.split('.');
+    loop {
+        match (a.next(), b.next()) {
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(x), Some(y)) => {
+                let order = match (x.parse::<u64>(), y.parse::<u64>()) {
+                    (Ok(x), Ok(y)) => x.cmp(&y),
+                    (Ok(_), Err(_)) => Ordering::Less,
+                    (Err(_), Ok(_)) => Ordering::Greater,
+                    (Err(_), Err(_)) => x.cmp(y),
+                };
+                if order != Ordering::Equal {
+                    return order;
+                }
+            }
+        }
     }
 }
 
@@ -464,6 +492,10 @@ mod tests {
         assert!(!is_newer("0.4.7", "0.4.8"));
         assert!(!is_newer("1.0.0-beta", "1.0.0"));
         assert!(!is_newer("nonsense", "0.4.8"));
+        assert!(is_newer("0.5.0-rc.10", "0.5.0-rc.9"), "pre-release numbers, not text");
+        assert!(!is_newer("0.5.0-rc.9", "0.5.0-rc.10"));
+        assert!(is_newer("1.0.0-alpha.1", "1.0.0-alpha"), "a longer label follows its prefix");
+        assert!(is_newer("1.0.0-alpha.beta", "1.0.0-alpha.1"), "a word follows a number");
         assert!(!is_newer("1.0", "0.4.8"), "two numbers are not a version");
     }
 }
