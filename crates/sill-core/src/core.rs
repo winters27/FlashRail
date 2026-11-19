@@ -127,6 +127,8 @@ pub struct Core {
     pub pinning: crate::commands::system::Pinning,
     /// The Parakeet model, loaded by the first dictation that uses it and let go when idle.
     pub parakeet: crate::dictation::parakeet::Parakeet,
+    /// Every action Sill ships, and those extensions and MCP servers add.
+    pub actions: crate::action::ActionRegistry,
     /// Set once by the app at start; absent where no supervisor runs.
     session_job: OnceLock<SessionJob>,
     started: AtomicBool,
@@ -233,6 +235,7 @@ impl Core {
             marking: crate::commands::system::Marking::default(),
             pinning: crate::commands::system::Pinning::default(),
             parakeet: crate::dictation::parakeet::Parakeet::default(),
+            actions: crate::actions::builtins(),
             session_job: OnceLock::new(),
             started: AtomicBool::new(false),
             stopping: AtomicBool::new(false),

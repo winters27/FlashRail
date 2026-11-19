@@ -185,7 +185,9 @@ pub fn dispatch(app: &AppHandle, target: Target) {
             });
         }
         Target::Binding(binding) => {
-            tauri::async_runtime::spawn(async move { crate::bindings::fire(&app, &binding).await });
+            tauri::async_runtime::spawn(async move {
+                crate::bindings::fire(crate::core::of(&app), &binding).await
+            });
         }
     }
 }

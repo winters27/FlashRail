@@ -872,7 +872,7 @@ pub fn unpin(core: &'static crate::core::Core) {
 /// saying "the last picture" cannot mean two different pictures.
 #[tauri::command]
 pub(crate) async fn last_image_entry(app: AppHandle) -> Result<Option<i64>, String> {
-    match crate::bindings::last_image(&app) {
+    match crate::bindings::last_image(crate::core::of(&app)) {
         Ok(object) => Ok(object.id.parse().ok()),
         // Nothing copied yet is an ordinary state, not a failure.
         Err(_) => Ok(None),

@@ -15,7 +15,7 @@
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 
-use crate::action::{ActionCtx, ActionRegistry};
+use crate::action::ActionCtx;
 use crate::object::{Object, ObjectKind};
 use crate::selection::{Held, Origin};
 
@@ -266,7 +266,9 @@ pub fn apply(app: &AppHandle, previous: &[Binding], current: &[Binding]) {
 
                     let handle = handle.clone();
                     let bound = bound.clone();
-                    tauri::async_runtime::spawn(async move { fire(&handle, &bound).await });
+                    tauri::async_runtime::spawn(async move {
+                        fire(crate::core::of(&handle), &bound).await
+                    });
                 });
 
         /*
@@ -297,8 +299,8 @@ pub fn apply(app: &AppHandle, previous: &[Binding], current: &[Binding]) {
 }
 
 /// Runs one binding.
-pub(crate) async fn fire(app: &AppHandle, binding: &Binding) {
-    let registry = app.state::<ActionRegistry>();
+pub async fn fire(core: &'static crate::core::Core, binding: &Binding) {
+    let registry = &core.actions;
 
     /*
      * Explorer is asked first, and without the clipboard.
@@ -330,9 +332,9 @@ pub(crate) async fn fire(app: &AppHandle, binding: &Binding) {
     let held = binding
         .source
         .touches_clipboard(!files.is_empty())
-        .then(|| Held::take(crate::core::of(app)));
+        .then(|| Held::take(core));
 
-    let (objects, origin) = match resolve(app, binding, held.as_ref(), files).await {
+    let (objects, origin) = match resolve(core, binding, held.as_ref(), files).await {
         Ok(resolved) => resolved,
         Err(reason) => {
             crate::say!("{}: {reason}", binding.accelerator);
@@ -353,7 +355,7 @@ pub(crate) async fn fire(app: &AppHandle, binding: &Binding) {
      * `ActionRegistry::perform` like every other panel entry.
      */
     if matches!(wanted(&binding.action), Wanted::Panel) {
-        crate::summon::show_actions(crate::core::of(app), &objects);
+        crate::summon::show_actions(core, &objects);
 
         // Nothing was pasted and nothing was meant to be kept: reading a text
         // selection left Sill's own copy on the clipboard, and the person's
@@ -396,7 +398,7 @@ pub(crate) async fn fire(app: &AppHandle, binding: &Binding) {
                 // The answer a key was recorded with, when it was recorded with
                 // one. A key bound to "move this to the archive folder" is the
                 // whole reason `Binding` carries it.
-                &ActionCtx::answering(crate::core::of(app), binding.argument.clone()),
+                &ActionCtx::answering(core, binding.argument.clone()),
                 action.as_ref(),
                 object,
             )
@@ -465,8 +467,8 @@ the clipboard was considered. Empty means either that this source does not ask
 Explorer or that Explorer had nothing to say, and both fall through to reading
 text.
 */
-async fn resolve(
-    app: &AppHandle,
+pub async fn resolve(
+    core: &'static crate::core::Core,
     binding: &Binding,
     held: Option<&Held>,
     files: Vec<Object>,
@@ -523,7 +525,7 @@ async fn resolve(
 
         // No origin: there was no selection behind a screenshot to put
         // anything back into.
-        Source::ClipboardImage => last_image(app).map(|object| (vec![object], None)),
+        Source::ClipboardImage => last_image(core).map(|object| (vec![object], None)),
 
         /*
          * The folder Explorer has open behind whatever is in front.
@@ -560,8 +562,8 @@ async fn resolve(
             .ok_or_else(|| "nothing is in front".to_string()),
 
         Source::Command { id } => {
-            let registry = app.state::<crate::state::RegistryState>();
-            let record = registry
+            let record = core
+                .registry
                 .index()
                 .commands
                 .iter()
@@ -583,9 +585,10 @@ async fn resolve(
 /// One implementation, because two ways of reaching text recognition should
 /// not be able to disagree about which picture they mean: the key bound to it
 /// and the row in the list both come through here.
-pub(crate) fn last_image(app: &AppHandle) -> Result<Object, String> {
-    let clipboard = app
-        .try_state::<crate::clipboard::monitor::Clipboard>()
+pub fn last_image(core: &crate::core::Core) -> Result<Object, String> {
+    let clipboard = core
+        .clipboard_history
+        .as_ref()
         .ok_or_else(|| "clipboard history is not running".to_string())?;
 
     let newest = clipboard

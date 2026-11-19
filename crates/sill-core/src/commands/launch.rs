@@ -417,7 +417,7 @@ pub(crate) async fn search_destinations(
 /// shortcut Windows already has, then ask for the words.
 #[tauri::command]
 pub(crate) async fn extract_text_from_last_image(app: AppHandle) -> Result<String, String> {
-    let object = crate::bindings::last_image(&app)?;
+    let object = crate::bindings::last_image(crate::core::of(&app))?;
 
     let registry = app.state::<ActionRegistry>();
     let action = registry
