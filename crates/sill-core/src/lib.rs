@@ -55,6 +55,7 @@ pub mod job;
 pub mod json_store;
 pub mod jumplists;
 pub mod keysheet;
+pub mod launcher;
 pub mod layouts;
 pub mod leavings;
 pub mod lnk;
@@ -522,10 +523,18 @@ const AUTOSTART_TROUBLE: &str = "autostart";
 /// while the launcher is up on the second monitor used to throw it back to
 /// the first.
 pub fn apply_window_size(core: &'static core::Core, appearance: &preferences::Appearance) {
-    core.shell.resize_launcher(presenter::LauncherSize {
+    core.shell.resize_launcher(launcher_size(appearance));
+}
+
+/// The launcher's size the appearance preference asks for, in logical pixels.
+///
+/// Also what the presenter opens the launcher at, so the first summon and a
+/// resize after a save agree.
+pub fn launcher_size(appearance: &preferences::Appearance) -> presenter::LauncherSize {
+    presenter::LauncherSize {
         width: f64::from(appearance.window_width.clamp(560, 1100)),
         height: appearance.window_height(),
-    });
+    }
 }
 
 /// Whether two dictation settings differ in a way the hook cares about.

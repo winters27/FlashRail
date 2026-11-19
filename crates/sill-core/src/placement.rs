@@ -39,7 +39,8 @@ impl Placement {
         self.0.store(code, Ordering::Relaxed);
     }
 
-    pub(crate) fn get(&self) -> SummonOn {
+    /// The screen a summon puts the launcher on, as the preferences last set it.
+    pub fn get(&self) -> SummonOn {
         match self.0.load(Ordering::Relaxed) {
             1 => SummonOn::ActiveWindow,
             2 => SummonOn::Primary,
@@ -91,6 +92,25 @@ pub fn bottom_centre(area: Area, width: i32, height: i32, margin: i32) -> (i32, 
     let y = area.bottom - height - margin;
 
     (x.max(area.left), y.max(area.top))
+}
+
+/// The work area a summon puts the launcher's window `hwnd` on: the screen
+/// the setting points at, or, when Windows will not say, the one it is on.
+pub fn area_for_window(hwnd: isize, on: SummonOn) -> Option<Area> {
+    area_for(on).or_else(|| own_area(hwnd))
+}
+
+/// The work area of the screen the window `hwnd` is on, or the nearest one to it.
+pub fn own_area(hwnd: isize) -> Option<Area> {
+    #[cfg(windows)]
+    {
+        win::own_area(hwnd)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = hwnd;
+        None
+    }
 }
 
 /// The work area of the screen the launcher would come up on, for the other

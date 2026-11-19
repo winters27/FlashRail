@@ -296,7 +296,7 @@ pub fn restore_foreground() {
 /// exactly like a launcher that is broken: the user types and the characters go
 /// to whatever they were doing before.
 #[cfg(windows)]
-pub(crate) fn force_foreground(hwnd: HWND) -> bool {
+pub fn force_foreground(hwnd: HWND) -> bool {
     // SAFETY: all handles and thread ids come from Win32 itself, and the
     // attach is unwound before returning in every path.
     unsafe {
@@ -779,9 +779,17 @@ pub fn show_welcome(core: &'static Core) {
 /// it has done both, for a caller about to type into that window. Dropping the
 /// answer does not stop the dismissal.
 pub fn dismiss(core: &'static Core, how: Dismiss) -> crate::presenter::PutAway {
+    put_away(core);
+    core.shell.dismiss(how)
+}
+
+/// A dismissal the presenter started itself (Escape, a close, the summon key
+/// on a launcher that has the keyboard): counted first, then everything every
+/// dismissal runs. The presenter hides the window and hands the keyboard back
+/// after this returns.
+pub fn put_away(core: &'static Core) {
     core.launcher.advance();
     went_away(core);
-    core.shell.dismiss(how)
 }
 
 /// The launcher lost the focus; whether that dismisses it.

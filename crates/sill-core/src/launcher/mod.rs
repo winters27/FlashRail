@@ -1,0 +1,9 @@
+//! The launcher's rules that hold whatever draws it.
+//!
+//! The presenter draws the launcher and hands its input here; what that input
+//! means is decided in this module, as plain functions over plain values where
+//! it can be, so every rule can be read and tested without a window.
+
+pub mod lifecycle;
+#[cfg(windows)]
+pub mod place;
