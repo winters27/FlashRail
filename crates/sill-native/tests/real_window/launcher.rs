@@ -332,6 +332,23 @@ impl Brain for Counting {
     fn quit(&self) {
         self.inner.quit();
     }
+    fn actions(&self, row: Row) -> Answer<Result<Vec<sill_core::action::ActionInfo>, String>> {
+        self.inner.actions(row)
+    }
+    fn run_action(&self, id: String, row: Row) -> Answer<Result<(String, Option<u64>), String>> {
+        // Recorded only, so no case acts on a real program or file.
+        self.opened
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push((format!("action:{id}"), row.id));
+        Box::pin(std::future::ready(Ok((String::new(), None))))
+    }
+    fn undo(&self, id: u64) -> Answer<Result<String, String>> {
+        self.inner.undo(id)
+    }
+    fn switches(&self, ids: Vec<String>) -> Answer<Result<Vec<Option<bool>>, String>> {
+        self.inner.switches(ids)
+    }
     fn forwarded(&self, from_a_second_launch: bool, argv: Vec<String>) {
         self.inner.forwarded(from_a_second_launch, argv);
     }

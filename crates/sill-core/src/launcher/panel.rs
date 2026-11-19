@@ -1,0 +1,322 @@
+//! The action panel: what can be done to the selected row, its keys and its filter.
+//!
+//! The entries are the brain's actions for the row in the brain's order, one group with no
+//! titles; the primary one shows Enter whatever it declared, and every entry's keys are drawn
+//! as keycaps in v0.4.8's glyphs. While the panel is open the literal arrows move its
+//! selection, Enter runs the selected entry, Escape clears the filter or closes the panel,
+//! Tab does nothing, the chord that opened it closes it, and every other key edits the filter.
+
+use crate::action::ActionInfo;
+use crate::action_keys::{Modifier, Shortcut};
+use crate::launcher::keys::KeyInput;
+
+/// One entry of the panel.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    pub id: String,
+    pub title: String,
+    /// The Raycast icon name the entry's mark is drawn from.
+    pub icon: &'static str,
+    pub primary: bool,
+    /// The chord that runs it; Enter for the primary.
+    pub shortcut: Option<Shortcut>,
+}
+
+/// The panel's entries for `actions`.
+pub fn entries(actions: &[ActionInfo]) -> Vec<Entry> {
+    actions
+        .iter()
+        .map(|action| Entry {
+            id: action.id.clone(),
+            title: action.title.clone(),
+            icon: action.icon,
+            primary: action.primary,
+            shortcut: if action.primary {
+                Some(Shortcut {
+                    modifiers: Vec::new(),
+                    key: "enter".to_string(),
+                })
+            } else {
+                action.shortcut.clone()
+            },
+        })
+        .collect()
+}
+
+/// The entries the filter shows, as indices into `entries`: those whose title holds the
+/// trimmed filter, ignoring case; all of them for an empty filter.
+pub fn shown(entries: &[Entry], filter: &str) -> Vec<usize> {
+    let wanted = filter.trim().to_lowercase();
+    entries
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| entry.title.to_lowercase().contains(&wanted))
+        .map(|(at, _)| at)
+        .collect()
+}
+
+/// Whether the panel draws its filter field: with more than five entries, or once something
+/// has been typed into it.
+pub fn has_filter(count: usize, filter: &str) -> bool {
+    count > 5 || !filter.is_empty()
+}
+
+/// The filter field's prompt.
+pub const FILTER_PROMPT: &str = "Search for actions...";
+
+/// What the panel says when it has nothing to show: a headline and a hint, or none.
+pub fn empty(count: usize, filter: &str) -> Option<(String, Option<String>)> {
+    if count > 0 {
+        return None;
+    }
+    if filter.is_empty() {
+        Some((
+            "No actions".to_string(),
+            Some("Nothing here can be done to this row.".to_string()),
+        ))
+    } else {
+        Some((format!("No actions for {}", filter.trim()), None))
+    }
+}
+
+/// The keycaps a shortcut is drawn as.
+pub fn keycaps(shortcut: &Shortcut) -> Vec<String> {
+    let mut caps: Vec<String> = shortcut
+        .modifiers
+        .iter()
+        .map(|modifier| {
+            match modifier {
+                Modifier::Ctrl => "Ctrl",
+                Modifier::Alt => "Alt",
+                Modifier::Shift => "Shift",
+            }
+            .to_string()
+        })
+        .collect();
+    caps.push(match shortcut.key.to_lowercase().as_str() {
+        "arrowup" | "up" => "\u{2191}".to_string(),
+        "arrowdown" | "down" => "\u{2193}".to_string(),
+        "arrowleft" | "left" => "\u{2190}".to_string(),
+        "arrowright" | "right" => "\u{2192}".to_string(),
+        "enter" | "return" => "\u{21b5}".to_string(),
+        "delete" => "Del".to_string(),
+        "backspace" => "\u{232b}".to_string(),
+        "escape" => "Esc".to_string(),
+        "space" => "Space".to_string(),
+        "tab" => "Tab".to_string(),
+        _ => shortcut.key.to_uppercase(),
+    });
+    caps
+}
+
+/// Whether `input` is `shortcut`: the same modifiers held, no others, and the same key.
+pub fn matches(input: &KeyInput, shortcut: &Shortcut) -> bool {
+    let wants = |one| shortcut.modifiers.contains(&one);
+    if wants(Modifier::Ctrl) != (input.ctrl || input.meta)
+        || wants(Modifier::Alt) != input.alt
+        || wants(Modifier::Shift) != input.shift
+    {
+        return false;
+    }
+    let key = match shortcut.key.to_lowercase().as_str() {
+        "return" => "enter".to_string(),
+        "esc" => "escape".to_string(),
+        "del" => "delete".to_string(),
+        "space" => " ".to_string(),
+        other => other.to_string(),
+    };
+    let pressed = if input.key == "Space" {
+        " ".to_string()
+    } else {
+        input.key.to_lowercase()
+    };
+    key == pressed
+}
+
+/// The first entry whose shortcut `input` is, as an index into `entries`.
+pub fn shortcut_for(input: &KeyInput, entries: &[Entry]) -> Option<usize> {
+    entries.iter().position(|entry| {
+        entry
+            .shortcut
+            .as_ref()
+            .is_some_and(|shortcut| matches(input, shortcut))
+    })
+}
+
+/// What a key does while the panel is open.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PanelKey {
+    /// The panel closes; the launcher stays.
+    Close,
+    /// The filter is emptied and the first entry selected.
+    ClearFilter,
+    /// The selection moves to this shown entry.
+    Select(usize),
+    /// The selected shown entry runs.
+    Run(usize),
+    /// Swallowed.
+    Nothing,
+    /// The filter takes the key: a character appended, or the last one taken off.
+    Type(Option<String>),
+}
+
+/// What `input` does with `shown` entries showing, `selected` of them selected, `filter`
+/// typed, and `opens` true when the key is the chord that opens the panel.
+pub fn key(input: &KeyInput, opens: bool, selected: usize, shown: usize, filter: &str) -> PanelKey {
+    if opens {
+        return PanelKey::Close;
+    }
+    let count = shown.max(1);
+    let plain = !input.ctrl && !input.alt && !input.meta;
+    match input.key.as_str() {
+        "Down" if plain => PanelKey::Select((selected + 1) % count),
+        "Up" if plain => PanelKey::Select((selected + count - 1) % count),
+        "Enter" if plain => PanelKey::Run(selected),
+        "Escape" if filter.is_empty() => PanelKey::Close,
+        "Escape" => PanelKey::ClearFilter,
+        "Tab" if !input.ctrl && !input.alt => PanelKey::Nothing,
+        "Backspace" if plain => PanelKey::Type(None),
+        _ => match &input.produced {
+            Some(text) if plain => PanelKey::Type(Some(text.clone())),
+            _ => PanelKey::Nothing,
+        },
+    }
+}
+
+/// What the panel's actions were asked for: the row's mode, its id and its alias, so the same
+/// row is asked once however often the list redraws.
+pub fn asked_for(mode: &str, id: &str, alias: Option<&str>) -> String {
+    format!("{mode}\0{id}\0{}", alias.unwrap_or_default())
+}
+
+/// The actions that leave the root for a view of their own, each named as a view.
+pub fn view_of(action: &str) -> Option<&'static str> {
+    Some(match action {
+        "sill.file.move" => "Moving a file",
+        "sill.window.layout" => "A window's layout",
+        "sill.row.alias" => "Naming a row",
+        "sill.file.rename" => "Renaming a file",
+        _ => return None,
+    })
+}
+
+/// The action that takes a row's alias away, after which the list is searched again.
+pub const CLEAR_ALIAS: &str = "sill.row.alias.clear";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn input(key: &str) -> KeyInput {
+        KeyInput {
+            key: key.to_string(),
+            chord: key.to_string(),
+            produced: (key.chars().count() == 1).then(|| key.to_lowercase()),
+            ..KeyInput::default()
+        }
+    }
+
+    fn action(id: &str, title: &str, primary: bool, shortcut: Option<Shortcut>) -> ActionInfo {
+        ActionInfo {
+            id: id.to_string(),
+            title: title.to_string(),
+            icon: "Gear",
+            primary,
+            shortcut,
+        }
+    }
+
+    fn ctrl(key: &str) -> Shortcut {
+        Shortcut {
+            modifiers: vec![Modifier::Ctrl],
+            key: key.to_string(),
+        }
+    }
+
+    #[test]
+    fn the_primary_entry_shows_enter_whatever_it_declared() {
+        let found = entries(&[
+            action("open", "Open", true, Some(ctrl("o"))),
+            action("copy", "Copy Path", false, Some(ctrl("c"))),
+        ]);
+        assert_eq!(
+            keycaps(found[0].shortcut.as_ref().unwrap()),
+            vec!["\u{21b5}"]
+        );
+        assert_eq!(
+            keycaps(found[1].shortcut.as_ref().unwrap()),
+            vec!["Ctrl", "C"]
+        );
+    }
+
+    #[test]
+    fn the_filter_matches_titles_ignoring_case() {
+        let found = entries(&[
+            action("open", "Open", true, None),
+            action("copy", "Copy Path", false, None),
+            action("show", "Show in Explorer", false, None),
+        ]);
+        assert_eq!(shown(&found, " pa"), vec![1]);
+        assert_eq!(shown(&found, ""), vec![0, 1, 2]);
+        assert!(has_filter(6, ""));
+        assert!(!has_filter(5, ""));
+        assert!(has_filter(1, "x"));
+        assert_eq!(
+            empty(0, "zz"),
+            Some(("No actions for zz".to_string(), None))
+        );
+        assert_eq!(empty(0, "").unwrap().0, "No actions");
+        assert_eq!(empty(2, ""), None);
+    }
+
+    #[test]
+    fn a_shortcut_wants_exactly_its_modifiers() {
+        let mut pressed = input("C");
+        pressed.ctrl = true;
+        assert!(matches(&pressed, &ctrl("c")));
+        pressed.shift = true;
+        assert!(
+            !matches(&pressed, &ctrl("c")),
+            "a modifier held that is not wanted fails"
+        );
+        let found = entries(&[
+            action("open", "Open", true, None),
+            action("copy", "Copy Path", false, Some(ctrl("c"))),
+        ]);
+        pressed.shift = false;
+        assert_eq!(shortcut_for(&pressed, &found), Some(1));
+        assert_eq!(shortcut_for(&input("Enter"), &found), Some(0));
+    }
+
+    #[test]
+    fn the_panels_keys_move_run_clear_close_and_type() {
+        assert_eq!(key(&input("Down"), false, 2, 3, ""), PanelKey::Select(0));
+        assert_eq!(key(&input("Up"), false, 0, 3, ""), PanelKey::Select(2));
+        assert_eq!(key(&input("Enter"), false, 1, 3, ""), PanelKey::Run(1));
+        assert_eq!(
+            key(&input("Escape"), false, 1, 3, "co"),
+            PanelKey::ClearFilter
+        );
+        assert_eq!(key(&input("Escape"), false, 1, 3, ""), PanelKey::Close);
+        assert_eq!(key(&input("K"), true, 1, 3, ""), PanelKey::Close);
+        assert_eq!(key(&input("Tab"), false, 1, 3, ""), PanelKey::Nothing);
+        assert_eq!(
+            key(&input("?"), false, 0, 3, ""),
+            PanelKey::Type(Some("?".into()))
+        );
+        assert_eq!(
+            key(&input("Backspace"), false, 0, 3, "a"),
+            PanelKey::Type(None)
+        );
+    }
+
+    #[test]
+    fn a_row_is_asked_for_once_by_its_mode_id_and_alias() {
+        assert_ne!(
+            asked_for("app", "a", None),
+            asked_for("app", "a", Some("x"))
+        );
+        assert_eq!(view_of("sill.file.rename"), Some("Renaming a file"));
+        assert_eq!(view_of("sill.copyPath"), None);
+    }
+}

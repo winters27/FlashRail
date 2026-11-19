@@ -10,6 +10,7 @@ pub mod keys;
 pub mod lifecycle;
 pub mod list;
 pub mod marks;
+pub mod panel;
 #[cfg(windows)]
 pub mod place;
 pub mod rows;

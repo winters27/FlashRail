@@ -108,6 +108,7 @@ pub fn row_colours(theme: sill_core::preferences::Theme) -> RowColours {
         knob_on: core_background(light),
         thumb: ink(light, 0.16),
         chin: black(if light { 0.045 } else { 0.16 }),
+        hairline_strong: ink(light, if light { 0.16 } else { 0.12 }),
         // The menu's base mixed with its lift: frost's base at 92 % under 13 % of the accent's
         // ink, frost-light's under 55 % white.
         menu_fill: if light {

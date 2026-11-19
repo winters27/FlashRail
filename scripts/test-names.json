@@ -4353,6 +4353,11 @@
         "launcher::marks::tests::an_action_icon_name_is_drawn_as_its_outline",
         "launcher::marks::tests::every_mark_with_a_hue_has_a_drawing_and_every_hue_is_one_of_the_fourteen",
         "launcher::marks::tests::the_icon_slot_takes_the_first_choice_that_fits",
+        "launcher::panel::tests::a_row_is_asked_for_once_by_its_mode_id_and_alias",
+        "launcher::panel::tests::a_shortcut_wants_exactly_its_modifiers",
+        "launcher::panel::tests::the_filter_matches_titles_ignoring_case",
+        "launcher::panel::tests::the_panels_keys_move_run_clear_close_and_type",
+        "launcher::panel::tests::the_primary_entry_shows_enter_whatever_it_declared",
         "launcher::place::tests::a_frameless_window_is_centred_as_it_is",
         "launcher::place::tests::the_size_follows_the_scale",
         "launcher::place::tests::the_visible_frame_is_what_is_centred",
@@ -6395,7 +6400,12 @@
         "journey::typing_searches_the_arrows_move_and_enter_opens_with_what_was_typed",
         "list::a_file_icon_is_asked_for_once_and_kept",
         "list::page_down_scrolls_the_selection_just_into_view",
-        "list::the_list_is_drawn_under_headings_and_the_section_keys_step_through_them"
+        "list::the_list_is_drawn_under_headings_and_the_section_keys_step_through_them",
+        "panel::a_switch_reads_where_it_is_after_an_action_without_a_search",
+        "panel::an_actions_own_chord_runs_it",
+        "panel::the_action_key_says_when_there_is_nothing_to_act_on",
+        "panel::the_filter_takes_the_keys_and_escape_clears_it_then_closes",
+        "panel::the_panel_opens_moves_runs_and_offers_the_undo"
       ]
     },
     "sill-native/test/vsync_park": {

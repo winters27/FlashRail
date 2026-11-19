@@ -15,6 +15,7 @@ use std::pin::Pin;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use sill_core::action::ActionInfo;
 use sill_core::core::Core;
 use sill_core::launcher::enter::{Follow, Opened};
 use sill_core::launcher::rows::{row, Row};
@@ -98,6 +99,14 @@ pub trait Brain: Send + Sync + 'static {
     fn launch(&self, id: String) -> Answer<Result<String, String>>;
     /// Quits Sill.
     fn quit(&self);
+    /// What can be done to `row`, in the brain's order, its chords resolved.
+    fn actions(&self, row: Row) -> Answer<Result<Vec<ActionInfo>, String>>;
+    /// Runs the action `id` on `row`: what it said, and the activity entry that takes it back.
+    fn run_action(&self, id: String, row: Row) -> Answer<Result<(String, Option<u64>), String>>;
+    /// Takes back the activity entry `id`: what that said.
+    fn undo(&self, id: u64) -> Answer<Result<String, String>>;
+    /// Which way each switch of `ids` is set now, or none where it cannot be read.
+    fn switches(&self, ids: Vec<String>) -> Answer<Result<Vec<Option<bool>>, String>>;
     /// A launch the supervisor forwarded, `argv` as it was started. One from
     /// a second launch that asked for nothing brings the launcher up. Returns
     /// once it has been handed on.
@@ -118,6 +127,16 @@ pub fn appearance_of(appearance: &Appearance) -> (LauncherSize, Look) {
 
 /// The brain of the running app.
 pub struct CoreBrain(pub &'static Core);
+
+/// What an action is done to: the row, as the brain names an object.
+fn object_of(row: &Row) -> sill_core::commands::launch::ObjectRef {
+    sill_core::commands::launch::ObjectRef {
+        id: row.id.clone(),
+        mode: row.mode.clone(),
+        target: row.target.clone(),
+        title: row.title.clone(),
+    }
+}
 
 /// What a brain future answers when the brain is stopping and did not run it.
 const STOPPING: &str = "Sill is stopping";
@@ -326,6 +345,58 @@ impl Brain for CoreBrain {
         sill_core::commands::system::quit_app(self.0);
     }
 
+    fn actions(&self, row: Row) -> Answer<Result<Vec<ActionInfo>, String>> {
+        let core = self.0;
+        let work = core.run(sill_core::commands::launch::actions_for(
+            core,
+            row.mode.clone(),
+            Some(object_of(&row)),
+        ));
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or(Err(STOPPING.to_string()))
+        })
+    }
+
+    fn run_action(&self, id: String, row: Row) -> Answer<Result<(String, Option<u64>), String>> {
+        let core = self.0;
+        let work = core.run(async move {
+            sill_core::commands::launch::run_action(core, id, object_of(&row), None)
+                .await
+                .map(|outcome| (outcome.message, outcome.undone_by))
+        });
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or(Err(STOPPING.to_string()))
+        })
+    }
+
+    fn undo(&self, id: u64) -> Answer<Result<String, String>> {
+        let core = self.0;
+        let work = core.run(sill_core::commands::system::undo_activity(core, id));
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or(Err(STOPPING.to_string()))
+        })
+    }
+
+    fn switches(&self, ids: Vec<String>) -> Answer<Result<Vec<Option<bool>>, String>> {
+        let core = self.0;
+        let work = core.run(sill_core::commands::search::system_states(core, ids));
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or(Err(STOPPING.to_string()))
+        })
+    }
+
     fn forwarded(&self, from_a_second_launch: bool, argv: Vec<String>) {
         let asked = sill_core::outside::arrived(self.0, &argv);
         if from_a_second_launch && !asked {
@@ -360,6 +431,10 @@ pub enum BrainCall {
     Building,
     Launch(String),
     Quit,
+    Actions(String),
+    RunAction(String, String),
+    Undo(u64),
+    Switches(Vec<String>),
     Forwarded(bool, Vec<String>),
 }
 
@@ -374,6 +449,9 @@ pub struct FakeBrain {
     icons: Mutex<std::collections::HashMap<String, Result<Option<Vec<u8>>, String>>>,
     building: Mutex<bool>,
     opened: Mutex<Option<Result<Opened, String>>>,
+    actions: Mutex<Vec<ActionInfo>>,
+    ran: Mutex<(String, Option<u64>)>,
+    switched: Mutex<bool>,
 }
 
 impl Default for FakeBrain {
@@ -388,6 +466,9 @@ impl Default for FakeBrain {
             icons: Mutex::new(std::collections::HashMap::new()),
             building: Mutex::new(false),
             opened: Mutex::new(None),
+            actions: Mutex::new(Vec::new()),
+            ran: Mutex::new((String::new(), None)),
+            switched: Mutex::new(true),
         }
     }
 }
@@ -416,6 +497,17 @@ impl FakeBrain {
     /// The rows every search answers.
     pub fn set_rows(&self, rows: Vec<Row>) {
         *self.rows.lock().unwrap_or_else(|p| p.into_inner()) = rows;
+    }
+
+    /// The actions every row has from now on, and what running one says and leaves to undo.
+    pub fn set_actions(&self, actions: Vec<ActionInfo>, ran: (String, Option<u64>)) {
+        *self.actions.lock().unwrap_or_else(|p| p.into_inner()) = actions;
+        *self.ran.lock().unwrap_or_else(|p| p.into_inner()) = ran;
+    }
+
+    /// Which way every switch reads from now on.
+    pub fn set_switched(&self, on: bool) {
+        *self.switched.lock().unwrap_or_else(|p| p.into_inner()) = on;
     }
 
     /// Whether the first scan is still running, as `building` answers from now on.
@@ -579,6 +671,36 @@ impl Brain for FakeBrain {
 
     fn quit(&self) {
         self.record(BrainCall::Quit);
+    }
+
+    fn actions(&self, row: Row) -> Answer<Result<Vec<ActionInfo>, String>> {
+        self.record(BrainCall::Actions(row.id));
+        let actions = self
+            .actions
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        Box::pin(std::future::ready(Ok(actions)))
+    }
+
+    fn run_action(&self, id: String, row: Row) -> Answer<Result<(String, Option<u64>), String>> {
+        self.record(BrainCall::RunAction(id, row.id));
+        let ran = self.ran.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        Box::pin(std::future::ready(Ok(ran)))
+    }
+
+    fn undo(&self, id: u64) -> Answer<Result<String, String>> {
+        self.record(BrainCall::Undo(id));
+        Box::pin(std::future::ready(Ok("Put back".to_string())))
+    }
+
+    fn switches(&self, ids: Vec<String>) -> Answer<Result<Vec<Option<bool>>, String>> {
+        self.record(BrainCall::Switches(ids.clone()));
+        let on = *self.switched.lock().unwrap_or_else(|p| p.into_inner());
+        Box::pin(std::future::ready(Ok(ids
+            .iter()
+            .map(|_| Some(on))
+            .collect())))
     }
 
     fn forwarded(&self, from_a_second_launch: bool, argv: Vec<String>) {

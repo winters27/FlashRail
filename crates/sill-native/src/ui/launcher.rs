@@ -20,6 +20,7 @@ use sill_core::launcher::footer::{self, MenuItem, MenuKey, MENU};
 use sill_core::launcher::keys::{self, KeyAction, KeyInput, KeyState, Outcome};
 use sill_core::launcher::list::{self, Line};
 use sill_core::launcher::marks::Icon;
+use sill_core::launcher::panel::{self, PanelKey};
 use sill_core::launcher::rows::{moved, Row};
 use sill_core::navigation::Move;
 
@@ -113,6 +114,9 @@ pub const MENU_GLYPH: f32 = 14.0;
 pub const MENU_GLYPH_BOX: f32 = 16.0;
 pub const MENU_CAP_GAP: f32 = 4.0;
 pub const SEPARATOR_MARGIN_Y: f32 = 4.0;
+/// The action panel's filter field, and how much of the window the panel may take.
+pub const FILTER_HEIGHT: f32 = 28.0;
+pub const PANEL_MAX_SHARE: f32 = 0.6;
 pub const SEPARATOR_MARGIN_X: f32 = 8.0;
 /// The words when the list is empty: Sill's mark and how faint it is, the least height, the
 /// hint's line and how wide it may run.
@@ -154,8 +158,9 @@ pub struct RowColours {
     pub knob_on: Hsla,
     /// The scrollbar's thumb.
     pub thumb: Hsla,
-    /// The footer's recessed band.
+    /// The footer's recessed band, and the rule between its segments.
     pub chin: Hsla,
+    pub hairline_strong: Hsla,
     /// The Sill menu's surface, its edge, the shadow it casts and its rim.
     pub menu_fill: Hsla,
     pub menu_edge: Hsla,
@@ -239,7 +244,21 @@ pub struct LauncherView {
     /// Sill's mark, and the menu entries' drawings.
     mark: Arc<gpui_kit::Image>,
     menu_drawings: Vec<&'static str>,
+    /// What can be done to the selected row, and which row it was asked for.
+    actions: Vec<panel::Entry>,
+    asked: String,
+    /// The action panel, while it is open.
+    panel: Option<Panel>,
+    /// The last action's undo, and the field's text it was offered with.
+    undo: Option<(u64, String)>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// The open action panel: its filter and its selected shown entry.
+#[derive(Clone, Debug, Default)]
+struct Panel {
+    selected: usize,
+    filter: String,
 }
 
 impl LauncherView {
@@ -256,6 +275,11 @@ impl LauncherView {
             |view: &mut LauncherView, _, event: &InputEvent, cx| {
                 guard("the field's changes", || {
                     if matches!(event, InputEvent::Change) {
+                        // An undo is offered only while the field holds what it was offered with.
+                        let query = view.query(cx);
+                        if view.undo.as_ref().is_some_and(|(_, said)| *said != query) {
+                            view.undo = None;
+                        }
                         view.search(cx);
                     }
                 })
@@ -287,6 +311,10 @@ impl LauncherView {
                 SILL_MARK.to_vec(),
             )),
             menu_drawings: footer::menu_drawings(),
+            actions: Vec::new(),
+            asked: String::new(),
+            panel: None,
+            undo: None,
             _subscriptions: vec![changed],
         };
         view.read_keys(cx);
@@ -399,6 +427,7 @@ impl LauncherView {
     /// Its text and selection stay for the next summon.
     pub fn put_away(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
+        self.panel = None;
         window.blur(cx);
         cx.notify();
     }
@@ -460,6 +489,7 @@ impl LauncherView {
         } else if index != self.selected {
             self.selected = index;
             self.pointer_selected = true;
+            self.fetch_actions(cx);
             cx.notify();
         }
     }
@@ -579,6 +609,7 @@ impl LauncherView {
         }
         self.showing = query;
         self.reveal();
+        self.fetch_actions(cx);
         cx.notify();
         if self.open_when_shown.take() == Some(id) {
             self.open_selected(cx);
@@ -636,7 +667,210 @@ impl LauncherView {
                     .update(cx, |field, cx| field.set_value("", window, cx));
                 self.selected = 0;
             }
+            Follow::RefreshSwitches => self.refresh_switches(cx),
         }
+    }
+
+    /// Reads every switch on screen again and redraws each in place; the list is not searched
+    /// again, so no row moves.
+    fn refresh_switches(&mut self, cx: &mut Context<Self>) {
+        let ids: Vec<String> = self
+            .rows
+            .iter()
+            .filter(|row| row.toggle.is_some())
+            .map(|row| row.id.clone())
+            .collect();
+        if ids.is_empty() {
+            return;
+        }
+        let answer = self.brain.switches(ids.clone());
+        cx.spawn(async move |view, cx| {
+            polled("the switches' states", async move {
+                let states = answer.await;
+                let _ = view.update(cx, |view, cx| {
+                    match states {
+                        Ok(states) => {
+                            for (id, state) in ids.iter().zip(states) {
+                                let Some(on) = state else { continue };
+                                if let Some(row) = view.rows.iter_mut().find(|row| &row.id == id) {
+                                    row.toggle = Some(on);
+                                }
+                            }
+                        }
+                        Err(why) => {
+                            view.status =
+                                format!("{}, but the row may be out of date: {why}", view.status);
+                        }
+                    }
+                    cx.notify();
+                });
+            })
+            .await
+        })
+        .detach();
+    }
+
+    /// The panel's entries, and whether it is open: the filter typed and the selected entry.
+    pub fn panel(&self) -> (&[panel::Entry], Option<(usize, &str)>) {
+        (
+            &self.actions,
+            self.panel
+                .as_ref()
+                .map(|open| (open.selected, open.filter.as_str())),
+        )
+    }
+
+    /// Asks what can be done to the selected row, once per row.
+    fn fetch_actions(&mut self, cx: &mut Context<Self>) {
+        let Some(row) = self.rows.get(self.selected).cloned() else {
+            self.actions.clear();
+            self.asked.clear();
+            return;
+        };
+        let asked = panel::asked_for(&row.mode, &row.id, row.alias.as_deref());
+        if asked == self.asked {
+            return;
+        }
+        self.asked = asked.clone();
+        let answer = self.brain.actions(row);
+        cx.spawn(async move |view, cx| {
+            polled("the row's actions", async move {
+                let actions = answer.await;
+                let _ = view.update(cx, |view, cx| {
+                    if view.asked != asked {
+                        return;
+                    }
+                    view.actions = actions
+                        .map(|actions| panel::entries(&actions))
+                        .unwrap_or_default();
+                    cx.notify();
+                });
+            })
+            .await
+        })
+        .detach();
+    }
+
+    /// Opens the action panel, or says there is nothing to act on.
+    fn open_panel(&mut self, cx: &mut Context<Self>) {
+        if self.actions.is_empty() {
+            self.status = footer::NO_ACTIONS.to_string();
+        } else {
+            self.panel = Some(Panel::default());
+        }
+        cx.notify();
+    }
+
+    /// Opens or closes the action panel.
+    pub fn toggle_panel(&mut self, cx: &mut Context<Self>) {
+        if self.panel.take().is_none() {
+            self.open_panel(cx);
+        }
+        cx.notify();
+    }
+
+    /// Runs the panel's entry at `at` on the selected row, and closes the panel.
+    fn run_entry(&mut self, at: usize, cx: &mut Context<Self>) {
+        self.panel = None;
+        cx.notify();
+        let (Some(entry), Some(row)) = (
+            self.actions.get(at).cloned(),
+            self.rows.get(self.selected).cloned(),
+        ) else {
+            return;
+        };
+        if entry.primary {
+            self.open_selected(cx);
+            return;
+        }
+        if let Some(view) = panel::view_of(&entry.id) {
+            self.status = sill_core::launcher::enter::not_drawn(view);
+            return;
+        }
+        let query = self.query(cx);
+        let answer = self.brain.run_action(entry.id.clone(), row.clone());
+        cx.spawn(async move |view, cx| {
+            polled("what an action did", async move {
+                let ran = answer.await;
+                let _ = view.update(cx, |view, cx| {
+                    match ran {
+                        Ok((message, undo)) => {
+                            view.status = message;
+                            if let Some(undo) = undo {
+                                view.undo = Some((undo, query));
+                                view.status = footer::with_undo(&view.status);
+                            }
+                            if row.toggle.is_some() {
+                                view.refresh_switches(cx);
+                            }
+                            if entry.id == panel::CLEAR_ALIAS {
+                                view.search(cx);
+                            }
+                        }
+                        Err(why) => view.status = why,
+                    }
+                    cx.notify();
+                });
+            })
+            .await
+        })
+        .detach();
+    }
+
+    /// Takes back the last action, while what it was done with is still in the field.
+    fn take_back(&mut self, cx: &mut Context<Self>) -> bool {
+        let query = self.query(cx);
+        let Some((id, _)) = self.undo.take_if(|(_, said_for)| *said_for == query) else {
+            return false;
+        };
+        let answer = self.brain.undo(id);
+        cx.spawn(async move |view, cx| {
+            polled("what an undo did", async move {
+                let said = answer.await;
+                let _ = view.update(cx, |view, cx| {
+                    view.status = match said {
+                        Ok(message) => message,
+                        Err(why) => why,
+                    };
+                    cx.notify();
+                });
+            })
+            .await
+        })
+        .detach();
+        true
+    }
+
+    /// A key while the action panel is open: every key is the panel's.
+    fn panel_key(&mut self, input: &KeyInput, cx: &mut Context<Self>) {
+        let Some(open) = self.panel.as_mut() else {
+            return;
+        };
+        let opens = self.keys.navigation.get(&input.chord) == Some(&Move::Actions);
+        let shown = panel::shown(&self.actions, &open.filter);
+        match panel::key(input, opens, open.selected, shown.len(), &open.filter) {
+            PanelKey::Close => self.panel = None,
+            PanelKey::ClearFilter => *open = Panel::default(),
+            PanelKey::Select(at) => open.selected = at,
+            PanelKey::Run(at) => {
+                if let Some(entry) = shown.get(at).copied() {
+                    self.run_entry(entry, cx);
+                }
+            }
+            PanelKey::Nothing => {}
+            PanelKey::Type(typed) => {
+                match typed {
+                    Some(text) => open.filter.push_str(&text),
+                    None => {
+                        open.filter.pop();
+                    }
+                }
+                if open.selected >= panel::shown(&self.actions, &open.filter).len() {
+                    open.selected = 0;
+                }
+            }
+        }
+        cx.notify();
     }
 
     /// A keystroke in the launcher's window, before anything else sees it.
@@ -676,13 +910,45 @@ impl LauncherView {
             field_focused: self.field_focused(window, cx),
             numeric: self.keys.numeric,
         };
-        let action = match keys::route(&input, &state) {
+        let outcome = keys::route(&input, &state);
+        // The action panel takes every key but Sill's hotkeys, the keys a browser would act on
+        // and the settings chord, which come before it.
+        if self.panel.is_some()
+            && !matches!(
+                outcome,
+                Outcome::Stopped
+                    | Outcome::Handled(KeyAction::PressHotkey(_))
+                    | Outcome::Handled(KeyAction::OpenSettings)
+            )
+        {
+            self.panel_key(&input, cx);
+            return true;
+        }
+        // Ctrl+Z takes back the last action while the field holds what it was done with.
+        if (input.ctrl || input.meta) && !input.alt && input.key == "Z" && self.take_back(cx) {
+            return true;
+        }
+        // An action's own chord, when the key types nothing and no text is selected; it comes
+        // before the navigation chords, and a key a browser would act on still reaches it, as
+        // the page's handler still saw a key the layout had cancelled.
+        let late = matches!(
+            outcome,
+            Outcome::Pass | Outcome::Stopped | Outcome::Handled(KeyAction::Move(_))
+        );
+        if late && !keys::is_typing(&input) && !input.composing && self.selection(cx).is_empty() {
+            if let Some(at) = panel::shortcut_for(&input, &self.actions) {
+                self.run_entry(at, cx);
+                return true;
+            }
+        }
+        let action = match outcome {
             Outcome::Pass => return false,
             Outcome::Stopped => return true,
             Outcome::Handled(action) => action,
         };
         match action {
             KeyAction::Move(Move::Open) => self.open_selected(cx),
+            KeyAction::Move(Move::Actions) => self.open_panel(cx),
             KeyAction::Move(Move::Back) => self.send.send(Command::Hide),
             KeyAction::Move(movement) => {
                 self.selected = match movement {
@@ -701,6 +967,7 @@ impl LauncherView {
                 };
                 self.pointer_selected = false;
                 self.reveal();
+                self.fetch_actions(cx);
                 cx.notify();
             }
             KeyAction::Jump(at) => {
@@ -1246,6 +1513,7 @@ impl LauncherView {
         let (headline, hint) = footer::standing(&self.showing, self.building);
         let chin = self.chin(cx);
         let menu = self.menu.map(|selected| self.menu_element(selected, cx));
+        let action_panel = self.panel_element(f32::from(window.viewport_size().height), cx);
         div()
             .size_full()
             .relative()
@@ -1329,6 +1597,7 @@ impl LauncherView {
             )
             .child(chin)
             .children(menu)
+            .children(action_panel)
     }
 
     /// A segment of the footer: its words, then a keycap for each key, pressed with the mouse.
@@ -1400,6 +1669,23 @@ impl LauncherView {
             |view, cx| view.open_selected(cx),
             cx,
         );
+        let actions_segment = (!self.actions.is_empty()).then(|| {
+            let caps = footer::keycaps(&footer::actions_chord(&self.keys.navigation));
+            self.segment(
+                "footer-actions",
+                "Actions",
+                vec![caps.join(" ")],
+                |view, cx| view.toggle_panel(cx),
+                cx,
+            )
+        });
+        let split = actions_segment.is_some().then(|| {
+            div()
+                .w(px(1.))
+                .h(px(SPLIT_HEIGHT))
+                .flex_none()
+                .bg(colours.hairline_strong)
+        });
         div()
             .h(px(CHIN_HEIGHT))
             .flex_none()
@@ -1426,8 +1712,219 @@ impl LauncherView {
                     .flex()
                     .items_center()
                     .gap(px(CHIN_INSET))
-                    .child(open_row),
+                    .child(open_row)
+                    .children(split)
+                    .children(actions_segment),
             )
+    }
+
+    /// The popover surface the action panel and the Sill menu share.
+    fn popover(&self, id: &'static str) -> gpui_kit::Stateful<gpui_kit::Div> {
+        let colours = self.colours;
+        div()
+            .id(id)
+            .absolute()
+            .bottom(px(MENU_ABOVE))
+            .w(px(MENU_WIDTH))
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .rounded(px(MENU_RADIUS))
+            .bg(colours.menu_fill)
+            .shadow(vec![
+                BoxShadow {
+                    color: colours.menu_edge,
+                    offset: point(px(0.), px(0.)),
+                    blur_radius: px(0.),
+                    spread_radius: px(1.),
+                    inset: false,
+                },
+                BoxShadow {
+                    color: colours.menu_drop,
+                    offset: point(px(0.), px(16.)),
+                    blur_radius: px(40.),
+                    spread_radius: px(-12.),
+                    inset: false,
+                },
+                BoxShadow {
+                    color: colours.menu_rim,
+                    offset: point(px(0.), px(0.)),
+                    blur_radius: px(0.),
+                    spread_radius: px(1.),
+                    inset: true,
+                },
+            ])
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                guard("a press on a popover's edge", || cx.stop_propagation())
+            })
+    }
+
+    /// The action panel over the window, at its bottom right, its scrim closing it.
+    fn panel_element(&mut self, window_height: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let open = self.panel.clone()?;
+        let colours = self.colours;
+        let shown = panel::shown(&self.actions, &open.filter);
+        let mut entries: Vec<AnyElement> = Vec::new();
+        for (at, index) in shown.iter().copied().enumerate() {
+            let entry = self.actions[index].clone();
+            let chosen = at == open.selected;
+            let ink = colours.tile_text.to_rgb();
+            let drawing = self.icons.tables.action_outline(entry.icon).map(|path| {
+                self.icons.mark(
+                    path,
+                    MENU_GLYPH_BOX as u32,
+                    (
+                        (ink.r * 255.0) as u8,
+                        (ink.g * 255.0) as u8,
+                        (ink.b * 255.0) as u8,
+                        ink.a,
+                    ),
+                )
+            });
+            let caps = entry
+                .shortcut
+                .as_ref()
+                .map(panel::keycaps)
+                .unwrap_or_default();
+            entries.push(
+                div()
+                    .id(("action", at))
+                    .flex_none()
+                    .h(px(MENU_ITEM))
+                    .px(px(CONTROL_INSET))
+                    .flex()
+                    .items_center()
+                    .gap(px(CHIN_INSET))
+                    .rounded(px(CONTROL_RADIUS))
+                    .when(chosen, |this| this.bg(colours.selected))
+                    .on_mouse_move(
+                        cx.listener(move |view, _: &gpui_kit::MouseMoveEvent, _, cx| {
+                            guard("the pointer over the action panel", || {
+                                if let Some(open) = view.panel.as_mut() {
+                                    if open.selected != at {
+                                        open.selected = at;
+                                        cx.notify();
+                                    }
+                                }
+                            })
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |view, _: &MouseDownEvent, _, cx| {
+                            guard("a press on the action panel", || view.run_entry(index, cx));
+                            cx.stop_propagation();
+                        }),
+                    )
+                    .child(
+                        div()
+                            .size(px(MENU_GLYPH_BOX))
+                            .flex_none()
+                            .children(drawing.map(|image| img(image).size(px(MENU_GLYPH_BOX)))),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_size(px(MENU_TEXT))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(colours.text)
+                            .child(entry.title.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .gap(px(MENU_CAP_GAP))
+                            .children(caps.into_iter().map(|cap| keycap(cap, colours))),
+                    )
+                    .into_any_element(),
+            );
+        }
+        let empty = panel::empty(shown.len(), &open.filter).map(|(headline, hint)| {
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(EMPTY_GAP))
+                .py(px(EMPTY_GAP * 2.0))
+                .child(
+                    div()
+                        .text_size(px(EMPTY_HEADLINE_SIZE))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(colours.tile_text)
+                        .child(headline),
+                )
+                .children(hint.map(|hint| {
+                    div()
+                        .text_size(px(META_SIZE))
+                        .text_color(colours.meta)
+                        .child(hint)
+                }))
+        });
+        let filter = panel::has_filter(self.actions.len(), &open.filter).then(|| {
+            let typed = !open.filter.is_empty();
+            div()
+                .flex_none()
+                .px(px(CONTROL_INSET))
+                .py(px(MENU_PADDING))
+                .border_t_1()
+                .border_color(colours.hairline)
+                .child(
+                    div()
+                        .h(px(FILTER_HEIGHT))
+                        .flex()
+                        .items_center()
+                        .text_size(px(META_SIZE))
+                        .text_color(if typed { colours.text } else { colours.meta })
+                        .child(if typed {
+                            open.filter.clone()
+                        } else {
+                            panel::FILTER_PROMPT.to_string()
+                        }),
+                )
+        });
+        let tallest = (window_height * PANEL_MAX_SHARE).max(MENU_ITEM);
+        Some(
+            div()
+                .id("action-panel-scrim")
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .occlude()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|view, _: &MouseDownEvent, _, cx| {
+                        guard("a press beside the action panel", || {
+                            view.panel = None;
+                            cx.notify();
+                        })
+                    }),
+                )
+                .child(
+                    self.popover("action-panel")
+                        .right(px(MENU_EDGE))
+                        .max_h(px(tallest))
+                        .child(
+                            div()
+                                .id("action-panel-entries")
+                                .flex_1()
+                                .min_h_0()
+                                .overflow_y_scroll()
+                                .p(px(MENU_PADDING))
+                                .flex()
+                                .flex_col()
+                                .children(entries)
+                                .children(empty),
+                        )
+                        .children(filter),
+                )
+                .into_any_element(),
+        )
     }
 
     /// The Sill menu over the window, its scrim closing it on a press outside.

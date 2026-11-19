@@ -19,6 +19,8 @@ pub enum Follow {
     SearchAgain,
     /// The field is emptied and the first row selected.
     ClearQuery,
+    /// A switch flipped: every switch on screen reads where it is now, in place.
+    RefreshSwitches,
 }
 
 /// What Enter did: the words a status line would show, and what the launcher does next.
@@ -182,7 +184,8 @@ async fn launch(core: &'static Core, row: Row, query: String) -> Result<Opened, 
         After::Stay if launched.mode != "system" => {
             Ok(Opened::said(format!("Ran {}", row.title), Follow::Nothing))
         }
-        After::Stay | After::Switch => Ok(Opened::said(launched.message, Follow::Nothing)),
+        After::Stay => Ok(Opened::said(launched.message, Follow::Nothing)),
+        After::Switch => Ok(Opened::said(launched.message, Follow::RefreshSwitches)),
         After::View => Err(not_drawn(&format!("{}'s own view", launched.title))),
     }
 }

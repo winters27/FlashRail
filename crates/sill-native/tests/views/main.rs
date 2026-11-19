@@ -9,6 +9,7 @@
 mod footer;
 mod journey;
 mod list;
+mod panel;
 
 use std::sync::Arc;
 
