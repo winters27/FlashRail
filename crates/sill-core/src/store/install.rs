@@ -454,7 +454,7 @@ pub async fn finish_placing(
 
     // Everything after the dependencies is a subprocess and a directory swap,
     // so it goes back to a blocking thread.
-    tauri::async_runtime::spawn_blocking(move || {
+    tokio::task::spawn_blocking(move || {
         if placed {
             finish_built(&data_dir, &esbuild, &named, &*report, &*start)
         } else {
@@ -503,7 +503,7 @@ async fn place_from_lockfile(
             let aliases = aliases.clone();
             let start = start.clone();
 
-            tauri::async_runtime::spawn_blocking(move || {
+            tokio::task::spawn_blocking(move || {
                 still_wanted(&esbuild, &staged, &entries, &aliases, &*start)
             })
             .await

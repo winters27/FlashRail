@@ -2785,7 +2785,7 @@ impl Action for RemoveExtension {
         // next thing installed under the same name.
         let storage = ctx.core.host.storage.clone();
 
-        let had = tauri::async_runtime::spawn_blocking(move || {
+        let had = tokio::task::spawn_blocking(move || {
             crate::store::install::uninstall(&data_dir, &storage, &name)
         })
         .await

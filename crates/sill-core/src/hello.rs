@@ -282,7 +282,7 @@ pub fn available() -> Availability {
 ///
 /// **Blocking.** `window` is the `HWND` the prompt is modal against. Call it
 /// from somewhere a block is fine, which for Sill means
-/// `tauri::async_runtime::spawn_blocking`: the launcher's event loop and the
+/// `tokio::task::spawn_blocking`: the launcher's event loop and the
 /// tokio worker running the model's turn both have to stay free while a
 /// dialog is on screen for up to `patience`.
 #[cfg(windows)]
