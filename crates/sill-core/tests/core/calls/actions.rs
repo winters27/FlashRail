@@ -6,6 +6,7 @@ pub mod extension;
 pub mod mcp;
 pub mod note;
 pub mod open;
+pub mod row;
 
 use sill_core::action::ActionCtx;
 use sill_core::object::{Object, ObjectKind};
@@ -310,4 +311,43 @@ fn once_answered() {
         vec![Call::Dismiss(Dismiss::Restore)],
         "and then the launcher got out of the way"
     );
+}
+
+/// Sill's own private-mode row flips the setting through the settings save, and says what it is now.
+#[test]
+fn run() {
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let core = built.core;
+    let runtime = core.threads.handle();
+    // Every hotkey off first, so the save this row makes installs no keyboard hook here.
+    let mut prefs = runtime.block_on(async { core.prefs.inner.lock().await.clone() });
+    prefs.hotkey.summon.clear();
+    prefs.hotkey.switcher.clear();
+    prefs.hotkey.capture.clear();
+    prefs.hotkey.capture_screen.clear();
+    runtime
+        .block_on(sill_core::commands::settings::set_preferences(core, prefs))
+        .expect("the hotkeys are off");
+
+    let registry = sill_core::actions::builtins();
+    let action = registry.get("sill.runBuiltin").expect("the action is shipped");
+    let row = Object {
+        kind: ObjectKind::Builtin,
+        id: "private".into(),
+        target: sill_core::registry::PRIVATE_MODE.into(),
+        title: "Private Mode".into(),
+        mode: "builtin".into(),
+    };
+    let said = runtime
+        .block_on(registry.perform(&ActionCtx::new(core), action.as_ref(), &row))
+        .map(|done| done.message);
+
+    assert_eq!(
+        said.as_deref(),
+        Ok("Private mode on. The clipboard history, dictation and screen capture are paused.")
+    );
+    assert!(core.privacy.paused(), "the capture mirror reads private");
+    let on_disk = sill_core::preferences::Preferences::load(&sill_core::preferences::path(temp.path()));
+    assert!(on_disk.privacy.paused, "the file in the data folder says so");
 }

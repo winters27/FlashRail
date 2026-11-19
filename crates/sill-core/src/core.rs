@@ -78,6 +78,10 @@ pub struct Core {
     pub store: crate::store::StoreState,
     /// The notes, read from the data folder when first asked.
     pub notes: crate::notes::Notes,
+    /// The file index of the folders the preferences name, and where it is cached.
+    pub catalog: crate::state::CatalogState,
+    /// The watcher that keeps the file index current, while there are folders to watch.
+    pub watching: crate::state::Watching,
     /// File search through Everything: the thread that asks it, once a search has started it.
     pub everything: crate::everything_ipc::Everything,
     /// The AI's approval cards waiting on somebody.
@@ -216,6 +220,7 @@ impl Core {
         // conversations is not empty every morning. Nothing is opened.
         let chat = crate::ai::chat::Chat::new();
         chat.load(config.paths.data_dir());
+        let file_index = config.paths.data_dir().join("file-index.bin");
         let core = Core {
             paths: config.paths,
             bus: Bus::new(),
@@ -233,6 +238,11 @@ impl Core {
             chat,
             store: crate::store::StoreState::default(),
             notes: crate::notes::Notes::default(),
+            catalog: crate::state::CatalogState {
+                cache: Arc::new(Some(file_index)),
+                ..Default::default()
+            },
+            watching: crate::state::Watching::default(),
             everything: crate::everything_ipc::Everything::new(),
             approval: crate::ai::approval::Pending::new(),
             halt: crate::ai::approval::Halt::new(),

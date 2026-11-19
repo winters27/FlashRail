@@ -942,18 +942,17 @@ pub const NO_ESBUILD: &str =
 /// with nothing keeping them in step.
 #[cfg(windows)]
 pub fn install(
-    app: &tauri::AppHandle,
+    core: &'static crate::core::Core,
     source: &Path,
     origin: &crate::store::Origin,
 ) -> Result<Installed, String> {
-    let Some(esbuild) = esbuild_exe(crate::core::of(app)) else {
+    let Some(esbuild) = esbuild_exe(core) else {
         return Err(NO_ESBUILD.to_string());
     };
 
-    let core = crate::core::of(app);
     install_into_reporting(
         &esbuild,
-        &crate::store::extensions_home(&crate::state::data_dir(crate::core::of(app))),
+        &crate::store::extensions_home(&crate::state::data_dir(core)),
         source,
         origin,
         &|_| {},

@@ -21,7 +21,11 @@ const LOCK_TROUBLE: &str = "clipboard-lock";
 /// A picture that will not unlock was copied under a different Windows
 /// account. Said out loud rather than swallowed, because the alternative is a
 /// row that draws as an image and shows nothing, with no explanation anywhere.
-fn convert_clipboard_pictures(app: &AppHandle, history: &clipboard::monitor::Clipboard, on: bool) {
+fn convert_clipboard_pictures(
+    core: &'static crate::core::Core,
+    history: &clipboard::monitor::Clipboard,
+    on: bool,
+) {
     let store = history.store();
     let outcome = if on {
         store.seal_pictures()
@@ -38,10 +42,10 @@ fn convert_clipboard_pictures(app: &AppHandle, history: &clipboard::monitor::Cli
                     if on { "locked" } else { "unlocked" }
                 );
             }
-            crate::status::resolved(crate::core::of(app), LOCK_TROUBLE);
+            crate::status::resolved(core, LOCK_TROUBLE);
         }
         Ok((_, failed)) => crate::status::report(
-            crate::core::of(app),
+            core,
             LOCK_TROUBLE,
             format!(
                 "{failed} pictures in the clipboard history were copied under a different \
@@ -51,7 +55,7 @@ fn convert_clipboard_pictures(app: &AppHandle, history: &clipboard::monitor::Cli
             Some("clipboard"),
         ),
         Err(err) => crate::status::report(
-            crate::core::of(app),
+            core,
             LOCK_TROUBLE,
             format!("Sill could not change how stored pictures are kept: {err}"),
             Some("clipboard"),
@@ -79,12 +83,14 @@ pub(crate) async fn get_preferences(
 /// The hotkey and the backdrop take effect immediately; source and file search
 /// changes are read on the next query or scan. Anything needing a restart says
 /// so in the UI rather than pretending.
-#[tauri::command]
-pub(crate) async fn set_preferences(
-    app: AppHandle,
-    state: State<'_, PrefsState>,
+///
+/// Runs on the core's runtime: a chord still held waits there for its keys to
+/// come up.
+pub async fn set_preferences(
+    core: &'static crate::core::Core,
     prefs: preferences::Preferences,
 ) -> Result<(), String> {
+    let state = &core.prefs;
     let previous = {
         let mut current = state.inner.lock().await;
         let previous = current.clone();
@@ -117,7 +123,7 @@ pub(crate) async fn set_preferences(
         .map(|one| one.chord.vk)
         .collect();
     if fresh.iter().any(|&vk| crate::hotkeys::key_down(vk)) {
-        let _ = tauri::async_runtime::spawn_blocking(move || {
+        let _ = tokio::task::spawn_blocking(move || {
             crate::hotkeys::wait_for_release(
                 &fresh,
                 crate::hotkeys::key_down,
@@ -131,26 +137,27 @@ pub(crate) async fn set_preferences(
     if previous.appearance.visible_rows != prefs.appearance.visible_rows
         || previous.appearance.window_width != prefs.appearance.window_width
     {
-        apply_window_size(crate::core::of(&app), &prefs.appearance);
+        apply_window_size(core, &prefs.appearance);
     }
 
     if previous.general.open_at_login != prefs.general.open_at_login {
         apply_autostart(
-            crate::core::of(&app),
+            core,
             prefs.general.open_at_login,
             crate::autostart::Asked::BySetting,
         );
     }
 
     if previous.general.show_in_tray != prefs.general.show_in_tray {
-        crate::tray::apply(crate::core::of(&app), prefs.general.show_in_tray);
+        crate::tray::apply(core, prefs.general.show_in_tray);
     }
 
     // Unconditionally, unlike its neighbours. It is one relaxed store, and a
     // comparison to save it would be the more expensive of the two.
     crate::log::set_level(crate::log_level(prefs.general.detailed_log));
 
-    if let Some(expander) = app.try_state::<snippets::expander::Expander>() {
+    {
+        let expander = &core.expander;
         expander.set_enabled(prefs.snippets.expand_keywords);
         expander.set_tap_binding(crate::tap_binding(&prefs.taps));
         expander.set_hyper(prefs.hyper.key);
@@ -166,9 +173,9 @@ pub(crate) async fn set_preferences(
         // wants it. Asked of the expander, which is the one place that knows,
         // rather than of the preferences here and again at startup.
         if expander.wanted() {
-            snippets::expander::arm(crate::core::of(&app));
+            snippets::expander::arm(core);
         } else {
-            snippets::expander::stop(&expander);
+            snippets::expander::stop(expander);
         }
     }
 
@@ -181,10 +188,10 @@ pub(crate) async fn set_preferences(
      * place either struct is built from preferences, so this apply and the one
      * at startup cannot honour it differently.
      */
-    crate::core::of(&app).privacy.set(prefs.privacy.paused);
-    crate::privacy::report(crate::core::of(&app), prefs.privacy.paused);
+    core.privacy.set(prefs.privacy.paused);
+    crate::privacy::report(core, prefs.privacy.paused);
 
-    if let Some(history) = app.try_state::<clipboard::monitor::Clipboard>() {
+    if let Some(history) = core.clipboard_history.as_ref() {
         history.set_rules(crate::privacy::clipboard_rules(&prefs));
 
         // Turning the lock on covers what is already stored, and turning it
@@ -196,7 +203,7 @@ pub(crate) async fn set_preferences(
         // Only when it changed. This runs on every settings write, and reading
         // every stored picture to find nothing to do is not free.
         if previous.clipboard.encrypt_images != prefs.clipboard.encrypt_images {
-            convert_clipboard_pictures(&app, &history, prefs.clipboard.encrypt_images);
+            convert_clipboard_pictures(core, history, prefs.clipboard.encrypt_images);
         }
 
         // Switched off means stopped. The watcher owns a thread and a hidden
@@ -205,9 +212,9 @@ pub(crate) async fn set_preferences(
         // same derivation rather than as a second condition here, so there is
         // one answer to "is the clipboard recording" rather than two.
         if crate::privacy::clipboard_rules(&prefs).enabled {
-            clipboard::monitor::watch(crate::core::of(&app));
+            clipboard::monitor::watch(core);
         } else {
-            clipboard::monitor::stop(&history);
+            clipboard::monitor::stop(history);
         }
     }
 
@@ -219,7 +226,7 @@ pub(crate) async fn set_preferences(
         || previous.privacy.paused != prefs.privacy.paused
     {
         apply_dictation(
-            crate::core::of(&app),
+            core,
             &crate::privacy::dictation_settings(&prefs),
             prefs.privacy.paused,
         );
@@ -229,7 +236,7 @@ pub(crate) async fn set_preferences(
         // Rebuilt rather than reloaded per query. Ranking asks about aliases
         // once per candidate on every keystroke.
         let aliases = crate::registry::Aliases::new(&prefs.aliases);
-        app.state::<crate::state::RegistryState>()
+        core.registry
             .update_index(move |index| index.aliases = aliases);
     }
 
@@ -247,18 +254,17 @@ pub(crate) async fn set_preferences(
      * work bought for nothing.
      */
     if previous.mcp != prefs.mcp {
-        crate::readopt_commands(crate::core::of(&app)).await;
+        crate::readopt_commands(core).await;
     }
 
     if previous.bindings != prefs.bindings {
         crate::hotkey_host::apply_bindings(
-            crate::core::of(&app),
+            core,
             &previous.bindings,
             &prefs.bindings,
         );
     }
 
-    let core = crate::core::of(&app);
     let keys = [
         (&previous.hotkey.summon, &prefs.hotkey.summon, Target::Summon),
         (&previous.hotkey.switcher, &prefs.hotkey.switcher, Target::Switcher),
@@ -277,16 +283,12 @@ pub(crate) async fn set_preferences(
 
     // Read on every summon rather than at startup, so moving this takes the
     // launcher to the other screen now.
-    crate::core::of(&app)
-        .placement
-        .set(prefs.appearance.summon_on);
+    core.placement.set(prefs.appearance.summon_on);
 
     // Read when focus is lost rather than wired once, so this one takes
     // effect now instead of at the next start. The only writer of the
     // setting; see `summon::DismissOnBlur`.
-    crate::core::of(&app)
-        .dismiss_on_blur
-        .set(prefs.hotkey.dismiss_on_blur);
+    core.dismiss_on_blur.set(prefs.hotkey.dismiss_on_blur);
 
     // The theme belongs in this condition, not only in the call: the acrylic
     // sheet is tinted from the theme's canvas colour (see `Theme::tint`), so
@@ -300,7 +302,7 @@ pub(crate) async fn set_preferences(
         || previous.appearance.theme.tint() != prefs.appearance.theme.tint()
     {
         crate::apply_backdrops(
-            crate::core::of(&app),
+            core,
             prefs.appearance.backdrop,
             prefs.appearance.tint_alpha,
             prefs.appearance.theme,
@@ -316,11 +318,11 @@ pub(crate) async fn set_preferences(
     let redo = preferences::Redo::between(&previous, &prefs);
 
     if redo.sources {
-        crate::reload_index(crate::core::of(&app));
+        crate::reload_index(core);
     }
 
     if redo.scripts {
-        crate::reload_scripts(crate::core::of(&app));
+        crate::reload_scripts(core);
     }
 
     if let Some(roots) = redo.file_roots {
@@ -329,20 +331,13 @@ pub(crate) async fn set_preferences(
         // matters as much as the rebuild: left where it was it would go on
         // waking the index for a folder nobody asked about, and say nothing
         // about the folder somebody just named.
-        if let (Some(catalog), Some(watching)) = (
-            app.try_state::<crate::state::CatalogState>(),
-            app.try_state::<crate::state::Watching>(),
-        ) {
-            let threads = &crate::core::of(&app).threads;
-            watching.re_root(threads, catalog.inner().clone(), roots.clone());
-            catalog.rebuild(threads, roots);
-        }
+        core.watching
+            .re_root(&core.threads, core.catalog.clone(), roots.clone());
+        core.catalog.rebuild(&core.threads, roots);
     }
 
     // The launcher window re-reads whatever it renders from.
-    crate::core::of(&app)
-        .bus
-        .publish::<PreferencesChanged>(prefs);
+    core.bus.publish::<PreferencesChanged>(prefs);
     Ok(())
 }
 
@@ -546,17 +541,15 @@ pub(crate) async fn forget_unreadable(app: AppHandle, surface: crate::status::Su
 /// points at one command, so setting either half replaces whatever held it:
 /// two commands answering to the same word would make that word useless, and
 /// silently keeping the older claim would look like the new one was ignored.
-#[tauri::command]
-pub(crate) async fn set_alias(
-    app: AppHandle,
-    prefs: State<'_, crate::state::PrefsState>,
+pub async fn set_alias(
+    core: &'static crate::core::Core,
     command: String,
     alias: String,
 ) -> Result<crate::preferences::Preferences, String> {
     let wanted = alias.trim().to_lowercase();
 
     let next = {
-        let mut current = prefs.inner.lock().await;
+        let mut current = core.prefs.inner.lock().await;
         current
             .aliases
             .retain(|a| a.command != command && (wanted.is_empty() || a.alias != wanted));
@@ -571,7 +564,7 @@ pub(crate) async fn set_alias(
         current.clone()
     };
 
-    set_preferences(app, prefs, next.clone()).await?;
+    set_preferences(core, next.clone()).await?;
     Ok(next)
 }
 
@@ -711,17 +704,15 @@ pub(crate) struct IndexPage {
 /// Writes an ordinary binding with `Source::Command`, which the shortcut
 /// router already understands, rather than a second kind of hotkey. The
 /// Shortcuts panel keeps showing it: one model, two ways in.
-#[tauri::command]
-pub(crate) async fn set_command_hotkey(
-    app: AppHandle,
-    prefs: State<'_, crate::state::PrefsState>,
+pub async fn set_command_hotkey(
+    core: &'static crate::core::Core,
     command: String,
     accelerator: String,
 ) -> Result<crate::preferences::Preferences, String> {
     let wanted = accelerator.trim().to_string();
 
     let next = {
-        let mut current = prefs.inner.lock().await;
+        let mut current = core.prefs.inner.lock().await;
 
         // One command has at most one key, and one key means at most one
         // thing. Setting either half replaces whatever held it, because two
@@ -746,20 +737,18 @@ pub(crate) async fn set_command_hotkey(
         current.clone()
     };
 
-    set_preferences(app, prefs, next.clone()).await?;
+    set_preferences(core, next.clone()).await?;
     Ok(next)
 }
 
 /// Switches one indexed entry off, or back on.
-#[tauri::command]
-pub(crate) async fn set_hidden(
-    app: AppHandle,
-    prefs: State<'_, crate::state::PrefsState>,
+pub async fn set_hidden(
+    core: &'static crate::core::Core,
     command: String,
     hidden: bool,
 ) -> Result<crate::preferences::Preferences, String> {
     let next = {
-        let mut current = prefs.inner.lock().await;
+        let mut current = core.prefs.inner.lock().await;
         current.sources.hidden.retain(|id| id != &command);
         if hidden {
             current.sources.hidden.push(command);
@@ -767,7 +756,7 @@ pub(crate) async fn set_hidden(
         current.clone()
     };
 
-    set_preferences(app, prefs, next.clone()).await?;
+    set_preferences(core, next.clone()).await?;
     Ok(next)
 }
 
@@ -780,15 +769,13 @@ pub(crate) async fn set_hidden(
 /// Unpinning and pinning again therefore moves an entry to the end, which is
 /// how every pinned list behaves and is the only re-ordering there is until
 /// something can drag them.
-#[tauri::command]
-pub(crate) async fn set_pinned(
-    app: AppHandle,
-    prefs: State<'_, crate::state::PrefsState>,
+pub async fn set_pinned(
+    core: &'static crate::core::Core,
     command: String,
     pinned: bool,
 ) -> Result<crate::preferences::Preferences, String> {
     let next = {
-        let mut current = prefs.inner.lock().await;
+        let mut current = core.prefs.inner.lock().await;
         current.sources.pinned.retain(|id| id != &command);
         if pinned {
             current.sources.pinned.push(command);
@@ -796,7 +783,7 @@ pub(crate) async fn set_pinned(
         current.clone()
     };
 
-    set_preferences(app, prefs, next.clone()).await?;
+    set_preferences(core, next.clone()).await?;
     Ok(next)
 }
 
@@ -1463,7 +1450,7 @@ pub(crate) struct ToneChoice {
 /// file turned out to be a `.rayconfig` carrying those instead.
 #[derive(Debug, Clone, Default, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Imported {
+pub struct Imported {
     /// What the file turned out to be, said the way somebody would say it.
     pub read_as: String,
     /// The settings sections the file had something to say about.
@@ -1519,12 +1506,8 @@ pub(crate) async fn export_preferences(
 /// not settings at all all end at a message with nothing written. Saving then
 /// goes through `set_preferences`, so an imported hotkey is rebound and an
 /// imported source list is rescanned, exactly as if it had been typed.
-#[tauri::command]
-pub(crate) async fn import_preferences(
-    app: AppHandle,
-    state: State<'_, PrefsState>,
-) -> Result<Option<Imported>, String> {
-    let chosen = crate::core::of(&app)
+pub async fn import_preferences(core: &'static crate::core::Core) -> Result<Option<Imported>, String> {
+    let chosen = core
         .shell
         .dialog(crate::presenter::DialogRequest::pick_file(
             "Import settings",
@@ -1544,7 +1527,7 @@ pub(crate) async fn import_preferences(
         // Its own return rather than a patch, because what a Raycast export
         // has that Sill can use are snippets and quicklinks, which live in
         // their own stores and not in the preferences.
-        preferences_transfer::Kind::Archive => return from_rayconfig(&app, &bytes).map(Some),
+        preferences_transfer::Kind::Archive => return from_rayconfig(core, &bytes).map(Some),
         preferences_transfer::Kind::PowerToysRun => (
             power_toys(&path, &bytes)?,
             "PowerToys Run's settings".to_string(),
@@ -1555,14 +1538,14 @@ pub(crate) async fn import_preferences(
         ),
     };
 
-    let previous = state.inner.lock().await.clone();
+    let previous = core.prefs.inner.lock().await.clone();
     let (next, summary) = preferences_transfer::apply(&previous, &patch)?;
 
     // Through the ordinary save, so everything a settings change has to do
     // happens: the hotkey is rebound, the tray appears, the index is told what
     // changed and every window hears about it. A second write path here would
     // be a second place to forget one of those.
-    set_preferences(app, state, next).await?;
+    set_preferences(core, next).await?;
 
     Ok(Some(Imported {
         read_as,
@@ -1601,7 +1584,7 @@ fn power_toys(path: &std::path::Path, bytes: &[u8]) -> Result<serde_json::Value,
 /// uses, so importing the same archive twice does not leave two of everything
 /// and nothing already here is lost. Nothing about the preferences: see
 /// `preferences_transfer::RayConfig` for why that half is deliberately empty.
-fn from_rayconfig(app: &AppHandle, bytes: &[u8]) -> Result<Imported, String> {
+fn from_rayconfig(core: &'static crate::core::Core, bytes: &[u8]) -> Result<Imported, String> {
     let found = preferences_transfer::from_rayconfig(bytes)?;
 
     let mut done = Imported {
@@ -1610,7 +1593,7 @@ fn from_rayconfig(app: &AppHandle, bytes: &[u8]) -> Result<Imported, String> {
     };
 
     if !found.snippets.is_empty() {
-        let file = snippets::store::path(crate::core::of(app));
+        let file = snippets::store::path(core);
         let (merged, summary) = snippets::transfer::merge(
             &snippets::store::load(&file),
             found.snippets,
@@ -1618,12 +1601,12 @@ fn from_rayconfig(app: &AppHandle, bytes: &[u8]) -> Result<Imported, String> {
         );
 
         snippets::store::save(&file, &merged).map_err(|err| err.to_string())?;
-        crate::reload_snippets(crate::core::of(app));
+        crate::reload_snippets(core);
         done.snippets = Some(summary);
     }
 
     if !found.quicklinks.is_empty() {
-        let file = crate::quicklinks::store::path(&crate::quicklinks::store::data_dir(crate::core::of(app)));
+        let file = crate::quicklinks::store::path(&crate::quicklinks::store::data_dir(core));
         let (merged, summary) = crate::quicklinks::transfer::merge(
             &crate::quicklinks::store::load(&file),
             found.quicklinks,
@@ -1631,7 +1614,7 @@ fn from_rayconfig(app: &AppHandle, bytes: &[u8]) -> Result<Imported, String> {
         );
 
         crate::quicklinks::store::save(&file, &merged).map_err(|err| err.to_string())?;
-        crate::reload_quicklinks(crate::core::of(app));
+        crate::reload_quicklinks(core);
         done.quicklinks = Some(summary);
     }
 
@@ -1644,18 +1627,13 @@ fn from_rayconfig(app: &AppHandle, bytes: &[u8]) -> Result<Imported, String> {
 /// `preferences_transfer::PANELS` rather than assigned here, so a reset cannot
 /// reach the panel next to it. Saved through `set_preferences` for the reason
 /// an import is: everything a settings change has to do still has to happen.
-#[tauri::command]
-pub(crate) async fn reset_panel(
-    app: AppHandle,
-    state: State<'_, PrefsState>,
-    panel: String,
-) -> Result<(), String> {
+pub async fn reset_panel(core: &'static crate::core::Core, panel: String) -> Result<(), String> {
     let next = {
-        let prefs = state.inner.lock().await;
+        let prefs = core.prefs.inner.lock().await;
         preferences_transfer::reset(&prefs, &panel)?
     };
 
-    set_preferences(app, state, next).await
+    set_preferences(core, next).await
 }
 
 /// The panels that have something of their own to reset.

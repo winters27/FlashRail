@@ -31,11 +31,9 @@
 //! nothing to reset because nothing was ever learned about them.
 
 use async_trait::async_trait;
-use tauri::Manager;
 
-use crate::action::{Action, ActionCtx, ActionRegistry, Capability, Outcome, Row};
+use crate::action::{Action, ActionCtx, Capability, Outcome, Row};
 use crate::object::{Object, ObjectKind};
-use crate::state::{PrefsState, RegistryState};
 
 /// Rows that came out of the index, and so have a stable id to act on.
 fn indexed(kind: ObjectKind) -> bool {
@@ -114,8 +112,9 @@ impl Action for CopyDeeplink {
          * answer to a question the registry already answers, and the one that
          * would quietly stop agreeing the first time a primary moved.
          */
-        let actions = ctx.app().state::<ActionRegistry>();
-        let primary = actions
+        let primary = ctx
+            .core
+            .actions
             .primary(object.kind)
             .ok_or_else(|| format!("nothing is bound to Enter for {}", object.title))?;
 
@@ -159,7 +158,7 @@ impl Action for ResetRanking {
     }
 
     async fn run(&self, ctx: &ActionCtx, object: &Object) -> Result<Outcome, String> {
-        let state = ctx.app().state::<RegistryState>();
+        let state = &ctx.core.registry;
         let id = object.id.clone();
 
         // Copy, change, swap, and write outside the lock, which is the rule
@@ -216,7 +215,7 @@ impl Action for ToggleFavourite {
     }
 
     async fn run(&self, ctx: &ActionCtx, object: &Object) -> Result<Outcome, String> {
-        let prefs = ctx.app().state::<PrefsState>();
+        let prefs = &ctx.core.prefs;
 
         let (next, pinned) = {
             let held = prefs.inner.lock().await;
@@ -234,7 +233,7 @@ impl Action for ToggleFavourite {
             (next, pinned)
         };
 
-        crate::commands::settings::set_preferences(ctx.app().clone(), prefs, next).await?;
+        crate::commands::settings::set_preferences(ctx.core, next).await?;
 
         Ok(Outcome::done(if pinned {
             format!("{} leads the list now.", object.title)
@@ -340,7 +339,7 @@ impl Action for SetAlias {
             return Err("a name of nothing would find nothing".into());
         }
 
-        let prefs = ctx.app().state::<PrefsState>();
+        let prefs = &ctx.core.prefs;
 
         let next = {
             let held = prefs.inner.lock().await;
@@ -360,7 +359,7 @@ impl Action for SetAlias {
             next
         };
 
-        crate::commands::settings::set_preferences(ctx.app().clone(), prefs, next).await?;
+        crate::commands::settings::set_preferences(ctx.core, next).await?;
 
         Ok(Outcome::done(format!(
             "Typing {wanted} now finds {}.",
@@ -406,7 +405,7 @@ impl Action for ClearAlias {
     }
 
     async fn run(&self, ctx: &ActionCtx, object: &Object) -> Result<Outcome, String> {
-        let prefs = ctx.app().state::<PrefsState>();
+        let prefs = &ctx.core.prefs;
 
         let (next, had) = {
             let held = prefs.inner.lock().await;
@@ -421,7 +420,7 @@ impl Action for ClearAlias {
             return Ok(Outcome::done(format!("{} had no name.", object.title)));
         }
 
-        crate::commands::settings::set_preferences(ctx.app().clone(), prefs, next).await?;
+        crate::commands::settings::set_preferences(ctx.core, next).await?;
 
         Ok(Outcome::done(format!(
             "{} answers to its own name again.",
@@ -459,8 +458,7 @@ impl Action for OpenCommandPreferences {
     }
 
     async fn run(&self, ctx: &ActionCtx, object: &Object) -> Result<Outcome, String> {
-        crate::commands::settings::open_settings(ctx.app().clone(), Some("extensions".into()))
-            .await?;
+        crate::commands::settings::settings_window(ctx.core, Some("extensions"))?;
 
         Ok(Outcome::done(format!(
             "Opened the settings for {}.",
@@ -504,8 +502,7 @@ impl Action for SetGlobalShortcut {
      * spelling of the same fact, wrong in a different way on every layout.
      */
     async fn run(&self, ctx: &ActionCtx, object: &Object) -> Result<Outcome, String> {
-        crate::commands::settings::open_settings(ctx.app().clone(), Some("shortcuts".into()))
-            .await?;
+        crate::commands::settings::settings_window(ctx.core, Some("shortcuts"))?;
 
         Ok(Outcome::done(format!(
             "Pick a key for {} in Shortcuts.",

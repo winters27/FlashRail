@@ -2994,7 +2994,7 @@ for (const file of walked(CORE_SRC)) {
 {
   const WHERE = pin("crates/sill-core/src/commands/settings.rs");
   const acts = readFileSync(WHERE, "utf8");
-  const at = acts.indexOf("pub(crate) async fn set_preferences(");
+  const at = acts.indexOf("pub async fn set_preferences(");
 
   if (at < 0) {
     fail(WHERE, null, "set_preferences is gone, and it is what a settings save calls");

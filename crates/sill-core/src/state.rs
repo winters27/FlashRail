@@ -251,7 +251,7 @@ impl PrefsState {
 /// rebuild produces a whole new catalog and swaps it in, so a search either
 /// sees the old one or the new one and never blocks on either.
 #[derive(Clone, Default)]
-pub(crate) struct CatalogState {
+pub struct CatalogState {
     pub(crate) inner: Arc<arc_swap::ArcSwap<crate::catalog::Catalog>>,
     /// How long the last walk took, which is what paces the next one.
     ///
@@ -535,7 +535,7 @@ pub fn quiet_after(build: std::time::Duration) -> std::time::Duration {
 /// This is managed unconditionally, before any window exists, and filled and
 /// refilled as the folders change.
 #[derive(Default)]
-pub(crate) struct Watching {
+pub struct Watching {
     // Nothing reads this; holding the watcher is what keeps it running, and
     // dropping it is what stops it.
     held: std::sync::Mutex<Option<CatalogWatcher>>,

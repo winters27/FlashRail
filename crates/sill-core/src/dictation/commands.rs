@@ -342,7 +342,7 @@ pub fn reset_dictation_hook(app: AppHandle, state: State<'_, DictationService>) 
 /// Every finished dictation, newest first.
 #[tauri::command]
 pub fn dictation_history(app: AppHandle) -> Vec<history::Entry> {
-    history::load(&app)
+    history::load(crate::core::of(&app))
 }
 
 /// Counted totals for one window of history.
@@ -352,25 +352,25 @@ pub fn dictation_stats(app: AppHandle, range: history::Range) -> history::Stats 
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
-    history::stats(&history::load(&app), range, now)
+    history::stats(&history::load(crate::core::of(&app)), range, now)
 }
 
 /// The most recent transcript, for the launcher command of the same name.
 #[tauri::command]
 pub fn last_transcription(app: AppHandle) -> Option<history::Entry> {
-    history::last(&app)
+    history::last(crate::core::of(&app))
 }
 
 /// Deletes one entry. Returns whether anything matched.
 #[tauri::command]
 pub fn forget_transcription(app: AppHandle, at: i64) -> Result<bool, String> {
-    history::remove(&app, at).map_err(String::from)
+    history::remove(crate::core::of(&app), at).map_err(String::from)
 }
 
 /// Deletes the whole history. Returns how many entries went.
 #[tauri::command]
 pub fn clear_dictation_history(app: AppHandle) -> Result<usize, String> {
-    history::clear(&app).map_err(String::from)
+    history::clear(crate::core::of(&app)).map_err(String::from)
 }
 
 /// Stops the local server, releasing the model's memory.

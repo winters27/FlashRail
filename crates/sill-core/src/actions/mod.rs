@@ -12,7 +12,6 @@
 //! of screens, and that is worth being able to see.
 
 use async_trait::async_trait;
-use tauri::Manager;
 
 pub mod extension;
 pub mod mcp;
@@ -511,8 +510,7 @@ impl Action for OpenSillSetting {
 
     async fn run(&self, ctx: &ActionCtx, object: &Object) -> Result<Outcome, String> {
         // The target IS the panel, so nothing has to be looked up.
-        crate::commands::settings::open_settings(ctx.app().clone(), Some(object.target.clone()))
-            .await?;
+        crate::commands::settings::settings_window(ctx.core, Some(&object.target))?;
         Ok(Outcome::done(format!("Opened {}", object.title)))
     }
 }
@@ -547,12 +545,12 @@ impl Action for RunBuiltin {
     }
 
     async fn run(&self, ctx: &ActionCtx, object: &Object) -> Result<Outcome, String> {
-        let app = ctx.app();
-        let panel = |name: &str| Some(name.to_string());
+        let core = ctx.core;
+        let panel = |name: &'static str| Some(name);
 
         match object.target.as_str() {
-            "settings" => crate::commands::settings::open_settings(app.clone(), None).await?,
-            "ask" => crate::commands::ai::open_ask(app.clone()).await?,
+            "settings" => crate::commands::settings::settings_window(core, None)?,
+            "ask" => crate::commands::ai::ask_window(core)?,
             "reload" => crate::reload_index(ctx.core),
             // The overlay hands back one pixel, read once it is gone, and the
             // hex lands on the clipboard. Typing that hex into the launcher
@@ -561,8 +559,8 @@ impl Action for RunBuiltin {
             "pick-colour" => {
                 use crate::commands::system::{choose_region, Purpose};
 
-                let region = choose_region(crate::core::of(app), Purpose::Colour).await?;
-                let allowed = crate::privacy::allow(&crate::core::of(app).privacy)?;
+                let region = choose_region(core, Purpose::Colour).await?;
+                let allowed = crate::privacy::allow(&core.privacy)?;
                 let shot = tokio::task::spawn_blocking(move || {
                     crate::capture::region(&allowed, region.left, region.top, 1, 1)
                 })
@@ -581,8 +579,8 @@ impl Action for RunBuiltin {
             "read-qr" => {
                 use crate::commands::system::{choose_region, Purpose};
 
-                let region = choose_region(crate::core::of(app), Purpose::Qr).await?;
-                let allowed = crate::privacy::allow(&crate::core::of(app).privacy)?;
+                let region = choose_region(core, Purpose::Qr).await?;
+                let allowed = crate::privacy::allow(&core.privacy)?;
                 let found = tokio::task::spawn_blocking(move || {
                     let shot = crate::capture::region(
                         &allowed,
@@ -647,7 +645,7 @@ impl Action for RunBuiltin {
             // The launcher goes away first, or the confetti lands on it.
             "confetti" => {
                 crate::dismiss_main(ctx.core);
-                crate::commands::system::throw_confetti(app.clone()).await?;
+                crate::commands::system::confetti(core)?;
                 return Ok(Outcome::done("Confetti"));
             }
             // Dismissed first: the launcher is frontmost right now, and a
@@ -657,9 +655,7 @@ impl Action for RunBuiltin {
                 crate::dismiss_main(ctx.core);
                 ctx.core.dictation.start(ctx.core).map_err(String::from)?;
             }
-            "snippets" => {
-                crate::commands::settings::open_settings(app.clone(), panel("snippets")).await?
-            }
+            "snippets" => crate::commands::settings::settings_window(core, panel("snippets"))?,
             // The launcher is dismissed first: this opens a native folder
             // picker, and a dialog behind a launcher that closes on blur is a
             // dialog nobody can answer.
@@ -701,7 +697,7 @@ impl Action for RunBuiltin {
                 // only for the ones the store fetched.
                 let origin = crate::store::Origin::folder(&source, crate::state::now_seconds());
 
-                let installed = crate::extension_install::install(app, &source, &origin)?;
+                let installed = crate::extension_install::install(core, &source, &origin)?;
 
                 return Ok(Outcome::done(format!(
                     "Installed {} ({})",
@@ -724,17 +720,15 @@ impl Action for RunBuiltin {
              * records.
              */
             crate::registry::PRIVATE_MODE => {
-                let prefs = app.state::<crate::state::PrefsState>();
-
                 let next = {
-                    let held = prefs.inner.lock().await;
+                    let held = ctx.core.prefs.inner.lock().await;
                     let mut next = held.clone();
                     next.privacy.paused = !next.privacy.paused;
                     next
                 };
 
                 let paused = next.privacy.paused;
-                crate::commands::settings::set_preferences(app.clone(), prefs, next).await?;
+                crate::commands::settings::set_preferences(ctx.core, next).await?;
 
                 // What it is now rather than what it was asked to do, which is
                 // the rule the system switches follow: the sentence stays true
@@ -747,17 +741,13 @@ impl Action for RunBuiltin {
                      are back."
                 }));
             }
-            "quicklinks" => {
-                crate::commands::settings::open_settings(app.clone(), panel("quicklinks")).await?
-            }
+            "quicklinks" => crate::commands::settings::settings_window(core, panel("quicklinks"))?,
             "dictation-history" => {
-                crate::commands::settings::open_settings(app.clone(), panel("history")).await?
+                crate::commands::settings::settings_window(core, panel("history"))?
             }
-            "vocabulary" => {
-                crate::commands::settings::open_settings(app.clone(), panel("dictation")).await?
-            }
+            "vocabulary" => crate::commands::settings::settings_window(core, panel("dictation"))?,
             "last-transcription" => {
-                let Some(entry) = crate::dictation::history::last(app) else {
+                let Some(entry) = crate::dictation::history::last(core) else {
                     return Err("Nothing has been dictated yet".to_string());
                 };
                 let outcome = copy_with_undo(ctx, &entry.text, "Copied the last transcript")?;

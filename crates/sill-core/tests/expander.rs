@@ -348,4 +348,49 @@ mod calls {
             assert!(until(|| !HotkeyListener::state().installed));
         }
     }
+
+    pub mod commands {
+        pub mod settings {
+            use super::super::*;
+
+            /// A key bound to a row is saved, registered and heard by the hook, and unbinding
+            /// it with every other key off takes the hook out.
+            #[test]
+            fn set_command_hotkey() {
+                use sill_core::commands::settings::{set_command_hotkey, set_preferences};
+
+                let _one = ONE_HOOK.lock().unwrap_or_else(|p| p.into_inner());
+                let core = fresh_core();
+                let runtime = core.threads.handle();
+
+                let saved = runtime
+                    .block_on(set_command_hotkey(
+                        core,
+                        "app:editor".into(),
+                        "Ctrl+Alt+Shift+F22".into(),
+                    ))
+                    .expect("the key is bound");
+                assert_eq!(saved.bindings.len(), 1);
+                assert_eq!(saved.bindings[0].accelerator, "Ctrl+Alt+Shift+F22");
+                let on_disk = sill_core::preferences::Preferences::load(
+                    &sill_core::preferences::path(core.paths.data_dir()),
+                );
+                assert_eq!(on_disk.bindings, saved.bindings, "the file in the data folder");
+                assert!(settle(&core.expander, true), "the hook answers to the new key");
+
+                let mut quiet = runtime
+                    .block_on(set_command_hotkey(core, "app:editor".into(), "".into()))
+                    .expect("the key is unbound");
+                assert!(quiet.bindings.is_empty());
+                quiet.hotkey.summon.clear();
+                quiet.hotkey.switcher.clear();
+                quiet.hotkey.capture.clear();
+                quiet.hotkey.capture_screen.clear();
+                runtime
+                    .block_on(set_preferences(core, quiet))
+                    .expect("every key off");
+                assert!(settle(&core.expander, false), "nothing wants the hook");
+            }
+        }
+    }
 }
