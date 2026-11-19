@@ -12,42 +12,33 @@
 //! request and hands every other message on, including `SC_KEYMENU` from the
 //! bare Alt key and from Alt with any other letter.
 
-/// Stops Alt+Space from opening the system menu of `window`.
+/// Stops Alt+Space from opening the system menu of the window `hwnd`, and
+/// answers whether it is now declined there.
 ///
-/// Callable from any thread: the subclass is installed on the window's own
-/// thread, which is what `SetWindowSubclass` requires.
+/// Called on the thread that owns the window, which is what
+/// `SetWindowSubclass` requires: it refuses a window of another thread.
 #[cfg(windows)]
-pub fn decline_alt_space(window: &tauri::WebviewWindow) {
-    let Ok(handle) = window.hwnd() else {
-        crate::say!("{}: no window to keep Alt+Space on", window.label());
-        return;
-    };
+pub fn decline_alt_space(hwnd: isize) -> bool {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::Shell::SetWindowSubclass;
 
-    // Tauri hands back an HWND from its own pinned `windows` version, which is
-    // a different type to ours with an identical value. The raw pointer, as a
-    // number so the closure is `Send`, is the common ground.
-    let raw = handle.0 as isize;
-    let label = window.label().to_string();
+    let hwnd = HWND(hwnd as *mut core::ffi::c_void);
 
-    let _ = window.run_on_main_thread(move || {
-        use windows::Win32::Foundation::HWND;
-        use windows::Win32::UI::Shell::SetWindowSubclass;
-
-        let hwnd = HWND(raw as *mut core::ffi::c_void);
-
-        // SAFETY: the handle belongs to a window of this process, this runs on
-        // the thread that owns it, and the procedure defers everything it does
-        // not recognise. Installing twice under the same id replaces rather
-        // than stacks, so reopening the window is safe.
-        let installed = unsafe { SetWindowSubclass(hwnd, Some(procedure), ID, 0) };
-        if !installed.as_bool() {
-            crate::say!("{label}: could not keep Alt+Space from the system menu");
-        }
-    });
+    // SAFETY: the caller hands over a window of this process on this thread,
+    // and the procedure defers everything it does not recognise. Installing
+    // twice under the same id replaces rather than stacks, so reopening the
+    // window is safe.
+    let installed = unsafe { SetWindowSubclass(hwnd, Some(procedure), ID, 0) }.as_bool();
+    if !installed {
+        crate::say!("could not keep Alt+Space from the system menu");
+    }
+    installed
 }
 
 #[cfg(not(windows))]
-pub fn decline_alt_space(_window: &tauri::WebviewWindow) {}
+pub fn decline_alt_space(_hwnd: isize) -> bool {
+    false
+}
 
 /// Tells this subclass apart from anybody else's on the same window.
 #[cfg(windows)]

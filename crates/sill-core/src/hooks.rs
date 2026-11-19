@@ -170,6 +170,17 @@ impl Watch {
         *held = Some((keys_seen, std::time::Instant::now()));
         previous
     }
+
+    /// The key counts each hook read at its last check, snippets then
+    /// dictation; nothing for a hook not checked since the core was built.
+    pub fn last_seen(&self) -> (Option<u64>, Option<u64>) {
+        let read = |slot: &std::sync::Mutex<Option<(u64, std::time::Instant)>>| {
+            slot.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .map(|(seen, _)| seen)
+        };
+        (read(&self.snippets), read(&self.dictation))
+    }
 }
 
 #[cfg(windows)]

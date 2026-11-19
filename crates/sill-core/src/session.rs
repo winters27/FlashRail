@@ -32,20 +32,27 @@
 //! reason. A handler here would be a second opinion about a resize already in
 //! progress, which is how a window ends up flickering between two positions.
 
-/// Starts listening for the machine coming back.
+use crate::core::Core;
+
+/// Starts listening on the window `hwnd` for the machine coming back, and
+/// answers whether it is listening.
+///
+/// Called on the thread that owns the window, which `SetWindowSubclass`
+/// requires. The window should live as long as the process does: the
+/// launcher's does.
 #[cfg(windows)]
-pub fn watch(window: &tauri::WebviewWindow) {
-    windows_impl::watch(window);
+pub fn watch(core: &'static Core, hwnd: isize) -> bool {
+    windows_impl::watch(core, hwnd)
 }
 
 #[cfg(not(windows))]
-pub fn watch(_window: &tauri::WebviewWindow) {}
+pub fn watch(_core: &'static Core, _hwnd: isize) -> bool {
+    false
+}
 
 #[cfg(windows)]
 mod windows_impl {
-    use std::sync::OnceLock;
-
-    use tauri::{AppHandle, Manager, WebviewWindow};
+    use crate::core::Core;
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
     use windows::Win32::System::RemoteDesktop::{
         WTSRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION,
@@ -56,13 +63,6 @@ mod windows_impl {
         WTS_SESSION_UNLOCK,
     };
 
-    /// The app the handler acts on.
-    ///
-    /// A window procedure is a bare function pointer, so what it needs has to
-    /// be reachable without a closure environment. The same shape both keyboard
-    /// hooks already use, and for the same reason.
-    static APP: OnceLock<AppHandle> = OnceLock::new();
-
     /// Tells this subclass apart from anybody else's on the same window.
     ///
     /// The pair of the procedure address and this number is the identity
@@ -70,27 +70,28 @@ mod windows_impl {
     /// twice replaces rather than stacks.
     const ID: usize = 0x5111;
 
-    pub(super) fn watch(window: &WebviewWindow) {
-        let Ok(handle) = window.hwnd() else {
-            crate::say!("no window to watch for sleep and resume on");
-            return;
-        };
+    pub(super) fn watch(core: &'static Core, hwnd: isize) -> bool {
+        let hwnd = HWND(hwnd as *mut core::ffi::c_void);
 
-        // Tauri hands back an HWND from its own pinned `windows` version, which
-        // is a different type to ours with an identical value. The raw pointer
-        // is the common ground, as it is everywhere else that crosses this line.
-        let hwnd = HWND(handle.0 as *mut core::ffi::c_void);
+        /*
+         * The core rides in the subclass's own data.
+         *
+         * A window procedure is a bare function pointer, so what it acts on
+         * has to reach it without a closure. `SetWindowSubclass` hands the
+         * procedure the `usize` it was given at every message, and a core is
+         * `'static`, so its address is that number and nothing global is
+         * needed.
+         */
+        let data = core as *const Core as usize;
 
-        let _ = APP.set(window.app_handle().clone());
-
-        // SAFETY: the handle belongs to a window of this process on the thread
-        // this runs on, which is what `SetWindowSubclass` requires, and the
+        // SAFETY: the caller hands over a window of this process on this
+        // thread, which is what `SetWindowSubclass` requires, and the
         // procedure defers everything it does not recognise.
-        let installed = unsafe { SetWindowSubclass(hwnd, Some(watcher), ID, 0) };
+        let installed = unsafe { SetWindowSubclass(hwnd, Some(watcher), ID, data) };
 
         if !installed.as_bool() {
             crate::say!("could not watch for sleep and resume");
-            return;
+            return false;
         }
 
         /*
@@ -109,6 +110,7 @@ mod windows_impl {
         if let Err(err) = unsafe { WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION) } {
             crate::say!("could not watch for the session being unlocked: {err}");
         }
+        true
     }
 
     /// Runs before the window's own procedure, for every message it gets.
@@ -123,7 +125,7 @@ mod windows_impl {
         wparam: WPARAM,
         lparam: LPARAM,
         _id: usize,
-        _data: usize,
+        data: usize,
     ) -> LRESULT {
         // SAFETY: the arguments are the ones Windows handed in, unchanged.
         let next = || unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
@@ -152,10 +154,11 @@ mod windows_impl {
             return next();
         }
 
-        if let Some(app) = APP.get() {
-            crate::say!("the machine came back, checking the keyboard hooks");
-            crate::hooks::check(crate::core::of(app), crate::hooks::Cause::Woke);
-        }
+        // SAFETY: `watch` installed this subclass with the address of a
+        // `&'static Core`, and nothing else installs it under this id.
+        let core: &'static Core = unsafe { &*(data as *const Core) };
+        crate::say!("the machine came back, checking the keyboard hooks");
+        crate::hooks::check(core, crate::hooks::Cause::Woke);
 
         next()
     }

@@ -76,6 +76,9 @@ webview2-com = "0.38.2"
 # price of reaching past the wrapper; renamed so which is which stays obvious.
 webview2-core = { package = "windows-core", version = "0.61.2" }
 window-vibrancy = "0.8.0"
+# The handle shape window-vibrancy takes, lent from a bare HWND. The version
+# window-vibrancy itself depends on, so the trait is the one it asks for.
+raw-window-handle = "0.6.2"
 png = "0.18.1"
 # Reading a QR code off a picture. `default-features = false` drops its `img`
 # feature, which would pull the whole `image` crate in to convert a file this

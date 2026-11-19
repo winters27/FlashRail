@@ -14,8 +14,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
 
-use tauri::WebviewWindow;
-
 use crate::core::Core;
 use crate::preferences::Backdrop;
 use crate::presenter::{Dismiss, Summon};
@@ -53,8 +51,10 @@ static PREVIOUS_FOREGROUND: Mutex<Option<isize>> = Mutex::new(None);
 ///
 /// Failure is not fatal. On a machine or build without it, the window simply
 /// renders on its solid background.
+///
+/// `hwnd` is the window's handle, a window of this process.
 pub fn apply_backdrop(
-    window: &WebviewWindow,
+    hwnd: isize,
     backdrop: Backdrop,
     tint_alpha: u8,
     theme: crate::preferences::Theme,
@@ -65,7 +65,9 @@ pub fn apply_backdrop(
         // drawn by DWM on the window, and a window is a rectangle: without
         // this they render square corners behind the page's rounded card,
         // which reads as a hazy box sticking out past the radius.
-        round_corners(window);
+        round_corners(hwnd);
+
+        let window = Handle(hwnd);
 
         // Clear whatever was applied before, so switching modes at runtime
         // does not stack two materials on one window.
@@ -95,6 +97,32 @@ pub fn apply_backdrop(
             Err(err) => crate::say!("no {backdrop:?} backdrop: {err}"),
         }
     }
+
+    #[cfg(not(windows))]
+    let _ = (hwnd, backdrop, tint_alpha, theme);
+}
+
+/// A window's handle in the shape `window-vibrancy` asks for.
+///
+/// Its functions take anything that can lend a window handle, and a bare
+/// `HWND` is the one thing every presenter can hand over.
+#[derive(Clone, Copy, Debug)]
+pub struct Handle(pub isize);
+
+impl raw_window_handle::HasWindowHandle for Handle {
+    fn window_handle(
+        &self,
+    ) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError> {
+        let hwnd = std::num::NonZeroIsize::new(self.0)
+            .ok_or(raw_window_handle::HandleError::Unavailable)?;
+        let raw = raw_window_handle::RawWindowHandle::Win32(
+            raw_window_handle::Win32WindowHandle::new(hwnd),
+        );
+
+        // SAFETY: the handle names a window of this process that outlives the
+        // one call it is lent to.
+        Ok(unsafe { raw_window_handle::WindowHandle::borrow_raw(raw) })
+    }
 }
 
 /// Asks DWM to clip the window to rounded corners.
@@ -106,14 +134,13 @@ pub fn apply_backdrop(
 /// `DWMWCP_ROUND` is the system radius, which the page matches rather than
 /// picking its own. Two different radii is the very mismatch being fixed.
 #[cfg(windows)]
-fn round_corners(window: &WebviewWindow) {
+fn round_corners(hwnd: isize) {
     use windows::Win32::Graphics::Dwm::{
         DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE,
         DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
     };
 
-    let Ok(handle) = window.hwnd() else { return };
-    let hwnd = HWND(handle.0 as *mut core::ffi::c_void);
+    let hwnd = HWND(hwnd as *mut core::ffi::c_void);
     let preference = DWMWCP_ROUND;
 
     /*
@@ -875,6 +902,21 @@ pub fn toggle_main(core: &'static Core, pressed_at: Instant) {
 #[cfg(all(test, windows))]
 mod tests {
     use super::worth_returning_to;
+
+    /// The backdrop's handle lends the HWND it was given as a Win32 handle, and
+    /// refuses a null one rather than lending a window that is not there.
+    #[test]
+    fn a_handle_lends_its_hwnd_and_refuses_none() {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+        let lent = super::Handle(0x1234).window_handle().expect("a handle").as_raw();
+        let RawWindowHandle::Win32(win32) = lent else {
+            panic!("not a Win32 handle: {lent:?}");
+        };
+        assert_eq!(win32.hwnd.get(), 0x1234);
+
+        assert!(super::Handle(0).window_handle().is_err());
+    }
 
     /// Dismissing the launcher has to give focus back to the application the
     /// user came from, and one of Sill's own windows is never that.

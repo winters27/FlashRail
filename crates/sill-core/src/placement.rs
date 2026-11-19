@@ -22,8 +22,6 @@
 
 use std::sync::atomic::{AtomicU8, Ordering};
 
-use tauri::WebviewWindow;
-
 use crate::preferences::SummonOn;
 
 /// Where the launcher should appear, readable from anywhere without waiting.
@@ -114,17 +112,57 @@ mod win {
     use super::Area;
     use crate::preferences::SummonOn;
 
-    use windows::Win32::Foundation::{HWND, POINT};
+    use windows::Win32::Foundation::{HWND, POINT, RECT};
     use windows::Win32::Graphics::Gdi::{
         GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, HMONITOR, MONITORINFO,
         MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY,
     };
-    use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetCursorPos, GetWindowRect, SetWindowPos, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+    };
 
     /// The screen the setting points at, or nothing if Windows will not say.
     pub(super) fn area(on: SummonOn) -> Option<Area> {
-        let monitor = screen(on)?;
+        work_area(screen(on)?)
+    }
 
+    /// The screen the window `hwnd` is on, or the nearest one to it.
+    pub(super) fn own_area(hwnd: isize) -> Option<Area> {
+        // SAFETY: takes a handle by value and returns one; a window that has
+        // gone answers the nearest monitor rather than failing.
+        work_area(unsafe {
+            MonitorFromWindow(HWND(hwnd as *mut core::ffi::c_void), MONITOR_DEFAULTTONEAREST)
+        })
+    }
+
+    /// The window's outer size in physical pixels, its frame included.
+    pub(super) fn outer_size(hwnd: isize) -> Option<(i32, i32)> {
+        let mut rect = RECT::default();
+        // SAFETY: `rect` is a local the call only writes into.
+        unsafe { GetWindowRect(HWND(hwnd as *mut core::ffi::c_void), &mut rect) }.ok()?;
+        Some((rect.right - rect.left, rect.bottom - rect.top))
+    }
+
+    /// Moves the window's outer top-left corner to `(x, y)`, keeping its size,
+    /// its place in the stack and whichever window has the keyboard.
+    pub(super) fn move_to(hwnd: isize, x: i32, y: i32) -> Option<()> {
+        // SAFETY: takes the handle and plain numbers; a window that has gone
+        // answers an error.
+        unsafe {
+            SetWindowPos(
+                HWND(hwnd as *mut core::ffi::c_void),
+                None,
+                x,
+                y,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            )
+        }
+        .ok()
+    }
+
+    fn work_area(monitor: HMONITOR) -> Option<Area> {
         let mut info = MONITORINFO {
             cbSize: u32::try_from(size_of::<MONITORINFO>()).ok()?,
             ..Default::default()
@@ -189,14 +227,24 @@ mod win {
 /// Called on every summon rather than once, which is also what fixes a window
 /// stranded off-screen by a display change: the next summon brings it back
 /// whatever happened to the desktop in between.
-pub fn centre_for_summon(window: &WebviewWindow, on: SummonOn) {
+///
+/// `hwnd` is the launcher's window. When Windows will not say which screen the
+/// preference points at, the window is centred on the screen it is on.
+pub fn centre_for_summon(hwnd: isize, on: SummonOn) {
+    #[cfg(windows)]
+    if let Some(area) = win::area(on).or_else(|| win::own_area(hwnd)) {
+        centre_in(hwnd, area);
+    }
+
+    #[cfg(not(windows))]
+    let _ = (hwnd, on);
+}
+
+/// Puts the window `hwnd` centred in `area`, at the size it has, and answers
+/// where it went, or nothing if Windows would not read or move it.
+pub fn centre_in(hwnd: isize, area: Area) -> Option<(i32, i32)> {
     #[cfg(windows)]
     {
-        let Some(area) = win::area(on) else {
-            let _ = window.center();
-            return;
-        };
-
         /*
          * Twice, because moving between screens can change the size.
          *
@@ -206,30 +254,20 @@ pub fn centre_for_summon(window: &WebviewWindow, on: SummonOn) {
          * size on the old screen. Placing again with the size it ended up with
          * is what keeps it centred rather than nearly centred.
          */
+        let mut placed = None;
         for _ in 0..2 {
-            let Ok(size) = window.outer_size() else {
-                return;
-            };
-
-            let (x, y) = centred_in(
-                area,
-                i32::try_from(size.width).unwrap_or(i32::MAX),
-                i32::try_from(size.height).unwrap_or(i32::MAX),
-            );
-
-            if window
-                .set_position(tauri::PhysicalPosition::new(x, y))
-                .is_err()
-            {
-                return;
-            }
+            let (width, height) = win::outer_size(hwnd)?;
+            let (x, y) = centred_in(area, width, height);
+            win::move_to(hwnd, x, y)?;
+            placed = Some((x, y));
         }
+        placed
     }
 
     #[cfg(not(windows))]
     {
-        let _ = on;
-        let _ = window.center();
+        let _ = (hwnd, area);
+        None
     }
 }
 

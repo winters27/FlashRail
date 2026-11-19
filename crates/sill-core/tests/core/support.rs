@@ -241,3 +241,106 @@ pub fn children() -> Vec<u32> {
     out.sort_unstable();
     out
 }
+
+std::thread_local! {
+    /// What reached the procedure of this thread's windows of their own.
+    static REACHED: std::cell::RefCell<Vec<(u32, usize, isize)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// A hidden, borderless window of the case's own, on the case's thread, destroyed
+/// when dropped. Its procedure records every `WM_SYSCOMMAND` and `WM_POWERBROADCAST`
+/// that reaches it and acts on none, so a case sees what a subclass in front of it
+/// let through, and nothing it sends opens a menu or moves a window it did not make.
+pub struct OwnWindow {
+    pub hwnd: isize,
+}
+
+impl OwnWindow {
+    pub fn open(width: i32, height: i32) -> Self {
+        use windows::core::w;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, RegisterClassW, WINDOW_EX_STYLE, WNDCLASSW, WS_POPUP,
+        };
+
+        REACHED.with(|reached| reached.borrow_mut().clear());
+        // SAFETY: the class is registered before it is used (a second
+        // registration fails harmlessly and the first stands), and its
+        // procedure hands everything it does not record to the default one.
+        unsafe {
+            let class = w!("SillCoreCaseWindow");
+            RegisterClassW(&WNDCLASSW {
+                lpfnWndProc: Some(recording),
+                lpszClassName: class,
+                ..Default::default()
+            });
+            let hwnd = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                class,
+                w!("Sill case window"),
+                WS_POPUP,
+                0,
+                0,
+                width,
+                height,
+                None,
+                None,
+                None,
+                None,
+            )
+            .expect("a window of the case's own");
+            Self { hwnd: hwnd.0 as isize }
+        }
+    }
+
+    /// Sends the window a message, answered on this thread before this returns.
+    pub fn send(&self, message: u32, wparam: usize, lparam: isize) {
+        use windows::Win32::Foundation::{LPARAM, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::SendMessageW;
+        // SAFETY: the window is this thread's own and alive until drop.
+        unsafe {
+            SendMessageW(self.handle(), message, Some(WPARAM(wparam)), Some(LPARAM(lparam)));
+        }
+    }
+
+    /// The messages that reached the window's own procedure, in order.
+    pub fn reached(&self) -> Vec<(u32, usize, isize)> {
+        REACHED.with(|reached| reached.borrow().clone())
+    }
+
+    /// The window's outer rectangle: left, top, right, bottom.
+    pub fn rect(&self) -> (i32, i32, i32, i32) {
+        use windows::Win32::Foundation::RECT;
+        use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+        let mut rect = RECT::default();
+        // SAFETY: `rect` is a local the call only writes into.
+        unsafe { GetWindowRect(self.handle(), &mut rect) }.expect("the window's rectangle");
+        (rect.left, rect.top, rect.right, rect.bottom)
+    }
+
+    fn handle(&self) -> windows::Win32::Foundation::HWND {
+        windows::Win32::Foundation::HWND(self.hwnd as *mut core::ffi::c_void)
+    }
+}
+
+impl Drop for OwnWindow {
+    fn drop(&mut self) {
+        // SAFETY: the window is this thread's own.
+        let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::DestroyWindow(self.handle()) };
+    }
+}
+
+unsafe extern "system" fn recording(
+    hwnd: windows::Win32::Foundation::HWND,
+    message: u32,
+    wparam: windows::Win32::Foundation::WPARAM,
+    lparam: windows::Win32::Foundation::LPARAM,
+) -> windows::Win32::Foundation::LRESULT {
+    use windows::Win32::UI::WindowsAndMessaging::{DefWindowProcW, WM_POWERBROADCAST, WM_SYSCOMMAND};
+    if message == WM_SYSCOMMAND || message == WM_POWERBROADCAST {
+        REACHED.with(|reached| reached.borrow_mut().push((message, wparam.0, lparam.0)));
+        return windows::Win32::Foundation::LRESULT(0);
+    }
+    // SAFETY: the arguments are the ones Windows handed in, unchanged.
+    unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+}
