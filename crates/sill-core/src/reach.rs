@@ -198,38 +198,33 @@ pub fn target(target: &str) -> Result<String, String> {
     }
 }
 
-/// Hands a checked target to the shell, by whichever door fits it.
+/// Hands a checked target to the platform, which opens it as Windows would.
 ///
-/// **`open_path` and `open_url` are not interchangeable**, which is the whole
-/// reason this exists. With no application named, `open_path` stats its
-/// argument first:
+/// **A path is looked at first, an address never is.** A web address is not
+/// a file, so asking whether it exists says it does not and nothing opens:
+/// Sill once looked at both in two places, and every extension that tried to
+/// open a web address was told the address does not exist. What `proton-pass`
+/// did with that was kill its own login and report that the login had failed.
 ///
-/// ```rust,ignore
-/// if with.is_none() { _ = path.metadata()?; }
-/// ```
-///
-/// A web address is not a file, so that returns an IO error and nothing opens.
-/// Sill called `open_path` for both in two places, and every extension that
-/// tried to open a web address was told the address does not exist. What
-/// `proton-pass` did with that was kill its own login and report that the
-/// login had failed.
-///
-/// The stat is worth keeping for a real path, so a file that is not there says
-/// so rather than being handed to the shell as a name. Hence one function
-/// rather than one rule written down twice.
-pub fn open(target: &str, with: Option<&str>) -> Result<(), String> {
+/// The look is worth keeping for a real path with no program named, so a
+/// file that is not there says so rather than being handed to the shell as a
+/// name. Hence one function rather than one rule written down twice.
+pub fn open(core: &crate::core::Core, target: &str, with: Option<&str>) -> Result<(), String> {
     // Spelled in full rather than as `self::target`, because the source
     // check that holds this invariant scans for that path by name. A guard
     // it cannot see is one that stops being enforced the day somebody
     // writes the call a third way.
     let checked = crate::reach::target(target)?;
 
-    let opened = match scheme_of(&checked) {
-        Some(_) => tauri_plugin_opener::open_url(&checked, with),
-        None => tauri_plugin_opener::open_path(&checked, with),
-    };
+    if scheme_of(&checked).is_none() && with.is_none() {
+        std::path::Path::new(&checked)
+            .metadata()
+            .map_err(|err| format!("could not open {checked}: {err}"))?;
+    }
 
-    opened.map_err(|err| format!("could not open {checked}: {err}"))
+    core.platform
+        .open(&checked, with)
+        .map_err(|err| format!("could not open {checked}: {err}"))
 }
 
 /// Said the same way wherever the refusal comes from.

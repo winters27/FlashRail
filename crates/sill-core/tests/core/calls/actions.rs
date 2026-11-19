@@ -3,6 +3,7 @@
 pub mod clipboard;
 pub mod extension;
 pub mod mcp;
+pub mod open;
 
 use sill_core::action::ActionCtx;
 use sill_core::object::{Object, ObjectKind};

@@ -943,7 +943,7 @@ pub fn browser_exe(name: &str) -> Option<PathBuf> {
 
 /// Where Windows records a program, by the name it is launched under.
 #[cfg(windows)]
-fn app_path(exe: &str) -> Option<PathBuf> {
+pub(crate) fn app_path(exe: &str) -> Option<PathBuf> {
     use windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
 
     const APP_PATHS: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths";

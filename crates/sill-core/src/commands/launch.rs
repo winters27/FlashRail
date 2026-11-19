@@ -254,7 +254,10 @@ pub(crate) async fn perform_builtin(
             // Sill opens get through.
             let target = crate::reach::target(target)?;
 
-            tauri_plugin_opener::open_url(target, None::<&str>).map_err(|e| e.to_string())?;
+            crate::core::of(&app)
+                .platform
+                .open(&target, None)
+                .map_err(|e| e.to_string())?;
             Ok("Opened".to_string())
         }
 

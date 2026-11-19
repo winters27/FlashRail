@@ -177,9 +177,7 @@ pub(crate) async fn export_diagnostics(
 
     // Opened so it can be read before it is sent. A failure to open is not a
     // failure to export: the file is written and its path is on screen.
-    if let Ok(target) = crate::reach::target(&shown) {
-        let _ = tauri_plugin_opener::open_path(target, None::<&str>);
-    }
+    let _ = crate::reach::open(crate::core::of(&app), &shown, None);
 
     Ok(shown)
 }

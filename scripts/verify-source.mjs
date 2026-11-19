@@ -2105,7 +2105,7 @@ for (const file of walked(CORE_SRC)) {
 /*
  * Nothing reaches the shell without going past `reach` first.
  *
- * `tauri_plugin_opener` hands a string to the operating system, and the
+ * `Platform::open` hands a string to the operating system, and the
  * operating system decides what a string means. `javascript:` runs in whatever
  * browser is default, `file:` reads the disk, and Windows keeps discovering
  * that one more of its own protocol handlers executes something. None of that
@@ -2120,15 +2120,18 @@ for (const file of walked(CORE_SRC)) {
  * address anybody tries by hand.
  *
  * A literal `https://` passes without a guard, because a target the source
- * spells out cannot be somebody else's text.
+ * spells out cannot be somebody else's text. Finding no call at all fails,
+ * so the rule cannot pass by matching nothing after a rename.
  */
 {
-  const OPENS = /tauri_plugin_opener::open_(?:url|path)\(/g;
+  const OPENS = /\bplatform\s*\.\s*open\(/g;
+  let opens = 0;
 
   for (const file of walked(CORE_SRC)) {
     const text = readFileSync(file, "utf8");
 
     for (const found of text.matchAll(OPENS)) {
+      opens += 1;
       const before = text
         .slice(0, found.index)
         .split("\n")
@@ -2137,7 +2140,7 @@ for (const file of walked(CORE_SRC)) {
       const argument = text.slice(found.index, found.index + 200);
 
       if (before.includes("crate::reach::")) continue;
-      if (/\(\s*(?:format!\()?"https:\/\//.test(argument)) continue;
+      if (/\(\s*&?(?:format!\()?"https:\/\//.test(argument)) continue;
 
       fail(
         file,
@@ -2146,6 +2149,15 @@ for (const file of walked(CORE_SRC)) {
           "above it, so a javascript:, data: or file: address reaches the shell",
       );
     }
+  }
+
+  if (opens === 0) {
+    fail(
+      CORE_SRC,
+      null,
+      "found no `platform.open(` call to check, so the guard on what reaches the " +
+        "shell is checking nothing; the opener was renamed and this rule was not",
+    );
   }
 }
 

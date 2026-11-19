@@ -31,11 +31,10 @@ pub(crate) fn summon_with(app: AppHandle, command: Option<String>) {
 
 /// Opens the log in whatever reads a text file.
 #[tauri::command]
-pub(crate) fn open_log() -> Result<(), String> {
+pub(crate) fn open_log(app: AppHandle) -> Result<(), String> {
     let path = log::path().ok_or_else(|| "The log has not been opened".to_string())?;
-    let path = crate::reach::target(&path.to_string_lossy())?;
 
-    tauri_plugin_opener::open_path(path, None::<&str>).map_err(|e| e.to_string())
+    crate::reach::open(crate::core::of(&app), &path.to_string_lossy(), None)
 }
 
 /// Reveals the folder holding preferences, the index cache and the log.
@@ -44,9 +43,7 @@ pub(crate) fn open_data_folder(app: AppHandle) -> Result<(), String> {
     let dir = data_dir(&app);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
 
-    let dir = crate::reach::target(&dir.to_string_lossy())?;
-
-    tauri_plugin_opener::open_path(dir, None::<&str>).map_err(|e| e.to_string())
+    crate::reach::open(crate::core::of(&app), &dir.to_string_lossy(), None)
 }
 
 /// Forgets which entries have been launched, so ranking starts over.
@@ -1567,9 +1564,7 @@ pub(crate) async fn restore_workspace(
     // An arrangement is a saved file, and a saved file can be handed to
     // somebody. Restoring one must not be a way of running an address.
     for path in &wanted {
-        let started = crate::reach::target(path).and_then(|path| {
-            tauri_plugin_opener::open_path(&path, None::<&str>).map_err(|err| err.to_string())
-        });
+        let started = crate::reach::open(crate::core::of(&app), path, None);
 
         if let Err(err) = started {
             crate::say!("workspace: could not start {path}: {err}");

@@ -80,7 +80,12 @@ pub fn open_quicklink(app: AppHandle, id: String, query: String) -> Result<Strin
     filled.query = query;
     let target = resolve::resolve(&link.link, &filled);
 
-    open(&target, &link.open_with, &link.allowed_scheme)?;
+    open(
+        crate::core::of(&app),
+        &target,
+        &link.open_with,
+        &link.allowed_scheme,
+    )?;
 
     links[at].uses += 1;
     if let Err(err) = store::save(&path, &links) {
@@ -99,14 +104,20 @@ pub fn open_quicklink(app: AppHandle, id: String, query: String) -> Result<Strin
 /// link in one runs in whatever browser is default the moment somebody picks
 /// the row. The named-application branch needs it just as much; passing an
 /// address as an argument does not make it text.
-fn open(target: &str, open_with: &str, allowed_scheme: &str) -> Result<(), String> {
+fn open(
+    core: &crate::core::Core,
+    target: &str,
+    open_with: &str,
+    allowed_scheme: &str,
+) -> Result<(), String> {
     let allowed = Some(allowed_scheme.trim()).filter(|scheme| !scheme.is_empty());
     let target = crate::reach::target_allowing(target, allowed)?;
     let target = target.as_str();
 
     if open_with.trim().is_empty() {
-        return tauri_plugin_opener::open_url(target, None::<&str>)
-            .or_else(|_| tauri_plugin_opener::open_path(target, None::<&str>))
+        return core
+            .platform
+            .open(target, None)
             .map_err(|e| format!("Could not open {target}: {e}"));
     }
 

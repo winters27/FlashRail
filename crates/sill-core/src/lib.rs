@@ -63,6 +63,7 @@ pub mod navigation;
 pub mod notes;
 pub mod object;
 pub mod ocr;
+pub mod opener;
 pub mod outside;
 pub mod paths;
 pub mod placement;

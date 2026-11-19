@@ -37,7 +37,6 @@ tauri-build = { version = "2", features = [] }
 # never depends on the brain.
 sill-supervisor = { path = "../sill-supervisor" }
 tauri = { version = "2", features = ["tray-icon"] }
-tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
 # preserve_order, so reformatting JSON does not reorder somebody's keys.
 # Without it a Value is backed by a BTreeMap and every round trip sorts each

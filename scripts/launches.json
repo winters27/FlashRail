@@ -15,6 +15,11 @@
       "file": "crates/sill-core/src/shell.rs",
       "count": 2,
       "reason": "a script command run elevated, which only ShellExecuteExW can ask for; it inherits nothing"
+    },
+    {
+      "file": "crates/sill-core/src/opener.rs",
+      "count": 2,
+      "reason": "the real platform's open: an address, file or folder `reach` checked, handed to the shell's default verb as a double-click would; it inherits nothing"
     }
   ],
   "supervisor": [

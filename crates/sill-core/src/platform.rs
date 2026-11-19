@@ -18,6 +18,9 @@
 //!
 //! And the screen: a test must never photograph the person's desk.
 //! [`FakePlatform`]'s screen is a rectangle of one colour a test sets.
+//!
+//! And opening things: a test must never open a page in the person's
+//! browser. [`FakePlatform`] records what it was asked to open.
 
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::Mutex;
@@ -153,6 +156,11 @@ pub trait Platform: Send + Sync {
     /// keystrokes were sent; nothing says whether the window took them.
     fn paste(&self) -> bool;
 
+    /// Opens an address or a path in whatever Windows has for it, or with
+    /// the program `with` names. The target arrives checked by `reach`;
+    /// nothing says whether what opened it showed anything.
+    fn open(&self, target: &str, with: Option<&str>) -> Result<(), PlatformError>;
+
     /// The rectangle every screen together covers, as left, top, width and
     /// height in the screen's own pixels. It can start at a negative x and y.
     fn virtual_screen(&self) -> (i32, i32, i32, i32);
@@ -208,6 +216,8 @@ pub enum PlatformCall {
     RecordMicrophone(Option<String>),
     /// Ctrl+V was pressed into whatever had the keyboard.
     Paste,
+    /// Something was opened, with the program named or the shell's choice.
+    Open { target: String, with: Option<String> },
     /// A rectangle of the screen was read: left, top, width, height.
     CaptureRegion((i32, i32, i32, i32)),
     /// One window was read, with the rectangle to fall back on.
@@ -620,6 +630,14 @@ impl Platform for FakePlatform {
     fn paste(&self) -> bool {
         self.record(PlatformCall::Paste);
         true
+    }
+
+    fn open(&self, target: &str, with: Option<&str>) -> Result<(), PlatformError> {
+        self.record(PlatformCall::Open {
+            target: target.to_string(),
+            with: with.map(str::to_string),
+        });
+        Ok(())
     }
 
     fn virtual_screen(&self) -> (i32, i32, i32, i32) {

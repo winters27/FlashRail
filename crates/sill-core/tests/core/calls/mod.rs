@@ -20,6 +20,7 @@ pub mod exthost;
 pub mod host;
 pub mod host_bridge;
 pub mod privacy;
+pub mod reach;
 pub mod selection;
 pub mod shell;
 pub mod sleep;

@@ -121,7 +121,7 @@ impl Bridge for SillBridge {
         // the schemes that do.
         self.step_aside();
 
-        crate::reach::open(&target, with)
+        crate::reach::open(self.core, target, with)
     }
 
     fn selected_text(&self) -> Result<Option<String>, String> {

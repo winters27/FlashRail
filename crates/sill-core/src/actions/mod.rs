@@ -222,7 +222,7 @@ impl Action for Launch {
         self.accepts(kind)
     }
 
-    async fn run(&self, _ctx: &ActionCtx, object: &Object) -> Result<Outcome, String> {
+    async fn run(&self, ctx: &ActionCtx, object: &Object) -> Result<Outcome, String> {
         if object.target.starts_with(crate::games::GAME) {
             // A game is started by its own library rather than by the shell.
             // The target is an identifier, not a path, and `games::command` is
@@ -249,7 +249,7 @@ impl Action for Launch {
             // A record in the index is normally a path, but an extension
             // supplies its own rows and a model can name a target, so what
             // gets launched is not always something Sill put there.
-            crate::reach::open(&object.target, None)
+            crate::reach::open(ctx.core, &object.target, None)
                 .map_err(|err| format!("could not launch {}: {err}", object.title))?;
         }
 
@@ -474,8 +474,8 @@ impl Action for OpenSystemSetting {
         self.accepts(kind)
     }
 
-    async fn run(&self, _ctx: &ActionCtx, object: &Object) -> Result<Outcome, String> {
-        crate::settings_catalog::launch(&object.target)?;
+    async fn run(&self, ctx: &ActionCtx, object: &Object) -> Result<Outcome, String> {
+        crate::settings_catalog::launch(ctx.core, &object.target)?;
         Ok(Outcome::done(format!("Opened {}", object.title)))
     }
 }
@@ -3802,7 +3802,9 @@ impl Action for SearchWeb {
         // scheme is theirs rather than Sill's.
         let url = crate::reach::url(&url)?;
 
-        tauri_plugin_opener::open_url(url, None::<&str>)
+        ctx.core
+            .platform
+            .open(&url, None)
             .map_err(|err| format!("Could not open the search: {err}"))?;
 
         crate::dismiss_main(ctx.core);
@@ -3849,7 +3851,9 @@ impl Action for OpenUrl {
         // None of those is Sill's own text.
         let address = crate::reach::url(&object.target)?;
 
-        tauri_plugin_opener::open_url(address, None::<&str>)
+        ctx.core
+            .platform
+            .open(&address, None)
             .map_err(|err| format!("Could not open that address: {err}"))?;
 
         crate::dismiss_main(ctx.core);
@@ -4622,11 +4626,10 @@ impl Action for LookUpFile {
             .await
             .map_err(|err| format!("could not read that file: {err}"))??;
 
-        tauri_plugin_opener::open_url(
-            format!("https://www.virustotal.com/gui/file/{digest}"),
-            None::<&str>,
-        )
-        .map_err(|err| format!("could not open that: {err}"))?;
+        ctx.core
+            .platform
+            .open(&format!("https://www.virustotal.com/gui/file/{digest}"), None)
+            .map_err(|err| format!("could not open that: {err}"))?;
 
         crate::dismiss_main(ctx.core);
 
