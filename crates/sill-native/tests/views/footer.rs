@@ -47,6 +47,22 @@ fn what_enter_came_to_stays_on_the_status_line_until_the_next_summon(cx: &mut Te
 }
 
 #[gpui::test]
+fn a_restarts_notice_is_on_the_status_line_at_the_next_summon_once(cx: &mut TestAppContext) {
+    let brain = std::sync::Arc::new(FakeBrain::new());
+    let mut launcher = open_over(cx, brain.clone());
+    assert_eq!(status(&mut launcher), "");
+    brain.set_notice("Sill stopped unexpectedly and was started again (code=0x4c).");
+    summoned_again(&mut launcher);
+    assert_eq!(
+        status(&mut launcher),
+        "Sill stopped unexpectedly and was started again (code=0x4c)."
+    );
+    summoned_again(&mut launcher);
+    assert_eq!(status(&mut launcher), "", "the notice is shown once");
+    assert!(brain.calls().contains(&BrainCall::Notice));
+}
+
+#[gpui::test]
 fn a_launch_that_says_nothing_leaves_opening_on_the_line(cx: &mut TestAppContext) {
     let brain = std::sync::Arc::new(FakeBrain::new());
     brain.set_rows(vec![row("app", "Firefox", "", "Application")]);

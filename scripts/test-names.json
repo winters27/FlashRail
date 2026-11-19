@@ -6007,6 +6007,8 @@
         "calls::startup::summon_answer_and_first_settings",
         "calls::startup::summon_answer_refused",
         "calls::state::remember_destination",
+        "calls::status::a_crash_is_a_trouble_until_its_notice_is_seen_or_sill_quits",
+        "calls::status::a_refusal_on_the_ui_thread_is_a_trouble_until_the_next_start",
         "calls::status::refresh",
         "calls::status::report",
         "calls::status::resolved",
@@ -6402,6 +6404,7 @@
       "ignored": [],
       "run": [
         "footer::a_launch_that_says_nothing_leaves_opening_on_the_line",
+        "footer::a_restarts_notice_is_on_the_status_line_at_the_next_summon_once",
         "footer::the_sill_menu_takes_its_keys_and_runs_its_entry",
         "footer::what_enter_came_to_stays_on_the_status_line_until_the_next_summon",
         "history::up_at_the_top_walks_back_through_what_was_searched_and_down_walks_forward",

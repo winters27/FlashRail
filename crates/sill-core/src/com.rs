@@ -27,6 +27,23 @@ pub const REFUSED: windows::core::HRESULT =
 
 thread_local! {
     static INITIALISED: Cell<u64> = const { Cell::new(0) };
+    /// A call was refused on this thread since its refusals were last reported.
+    static REFUSED_HERE: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Raises the trouble for a refusal on the UI thread since the last report, if there was
+/// one. Called on the UI thread by the presenter, which holds the core the refusal had no
+/// way to reach. The trouble describes this run only: the next start withdraws it.
+pub fn report_refusals(core: &'static crate::core::Core) {
+    if REFUSED_HERE.with(|refused| refused.replace(false)) {
+        crate::status::report(
+            core,
+            ON_UI_THREAD,
+            "Sill was asked to wait on Windows from the thread that draws its windows and \
+             refused, so something it was asked to do did not happen.",
+            None,
+        );
+    }
 }
 
 /// Makes the COM object `class`, off the UI thread.
@@ -45,6 +62,7 @@ pub fn create<T: Interface>(class: &GUID, context: CLSCTX) -> windows::core::Res
 pub fn refuse_on_ui_thread(what: &impl std::fmt::Debug) -> windows::core::Result<()> {
     if crate::main_thread::is_marked() {
         crate::say!("{ON_UI_THREAD}: refused {what:?} on the UI thread");
+        REFUSED_HERE.with(|refused| refused.set(true));
         return Err(windows::core::Error::from_hresult(REFUSED));
     }
     Ok(())
@@ -59,6 +77,7 @@ pub fn refuse_on_ui_thread(what: &impl std::fmt::Debug) -> windows::core::Result
 pub fn winrt(what: &str) -> Result<(), String> {
     if crate::main_thread::is_marked() {
         crate::say!("{ON_UI_THREAD}: refused {what} on the UI thread");
+        REFUSED_HERE.with(|refused| refused.set(true));
         return Err(format!("{what}: refused on the UI thread"));
     }
     Ok(())

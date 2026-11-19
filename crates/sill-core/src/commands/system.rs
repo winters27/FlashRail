@@ -75,6 +75,7 @@ pub async fn app_icon_png(core: &'static Core, path: String) -> Result<Option<Ve
 /// A launcher is normally dismissed rather than quit, so this is deliberately
 /// only reachable from the menu: there is no accidental path to it.
 pub fn quit_app(core: &'static Core) {
+    crate::crash::quitting(core);
     core.shell.exit(0);
 }
 

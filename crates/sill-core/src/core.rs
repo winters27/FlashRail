@@ -22,6 +22,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::bus::Bus;
+use crate::com::ON_UI_THREAD;
 use crate::helper::{AsyncHelper, Helper, Spec, SpawnError};
 use crate::job::{Job, SessionJob};
 use crate::paths::Paths;
@@ -350,6 +351,8 @@ impl Core {
         if self.stopping.load(Ordering::SeqCst) || self.started.swap(true, Ordering::SeqCst) {
             return false;
         }
+        // A refusal on the UI thread describes the run it happened in; a start begins anew.
+        crate::status::resolved(self, ON_UI_THREAD);
         crate::startup::run(self);
         true
     }

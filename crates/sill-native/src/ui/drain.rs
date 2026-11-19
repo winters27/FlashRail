@@ -187,6 +187,11 @@ pub fn spawn(
                 guard("the drain", || {
                     apply(&mut driver, &mut presenter, command, cx)
                 });
+                // A COM call refused on this thread since the last command, by the command or by
+                // the view between them, becomes a trouble the person can read.
+                if let Some(core) = presenter.core {
+                    sill_core::com::report_refusals(core);
+                }
             }
         })
         .await

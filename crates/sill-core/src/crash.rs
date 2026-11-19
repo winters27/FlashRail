@@ -37,6 +37,39 @@ impl Panic {
     }
 }
 
+/// The trouble the app raises when the app before it ended unexpectedly.
+pub const CRASHED: &str = "crashed";
+
+/// The app before this one ended unexpectedly, as the supervisor recorded its end
+/// (`previous`, its exit code and how long it ran): a trouble the person can read, until
+/// they have seen it or Sill quits cleanly.
+pub fn restarted_after(core: &'static crate::core::Core, previous: &str) {
+    crate::status::report(
+        core,
+        CRASHED,
+        format!("Sill stopped unexpectedly and was started again ({previous})."),
+        None,
+    );
+}
+
+/// What the restart's notice says, withdrawn as it is handed over to be shown; `None` when
+/// there is none.
+pub fn notice_seen(core: &'static crate::core::Core) -> Option<String> {
+    let message = core
+        .status
+        .all()
+        .into_iter()
+        .find(|trouble| trouble.id == CRASHED)?
+        .message;
+    crate::status::resolved(core, CRASHED);
+    Some(message)
+}
+
+/// Sill is quitting cleanly: a restart's notice nobody saw is over too.
+pub fn quitting(core: &'static crate::core::Core) {
+    crate::status::resolved(core, CRASHED);
+}
+
 /// The calling thread's name, or its id when it has none.
 pub fn thread_name() -> String {
     let current = std::thread::current();

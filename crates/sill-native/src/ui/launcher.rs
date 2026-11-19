@@ -482,8 +482,9 @@ impl LauncherView {
     /// `hotkey.selectQueryOnSummon` is off.
     pub fn summoned(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let select = !self.keys.keep_query_unselected;
-        // A launch's words are cleared on the next summon, never at a dismissal.
-        self.status.clear();
+        // A launch's words are cleared on the next summon, never at a dismissal; a restart's
+        // notice takes their place once.
+        self.status = self.brain.notice().unwrap_or_default();
         self.menu = None;
         self.read_history(cx);
         self.field.update(cx, |field, cx| {

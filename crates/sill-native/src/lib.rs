@@ -151,6 +151,9 @@ pub fn run(args: &[OsString]) -> Result<(), StartError> {
         Arc::new(platform),
     )
     .map_err(StartError::Brain)?;
+    if let Some(previous) = &link.previous_exit {
+        sill_core::crash::restarted_after(core, previous);
+    }
     // SAFETY: the job handle is this process's alone (made non-inheritable above),
     // and the core owns it from here.
     let job = unsafe {

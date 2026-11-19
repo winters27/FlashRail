@@ -99,6 +99,9 @@ pub trait Brain: Send + Sync + 'static {
     fn launch(&self, id: String) -> Answer<Result<String, String>>;
     /// Quits Sill.
     fn quit(&self);
+    /// What a summon's status line says before anything is done: the notice that Sill was
+    /// started again after it stopped unexpectedly, withdrawn as it is shown, or `None`.
+    fn notice(&self) -> Option<String>;
     /// The queries searched before, most recent first.
     fn history(&self) -> Answer<Vec<String>>;
     /// What can be done to `row`, in the brain's order, its chords resolved.
@@ -347,6 +350,10 @@ impl Brain for CoreBrain {
         sill_core::commands::system::quit_app(self.0);
     }
 
+    fn notice(&self) -> Option<String> {
+        sill_core::crash::notice_seen(self.0)
+    }
+
     fn history(&self) -> Answer<Vec<String>> {
         let core = self.0;
         let work = core.run(sill_core::commands::launch::query_history(core));
@@ -445,6 +452,7 @@ pub enum BrainCall {
     Building,
     Launch(String),
     Quit,
+    Notice,
     History,
     Actions(String),
     RunAction(String, String),
@@ -468,6 +476,7 @@ pub struct FakeBrain {
     ran: Mutex<(String, Option<u64>)>,
     switched: Mutex<bool>,
     past: Mutex<Vec<String>>,
+    notice: Mutex<Option<String>>,
 }
 
 impl Default for FakeBrain {
@@ -486,6 +495,7 @@ impl Default for FakeBrain {
             ran: Mutex::new((String::new(), None)),
             switched: Mutex::new(true),
             past: Mutex::new(Vec::new()),
+            notice: Mutex::new(None),
         }
     }
 }
@@ -525,6 +535,11 @@ impl FakeBrain {
     /// The queries searched before, most recent first, as `history` answers from now on.
     pub fn set_history(&self, past: Vec<String>) {
         *self.past.lock().unwrap_or_else(|p| p.into_inner()) = past;
+    }
+
+    /// The notice the next summon's status line shows, given once, as the brain withdraws it.
+    pub fn set_notice(&self, notice: &str) {
+        *self.notice.lock().unwrap_or_else(|p| p.into_inner()) = Some(notice.to_string());
     }
 
     /// Which way every switch reads from now on.
@@ -693,6 +708,11 @@ impl Brain for FakeBrain {
 
     fn quit(&self) {
         self.record(BrainCall::Quit);
+    }
+
+    fn notice(&self) -> Option<String> {
+        self.record(BrainCall::Notice);
+        self.notice.lock().unwrap_or_else(|p| p.into_inner()).take()
     }
 
     fn history(&self) -> Answer<Vec<String>> {

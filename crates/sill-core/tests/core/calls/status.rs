@@ -30,6 +30,80 @@ fn tooltips(built: &Built) -> Vec<String> {
         .collect()
 }
 
+fn ids(built: &Built) -> Vec<String> {
+    built
+        .core
+        .status
+        .all()
+        .into_iter()
+        .map(|trouble| trouble.id)
+        .collect()
+}
+
+/// A start after a crash raises its trouble; the summon that shows its notice withdraws it,
+/// and so does a clean quit nobody saw it before.
+#[test]
+fn a_crash_is_a_trouble_until_its_notice_is_seen_or_sill_quits() {
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    assert_eq!(sill_core::crash::notice_seen(built.core), None);
+
+    sill_core::crash::restarted_after(built.core, "code=0x4c; uptime_ms=5");
+    assert_eq!(ids(&built), vec![sill_core::crash::CRASHED]);
+    let notice = sill_core::crash::notice_seen(built.core).expect("the notice");
+    assert!(notice.contains("code=0x4c"), "{notice}");
+    assert!(ids(&built).is_empty(), "seen, it is withdrawn");
+    assert_eq!(
+        sill_core::crash::notice_seen(built.core),
+        None,
+        "shown once"
+    );
+
+    sill_core::crash::restarted_after(built.core, "code=0x4c; uptime_ms=5");
+    sill_core::commands::system::quit_app(built.core);
+    assert!(ids(&built).is_empty(), "a clean quit withdraws it");
+}
+
+/// A COM call refused on the UI thread is a trouble once the presenter reports it, once
+/// however often it is reported, and the run's start withdraws it. The refusal is made on a
+/// thread of the case's own, marked as the UI thread, before any apartment is entered.
+#[test]
+fn a_refusal_on_the_ui_thread_is_a_trouble_until_the_next_start() {
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let core = built.core;
+    let (raised, again) = std::thread::spawn(move || {
+        sill_core::main_thread::mark();
+        sill_core::com::report_refusals(core);
+        let before = core.status.all().len();
+        assert!(sill_core::com::winrt("a case's call").is_err());
+        sill_core::com::report_refusals(core);
+        let raised = core.status.all();
+        sill_core::status::resolved(core, sill_core::com::ON_UI_THREAD);
+        sill_core::com::report_refusals(core);
+        ((before, raised), core.status.all().len())
+    })
+    .join()
+    .expect("the case's thread");
+    assert_eq!(raised.0, 0, "nothing was refused before");
+    assert_eq!(
+        raised.1.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+        vec![sill_core::com::ON_UI_THREAD]
+    );
+    assert_eq!(again, 0, "a refusal is reported once");
+
+    std::thread::spawn(move || {
+        sill_core::main_thread::mark();
+        let _ = sill_core::com::winrt("a case's call");
+        sill_core::com::report_refusals(core);
+    })
+    .join()
+    .expect("the case's thread");
+    assert_eq!(ids(&built), vec![sill_core::com::ON_UI_THREAD]);
+    assert!(built.core.start(), "the case's core starts");
+    assert!(ids(&built).is_empty(), "the start withdraws it");
+}
+
 #[test]
 fn report() {
     let temp = crate::support::data_dir();

@@ -395,6 +395,9 @@ impl Brain for Counting {
     fn quit(&self) {
         self.inner.quit();
     }
+    fn notice(&self) -> Option<String> {
+        self.inner.notice()
+    }
     fn history(&self) -> Answer<Vec<String>> {
         self.inner.history()
     }
