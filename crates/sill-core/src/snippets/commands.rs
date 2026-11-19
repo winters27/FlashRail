@@ -1,27 +1,19 @@
 //! The command layer for snippets.
 
-use tauri::{AppHandle, State};
-
-use crate::snippets::expander::Expander;
+use crate::core::Core;
 use crate::snippets::placeholder::{self, Context, Expansion};
 use crate::snippets::store::{self, Snippet};
 
 /// The snippets, in the order they are shown: most used first.
-#[tauri::command]
-pub fn list_snippets(app: AppHandle) -> Vec<Snippet> {
-    let mut snippets = store::load(&store::path(crate::core::of(&app)));
+pub fn list_snippets(core: &'static Core) -> Vec<Snippet> {
+    let mut snippets = store::load(&store::path(core));
     snippets.sort_by(|a, b| b.uses.cmp(&a.uses).then_with(|| a.name.cmp(&b.name)));
     snippets
 }
 
 /// Adds or replaces one, refusing a keyword another snippet already uses.
-#[tauri::command]
-pub fn save_snippet(
-    app: AppHandle,
-    expander: State<'_, Expander>,
-    snippet: Snippet,
-) -> Result<(), String> {
-    let file = store::path(crate::core::of(&app));
+pub fn save_snippet(core: &'static Core, snippet: Snippet) -> Result<(), String> {
+    let file = store::path(core);
     let mut snippets = store::load(&file);
 
     if !store::keyword_is_free(&snippets, &snippet.id, &snippet.keyword) {
@@ -45,24 +37,18 @@ pub fn save_snippet(
     // Both the hook and the search index cache these, and neither has a route
     // back to the file, so a change has to be pushed to both or a new snippet
     // is invisible to one of them.
-    let _ = expander;
-    crate::reload_snippets(crate::core::of(&app));
+    crate::reload_snippets(core);
     Ok(())
 }
 
-#[tauri::command]
-pub fn delete_snippet(
-    app: AppHandle,
-    expander: State<'_, Expander>,
-    id: String,
-) -> Result<(), String> {
-    let file = store::path(crate::core::of(&app));
+/// Removes one, from the file, the search index and the keyboard hook.
+pub fn delete_snippet(core: &'static Core, id: String) -> Result<(), String> {
+    let file = store::path(core);
     let mut snippets = store::load(&file);
     snippets.retain(|snippet| snippet.id != id);
 
     store::save(&file, &snippets).map_err(|e| e.to_string())?;
-    let _ = expander;
-    crate::reload_snippets(crate::core::of(&app));
+    crate::reload_snippets(core);
     Ok(())
 }
 
@@ -70,9 +56,8 @@ pub fn delete_snippet(
 ///
 /// A dialog rather than a fixed location, because the point of an export is
 /// that it goes somewhere the person can find it again.
-#[tauri::command]
-pub fn export_snippets(app: AppHandle) -> Result<Option<String>, String> {
-    export(crate::core::of(&app))
+pub fn export_snippets(core: &'static Core) -> Result<Option<String>, String> {
+    export(core)
 }
 
 /// Writes every snippet to the file the person picks, and says where it went.
@@ -112,13 +97,9 @@ pub fn export(core: &crate::core::Core) -> Result<Option<String>, String> {
 /// Additive, always. Whatever the file contains, every snippet already held is
 /// still there afterwards: an import that could quietly delete somebody's
 /// collection is not something to offer behind a single button.
-#[tauri::command]
-pub fn import_snippets(
-    app: AppHandle,
-    expander: State<'_, Expander>,
-) -> Result<Option<super::transfer::Summary>, String> {
+pub fn import_snippets(core: &'static Core) -> Result<Option<super::transfer::Summary>, String> {
     let chosen = crate::presenter::ask_and_wait(
-        crate::core::of(&app),
+        core,
         crate::presenter::DialogRequest::pick_file("Import snippets", "Snippets", &["json"]),
     )
     .path();
@@ -135,12 +116,11 @@ pub fn import_snippets(
         return Err("That file has no snippets in it.".to_string());
     }
 
-    let file = store::path(crate::core::of(&app));
+    let file = store::path(core);
     let (merged, summary) = super::transfer::merge(&store::load(&file), arriving, now_seconds());
 
     store::save(&file, &merged).map_err(|err| err.to_string())?;
-    let _ = expander;
-    crate::reload_snippets(crate::core::of(&app));
+    crate::reload_snippets(core);
 
     Ok(Some(summary))
 }
@@ -150,9 +130,8 @@ pub fn import_snippets(
 /// Asked for separately rather than returned with the expansion, because the
 /// window has to know what to ask before it can expand anything, and expanding
 /// first would mean expanding twice.
-#[tauri::command]
-pub fn snippet_fields(app: AppHandle, id: String) -> Result<Vec<String>, String> {
-    let snippet = store::load(&store::path(crate::core::of(&app)))
+pub fn snippet_fields(core: &'static Core, id: String) -> Result<Vec<String>, String> {
+    let snippet = store::load(&store::path(core))
         .into_iter()
         .find(|snippet| snippet.id == id)
         .ok_or_else(|| "That snippet no longer exists".to_string())?;
@@ -161,13 +140,12 @@ pub fn snippet_fields(app: AppHandle, id: String) -> Result<Vec<String>, String>
 }
 
 /// Fills in a snippet's placeholders, ready to paste or type.
-#[tauri::command]
 pub fn expand_snippet(
-    app: AppHandle,
+    core: &'static Core,
     id: String,
     values: Option<std::collections::BTreeMap<String, String>>,
 ) -> Result<Expansion, String> {
-    expand_within(crate::core::of(&app), &id, values, None)
+    expand_within(core, &id, values, None)
 }
 
 /// The expansion, inside a borrow the caller already holds.
@@ -223,14 +201,8 @@ pub fn expand_within(
 /// Typed rather than pasted, so the clipboard is left exactly as the user had
 /// it. A snippet that silently replaced what was on the clipboard would be a
 /// poor trade for a few milliseconds.
-#[tauri::command]
-pub fn type_snippet(
-    app: AppHandle,
-    _expander: State<'_, Expander>,
-    id: String,
-    backspaces: usize,
-) -> Result<(), String> {
-    type_into(crate::core::of(&app), &id, backspaces)
+pub fn type_snippet(core: &'static Core, id: String, backspaces: usize) -> Result<(), String> {
+    type_into(core, &id, backspaces)
 }
 
 /// Types a snippet where its keyword was: `backspaces` characters taken back,
@@ -282,7 +254,8 @@ pub fn type_into(
     Ok(())
 }
 
-/// Everything the placeholders can ask about the world.
+/// Everything the placeholders can ask about the world, read through a borrow
+/// when the caller holds one.
 ///
 /// The clipboard is only read when the template mentions it: every expansion
 /// paying a Win32 round trip for a placeholder almost none of them use would
@@ -290,11 +263,6 @@ pub fn type_into(
 ///
 /// Shared with quicklinks rather than copied, so both speak the same grammar
 /// and gain the same tokens at the same time.
-pub fn context(app: &AppHandle, template: &str) -> Context {
-    context_within(crate::core::of(app), template, None)
-}
-
-/// The context, read through a borrow when the caller holds one.
 ///
 /// With a borrow, `{clipboard}` is what the borrow remembers rather than what
 /// is on the clipboard now, because by the time a `{selection}` has been read
@@ -455,19 +423,17 @@ mod tests {
 /// because an action takes an object and nothing else: threading a map of
 /// answers through the registry would put a snippet's shape into every action
 /// that will never have one.
-#[tauri::command]
 pub fn paste_snippet_filled(
-    app: AppHandle,
+    core: &'static Core,
     id: String,
     values: std::collections::BTreeMap<String, String>,
 ) -> Result<String, String> {
-    let expansion = expand_snippet(app.clone(), id, Some(values))?;
+    let expansion = expand_snippet(core, id, Some(values))?;
 
-    crate::core::of(&app)
-        .platform
+    core.platform
         .set_clipboard_text(&expansion.text)
         .map_err(|err| format!("Could not copy the snippet: {err}"))?;
 
-    crate::dictation::paste::deliver(crate::core::of(&app));
+    crate::dictation::paste::deliver(core);
     Ok("Pasted".to_string())
 }
