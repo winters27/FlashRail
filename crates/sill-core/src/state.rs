@@ -928,7 +928,7 @@ keystroke: when a newer one starts, everything the older one was going to do is
 equally stale.
 */
 #[derive(Default)]
-pub(crate) struct Searching(Arc<std::sync::atomic::AtomicU64>);
+pub struct Searching(Arc<std::sync::atomic::AtomicU64>);
 
 impl Searching {
     /// Claims the newest search, and hands back the token to check against.

@@ -304,3 +304,324 @@ fn open_path() {
         vec![PlatformCall::Open { target: file, with: None }]
     );
 }
+
+/// A launcher row as the index holds one.
+fn row(id: &str, title: &str) -> sill_core::registry::CommandRecord {
+    serde_json::from_value(serde_json::json!({
+        "id": id,
+        "extension": "test",
+        "extensionTitle": "Test",
+        "command": id,
+        "title": title,
+        "mode": "builtin",
+        "entrypoint": id,
+    }))
+    .expect("a command record")
+}
+
+/// The ids and titles of a list of results, in order.
+fn titles(found: &[sill_core::registry::SearchResult]) -> Vec<(&str, &str)> {
+    found.iter().map(|one| (one.id.as_str(), one.title.as_str())).collect()
+}
+
+/// Ranks the core's index with its aliases; a sum answers first; a switch says how it is set;
+/// extensions behind lead the empty query.
+#[test]
+fn search_commands() {
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let core = built.core;
+    let runtime = core.threads.handle();
+    runtime.block_on(sill_core::adopt_commands(
+        core,
+        vec![
+            row("test:ledger", "Quillwort Ledger"),
+            row("sill:private-mode", "Private Mode"),
+        ],
+        Some(sill_core::registry::Aliases::new(&[sill_core::registry::Alias {
+            alias: "ql".into(),
+            command: "test:ledger".into(),
+        }])),
+    ));
+
+    let found = runtime
+        .block_on(search::search_commands(core, "quillwort".into()))
+        .expect("searched");
+    assert_eq!(titles(&found)[0], ("test:ledger", "Quillwort Ledger"));
+    assert_eq!(found[0].alias.as_deref(), Some("ql"));
+
+    let sum = runtime
+        .block_on(search::search_commands(core, "2+3".into()))
+        .expect("searched");
+    assert_eq!((sum[0].id.as_str(), sum[0].title.as_str()), ("sill:answer", "5"));
+
+    core.privacy.set(true);
+    let switch = runtime
+        .block_on(search::search_commands(core, "private mode".into()))
+        .expect("searched");
+    let private = switch
+        .iter()
+        .find(|one| one.id == "sill:private-mode")
+        .expect("the private mode row");
+    assert_eq!(private.toggle, Some(true));
+
+    core.extension_updates.record(
+        temp.path(),
+        vec![sill_core::store::updates::Behind {
+            extension: "hacker-news".into(),
+            listing: "hacker-news".into(),
+            author: "someone".into(),
+            folder: "extensions/hacker-news".into(),
+            title: "Hacker News".into(),
+            from: "1".into(),
+            to: "2".into(),
+        }],
+        1,
+    );
+    let root = runtime
+        .block_on(search::search_commands(core, String::new()))
+        .expect("searched");
+    assert_eq!(
+        (root[0].id.as_str(), root[0].title.as_str(), root[0].subtitle.as_str()),
+        ("sill:extensions-behind", "Update 1 extension", "Hacker News")
+    );
+}
+
+/// Private mode answers how it is set; an id that is no switch answers nothing.
+#[test]
+fn system_states() {
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let core = built.core;
+    let runtime = core.threads.handle();
+    let ids = vec!["sill:private-mode".to_string(), "test:ledger".to_string()];
+
+    core.privacy.set(true);
+    assert_eq!(
+        runtime.block_on(search::system_states(core, ids.clone())),
+        Ok(vec![Some(true), None])
+    );
+    core.privacy.set(false);
+    assert_eq!(runtime.block_on(search::system_states(core, ids)), Ok(vec![Some(false), None]));
+}
+
+/// Runs `ask` with the reading `seed` puts in the cache first, again if the reading aged out first.
+fn seeded<T>(mut seed: impl FnMut(), mut ask: impl FnMut() -> Option<T>) -> T {
+    for _ in 0..5 {
+        seed();
+        if let Some(answer) = ask() {
+            return answer;
+        }
+    }
+    panic!("the seeded reading never reached the command");
+}
+
+/// The programs playing sound come out of the core's reading: all of them for nothing typed,
+/// ranked for a query.
+#[test]
+fn search_app_volume() {
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let core = built.core;
+    let runtime = core.threads.handle();
+    let session = |id: &str, name: &str| sill_core::app_volume::Session {
+        id: id.into(),
+        name: name.into(),
+        volume: 0.5,
+        muted: false,
+        path: String::new(),
+    };
+    let playing = vec![session("a", "Quillwort Radio"), session("b", "Bramble Player")];
+    let seed = || {
+        core.fresh_volume.get(|| playing.clone());
+    };
+
+    let all = seeded(seed, || {
+        let found = runtime.block_on(search::search_app_volume(core, String::new())).ok()?;
+        (found.len() == 2).then_some(found)
+    });
+    assert_eq!(
+        titles(&all),
+        vec![("audio-session:a", "Quillwort Radio"), ("audio-session:b", "Bramble Player")]
+    );
+    let one = seeded(seed, || {
+        let found = runtime.block_on(search::search_app_volume(core, "bramble".into())).ok()?;
+        (!found.is_empty()).then_some(found)
+    });
+    assert_eq!(titles(&one), vec![("audio-session:b", "Bramble Player")]);
+}
+
+/// What is running comes out of the core's reading, the processes Windows needs left out.
+#[test]
+fn search_processes() {
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let core = built.core;
+    let runtime = core.threads.handle();
+    let process = |pid: u32, name: &str| sill_core::processes::Process {
+        pid,
+        name: name.into(),
+        path: None,
+        bytes: 1,
+        visible: true,
+    };
+    let running = vec![process(41, "quillwort.exe"), process(42, "svchost.exe"), process(43, "bramble.exe")];
+    let seed = || {
+        core.fresh_processes.get(|| running.clone());
+    };
+
+    let all = seeded(seed, || {
+        let found = runtime.block_on(search::search_processes(core, String::new())).ok()?;
+        (found.len() == 2).then_some(found)
+    });
+    assert_eq!(
+        titles(&all),
+        vec![("process:41", "quillwort.exe"), ("process:43", "bramble.exe")]
+    );
+    let one = seeded(seed, || {
+        let found = runtime.block_on(search::search_processes(core, "bramble".into())).ok()?;
+        (!found.is_empty()).then_some(found)
+    });
+    assert_eq!(titles(&one), vec![("process:43", "bramble.exe")]);
+}
+
+/// The controls are read from the window in front before the summon, through the platform.
+#[test]
+fn search_controls() {
+    use sill_core::controls::{Control, Kind};
+    use sill_core::platform::WindowControls;
+
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let core = built.core;
+    let runtime = core.threads.handle();
+
+    assert_eq!(
+        runtime.block_on(search::search_controls(core, String::new())).map(|found| found.len()),
+        Err("nothing was in front when Sill opened".to_string())
+    );
+
+    let control = |name: &str, key: &str| Control {
+        window: 4242,
+        name: name.into(),
+        kind: Kind::Button,
+        key: key.into(),
+    };
+    built.platform.set_in_front(
+        4242,
+        Ok(WindowControls {
+            controls: vec![control("Save", "k1"), control("Cancel", "k2")],
+            app: "Editor".into(),
+            app_path: String::new(),
+        }),
+    );
+    let all = runtime
+        .block_on(search::search_controls(core, String::new()))
+        .expect("read");
+    assert_eq!(
+        titles(&all),
+        vec![("control:4242:k1", "Save"), ("control:4242:k2", "Cancel")]
+    );
+    assert_eq!((all[0].subtitle.as_str(), all[0].extension_title.as_str()), ("Button", "Editor"));
+    let one = runtime
+        .block_on(search::search_controls(core, "canc".into()))
+        .expect("read");
+    assert_eq!(titles(&one), vec![("control:4242:k2", "Cancel")]);
+    assert_eq!(
+        built.platform.calls(),
+        vec![PlatformCall::WindowControls(4242), PlatformCall::WindowControls(4242)]
+    );
+
+    built
+        .platform
+        .set_in_front(7, Err("that window closed while it was being read".into()));
+    assert_eq!(
+        runtime.block_on(search::search_controls(core, String::new())).map(|found| found.len()),
+        Err("that window closed while it was being read".to_string())
+    );
+}
+
+/// The desktop's windows, front first for nothing typed, ranked for a query.
+#[test]
+fn search_windows() {
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let core = built.core;
+    let runtime = core.threads.handle();
+
+    let all = runtime
+        .block_on(search::search_windows(core, String::new()))
+        .expect("read");
+    assert!(all.len() <= sill_core::registry::SEARCH_LIMIT);
+    assert!(all.iter().all(|one| one.mode == "window"), "{:?}", titles(&all));
+    assert_eq!(
+        runtime
+            .block_on(search::search_windows(core, "zq no window is called this xq".into()))
+            .map(|found| found.len()),
+        Ok(0)
+    );
+}
+
+/// Emoji are found by name and wear the tone the preferences name; offered inline, only a few.
+#[test]
+fn search_emoji() {
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let core = built.core;
+    let runtime = core.threads.handle();
+
+    let found = runtime
+        .block_on(search::search_emoji(core, "party popper".into(), None))
+        .expect("searched");
+    assert_eq!(
+        (found[0].title.as_str(), found[0].entrypoint.as_str()),
+        ("party popper", "\u{1F389}")
+    );
+    let inline = runtime
+        .block_on(search::search_emoji(core, "party popper".into(), Some(true)))
+        .expect("searched");
+    assert!(!inline.is_empty() && inline.len() <= 4, "{}", inline.len());
+
+    quiet(&built, |prefs| prefs.emoji.tone = sill_core::emoji::Tone::Dark);
+    let waving = runtime
+        .block_on(search::search_emoji(core, "waving hand".into(), None))
+        .expect("searched");
+    assert_eq!(waving[0].entrypoint, "\u{1F44B}\u{1F3FF}");
+}
+
+/// A file in an indexed folder is found by name; browsers switched off read nothing.
+#[test]
+fn search_elsewhere() {
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let core = built.core;
+    let folder = temp.path().join("papers");
+    std::fs::create_dir_all(&folder).expect("a folder");
+    let file = folder.join("quillwort-ledger.txt");
+    std::fs::write(&file, b"x").expect("a file in it");
+    let folder = folder.to_string_lossy().into_owned();
+    let file = file.to_string_lossy().into_owned();
+    quiet(&built, |prefs| {
+        prefs.files.roots.clear();
+        prefs.files.enabled = true;
+        prefs.files.only_in = vec![folder.clone()];
+        prefs.browsers.enabled = false;
+        prefs.browsers.tabs = false;
+    });
+    let runtime = core.threads.handle();
+    runtime
+        .block_on(search::index_folder(core, folder.clone(), true))
+        .expect("indexed");
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while core.catalog.indexed() == 0 {
+        assert!(std::time::Instant::now() < deadline, "the folder was never walked");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    let found = runtime
+        .block_on(search::search_elsewhere(core, "quillwort".into()))
+        .expect("searched");
+    assert_eq!(found.files.first().map(|hit| hit.path.as_str()), Some(file.as_str()));
+    assert_eq!(found.files.iter().filter(|hit| hit.path.eq_ignore_ascii_case(&file)).count(), 1);
+    assert!(found.pages.is_empty() && found.tabs.is_empty());
+}

@@ -80,6 +80,18 @@ pub struct Core {
     pub notes: crate::notes::Notes,
     /// The window pictures and file looks the switcher and the launcher have shown.
     pub previews: crate::previews::Previews,
+    /// The emoji corpus, built the first time a search reaches for it.
+    pub emoji: crate::emoji::Emoji,
+    /// Which search is the newest, so an overtaken one stops before its slow sources.
+    pub searching: crate::state::Searching,
+    /// The Recent folder's shortcuts, read at most once every few seconds.
+    pub fresh_traces: crate::state::Fresh<Arc<Vec<crate::files::Trace>>>,
+    /// Windows' time zone table, read the first time a city is asked about.
+    pub fresh_zones: crate::state::Fresh<Arc<Vec<crate::zones::Zone>>>,
+    /// The installed fonts, read the first time `font` is typed.
+    pub fresh_fonts: crate::state::Fresh<Arc<Vec<String>>>,
+    /// Which installed extensions the store has newer versions of, and what is being done about it.
+    pub extension_updates: crate::store::updates::ExtensionUpdates,
     /// Whether this is the first run here, and whether the summon key has been asked for yet.
     pub first_run: crate::FirstRun,
     /// The file index of the folders the preferences name, and where it is cached.
@@ -246,6 +258,12 @@ impl Core {
             store: crate::store::StoreState::default(),
             notes: crate::notes::Notes::default(),
             previews: crate::previews::Previews::new(),
+            emoji: crate::emoji::Emoji::default(),
+            searching: crate::state::Searching::default(),
+            fresh_traces: crate::state::Fresh::new(crate::files::RECENT_FRESH_FOR),
+            fresh_zones: crate::state::Fresh::new(crate::zones::FRESH_FOR),
+            fresh_fonts: crate::state::Fresh::new(crate::fonts::FRESH_FOR),
+            extension_updates: crate::store::updates::ExtensionUpdates::default(),
             first_run,
             catalog: crate::state::CatalogState {
                 cache: Arc::new(Some(file_index)),

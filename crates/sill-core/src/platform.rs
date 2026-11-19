@@ -187,6 +187,26 @@ pub trait Platform: Send + Sync {
         window: isize,
         fallback: (i32, i32, i32, i32),
     ) -> Result<crate::capture::Shot, String>;
+
+    /// The window Sill took the foreground from at the last summon, unless it was one of Sill's own.
+    fn window_before_summon(&self) -> Option<isize>;
+    /// The pressable controls of one window, and the program it belongs to.
+    ///
+    /// Walks another program's accessibility tree across the process
+    /// boundary and blocks while it does, so it is called off the runtime's
+    /// workers. Refused when the tree cannot be read or the window has closed.
+    fn window_controls(&self, window: isize) -> Result<WindowControls, String>;
+}
+
+/// What [`Platform::window_controls`] read of one window.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WindowControls {
+    /// In the order the window has them.
+    pub controls: Vec<crate::controls::Control>,
+    /// What a person calls the program, from its executable.
+    pub app: String,
+    /// The program's path, empty when it could not be read.
+    pub app_path: String,
 }
 
 /// Ends a [`Platform::record_microphone`] wait. Called once, from any thread.
@@ -229,6 +249,8 @@ pub enum PlatformCall {
     CaptureRegion((i32, i32, i32, i32)),
     /// One window was read, with the rectangle to fall back on.
     CaptureWindow(isize, (i32, i32, i32, i32)),
+    /// One window's controls were read.
+    WindowControls(isize),
 }
 
 /// What [`FakePlatform`]'s screen covers, and the one colour it shows everywhere.
@@ -300,6 +322,8 @@ pub struct FakePlatform {
     watchers: Mutex<Vec<(u64, Sender<bool>)>>,
     microphone: Mutex<FakeMicrophone>,
     screen: Mutex<FakeScreen>,
+    /// The window in front before the summon, and what reading its controls answers.
+    in_front: Mutex<Option<(isize, Result<WindowControls, String>)>>,
     /// Recordings in progress.
     recording: std::sync::atomic::AtomicUsize,
     events: Mutex<Option<Receiver<PlatformEvent>>>,
@@ -320,6 +344,7 @@ impl Default for FakePlatform {
             watchers: Mutex::new(Vec::new()),
             microphone: Mutex::new(FakeMicrophone::default()),
             screen: Mutex::new(FakeScreen::default()),
+            in_front: Mutex::new(None),
             recording: std::sync::atomic::AtomicUsize::new(0),
             events: Mutex::new(Some(events)),
             raise,
@@ -399,6 +424,11 @@ impl FakePlatform {
     /// Sets what the screen covers and the colour every picture of it holds.
     pub fn set_screen(&self, screen: FakeScreen) {
         *self.screen.lock().unwrap_or_else(|p| p.into_inner()) = screen;
+    }
+
+    /// Sets the window that was in front before the summon and what reading its controls answers.
+    pub fn set_in_front(&self, window: isize, controls: Result<WindowControls, String>) {
+        *self.in_front.lock().unwrap_or_else(|p| p.into_inner()) = Some((window, controls));
     }
 
     /// A picture of `width` by `height` in the screen's colour; none for an empty rectangle.
@@ -672,5 +702,21 @@ impl Platform for FakePlatform {
     ) -> Result<crate::capture::Shot, String> {
         self.record(PlatformCall::CaptureWindow(window, fallback));
         self.picture(fallback.2, fallback.3)
+    }
+
+    fn window_before_summon(&self) -> Option<isize> {
+        self.in_front
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .map(|(window, _)| *window)
+    }
+
+    fn window_controls(&self, window: isize) -> Result<WindowControls, String> {
+        self.record(PlatformCall::WindowControls(window));
+        match &*self.in_front.lock().unwrap_or_else(|p| p.into_inner()) {
+            Some((front, read)) if *front == window => read.clone(),
+            _ => Err("that window closed while it was being read".to_string()),
+        }
     }
 }

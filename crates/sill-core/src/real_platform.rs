@@ -324,4 +324,20 @@ impl Platform for RealPlatform {
     ) -> Result<crate::capture::Shot, String> {
         crate::capture::window(allowed, window, fallback)
     }
+
+    fn window_before_summon(&self) -> Option<isize> {
+        crate::summon::previous_foreground()
+    }
+
+    fn window_controls(&self, window: isize) -> Result<crate::platform::WindowControls, String> {
+        let controls = crate::controls::read(window)?;
+        let Some(about) = crate::windowing::find(window) else {
+            return Err("that window closed while it was being read".to_string());
+        };
+        Ok(crate::platform::WindowControls {
+            controls,
+            app: about.app,
+            app_path: about.app_path,
+        })
+    }
 }

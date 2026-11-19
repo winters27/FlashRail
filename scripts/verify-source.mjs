@@ -2601,15 +2601,31 @@ for (const file of walked(CORE_SRC)) {
    * launcher's own field to name a window it is sitting on top of. Taking one
    * would compile and would look right.
    */
-  const boundary = door.lastIndexOf("#[tauri::command]", door.indexOf("search_controls"));
-  const command = door.slice(boundary, door.indexOf("controls::read", boundary));
+  const boundary = door.indexOf("pub async fn search_controls(");
+  const command =
+    boundary < 0 ? "" : door.slice(boundary, door.indexOf("window_controls(", boundary));
 
-  if (!command.includes("previous_foreground()")) {
+  if (!command.includes("window_before_summon()")) {
     fail(
       DOOR,
       lineOf(door, door.indexOf("search_controls")),
       "the control search names its own window instead of reading whichever " +
         "one the launcher took the foreground from",
+    );
+  }
+
+  // And the platform's answer to that is the window the summon remembered.
+  const REAL = pin("crates/sill-core/src/real_platform.rs");
+  const real = readFileSync(REAL, "utf8");
+  const before = real.indexOf("fn window_before_summon(");
+  const remembered = before < 0 ? "" : real.slice(before, real.indexOf("\n    }", before));
+
+  if (!remembered.includes("summon::previous_foreground()")) {
+    fail(
+      REAL,
+      before < 0 ? null : lineOf(real, before),
+      "the window before the summon is not the one the summon remembered, so the " +
+        "control search reads some other window",
     );
   }
 }
@@ -3488,7 +3504,7 @@ for (const file of walked(CORE_SRC)) {
 
   if (PINNED.has(SEARCH)) {
     const text = readFileSync(SEARCH, "utf8");
-    const at = text.indexOf("pub(crate) async fn search_commands(");
+    const at = text.indexOf("pub async fn search_commands(");
 
     if (at < 0) {
       fail(SEARCH, null, "search_commands is gone, and it is what a keystroke asks");
@@ -5673,7 +5689,7 @@ if (tracked.status !== 0) {
  * went.
  */
 {
-  const PINS_EXPECTED = 40;
+  const PINS_EXPECTED = 41;
   const RETIRED = [
     "the cold-start rule: its anchors were in the Tauri app's run(), which left with the move; " +
       "it comes back over sill_native::run()",

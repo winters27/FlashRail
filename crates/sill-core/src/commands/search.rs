@@ -1,8 +1,6 @@
 //! Searching, and opening what was found.
 
-use tauri::{AppHandle, Manager, State};
-
-use crate::state::{now_seconds, CatalogState, PrefsState, RegistryState};
+use crate::state::{now_seconds, CatalogState};
 use crate::{browsers, calculator, catalog, files, registry, windowing};
 
 /// What the row offering a conversation back says underneath the question.
@@ -36,16 +34,11 @@ fn said_about(offer: &crate::ai::chat::Offer) -> String {
 const RECENT_ROWS: usize = 5;
 
 /// The root list, or what matches a query.
-#[tauri::command]
-pub(crate) async fn search_commands(
-    app: AppHandle,
-    state: State<'_, RegistryState>,
-    prefs: State<'_, PrefsState>,
-    emoji: State<'_, crate::emoji::Emoji>,
-    timings: State<'_, crate::timing::Timings>,
+pub async fn search_commands(
+    core: &'static crate::core::Core,
     query: String,
 ) -> Result<Vec<registry::SearchResult>, String> {
-    let _timing = timings.inner().timing("commands");
+    let _timing = core.timings.timing("commands");
 
     // `tag:work` is taken out of the query before ranking and applied after
     // it: the words that are left match as they always did, and only the rows
@@ -54,7 +47,7 @@ pub(crate) async fn search_commands(
     let (query, tag) = registry::tag_operator(&query);
 
     let (excluded, hidden, pinned, tone, notes_on) = {
-        let prefs = prefs.inner.lock().await;
+        let prefs = core.prefs.inner.lock().await;
         (
             prefs.sources.excluded.clone(),
             prefs.sources.hidden.clone(),
@@ -68,8 +61,8 @@ pub(crate) async fn search_commands(
     };
     // A snapshot rather than a lock: ranking reads it from beginning to end
     // and nothing else should wait for that.
-    let index = state.index();
-    let ranking = state.ranking();
+    let index = core.registry.index();
+    let ranking = core.registry.ranking();
 
     /*
      * The conversation you left, for as long as it is worth offering.
@@ -79,7 +72,7 @@ pub(crate) async fn search_commands(
      * outlive the search below, which borrows it, which is why it is a
      * binding rather than an expression inside the chain.
      */
-    let offered = crate::core::of(&app)
+    let offered = core
         .chat
         .offer(now_seconds())
         .map(|offer| registry::conversation_record(&offer.id, &offer.title, &said_about(&offer)));
@@ -105,7 +98,7 @@ pub(crate) async fn search_commands(
     let windows = if query.trim().is_empty() {
         Vec::new()
     } else {
-        windowing::recent_records(crate::core::of(&app))
+        windowing::recent_records(core)
     };
 
     // Chained, not collected: both sides are borrowed and nothing is copied.
@@ -141,7 +134,7 @@ pub(crate) async fn search_commands(
      * many.
      */
     if results.iter().any(|hit| hit.command.mode == "system") {
-        let live = crate::system::live(&crate::core::of(&app).fresh_live);
+        let live = crate::system::live(&core.fresh_live);
 
         for hit in results.iter_mut() {
             if hit.command.mode == "system" {
@@ -165,7 +158,7 @@ pub(crate) async fn search_commands(
      */
     let private_row = registry::builtin_id(registry::PRIVATE_MODE);
     if results.iter().any(|hit| hit.command.id == private_row) {
-        let paused = crate::core::of(&app).privacy.paused();
+        let paused = core.privacy.paused();
 
         for hit in results.iter_mut() {
             if hit.command.id == private_row {
@@ -188,7 +181,7 @@ pub(crate) async fn search_commands(
      * rule lived in TypeScript and the list was rebuilt twice for one
      * keystroke.
      */
-    let inline = inline_emoji(&query, &index, &ranking, &emoji, tone);
+    let inline = inline_emoji(&query, &index, &ranking, &core.emoji, tone);
     splice_suggestions(&mut results, inline);
 
     /*
@@ -213,9 +206,7 @@ pub(crate) async fn search_commands(
      * for an empty list. A machine with no media session gets no row rather
      * than an empty one.
      */
-    let playing = crate::media::matched(&query, || {
-        crate::media::now(&crate::core::of(&app).fresh_media)
-    });
+    let playing = crate::media::matched(&query, || crate::media::now(&core.fresh_media));
 
     splice_suggestions(
         &mut results,
@@ -242,9 +233,7 @@ pub(crate) async fn search_commands(
      * Terminal, and a row that stole Enter from it would be the launcher
      * arguing with them.
      */
-    let profiles = crate::terminals::matched(&query, || {
-        crate::terminals::now(crate::core::of(&app))
-    });
+    let profiles = crate::terminals::matched(&query, || crate::terminals::now(core));
 
     splice_suggestions(
         &mut results,
@@ -276,9 +265,7 @@ pub(crate) async fn search_commands(
      */
     let opened = crate::jumplists::matched(
         &query,
-        || {
-            crate::jumplists::now(&crate::core::of(&app).fresh_jumplists)
-        },
+        || crate::jumplists::now(&core.fresh_jumplists),
         |path| std::fs::metadata(path).ok().map(|found| found.is_dir()),
     );
 
@@ -308,10 +295,7 @@ pub(crate) async fn search_commands(
      * makes something new sitting under the cursor is the wrong default for a
      * key pressed without looking.
      */
-    let notes = crate::notes::matched(&query, notes_on, || {
-        let core = crate::core::of(&app);
-        core.notes.all(core)
-    });
+    let notes = crate::notes::matched(&query, notes_on, || core.notes.all(core));
 
     if let Some(asked) = notes {
         let mut rows: Vec<registry::RankedCommand> =
@@ -338,7 +322,7 @@ pub(crate) async fn search_commands(
      * once an hour.
      */
     let clocks = crate::zones::matched(&query, || {
-        app.state::<crate::state::Fresh<std::sync::Arc<Vec<crate::zones::Zone>>>>()
+        core.fresh_zones
             .get(|| std::sync::Arc::new(crate::zones::all()))
     });
 
@@ -355,7 +339,7 @@ pub(crate) async fn search_commands(
      * that is not the word enumerates a font.
      */
     let faces = crate::fonts::matched(&query, || {
-        app.state::<crate::state::Fresh<std::sync::Arc<Vec<String>>>>()
+        core.fresh_fonts
             .get(|| std::sync::Arc::new(crate::fonts::installed()))
     });
 
@@ -389,7 +373,6 @@ pub(crate) async fn search_commands(
     }
 
     let past = crate::sums::matched(&query, || {
-        let core = crate::core::of(&app);
         core.sums.recall(&crate::sums::path(&crate::state::data_dir(core)))
     });
 
@@ -522,9 +505,9 @@ pub(crate) async fn search_commands(
             }
         }
 
-        let standing = app
-            .state::<crate::store::updates::ExtensionUpdates>()
-            .read(&crate::state::data_dir(crate::core::of(&app)));
+        let standing = core
+            .extension_updates
+            .read(&crate::state::data_dir(core));
 
         if !standing.behind.is_empty() {
             let titles: Vec<String> = standing
@@ -578,14 +561,12 @@ pub(crate) async fn search_commands(
 ///
 /// Ids that are not switches answer `null`, which is the same answer they give
 /// everywhere else: this is not a thing that is on or off.
-#[tauri::command]
-pub(crate) async fn system_states(
-    app: AppHandle,
-    state: State<'_, RegistryState>,
+pub async fn system_states(
+    core: &'static crate::core::Core,
     ids: Vec<String>,
 ) -> Result<Vec<Option<bool>>, String> {
-    let index = state.index();
-    let live = crate::system::live(&crate::core::of(&app).fresh_live);
+    let index = core.registry.index();
+    let live = crate::system::live(&core.fresh_live);
 
     let states = crate::system::states_for(
         index
@@ -606,7 +587,7 @@ pub(crate) async fn system_states(
      * pressed is a switch that looks broken.
      */
     let private = registry::builtin_id(registry::PRIVATE_MODE);
-    let paused = crate::core::of(&app).privacy.paused();
+    let paused = core.privacy.paused();
 
     Ok(states
         .into_iter()
@@ -763,19 +744,15 @@ pub fn timings(core: &'static crate::core::Core) -> crate::timing::Report {
 /// Enumerating costs about three milliseconds, and the root list runs on every
 /// keystroke whether or not anything about sound was typed. It sits behind its
 /// own row instead, so it costs nothing until somebody wants it.
-#[tauri::command]
-pub(crate) async fn search_app_volume(
-    app: AppHandle,
-    state: State<'_, RegistryState>,
-    timings: State<'_, crate::timing::Timings>,
+pub async fn search_app_volume(
+    core: &'static crate::core::Core,
     query: String,
 ) -> Result<Vec<registry::SearchResult>, String> {
-    let _timing = timings.inner().timing("app volume");
+    let _timing = core.timings.timing("app volume");
 
     // Blocking: a COM apartment and an enumeration of the audio engine. The
-    // core goes in rather than a `State` borrowed, because the reading
-    // happens on a thread that outlives this call.
-    let core = crate::core::of(&app);
+    // core goes in rather than a borrow, because the reading happens on a
+    // thread that outlives this call.
     let sessions = tokio::task::spawn_blocking(move || crate::app_volume::sessions(&core.fresh_volume))
     .await
     .unwrap_or_default();
@@ -797,7 +774,7 @@ pub(crate) async fn search_app_volume(
             .collect());
     }
 
-    let ranking = state.ranking();
+    let ranking = core.registry.ranking();
 
     let results = registry::search_excluding(
         records.iter(),
@@ -839,19 +816,15 @@ pub(crate) async fn search_app_volume(
 /// The refusing is the action's, not this list's. Nothing here is a gate: a
 /// hotkey, a workflow and the model all reach the same action without passing
 /// through a search, so the check that matters is the one at the other end.
-#[tauri::command]
-pub(crate) async fn search_processes(
-    app: AppHandle,
-    state: State<'_, RegistryState>,
-    timings: State<'_, crate::timing::Timings>,
+pub async fn search_processes(
+    core: &'static crate::core::Core,
     query: String,
 ) -> Result<Vec<registry::SearchResult>, String> {
-    let _timing = timings.inner().timing("processes");
+    let _timing = core.timings.timing("processes");
 
-    // Blocking: an enumeration of every process on the machine. The handle is
-    // cloned in rather than a `State` borrowed, because the reading happens on
-    // a thread that outlives this call.
-    let core = crate::core::of(&app);
+    // Blocking: an enumeration of every process on the machine. The core goes
+    // in rather than a borrow, because the reading happens on a thread that
+    // outlives this call.
     let running = tokio::task::spawn_blocking(move || crate::processes::listed(&core.fresh_processes))
     .await
     .unwrap_or_default();
@@ -871,7 +844,7 @@ pub(crate) async fn search_processes(
             .collect());
     }
 
-    let ranking = state.ranking();
+    let ranking = core.registry.ranking();
 
     let results = registry::search_excluding(
         records.iter(),
@@ -913,42 +886,30 @@ pub(crate) async fn search_processes(
 ///
 /// The refusing is `controls::read`'s, not this list's: a hotkey and the
 /// action registry reach the same code without passing through a search.
-#[tauri::command]
-pub(crate) async fn search_controls(
-    state: State<'_, RegistryState>,
-    timings: State<'_, crate::timing::Timings>,
+pub async fn search_controls(
+    core: &'static crate::core::Core,
     query: String,
 ) -> Result<Vec<registry::SearchResult>, String> {
-    let _timing = timings.inner().timing("controls");
+    let _timing = core.timings.timing("controls");
 
-    let Some(window) = crate::summon::previous_foreground() else {
+    let Some(window) = core.platform.window_before_summon() else {
         return Err("nothing was in front when Sill opened".to_string());
     };
 
     // Cross-process COM calls that block, so never on an async worker. The
     // same rule the tab read follows and for the same reason.
-    let (controls, about) = tokio::task::spawn_blocking(move || {
-        (
-            crate::controls::read(window),
-            crate::windowing::find(window),
-        )
-    })
-    .await
-    .map_err(|err| format!("reading that window failed: {err}"))?;
+    let read = tokio::task::spawn_blocking(move || core.platform.window_controls(window))
+        .await
+        .map_err(|err| format!("reading that window failed: {err}"))??;
 
-    let controls = controls?;
-
-    let Some(about) = about else {
-        return Err("that window closed while it was being read".to_string());
-    };
-
-    let records: Vec<registry::CommandRecord> = controls
+    let records: Vec<registry::CommandRecord> = read
+        .controls
         .iter()
         .map(|control| {
             registry::control_record(
                 control,
-                &about.app,
-                (!about.app_path.is_empty()).then_some(about.app_path.as_str()),
+                &read.app,
+                (!read.app_path.is_empty()).then_some(read.app_path.as_str()),
             )
         })
         .collect();
@@ -963,7 +924,7 @@ pub(crate) async fn search_controls(
             .collect());
     }
 
-    let ranking = state.ranking();
+    let ranking = core.registry.ranking();
 
     let results = registry::search_excluding(
         records.iter(),
@@ -996,13 +957,11 @@ pub(crate) async fn search_controls(
 /// Ranked by the same function as everything else. A window is a
 /// `CommandRecord` for exactly as long as the ranking takes, so "chrome"
 /// finds Chrome windows by the same rules that make it find Chrome.
-#[tauri::command]
-pub(crate) async fn search_windows(
-    state: State<'_, RegistryState>,
-    timings: State<'_, crate::timing::Timings>,
+pub async fn search_windows(
+    core: &'static crate::core::Core,
     query: String,
 ) -> Result<Vec<registry::SearchResult>, String> {
-    let _timing = timings.inner().timing("windows");
+    let _timing = core.timings.timing("windows");
 
     // Blocking: enumeration is synchronous Win32 and touches every top-level
     // window on the desktop.
@@ -1026,7 +985,7 @@ pub(crate) async fn search_windows(
             .collect());
     }
 
-    let ranking = state.ranking();
+    let ranking = core.registry.ranking();
 
     // No exclusion terms. Those hide things from the index, and a window that
     // is open is a fact rather than a preference: hiding it would mean the
@@ -1054,12 +1013,8 @@ pub(crate) async fn search_windows(
 /// entries would nearly quadruple a fifteen-hundred-entry index that is ranked
 /// on every keystroke, so that typing "smile" could find an emoji as well as
 /// an application. Behind its own command, they cost nothing until asked for.
-#[tauri::command]
-pub(crate) async fn search_emoji(
-    state: State<'_, RegistryState>,
-    prefs: State<'_, PrefsState>,
-    emoji: State<'_, crate::emoji::Emoji>,
-    timings: State<'_, crate::timing::Timings>,
+pub async fn search_emoji(
+    core: &'static crate::core::Core,
     query: String,
     // Whether these are being offered beside results that were asked for.
     //
@@ -1071,16 +1026,16 @@ pub(crate) async fn search_emoji(
     // The picker itself passes nothing, because there the emoji ARE the list.
     inline: Option<bool>,
 ) -> Result<Vec<registry::SearchResult>, String> {
-    let _timing = timings.inner().timing("emoji");
+    let _timing = core.timings.timing("emoji");
 
-    let tone = prefs.inner.lock().await.emoji.tone;
+    let tone = core.prefs.inner.lock().await.emoji.tone;
 
     // The same corpus the inline search uses, so the picker does not build a
     // second copy of two thousand records every time it is opened.
-    let records = emoji.records(tone);
+    let records = core.emoji.records(tone);
 
-    let index = state.index();
-    let ranking = state.ranking();
+    let index = core.registry.index();
+    let ranking = core.registry.ranking();
 
     // An empty query lists them in their own order, which is by group and then
     // by how Unicode arranged them: smileys, people, animals, food. Ranking
@@ -1319,11 +1274,11 @@ async fn matching_pages(
 /// moment before asking for.
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Elsewhere {
-    files: Vec<files::FileHit>,
-    pages: Vec<browsers::Hit>,
+pub struct Elsewhere {
+    pub files: Vec<files::FileHit>,
+    pub pages: Vec<browsers::Hit>,
     /// Tabs the running browsers have open right now.
-    tabs: Vec<TabRow>,
+    pub tabs: Vec<TabRow>,
 }
 
 /// One open tab, as a row.
@@ -1336,7 +1291,7 @@ pub(crate) struct Elsewhere {
 /// writer, and `Where`'s own reader takes it back.
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct TabRow {
+pub struct TabRow {
     /// Stable while the tab lives, which is as long as the row is worth
     /// anything: the window it is in and the browser's own name for it.
     id: String,
@@ -1443,27 +1398,22 @@ async fn matching_tabs(
 /// Still separate from `search_commands`, and deliberately: one spawns a
 /// process and the other copies a browser's history, so the window shows what
 /// the index knows first and lets these arrive after.
-#[tauri::command]
-pub(crate) async fn search_elsewhere(
-    app: AppHandle,
-    state: State<'_, PrefsState>,
-    catalog: State<'_, CatalogState>,
-    searching: State<'_, crate::state::Searching>,
-    timings: State<'_, crate::timing::Timings>,
-    recent: State<'_, crate::state::Fresh<std::sync::Arc<Vec<files::Trace>>>>,
+pub async fn search_elsewhere(
+    core: &'static crate::core::Core,
     query: String,
 ) -> Result<Elsewhere, String> {
+    let searching = &core.searching;
     let token = searching.begin();
 
     let (files_settings, browser_settings) = {
-        let prefs = state.inner.lock().await;
+        let prefs = core.prefs.inner.lock().await;
         (prefs.files.clone(), prefs.browsers.clone())
     };
 
-    let scratch = crate::state::data_dir(crate::core::of(&app)).join("browser-copies");
+    let scratch = crate::state::data_dir(core).join("browser-copies");
     // Cloned out of the guard so the snapshot can be handed to a task that
     // outlives this borrow.
-    let catalog = std::sync::Arc::clone(&catalog.inner.load_full());
+    let catalog = std::sync::Arc::clone(&core.catalog.inner.load_full());
 
     /*
      * The Recent folder, read at most once every few seconds.
@@ -1475,7 +1425,7 @@ pub(crate) async fn search_elsewhere(
      * keystroke, and the `Arc` is what makes taking it out of the cache a
      * pointer rather than three hundred strings.
      */
-    let traces = recent.get(|| {
+    let traces = core.fresh_traces.get(|| {
         std::sync::Arc::new(match files::recent_folder() {
             Some(folder) => files::traces(&folder, files::RECENT_MOST),
             None => Vec::new(),
@@ -1488,23 +1438,22 @@ pub(crate) async fn search_elsewhere(
     // Timed one at a time rather than as a pair, which is the whole reason
     // they are separately named here: they run at the same time, so a total
     // for both would be whichever of them is slower and would never say which.
-    let clock = timings.inner();
+    let clock = &core.timings;
     // The same settings answer two questions here, so each half takes its own
     // copy rather than one borrowing while the other moves.
     let tab_settings = browser_settings.clone();
     let (files, pages, tabs) = tokio::join!(
         async {
             let _timing = clock.timing("files");
-            let core = crate::core::of(&app);
-            matching_files(core, &query, files_settings, catalog, traces, &searching, token).await
+            matching_files(core, &query, files_settings, catalog, traces, searching, token).await
         },
         async {
             let _timing = clock.timing("browser pages");
-            matching_pages(&query, browser_settings, scratch, &searching, token).await
+            matching_pages(&query, browser_settings, scratch, searching, token).await
         },
         async {
             let _timing = clock.timing("browser tabs");
-            matching_tabs(&query, tab_settings, &searching, token).await
+            matching_tabs(&query, tab_settings, searching, token).await
         },
     );
 
