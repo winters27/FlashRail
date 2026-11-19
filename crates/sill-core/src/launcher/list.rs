@@ -169,6 +169,13 @@ pub fn wheeled(lines: &[Line], scroll_top: f32, delta: f32, viewport: f32) -> f3
     (scroll_top + delta).clamp(0.0, (content - viewport).max(0.0))
 }
 
+/// Whether some of the list runs on below what is in view at `scroll_top`, under the footer:
+/// the list then fades into it.
+pub fn runs_under(lines: &[Line], scroll_top: f32, viewport: f32) -> bool {
+    let (_, content) = tops(lines);
+    viewport > 0.0 && content - INSET > scroll_top + viewport + 0.5
+}
+
 /// The lines at least partly in view at `scroll_top`, as a range of indices into `lines`.
 pub fn visible(lines: &[Line], scroll_top: f32, viewport: f32) -> std::ops::Range<usize> {
     let (tops, _) = tops(lines);
@@ -318,6 +325,21 @@ mod tests {
         assert_eq!(wheeled(&flat(30), 0.0, -50.0, 408.0), 0.0);
         assert_eq!(wheeled(&flat(30), 700.0, 500.0, 408.0), 800.0);
         assert_eq!(wheeled(&flat(3), 0.0, 100.0, 408.0), 0.0);
+    }
+
+    #[test]
+    fn the_list_runs_under_the_footer_only_while_lines_are_hidden_below() {
+        assert!(runs_under(&flat(30), 0.0, 408.0));
+        assert!(runs_under(&flat(30), 790.0, 408.0));
+        assert!(
+            !runs_under(&flat(30), 800.0, 408.0),
+            "scrolled to the end, the last row sits clear of the footer"
+        );
+        assert!(
+            !runs_under(&flat(3), 0.0, 408.0),
+            "a short list ends in view"
+        );
+        assert!(!runs_under(&flat(30), 0.0, 0.0), "a list not drawn yet");
     }
 
     #[test]

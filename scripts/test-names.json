@@ -4349,6 +4349,7 @@
         "launcher::list::tests::only_the_lines_in_view_are_drawn",
         "launcher::list::tests::sections_step_through_the_drawn_order_and_stop_at_the_ends",
         "launcher::list::tests::the_first_row_goes_all_the_way_to_the_top_and_the_last_to_the_end",
+        "launcher::list::tests::the_list_runs_under_the_footer_only_while_lines_are_hidden_below",
         "launcher::list::tests::the_wheel_stays_within_the_content",
         "launcher::list::tests::two_kinds_get_a_heading_each_ordered_by_their_best_member",
         "launcher::marks::tests::a_glyph_is_a_character_or_two_and_never_a_name",
@@ -4356,6 +4357,7 @@
         "launcher::marks::tests::an_action_icon_name_is_drawn_as_its_outline",
         "launcher::marks::tests::every_mark_with_a_hue_has_a_drawing_and_every_hue_is_one_of_the_fourteen",
         "launcher::marks::tests::the_icon_slot_takes_the_first_choice_that_fits",
+        "launcher::marks::tests::the_inked_mark_is_all_ink_with_its_dark_box_gone_and_its_metal_kept",
         "launcher::panel::tests::a_row_is_asked_for_once_by_its_mode_id_and_alias",
         "launcher::panel::tests::a_shortcut_wants_exactly_its_modifiers",
         "launcher::panel::tests::the_filter_matches_titles_ignoring_case",
@@ -6354,6 +6356,8 @@
         "ui::guard::tests::with_no_path_installed_a_panic_goes_on_and_the_depth_is_put_back",
         "ui::subclass::tests::active_and_click_active_are_not",
         "ui::subclass::tests::inactive_is_a_deactivation_whatever_the_high_word",
+        "ui::theme::tests::the_dark_theme_keeps_v048s_secondary_text_and_match_colour",
+        "ui::theme::tests::the_light_themes_secondary_text_and_matches_read_on_a_row_and_a_selected_row",
         "ui::tray_menu::tests::a_point_survives_the_message",
         "ui::tray_menu::tests::open_summons_and_quit_quits"
       ]

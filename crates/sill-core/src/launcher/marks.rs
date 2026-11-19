@@ -295,9 +295,106 @@ pub fn png_of(data_uri: &str) -> Option<Vec<u8>> {
         .ok()
 }
 
+/// The lightness at or under which Sill's mark is left clear when it is inked, and the
+/// lightness at or over which it is ink in full: the dark backing drops away, the metal's
+/// mid-tones shade between.
+pub const INK_CLEAR: f32 = 0.22;
+pub const INK_FULL: f32 = 0.75;
+
+/// Sill's mark redrawn in one ink, for the light theme: how light each pixel of the metal is
+/// becomes how much of `ink` covers it, so the S and its frame draw in the ink and the dark box
+/// behind them is gone. `None` for bytes that are not a PNG with a colour or grey channel.
+pub fn inked_mark(png_bytes: &[u8], ink: [u8; 3]) -> Option<Vec<u8>> {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(png_bytes));
+    decoder.set_transformations(
+        png::Transformations::normalize_to_color8() | png::Transformations::ALPHA,
+    );
+    let mut reader = decoder.read_info().ok()?;
+    let mut pixels = vec![0; reader.output_buffer_size()?];
+    let frame = reader.next_frame(&mut pixels).ok()?;
+    let channels = match frame.color_type {
+        png::ColorType::Rgba => 4,
+        png::ColorType::GrayscaleAlpha => 2,
+        _ => return None,
+    };
+    let mut inked = Vec::with_capacity(frame.width as usize * frame.height as usize * 4);
+    for pixel in pixels[..frame.buffer_size()].chunks_exact(channels) {
+        let (lightness, alpha) = if channels == 4 {
+            let [r, g, b] = [pixel[0], pixel[1], pixel[2]].map(f32::from);
+            ((0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0, pixel[3])
+        } else {
+            (f32::from(pixel[0]) / 255.0, pixel[1])
+        };
+        let cover = ((lightness - INK_CLEAR) / (INK_FULL - INK_CLEAR)).clamp(0.0, 1.0);
+        inked.extend_from_slice(&[
+            ink[0],
+            ink[1],
+            ink[2],
+            (f32::from(alpha) * cover).round() as u8,
+        ]);
+    }
+    let mut out = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut out, frame.width, frame.height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().ok()?;
+        writer.write_image_data(&inked).ok()?;
+    }
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Sill's mark, as the launcher draws it.
+    const SILL_MARK: &[u8] = include_bytes!("../../../../static/sill.png");
+
+    /// Every pixel of a PNG as RGBA.
+    fn rgba(bytes: &[u8]) -> Vec<[u8; 4]> {
+        let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+        decoder.set_transformations(
+            png::Transformations::normalize_to_color8() | png::Transformations::ALPHA,
+        );
+        let mut reader = decoder.read_info().expect("a PNG");
+        let mut pixels = vec![0; reader.output_buffer_size().expect("a size")];
+        let frame = reader.next_frame(&mut pixels).expect("a frame");
+        assert_eq!(frame.color_type, png::ColorType::Rgba);
+        pixels[..frame.buffer_size()]
+            .chunks_exact(4)
+            .map(|pixel| [pixel[0], pixel[1], pixel[2], pixel[3]])
+            .collect()
+    }
+
+    #[test]
+    fn the_inked_mark_is_all_ink_with_its_dark_box_gone_and_its_metal_kept() {
+        let before = rgba(SILL_MARK);
+        let after = rgba(&inked_mark(SILL_MARK, [20, 21, 22]).expect("the mark inks"));
+        assert_eq!(before.len(), after.len());
+        let mut dark = 0;
+        let mut bright = 0;
+        for (was, now) in before.iter().zip(&after) {
+            assert_eq!(&now[..3], &[20, 21, 22], "every pixel is the ink");
+            let lightness =
+                (0.2126 * was[0] as f32 + 0.7152 * was[1] as f32 + 0.0722 * was[2] as f32) / 255.0;
+            if was[3] == 255 && lightness < 0.15 {
+                dark += 1;
+                assert_eq!(now[3], 0, "the opaque dark box is left clear");
+            }
+            if was[3] == 255 && lightness > 0.8 {
+                bright += 1;
+                assert_eq!(now[3], 255, "the bright metal is ink in full");
+            }
+            assert!(
+                now[3] <= was[3],
+                "nothing is drawn where the mark was clear"
+            );
+        }
+        assert!(dark > 5_000, "{dark} pixels of the box were read");
+        assert!(bright > 2_000, "{bright} pixels of the metal were read");
+        assert_eq!(inked_mark(b"not a png", [0, 0, 0]), None);
+    }
 
     #[test]
     fn every_mark_with_a_hue_has_a_drawing_and_every_hue_is_one_of_the_fourteen() {

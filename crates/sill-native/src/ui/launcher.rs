@@ -131,6 +131,22 @@ pub const EMPTY_HINT_WIDTH: f32 = 300.0;
 
 /// Sill's mark, as the menu button and the empty list draw it.
 const SILL_MARK: &[u8] = include_bytes!("../../../../static/sill.png");
+/// How far the list fades into the footer while rows run on under it: the room the list keeps
+/// below a row brought into view, so the selected row is never faded.
+pub const FADE: f32 = list::EDGE_GAP + list::INSET;
+
+/// Sill's mark for the theme: as made on a dark one, in the light theme's own ink on the light.
+fn mark_for(light: bool) -> Arc<gpui_kit::Image> {
+    let bytes = if light {
+        sill_core::launcher::marks::inked_mark(SILL_MARK, [0, 0, 0])
+    } else {
+        None
+    };
+    Arc::new(gpui_kit::Image::from_bytes(
+        gpui_kit::ImageFormat::Png,
+        bytes.unwrap_or_else(|| SILL_MARK.to_vec()),
+    ))
+}
 /// The words when nothing was found.
 pub const EMPTY_HEADLINE_SIZE: f32 = 13.0;
 pub const EMPTY_GAP: f32 = 8.0;
@@ -311,10 +327,7 @@ impl LauncherView {
             status: String::new(),
             menu: None,
             building: false,
-            mark: Arc::new(gpui_kit::Image::from_bytes(
-                gpui_kit::ImageFormat::Png,
-                SILL_MARK.to_vec(),
-            )),
+            mark: mark_for(colours.light),
             menu_drawings: footer::menu_drawings(),
             actions: Vec::new(),
             asked: String::new(),
@@ -592,6 +605,9 @@ impl LauncherView {
     }
 
     pub fn set_colours(&mut self, colours: RowColours, cx: &mut Context<Self>) {
+        if colours.light != self.colours.light {
+            self.mark = mark_for(colours.light);
+        }
         self.colours = colours;
         cx.notify();
     }
@@ -1539,6 +1555,24 @@ impl LauncherView {
                     .right(px(right))
                     .h(px(tall))
                     .child(line)
+                    .into_any_element(),
+            );
+        }
+        // Rows running on under the footer fade into it, the scrollbar's track left clear.
+        if list::runs_under(&self.lines, self.scroll_top, self.viewport) {
+            let clear = self.colours.fill.opacity(0.0);
+            drawn.push(
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .left_0()
+                    .right(px(SCROLLBAR))
+                    .h(px(FADE))
+                    .bg(gpui_kit::linear_gradient(
+                        180.,
+                        gpui_kit::linear_color_stop(clear, 0.),
+                        gpui_kit::linear_color_stop(self.colours.fill, 1.),
+                    ))
                     .into_any_element(),
             );
         }

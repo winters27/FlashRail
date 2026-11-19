@@ -9,8 +9,10 @@
 //! The colours are the ones v0.4.8's stylesheet gives frost, which every dark
 //! theme shares but for its accent and surface, and frost-light, its one light
 //! theme. The other dark themes' accents and surfaces are not carried yet, so
-//! they draw frost's. The one deliberate change from v0.4.8 is the field's
-//! prompt, raised to about 4.5:1 against the window's surface on both themes.
+//! they draw frost's. The changes from v0.4.8: the field's prompt, raised to
+//! about 4.5:1 against the window's surface on both themes; and on the light
+//! theme, the secondary text raised to at least 4.5:1 and the matched letters
+//! drawn in the accent's deepest step, at least 3:1 on a row and a selected row.
 
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::{hsla, App, Hsla};
@@ -34,12 +36,22 @@ pub fn text(light: bool) -> Hsla {
 
 /// Secondary text: a lettered tile's letter.
 pub fn text_secondary(light: bool) -> Hsla {
-    ink(light, 0.62)
+    ink(light, if light { 0.72 } else { 0.62 })
 }
 
-/// The muted text a lead glyph, a row's source and its kind are drawn in.
+/// The muted text a lead glyph, a heading, a row's source and its kind are drawn in.
 pub fn text_muted(light: bool) -> Hsla {
-    ink(light, 0.5)
+    ink(light, if light { 0.62 } else { 0.5 })
+}
+
+/// The letters of a title the query matched: the accent, and on the light theme its deepest
+/// step, which reads against a row and a selected row.
+pub fn matched(light: bool) -> Hsla {
+    if light {
+        accent_bright(light)
+    } else {
+        accent(light, 1.0)
+    }
 }
 
 /// The field's prompt: about 4.5:1 against the window's surface, measured on
@@ -94,7 +106,7 @@ pub fn row_colours(theme: sill_core::preferences::Theme) -> RowColours {
         lead: text_muted(light),
         hairline: hairline(light),
         selected: accent(light, 0.16),
-        matched: accent(light, 1.0),
+        matched: matched(light),
         meta: text_muted(light),
         tile: tile_fill(light),
         tile_text: text_secondary(light),
@@ -186,4 +198,69 @@ pub fn apply(theme: sill_core::preferences::Theme, satoshi: bool, cx: &mut App) 
         current.colors.accent = accent(light, 1.0);
         current.tokens.background = gpui_kit::transparent_black().into();
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sill_core::preferences::Theme;
+
+    /// `over` laid on `under` at its own opacity, as sRGB channels from 0 to 1.
+    fn over(colour: Hsla, under: [f32; 3]) -> [f32; 3] {
+        let top = colour.to_rgb();
+        let mix = |a: f32, b: f32| a * top.a + b * (1.0 - top.a);
+        [
+            mix(top.r, under[0]),
+            mix(top.g, under[1]),
+            mix(top.b, under[2]),
+        ]
+    }
+
+    /// WCAG's relative luminance.
+    fn luminance(rgb: [f32; 3]) -> f32 {
+        let linear = |c: f32| {
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * linear(rgb[0]) + 0.7152 * linear(rgb[1]) + 0.0722 * linear(rgb[2])
+    }
+
+    fn contrast(a: [f32; 3], b: [f32; 3]) -> f32 {
+        let (a, b) = (luminance(a), luminance(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    /// The window's surface and a selected row on it, the surface's own colour standing for
+    /// the backdrop it is laid over.
+    fn grounds(light: bool) -> ([f32; 3], [f32; 3]) {
+        let mut surface = window_fill(light);
+        surface.a = 1.0;
+        let row = over(surface, [0.0; 3]);
+        (row, over(accent(light, 0.16), row))
+    }
+
+    #[test]
+    fn the_light_themes_secondary_text_and_matches_read_on_a_row_and_a_selected_row() {
+        let colours = row_colours(Theme::FrostLight);
+        let (row, selected) = grounds(true);
+        let meta = contrast(over(colours.meta, row), row);
+        assert!(meta >= 4.5, "secondary text {meta:.2}:1 on the window");
+        for (ground, named) in [(row, "a row"), (selected, "the selected row")] {
+            let matched = contrast(over(colours.matched, ground), ground);
+            assert!(matched >= 3.0, "matched letters {matched:.2}:1 on {named}");
+        }
+        // The hierarchy holds: the title over the tile's letter over the secondary text.
+        assert!(colours.text.a > colours.tile_text.a && colours.tile_text.a > colours.meta.a);
+    }
+
+    #[test]
+    fn the_dark_theme_keeps_v048s_secondary_text_and_match_colour() {
+        let colours = row_colours(Theme::Frost);
+        assert_eq!(colours.meta, ink(false, 0.5));
+        assert_eq!(colours.tile_text, ink(false, 0.62));
+        assert_eq!(colours.matched, accent(false, 1.0));
+    }
 }
