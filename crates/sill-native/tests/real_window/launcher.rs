@@ -322,6 +322,7 @@ pub fn child(case: &str) {
         send,
         receive,
         core: Some(core),
+        link: None,
     };
     let case_name = case.to_string();
     let test = Case { core, shell, brain };

@@ -6274,6 +6274,9 @@
     "sill-native/lib/sill_native": {
       "ignored": [],
       "run": [
+        "app_claim::tests::a_second_claim_from_another_thread_is_refused_while_the_first_holds",
+        "app_claim::tests::app_pid_is_written_whole_with_no_temporary_left",
+        "app_claim::tests::the_record_names_this_process_and_its_job",
         "fonts::tests::a_woff2_is_not_a_font_until_unpacked",
         "fonts::tests::embedded_fonts_come_back_as_the_published_woff2",
         "fonts::tests::the_embedded_bytes_do_not_start_like_a_woff2",
@@ -6283,6 +6286,11 @@
         "launch::tests::an_unclosed_quote_takes_the_whole_line_as_the_name",
         "launch::tests::no_arguments_leaves_nothing",
         "launch::tests::the_new_command_line_quotes_the_program_and_keeps_the_tail",
+        "link::tests::a_handle_that_is_not_a_pipe_is_refused",
+        "link::tests::a_missing_or_unreadable_handle_refuses_the_start",
+        "link::tests::a_payload_carries_the_launch_after_its_working_folder",
+        "link::tests::the_three_handles_follow_app",
+        "panic::tests::only_a_ui_thread_panic_outside_every_guard_ends_the_process_here",
         "shell::tests::a_dismissal_is_answered_once_it_is_done",
         "shell::tests::a_job_is_queued_not_run",
         "shell::tests::no_window_shows_nothing",

@@ -4,26 +4,43 @@
 //! built before GPUI's loop starts and started on the loop's first turn, once
 //! the launcher can be summoned. Every request the brain makes of what draws
 //! it arrives through [`shell::NativeShell`] and is applied on the UI thread
-//! by the drain in [`ui::drain`].
+//! by the drain in [`ui::drain`]. The supervisor's launches arrive on the
+//! link ([`link`]), and the app tells it when it quits.
 
+pub mod app_claim;
 pub mod fonts;
 pub mod launch;
+pub mod link;
+pub mod panic;
 pub mod shell;
 pub mod ui;
 
-use std::sync::Arc;
-use std::time::Instant;
+use std::ffi::OsString;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use gpui_kit::{App, AsyncApp};
+use sill_supervisor::frames::Origin;
 
-use crate::shell::NativeShell;
+use crate::link::{In, Link};
+use crate::shell::{Command, NativeShell};
 use crate::ui::brain::{Brain, CoreBrain};
 
 pub use crate::ui::WINDOW_TITLE;
 
+/// How long the end waits for the supervisor to have every frame sent before it.
+pub const LINK_BOUND: Duration = Duration::from_secs(1);
+
 /// Why [`run`] refused to start. Every one is a refused start, exit 1 to the supervisor.
 #[derive(Debug)]
 pub enum StartError {
+    /// The handles `--app` names, or the supervisor's `Hello`.
+    Link(String),
+    /// Another app of this Sill holds the app mutex.
+    Claim(String),
+    /// `app.pid` could not be written.
+    Pid(std::io::Error),
     /// `OleInitialize` failed, for example `RPC_E_CHANGED_MODE` when something put this thread in
     /// the multithreaded apartment first, which would make GPUI panic at platform creation.
     Ole(windows::core::Error),
@@ -38,6 +55,9 @@ pub enum StartError {
 impl std::fmt::Display for StartError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            StartError::Link(why) => write!(f, "the link to the supervisor: {why}"),
+            StartError::Claim(why) => write!(f, "the app's claim: {why}"),
+            StartError::Pid(e) => write!(f, "app.pid could not be written: {e}"),
             StartError::Ole(e) => write!(f, "OleInitialize failed: {e}"),
             StartError::Apartment(what) => {
                 write!(f, "the main thread is not single-threaded: {what}")
@@ -77,17 +97,45 @@ pub struct Parts {
     pub receive: shell::Receiver,
     /// The brain itself, for its own watches on the window and its events; `None` over a fake brain.
     pub core: Option<&'static sill_core::core::Core>,
+    /// The supervisor's link and the launches it brings; `None` where no supervisor runs.
+    pub link: Option<(Arc<Link>, async_channel::Receiver<In>)>,
 }
 
-/// Runs the app on the calling thread, which must be the process's main thread. Returns when
-/// GPUI's loop ends. A refused start returns its reason before any window exists.
-pub fn run() -> Result<(), StartError> {
+/// What every end of the app reaches: kept where the end-session fallback,
+/// a plain function, can reach it too.
+struct Ending {
+    brain: Arc<dyn Brain>,
+    link: Option<Arc<Link>>,
+    restart: Arc<AtomicBool>,
+}
+
+static ENDING: OnceLock<Ending> = OnceLock::new();
+
+/// The forward pipe ended: the supervisor is gone, and nothing more is said to it.
+static PIPE_ENDED: AtomicBool = AtomicBool::new(false);
+
+/// Runs the app on the calling thread, which must be the process's main thread, with the
+/// command line `args`. Returns when GPUI's loop ends. A refused start returns its reason
+/// before any window exists.
+pub fn run(args: &[OsString]) -> Result<(), StartError> {
     let started = Instant::now();
+    let identity = sill_supervisor::identity();
+    let handles = link::read_handles(args).map_err(StartError::Link)?;
+    link::check_handles(handles).map_err(StartError::Link)?;
+    link::disinherit(handles);
+    // Held for the life of the process: the process ending releases it, after everything else.
+    let claim = app_claim::claim(&identity).map_err(StartError::Claim)?;
+    std::mem::forget(claim);
+    let (link, from_link) = link::open(handles, &identity).map_err(StartError::Link)?;
+    app_claim::write_pid(&identity, &link.session_job).map_err(StartError::Pid)?;
     enter_apartment()?;
     sill_core::main_thread::mark();
-    let identity = sill_supervisor::identity();
     let paths = sill_core::paths::Paths::from_identity(&identity);
     sill_core::log::open(paths.data_dir());
+    panic::install(std::thread::current().id());
+    if let Some(previous) = &link.previous_exit {
+        sill_core::say!("the app before this one ended unexpectedly: {previous}");
+    }
     // Before any hotkey, icon or menu exists: an event that arrived first
     // would leave the crates' handlers unset for the life of the process.
     let platform =
@@ -103,12 +151,24 @@ pub fn run() -> Result<(), StartError> {
         Arc::new(platform),
     )
     .map_err(StartError::Brain)?;
+    // SAFETY: the job handle is this process's alone (made non-inheritable above),
+    // and the core owns it from here.
+    let job = unsafe {
+        sill_core::job::SessionJob::from_raw(
+            handles.job as std::os::windows::io::RawHandle,
+            link.session_job.clone(),
+        )
+    };
+    if core.set_session_job(job).is_err() {
+        sill_core::say!("the session job was given twice; the second is let go");
+    }
     let parts = Parts {
         brain: Arc::new(CoreBrain(core)),
         shell,
         send,
         receive,
         core: Some(core),
+        link: Some((Arc::new(link), from_link)),
     };
     gpui_kit::application().run(move |cx: &mut App| {
         let brain = parts.brain.clone();
@@ -125,7 +185,8 @@ pub fn run() -> Result<(), StartError> {
 }
 
 /// Starts the launcher inside GPUI's loop: the theme, the window, the drain,
-/// the brain's events, and what quitting does. Returns once the drain is running.
+/// the brain's events, the supervisor's launches, and what every end does.
+/// Returns once the drain is running.
 pub fn start(parts: Parts, cx: &mut App) {
     gpui_kit::init(cx);
     // The launcher hides and is never closed, but GPUI's default on Windows ends the loop when
@@ -144,31 +205,43 @@ pub fn start(parts: Parts, cx: &mut App) {
         send,
         receive,
         core,
+        link,
     } = parts;
+    let (link, from_link) = match link {
+        Some((link, from_link)) => (Some(link), Some(from_link)),
+        None => (None, None),
+    };
     let mut presenter =
         ui::drain::Presenter::new(brain.clone(), shell, send.clone(), core, satoshi);
+    if let Some(link) = &link {
+        let link = link.clone();
+        presenter.quitting = Some(Arc::new(move |restart| {
+            if !PIPE_ENDED.load(Ordering::SeqCst) {
+                link.quitting(restart, false);
+            }
+        }));
+    }
+    let _ = ENDING.set(Ending {
+        brain: brain.clone(),
+        link: link.clone(),
+        restart: presenter.restart.clone(),
+    });
+    ui::guard::install(Box::new(caught));
+    gpui_windows::set_end_session_fallback(end_session);
     ui::theme::apply(presenter.look.theme, satoshi, cx);
     let opened = presenter.open(cx);
-    match ui::tray_menu::Owner::new(send) {
+    match ui::tray_menu::Owner::new(send.clone()) {
         Ok(owner) => presenter.tray = Some(owner),
         Err(why) => sill_core::say!("the tray menu has no window: {why}"),
     }
     if let Some(core) = core {
         follow(ui::events::Events::subscribe(&core.bus), cx);
     }
-    let restart = presenter.restart.clone();
     ui::drain::spawn(presenter, opened, receive, cx).detach();
-    let quitting = brain.clone();
-    cx.on_app_quit(move |_| {
-        quitting.shutdown();
-        let code = if restart.load(std::sync::atomic::Ordering::SeqCst) {
-            sill_supervisor::code::RESTART
-        } else {
-            sill_supervisor::code::QUIT
-        };
-        exit_now(code)
-    })
-    .detach();
+    if let (Some(link), Some(from_link)) = (link, from_link) {
+        forwards(link, from_link, brain, send, cx);
+    }
+    cx.on_app_quit(|_| exit_now()).detach();
 }
 
 /// Follows the brain's changes for the launcher's view: new preferences give
@@ -197,7 +270,108 @@ fn follow(events: Arc<ui::events::Events>, cx: &mut App) {
     .detach();
 }
 
-/// Ends the process with `code`. Typed as the future `on_app_quit` waits on, which it never reaches.
-fn exit_now(code: u32) -> std::future::Ready<()> {
-    sill_supervisor::self_exit(code)
+/// Hands each launch the supervisor forwards to the brain, in order, and
+/// acknowledges it once the brain has it. A launch that arrives once the
+/// quit has begun is neither handled nor acknowledged, so the supervisor
+/// gives it to the next app. The pipe ending quits Sill.
+fn forwards(
+    link: Arc<Link>,
+    from_link: async_channel::Receiver<In>,
+    brain: Arc<dyn Brain>,
+    send: shell::Sender,
+    cx: &mut App,
+) {
+    cx.spawn(async move |_| {
+        while let Ok(item) = from_link.recv().await {
+            match item {
+                In::Forward { id, origin, argv } => {
+                    if link.has_quit() {
+                        sill_core::say!("launch {id} arrived as Sill quits; the next start has it");
+                        continue;
+                    }
+                    // `--quit` asks a running Sill to quit: acknowledged, then quit.
+                    let quit = link::asks_to_quit(&argv);
+                    if !quit {
+                        ui::guard::guard("a forwarded launch", || {
+                            brain.forwarded(origin == Origin::Peer, argv)
+                        });
+                    }
+                    link.ack(id);
+                    if quit {
+                        send.send(Command::Quit { restart: false });
+                        return;
+                    }
+                }
+                In::Ended => {
+                    PIPE_ENDED.store(true, Ordering::SeqCst);
+                    sill_core::say!("the supervisor's pipe ended, so Sill quits");
+                    send.send(Command::Quit { restart: false });
+                    return;
+                }
+                In::Panicked(place) => caught(place),
+            }
+        }
+    })
+    .detach();
+}
+
+/// The caught-panic path: the brain stopped, the supervisor given the last
+/// acknowledgements, the log closed, and the process ended with 76, which the
+/// supervisor answers with a fresh app. A watchdog ends it at the quit bound
+/// should any of that hang.
+fn caught(place: &'static str) {
+    sill_core::say!("a panic in {place} was caught; Sill stops and is started again");
+    let _ = std::thread::Builder::new()
+        .name("sill-watchdog".into())
+        .spawn(|| {
+            std::thread::sleep(sill_supervisor::QUIT_BOUND);
+            sill_supervisor::self_exit(sill_supervisor::code::RESTART_AFTER_PANIC);
+        });
+    if let Some(ending) = ENDING.get() {
+        ending.brain.shutdown();
+        if let Some(link) = &ending.link {
+            link.flush(LINK_BOUND);
+        }
+    }
+    sill_core::log::close();
+    sill_supervisor::self_exit(sill_supervisor::code::RESTART_AFTER_PANIC);
+}
+
+/// Every quit's end, once GPUI's loop has been asked to quit or Windows is
+/// ending the session: the supervisor told (unless it is gone or was told
+/// already, which a quit the drain began does), the brain stopped, the last
+/// frames written, the log closed, and the process ended with 75 for a
+/// restart, else 0.
+fn end() -> ! {
+    let Some(ending) = ENDING.get() else {
+        sill_supervisor::self_exit(sill_supervisor::code::QUIT)
+    };
+    let restart = ending.restart.load(Ordering::SeqCst);
+    if let Some(link) = &ending.link {
+        if !PIPE_ENDED.load(Ordering::SeqCst) {
+            // Not yet said means no quit of Sill's own began: Windows is ending the session.
+            let session_ending = !link.has_quit();
+            link.quitting(restart, session_ending);
+        }
+    }
+    ending.brain.shutdown();
+    if let Some(link) = &ending.link {
+        link.close(LINK_BOUND);
+    }
+    sill_core::log::close();
+    sill_supervisor::self_exit(if restart {
+        sill_supervisor::code::RESTART
+    } else {
+        sill_supervisor::code::QUIT
+    })
+}
+
+/// GPUI's end-session handling could not run the quit: Windows' own call ends it here.
+fn end_session() {
+    end()
+}
+
+/// The quit as `on_app_quit` runs it. Typed as the future it waits on, which it never reaches.
+fn exit_now() -> std::future::Ready<()> {
+    end()
 }

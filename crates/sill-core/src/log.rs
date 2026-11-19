@@ -296,6 +296,74 @@ pub fn write(line: &str) {
     WRITTEN.store(0, Ordering::Relaxed);
 }
 
+/// Writes `line` as [`write`] does, waiting at most `bound` for the log.
+///
+/// For a panic hook: the panic may have struck while this very thread, or
+/// another, held the log, and a hook that waited for it would wait forever
+/// instead of ending the process. Answers whether the line was written.
+pub fn write_within(line: &str, bound: std::time::Duration) -> bool {
+    let Some(slot) = FILE.get() else {
+        return false;
+    };
+    let until = std::time::Instant::now() + bound;
+    loop {
+        let held = match slot.try_lock() {
+            Ok(held) => Some(held),
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+        };
+        if let Some(mut held) = held {
+            if let Some(file) = held.as_mut() {
+                let _ = writeln!(file, "{} {line}", stamp());
+                let _ = file.flush();
+            }
+            return true;
+        }
+        if std::time::Instant::now() >= until {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+/// Writes a panic to the log and the crash file, waiting at most `bound` for the log.
+pub fn record_panic(info: &std::panic::PanicHookInfo<'_>, bound: std::time::Duration) {
+    let panic = crate::crash::Panic::from_info(info);
+    write_within(
+        &format!("PANIC on {} at {}: {}", panic.thread, panic.at, panic.said),
+        bound,
+    );
+    if let Some(path) = crash_path() {
+        record_crash(&path, &panic, &std::backtrace::Backtrace::force_capture());
+    }
+}
+
+/// Closes the log before the process ends: what was written is on the disk,
+/// and nothing is written after. Waits at most 100 ms for a writer holding it.
+pub fn close() {
+    let Some(slot) = FILE.get() else {
+        return;
+    };
+    let until = std::time::Instant::now() + std::time::Duration::from_millis(100);
+    loop {
+        let held = match slot.try_lock() {
+            Ok(held) => Some(held),
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+        };
+        if let Some(mut held) = held {
+            if let Some(file) = held.take() {
+                let _ = file.sync_all();
+            }
+            return;
+        }
+        if std::time::Instant::now() >= until {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
 /// `HH:MM:SS` in local time.
 ///
 /// Only the time, not the date: the file is rotated and read within a session,

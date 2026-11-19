@@ -19,7 +19,9 @@ use windows::Win32::System::Threading::{
     CreateMutexW, OpenMutexW, ReleaseMutex, WaitForSingleObject, SYNCHRONIZATION_ACCESS_RIGHTS,
     SYNCHRONIZATION_SYNCHRONIZE,
 };
-use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, IsWindow, SendMessageW, WM_COPYDATA};
+use windows::Win32::UI::WindowsAndMessaging::{
+    AllowSetForegroundWindow, FindWindowW, IsWindow, SendMessageW, ASFW_ANY, WM_COPYDATA,
+};
 
 use crate::sys::H;
 
@@ -78,6 +80,10 @@ fn send(hwnd: HWND, bytes: &[u8]) -> Sent {
         lpData: bytes.as_ptr() as *mut c_void,
     };
     unsafe {
+        // The person started this launch, so it may bring a window to the front; handed on,
+        // the running app's launcher comes up in front rather than behind the window the person
+        // was in, which would put it straight away again.
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
         SetLastError(WIN32_ERROR(0));
         let r = SendMessageW(
             hwnd,
