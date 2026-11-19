@@ -1,14 +1,12 @@
 //! What the launcher and the settings window can ask of quicklinks.
 
-use tauri::AppHandle;
-
+use crate::core::Core;
 use crate::quicklinks::resolve;
 use crate::quicklinks::store::{self, Quicklink};
 
 /// Everything saved, newest first.
-#[tauri::command]
-pub fn list_quicklinks(app: AppHandle) -> Vec<Quicklink> {
-    let dir = store::data_dir(crate::core::of(&app));
+pub fn list_quicklinks(core: &'static Core) -> Vec<Quicklink> {
+    let dir = store::data_dir(core);
     store::load(&store::path(&dir))
 }
 
@@ -17,9 +15,8 @@ pub fn list_quicklinks(app: AppHandle) -> Vec<Quicklink> {
 /// Upsert rather than separate add and update, because the editor does not
 /// know which it is doing: a link being edited and a link being created are
 /// the same form with the same fields.
-#[tauri::command]
-pub fn save_quicklink(app: AppHandle, link: Quicklink) -> Result<Vec<Quicklink>, String> {
-    let dir = store::data_dir(crate::core::of(&app));
+pub fn save_quicklink(core: &'static Core, link: Quicklink) -> Result<Vec<Quicklink>, String> {
+    let dir = store::data_dir(core);
     let path = store::path(&dir);
     let mut links = store::load(&path);
 
@@ -42,19 +39,19 @@ pub fn save_quicklink(app: AppHandle, link: Quicklink) -> Result<Vec<Quicklink>,
     }
 
     store::save(&path, &links).map_err(|e| format!("Could not save the quicklink: {e}"))?;
-    crate::reload_index(crate::core::of(&app));
+    crate::reload_index(core);
     Ok(links)
 }
 
-#[tauri::command]
-pub fn delete_quicklink(app: AppHandle, id: String) -> Result<Vec<Quicklink>, String> {
-    let dir = store::data_dir(crate::core::of(&app));
+/// Removes one, and returns what is left.
+pub fn delete_quicklink(core: &'static Core, id: String) -> Result<Vec<Quicklink>, String> {
+    let dir = store::data_dir(core);
     let path = store::path(&dir);
     let mut links = store::load(&path);
     links.retain(|link| link.id != id);
 
     store::save(&path, &links).map_err(|e| format!("Could not save the quicklinks: {e}"))?;
-    crate::reload_index(crate::core::of(&app));
+    crate::reload_index(core);
     Ok(links)
 }
 
@@ -136,7 +133,6 @@ fn open(
 /// only for a link it means something for. Rust answers because Rust is
 /// what refuses at open time, and an editor with its own idea of the list
 /// would drift from it.
-#[tauri::command]
 pub fn quicklink_scheme_to_allow(link: String) -> Option<String> {
     crate::reach::scheme_to_allow(&link)
 }
@@ -145,9 +141,7 @@ pub fn quicklink_scheme_to_allow(link: String) -> Option<String> {
 ///
 /// A dialog rather than a fixed location, because the point of an export is
 /// that it goes somewhere the person can find it again.
-#[tauri::command]
-pub fn export_quicklinks(app: AppHandle) -> Result<Option<String>, String> {
-    let core = crate::core::of(&app);
+pub fn export_quicklinks(core: &'static Core) -> Result<Option<String>, String> {
     let links = store::load(&store::path(&store::data_dir(core)));
     if links.is_empty() {
         return Err("There are no quicklinks to export.".to_string());
@@ -181,10 +175,9 @@ pub fn export_quicklinks(app: AppHandle) -> Result<Option<String>, String> {
 /// Additive, always. Whatever the file contains, every link already held is
 /// still there afterwards: an import that could quietly delete somebody's set
 /// is not something to offer behind a single button.
-#[tauri::command]
-pub fn import_quicklinks(app: AppHandle) -> Result<Option<super::transfer::Summary>, String> {
+pub fn import_quicklinks(core: &'static Core) -> Result<Option<super::transfer::Summary>, String> {
     let chosen = crate::presenter::ask_and_wait(
-        crate::core::of(&app),
+        core,
         crate::presenter::DialogRequest::pick_file("Import quicklinks", "Quicklinks", &["json"]),
     )
     .path();
@@ -201,12 +194,12 @@ pub fn import_quicklinks(app: AppHandle) -> Result<Option<super::transfer::Summa
         return Err("That file has no quicklinks in it.".to_string());
     }
 
-    let file = store::path(&store::data_dir(crate::core::of(&app)));
+    let file = store::path(&store::data_dir(core));
     let (merged, summary) =
         super::transfer::merge(&store::load(&file), arriving, crate::state::now_seconds());
 
     store::save(&file, &merged).map_err(|err| err.to_string())?;
-    crate::reload_quicklinks(crate::core::of(&app));
+    crate::reload_quicklinks(core);
 
     Ok(Some(summary))
 }
