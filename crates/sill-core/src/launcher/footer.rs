@@ -1,0 +1,293 @@
+//! The launcher's footer: the status line's words, the Sill menu, and the keys the footer names.
+//!
+//! The status line is one line of words at the footer's left: what the last thing the person
+//! did came to, or why it did not. A summon clears it; a search that succeeds clears a search's
+//! failure and nothing else. The footer names the two keys somebody reaches for, Enter and the
+//! one that opens the actions, in the glyphs v0.4.8 drew them in.
+
+use std::collections::BTreeMap;
+
+use crate::navigation::Move;
+
+/// What the status line says while a search's failure stands.
+pub fn search_failed(why: &str) -> String {
+    format!("search failed: {why}")
+}
+
+/// What the status line says after a search succeeded: a search's failure is over, anything
+/// else stays.
+pub fn after_search(status: &str) -> String {
+    if status.starts_with("search failed: ") {
+        String::new()
+    } else {
+        status.to_string()
+    }
+}
+
+/// What the status line says while a launch is under way.
+pub fn opening(title: &str) -> String {
+    format!("opening {title}")
+}
+
+/// What the status line says when a launch failed.
+pub fn could_not_open(why: &str) -> String {
+    format!("could not open: {why}")
+}
+
+/// What the status line says when the action key finds nothing to act on.
+pub const NO_ACTIONS: &str = "no actions here";
+
+/// The words that offer an undo.
+pub const UNDO_OFFER: &str = " \u{b7} Ctrl+Z to undo";
+
+/// `status` with the undo offered after it, unless it is empty or already offers it.
+pub fn with_undo(status: &str) -> String {
+    if status.is_empty() || status.contains("Ctrl+Z") {
+        status.to_string()
+    } else {
+        format!("{status}{UNDO_OFFER}")
+    }
+}
+
+/// The chord the footer names for the action panel: Ctrl+K while it opens the panel, else the
+/// first chord in the map's order that does, else Ctrl+K.
+pub fn actions_chord(navigation: &BTreeMap<String, Move>) -> String {
+    if navigation.get("Ctrl+K") == Some(&Move::Actions) {
+        return "Ctrl+K".to_string();
+    }
+    navigation
+        .iter()
+        .find(|(_, movement)| **movement == Move::Actions)
+        .map_or_else(|| "Ctrl+K".to_string(), |(chord, _)| chord.clone())
+}
+
+/// The keycaps a chord is drawn as, one per key, each in the glyph v0.4.8 drew it in.
+pub fn keycaps(chord: &str) -> Vec<String> {
+    chord
+        .split('+')
+        .filter(|key| !key.is_empty())
+        .map(|key| {
+            match key {
+                "Enter" => "\u{21b5}",
+                "Up" => "\u{2191}",
+                "Down" => "\u{2193}",
+                "Left" => "\u{2190}",
+                "Right" => "\u{2192}",
+                "Delete" => "Del",
+                "Escape" => "Esc",
+                "PageUp" => "PgUp",
+                "PageDown" => "PgDn",
+                "Super" => "Win",
+                "Backspace" => "\u{232b}",
+                other => other,
+            }
+            .to_string()
+        })
+        .collect()
+}
+
+/// What the Sill menu offers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuItem {
+    Settings,
+    Appearance,
+    Extensions,
+    ReloadIndex,
+    About,
+    Quit,
+}
+
+/// One entry of the Sill menu: its words, the keys it names, whether a line comes before it,
+/// and whether it ends something (tinted while selected).
+#[derive(Clone, Copy, Debug)]
+pub struct MenuEntry {
+    pub item: MenuItem,
+    pub label: &'static str,
+    pub keys: &'static [&'static str],
+    pub after_a_line: bool,
+    pub danger: bool,
+}
+
+/// The Sill menu, in order.
+pub const MENU: &[MenuEntry] = &[
+    MenuEntry {
+        item: MenuItem::Settings,
+        label: "Settings",
+        keys: &["Ctrl", ","],
+        after_a_line: false,
+        danger: false,
+    },
+    MenuEntry {
+        item: MenuItem::Appearance,
+        label: "Appearance",
+        keys: &[],
+        after_a_line: false,
+        danger: false,
+    },
+    MenuEntry {
+        item: MenuItem::Extensions,
+        label: "Extensions",
+        keys: &[],
+        after_a_line: false,
+        danger: false,
+    },
+    MenuEntry {
+        item: MenuItem::ReloadIndex,
+        label: "Reload Index",
+        keys: &[],
+        after_a_line: true,
+        danger: false,
+    },
+    MenuEntry {
+        item: MenuItem::About,
+        label: "About Sill",
+        keys: &[],
+        after_a_line: false,
+        danger: false,
+    },
+    MenuEntry {
+        item: MenuItem::Quit,
+        label: "Quit Sill",
+        keys: &[],
+        after_a_line: true,
+        danger: true,
+    },
+];
+
+/// What a key does while the Sill menu is open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuKey {
+    /// The menu closes.
+    Close,
+    /// The selection moves to this entry.
+    Select(usize),
+    /// The selected entry runs, and the menu closes.
+    Run(usize),
+    /// The key is the launcher's, as if the menu were not open.
+    Pass,
+}
+
+/// What `key` (as chords spell it, no modifier held) does with the menu's entry `selected`
+/// selected: Escape closes, the arrows move with a wrap, Enter runs.
+pub fn menu_key(key: &str, plain: bool, selected: usize) -> MenuKey {
+    let count = MENU.len();
+    if !plain {
+        return MenuKey::Pass;
+    }
+    match key {
+        "Escape" => MenuKey::Close,
+        "Down" => MenuKey::Select((selected + 1) % count),
+        "Up" => MenuKey::Select((selected + count - 1) % count),
+        "Enter" => MenuKey::Run(selected.min(count - 1)),
+        _ => MenuKey::Pass,
+    }
+}
+
+/// Which settings section an entry opens, when it opens one: `Some(None)` is the settings' own
+/// front page.
+pub fn settings_section(item: MenuItem) -> Option<Option<&'static str>> {
+    match item {
+        MenuItem::Settings => Some(None),
+        MenuItem::Appearance => Some(Some("appearance")),
+        MenuItem::Extensions => Some(Some("extensions")),
+        MenuItem::About => Some(Some("about")),
+        MenuItem::ReloadIndex | MenuItem::Quit => None,
+    }
+}
+
+/// The command the Reload Index entry launches.
+pub const RELOAD: &str = "sill:reload";
+
+/// v0.4.8's Sill menu, whose drawings the entries use.
+const MENU_SOURCE: &str = include_str!("../../../../src/lib/components/LauncherMenu.svelte");
+
+/// Each menu entry's drawing, a Phosphor outline on a 256-unit box, in [`MENU`]'s order: the
+/// path data of the menu v0.4.8 drew, one per entry.
+pub fn menu_drawings() -> Vec<&'static str> {
+    MENU_SOURCE
+        .split("<path d=\"")
+        .skip(1)
+        .filter_map(|rest| rest.split('"').next())
+        .collect()
+}
+
+/// What the list's trailing words say when it has no rows: while the first scan of what is
+/// installed runs, that it is still reading; after it, that nothing matched what was typed.
+pub fn standing(query: &str, building: bool) -> (String, String) {
+    if building {
+        return (
+            "Still reading what is installed".to_string(),
+            "Sill is going through this machine for the first time. It happens once, and results \
+             appear as they are found."
+                .to_string(),
+        );
+    }
+    crate::launcher::rows::nothing_found(query)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_successful_search_clears_only_a_searchs_failure() {
+        assert_eq!(after_search(&search_failed("boom")), "");
+        assert_eq!(after_search("Ran Notepad"), "Ran Notepad");
+        assert_eq!(could_not_open("gone"), "could not open: gone");
+        assert_eq!(opening("Notepad"), "opening Notepad");
+    }
+
+    #[test]
+    fn the_undo_is_offered_once_and_never_on_nothing() {
+        assert_eq!(
+            with_undo("Moved a.pdf to the bin"),
+            "Moved a.pdf to the bin \u{b7} Ctrl+Z to undo"
+        );
+        assert_eq!(
+            with_undo("Moved \u{b7} Ctrl+Z to undo"),
+            "Moved \u{b7} Ctrl+Z to undo"
+        );
+        assert_eq!(with_undo(""), "");
+    }
+
+    #[test]
+    fn the_footer_names_ctrl_k_unless_the_map_moved_the_actions_elsewhere() {
+        let standard = crate::navigation::chords(&Default::default());
+        assert_eq!(actions_chord(&standard), "Ctrl+K");
+        let mut vim = standard.clone();
+        vim.insert("Ctrl+K".to_string(), Move::Previous);
+        assert_eq!(actions_chord(&vim), "Alt+Enter");
+        assert_eq!(keycaps("Alt+Enter"), vec!["Alt", "\u{21b5}"]);
+        assert_eq!(actions_chord(&BTreeMap::new()), "Ctrl+K");
+        assert_eq!(keycaps("Ctrl+K"), vec!["Ctrl", "K"]);
+        assert_eq!(keycaps("PageDown"), vec!["PgDn"]);
+    }
+
+    #[test]
+    fn the_menu_keys_wrap_close_and_run() {
+        assert_eq!(menu_key("Down", true, 5), MenuKey::Select(0));
+        assert_eq!(menu_key("Up", true, 0), MenuKey::Select(5));
+        assert_eq!(menu_key("Enter", true, 3), MenuKey::Run(3));
+        assert_eq!(menu_key("Escape", true, 2), MenuKey::Close);
+        assert_eq!(menu_key("A", true, 2), MenuKey::Pass);
+        assert_eq!(menu_key("Down", false, 2), MenuKey::Pass);
+        assert_eq!(MENU.len(), 6);
+        assert!(MENU[3].after_a_line && MENU[5].after_a_line && MENU[5].danger);
+    }
+
+    #[test]
+    fn every_menu_entry_has_its_drawing() {
+        let drawings = menu_drawings();
+        assert_eq!(drawings.len(), MENU.len());
+        assert!(drawings.iter().all(|path| path.starts_with('M')));
+    }
+
+    #[test]
+    fn still_reading_does_not_blame_the_word_typed() {
+        let (headline, hint) = standing("zqx", true);
+        assert_eq!(headline, "Still reading what is installed");
+        assert!(!hint.contains("zqx"));
+        assert_eq!(standing("zqx", false).0, "No results for zqx");
+        assert_eq!(standing("", false).0, "No results");
+    }
+}

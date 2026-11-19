@@ -107,6 +107,18 @@ pub fn row_colours(theme: sill_core::preferences::Theme) -> RowColours {
         chip: ink(light, 0.07),
         knob_on: core_background(light),
         thumb: ink(light, 0.16),
+        chin: black(if light { 0.045 } else { 0.16 }),
+        // The menu's base mixed with its lift: frost's base at 92 % under 13 % of the accent's
+        // ink, frost-light's under 55 % white.
+        menu_fill: if light {
+            gpui_kit::rgba(0xeeeff1f6).into()
+        } else {
+            gpui_kit::rgba(0x2a2e30ed).into()
+        },
+        menu_edge: black(if light { 0.12 } else { 0.45 }),
+        menu_drop: black(if light { 0.25 } else { 0.7 }),
+        menu_rim: accent(light, 0.25),
+        danger: gpui_kit::rgb(0xef4444).into(),
         // v0.4.8's keycap is a radial gradient, lit at its foot; its face is drawn here as the
         // colour the gradient settles on across the cap.
         keycap: gpui_kit::rgb(if light { 0xd9dade } else { 0x17181a }).into(),

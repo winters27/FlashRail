@@ -65,14 +65,14 @@ fn page_down_scrolls_the_selection_just_into_view(cx: &mut TestAppContext) {
     let (top, viewport) = launcher
         .view
         .read_with(launcher.cx, |view, _| view.scroll());
-    assert_eq!((top, viewport), (0.0, 448.0));
+    assert_eq!((top, viewport), (0.0, 408.0), "ten rows and the list's inset");
     launcher.pressed("pagedown");
     assert_eq!(launcher.selected(), 10);
-    // Row 10's top is 404; its foot and the gap clear the usable 444 by 8.
+    // Row 10's top is 404; its foot and the gap clear the usable 404 by 48.
     let (top, _) = launcher
         .view
         .read_with(launcher.cx, |view, _| view.scroll());
-    assert_eq!(top, 8.0);
+    assert_eq!(top, 48.0);
     launcher.pressed("pagedown pagedown pagedown");
     assert_eq!(launcher.selected(), 29, "a screen stops at the last row");
     let (top, _) = launcher
@@ -80,7 +80,7 @@ fn page_down_scrolls_the_selection_just_into_view(cx: &mut TestAppContext) {
         .read_with(launcher.cx, |view, _| view.scroll());
     assert_eq!(
         top,
-        1208.0 - 448.0,
+        1208.0 - 408.0,
         "the last row takes the list to its end"
     );
     launcher.pressed("home");

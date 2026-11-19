@@ -312,8 +312,25 @@ impl Brain for Counting {
     fn press_hotkey(&self, accelerator: String) {
         self.inner.press_hotkey(accelerator);
     }
-    fn open_settings(&self) {
-        self.inner.open_settings();
+    fn open_settings(&self, section: Option<String>) {
+        self.inner.open_settings(section);
+    }
+    fn building(&self) -> Answer<bool> {
+        if self.scripted {
+            return Box::pin(std::future::ready(false));
+        }
+        self.inner.building()
+    }
+    fn launch(&self, id: String) -> Answer<Result<String, String>> {
+        // Recorded only, so no case launches a real command.
+        self.opened
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push((id, String::new()));
+        Box::pin(std::future::ready(Ok(String::new())))
+    }
+    fn quit(&self) {
+        self.inner.quit();
     }
     fn forwarded(&self, from_a_second_launch: bool, argv: Vec<String>) {
         self.inner.forwarded(from_a_second_launch, argv);

@@ -170,12 +170,17 @@ pub async fn open(core: &'static Core, row: Row, query: String) -> Result<Opened
 
 /// Through the index, as every row with no rule of its own goes.
 async fn launch(core: &'static Core, row: Row, query: String) -> Result<Opened, String> {
-    let launched =
-        crate::commands::launch::launch_command(core, row.id.clone(), Some(query)).await?;
+    let launched = crate::commands::launch::launch_command(core, row.id.clone(), Some(query))
+        .await
+        .map_err(|why| crate::launcher::footer::could_not_open(&why))?;
     match after_launch(&launched.mode, &launched.session, launched.toggle) {
         After::Dismiss => {
             crate::commands::system::dismiss(core);
             Ok(Opened::said(launched.message, Follow::Nothing))
+        }
+        // A switch says where it is now; anything else that ran in place says it ran.
+        After::Stay if launched.mode != "system" => {
+            Ok(Opened::said(format!("Ran {}", row.title), Follow::Nothing))
         }
         After::Stay | After::Switch => Ok(Opened::said(launched.message, Follow::Nothing)),
         After::View => Err(not_drawn(&format!("{}'s own view", launched.title))),

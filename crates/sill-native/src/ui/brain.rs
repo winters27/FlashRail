@@ -90,8 +90,14 @@ pub trait Brain: Send + Sync + 'static {
     fn icon(&self, path: String) -> Answer<Result<Option<Vec<u8>>, String>>;
     /// Runs Sill's global hotkey `accelerator`, pressed while the launcher had the keyboard.
     fn press_hotkey(&self, accelerator: String);
-    /// Opens Sill's settings.
-    fn open_settings(&self);
+    /// Opens Sill's settings, at `section` or their front page.
+    fn open_settings(&self, section: Option<String>);
+    /// Whether the first scan of what is installed is still running.
+    fn building(&self) -> Answer<bool>;
+    /// Launches the command `id` with nothing typed: what it said, or why it could not.
+    fn launch(&self, id: String) -> Answer<Result<String, String>>;
+    /// Quits Sill.
+    fn quit(&self);
     /// A launch the supervisor forwarded, `argv` as it was started. One from
     /// a second launch that asked for nothing brings the launcher up. Returns
     /// once it has been handed on.
@@ -286,13 +292,38 @@ impl Brain for CoreBrain {
         }));
     }
 
-    fn open_settings(&self) {
+    fn open_settings(&self, section: Option<String>) {
         let core = self.0;
         drop(core.run(async move {
-            if let Err(why) = sill_core::commands::settings::open_settings(core, None).await {
+            if let Err(why) = sill_core::commands::settings::open_settings(core, section).await {
                 sill_core::say!("the settings did not open: {why}");
             }
         }));
+    }
+
+    fn building(&self) -> Answer<bool> {
+        let core = self.0;
+        let work = core.run(async move { sill_core::commands::search::index_building(core) });
+        Box::pin(async move { work.await.ok().flatten().unwrap_or(false) })
+    }
+
+    fn launch(&self, id: String) -> Answer<Result<String, String>> {
+        let core = self.0;
+        let work = core.run(async move {
+            sill_core::commands::launch::launch_command(core, id, None)
+                .await
+                .map(|launched| launched.message)
+        });
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or(Err(STOPPING.to_string()))
+        })
+    }
+
+    fn quit(&self) {
+        sill_core::commands::system::quit_app(self.0);
     }
 
     fn forwarded(&self, from_a_second_launch: bool, argv: Vec<String>) {
@@ -325,7 +356,10 @@ pub enum BrainCall {
     Keys,
     Icon(String),
     PressHotkey(String),
-    OpenSettings,
+    OpenSettings(Option<String>),
+    Building,
+    Launch(String),
+    Quit,
     Forwarded(bool, Vec<String>),
 }
 
@@ -338,6 +372,8 @@ pub struct FakeBrain {
     appearance: Mutex<Appearance>,
     rows: Mutex<Vec<Row>>,
     icons: Mutex<std::collections::HashMap<String, Result<Option<Vec<u8>>, String>>>,
+    building: Mutex<bool>,
+    opened: Mutex<Option<Result<Opened, String>>>,
 }
 
 impl Default for FakeBrain {
@@ -350,6 +386,8 @@ impl Default for FakeBrain {
             appearance: Mutex::new(Appearance::default()),
             rows: Mutex::new(Vec::new()),
             icons: Mutex::new(std::collections::HashMap::new()),
+            building: Mutex::new(false),
+            opened: Mutex::new(None),
         }
     }
 }
@@ -378,6 +416,16 @@ impl FakeBrain {
     /// The rows every search answers.
     pub fn set_rows(&self, rows: Vec<Row>) {
         *self.rows.lock().unwrap_or_else(|p| p.into_inner()) = rows;
+    }
+
+    /// Whether the first scan is still running, as `building` answers from now on.
+    pub fn set_building(&self, building: bool) {
+        *self.building.lock().unwrap_or_else(|p| p.into_inner()) = building;
+    }
+
+    /// What every Enter answers from now on: by default it said nothing and nothing follows.
+    pub fn set_opened(&self, opened: Result<Opened, String>) {
+        *self.opened.lock().unwrap_or_else(|p| p.into_inner()) = Some(opened);
     }
 
     /// What an icon ask for `path` answers from now on; a path never set answers none.
@@ -476,10 +524,16 @@ impl Brain for FakeBrain {
 
     fn open(&self, row: Row, query: String) -> Answer<Result<Opened, String>> {
         self.record(BrainCall::Open(row.id, query));
-        Box::pin(std::future::ready(Ok(Opened {
-            message: String::new(),
-            follow: Follow::Nothing,
-        })))
+        let opened = self
+            .opened
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+            .unwrap_or(Ok(Opened {
+                message: String::new(),
+                follow: Follow::Nothing,
+            }));
+        Box::pin(std::future::ready(opened))
     }
 
     fn keys(&self) -> Answer<KeyPrefs> {
@@ -508,8 +562,23 @@ impl Brain for FakeBrain {
         self.record(BrainCall::PressHotkey(accelerator));
     }
 
-    fn open_settings(&self) {
-        self.record(BrainCall::OpenSettings);
+    fn open_settings(&self, section: Option<String>) {
+        self.record(BrainCall::OpenSettings(section));
+    }
+
+    fn building(&self) -> Answer<bool> {
+        self.record(BrainCall::Building);
+        let building = *self.building.lock().unwrap_or_else(|p| p.into_inner());
+        Box::pin(std::future::ready(building))
+    }
+
+    fn launch(&self, id: String) -> Answer<Result<String, String>> {
+        self.record(BrainCall::Launch(id));
+        Box::pin(std::future::ready(Ok(String::new())))
+    }
+
+    fn quit(&self) {
+        self.record(BrainCall::Quit);
     }
 
     fn forwarded(&self, from_a_second_launch: bool, argv: Vec<String>) {

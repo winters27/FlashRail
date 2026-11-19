@@ -16,6 +16,7 @@ use gpui_kit::{
     MouseDownEvent, ObjectFit, ScrollEvent, SharedString, StyledText, Subscription, Window,
 };
 use sill_core::launcher::enter::Follow;
+use sill_core::launcher::footer::{self, MenuItem, MenuKey, MENU};
 use sill_core::launcher::keys::{self, KeyAction, KeyInput, KeyState, Outcome};
 use sill_core::launcher::list::{self, Line};
 use sill_core::launcher::marks::Icon;
@@ -89,6 +90,41 @@ pub const THUMB: f32 = 6.0;
 /// What one line of a wheel's turn scrolls: a notch is three lines, a hundred pixels, as the
 /// browser scrolled.
 pub const WHEEL_LINE: f32 = 100.0 / 3.0;
+/// The footer: its height, its inset, and the gap between what it holds.
+pub const CHIN_HEIGHT: f32 = 40.0;
+pub const CHIN_INSET: f32 = 8.0;
+/// A control on the footer: its height, its corners, its inset; Sill's mark on the menu button.
+pub const CONTROL_HEIGHT: f32 = 30.0;
+pub const CONTROL_RADIUS: f32 = 8.0;
+pub const CONTROL_INSET: f32 = 8.0;
+pub const MENU_MARK: f32 = 20.0;
+/// The rule between the footer's two segments.
+pub const SPLIT_HEIGHT: f32 = 16.0;
+/// The Sill menu: its width, its inset from the window's edge and above the footer, its
+/// padding, its corners, an entry's height, text and glyph, a separator's margin.
+pub const MENU_WIDTH: f32 = 400.0;
+pub const MENU_EDGE: f32 = 8.0;
+pub const MENU_ABOVE: f32 = 44.0;
+pub const MENU_PADDING: f32 = 4.0;
+pub const MENU_RADIUS: f32 = 12.0;
+pub const MENU_ITEM: f32 = 32.0;
+pub const MENU_TEXT: f32 = 13.0;
+pub const MENU_GLYPH: f32 = 14.0;
+pub const MENU_GLYPH_BOX: f32 = 16.0;
+pub const MENU_CAP_GAP: f32 = 4.0;
+pub const SEPARATOR_MARGIN_Y: f32 = 4.0;
+pub const SEPARATOR_MARGIN_X: f32 = 8.0;
+/// The words when the list is empty: Sill's mark and how faint it is, the least height, the
+/// hint's line and how wide it may run.
+pub const EMPTY_MARK: f32 = 32.0;
+pub const EMPTY_MARK_OPACITY: f32 = 0.25;
+pub const EMPTY_MIN_HEIGHT: f32 = 132.0;
+pub const EMPTY_PADDING_X: f32 = 16.0;
+pub const EMPTY_HINT_LINE: f32 = 19.2;
+pub const EMPTY_HINT_WIDTH: f32 = 300.0;
+
+/// Sill's mark, as the menu button and the empty list draw it.
+const SILL_MARK: &[u8] = include_bytes!("../../../../static/sill.png");
 /// The words when nothing was found.
 pub const EMPTY_HEADLINE_SIZE: f32 = 13.0;
 pub const EMPTY_GAP: f32 = 8.0;
@@ -118,6 +154,15 @@ pub struct RowColours {
     pub knob_on: Hsla,
     /// The scrollbar's thumb.
     pub thumb: Hsla,
+    /// The footer's recessed band.
+    pub chin: Hsla,
+    /// The Sill menu's surface, its edge, the shadow it casts and its rim.
+    pub menu_fill: Hsla,
+    pub menu_edge: Hsla,
+    pub menu_drop: Hsla,
+    pub menu_rim: Hsla,
+    /// An entry that ends something, while selected.
+    pub danger: Hsla,
     /// A keycap's face, its lit top, its shaded foot and the shadow it casts.
     pub keycap: Hsla,
     pub keycap_lit: Hsla,
@@ -185,6 +230,15 @@ pub struct LauncherView {
     /// The pointer chose the selection, so it is not scrolled into view.
     pointer_selected: bool,
     icons: Icons,
+    /// The status line's words: what the last thing done came to, or why it did not.
+    status: String,
+    /// The Sill menu, while it is open: its selected entry.
+    menu: Option<usize>,
+    /// The first scan of what is installed is still running.
+    building: bool,
+    /// Sill's mark, and the menu entries' drawings.
+    mark: Arc<gpui_kit::Image>,
+    menu_drawings: Vec<&'static str>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -225,11 +279,97 @@ impl LauncherView {
             viewport: 0.0,
             pointer_selected: false,
             icons: Icons::default(),
+            status: String::new(),
+            menu: None,
+            building: false,
+            mark: Arc::new(gpui_kit::Image::from_bytes(
+                gpui_kit::ImageFormat::Png,
+                SILL_MARK.to_vec(),
+            )),
+            menu_drawings: footer::menu_drawings(),
             _subscriptions: vec![changed],
         };
         view.read_keys(cx);
+        view.read_building(cx);
         view.search(cx);
         view
+    }
+
+    /// The index changed: whether the first scan still runs is read again, and the field
+    /// searched again.
+    pub fn index_changed(&mut self, cx: &mut Context<Self>) {
+        self.read_building(cx);
+        self.search(cx);
+    }
+
+    /// Reads whether the first scan of what is installed is still running.
+    fn read_building(&mut self, cx: &mut Context<Self>) {
+        let answer = self.brain.building();
+        cx.spawn(async move |view, cx| {
+            polled("whether the index is building", async move {
+                let building = answer.await;
+                let _ = view.update(cx, |view, cx| {
+                    view.building = building;
+                    cx.notify();
+                });
+            })
+            .await
+        })
+        .detach();
+    }
+
+    /// The status line's words.
+    pub fn status(&self) -> &str {
+        &self.status
+    }
+
+    /// The Sill menu's selected entry, while it is open.
+    pub fn menu(&self) -> Option<usize> {
+        self.menu
+    }
+
+    /// Opens the Sill menu at its first entry, or closes it.
+    pub fn toggle_menu(&mut self, cx: &mut Context<Self>) {
+        self.menu = match self.menu {
+            Some(_) => None,
+            None => Some(0),
+        };
+        cx.notify();
+    }
+
+    /// Runs the Sill menu's entry `at`, and closes the menu.
+    fn run_menu(&mut self, at: usize, cx: &mut Context<Self>) {
+        self.menu = None;
+        cx.notify();
+        let Some(entry) = MENU.get(at) else {
+            return;
+        };
+        if let Some(section) = footer::settings_section(entry.item) {
+            self.brain.open_settings(section.map(str::to_string));
+            return;
+        }
+        match entry.item {
+            MenuItem::Quit => self.brain.quit(),
+            MenuItem::ReloadIndex => {
+                let answer = self.brain.launch(footer::RELOAD.to_string());
+                cx.spawn(async move |view, cx| {
+                    polled("the index's reload", async move {
+                        let said = answer.await;
+                        let _ = view.update(cx, |view, cx| {
+                            match said {
+                                Ok(message) if !message.is_empty() => view.status = message,
+                                Ok(_) => {}
+                                Err(why) => view.status = why,
+                            }
+                            cx.notify();
+                        });
+                    })
+                    .await
+                })
+                .detach();
+            }
+            _ => {}
+        }
     }
 
     /// The field's focus handle, for a summon to give it the keyboard.
@@ -242,6 +382,9 @@ impl LauncherView {
     /// `hotkey.selectQueryOnSummon` is off.
     pub fn summoned(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let select = !self.keys.keep_query_unselected;
+        // A launch's words are cleared on the next summon, never at a dismissal.
+        self.status.clear();
+        self.menu = None;
         self.field.update(cx, |field, cx| {
             field.focus(window, cx);
             if select {
@@ -255,6 +398,7 @@ impl LauncherView {
     /// keyboard, so nothing in it, the caret's blink included, runs while hidden.
     /// Its text and selection stay for the next summon.
     pub fn put_away(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu = None;
         window.blur(cx);
         cx.notify();
     }
@@ -409,10 +553,13 @@ impl LauncherView {
             Ok(rows) => rows,
             Err(why) => {
                 sill_core::say!("the search failed: {why}");
+                self.status = footer::search_failed(&why);
                 self.open_when_shown = None;
+                cx.notify();
                 return;
             }
         };
+        self.status = footer::after_search(&self.status);
         let same_query = query == self.showing;
         let held = self.rows.get(self.selected).map(|row| row.id.clone());
         self.selected = if !same_query {
@@ -448,32 +595,48 @@ impl LauncherView {
         let Some(row) = self.rows.get(self.selected) else {
             return;
         };
+        if sill_core::launcher::rows::enter(row) == sill_core::launcher::rows::Enter::Launch {
+            self.status = footer::opening(&row.title);
+            cx.notify();
+        }
         let answer = self.brain.open(row.clone(), self.showing.clone());
         cx.spawn(async move |view, cx| {
             polled("what Enter opened", async move {
                 let opened = match answer.await {
                     Ok(opened) => opened,
                     Err(why) => {
-                        sill_core::say!("could not open: {why}");
+                        sill_core::say!("{why}");
+                        let _ = view.update(cx, |view, cx| {
+                            view.status = why;
+                            cx.notify();
+                        });
                         return;
                     }
                 };
-                if !opened.message.is_empty() {
-                    sill_core::say!("{}", opened.message);
-                }
-                let _ = view.update_in(cx, |view, window, cx| match opened.follow {
-                    Follow::Nothing => {}
-                    Follow::SearchAgain => view.search(cx),
-                    Follow::ClearQuery => {
-                        view.field
-                            .update(cx, |field, cx| field.set_value("", window, cx));
-                        view.selected = 0;
+                let _ = view.update_in(cx, |view, window, cx| {
+                    if !opened.message.is_empty() {
+                        view.status = opened.message.clone();
                     }
+                    cx.notify();
+                    view.followed(opened.follow, window, cx);
                 });
             })
             .await
         })
         .detach();
+    }
+
+    /// What the launcher does once Enter's work has answered.
+    fn followed(&mut self, follow: Follow, window: &mut Window, cx: &mut Context<Self>) {
+        match follow {
+            Follow::Nothing => {}
+            Follow::SearchAgain => self.search(cx),
+            Follow::ClearQuery => {
+                self.field
+                    .update(cx, |field, cx| field.set_value("", window, cx));
+                self.selected = 0;
+            }
+        }
     }
 
     /// A keystroke in the launcher's window, before anything else sees it.
@@ -485,6 +648,27 @@ impl LauncherView {
         cx: &mut Context<Self>,
     ) -> bool {
         let input = (self.read_key)(event);
+        // The Sill menu's keys come before the launcher's, while it is open.
+        if let Some(selected) = self.menu {
+            let plain = !input.ctrl && !input.alt && !input.shift && !input.meta;
+            match footer::menu_key(&input.key, plain, selected) {
+                MenuKey::Close => {
+                    self.menu = None;
+                    cx.notify();
+                    return true;
+                }
+                MenuKey::Select(at) => {
+                    self.menu = Some(at);
+                    cx.notify();
+                    return true;
+                }
+                MenuKey::Run(at) => {
+                    self.run_menu(at, cx);
+                    return true;
+                }
+                MenuKey::Pass => {}
+            }
+        }
         let state = KeyState {
             navigation: &self.keys.navigation,
             hotkeys: &self.keys.hotkeys,
@@ -532,7 +716,7 @@ impl LauncherView {
                 field.replace_text_in_range(None, &text, window, cx);
                 field.focus(window, cx);
             }),
-            KeyAction::OpenSettings => self.brain.open_settings(),
+            KeyAction::OpenSettings => self.brain.open_settings(None),
             KeyAction::PressHotkey(accelerator) => self.brain.press_hotkey(accelerator),
         }
         true
@@ -1041,9 +1225,10 @@ impl Render for LauncherView {
     }
 }
 
-/// The list's height in a window of `height`: what the search row and the line under it leave.
+/// The list's height in a window of `height`: what the search row, the line under it and the
+/// footer leave.
 pub fn list_height(height: f32) -> f32 {
-    (height - SEARCH_HEIGHT - 1.0).max(0.0)
+    (height - SEARCH_HEIGHT - 1.0 - CHIN_HEIGHT).max(0.0)
 }
 
 impl LauncherView {
@@ -1058,9 +1243,12 @@ impl LauncherView {
         let lines = self.list(cx);
         let colours = self.colours;
         let nothing = self.rows.is_empty() && self.answering.is_none();
-        let (headline, hint) = sill_core::launcher::rows::nothing_found(&self.showing);
+        let (headline, hint) = footer::standing(&self.showing, self.building);
+        let chin = self.chin(cx);
+        let menu = self.menu.map(|selected| self.menu_element(selected, cx));
         div()
             .size_full()
+            .relative()
             .flex()
             .flex_col()
             .overflow_hidden()
@@ -1111,7 +1299,14 @@ impl LauncherView {
                                 .items_center()
                                 .justify_center()
                                 .gap(px(EMPTY_GAP))
+                                .min_h(px(EMPTY_MIN_HEIGHT))
                                 .py(px(EMPTY_PADDING_Y))
+                                .px(px(EMPTY_PADDING_X))
+                                .child(
+                                    img(self.mark.clone())
+                                        .size(px(EMPTY_MARK))
+                                        .opacity(EMPTY_MARK_OPACITY),
+                                )
                                 .child(
                                     div()
                                         .text_size(px(EMPTY_HEADLINE_SIZE))
@@ -1121,7 +1316,10 @@ impl LauncherView {
                                 )
                                 .child(
                                     div()
+                                        .max_w(px(EMPTY_HINT_WIDTH))
+                                        .text_center()
                                         .text_size(px(META_SIZE))
+                                        .line_height(px(EMPTY_HINT_LINE))
                                         .text_color(colours.meta)
                                         .child(hint),
                                 ),
@@ -1129,6 +1327,253 @@ impl LauncherView {
                     })
                     .when(!nothing, |this| this.children(lines)),
             )
+            .child(chin)
+            .children(menu)
+    }
+
+    /// A segment of the footer: its words, then a keycap for each key, pressed with the mouse.
+    fn segment(
+        &self,
+        id: &'static str,
+        words: &'static str,
+        caps: Vec<String>,
+        pressed: fn(&mut LauncherView, &mut Context<LauncherView>),
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::Stateful<gpui_kit::Div> {
+        let colours = self.colours;
+        div()
+            .id(id)
+            .flex_none()
+            .h(px(CONTROL_HEIGHT))
+            .px(px(CONTROL_INSET))
+            .flex()
+            .items_center()
+            .gap(px(CHIN_INSET))
+            .rounded(px(CONTROL_RADIUS))
+            .text_color(colours.tile_text)
+            .hover(|style| style.bg(colours.chip).text_color(colours.text))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |view, _: &MouseDownEvent, _, cx| {
+                    guard("a press on the footer", || pressed(view, cx))
+                }),
+            )
+            .child(words)
+            .children(caps.into_iter().map(|cap| keycap(cap, colours)))
+    }
+
+    /// The footer: the Sill menu's button and the status line on the left, the keys somebody
+    /// reaches for on the right.
+    fn chin(&mut self, cx: &mut Context<Self>) -> gpui_kit::Div {
+        let colours = self.colours;
+        let open = self.menu.is_some();
+        let button = div()
+            .id("sill-menu")
+            .flex_none()
+            .h(px(CONTROL_HEIGHT))
+            .px(px(CONTROL_INSET))
+            .flex()
+            .items_center()
+            .rounded(px(CONTROL_RADIUS))
+            .when(open, |this| this.bg(colours.chip))
+            .hover(|style| style.bg(colours.chip))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|view, _: &MouseDownEvent, _, cx| {
+                    guard("a press on the Sill menu", || view.toggle_menu(cx))
+                }),
+            )
+            .child(img(self.mark.clone()).size(px(MENU_MARK)));
+        let status = (!self.status.is_empty()).then(|| {
+            div()
+                .flex_shrink(1.)
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child(self.status.clone())
+        });
+        let open_row = self.segment(
+            "footer-open",
+            "Open",
+            vec!["\u{21b5}".to_string()],
+            |view, cx| view.open_selected(cx),
+            cx,
+        );
+        div()
+            .h(px(CHIN_HEIGHT))
+            .flex_none()
+            .px(px(CHIN_INSET))
+            .flex()
+            .items_center()
+            .gap(px(CHIN_INSET))
+            .bg(colours.chin)
+            .text_size(px(META_SIZE))
+            .text_color(colours.meta)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(CHIN_INSET))
+                    .child(button)
+                    .children(status),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(CHIN_INSET))
+                    .child(open_row),
+            )
+    }
+
+    /// The Sill menu over the window, its scrim closing it on a press outside.
+    fn menu_element(&mut self, selected: usize, cx: &mut Context<Self>) -> AnyElement {
+        let colours = self.colours;
+        let mut entries: Vec<AnyElement> = Vec::new();
+        for (at, entry) in MENU.iter().enumerate() {
+            if entry.after_a_line {
+                entries.push(
+                    div()
+                        .h(px(1.))
+                        .mx(px(SEPARATOR_MARGIN_X))
+                        .my(px(SEPARATOR_MARGIN_Y))
+                        .bg(colours.hairline)
+                        .into_any_element(),
+                );
+            }
+            let chosen = at == selected;
+            let ink = if chosen && entry.danger {
+                colours.danger
+            } else if chosen {
+                colours.text
+            } else {
+                colours.tile_text
+            };
+            let drawing = self.menu_drawings.get(at).map(|path| {
+                let rgba = ink.to_rgb();
+                self.icons.mark(
+                    path,
+                    MENU_GLYPH as u32,
+                    (
+                        (rgba.r * 255.0) as u8,
+                        (rgba.g * 255.0) as u8,
+                        (rgba.b * 255.0) as u8,
+                        rgba.a,
+                    ),
+                )
+            });
+            entries.push(
+                div()
+                    .id(at)
+                    .h(px(MENU_ITEM))
+                    .px(px(CONTROL_INSET))
+                    .flex()
+                    .items_center()
+                    .gap(px(CHIN_INSET))
+                    .rounded(px(CONTROL_RADIUS))
+                    .text_size(px(MENU_TEXT))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(ink)
+                    .when(chosen, |this| this.bg(colours.selected))
+                    .on_mouse_move(
+                        cx.listener(move |view, _: &gpui_kit::MouseMoveEvent, _, cx| {
+                            guard("the pointer over the Sill menu", || {
+                                if view.menu.is_some() && view.menu != Some(at) {
+                                    view.menu = Some(at);
+                                    cx.notify();
+                                }
+                            })
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |view, _: &MouseDownEvent, _, cx| {
+                            guard("a press on the Sill menu", || view.run_menu(at, cx));
+                            cx.stop_propagation();
+                        }),
+                    )
+                    .child(
+                        div()
+                            .size(px(MENU_GLYPH_BOX))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .children(drawing.map(|image| img(image).size(px(MENU_GLYPH)))),
+                    )
+                    .child(div().flex_1().child(entry.label))
+                    .child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .gap(px(MENU_CAP_GAP))
+                            .children(entry.keys.iter().map(|key| keycap(*key, colours))),
+                    )
+                    .into_any_element(),
+            );
+        }
+        div()
+            .id("sill-menu-scrim")
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .occlude()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|view, _: &MouseDownEvent, _, cx| {
+                    guard("a press beside the Sill menu", || {
+                        view.menu = None;
+                        cx.notify();
+                    })
+                }),
+            )
+            .child(
+                div()
+                    .id("sill-menu-surface")
+                    .absolute()
+                    .left(px(MENU_EDGE))
+                    .bottom(px(MENU_ABOVE))
+                    .w(px(MENU_WIDTH))
+                    .p(px(MENU_PADDING))
+                    .flex()
+                    .flex_col()
+                    .rounded(px(MENU_RADIUS))
+                    .bg(colours.menu_fill)
+                    .shadow(vec![
+                        BoxShadow {
+                            color: colours.menu_edge,
+                            offset: point(px(0.), px(0.)),
+                            blur_radius: px(0.),
+                            spread_radius: px(1.),
+                            inset: false,
+                        },
+                        BoxShadow {
+                            color: colours.menu_drop,
+                            offset: point(px(0.), px(16.)),
+                            blur_radius: px(40.),
+                            spread_radius: px(-12.),
+                            inset: false,
+                        },
+                        BoxShadow {
+                            color: colours.menu_rim,
+                            offset: point(px(0.), px(0.)),
+                            blur_radius: px(0.),
+                            spread_radius: px(1.),
+                            inset: true,
+                        },
+                    ])
+                    // A press on the menu's own padding is not a press beside it.
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        guard("a press on the Sill menu's edge", || cx.stop_propagation())
+                    })
+                    .children(entries),
+            )
+            .into_any_element()
     }
 }
 

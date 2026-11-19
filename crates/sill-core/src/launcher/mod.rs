@@ -5,6 +5,7 @@
 //! it can be, so every rule can be read and tested without a window.
 
 pub mod enter;
+pub mod footer;
 pub mod keys;
 pub mod lifecycle;
 pub mod list;
