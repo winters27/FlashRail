@@ -857,7 +857,7 @@ impl Action for ToggleSystem {
 
         // The reading is a second stale otherwise, and a second is exactly how
         // long somebody looks at a switch they just pressed.
-        crate::system::forget_live(&ctx.app().state::<crate::state::Fresh<crate::system::Live>>());
+        crate::system::forget_live(&ctx.core.fresh_live);
 
         /*
          * A switch stays on screen. A one-shot gets out of the way.
@@ -868,8 +868,9 @@ impl Action for ToggleSystem {
          * at. Locking the screen is not, and neither is nudging the volume
          * away from the launcher.
          */
-        let switches = ctx.app().state::<crate::state::Fresh<crate::system::Live>>();
-        if crate::system::toggle_state(&object.target, &crate::system::live(&switches)).is_none() {
+        if crate::system::toggle_state(&object.target, &crate::system::live(&ctx.core.fresh_live))
+            .is_none()
+        {
             crate::dismiss_main(ctx.core);
         }
 
@@ -1314,10 +1315,7 @@ impl Action for QuitProcess {
         // The list on screen is about to be wrong about the row that was just
         // acted on, and a second of it saying otherwise is exactly how long
         // somebody looks at a row they pressed.
-        crate::processes::forget(
-            &ctx.app()
-                .state::<crate::state::Fresh<Vec<crate::processes::Process>>>(),
-        );
+        crate::processes::forget(&ctx.core.fresh_processes);
 
         Ok(Outcome::done(said))
     }
@@ -1363,10 +1361,7 @@ impl Action for ForceQuitProcess {
             .await
             .map_err(|err| format!("that could not be run: {err}"))??;
 
-        crate::processes::forget(
-            &ctx.app()
-                .state::<crate::state::Fresh<Vec<crate::processes::Process>>>(),
-        );
+        crate::processes::forget(&ctx.core.fresh_processes);
 
         Ok(Outcome::done(said))
     }
@@ -1793,9 +1788,8 @@ impl Action for CopyAnswer {
         // answer is already on the clipboard, which is what was asked for.
         if let Some(input) = ctx.argument() {
             let path = crate::sums::path(&crate::state::data_dir(ctx.core));
-            let sums = ctx.app().state::<crate::sums::Sums>();
             if let Err(why) =
-                sums.remember(&path, input, &object.target, crate::state::now_seconds())
+                ctx.core.sums.remember(&path, input, &object.target, crate::state::now_seconds())
             {
                 crate::say!("could not remember the sum: {why}");
             }
@@ -2608,13 +2602,11 @@ impl Action for ForgetConversation {
     }
 
     async fn run(&self, ctx: &ActionCtx, object: &Object) -> Result<Outcome, String> {
-        let chat = ctx.app().state::<crate::ai::chat::Chat>();
-
-        if !chat.forget(&object.target) {
+        if !ctx.core.chat.forget(&object.target) {
             return Err("That conversation is already gone.".to_string());
         }
 
-        chat.save(&ctx.app());
+        ctx.core.chat.save(ctx.core);
         Ok(Outcome::done(format!("Forgot {}", object.title)))
     }
 }
@@ -2653,8 +2645,8 @@ impl Action for CopyConversation {
 
     async fn run(&self, ctx: &ActionCtx, object: &Object) -> Result<Outcome, String> {
         let said = ctx
-            .app()
-            .state::<crate::ai::chat::Chat>()
+            .core
+            .chat
             .said_in(&object.target)
             .ok_or_else(|| "That conversation is gone.".to_string())?;
 
@@ -2715,8 +2707,8 @@ impl Action for CopyStoreSource {
         // The catalogue as the store parked it. Cheap: an `Arc` clone, not a
         // copy of three thousand listings.
         let catalog = ctx
-            .app()
-            .state::<crate::store::StoreState>()
+            .core
+            .store
             .held()
             .ok_or("the extension store is not open")?;
 
@@ -3106,11 +3098,7 @@ impl Action for PlaceInLayout {
             .ok_or("a layout needs a name, which the launcher asks for")?
             .to_string();
 
-        let layouts = {
-            let prefs = ctx.app().state::<crate::state::PrefsState>();
-            let held = prefs.inner.lock().await;
-            held.layouts.clone()
-        };
+        let layouts = ctx.core.prefs.inner.lock().await.layouts.clone();
 
         let layout = crate::layouts::find(&layouts, &wanted)
             .ok_or_else(|| format!("there is no layout called {wanted}"))?;
@@ -3628,8 +3616,9 @@ impl Action for ExtractText {
             .map_err(|_| "that clipboard row cannot be looked up".to_string())?;
 
         let clipboard = ctx
-            .app()
-            .try_state::<crate::clipboard::monitor::Clipboard>()
+            .core
+            .clipboard_history
+            .as_ref()
             .ok_or_else(|| "clipboard history is not running".to_string())?;
 
         let png = clipboard
@@ -3700,8 +3689,9 @@ impl Action for ReadQr {
             .map_err(|_| "that clipboard row cannot be looked up".to_string())?;
 
         let clipboard = ctx
-            .app()
-            .try_state::<crate::clipboard::monitor::Clipboard>()
+            .core
+            .clipboard_history
+            .as_ref()
             .ok_or_else(|| "clipboard history is not running".to_string())?;
 
         let png = clipboard
@@ -3784,11 +3774,7 @@ impl Action for SearchWeb {
     }
 
     async fn run(&self, ctx: &ActionCtx, object: &Object) -> Result<Outcome, String> {
-        let settings = {
-            let prefs = ctx.app().state::<crate::state::PrefsState>();
-            let held = prefs.inner.lock().await;
-            held.web_search.clone()
-        };
+        let settings = ctx.core.prefs.inner.lock().await.web_search.clone();
 
         let url = crate::websearch::url_for(&settings.engine, &settings.custom_url, &object.target);
 
@@ -4137,7 +4123,11 @@ impl Action for RenameClipboardEntry {
         let (id, entry) = clipboard_entry_of(ctx, object)?;
         let name = ctx.argument().map(str::trim).unwrap_or_default();
 
-        let clipboard = ctx.app().state::<crate::clipboard::monitor::Clipboard>();
+        let clipboard = ctx
+            .core
+            .clipboard_history
+            .as_ref()
+            .ok_or_else(|| "clipboard history is not running".to_string())?;
         clipboard
             .store()
             .set_title(id, Some(name).filter(|name| !name.is_empty()))
@@ -4207,7 +4197,11 @@ impl Action for EditClipboardEntry {
             return Err("the text cannot be empty; delete the entry instead".to_string());
         }
 
-        let clipboard = ctx.app().state::<crate::clipboard::monitor::Clipboard>();
+        let clipboard = ctx
+            .core
+            .clipboard_history
+            .as_ref()
+            .ok_or_else(|| "clipboard history is not running".to_string())?;
         clipboard
             .store()
             .set_text(id, &text, crate::state::now_seconds())
@@ -4666,17 +4660,10 @@ impl Action for RunScript {
         let script = crate::scripts::read(&path)
             .ok_or_else(|| format!("{} is no longer a script command", object.title))?;
 
-        let prefs = ctx
-            .app()
-            .try_state::<crate::state::PrefsState>()
-            .map(|prefs| prefs.inner.clone());
+        let prefs = &ctx.core.prefs.inner;
 
-        let timeout = match &prefs {
-            Some(prefs) => {
-                std::time::Duration::from_secs(prefs.lock().await.scripts.timeout_seconds.max(1))
-            }
-            None => crate::shell::DEFAULT_TIMEOUT,
-        };
+        let timeout =
+            std::time::Duration::from_secs(prefs.lock().await.scripts.timeout_seconds.max(1));
 
         /*
          * The answer the caller gave, as the script's first argument.
@@ -4696,10 +4683,7 @@ impl Action for RunScript {
          */
         let args = given(&script, ctx.argument())?;
 
-        let allowed = match &prefs {
-            Some(prefs) => prefs.lock().await.scripts.elevated.clone(),
-            None => Vec::new(),
-        };
+        let allowed = prefs.lock().await.scripts.elevated.clone();
 
         // Where it runs, what it runs with, and whether Windows is going to be
         // asked for administrator rights. One decision, shared with the
@@ -4904,13 +4888,13 @@ impl Action for OpenNote {
     async fn run(&self, ctx: &ActionCtx, object: &Object) -> Result<Outcome, String> {
         notes_are_on(ctx).await?;
 
-        let notes = ctx.app().state::<crate::notes::Notes>();
+        let notes = &ctx.core.notes;
 
         let note = if object.target.is_empty() {
-            notes.write(&ctx.app(), "", "", crate::state::now_seconds())?
+            notes.write(ctx.core, "", "", crate::state::now_seconds())?
         } else {
             notes
-                .one(&ctx.app(), &object.target)
+                .one(ctx.core, &object.target)
                 .ok_or_else(|| format!("There is no note called {}.", object.target))?
         };
 
@@ -4949,9 +4933,9 @@ impl Action for CopyNote {
         notes_are_on(ctx).await?;
 
         let note = ctx
-            .app()
-            .state::<crate::notes::Notes>()
-            .one(&ctx.app(), &object.target)
+            .core
+            .notes
+            .one(ctx.core, &object.target)
             .ok_or_else(|| format!("There is no note called {}.", object.target))?;
 
         if note.text.trim().is_empty() {

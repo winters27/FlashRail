@@ -59,8 +59,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
-use tauri::AppHandle;
 
+use crate::core::Core;
 use crate::json_store;
 
 /// One note.
@@ -247,8 +247,8 @@ pub struct Notes {
 
 impl Notes {
     /// Everything, newest first, reading the file the first time it is asked.
-    pub fn all(&self, app: &AppHandle) -> Vec<Note> {
-        self.load(app);
+    pub fn all(&self, core: &'static Core) -> Vec<Note> {
+        self.load(core);
 
         let mut all = self
             .held
@@ -260,8 +260,8 @@ impl Notes {
     }
 
     /// One, by the id a row carries.
-    pub fn one(&self, app: &AppHandle, id: &str) -> Option<Note> {
-        self.load(app);
+    pub fn one(&self, core: &'static Core, id: &str) -> Option<Note> {
+        self.load(core);
 
         self.held
             .lock()
@@ -278,8 +278,8 @@ impl Notes {
     whether or not the note existed a moment ago, and a separate `create` would
     be a second place that has to remember to stamp the times.
     */
-    pub fn write(&self, app: &AppHandle, id: &str, text: &str, now: i64) -> Result<Note, String> {
-        self.load(app);
+    pub fn write(&self, core: &'static Core, id: &str, text: &str, now: i64) -> Result<Note, String> {
+        self.load(core);
 
         let note = {
             let mut held = self.held.lock().unwrap_or_else(|held| held.into_inner());
@@ -303,13 +303,13 @@ impl Notes {
             }
         };
 
-        self.save(app)?;
+        self.save(core)?;
         Ok(note)
     }
 
     /// Removes one, and says whether there was one to remove.
-    pub fn forget(&self, app: &AppHandle, id: &str) -> Result<bool, String> {
-        self.load(app);
+    pub fn forget(&self, core: &'static Core, id: &str) -> Result<bool, String> {
+        self.load(core);
 
         let removed = {
             let mut held = self.held.lock().unwrap_or_else(|held| held.into_inner());
@@ -319,19 +319,19 @@ impl Notes {
         };
 
         if removed {
-            self.save(app)?;
+            self.save(core)?;
         }
 
         Ok(removed)
     }
 
     /// Reads the file, once.
-    fn load(&self, app: &AppHandle) {
+    fn load(&self, core: &'static Core) {
         if self.read_the_file.swap(true, Ordering::SeqCst) {
             return;
         }
 
-        let file = path(&data_dir(crate::core::of(app)));
+        let file = path(&data_dir(core));
         let broken = file.with_extension("json.broken");
         let was_broken = broken.exists();
 
@@ -350,7 +350,7 @@ impl Notes {
          */
         if !was_broken && broken.exists() {
             crate::status::report(
-                crate::core::of(app),
+                core,
                 UNREADABLE,
                 format!(
                     "Sill could not read your notes, so it has kept the file as {} \
@@ -367,11 +367,11 @@ impl Notes {
         // outlives the fault is a surface that stops meaning anything, and
         // this one is reported on a load that happens once a session, so
         // without this it would still be on screen a week later.
-        crate::status::resolved(crate::core::of(app), UNREADABLE);
+        crate::status::resolved(core, UNREADABLE);
     }
 
     /// Writes the whole file.
-    fn save(&self, app: &AppHandle) -> Result<(), String> {
+    fn save(&self, core: &'static Core) -> Result<(), String> {
         // Never before a load. See `read_the_file`.
         debug_assert!(self.read_the_file.load(Ordering::SeqCst));
 
@@ -381,7 +381,7 @@ impl Notes {
             .unwrap_or_else(|held| held.into_inner())
             .clone();
 
-        json_store::save_atomic(&path(&data_dir(crate::core::of(app))), &all, &SCHEMA)
+        json_store::save_atomic(&path(&data_dir(core)), &all, &SCHEMA)
             .map_err(|why| format!("could not save that note: {why}"))
     }
 }
@@ -390,8 +390,7 @@ impl Notes {
 Reads the file, keeping every note it can.
 
 A free function rather than a line inside [`Notes::load`], because the reading
-is the part worth testing and `Notes::load` needs an `AppHandle` that only a
-running Tauri application can make.
+is the part worth testing and `Notes::load` needs a core.
 
 **The extraction moves the untested part rather than removing it**, which is a
 trap this project has paid for: a test that calls `json_store::load_list`

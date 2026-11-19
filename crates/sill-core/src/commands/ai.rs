@@ -4,7 +4,7 @@ use tauri::{AppHandle, State};
 
 use tauri::Manager;
 
-use crate::ai::chat::{Chat, Summary, Turn};
+use crate::ai::chat::{Summary, Turn};
 use crate::ai::openai::Attached;
 use crate::ai::provider::{self, chosen, what_is_missing, Provider};
 use crate::state::PrefsState;
@@ -157,8 +157,8 @@ pub(crate) async fn ai_ready(prefs: State<'_, PrefsState>) -> Result<Ready, Stri
 
 /// The conversation so far, for a window that has just opened.
 #[tauri::command]
-pub(crate) fn ai_transcript(chat: State<'_, Chat>) -> Vec<Turn> {
-    chat.transcript()
+pub(crate) fn ai_transcript(app: AppHandle) -> Vec<Turn> {
+    crate::core::of(&app).chat.transcript()
 }
 
 /// What the open conversation has cost so far.
@@ -167,8 +167,8 @@ pub(crate) fn ai_transcript(chat: State<'_, Chat>) -> Vec<Turn> {
 /// resumed. Every turn after that arrives with the new total on its done
 /// event, so this is read once per opening rather than polled.
 #[tauri::command]
-pub(crate) fn ai_spent(chat: State<'_, Chat>) -> crate::ai::chat::Spent {
-    chat.spent()
+pub(crate) fn ai_spent(app: AppHandle) -> crate::ai::chat::Spent {
+    crate::core::of(&app).chat.spent()
 }
 
 /// What every provider has cost over its lifetime, for the settings panel.
@@ -195,9 +195,10 @@ pub(crate) fn ai_usage_reset(
 
 /// Forgets the conversation.
 #[tauri::command]
-pub(crate) fn ai_clear(app: AppHandle, chat: State<'_, Chat>) {
-    chat.clear();
-    chat.save(&app);
+pub(crate) fn ai_clear(app: AppHandle) {
+    let core = crate::core::of(&app);
+    core.chat.clear();
+    core.chat.save(core);
 }
 
 /// Asks the first question of a new conversation.
@@ -231,12 +232,12 @@ pub(crate) async fn ai_ask(
         question.clone()
     };
 
-    let chat = app.state::<Chat>();
-    chat.begin(&naming, crate::state::now_seconds());
-    chat.save(&app);
+    let core = crate::core::of(&app);
+    core.chat.begin(&naming, crate::state::now_seconds());
+    core.chat.save(core);
 
     let answer = crate::ai::chat::ask(&app, &chosen, &question, attachments).await;
-    app.state::<Chat>().save(&app);
+    core.chat.save(core);
     answer
 }
 
@@ -252,7 +253,8 @@ pub(crate) async fn ai_follow_up(
 
     let answer =
         crate::ai::chat::ask(&app, &chosen, &question, attachments.unwrap_or_default()).await;
-    app.state::<Chat>().save(&app);
+    let core = crate::core::of(&app);
+    core.chat.save(core);
     answer
 }
 
@@ -368,8 +370,8 @@ pub(crate) fn ai_refuse_pending(pending: State<'_, crate::ai::approval::Pending>
 
 /// Every conversation, newest first.
 #[tauri::command]
-pub(crate) fn ai_conversations(chat: State<'_, Chat>) -> Vec<Summary> {
-    chat.summaries(crate::state::now_seconds())
+pub(crate) fn ai_conversations(app: AppHandle) -> Vec<Summary> {
+    crate::core::of(&app).chat.summaries(crate::state::now_seconds())
 }
 
 /// Forgets one.
@@ -377,17 +379,19 @@ pub(crate) fn ai_conversations(chat: State<'_, Chat>) -> Vec<Summary> {
 /// Answers with what is left, so the list that asked can redraw without a
 /// second call and without working out for itself what removing one did.
 #[tauri::command]
-pub(crate) fn ai_forget(app: AppHandle, chat: State<'_, Chat>, id: String) -> Vec<Summary> {
-    chat.forget(&id);
-    chat.save(&app);
-    chat.summaries(crate::state::now_seconds())
+pub(crate) fn ai_forget(app: AppHandle, id: String) -> Vec<Summary> {
+    let core = crate::core::of(&app);
+    core.chat.forget(&id);
+    core.chat.save(core);
+    core.chat.summaries(crate::state::now_seconds())
 }
 
 /// Forgets all of them.
 #[tauri::command]
-pub(crate) fn ai_forget_all(app: AppHandle, chat: State<'_, Chat>) {
-    chat.clear();
-    chat.save(&app);
+pub(crate) fn ai_forget_all(app: AppHandle) {
+    let core = crate::core::of(&app);
+    core.chat.clear();
+    core.chat.save(core);
 }
 
 /// Sets the open conversation aside so the next question begins its own.
@@ -395,14 +399,16 @@ pub(crate) fn ai_forget_all(app: AppHandle, chat: State<'_, Chat>) {
 /// Not `ai_clear`, which forgets everything. The one set aside is still
 /// offered back from the root list until it goes stale.
 #[tauri::command]
-pub(crate) fn ai_new(app: AppHandle, chat: State<'_, Chat>) {
-    chat.set_aside();
-    chat.save(&app);
+pub(crate) fn ai_new(app: AppHandle) {
+    let core = crate::core::of(&app);
+    core.chat.set_aside();
+    core.chat.save(core);
 }
 
 /// Reopens a conversation, and answers with everything said in it.
 #[tauri::command]
-pub(crate) fn ai_resume(chat: State<'_, Chat>, id: String) -> Result<Vec<Turn>, String> {
+pub(crate) fn ai_resume(app: AppHandle, id: String) -> Result<Vec<Turn>, String> {
+    let chat = &crate::core::of(&app).chat;
     if !chat.resume(&id, crate::state::now_seconds()) {
         return Err("That conversation is no longer here.".to_string());
     }

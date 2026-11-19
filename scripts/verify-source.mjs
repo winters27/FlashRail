@@ -1264,7 +1264,6 @@ else if (Number(css[1]) !== Number(rust[1])) {
      * P2-07 and they are not fixed yet. Named here so the count cannot grow
      * quietly while they wait.
      */
-    "commands/store.rs": ["WATCHING"],
     "everything_ipc.rs": ["QUERIES"],
   };
 

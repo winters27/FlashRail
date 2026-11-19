@@ -60,7 +60,7 @@ async fn catalog_of(
     // answer with it.
     let fetched = std::sync::Arc::new(catalog::load(&crate::state::data_dir(crate::core::of(app)), refresh).await?);
     state.hold(fetched.clone());
-    start_idle_watchdog(app.clone());
+    start_idle_watchdog(crate::core::of(app));
     Ok(fetched)
 }
 
@@ -71,28 +71,36 @@ async fn catalog_of(
 /// shape as [`crate::host::start_host_watchdog`], which is the pattern this
 /// codebase already settled on for "keep it warm, but not forever".
 ///
-/// Guarded so two opens do not start two of them.
-fn start_idle_watchdog(app: AppHandle) {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    static WATCHING: AtomicBool = AtomicBool::new(false);
+/// Guarded so two opens do not start two of them. A task on the core's
+/// runtime, so a quit ends it with the runtime.
+pub fn start_idle_watchdog(core: &'static crate::core::Core) -> bool {
+    watch_idle(core, store::IDLE_CHECK, store::IDLE_TIMEOUT)
+}
 
-    if WATCHING.swap(true, Ordering::SeqCst) {
-        return;
+/// [`start_idle_watchdog`] looking every `check` and letting go after `timeout`.
+///
+/// Says whether this call started the timer; `false` when one was already running.
+pub fn watch_idle(
+    core: &'static crate::core::Core,
+    check: std::time::Duration,
+    timeout: std::time::Duration,
+) -> bool {
+    let state = &core.store;
+    if !state.begin_watching() {
+        return false;
     }
 
-    tauri::async_runtime::spawn(async move {
+    core.threads.handle().spawn(async move {
         loop {
-            tokio::time::sleep(store::IDLE_CHECK).await;
-
-            let state = app.state::<store::StoreState>();
+            tokio::time::sleep(check).await;
 
             let Some(idle) = state.idle_for() else {
                 // Somebody let go of it already. Nothing left to watch.
-                WATCHING.store(false, Ordering::SeqCst);
+                state.end_watching();
                 return;
             };
 
-            if idle < store::IDLE_TIMEOUT {
+            if idle < timeout {
                 continue;
             }
 
@@ -103,10 +111,11 @@ fn start_idle_watchdog(app: AppHandle) {
                 );
             }
 
-            WATCHING.store(false, Ordering::SeqCst);
+            state.end_watching();
             return;
         }
     });
+    true
 }
 
 /// Everything one screen of the store needs.
@@ -120,14 +129,14 @@ fn start_idle_watchdog(app: AppHandle) {
 #[tauri::command]
 pub(crate) async fn store_gallery(
     app: AppHandle,
-    state: State<'_, store::StoreState>,
     name: String,
 ) -> Result<Vec<String>, String> {
+    let state = &crate::core::of(&app).store;
     if let Some(known) = state.gallery(&name) {
         return Ok(known);
     }
 
-    let catalog = catalog_of(&app, &state, false).await?;
+    let catalog = catalog_of(&app, state, false).await?;
     let Some(listing) = catalog.listings.iter().find(|one| one.name == name) else {
         return Ok(Vec::new());
     };
@@ -144,11 +153,10 @@ pub(crate) async fn store_gallery(
 #[tauri::command]
 pub(crate) async fn store_browse(
     app: AppHandle,
-    state: State<'_, store::StoreState>,
     query: Query,
     refresh: bool,
 ) -> Result<Browse, String> {
-    let catalog = catalog_of(&app, &state, refresh).await?;
+    let catalog = catalog_of(&app, &crate::core::of(&app).store, refresh).await?;
 
     // Read once per browse rather than once per row. Three thousand directory
     // probes on a keystroke is not a keystroke budget.
@@ -233,7 +241,7 @@ fn installed_but_unlisted(
 /// watchdog lets go five minutes later if nobody comes back, so a launcher
 /// sitting idle overnight is still holding nothing.
 #[tauri::command]
-pub(crate) async fn store_close(_state: State<'_, store::StoreState>) -> Result<(), String> {
+pub(crate) async fn store_close() -> Result<(), String> {
     Ok(())
 }
 
@@ -245,11 +253,11 @@ pub(crate) async fn store_close(_state: State<'_, store::StoreState>) -> Result<
 #[tauri::command]
 pub(crate) async fn store_prepare(
     app: AppHandle,
-    state: State<'_, store::StoreState>,
     prefs: State<'_, PrefsState>,
     name: String,
 ) -> Result<install::Preparation, String> {
-    let catalog = catalog_of(&app, &state, false).await?;
+    let state = &crate::core::of(&app).store;
+    let catalog = catalog_of(&app, state, false).await?;
 
     let listing = catalog
         .listings
@@ -306,12 +314,11 @@ pub(crate) async fn store_prepare(
 #[tauri::command]
 pub(crate) async fn store_install(
     app: AppHandle,
-    state: State<'_, store::StoreState>,
     name: String,
 ) -> Result<install::Done, String> {
     // Whatever happens below, the person's turn with the staging directory
     // ends here: this is the last of the two steps.
-    let _release = Release(&state);
+    let _release = Release(&crate::core::of(&app).store);
 
     struct Release<'a>(&'a store::StoreState);
     impl Drop for Release<'_> {
@@ -392,11 +399,10 @@ pub(crate) async fn store_install(
 #[tauri::command]
 pub(crate) async fn store_discard(
     app: AppHandle,
-    state: State<'_, store::StoreState>,
 ) -> Result<(), String> {
     install::discard(&crate::state::data_dir(crate::core::of(&app)));
     // Walking away from the screen is the other way the person's turn ends.
-    state.release_staging(store::Staging::Person);
+    crate::core::of(&app).store.release_staging(store::Staging::Person);
     Ok(())
 }
 

@@ -1,8 +1,10 @@
 //! `actions`: the services of the shipped actions.
 
 pub mod clipboard;
+pub mod conversation;
 pub mod extension;
 pub mod mcp;
+pub mod note;
 pub mod open;
 
 use sill_core::action::ActionCtx;

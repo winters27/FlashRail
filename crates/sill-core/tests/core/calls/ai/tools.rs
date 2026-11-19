@@ -98,3 +98,26 @@ fn read_screen() {
         "the screen was never read"
     );
 }
+
+/// The radios come from the core's reading of the switches, not a second one.
+#[test]
+fn system_state() {
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    // The reading the core holds for its second; the tool must answer from it.
+    built.core.fresh_live.get(|| sill_core::system::Live {
+        muted: false,
+        dark: false,
+        wifi: Some(true),
+        bluetooth: Some(false),
+        output: String::new(),
+    });
+
+    let state = sill_core::ai::tools::system_state(built.core);
+
+    assert_eq!(state["wifi_on"], json!(true));
+    assert_eq!(state["bluetooth_on"], json!(false));
+    for key in ["volume_percent", "muted", "dark_mode"] {
+        assert!(state.get(key).is_some(), "{key} is said");
+    }
+}

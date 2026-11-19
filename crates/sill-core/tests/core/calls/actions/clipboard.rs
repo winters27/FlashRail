@@ -104,6 +104,125 @@ fn stored_payload() {
     );
 }
 
+/// One plain text row in the core's history.
+fn recorded(built: &Built, text: &str) -> i64 {
+    built
+        .core
+        .clipboard_history
+        .as_ref()
+        .expect("the history opened")
+        .store()
+        .record(Recording {
+            hash: text,
+            kind: Kind::Text,
+            text,
+            html: None,
+            app: None,
+            app_path: None,
+            bytes: text.len() as i64,
+            now: 1_700_000_000,
+        })
+        .expect("a row is recorded")
+}
+
+fn stored(built: &Built, id: i64) -> sill_core::clipboard::store::Entry {
+    built
+        .core
+        .clipboard_history
+        .as_ref()
+        .expect("the history opened")
+        .store()
+        .get(id)
+        .expect("the row reads")
+        .expect("the row is there")
+}
+
+/// Answering the rename names the core's history row, and the old name can be put back.
+#[test]
+fn rename() {
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let id = recorded(&built, "the address");
+    let registry = sill_core::actions::builtins();
+    let action = registry.get("sill.clipboard.rename").expect("the action is shipped");
+    let row = object(ObjectKind::ClipboardEntry, &id.to_string(), "the address", "the address");
+
+    let outcome = built
+        .core
+        .threads
+        .handle()
+        .block_on(registry.perform(
+            &ActionCtx::answering(built.core, Some("  Home  ".into())),
+            action.as_ref(),
+            &row,
+        ))
+        .expect("the rename runs");
+
+    assert_eq!(outcome.message, "Named it Home");
+    assert_eq!(
+        outcome.undo,
+        Some(Undo::RestoreClipboardEntry {
+            id,
+            title: None,
+            text: "the address".into()
+        })
+    );
+    assert_eq!(stored(&built, id).title.as_deref(), Some("Home"));
+}
+
+/// Answering the edit rewrites the row's text; an empty answer is refused and changes nothing.
+#[test]
+fn edit() {
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let id = recorded(&built, "teh words");
+    let registry = sill_core::actions::builtins();
+    let action = registry.get("sill.clipboard.edit").expect("the action is shipped");
+    let row = object(ObjectKind::ClipboardEntry, &id.to_string(), "teh words", "teh words");
+    let answered = |answer: &str| {
+        built.core.threads.handle().block_on(registry.perform(
+            &ActionCtx::answering(built.core, Some(answer.into())),
+            action.as_ref(),
+            &row,
+        ))
+    };
+
+    assert_eq!(answered("the words").map(|done| done.message), Ok("Text edited".to_string()));
+    assert_eq!(stored(&built, id).text, "the words");
+    assert!(answered(" ").is_err(), "a blank answer is no answer");
+    assert_eq!(stored(&built, id).text, "the words");
+}
+
+/// An answer copied with the sum that made it is remembered in the core's history of sums.
+#[test]
+fn copy_answer() {
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let registry = sill_core::actions::builtins();
+    let action = registry.get("sill.copyAnswer").expect("the action is shipped");
+
+    let outcome = built
+        .core
+        .threads
+        .handle()
+        .block_on(registry.perform(
+            &ActionCtx::answering(built.core, Some("2+2".into())),
+            action.as_ref(),
+            &object(ObjectKind::Answer, "answer", "4", "4"),
+        ))
+        .expect("the copy runs");
+
+    assert_eq!(outcome.message, "Copied the answer");
+    assert_eq!(built.platform.clipboard().text.as_deref(), Some("4"));
+    let file = sill_core::sums::path(temp.path());
+    let past = sill_core::sums::Sums::default().recall(&file);
+    assert_eq!(
+        past.iter().map(|one| (one.input.as_str(), one.text.as_str())).collect::<Vec<_>>(),
+        vec![("2+2", "4")],
+        "the file in the data folder holds the sum"
+    );
+}
+
 /// A stored picture reaches the platform as its pixels, four bytes each.
 #[test]
 fn platform_board() {

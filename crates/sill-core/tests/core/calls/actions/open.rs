@@ -19,6 +19,35 @@ fn run(built: &crate::support::Built, id: &str, object: &Object) -> Result<Strin
         .map(|outcome| outcome.message)
 }
 
+/// A web search opens the engine the core's preferences name, with the words in it.
+#[test]
+fn search_web() {
+    let temp = crate::support::data_dir();
+    std::fs::write(
+        temp.path().join("preferences.json"),
+        r#"{ "webSearch": { "customUrl": "https://search.example.org/?q={query}" } }"#,
+    )
+    .expect("the preferences are written");
+    let built = core_in(temp.path());
+    let words = Object {
+        kind: ObjectKind::Search,
+        id: "search".into(),
+        target: "sill".into(),
+        title: "Search for sill".into(),
+        mode: "test".into(),
+    };
+
+    assert_eq!(run(&built, "sill.searchWeb", &words), Ok("Searched for sill".to_string()));
+    assert_eq!(
+        built.platform.calls(),
+        vec![PlatformCall::Open {
+            target: "https://search.example.org/?q=sill".into(),
+            with: None
+        }]
+    );
+    assert!(built.shell.calls().contains(&Call::Dismiss(Dismiss::Restore)));
+}
+
 /// An address is opened as it is, and the launcher goes away.
 #[test]
 fn open_url() {

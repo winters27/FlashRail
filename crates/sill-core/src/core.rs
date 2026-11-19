@@ -66,6 +66,18 @@ pub struct Core {
     pub fresh_media: crate::state::Fresh<Option<crate::media::NowPlaying>>,
     /// The terminal profiles this machine offers, from the last reading.
     pub fresh_terminals: crate::state::Fresh<Vec<crate::terminals::Profile>>,
+    /// The switches Windows has (mute, dark mode, the radios), from the last reading.
+    pub fresh_live: crate::state::Fresh<crate::system::Live>,
+    /// The running programs, from the last reading.
+    pub fresh_processes: crate::state::Fresh<Vec<crate::processes::Process>>,
+    /// The sums somebody asked for before, read from the data folder when first asked.
+    pub sums: crate::sums::Sums,
+    /// The AI conversations, read from the data folder by `build`.
+    pub chat: crate::ai::chat::Chat,
+    /// The extension store's catalogue while the store is open.
+    pub store: crate::store::StoreState,
+    /// The notes, read from the data folder when first asked.
+    pub notes: crate::notes::Notes,
     /// File search through Everything: the thread that asks it, once a search has started it.
     pub everything: crate::everything_ipc::Everything,
     /// The AI's approval cards waiting on somebody.
@@ -144,7 +156,7 @@ impl Core {
     /// Builds every service. Starts no work of its own.
     ///
     /// Reads what the services are built from: the preferences file in the
-    /// data folder, the extension grants, and the clipboard history's and the
+    /// data folder, the extension grants, the AI conversations, and the clipboard history's and the
     /// extensions' stores there, which are created on the first run. The log
     /// level they name is the app's to apply, with the
     /// log it opens, since a level is process-wide and building sets nothing
@@ -200,6 +212,10 @@ impl Core {
             privacy.set(read.privacy.paused);
         }
         let icons = crate::icons::Icons::new(Some(config.paths.data_dir().join("icons.json")));
+        // What was said before Sill was last closed, so the list of past
+        // conversations is not empty every morning. Nothing is opened.
+        let chat = crate::ai::chat::Chat::new();
+        chat.load(config.paths.data_dir());
         let core = Core {
             paths: config.paths,
             bus: Bus::new(),
@@ -211,6 +227,12 @@ impl Core {
             fresh_volume: crate::state::Fresh::new(crate::app_volume::FRESH_FOR),
             fresh_media: crate::state::Fresh::new(crate::media::FRESH_FOR),
             fresh_terminals: crate::state::Fresh::new(crate::terminals::FRESH_FOR),
+            fresh_live: crate::state::Fresh::new(crate::system::FRESH_FOR),
+            fresh_processes: crate::state::Fresh::new(crate::processes::FRESH_FOR),
+            sums: crate::sums::Sums::default(),
+            chat,
+            store: crate::store::StoreState::default(),
+            notes: crate::notes::Notes::default(),
             everything: crate::everything_ipc::Everything::new(),
             approval: crate::ai::approval::Pending::new(),
             halt: crate::ai::approval::Halt::new(),

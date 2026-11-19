@@ -833,20 +833,20 @@ impl Chat {
 
     /// Writes them out and reports it when that does not work.
     ///
-    /// What everything outside this file calls. It takes the application
-    /// rather than a directory because the directory is derived from it and
-    /// every caller was already deriving it, and because a failure has
-    /// somewhere to go now.
+    /// What everything outside this file calls. It takes the core rather
+    /// than a directory because the directory is derived from it and every
+    /// caller was already deriving it, and because a failure has somewhere to
+    /// go.
     ///
     /// Worth reporting because there is no other sign. Every conversation from
     /// this session is on screen and reads as saved; the loss happens at the
     /// next start, when the list of past conversations is simply short, and
     /// nothing connects that to the disk having been full an hour earlier.
-    pub fn save(&self, app: &tauri::AppHandle) {
-        match self.write_to(&crate::state::data_dir(crate::core::of(app))) {
-            Ok(()) => crate::status::resolved(crate::core::of(app), TROUBLE),
+    pub fn save(&self, core: &'static crate::core::Core) {
+        match self.write_to(&crate::state::data_dir(core)) {
+            Ok(()) => crate::status::resolved(core, TROUBLE),
             Err(err) => crate::status::report(
-                crate::core::of(app),
+                core,
                 TROUBLE,
                 format!(
                     "Sill could not save your conversations, so anything said since it \
@@ -1016,7 +1016,7 @@ pub async fn ask(
         return Err("there is nothing to ask".to_string());
     }
 
-    let chat = app.state::<Chat>();
+    let chat = &crate::core::of(app).chat;
     chat.said(
         Message::with(question, attachments),
         crate::state::now_seconds(),
@@ -1336,7 +1336,7 @@ async fn through_the_cli(
     // opened once and this is where that happens.
     let tools = the_toolset(app, &data_dir).await;
 
-    let chat = app.state::<Chat>();
+    let chat = &crate::core::of(app).chat;
 
     // The reason for the folder is in `claude_code.rs`: a session that is not
     // bare runs the hooks and servers of wherever it starts.

@@ -10,7 +10,7 @@
 
 use tauri::{AppHandle, Manager, State};
 
-use crate::notes::{Note, Notes};
+use crate::notes::Note;
 use crate::state::{now_seconds, PrefsState};
 
 /**
@@ -48,7 +48,8 @@ pub(crate) async fn note_read(
     id: String,
 ) -> Result<Option<Note>, String> {
     switched_on(&prefs).await?;
-    Ok(app.state::<Notes>().one(&app, &id))
+    let core = crate::core::of(&app);
+    Ok(core.notes.one(core, &id))
 }
 
 /**
@@ -66,7 +67,8 @@ pub(crate) async fn note_write(
     text: String,
 ) -> Result<Note, String> {
     switched_on(&prefs).await?;
-    app.state::<Notes>().write(&app, &id, &text, now_seconds())
+    let core = crate::core::of(&app);
+    core.notes.write(core, &id, &text, now_seconds())
 }
 
 /// Removes one.
@@ -80,5 +82,6 @@ pub(crate) async fn note_forget(
     id: String,
 ) -> Result<bool, String> {
     switched_on(&prefs).await?;
-    app.state::<Notes>().forget(&app, &id)
+    let core = crate::core::of(&app);
+    core.notes.forget(core, &id)
 }

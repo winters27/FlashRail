@@ -114,7 +114,7 @@ pub(crate) async fn launch_command(
     let toggle = if record.mode == "system" {
         crate::system::toggle_state(
             &record.entrypoint,
-            &crate::system::live(&app.state::<crate::state::Fresh<crate::system::Live>>()),
+            &crate::system::live(&crate::core::of(&app).fresh_live),
         )
     } else {
         None

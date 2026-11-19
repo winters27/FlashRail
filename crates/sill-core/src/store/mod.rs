@@ -995,6 +995,8 @@ pub struct StoreState {
     ///
     /// See [`Staging`].
     staging: std::sync::Mutex<Option<(Staging, std::time::Instant)>>,
+    /// Whether the idle timer is running, so two opens do not start two.
+    watching: std::sync::atomic::AtomicBool,
 }
 
 /// Who is part-way through an install.
@@ -1092,6 +1094,16 @@ impl StoreState {
         if let Ok(mut held) = self.galleries.lock() {
             held.insert(name.to_string(), urls);
         }
+    }
+
+    /// Marks the idle timer as running; `false` when it already was.
+    pub fn begin_watching(&self) -> bool {
+        !self.watching.swap(true, std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Marks the idle timer as ended.
+    pub fn end_watching(&self) {
+        self.watching.store(false, std::sync::atomic::Ordering::SeqCst);
     }
 
     fn touch(&self) {

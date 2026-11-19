@@ -79,8 +79,8 @@ pub(crate) async fn search_commands(
      * outlive the search below, which borrows it, which is why it is a
      * binding rather than an expression inside the chain.
      */
-    let offered = app
-        .state::<crate::ai::chat::Chat>()
+    let offered = crate::core::of(&app)
+        .chat
         .offer(now_seconds())
         .map(|offer| registry::conversation_record(&offer.id, &offer.title, &said_about(&offer)));
 
@@ -141,7 +141,7 @@ pub(crate) async fn search_commands(
      * many.
      */
     if results.iter().any(|hit| hit.command.mode == "system") {
-        let live = crate::system::live(&app.state::<crate::state::Fresh<crate::system::Live>>());
+        let live = crate::system::live(&crate::core::of(&app).fresh_live);
 
         for hit in results.iter_mut() {
             if hit.command.mode == "system" {
@@ -309,7 +309,8 @@ pub(crate) async fn search_commands(
      * key pressed without looking.
      */
     let notes = crate::notes::matched(&query, notes_on, || {
-        app.state::<crate::notes::Notes>().all(&app)
+        let core = crate::core::of(&app);
+        core.notes.all(core)
     });
 
     if let Some(asked) = notes {
@@ -388,8 +389,8 @@ pub(crate) async fn search_commands(
     }
 
     let past = crate::sums::matched(&query, || {
-        app.state::<crate::sums::Sums>()
-            .recall(&crate::sums::path(&crate::state::data_dir(crate::core::of(&app))))
+        let core = crate::core::of(&app);
+        core.sums.recall(&crate::sums::path(&crate::state::data_dir(core)))
     });
 
     if !past.is_empty() {
@@ -581,11 +582,10 @@ pub(crate) async fn search_commands(
 pub(crate) async fn system_states(
     app: AppHandle,
     state: State<'_, RegistryState>,
-    switches: State<'_, crate::state::Fresh<crate::system::Live>>,
     ids: Vec<String>,
 ) -> Result<Vec<Option<bool>>, String> {
     let index = state.index();
-    let live = crate::system::live(&switches);
+    let live = crate::system::live(&crate::core::of(&app).fresh_live);
 
     let states = crate::system::states_for(
         index
@@ -858,11 +858,8 @@ pub(crate) async fn search_processes(
     // Blocking: an enumeration of every process on the machine. The handle is
     // cloned in rather than a `State` borrowed, because the reading happens on
     // a thread that outlives this call.
-    let running = tokio::task::spawn_blocking(move || {
-        crate::processes::listed(
-            &app.state::<crate::state::Fresh<Vec<crate::processes::Process>>>(),
-        )
-    })
+    let core = crate::core::of(&app);
+    let running = tokio::task::spawn_blocking(move || crate::processes::listed(&core.fresh_processes))
     .await
     .unwrap_or_default();
 
