@@ -465,28 +465,22 @@ export function eventRules(files, list) {
   return found;
 }
 
-const TAURI_APP = [
-  /\btauri::Builder\b/g,
-  /\buse\s+tauri::[^;]*\bBuilder\b/g,
-  /\bgenerate_context!/g,
-  /\bmock_builder\b/g,
-  /\bmock_app\b/g,
-  /\btauri::test\b/g,
-];
+/** A path into a Tauri or WebView2 crate, or a `use` or `extern crate` of one. */
+const WEBVIEW_CRATE =
+  /\b(?:tauri(?:_[a-z0-9_]+)?|tao|wry|webview2_com(?:_[a-z0-9_]+)?|webview2_core)\s*::|\b(?:use|extern\s+crate)\s+(?:tauri|tao|wry|webview2_com|webview2_core)\w*\s*(?:;|as\b)/g;
 
 /**
- * Nothing in the brain can make a Tauri app, so no `AppHandle` exists and
- * `core::of`, the bridge from one to the core while the brain is converted,
- * is never run.
+ * The brain names no Tauri or WebView2 crate in its code.
+ *
+ * `deps-gate.mjs` keeps them out of its graph, so a use of one does not
+ * compile; this also finds one the compiler never reads, behind a `cfg` that is
+ * off on this machine.
  */
-export function tauriApp(files) {
+export function webviewCrates(files) {
   const found = [];
   for (const { path, text } of files) {
-    const body = code(text);
-    for (const pattern of TAURI_APP) {
-      for (const hit of body.matchAll(pattern)) {
-        found.push(problem(path, lineOf(text, hit.index), `makes a Tauri app (${hit[0].trim()}); nothing in the brain may, so core::of stays unreachable`));
-      }
+    for (const hit of code(text).matchAll(WEBVIEW_CRATE)) {
+      found.push(problem(path, lineOf(text, hit.index), `names ${hit[0].trim()}, a Tauri or WebView2 crate; the brain has none`));
     }
   }
   return found;
@@ -574,7 +568,7 @@ export function coreProblems() {
     if (counts[dir] < min) found.push(problem(dir, null, `the walk read ${counts[dir]} files here, fewer than its committed ${min}`));
   }
   found.push(...startRules([...brain, ...app].map((path) => ({ path, text: readText(path) })), launches));
-  found.push(...tauriApp(brain.map((path) => ({ path, text: readText(path) }))));
+  found.push(...webviewCrates(brain.map((path) => ({ path, text: readText(path) }))));
   found.push(...abandonRules([...brain, ...app].map((path) => ({ path, text: readText(path) }))));
   found.push(...comRules([...brain, ...app].map((path) => ({ path, text: readText(path) }))));
   found.push(...winrtRules([...brain, ...app].map((path) => ({ path, text: readText(path) }))));
@@ -664,11 +658,15 @@ export function selfTests() {
   expect("thread::spawn imported by name", startRules(rs("crates/sill-core/src/x.rs", "use std::thread::{sleep, spawn};\n"), launches, []), true);
   expect("supervisor start in an unlisted file", supervisorRules(rs("crates/sill-supervisor/src/x.rs", "CreateProcessW(a)"), launches), true);
   expect("supervisor start in its listed file", supervisorRules(rs("crates/sill-supervisor/src/spawn.rs", "CreateProcessW(a)"), launches), false);
-  expect("a Tauri builder", tauriApp(rs("crates/sill-core/src/x.rs", "fn f() { tauri::Builder::default(); }")), true);
-  expect("a Tauri builder imported", tauriApp(rs("crates/sill-core/src/x.rs", "use tauri::{Builder, Manager};\n")), true);
-  expect("the generated context", tauriApp(rs("crates/sill-core/src/x.rs", "fn f() { let c = tauri::generate_context!(); }")), true);
-  expect("a test app", tauriApp(rs("crates/sill-core/tests/x.rs", "fn f() { let a = tauri::test::mock_app(); }")), true);
-  expect("a tokio builder is not a Tauri app", tauriApp(rs("crates/sill-core/src/x.rs", "fn f() { tokio::runtime::Builder::new_multi_thread(); }")), false);
+  expect("a Tauri path", webviewCrates(rs("crates/sill-core/src/x.rs", "fn f(w: &tauri::WebviewWindow) {}")), true);
+  expect("a Tauri command attribute", webviewCrates(rs("crates/sill-core/src/x.rs", "#[tauri::command]\nfn f() {}")), true);
+  expect("a Tauri plugin behind a cfg", webviewCrates(rs("crates/sill-core/src/x.rs", "#[cfg(any())]\nuse tauri_plugin_opener::OpenerExt;\n")), true);
+  expect("a WebView2 interface", webviewCrates(rs("crates/sill-core/tests/x.rs", "use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2;")), true);
+  expect("the WebView2 windows-core", webviewCrates(rs("crates/sill-core/src/x.rs", "let b = webview2_core::BOOL(1);")), true);
+  expect("a crate used whole", webviewCrates(rs("crates/sill-core/src/x.rs", "extern crate wry;\n")), true);
+  expect("tao", webviewCrates(rs("crates/sill-core/src/x.rs", "let e = tao::event::Event::Resumed;")), true);
+  expect("Tauri in a comment and a path string", webviewCrates(rs("crates/sill-core/src/x.rs", "// was tauri::AppHandle\nlet p = \"tauri::AppHandle\";")), false);
+  expect("a name that only contains tauri", webviewCrates(rs("crates/sill-core/src/x.rs", "let n = no_tauri::x(); let t = tao_like::y();")), false);
   const probe = [{ file: "crates/sill-core/src/x.rs", count: 1, call: "a probe" }];
   const abandons = "fn f() { let a = crate::threads::abandonable(\"n\", || 1); }\n";
   expect("an abandonable call at its listed place", abandonRules(rs("crates/sill-core/src/x.rs", abandons), probe), false);

@@ -219,12 +219,6 @@
   ],
   "crateReads": [
     {
-      "file": "crates/sill-core/src/lazy_windows.rs",
-      "path": "src-tauri/tauri.conf.json",
-      "ends": "when the Tauri app is removed",
-      "reason": "two tests hold the deferred-window list against the frozen app's declared windows; the module is WebView2-only and leaves with Tauri"
-    },
-    {
       "file": "crates/sill-core/src/dictation/providers.rs",
       "path": "src-tauri/tauri.conf.json",
       "ends": "when the frozen front end goes",

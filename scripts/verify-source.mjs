@@ -891,42 +891,6 @@ for (const file of walked(CORE_SRC)) {
   }
 }
 
-/*
- * A window is woken before it is shown, everywhere it is shown.
- *
- * Twenty seconds after any window hides, `sleep.rs` makes its renderer
- * invisible to WebView2, and a renderer made invisible paints nothing and
- * takes no input. Showing such a window without `sleep::wake` first puts up
- * a window with nothing behind it. For the capture overlay, which is
- * always-on-top and the size of every screen, that was both screens dead to
- * the mouse and the keyboard until the process was killed (2026-09-05).
- * The first show of a session worked, because the window was new; only the
- * second, after the timer, took the machine, which is exactly the shape a
- * test suite never sees. So it is held here: every `.show()` on a window in
- * Rust has `sleep::wake(` within the fifteen lines above it. Waking a window
- * that never slept is one COM call that changes nothing.
- */
-for (const file of walked(CORE_SRC)) {
-  if (file.endsWith("sleep.rs")) continue;
-
-  const text = readFileSync(file, "utf8");
-  const lines = text.split("\n");
-
-  lines.forEach((line, at) => {
-    if (!/\.show\(\)/.test(line) || /^\s*(\/\/|\*|\/\*)/.test(line)) return;
-    const above = lines.slice(Math.max(0, at - 15), at).join("\n");
-    if (above.includes("sleep::wake(")) return;
-    fail(
-      file,
-      at + 1,
-      "shows a window without `crate::sleep::wake(&window)` just before it; a " +
-        "window that hid twenty seconds ago has a renderer that paints nothing " +
-        "and takes no input, and the capture overlay shown that way froze " +
-        "both screens",
-    );
-  });
-}
-
 for (const file of sources("scripts")) {
   const text = readFileSync(file, "utf8");
 
@@ -1831,9 +1795,8 @@ else if (Number(css[1]) !== Number(rust[1])) {
 
     const text = readFileSync(file, "utf8");
 
-    // The first argument is the core, or `crate::core::of(..)` in code still
-    // written against Tauri.
-    const first = String.raw`(?:&?[\w.]+|crate::core::of\(\s*&?[\w.]+\s*\))`;
+    // The first argument is the core.
+    const first = String.raw`&?[\w.]+`;
 
     for (const at of text.matchAll(new RegExp(String.raw`status::resolved\(\s*${first}\s*,\s*([^,)\r\n]+)`, "g"))) {
       withdrawn.add(at[1].trim());
@@ -4483,7 +4446,7 @@ if (tracked.status !== 0) {
    */
   const settings = readFileSync(pin("crates/sill-core/src/commands/settings.rs"), "utf8");
 
-  if (!/previous\.mcp != prefs\.mcp[\s\S]{0,200}readopt_commands\((?:&app|crate::core::of\(&app\)|core)\)/.test(settings)) {
+  if (!/previous\.mcp != prefs\.mcp[\s\S]{0,200}readopt_commands\(core\)/.test(settings)) {
     fail(
       pin("crates/sill-core/src/commands/settings.rs"),
       null,
@@ -5690,6 +5653,8 @@ if (tracked.status !== 0) {
       "it comes back over sill_native::run()",
     "the renderer-exemption rule (`suspend` asks `may_suspend`): the renderer timer it guarded " +
       "left sleep.rs with the webview, and whatever draws the dictation panel keeps it painted",
+    "the wake-before-show rule (every `.show()` has `sleep::wake` above it): the WebView2 renderer " +
+      "it woke left with Tauri, and no window in the brain is shown through a webview",
   ];
 
   console.log(`  ${PINNED.size} pinned paths read; ${RETIRED.length} rule(s) retired: ${RETIRED.join("; ")}`);

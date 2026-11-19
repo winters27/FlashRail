@@ -50,8 +50,6 @@ Lines are `crates/sill-core/src` as the brain arrived.
 | `KEYS_SEEN` | `snippets/expander.rs:609` | the snippet hook's callback |
 | `MADE` | `real_platform.rs` | the process's one `RealPlatform::new` (`tests/platform.rs`) |
 | `START` | `snippets/expander.rs:939` | the first `now_ms` call |
-| `APP` | `session.rs:64` | the session window's subclass |
-| `GENERATIONS` | `sleep.rs:111` | every webview suspend and wake |
 | `PREVIOUS_FOREGROUND` | `summon.rs:28` (Windows), `summon.rs:31` (elsewhere) | every summon and restore |
 | `WATCHING` | `commands/store.rs:74` | the store's idle watchdog |
 | `SPAWN_LOCK`, `COUNT` | `helper.rs` | every process start; held only while one is created, so it carries nothing from one test to the next |

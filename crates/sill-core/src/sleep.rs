@@ -17,15 +17,7 @@
 //! was let go, so that path costs exactly what it costs without this. Only a
 //! launcher that has genuinely been left alone pays anything to come back.
 //!
-//! # The renderer
-//!
-//! A webview's renderer used to be made invisible on the same timer. That
-//! half belongs to whatever draws with a webview; what is left here for it is
-//! [`wake`], which the webview windows still call before they show.
-
 use std::time::Duration;
-
-use tauri::WebviewWindow;
 
 use crate::core::Core;
 
@@ -87,48 +79,6 @@ pub fn release_after(core: &'static Core, delay: Duration) -> tokio::task::JoinH
             .await
             .is_ok()
     })
-}
-
-/// Makes a webview window's renderer visible again before the window shows.
-///
-/// Safe to call when nothing was made invisible: making a visible controller
-/// visible is a no-op, and this runs on every show rather than only on the
-/// ones that need it, so the show path has no state to get wrong.
-pub fn wake(window: &WebviewWindow) {
-    /*
-     * The result is said, because without it an invisible window is
-     * unreadable from the outside: a window shown over a renderer that never
-     * woke logs exactly what a healthy show logs. On a transparent window
-     * that difference is the difference between the thing being on screen
-     * and there being nothing there at all.
-     *
-     * Failure is loud and success is `detail!`: this runs on every show, and
-     * a line per show at the normal level rotates away the hour somebody
-     * wanted. `with_webview` returning `Err` gets a line of its own, because
-     * that is the case where the closure never runs.
-     */
-    #[cfg(windows)]
-    {
-        let label = window.label().to_string();
-
-        let reached = window.with_webview(move |webview| {
-            let controller = webview.controller();
-
-            unsafe {
-                match controller.SetIsVisible(true) {
-                    Ok(()) => crate::detail!("{label} renderer awake"),
-                    Err(err) => crate::say!("{label} renderer would not wake: {err}"),
-                }
-            }
-        });
-
-        if let Err(err) = reached {
-            crate::say!("{} has no webview to wake: {err}", window.label());
-        }
-    }
-
-    #[cfg(not(windows))]
-    let _ = window;
 }
 
 #[cfg(test)]

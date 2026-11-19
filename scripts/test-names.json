@@ -4250,8 +4250,6 @@
         "layouts::tests::a_layout_never_leaves_the_work_area",
         "layouts::tests::a_layout_too_small_to_see_is_widened",
         "layouts::tests::two_half_layouts_tile_the_work_area_exactly",
-        "lazy_windows::tests::a_deferred_window_is_not_also_declared",
-        "lazy_windows::tests::the_tray_menu_stays_declared",
         "leavings::tests::each_one_is_described_in_words_somebody_would_use",
         "leavings::tests::everything_is_either_asked_about_or_not",
         "leavings::tests::nothing_names_one_particular_machine",
@@ -6407,6 +6405,16 @@
       "binary": "sill-core/lib/sill_core",
       "name": "update::tests::a_failed_download_leaves_the_update_on_offer",
       "reason": "the download and install left with the updater plugin; installing returns with the native installer"
+    },
+    {
+      "binary": "sill-core/lib/sill_core",
+      "name": "lazy_windows::tests::a_deferred_window_is_not_also_declared",
+      "reason": "WebView2 only; the module left with Tauri"
+    },
+    {
+      "binary": "sill-core/lib/sill_core",
+      "name": "lazy_windows::tests::the_tray_menu_stays_declared",
+      "reason": "WebView2 only; the module left with Tauri"
     }
   ]
 }
