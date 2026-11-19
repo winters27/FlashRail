@@ -26,7 +26,7 @@ pub(crate) fn update_state(app: AppHandle) -> UpdateState {
 /// and does nothing at all unless a day has passed.
 #[tauri::command]
 pub(crate) async fn check_for_update(app: AppHandle, force: bool) {
-    update::check(app, force).await;
+    update::check(crate::core::of(&app), force).await;
 }
 
 /// Downloads the newer Sill and runs its installer.
@@ -35,8 +35,8 @@ pub(crate) async fn check_for_update(app: AppHandle, force: bool) {
 /// way: the chin is watching `sill://update-changed` and would otherwise sit
 /// on "downloading" after a failure that only the caller heard about.
 #[tauri::command]
-pub(crate) async fn install_update(app: AppHandle) -> Result<(), String> {
-    update::install(app).await
+pub(crate) async fn install_update() -> Result<(), String> {
+    update::install()
 }
 
 /// Closes Sill and starts it again, for an update already installed.

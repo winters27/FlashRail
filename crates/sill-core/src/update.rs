@@ -30,8 +30,6 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
-use tauri::{AppHandle, Manager};
-use tauri_plugin_updater::UpdaterExt;
 
 use crate::core::Core;
 
@@ -211,131 +209,166 @@ pub fn current() -> String {
     env!("CARGO_PKG_VERSION").to_string()
 }
 
+/// Where a release is described, in the order they are asked; the first that answers wins.
+///
+/// The same two v0.4.8 asks, so a native Sill and an installed v0.4.8 read
+/// one channel. Held to `tauri.conf.json` by a case for as long as it exists.
+pub const UPDATER_ENDPOINTS: [&str; 2] = [
+    "https://sill.winters.app/latest.json",
+    "https://github.com/winters27/Sill/releases/latest/download/latest.json",
+];
+
+/// The minisign public key releases are signed with, as `tauri.conf.json` holds it.
+///
+/// The check does not need it: a version number and notes are only an offer.
+/// It is here so the key the installer step verifies against is the brain's
+/// own constant, the same one v0.4.8 trusts.
+pub const UPDATER_PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEI3ODlGQzQyNEQ0NzVCNEUKUldST1cwZE5RdnlKdDFRck5LK2hzelkwNXZYczVsSlg5ZDQ1SG9BRzdTTTJ4NzMvblJ4bElOcUYK";
+
+/// The product a release is for, as installers and `latest.json` name it.
+pub const PRODUCT_NAME: &str = "Sill";
+
+/// The platform key a Windows release must carry; `-msi` and `-nsis` sit beside it.
+pub const WINDOWS_PLATFORM: &str = "windows-x86_64";
+
+/// What `latest.json` says the newest release is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Release {
+    pub version: String,
+    pub notes: Option<String>,
+    /// The platform keys it has a build for, sorted.
+    pub platforms: Vec<String>,
+}
+
+/// Reads `latest.json`: a version, optional notes, and a build for Windows.
+pub fn parse_latest(text: &str) -> Result<Release, String> {
+    #[derive(serde::Deserialize)]
+    struct Latest {
+        version: String,
+        notes: Option<String>,
+        #[serde(default)]
+        platforms: serde_json::Map<String, serde_json::Value>,
+    }
+
+    let latest: Latest = serde_json::from_str(text)
+        .map_err(|err| format!("the release description is not readable: {err}"))?;
+    let mut platforms: Vec<String> = latest.platforms.keys().cloned().collect();
+    platforms.sort();
+    if !platforms.iter().any(|one| one == WINDOWS_PLATFORM) {
+        return Err("the newest release has no build for Windows".to_string());
+    }
+    Ok(Release {
+        version: latest.version.trim().trim_start_matches('v').to_string(),
+        notes: latest.notes.filter(|notes| !notes.trim().is_empty()),
+        platforms,
+    })
+}
+
+/// Whether `candidate` is a later version than `current`, as semantic versions order them.
+///
+/// `MAJOR.MINOR.PATCH`, a leading `v` ignored; a pre-release sorts before its
+/// release and pre-releases compare by their text. A version that does not
+/// read as one is never newer.
+pub fn is_newer(candidate: &str, current: &str) -> bool {
+    fn parts(version: &str) -> Option<([u64; 3], Option<&str>)> {
+        let version = version.trim().trim_start_matches('v');
+        let version = version.split('+').next()?;
+        let (core, pre) = match version.split_once('-') {
+            Some((core, pre)) => (core, Some(pre)),
+            None => (version, None),
+        };
+        let mut numbers = [0u64; 3];
+        let mut pieces = core.split('.');
+        for slot in &mut numbers {
+            *slot = pieces.next()?.parse().ok()?;
+        }
+        if pieces.next().is_some() {
+            return None;
+        }
+        Some((numbers, pre))
+    }
+
+    let (Some((new, new_pre)), Some((now, now_pre))) = (parts(candidate), parts(current)) else {
+        return false;
+    };
+    match new.cmp(&now) {
+        std::cmp::Ordering::Greater => true,
+        std::cmp::Ordering::Less => false,
+        std::cmp::Ordering::Equal => match (new_pre, now_pre) {
+            (None, Some(_)) => true,
+            (Some(new_pre), Some(now_pre)) => new_pre > now_pre,
+            _ => false,
+        },
+    }
+}
+
 /// Asks whether there is a newer Sill, unless one was asked for recently.
 ///
 /// Called on summon and by the button in settings. Everything about it is
 /// cheap when the answer is already known: `worth_asking` returns false and no
 /// socket is opened.
-pub async fn check(app: AppHandle, force: bool) {
-    if !app.state::<Updates>().worth_asking(force) {
+pub async fn check(core: &'static Core, force: bool) {
+    check_at(core, &UPDATER_ENDPOINTS, force).await;
+}
+
+/// [`check`] against the given endpoints, so a case can answer from this machine.
+pub async fn check_at(core: &'static Core, endpoints: &[&str], force: bool) {
+    if !core.updates.worth_asking(force) {
         return;
     }
 
     // Marked before the request rather than after, so two summons a second
     // apart cannot both get past the gate and open two connections.
-    app.state::<Updates>().asked_now();
+    core.updates.asked_now();
 
-    let updater = match app.updater() {
-        Ok(updater) => updater,
-        Err(why) => {
-            // No endpoint configured, which is what a development build looks
-            // like. Worth saying in settings and worth saying nowhere else.
-            announce(crate::core::of(&app), Progress::Failed { why: why.to_string() });
-            return;
-        }
+    let found = match fetch(endpoints).await {
+        Ok(text) => parse_latest(&text),
+        Err(why) => Err(why),
     };
-
-    match updater.check().await {
-        Ok(Some(found)) => announce(
-            crate::core::of(&app),
+    match found {
+        Ok(release) if is_newer(&release.version, &current()) => announce(
+            core,
             Progress::Available {
-                version: found.version.clone(),
-                notes: found.body.clone(),
+                version: release.version,
+                notes: release.notes,
             },
         ),
-        Ok(None) => announce(crate::core::of(&app), Progress::UpToDate),
-        Err(why) => announce(crate::core::of(&app), Progress::Failed { why: why.to_string() }),
+        Ok(_) => announce(core, Progress::UpToDate),
+        Err(why) => announce(core, Progress::Failed { why }),
     }
 }
 
-/// Downloads the newer Sill and runs its installer.
-///
-/// The download and the install are one call because the plugin verifies the
-/// signature between them, and splitting them would mean holding an unverified
-/// installer somewhere. `percent` is reported as it arrives so the chin can
-/// show something moving, which for a fifty megabyte download over a slow line
-/// is the difference between working and hung.
-pub async fn install(app: AppHandle) -> Result<(), String> {
-    let updater = app.updater().map_err(|e| e.to_string())?;
+/// The first endpoint's description that answers, or why none did.
+async fn fetch(endpoints: &[&str]) -> Result<String, String> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .user_agent(format!("{PRODUCT_NAME}/{}", current()))
+        .build()
+        .map_err(|err| format!("could not ask: {err}"))?;
 
-    let found = updater
-        .check()
-        .await
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| "there is no newer version to install".to_string())?;
-
-    let version = found.version.clone();
-    // Kept because `download_and_install` consumes `found`, and a failure has
-    // to be able to put the offer back exactly as it was.
-    let notes = found.body.clone();
-    announce(
-        crate::core::of(&app),
-        Progress::Downloading {
-            version: version.clone(),
-            percent: None,
-        },
-    );
-
-    let mut taken: u64 = 0;
-    let progress_app = app.clone();
-    let progress_version = version.clone();
-
-    let outcome = found
-        .download_and_install(
-            move |chunk, total| {
-                taken += chunk as u64;
-                // Whole percent only. Announcing every chunk would wake both
-                // windows thousands of times for a bar that moves in steps of
-                // one, and `announce` drops a repeat anyway.
-                let percent = total.map(|total| {
-                    if total == 0 {
-                        0
-                    } else {
-                        ((taken.saturating_mul(100)) / total).min(100) as u8
-                    }
-                });
-                announce(
-                    crate::core::of(&progress_app),
-                    Progress::Downloading {
-                        version: progress_version.clone(),
-                        percent,
-                    },
-                );
+    let mut last = "no release channel is configured".to_string();
+    for endpoint in endpoints {
+        match client.get(*endpoint).send().await {
+            Ok(answer) if answer.status().is_success() => match answer.text().await {
+                Ok(text) => return Ok(text),
+                Err(err) => last = format!("{endpoint} answered unreadably: {err}"),
             },
-            || {},
-        )
-        .await;
-
-    match outcome {
-        Ok(()) => {
-            // Reached only if the installer did not already take the process
-            // down, which on Windows it usually does. Saying so is still
-            // right: the state a window would draw between the two is "ready",
-            // never "still downloading".
-            announce(crate::core::of(&app), Progress::Ready { version });
-            Ok(())
-        }
-        Err(why) => {
-            /*
-             * Back to the offer, not to `Failed`.
-             *
-             * `Failed` means the check did not work, which is the sentence
-             * settings puts on screen for it, and a download that 403s would
-             * put those words under a check that had just succeeded.
-             *
-             * It also loses the update. Both surfaces draw their button from
-             * `Available`, and `worth_asking` holds a check off for a day
-             * after one, so a failed download used to take the offer away and
-             * leave nothing to press for a day: the chin says nothing about a
-             * `Failed`, and settings offers only "Check now", which returns
-             * early and changes nothing. The newer Sill is still there and
-             * still installable, so the state says so and the reason goes back
-             * to the caller, which is the one that has somewhere to put it.
-             */
-            announce(crate::core::of(&app), Progress::Available { version, notes });
-            Err(why.to_string())
+            Ok(answer) => last = format!("{endpoint} answered {}", answer.status()),
+            Err(err) => last = format!("{endpoint} did not answer: {err}"),
         }
     }
+    Err(last)
+}
+
+/// Downloading and running an installer is the native installer's, which this build does not have.
+///
+/// The offer stays as it was, so both surfaces keep showing the newer
+/// version; the reason goes to the caller, which has somewhere to put it.
+pub fn install() -> Result<(), String> {
+    Err(format!(
+        "{PRODUCT_NAME} cannot install its own updates in this build; the newer \
+         version is on its releases page"
+    ))
 }
 
 /// The state, for a window that has just opened and wants to draw.
@@ -420,28 +453,17 @@ mod tests {
         assert!(!updates.set(available()));
     }
 
-    /// A download that fails leaves the update on offer.
-    ///
-    /// The install path needs a release to fetch, so this reads the line that
-    /// decides it instead. Announcing `Failed` there is what this replaced: it
-    /// takes the button away from both surfaces, because each draws one from
-    /// `Available`, and `worth_asking` then holds the next check off for a
-    /// day. The newer Sill was unreachable until Sill was restarted.
+    /// Versions order as semantic versions do, and nothing unreadable is newer.
     #[test]
-    fn a_failed_download_leaves_the_update_on_offer() {
-        let source = include_str!("update.rs").replace("\r\n", "\n");
-        let (_, rest) = source
-            .split_once("    match outcome {")
-            .expect("the arms the download is judged by");
-        // Bounded at the next item, or this reads its own assertion below and
-        // fails on the name it is looking for.
-        let (arm, _) = rest
-            .split_once("\n/// The state,")
-            .expect("the item after `install`");
-
-        assert!(
-            !arm.contains("Progress::Failed"),
-            "a failed download must announce the update it could not fetch, not Failed"
-        );
+    fn versions_order_as_releases_do() {
+        assert!(is_newer("0.4.9", "0.4.8"));
+        assert!(is_newer("v0.10.0", "0.9.9"), "numbers, not text");
+        assert!(is_newer("1.0.0", "1.0.0-beta.2"), "a release follows its pre-release");
+        assert!(is_newer("1.0.0-rc.1", "1.0.0-beta.2"));
+        assert!(!is_newer("0.4.8", "0.4.8"));
+        assert!(!is_newer("0.4.7", "0.4.8"));
+        assert!(!is_newer("1.0.0-beta", "1.0.0"));
+        assert!(!is_newer("nonsense", "0.4.8"));
+        assert!(!is_newer("1.0", "0.4.8"), "two numbers are not a version");
     }
 }

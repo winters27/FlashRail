@@ -43,7 +43,14 @@
     { "name": "auto-launch", "from": "0.5.0", "reason": "reached only through the autostart plugin" },
     { "name": "winreg", "from": "0.10.1", "reason": "reached only through auto-launch" },
     { "name": "dirs", "from": "4.0.0", "reason": "reached only through auto-launch; dirs' other versions are unchanged" },
-    { "name": "dirs-sys", "from": "0.3.7", "reason": "reached only through dirs 4.0.0; dirs-sys's other versions are unchanged" }
+    { "name": "dirs-sys", "from": "0.3.7", "reason": "reached only through dirs 4.0.0; dirs-sys's other versions are unchanged" },
+    { "name": "tauri-plugin-updater", "from": "2.11.0", "reason": "the updater plugin leaves: the brain checks the same channel itself, and installing waits for the native installer" },
+    { "name": "minisign-verify", "from": "0.2.5", "reason": "reached only through the updater plugin, which verified downloads" },
+    { "name": "zip", "from": "4.6.1", "reason": "reached only through the updater plugin; zip 8.6.0, the brain's own, is unchanged" },
+    { "name": "derive_arbitrary", "from": "1.4.2", "reason": "reached only through zip 4.6.1" },
+    { "name": "xattr", "from": "1.6.1", "reason": "reached only through the updater plugin (Unix only)" },
+    { "name": "osakit", "from": "0.3.1", "reason": "reached only through the updater plugin (macOS only)" },
+    { "name": "objc2-osa-kit", "from": "0.3.2", "reason": "reached only through osakit (macOS only)" }
   ],
   "additions": [
     { "name": "windows", "to": "0.57.0", "reason": "sysinfo 0.31.4 in GPUI's tree; windows 0.62.2, which Sill and Tauri use, is unchanged" },

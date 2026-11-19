@@ -15,7 +15,8 @@
       "tauri-plugin-opener",
       "tauri-plugin-dialog",
       "tauri-plugin-single-instance",
-      "tauri-plugin-autostart"
+      "tauri-plugin-autostart",
+      "tauri-plugin-updater"
     ]
   },
   "allow": []

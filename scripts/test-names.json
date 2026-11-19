@@ -5265,12 +5265,12 @@
         "uia::tests::the_browsers_own_identifier_decides",
         "uia::tests::the_nearer_of_two_tabs_with_the_same_title_wins",
         "uia::tests::the_position_wins_while_it_still_holds_the_title",
-        "update::tests::a_failed_download_leaves_the_update_on_offer",
         "update::tests::a_found_update_stays_found",
         "update::tests::an_answer_goes_stale_within_the_hour",
         "update::tests::nothing_asks_while_the_bytes_are_arriving",
         "update::tests::the_first_summon_asks_and_the_rest_do_not",
         "update::tests::the_same_state_twice_is_not_news",
+        "update::tests::versions_order_as_releases_do",
         "upload::tests::a_custom_service_with_no_field_named_sends_the_usual_one",
         "upload::tests::a_fresh_install_uploads_nowhere",
         "upload::tests::a_json_path_reads_the_url_out_of_a_nested_answer",
@@ -5573,6 +5573,9 @@
         "calls::tts::settings_of",
         "calls::tts::stop",
         "calls::update::announce",
+        "calls::update::check",
+        "calls::update::constants",
+        "calls::update::parse_latest",
         "calls::update::state",
         "calls::windowing::recent_records",
         "calls::windowing::refresh_behind",
@@ -6080,6 +6083,11 @@
       "binary": "sill-core/lib/sill_core",
       "name": "tests::the_dismissal_setting_is_read_after_it_changes",
       "reason": "DismissOnBlur moved to summon with keyed holds (its cases are summon::dismissal and the core binary dismissal cases); the per-window renderer timer in sleep.rs went with the webview it suspended, its release half covered by calls::sleep::sleep_soon"
+    },
+    {
+      "binary": "sill-core/lib/sill_core",
+      "name": "update::tests::a_failed_download_leaves_the_update_on_offer",
+      "reason": "the download and install left with the updater plugin; installing returns with the native installer"
     }
   ]
 }
