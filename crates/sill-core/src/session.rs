@@ -154,7 +154,7 @@ mod windows_impl {
 
         if let Some(app) = APP.get() {
             crate::say!("the machine came back, checking the keyboard hooks");
-            crate::hooks::check(app, crate::hooks::Cause::Woke);
+            crate::hooks::check(crate::core::of(app), crate::hooks::Cause::Woke);
         }
 
         next()

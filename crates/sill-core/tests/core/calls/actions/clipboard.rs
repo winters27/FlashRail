@@ -201,3 +201,38 @@ fn verify_file() {
         "hello.txt matches the copied checksum"
     );
 }
+
+/// A snippet is expanded from the data folder's store, put on the clipboard and
+/// pasted, and its use is counted.
+#[test]
+fn paste_snippet() {
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let snippet: sill_core::snippets::store::Snippet = serde_json::from_value(serde_json::json!({
+        "id": "sig",
+        "name": "Signature",
+        "keyword": ";sig",
+        "content": "Best wishes, Sill",
+    }))
+    .expect("a snippet");
+    let file = temp.path().join("snippets.json");
+    sill_core::snippets::store::save(&file, &[snippet]).expect("the snippets are saved");
+
+    let outcome = run(
+        &built,
+        "sill.pasteSnippet",
+        &object(ObjectKind::Snippet, "sig", "sig", "Signature"),
+    )
+    .expect("the snippet is pasted");
+
+    assert_eq!(outcome.message, "Pasted Signature");
+    let platform: Vec<PlatformCall> = built.platform.calls();
+    assert_eq!(
+        platform,
+        vec![
+            PlatformCall::SetClipboardText("Best wishes, Sill".to_string()),
+            PlatformCall::Paste
+        ]
+    );
+    assert_eq!(sill_core::snippets::store::load(&file)[0].uses, 1);
+}

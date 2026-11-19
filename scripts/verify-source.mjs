@@ -1237,7 +1237,7 @@ else if (Number(css[1]) !== Number(rust[1])) {
       "TRIGGERS_SEEN",
       "TRIGGER_HELD",
     ],
-    "snippets/expander.rs": ["APP", "EXPANDER", "KEYS_SEEN", "START"],
+    "snippets/expander.rs": ["KEYS_SEEN", "START"],
 
     // A window procedure is the same constraint as a hook callback: Windows
     // calls a bare `extern "system" fn` and the only context it offers is the

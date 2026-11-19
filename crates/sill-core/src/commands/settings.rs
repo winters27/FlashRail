@@ -168,7 +168,7 @@ pub(crate) async fn set_preferences(
         // wants it. Asked of the expander, which is the one place that knows,
         // rather than of the preferences here and again at startup.
         if expander.wanted() {
-            snippets::expander::watch(&app, &expander);
+            snippets::expander::arm(crate::core::of(&app));
         } else {
             snippets::expander::stop(&expander);
         }
@@ -221,7 +221,7 @@ pub(crate) async fn set_preferences(
         || previous.privacy.paused != prefs.privacy.paused
     {
         apply_dictation(
-            &app,
+            crate::core::of(&app),
             &crate::privacy::dictation_settings(&prefs),
             prefs.privacy.paused,
         );
@@ -873,7 +873,11 @@ pub(crate) async fn press_hotkey(
     let Some(hit) = hotkeys.iter().find(|one| one.chord == chord) else {
         return Ok(false);
     };
-    crate::hotkeys::dispatch(&app, hit.target.clone());
+    crate::hotkeys::dispatch(
+        crate::core::of(&app),
+        hit.target.clone(),
+        crate::hotkeys::Heard::BySillsWindow,
+    );
     Ok(true)
 }
 

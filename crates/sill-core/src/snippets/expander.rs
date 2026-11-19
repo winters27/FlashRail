@@ -489,14 +489,14 @@ impl Expander {
 }
 
 #[cfg(windows)]
-pub use windows_impl::{arm, armed, facts, move_caret_back, rearm, replace, settled, stop, watch};
+pub use windows_impl::{arm, armed, facts, move_caret_back, rearm, replace, settled, stop};
 
 #[cfg(windows)]
 mod windows_impl {
     use super::*;
+    use crate::core::Core;
+    use crate::threads::Writes;
     use std::sync::atomic::AtomicU64;
-    use std::sync::OnceLock;
-    use tauri::{AppHandle, Emitter};
     use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
     use windows::Win32::System::Threading::GetCurrentThreadId;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -509,90 +509,90 @@ mod windows_impl {
         WM_SYSKEYUP,
     };
 
-    /// The one expander the hook callback can reach.
-    ///
-    /// A hook procedure is a bare function pointer with no user data, so the
-    /// state it needs has to be reachable from a static. Set once, before the
-    /// hook is installed.
-    static EXPANDER: OnceLock<Expander> = OnceLock::new();
-    static APP: OnceLock<AppHandle> = OnceLock::new();
-
-    /// Installs the hook, once.
-    pub fn watch(app: &AppHandle, expander: &Expander) {
-        let _ = APP.set(app.clone());
-        arm(expander);
+    thread_local! {
+        /// The core the hook procedure answers to, on the hook's own thread.
+        ///
+        /// A hook procedure is a bare function pointer with no user data, and
+        /// Windows calls it only on the thread that installed it, while that
+        /// thread pumps. So what it needs is that thread's own: set as the
+        /// thread starts, before the hook is installed, and gone with it. The
+        /// core holds the expander, so the one value reaches both.
+        static HOOKED: std::cell::OnceCell<&'static Core> = const { std::cell::OnceCell::new() };
     }
 
-    /// The hook's thread and its lifetime, with no app handle involved.
+    /// Installs the core's hook on a registered thread, once.
     ///
-    /// Split out so the thing this is really about can be tested: that the
-    /// thread starts, and that stopping it ends it. The app handle is only
-    /// wanted by the hook procedure, which a test never reaches.
-    pub fn arm(expander: &Expander) {
+    /// A quit ends the thread's pump the way switching expansion off does.
+    pub fn arm(core: &'static Core) {
+        let expander = core.expander.clone();
         if expander.inner.running.swap(true, Ordering::SeqCst) {
             return;
         }
 
-        let _ = EXPANDER.set(expander.clone());
+        let started = core.threads.spawn("snippet-hook", Writes::No, move |quit| {
+            HOOKED.with(|hooked| {
+                let _ = hooked.set(core);
+            });
+            // SAFETY: the hook is installed and pumped on this thread,
+            // which is what `SetWindowsHookExW` requires, and released
+            // when the pump ends.
+            unsafe {
+                let Ok(hook) = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), None, 0)
+                else {
+                    crate::say!("could not install the snippet hook");
+                    expander.inner.running.store(false, Ordering::SeqCst);
+                    return;
+                };
 
-        let expander = expander.clone();
-        std::thread::Builder::new()
-            .name("snippet-hook".to_string())
-            .spawn(move || {
-                // SAFETY: the hook is installed and pumped on this thread,
-                // which is what `SetWindowsHookExW` requires, and released
-                // when the pump ends.
-                unsafe {
-                    let Ok(hook) = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), None, 0)
-                    else {
-                        crate::say!("could not install the snippet hook");
-                        expander.inner.running.store(false, Ordering::SeqCst);
-                        return;
-                    };
+                // Published only once the hook is really installed, so
+                // stopping cannot race ahead of starting and post a quit
+                // to a thread that has not begun pumping.
+                let thread = GetCurrentThreadId();
+                expander.inner.thread.store(thread, Ordering::SeqCst);
+                quit.on_raise(move || {
+                    // SAFETY: posts to this hook's own thread, which ends its
+                    // pump on it; a thread already gone makes this fail.
+                    let _ = PostThreadMessageW(thread, WM_QUIT, WPARAM(0), LPARAM(0));
+                });
 
-                    // Published only once the hook is really installed, so
-                    // stopping cannot race ahead of starting and post a quit
-                    // to a thread that has not begun pumping.
-                    expander
-                        .inner
-                        .thread
-                        .store(GetCurrentThreadId(), Ordering::SeqCst);
+                // Said, because a hook that installs quietly and a hook
+                // that was never asked for read the same in the log.
+                crate::say!(
+                    "snippet hook installed, watching {} hotkey(s)",
+                    expander.inner.hotkeys.load().len()
+                );
 
-                    // Said, because a hook that installs quietly and a hook
-                    // that was never asked for read the same in the log.
-                    crate::say!(
-                        "snippet hook installed, watching {} hotkey(s)",
-                        expander.inner.hotkeys.load().len()
-                    );
+                /*
+                 * Cleared however this thread ends, including by unwinding.
+                 *
+                 * Written as a guard rather than as two lines after the
+                 * loop: a panic anywhere in the pump would otherwise skip
+                 * them, leaving `running` true and `thread` non-zero
+                 * forever, and `arm` returns early when `running` is true.
+                 * The hook would be gone and could never be put back
+                 * without restarting Sill.
+                 */
+                struct ClearOnExit(Expander);
 
-                    /*
-                     * Cleared however this thread ends, including by unwinding.
-                     *
-                     * Written as a guard rather than as two lines after the
-                     * loop: a panic anywhere in the pump would otherwise skip
-                     * them, leaving `running` true and `thread` non-zero
-                     * forever, and `arm` returns early when `running` is true.
-                     * The hook would be gone and could never be put back
-                     * without restarting Sill.
-                     */
-                    struct ClearOnExit(Expander);
-
-                    impl Drop for ClearOnExit {
-                        fn drop(&mut self) {
-                            self.0.inner.thread.store(0, Ordering::SeqCst);
-                            self.0.inner.running.store(false, Ordering::SeqCst);
-                        }
+                impl Drop for ClearOnExit {
+                    fn drop(&mut self) {
+                        self.0.inner.thread.store(0, Ordering::SeqCst);
+                        self.0.inner.running.store(false, Ordering::SeqCst);
                     }
-
-                    let _clear = ClearOnExit(expander.clone());
-
-                    let mut message = MSG::default();
-                    while GetMessageW(&mut message, None, 0, 0).as_bool() {}
-
-                    let _ = UnhookWindowsHookEx(hook);
                 }
-            })
-            .ok();
+
+                let _clear = ClearOnExit(expander.clone());
+
+                let mut message = MSG::default();
+                while GetMessageW(&mut message, None, 0, 0).as_bool() {}
+
+                let _ = UnhookWindowsHookEx(hook);
+            }
+        });
+        if let Err(err) = started {
+            crate::say!("could not start the snippet hook: {err}");
+            core.expander.inner.running.store(false, Ordering::SeqCst);
+        }
     }
 
     /// Every keystroke this hook has been called for.
@@ -673,7 +673,8 @@ mod windows_impl {
     /// nothing.
     ///
     /// **Never on a thread anybody is waiting for.** It sleeps.
-    pub fn rearm(expander: &Expander) -> bool {
+    pub fn rearm(core: &'static Core) -> bool {
+        let expander = &core.expander;
         stop(expander);
 
         let deadline = std::time::Instant::now() + LETS_GO_WITHIN;
@@ -686,7 +687,7 @@ mod windows_impl {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
 
-        arm(expander);
+        arm(core);
         settled(expander)
     }
 
@@ -729,9 +730,10 @@ mod windows_impl {
         // "is this hook being called at all" rather than "did it do anything".
         KEYS_SEEN.fetch_add(1, Ordering::Relaxed);
 
-        let Some(expander) = EXPANDER.get() else {
+        let Some(core) = HOOKED.with(|hooked| hooked.get().copied()) else {
             return next();
         };
+        let expander = &core.expander;
         // Sill typing a replacement is not the user typing, whichever
         // consumer is looking.
         if expander.inner.replacing.load(Ordering::SeqCst) {
@@ -818,7 +820,7 @@ mod windows_impl {
 
             if holding == vk {
                 if bound {
-                    crate::hotkeys::note_still_held(vk);
+                    crate::hotkeys::note_still_held(core, vk);
                 }
                 return LRESULT(1);
             }
@@ -850,9 +852,11 @@ mod windows_impl {
                         if hit.chord.win {
                             crate::input::blank();
                         }
-                        if let Some(app) = APP.get() {
-                            crate::hotkeys::dispatch(app, hit.target.clone());
-                        }
+                        crate::hotkeys::dispatch(
+                            core,
+                            hit.target.clone(),
+                            crate::hotkeys::Heard::ByTheHook,
+                        );
                         return LRESULT(1);
                     }
                     /*
@@ -872,7 +876,7 @@ mod windows_impl {
                      * from ever matching.
                      */
                     None if held != crate::hotkeys::Held::default() => {
-                        crate::hotkeys::note_no_chord(vk, held);
+                        crate::hotkeys::note_no_chord(core, vk, held);
                     }
                     None => {}
                 }
@@ -886,19 +890,20 @@ mod windows_impl {
             return next();
         }
 
-        handle_tap(expander, vk);
+        handle_tap(core, vk);
 
         // The snippet buffer is the consumer that can be switched off on its
         // own. The hook may be installed purely for the gesture above.
         if expander.is_enabled() {
-            handle_key(expander, vk);
+            handle_key(core, vk);
         }
 
         next()
     }
 
     /// Feeds one key to the double-tap watcher, and acts if it completed one.
-    fn handle_tap(expander: &Expander, vk: u32) {
+    fn handle_tap(core: &'static Core, vk: u32) {
+        let expander = &core.expander;
         let binding = expander.tap_binding();
         let Some(binding) = binding.as_ref().as_ref() else {
             return;
@@ -919,16 +924,12 @@ mod windows_impl {
             return;
         }
 
-        // Handed to the app rather than done here: showing a window is not
+        // On the runtime rather than here: showing a window is not
         // something a hook callback Windows expects to return promptly should
         // sit and wait on.
-        if let Some(app) = APP.get() {
-            let app = app.clone();
-
-            std::thread::spawn(move || {
-                crate::summon::show_with(crate::core::of(&app), None);
-            });
-        }
+        core.threads
+            .handle()
+            .spawn(async move { crate::summon::show_with(core, None) });
     }
 
     /// Milliseconds since the process started, monotonically.
@@ -940,7 +941,8 @@ mod windows_impl {
         START.get_or_init(Instant::now).elapsed().as_millis() as u64
     }
 
-    fn handle_key(expander: &Expander, vk: u32) {
+    fn handle_key(core: &'static Core, vk: u32) {
+        let expander = &core.expander;
         let held = held_now();
 
         /*
@@ -1003,24 +1005,24 @@ mod windows_impl {
             typed.consume(keyword_len);
         }
 
-        // Handed to the app rather than expanded here: the replacement needs
-        // the clipboard, the date and a paste, none of which belong on a hook
-        // callback that Windows expects to return promptly.
         /*
-         * Off the hook thread, like the double-tap above it.
+         * Expanded on a thread of its own rather than here, and only on a
+         * match, which is rare rather than hot.
          *
-         * `emit` serialises the payload and dispatches it to every webview,
-         * and doing that inside the callback puts all of it on the clock
-         * Windows is measuring when it decides whether this hook is too slow
-         * to keep. It is only reached on a match, so this is rare rather than
-         * hot, and that is exactly why it was easy to leave here.
+         * The replacement needs the clipboard, the date and a paste, and it
+         * types, none of which belong on a hook callback Windows expects to
+         * return promptly: anything done inside it is on the clock Windows
+         * measures when it decides whether this hook is too slow to keep.
+         * The thread is registered and writes the snippet's use count, so a
+         * quit waits for it.
          */
-        if let Some(app) = APP.get() {
-            let app = app.clone();
-
-            std::thread::spawn(move || {
-                let _ = app.emit("snippets:expand", (id, keyword_len));
-            });
+        let started = core.threads.spawn("sill-snippet-expand", Writes::Yes, move |_| {
+            if let Err(err) = crate::snippets::commands::type_into(core, &id, keyword_len) {
+                crate::say!("could not expand a snippet: {err}");
+            }
+        });
+        if let Err(err) = started {
+            crate::say!("could not expand a snippet: {err}");
         }
     }
 
@@ -1281,7 +1283,7 @@ mod windows_impl {
 }
 
 #[cfg(not(windows))]
-pub fn watch(_app: &tauri::AppHandle, _expander: &Expander) {}
+pub fn arm(_core: &'static crate::core::Core) {}
 
 #[cfg(not(windows))]
 pub fn stop(_expander: &Expander) {}

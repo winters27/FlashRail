@@ -87,6 +87,8 @@ pub struct Core {
     /// What the keyboard hook answers to: snippets, double taps, the hyper key
     /// and the hook's hotkeys, as the preferences set them.
     pub expander: crate::snippets::expander::Expander,
+    /// What each keyboard hook looked like the last time anybody asked whether it is alive.
+    pub hook_watch: crate::hooks::Watch,
     /// The voice Windows has, started by the first thing it reads aloud.
     pub sapi: crate::tts::sapi::Sapi,
     /// Dictation's settings and the recording in progress.
@@ -217,6 +219,7 @@ impl Core {
             grants,
             host,
             expander,
+            hook_watch: crate::hooks::Watch::default(),
             sapi: crate::tts::sapi::Sapi::default(),
             dictation: crate::dictation::service::DictationService::new(),
             updates: crate::update::Updates::default(),

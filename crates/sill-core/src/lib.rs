@@ -535,7 +535,7 @@ fn register_capture_shortcut(app: &AppHandle, accelerator: &str, whole_screen: b
                  * every key is the whole design, so arriving here is itself the
                  * evidence that something is wrong with the hook.
                  */
-                hooks::check(&app, hooks::Cause::Typed);
+                hooks::check(crate::core::of(&app), hooks::Cause::Typed);
             });
         });
 
@@ -676,12 +676,12 @@ pub(crate) fn same_dictation(
 /// pass what the preferences say; the hook's own health check passes what the
 /// service already holds, because re-arming a hook is not the moment to change
 /// what private mode is set to.
-pub(crate) fn apply_dictation(
-    app: &AppHandle,
+pub fn apply_dictation(
+    core: &'static core::Core,
     settings: &dictation::models::DictationSettings,
     paused: bool,
 ) {
-    let service = app.state::<dictation::service::DictationService>();
+    let service = &core.dictation;
     service.set_settings(settings.clone());
     // Before the arming below, so there is no instant in which the hook is
     // armed and the refusal is not in place.
@@ -693,12 +693,8 @@ pub(crate) fn apply_dictation(
         // And the local model goes with it. Switched off, dictation left the
         // speech server holding the model in memory until its own half-hour
         // idle limit ran out, which is the cost of a feature that is off.
-        // `try_state` because this also runs at startup, before the server is
-        // managed; there is nothing running then to stop.
-        if let Some(whisper) = app.try_state::<dictation::server::WhisperServer>() {
-            whisper.stop();
-        }
-        crate::core::of(app).parakeet.unload();
+        core.whisper.stop();
+        core.parakeet.unload();
         return;
     }
 
@@ -717,7 +713,7 @@ pub(crate) fn apply_dictation(
     chord.finish = finish;
     chord.cancel = cancel;
 
-    match service.enable_hotkey(app, chord) {
+    match service.enable_hotkey(core, chord) {
         // Logged on success as well as failure. Only logging failures meant
         // silence could mean either "armed fine" or "never ran", which is
         // the one thing a log has to be able to tell apart.
@@ -1278,7 +1274,7 @@ fn register_summon_shortcut(app: &AppHandle, accelerator: &str) {
                  * summon, because nothing belongs between a key being pressed
                  * and the launcher being on screen.
                  */
-                hooks::check(&handle, hooks::Cause::Typed);
+                hooks::check(crate::core::of(&handle), hooks::Cause::Typed);
             }
         });
 

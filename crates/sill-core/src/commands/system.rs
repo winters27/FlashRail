@@ -602,9 +602,13 @@ pub(crate) async fn capture_area(
 /// Copies the whole of every screen at once.
 #[tauri::command]
 pub(crate) async fn capture_screen(app: AppHandle) -> Result<String, String> {
+    copy_every_screen(crate::core::of(&app)).await
+}
+
+/// Copies the whole of every screen at once, and says how big the picture was.
+pub async fn copy_every_screen(core: &'static crate::core::Core) -> Result<String, String> {
     // Nothing is hidden first. If the launcher is up, it is part of the
     // screen being copied, which is what "every screen" means.
-    let core = crate::core::of(&app);
     let (left, top, width, height) = core.platform.virtual_screen();
 
     let allowed = crate::privacy::allow(&core.privacy)?;

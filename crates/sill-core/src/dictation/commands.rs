@@ -69,7 +69,9 @@ pub fn set_dictation_settings(
     match chord {
         Some(chord) => {
             crate::say!("arming hook for {chord:?}");
-            state.enable_hotkey(&app, chord).map_err(String::from)?;
+            state
+                .enable_hotkey(crate::core::of(&app), chord)
+                .map_err(String::from)?;
             crate::say!("hook installed");
         }
         None => {
@@ -122,17 +124,17 @@ pub fn is_dictation_listening(state: State<'_, DictationService>) -> bool {
 /// platforms with no hook yet.
 #[tauri::command]
 pub fn start_dictation(app: AppHandle, state: State<'_, DictationService>) -> Result<(), String> {
-    state.start(&app).map_err(String::from)
+    state.start(crate::core::of(&app)).map_err(String::from)
 }
 
 #[tauri::command]
 pub fn confirm_dictation(app: AppHandle, state: State<'_, DictationService>) -> Result<(), String> {
-    state.confirm(&app).map_err(String::from)
+    state.confirm(crate::core::of(&app)).map_err(String::from)
 }
 
 #[tauri::command]
 pub fn cancel_dictation(app: AppHandle, state: State<'_, DictationService>) {
-    state.cancel(&app);
+    state.cancel(crate::core::of(&app));
 }
 
 /// Every whisper model offered, with whether it is already downloaded.
@@ -333,7 +335,7 @@ pub fn reset_dictation_hook(app: AppHandle, state: State<'_, DictationService>) 
     #[cfg(windows)]
     crate::dictation::hotkey::HotkeyListener::reset_state();
 
-    state.cancel(&app);
+    state.cancel(crate::core::of(&app));
     crate::say!("dictation hook reset by hand");
 }
 

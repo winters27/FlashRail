@@ -476,7 +476,13 @@ mod windows_hook {
         /// Installs the hook on its own thread with a message pump, which is
         /// what `SetWindowsHookExW` requires: the callback is delivered on the
         /// thread that installed it, and only while that thread pumps.
-        pub fn start(chord: Chord) -> Result<Self, DictationError> {
+        ///
+        /// The thread is registered, and a quit ends its pump the way
+        /// dropping the listener does.
+        pub fn start(
+            threads: &crate::threads::Threads,
+            chord: Chord,
+        ) -> Result<Self, DictationError> {
             let (action_tx, actions) = channel();
             let (ready_tx, ready_rx) = channel();
             let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
@@ -491,9 +497,8 @@ mod windows_hook {
             TRIGGER_HELD.store(false, Ordering::SeqCst);
             LISTENING.store(false, Ordering::SeqCst);
 
-            std::thread::Builder::new()
-                .name("dictation-hotkey".to_string())
-                .spawn(move || unsafe {
+            threads
+                .spawn("dictation-hotkey", crate::threads::Writes::No, move |quit| unsafe {
                     let Ok(hook) = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), None, 0)
                     else {
                         let _ = ready_tx.send(Err("Windows refused the keyboard hook".to_string()));
@@ -501,10 +506,13 @@ mod windows_hook {
                     };
 
                     HOOK_INSTALLED.store(true, Ordering::SeqCst);
-                    hook_thread_id.store(
-                        windows::Win32::System::Threading::GetCurrentThreadId(),
-                        Ordering::SeqCst,
-                    );
+                    let thread = windows::Win32::System::Threading::GetCurrentThreadId();
+                    hook_thread_id.store(thread, Ordering::SeqCst);
+                    // A quit ends the pump below as `Drop` does; posted to
+                    // this thread's own queue, which is there from here on.
+                    quit.on_raise(move || {
+                        let _ = PostThreadMessageW(thread, WM_QUIT, WPARAM(0), LPARAM(0));
+                    });
                     let _ = ready_tx.send(Ok(()));
 
                     // Runs until `Drop` posts WM_QUIT to this thread.
@@ -943,7 +951,8 @@ mod tests {
     fn probe_hook_reports_actions() {
         use std::time::{Duration, Instant};
 
-        let listener = HotkeyListener::start(chord()).expect("install the hook");
+        let threads = crate::threads::Threads::new().expect("a register for the hook's thread");
+        let listener = HotkeyListener::start(&threads, chord()).expect("install the hook");
         println!("\nPress Ctrl+Alt+D to start, then Enter to confirm or Esc to cancel.");
         println!("Hold the chord down: it must still report Start only once.");
         println!("Listening for 20s.\n");

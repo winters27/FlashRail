@@ -29,7 +29,7 @@
 //! any hotkey is set, which is always, because the summon key is one; that
 //! was already true on any machine with snippet expansion on.
 
-use tauri::AppHandle;
+use crate::core::Core;
 
 /// A chord as the hook sees it: which modifiers must be down, and the key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,6 +49,30 @@ pub enum Target {
     Capture,
     CaptureScreen,
     Binding(crate::bindings::Binding),
+}
+
+impl Target {
+    /// What the key does, in a few words, for the log.
+    pub fn name(&self) -> &str {
+        match self {
+            Target::Summon => "the summon key",
+            Target::Switcher => "the switcher key",
+            Target::Capture => "the capture key",
+            Target::CaptureScreen => "the whole-screen capture key",
+            Target::Binding(binding) => &binding.action,
+        }
+    }
+}
+
+/// Which layer took the key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Heard {
+    /// The keyboard hook, which takes every bound chord first.
+    ByTheHook,
+    /// A registration, which only fires when the hook did not take the key.
+    ByRegistration,
+    /// One of Sill's own windows, which handed the key over.
+    BySillsWindow,
 }
 
 #[derive(Debug, Clone)]
@@ -127,10 +151,12 @@ pub fn is_modifier(vk: u32) -> bool {
 /// dispatches nothing, so from the outside it is a key that has stopped
 /// working: the program underneath does not see it either.
 ///
-/// On a thread of its own for the same reason `dispatch` uses one. This is
-/// called from inside a low-level hook callback.
-pub fn note_still_held(vk: u32) {
-    std::thread::spawn(move || crate::say!("hotkey vk {vk:#04x} swallowed, the hook still holds it"));
+/// Written on the runtime for the same reason `dispatch` runs its work there.
+/// This is called from inside a low-level hook callback.
+pub fn note_still_held(core: &'static Core, vk: u32) {
+    core.threads.handle().spawn(async move {
+        crate::say!("hotkey vk {vk:#04x} swallowed, the hook still holds it")
+    });
 }
 
 /// A bound key arrived with modifiers down, and no chord matched them.
@@ -143,51 +169,62 @@ pub fn note_still_held(vk: u32) {
 /// **The caller decides when this is worth saying, and only calls it when
 /// something was held.** Chords are matched on the key first, so with
 /// `Ctrl+Alt+W` bound the calling branch is reached by every plain `w` typed
-/// anywhere on the machine. That is not the failure, and a thread spawned per
+/// anywhere on the machine. That is not the failure, and a task spawned per
 /// keystroke to say so would be a real cost for no information.
-pub fn note_no_chord(vk: u32, held: Held) {
-    std::thread::spawn(move || crate::say!("hotkey vk {vk:#04x} seen, no chord matches {held:?}"));
+pub fn note_no_chord(core: &'static Core, vk: u32, held: Held) {
+    core.threads.handle().spawn(async move {
+        crate::say!("hotkey vk {vk:#04x} seen, no chord matches {held:?}")
+    });
 }
 
-/// Runs what a chord does, off the hook thread.
+/// Runs what a chord does, on the runtime.
 ///
 /// A low-level hook callback is something Windows expects back promptly, so
-/// nothing here waits: windows are shown on a thread of their own, the way
-/// the double-tap already does it, and the async work goes to the runtime.
-pub fn dispatch(app: &AppHandle, target: Target) {
-    let app = app.clone();
-    // On this thread, not the hook's: writing a line inside a low-level hook
-    // callback stalls every keystroke on the machine.
-    let said = format!("{target:?}");
-    std::thread::spawn(move || crate::say!("hotkey {said}"));
+/// nothing here waits: everything, the log line included, is a task. Writing
+/// a line inside the callback would stall every keystroke on the machine.
+///
+/// A summon or capture key a registration heard is the evidence the hook did
+/// not take it, so the hook is checked afterwards, never before: nothing
+/// belongs between a key being pressed and the launcher or the overlay being
+/// on screen.
+pub fn dispatch(core: &'static Core, target: Target, heard: Heard) {
+    let runtime = core.threads.handle();
+    let said = target.name().to_string();
+    runtime.spawn(async move { crate::say!("hotkey {said} ({heard:?})") });
+    let check = move || {
+        if heard == Heard::ByRegistration {
+            crate::hooks::check(core, crate::hooks::Cause::Typed);
+        }
+    };
     match target {
         Target::Summon => {
             let pressed_at = std::time::Instant::now();
-            std::thread::spawn(move || {
-                crate::summon::toggle_main(crate::core::of(&app), pressed_at)
+            runtime.spawn(async move {
+                crate::summon::toggle_main(core, pressed_at);
+                check();
             });
         }
         Target::Switcher => {
-            std::thread::spawn(move || crate::summon::show_switcher(crate::core::of(&app)));
+            runtime.spawn(async move { crate::summon::show_switcher(core) });
         }
         Target::Capture => {
-            tauri::async_runtime::spawn(async move {
-                if let Err(reason) = crate::commands::system::begin_capture(app).await {
+            runtime.spawn(async move {
+                if let Err(reason) = crate::commands::system::put_overlay_up(core).await {
                     crate::say!("capture key: {reason}");
                 }
+                check();
             });
         }
         Target::CaptureScreen => {
-            tauri::async_runtime::spawn(async move {
-                if let Err(reason) = crate::commands::system::capture_screen(app).await {
+            runtime.spawn(async move {
+                if let Err(reason) = crate::commands::system::copy_every_screen(core).await {
                     crate::say!("capture key: {reason}");
                 }
+                check();
             });
         }
         Target::Binding(binding) => {
-            tauri::async_runtime::spawn(async move {
-                crate::bindings::fire(crate::core::of(&app), &binding).await
-            });
+            runtime.spawn(async move { crate::bindings::fire(core, &binding).await });
         }
     }
 }

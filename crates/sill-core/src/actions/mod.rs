@@ -655,8 +655,7 @@ impl Action for RunBuiltin {
             // it, not in Sill.
             "dictate" => {
                 crate::dismiss_main(ctx.core);
-                let service = app.state::<crate::dictation::service::DictationService>();
-                service.start(app).map_err(String::from)?;
+                ctx.core.dictation.start(ctx.core).map_err(String::from)?;
             }
             "snippets" => {
                 crate::commands::settings::open_settings(app.clone(), panel("snippets")).await?
@@ -1637,12 +1636,13 @@ impl Action for PasteSnippet {
     }
 
     async fn run(&self, ctx: &ActionCtx, object: &Object) -> Result<Outcome, String> {
-        let expansion = crate::snippets::commands::expand_snippet(
-            ctx.app().clone(),
-            object.target.clone(),
+        let expansion = crate::snippets::commands::expand_within(
+            ctx.core,
+            &object.target,
             // The action registry has nowhere to ask, so a snippet with
             // fields expands with them still in it. The launcher asks
             // first and calls the command directly.
+            None,
             None,
         )?;
 

@@ -9,8 +9,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use tauri::{AppHandle, Manager};
-
 use crate::dictation::capture::{is_silent, CaptureSession};
 use crate::dictation::error::{DictationError, Result};
 use crate::dictation::models::{DictationSettings, OutputMode};
@@ -139,7 +137,7 @@ impl DictationService {
     /// A second `Start` while one is already running is ignored rather than
     /// restarting: the hook guards against auto-repeat, but a deep link or a
     /// launcher command could still arrive mid-recording.
-    pub fn start(&self, app: &AppHandle) -> Result<()> {
+    pub fn start(&self, core: &'static crate::core::Core) -> Result<()> {
         /*
          * Before the lock, before the microphone, before anything.
          *
@@ -169,7 +167,6 @@ impl DictationService {
             .flatten();
         let target = crate::dictation::paste::Target::now();
 
-        let core = crate::core::of(app);
         let session = CaptureSession::start(core, microphone(core, &settings).as_deref())?;
 
         // Muted before the start cue, or the cue mutes itself.
@@ -179,9 +176,9 @@ impl DictationService {
         spawn_meter_pump(core, &session, Arc::clone(&meter_running));
 
         if settings.sound_enabled && !muted {
-            crate::dictation::sound::play(crate::core::of(app), sound::Cue::Start);
+            crate::dictation::sound::play(core, sound::Cue::Start);
         }
-        panel::show(crate::core::of(app), PanelStatus::Listening)?;
+        panel::show(core, PanelStatus::Listening)?;
         self.cancel_armed.store(false, Ordering::SeqCst);
         *active = Some(ActiveRecording {
             session,
@@ -197,7 +194,7 @@ impl DictationService {
     ///
     /// Returns as soon as the audio is in hand; transcription continues on a
     /// background task so the hook thread is never waiting on the network.
-    pub fn confirm(&self, app: &AppHandle) -> Result<()> {
+    pub fn confirm(&self, core: &'static crate::core::Core) -> Result<()> {
         let Some(recording) = self.take_active()? else {
             return Ok(());
         };
@@ -209,7 +206,7 @@ impl DictationService {
             crate::dictation::audio::mute(false);
         }
         if settings.sound_enabled {
-            crate::dictation::sound::play(crate::core::of(app), sound::Cue::Stop);
+            crate::dictation::sound::play(core, sound::Cue::Stop);
         }
         let context = recording.context.clone();
         let target = recording.target;
@@ -220,7 +217,7 @@ impl DictationService {
         // silence is worse.
         if is_silent(&clip.samples) {
             crate::say!("discarded a silent recording");
-            let _ = panel::hide(crate::core::of(app));
+            let _ = panel::hide(core);
             return Ok(());
         }
 
@@ -230,21 +227,18 @@ impl DictationService {
             clip.sample_rate,
             settings.provider_id
         );
-        panel::show(crate::core::of(app), PanelStatus::Transcribing)?;
+        panel::show(core, PanelStatus::Transcribing)?;
 
-        let app = app.clone();
-        tauri::async_runtime::spawn(async move {
+        core.threads.handle().spawn(async move {
             crate::say!("transcription task started");
-            let outcome =
-                transcribe_and_deliver(crate::core::of(&app), clip, settings, context, target)
-                    .await;
-            let _ = panel::hide(crate::core::of(&app));
+            let outcome = transcribe_and_deliver(core, clip, settings, context, target).await;
+            let _ = panel::hide(core);
             match &outcome {
                 Ok(()) => crate::say!("transcription task finished"),
                 Err(e) => crate::say!("transcription task failed: {e}"),
             }
             if let Err(e) = outcome {
-                report(crate::core::of(&app), &format!("Dictation failed: {e}"));
+                report(core, &format!("Dictation failed: {e}"));
             }
         });
 
@@ -256,12 +250,12 @@ impl DictationService {
     ///
     /// Two presses rather than a dialog: a dialog would need focus, and
     /// taking focus mid-dictation is exactly what the panel exists to avoid.
-    pub fn cancel(&self, app: &AppHandle) {
+    pub fn cancel(&self, core: &'static crate::core::Core) {
         if self.settings().confirm_cancel
             && self.is_listening()
             && !self.cancel_armed.swap(true, Ordering::SeqCst)
         {
-            let _ = panel::show(crate::core::of(app), PanelStatus::Confirming);
+            let _ = panel::show(core, PanelStatus::Confirming);
             return;
         }
 
@@ -272,12 +266,12 @@ impl DictationService {
                 crate::dictation::audio::mute(false);
             }
             if self.settings().sound_enabled {
-                sound::play(crate::core::of(app), sound::Cue::Stop);
+                sound::play(core, sound::Cue::Stop);
             }
             // Dropping the session ends the stream; the samples go with it.
             drop(recording.session);
         }
-        let _ = panel::hide(crate::core::of(app));
+        let _ = panel::hide(core);
     }
 
     /// Installs the keyboard hook and starts consuming its actions.
@@ -287,20 +281,18 @@ impl DictationService {
     #[cfg(windows)]
     pub fn enable_hotkey(
         &self,
-        app: &AppHandle,
+        core: &'static crate::core::Core,
         chord: crate::dictation::hotkey::Chord,
     ) -> Result<()> {
         use crate::dictation::hotkey::{Action, HotkeyListener};
 
         self.disable_hotkey();
 
-        let listener = HotkeyListener::start(chord)?;
+        let listener = HotkeyListener::start(&core.threads, chord)?;
         let stop = Arc::new(AtomicBool::new(false));
         let thread_stop = Arc::clone(&stop);
-        let threads = &crate::core::of(app).threads;
-        let app = app.clone();
 
-        threads
+        core.threads
             .spawn("sill-dictation-actions", Writes::No, move |quit| {
                 // A quit closes the channel, as switching dictation off does.
                 quit.on_raise(HotkeyListener::stop_sending);
@@ -330,12 +322,12 @@ impl DictationService {
                     }
 
                     crate::say!("action {action:?}");
-                    let service = app.state::<DictationService>();
+                    let service = &core.dictation;
                     let outcome = match action {
-                        Action::Start => service.start(&app),
-                        Action::Confirm => service.confirm(&app),
+                        Action::Start => service.start(core),
+                        Action::Confirm => service.confirm(core),
                         Action::Cancel => {
-                            service.cancel(&app);
+                            service.cancel(core);
                             Ok(())
                         }
                     };
@@ -344,7 +336,7 @@ impl DictationService {
                         // The hook believes a dictation is running; without
                         // this it would keep swallowing Enter and Esc.
                         HotkeyListener::clear_listening();
-                        let _ = panel::hide(crate::core::of(&app));
+                        let _ = panel::hide(core);
                     }
                 }
             })

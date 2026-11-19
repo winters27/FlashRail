@@ -189,12 +189,7 @@ export const MIN_FILES = {
  * one of `command` (a `Command::new`) or `thread` (a thread started outside
  * the register). The count is exact.
  */
-export const PENDING = [
-  { file: "crates/sill-core/src/dictation/hotkey.rs", rule: "thread", count: 1 },
-  { file: "crates/sill-core/src/hooks.rs", rule: "thread", count: 2 },
-  { file: "crates/sill-core/src/hotkeys.rs", rule: "thread", count: 5 },
-  { file: "crates/sill-core/src/snippets/expander.rs", rule: "thread", count: 3 },
-];
+export const PENDING = [];
 
 /**
  * The places allowed to start a call a quit does not wait for, through

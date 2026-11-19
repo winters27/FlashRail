@@ -139,45 +139,47 @@ pub fn judge(now: Reading, last: Option<Last>, cause: Cause) -> Verdict {
     }
 }
 
+/// What each hook looked like the last time anybody asked.
+///
+/// A field of the core rather than a static, and there is nothing here a
+/// hook callback needs to reach: the callbacks only ever increment their own
+/// counter.
+#[derive(Default)]
+pub struct Watch {
+    snippets: std::sync::Mutex<Option<(u64, std::time::Instant)>>,
+    dictation: std::sync::Mutex<Option<(u64, std::time::Instant)>>,
+}
+
+impl Watch {
+    /// Reads what was seen last and records what is seen now, in one step.
+    ///
+    /// One step because the two must not be able to drift: a caller that
+    /// read without writing would compare the same stale count forever, and
+    /// one that wrote without reading would never notice anything.
+    fn turn(
+        slot: &std::sync::Mutex<Option<(u64, std::time::Instant)>>,
+        keys_seen: u64,
+    ) -> Option<Last> {
+        let mut held = slot.lock().unwrap_or_else(|e| e.into_inner());
+
+        let previous = held.map(|(seen, at)| Last {
+            keys_seen: seen,
+            ago: at.elapsed(),
+        });
+
+        *held = Some((keys_seen, std::time::Instant::now()));
+        previous
+    }
+}
+
 #[cfg(windows)]
-pub use windows_impl::{check, Watch};
+pub use windows_impl::check;
 
 #[cfg(windows)]
 mod windows_impl {
-    use super::{judge, Cause, Last, Reading, Verdict};
-    use std::sync::Mutex;
-    use std::time::Instant;
-    use tauri::{AppHandle, Manager};
-
-    /// What each hook looked like the last time anybody asked.
-    ///
-    /// Managed state rather than a static, which is what rule 2 refuses, and
-    /// there is nothing here a hook callback needs to reach: the callbacks only
-    /// ever increment their own counter.
-    #[derive(Default)]
-    pub struct Watch {
-        snippets: Mutex<Option<(u64, Instant)>>,
-        dictation: Mutex<Option<(u64, Instant)>>,
-    }
-
-    impl Watch {
-        /// Reads what was seen last and records what is seen now, in one step.
-        ///
-        /// One step because the two must not be able to drift: a caller that
-        /// read without writing would compare the same stale count forever, and
-        /// one that wrote without reading would never notice anything.
-        fn turn(slot: &Mutex<Option<(u64, Instant)>>, keys_seen: u64) -> Option<Last> {
-            let mut held = slot.lock().unwrap_or_else(|e| e.into_inner());
-
-            let previous = held.map(|(seen, at)| Last {
-                keys_seen: seen,
-                ago: at.elapsed(),
-            });
-
-            *held = Some((keys_seen, Instant::now()));
-            previous
-        }
-    }
+    use super::{judge, Cause, Reading, Verdict, Watch};
+    use crate::core::Core;
+    use crate::threads::Writes;
 
     /// The one snippet-hook trouble, named once so the report and the
     /// withdrawal cannot disagree about which failure they mean.
@@ -191,24 +193,17 @@ mod windows_impl {
     /// comparison. Anything that is not cheap happens on a thread of its own,
     /// because re-installing waits for the old hook's thread to let go and this
     /// may be called from the window procedure of the launcher.
-    pub fn check(app: &AppHandle, cause: Cause) {
-        let Some(watch) = app.try_state::<Watch>() else {
-            return;
-        };
-
-        snippet_hook(app, &watch, cause);
-        dictation_hook(app, &watch, cause);
+    pub fn check(core: &'static Core, cause: Cause) {
+        snippet_hook(core, cause);
+        dictation_hook(core, cause);
     }
 
-    fn snippet_hook(app: &AppHandle, watch: &Watch, cause: Cause) {
+    fn snippet_hook(core: &'static Core, cause: Cause) {
         use crate::snippets::expander;
 
-        let Some(expander) = app.try_state::<expander::Expander>() else {
-            return;
-        };
-
-        let (installed, keys_seen) = expander::facts(&expander);
-        let last = Watch::turn(&watch.snippets, keys_seen);
+        let expander = &core.expander;
+        let (installed, keys_seen) = expander::facts(expander);
+        let last = Watch::turn(&core.hook_watch.snippets, keys_seen);
 
         let now = Reading {
             wanted: expander.wanted(),
@@ -223,31 +218,25 @@ mod windows_impl {
 
         crate::say!("snippet hook {verdict:?} after {cause:?}, keys seen {keys_seen}");
 
-        let app = app.clone();
-        let expander = expander.inner().clone();
-
         // Off this thread: `Reinstall` waits for the old hook's thread to
-        // finish, and the two callers are the launcher's window procedure and
+        // finish, and the two callers are the session window's procedure and
         // the summon key, neither of which may sit and wait for anything.
-        std::thread::spawn(move || {
+        let started = core.threads.spawn("sill-snippet-hook-check", Writes::No, move |_| {
             let back = match verdict {
-                Verdict::Reinstall => expander::rearm(&expander),
-                // `watch` rather than `arm`, because it also publishes the
-                // app handle the callback needs, which was never set if
-                // nothing wanted the hook when Sill started.
+                Verdict::Reinstall => expander::rearm(core),
                 _ => {
-                    expander::watch(&app, &expander);
-                    expander::settled(&expander)
+                    expander::arm(core);
+                    expander::settled(&core.expander)
                 }
             };
 
             if back {
-                crate::status::resolved(crate::core::of(&app), SNIPPET_HOOK_TROUBLE);
+                crate::status::resolved(core, SNIPPET_HOOK_TROUBLE);
                 return;
             }
 
             crate::status::report(
-                crate::core::of(&app),
+                core,
                 SNIPPET_HOOK_TROUBLE,
                 "Windows will not let Sill watch the keyboard, so snippet keywords, the \
                  hyper key and the double-tap shortcut do nothing. Restarting Sill usually \
@@ -255,22 +244,21 @@ mod windows_impl {
                 Some("snippets"),
             );
         });
+        if let Err(err) = started {
+            crate::say!("the snippet hook was not put back: {err}");
+        }
     }
 
-    fn dictation_hook(app: &AppHandle, watch: &Watch, cause: Cause) {
+    fn dictation_hook(core: &'static Core, cause: Cause) {
         use crate::dictation::hotkey::HotkeyListener;
-        use crate::dictation::service::DictationService;
 
-        let Some(service) = app.try_state::<DictationService>() else {
-            return;
-        };
-
+        let service = &core.dictation;
         let settings = service.settings();
         // What private mode is already set to. This is a health check on a
         // hook, not a place that decides whether Sill is recording.
         let paused = service.paused();
         let facts = HotkeyListener::state();
-        let last = Watch::turn(&watch.dictation, facts.keys_seen);
+        let last = Watch::turn(&core.hook_watch.dictation, facts.keys_seen);
 
         let now = Reading {
             wanted: settings.enabled,
@@ -288,9 +276,7 @@ mod windows_impl {
             facts.keys_seen
         );
 
-        let app = app.clone();
-
-        std::thread::spawn(move || {
+        let started = core.threads.spawn("sill-dictation-hook-check", Writes::No, move |_| {
             /*
              * The one place that arms this hook, rather than a second route
              * beside it.
@@ -300,21 +286,24 @@ mod windows_impl {
              * here would be a second thing to keep in step with the chord, the
              * finish key and the cancel key.
              */
-            crate::apply_dictation(&app, &settings, paused);
+            crate::apply_dictation(core, &settings, paused);
 
             if HotkeyListener::state().installed {
-                crate::status::resolved(crate::core::of(&app), DICTATION_HOOK_TROUBLE);
+                crate::status::resolved(core, DICTATION_HOOK_TROUBLE);
                 return;
             }
 
             crate::status::report(
-                crate::core::of(&app),
+                core,
                 DICTATION_HOOK_TROUBLE,
                 "Windows will not let Sill watch the keyboard, so the dictation shortcut \
                  does nothing. Restarting Sill usually fixes it.",
                 Some("dictation"),
             );
         });
+        if let Err(err) = started {
+            crate::say!("the dictation hook was not put back: {err}");
+        }
     }
 
     #[cfg(test)]

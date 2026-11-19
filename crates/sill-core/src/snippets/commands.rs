@@ -167,7 +167,7 @@ pub fn expand_snippet(
     id: String,
     values: Option<std::collections::BTreeMap<String, String>>,
 ) -> Result<Expansion, String> {
-    expand_within(&app, &id, values, None)
+    expand_within(crate::core::of(&app), &id, values, None)
 }
 
 /// The expansion, inside a borrow the caller already holds.
@@ -177,13 +177,13 @@ pub fn expand_snippet(
 /// with one previous value to put back. Without that the paste borrowed
 /// afterwards, read Sill's own selection copy as "what was there", and
 /// faithfully restored it over the person's real clipboard.
-pub(crate) fn expand_within(
-    app: &AppHandle,
+pub fn expand_within(
+    core: &'static crate::core::Core,
     id: &str,
     values: Option<std::collections::BTreeMap<String, String>>,
     held: Option<&crate::selection::Held>,
 ) -> Result<Expansion, String> {
-    let file = store::path(crate::core::of(app));
+    let file = store::path(core);
     let mut snippets = store::load(&file);
 
     let snippet = snippets
@@ -196,7 +196,7 @@ pub(crate) fn expand_within(
     let markup = snippet.html.clone();
     let _ = store::save(&file, &snippets);
 
-    let mut context = context_within(app, &content, held);
+    let mut context = context_within(core, &content, held);
     context.fields = values.unwrap_or_default();
 
     let mut expansion = placeholder::expand(&content, &context);
@@ -226,15 +226,28 @@ pub(crate) fn expand_within(
 #[tauri::command]
 pub fn type_snippet(
     app: AppHandle,
-    expander: State<'_, Expander>,
+    _expander: State<'_, Expander>,
     id: String,
+    backspaces: usize,
+) -> Result<(), String> {
+    type_into(crate::core::of(&app), &id, backspaces)
+}
+
+/// Types a snippet where its keyword was: `backspaces` characters taken back,
+/// then the expansion typed, or pasted when it is long or formatted.
+///
+/// What the keyboard hook calls when a keyword is typed, on a thread of its
+/// own, since it sends input and waits for the paste to be read.
+pub fn type_into(
+    core: &'static crate::core::Core,
+    id: &str,
     backspaces: usize,
 ) -> Result<(), String> {
     // One borrow for the whole thing: a `{selection}` placeholder's copy and
     // the paste that may follow. Taken before the expansion so that what it
     // remembers is the person's clipboard, not Sill's own copy.
-    let held = crate::selection::Held::take(crate::core::of(&app));
-    let expansion = match expand_within(&app, &id, None, Some(&held)) {
+    let held = crate::selection::Held::take(core);
+    let expansion = match expand_within(core, id, None, Some(&held)) {
         Ok(expansion) => expansion,
         Err(err) => {
             held.give_back();
@@ -245,7 +258,7 @@ pub fn type_snippet(
     #[cfg(windows)]
     {
         crate::snippets::expander::replace(
-            &expander,
+            &core.expander,
             backspaces,
             &expansion.text,
             &expansion.html,
@@ -263,7 +276,7 @@ pub fn type_snippet(
     #[cfg(not(windows))]
     {
         held.give_back();
-        let _ = (expander, backspaces, expansion);
+        let _ = (backspaces, expansion);
     }
 
     Ok(())
@@ -278,7 +291,7 @@ pub fn type_snippet(
 /// Shared with quicklinks rather than copied, so both speak the same grammar
 /// and gain the same tokens at the same time.
 pub fn context(app: &AppHandle, template: &str) -> Context {
-    context_within(app, template, None)
+    context_within(crate::core::of(app), template, None)
 }
 
 /// The context, read through a borrow when the caller holds one.
@@ -288,15 +301,15 @@ pub fn context(app: &AppHandle, template: &str) -> Context {
 /// the clipboard holds Sill's own copy. Without one, a `{selection}` takes a
 /// borrow of its own for exactly the copy, so Sill's Ctrl+C never stays on
 /// the person's clipboard.
-pub(crate) fn context_within(
-    app: &AppHandle,
+pub fn context_within(
+    core: &'static crate::core::Core,
     template: &str,
     held: Option<&crate::selection::Held>,
 ) -> Context {
     let clipboard = if placeholder::needs_clipboard(template) {
         match held {
             Some(held) => held.previous().unwrap_or_default().to_string(),
-            None => crate::core::of(app)
+            None => core
                 .platform
                 .clipboard_text()
                 .ok()
@@ -317,7 +330,7 @@ pub(crate) fn context_within(
         match held {
             Some(held) => held.capture().unwrap_or_default(),
             None => {
-                let own = crate::selection::Held::take(crate::core::of(app));
+                let own = crate::selection::Held::take(core);
                 let text = own.capture().unwrap_or_default();
                 own.give_back();
                 text
