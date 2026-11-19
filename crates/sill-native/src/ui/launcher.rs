@@ -114,6 +114,9 @@ pub struct LauncherView {
     /// An Enter pressed while that search ran, opened once it answers.
     open_when_shown: Option<u64>,
     keys: KeyPrefs,
+    /// How a keystroke is read: through Windows' keyboard state in the app, from GPUI's own
+    /// fields on its test platform.
+    read_key: fn(&KeystrokeEvent) -> KeyInput,
     scroll: UniformListScrollHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -149,6 +152,7 @@ impl LauncherView {
             answering: None,
             open_when_shown: None,
             keys: KeyPrefs::default(),
+            read_key: key_input,
             scroll: UniformListScrollHandle::new(),
             _subscriptions: vec![changed],
         };
@@ -202,6 +206,11 @@ impl LauncherView {
     /// The rows on screen, and which is selected.
     pub fn rows(&self) -> (&[Row], usize) {
         (&self.rows, self.selected)
+    }
+
+    /// Reads keystrokes with `reader` from now on.
+    pub fn read_keys_with(&mut self, reader: fn(&KeystrokeEvent) -> KeyInput) {
+        self.read_key = reader;
     }
 
     /// Keeps `subscription` for as long as the view lives.
@@ -333,7 +342,7 @@ impl LauncherView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let input = key_input(event);
+        let input = (self.read_key)(event);
         let state = KeyState {
             navigation: &self.keys.navigation,
             hotkeys: &self.keys.hotkeys,
@@ -381,6 +390,25 @@ impl LauncherView {
 /// A GPUI keystroke as the brain's key table reads it.
 pub fn key_input(event: &KeystrokeEvent) -> KeyInput {
     keys::adapt(&raw_key(event))
+}
+
+/// A GPUI keystroke read from GPUI's own fields alone, with no question to Windows: what a
+/// window on GPUI's test platform gives, where the thread's keyboard state is not the key's.
+pub fn gpui_key_input(event: &KeystrokeEvent) -> KeyInput {
+    let stroke = &event.keystroke;
+    let mods = &stroke.modifiers;
+    keys::adapt(&keys::RawKey {
+        shift: mods.shift,
+        ctrl: mods.control,
+        alt: mods.alt,
+        meta: mods.platform,
+        unicode_count: stroke.key_char.as_ref().map_or(0, |_| 1),
+        unicode: stroke.key_char.clone().unwrap_or_default(),
+        gpui_key: stroke.key.to_string(),
+        gpui_key_char: stroke.key_char.clone(),
+        held: event.is_held,
+        ..Default::default()
+    })
 }
 
 /// What Windows and GPUI gave for `event`: GPUI's keystroke, the keyboard state Windows holds

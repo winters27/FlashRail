@@ -81,24 +81,8 @@ pub fn open_launcher(
         return Err("GPUI's window has no Win32 handle".to_string());
     }
     launcher::set_current(&view, cx);
-    // Every keystroke in this window reaches the brain's key table before
-    // anything else: what the table takes, nothing below it sees.
     let mine = hwnd;
-    let weak = view.downgrade();
-    let keys = cx.intercept_keystrokes(move |event, window, cx| {
-        guard::guard("the launcher's keys", || {
-            if hwnd_of(window) != Some(mine) {
-                return;
-            }
-            let Some(view) = weak.upgrade() else {
-                return;
-            };
-            if view.update(cx, |view, cx| view.key(event, window, cx)) {
-                cx.stop_propagation();
-            }
-        })
-    });
-    view.update(cx, |view, _| view.hold(keys));
+    intercept_keys(&view, move |window| hwnd_of(window) == Some(mine), cx);
     // Alt+F4, or WM_CLOSE from another program, puts the launcher away
     // rather than destroying it: Sill never closes its launcher.
     let hide = send.clone();
@@ -119,6 +103,31 @@ pub fn open_launcher(
         sill_core::session::watch(core, hwnd);
     }
     Ok(Opened { window, view, hwnd })
+}
+
+/// Every keystroke in a window `ours` names reaches the brain's key table, through `view`,
+/// before anything else: what the table takes, nothing below it sees. The view holds the
+/// interceptor for as long as it lives.
+pub fn intercept_keys(
+    view: &Entity<LauncherView>,
+    ours: impl Fn(&gpui_kit::Window) -> bool + 'static,
+    cx: &mut App,
+) {
+    let weak = view.downgrade();
+    let keys = cx.intercept_keystrokes(move |event, window, cx| {
+        guard::guard("the launcher's keys", || {
+            if !ours(window) {
+                return;
+            }
+            let Some(view) = weak.upgrade() else {
+                return;
+            };
+            if view.update(cx, |view, cx| view.key(event, window, cx)) {
+                cx.stop_propagation();
+            }
+        })
+    });
+    view.update(cx, |view, _| view.hold(keys));
 }
 
 /// The Win32 handle of a GPUI window.

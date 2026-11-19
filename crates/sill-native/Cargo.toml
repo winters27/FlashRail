@@ -66,6 +66,11 @@ windows = { version = "0.62.2", features = [
 windows-core = "0.62.2"
 
 [dev-dependencies]
+# GPUI itself with its test platform, for the headless view tests (tests/views): the launcher's
+# view drawn in a window no screen shows, over a brain that records what it was asked. The kit's
+# own `test-support` does not resolve against the lock (its optional second GPUI stack pins
+# another wgpu); GPUI's does, adding only dev-only packages, each named in scripts/lock-moves.json.
+gpui = { package = "gpui-pre", version = "=0.3.12", features = ["test-support"] }
 # Reads scripts/events.json in the events tests. The version already in the lock.
 serde_json = "1.0.151"
 # The real-window suite starts Sill from pwsh under a pseudoconsole, as a terminal does.

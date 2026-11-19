@@ -6358,6 +6358,12 @@
         "launcher::typing_searches_and_enter_opens_the_selected_row"
       ]
     },
+    "sill-native/test/views": {
+      "ignored": [],
+      "run": [
+        "journey::typing_searches_the_arrows_move_and_enter_opens_with_what_was_typed"
+      ]
+    },
     "sill-native/test/vsync_park": {
       "ignored": [],
       "run": [
