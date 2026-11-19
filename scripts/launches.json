@@ -8,6 +8,10 @@
     {
       "file": "crates/sill-native/src/launch.rs",
       "reason": "the app started without --app starts the supervisor beside it, inheriting no handle, with the person's argument tail unchanged; sill-native cannot reach spawn_person's lock before the brain is built"
+    },
+    {
+      "file": "crates/sill-native/tests/real_window/launch.rs",
+      "reason": "the real-window case starts pwsh under a pseudoconsole of its own, as a terminal starts its shell, which needs the pseudoconsole attribute spawn_person cannot carry; it inherits no handle"
     }
   ],
   "shellExecute": [

@@ -12,6 +12,19 @@ import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
 
 const root = resolve(import.meta.dirname, "..");
+// The launch cases start the supervisor beside the app, which `--test real_window` alone does not
+// build (it is another package's program). Built by a `cargo test` of the same packages and
+// features, so both programs link the same build of the supervisor's library and carry one build
+// id: a `cargo build` resolves other features (no dev-dependencies), builds the library again, and
+// the app then refuses the supervisor's `Hello` as another build's.
+const built = spawnSync("cargo", ["test", "--workspace", "--locked", "--all-features", "--test", "lifecycle", "--no-run"], {
+  cwd: root,
+  stdio: ["ignore", "inherit", "inherit"],
+});
+if (built.status !== 0) {
+  console.error(`native-real: building the supervisor exited ${built.status}`);
+  process.exit(built.status ?? 1);
+}
 const r = spawnSync("cargo", ["test", "--workspace", "--locked", "--all-features", "--test", "real_window"], {
   cwd: root,
   encoding: "utf8",

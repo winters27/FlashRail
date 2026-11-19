@@ -13,6 +13,7 @@
 //! A case that runs GPUI runs it in a child process of this executable, started with
 //! `--child <name>`, because GPUI's loop runs once per process.
 
+mod launch;
 mod launcher;
 mod shot;
 
@@ -96,6 +97,10 @@ const CASES: &[(&str, fn())] = &[
     ),
     ("launcher::shots", shots),
     ("launcher::shots_light", shots_light),
+    (
+        "launch::from_pwsh_in_a_pseudoconsole_the_app_starts",
+        launch::from_pwsh_in_a_pseudoconsole_the_app_starts,
+    ),
 ];
 
 /// libtest options that take a value, so the value is not read as a filter.

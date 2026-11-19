@@ -15,7 +15,8 @@
  * Imports: the supervisor (`sill-native.exe`, from `crates/sill-supervisor`) imports, at load time or
  * delayed, only kernel32, ntdll, user32, advapi32, bcryptprimitives, the C runtime, its
  * `api-ms-win-crt-*` sets and the core sets named in `SUPERVISOR_CORE_SETS`, so it never maps what
- * GPUI maps and stays about 1 MB at rest.
+ * GPUI maps and stays about 1 MB at rest. No DLL the app (`sill-app.exe`) imports at load time has
+ * a file of its name in the app's own folder, which the loader would take before System32's.
  *
  * The executables come from cargo's own report (`--message-format=json`), never from a folder
  * listing, so a stale exe in `target` is never what gets checked. Both cargo runs reuse what
@@ -25,8 +26,8 @@
  * Run: node scripts/verify-exe.mjs
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { existsSync, lstatSync, readFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 
 const root = resolve(import.meta.dirname, "..");
 const SATOSHI = join(root, "src", "lib", "theme", "fonts", "Satoshi-Variable.woff2");
@@ -338,7 +339,27 @@ for (const e of exes) {
     }
   }
 }
-if (app) checkVersion(app.exe, resources(readPe(readFileSync(app.exe))));
+if (app) {
+  const pe = readPe(readFileSync(app.exe));
+  checkVersion(app.exe, resources(pe));
+  // The loader takes a DLL from the program's own folder before System32's. A build puts files
+  // there (ort's link to its DirectML), and a link a process cannot follow stops the app before
+  // any of it runs, so no DLL the app needs at its start may share a name with one.
+  const names = [...new Set(imports(pe).names)];
+  const folder = dirname(app.exe);
+  const beside = names.filter((dll) => {
+    try {
+      lstatSync(join(folder, dll));
+      return true;
+    } catch {
+      return false;
+    }
+  });
+  if (names.length === 0) fail(app.exe, "no imports read at all");
+  else if (beside.length) {
+    fail(app.exe, `imports ${beside.join(", ")} at load time, and a file of that name is beside it, which the loader would take before System32's (load it on first use, as crates/sill-native/build.rs does for DirectML)`);
+  } else ok(`${app.exe}: no import at load time is a file of its own folder`);
+}
 if (supervisor) {
   const pe = readPe(readFileSync(supervisor.exe));
   checkVersion(supervisor.exe, resources(pe));

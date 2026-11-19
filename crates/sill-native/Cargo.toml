@@ -68,6 +68,8 @@ windows-core = "0.62.2"
 [dev-dependencies]
 # Reads scripts/events.json in the events tests. The version already in the lock.
 serde_json = "1.0.151"
+# The real-window suite starts Sill from pwsh under a pseudoconsole, as a terminal does.
+windows = { version = "0.62.2", features = ["Win32_Security", "Win32_System_Console"] }
 
 [build-dependencies]
 # The resource compiler driver tauri-build used, at the version already in the lock.
