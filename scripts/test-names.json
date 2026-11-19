@@ -5985,6 +5985,7 @@
         "calls::tray::apply_keeps_the_icon_while_the_window_cannot_open",
         "calls::tray::clicked",
         "calls::tray::start",
+        "calls::tray::window_back",
         "calls::tts::aloud",
         "calls::tts::piper::run",
         "calls::tts::settings_of",
@@ -6291,7 +6292,7 @@
         "launch::tests::an_unclosed_quote_takes_the_whole_line_as_the_name",
         "launch::tests::no_arguments_leaves_nothing",
         "launch::tests::the_new_command_line_quotes_the_program_and_keeps_the_tail",
-        "link::tests::a_handle_that_is_not_a_pipe_is_refused",
+        "link::tests::a_handle_that_is_not_a_pipe_or_not_a_job_is_refused",
         "link::tests::a_missing_or_unreadable_handle_refuses_the_start",
         "link::tests::a_payload_carries_the_launch_after_its_working_folder",
         "link::tests::the_three_handles_follow_app",
@@ -6338,6 +6339,7 @@
         "launcher::a_panic_in_a_search_answer_ends_with_76",
         "launcher::a_quit_ends_the_app_with_0",
         "launcher::a_restart_ends_the_app_with_75",
+        "launcher::a_summon_keeps_the_query_unselected_when_asked",
         "launcher::a_thousand_dismissals_each_run_once",
         "launcher::a_window_gpui_removed_is_made_again",
         "launcher::autohide_off_keeps_it_and_the_key_brings_it_forward",
@@ -6603,6 +6605,11 @@
       "binary": "sill-core/lib/sill_core",
       "name": "opener::tests::a_path_names_its_program_as_it_is",
       "reason": "the opener hands a named program to the shell, which resolves its name; program_path went with the CreateProcess start"
+    },
+    {
+      "binary": "sill-native/lib/sill_native",
+      "name": "link::tests::a_handle_that_is_not_a_pipe_is_refused",
+      "reason": "replaced by a_handle_that_is_not_a_pipe_or_not_a_job_is_refused, which holds each check to a handle of its own"
     }
   ]
 }

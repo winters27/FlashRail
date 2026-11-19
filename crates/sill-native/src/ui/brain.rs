@@ -40,6 +40,9 @@ pub struct KeyPrefs {
     pub numeric: bool,
     /// The rows a screen moves.
     pub page: usize,
+    /// A summon leaves the field's text as it was, caret at its end, rather than selecting it
+    /// (`hotkey.selectQueryOnSummon` off; on, the default, selects it).
+    pub keep_query_unselected: bool,
 }
 
 /// The launcher's calls into the brain. Every method is called on the UI thread.
@@ -168,6 +171,7 @@ impl Brain for CoreBrain {
     }
 
     fn window_made(&self) {
+        sill_core::tray::window_back(self.0);
         sill_core::status::resolved(self.0, WINDOW_TROUBLE);
     }
 
@@ -235,11 +239,12 @@ impl Brain for CoreBrain {
     fn keys(&self) -> Answer<KeyPrefs> {
         let core = self.0;
         let work = core.run(async move {
-            let (numeric, page) = {
+            let (numeric, page, keep_query_unselected) = {
                 let prefs = core.prefs.inner.lock().await;
                 (
                     prefs.navigation.numeric,
                     prefs.appearance.visible_rows as usize,
+                    !prefs.hotkey.select_query_on_summon,
                 )
             };
             KeyPrefs {
@@ -251,6 +256,7 @@ impl Brain for CoreBrain {
                     .unwrap_or_default(),
                 numeric,
                 page,
+                keep_query_unselected,
             }
         });
         Box::pin(async move { work.await.ok().flatten().unwrap_or_default() })

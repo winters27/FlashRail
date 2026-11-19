@@ -34,17 +34,29 @@ pub fn start(core: &'static Core, wanted: bool) {
     }
 }
 
+/// The launcher's window was made after it could not be: the trouble is over, and the icon,
+/// held up while there was no window, goes back to what `general.show_in_tray` says.
+pub fn window_back(core: &'static Core) {
+    let stood = core.status.all().iter().any(|one| one.id == WINDOW_TROUBLE);
+    crate::status::resolved(core, WINDOW_TROUBLE);
+    if !stood {
+        return;
+    }
+    // Read on the brain's runtime: the caller is the UI thread, which never waits on the
+    // preferences, and a busy lock must not leave the icon up against the setting.
+    drop(core.run(async move {
+        let wanted = core.prefs.inner.lock().await.general.show_in_tray;
+        apply(core, wanted);
+    }));
+}
+
 /// Shows or hides the icon, on the UI thread.
 ///
 /// Never hidden while the launcher window could not be made: then the icon is
 /// the only way left to reach Sill, or to quit it.
 pub fn apply(core: &'static Core, enabled: bool) {
     core.shell.run_on_main(Box::new(move || {
-        let windowless = core
-            .status
-            .all()
-            .iter()
-            .any(|one| one.id == WINDOW_TROUBLE);
+        let windowless = core.status.all().iter().any(|one| one.id == WINDOW_TROUBLE);
         if !enabled && windowless {
             crate::say!("the tray icon stays: the launcher window could not be made");
         }

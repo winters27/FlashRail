@@ -63,6 +63,7 @@ pub const CHILDREN: &[(&str, u32)] = &[
     ),
     ("enter_on_an_answer_copies_it", 0),
     ("record_keystrokes", 0),
+    ("a_summon_keeps_the_query_unselected_when_asked", 0),
     (
         "a_panic_in_a_search_answer_ends_with_76",
         sill_supervisor::code::RESTART_AFTER_PANIC,
@@ -408,6 +409,13 @@ pub fn child(case: &str) {
         )
         .expect("the preferences are written");
     }
+    if case == "a_summon_keeps_the_query_unselected_when_asked" {
+        std::fs::write(
+            data.join("preferences.json"),
+            r#"{ "hotkey": { "selectQueryOnSummon": false } }"#,
+        )
+        .expect("the preferences are written");
+    }
     let (send, receive) = sill_native::shell::queue();
     let shell = Arc::new(NativeShell::new(send.clone()));
     let paths = Paths::new(
@@ -532,6 +540,9 @@ pub fn child(case: &str) {
                 }
                 "enter_on_an_answer_copies_it" => enter_on_an_answer_copies_it(&test, cx).await,
                 "record_keystrokes" => record_keystrokes(&test, cx).await,
+                "a_summon_keeps_the_query_unselected_when_asked" => {
+                    a_summon_keeps_the_query_unselected_when_asked(&test, cx).await
+                }
                 "a_panic_in_a_search_answer_ends_with_76" => {
                     a_panic_in_a_search_answer_ends_with_76(&test, cx).await
                 }
@@ -1267,6 +1278,34 @@ async fn a_thousand_dismissals(test: &Case, cx: &mut AsyncApp) {
     }
     pause(cx, 200).await;
     assert_eq!(test.core.launcher.went_away_count(), 1000);
+}
+
+/// With `hotkey.selectQueryOnSummon` off, a summon leaves the query as it was, caret at its end.
+async fn a_summon_keeps_the_query_unselected_when_asked(test: &Case, cx: &mut AsyncApp) {
+    toggle(test);
+    summoned(test, cx, 0).await;
+    type_into(launcher(test), "fi");
+    until(cx, "the text reaches the field", |cx| field(cx).0 == "fi").await;
+    toggle(test);
+    put_away(test, cx, "hidden").await;
+    toggle(test);
+    until(cx, "the launcher is shown", |_| shown(test)).await;
+    until(cx, "the launcher is in front", |_| {
+        foreground() == launcher(test)
+    })
+    .await;
+    until(cx, "the paint is reported", |_| {
+        test.brain.painted.load(Ordering::SeqCst) > 1
+    })
+    .await;
+    let (query, selection, focused) = field(cx);
+    assert!(focused, "the field does not have the keyboard");
+    assert_eq!(query, "fi");
+    assert_eq!(
+        selection,
+        2..2,
+        "the summon selected the query against the preference"
+    );
 }
 
 /// The keys the fixtures hold: each name, its virtual key, and Shift, Ctrl and Alt held.

@@ -163,11 +163,15 @@ impl LauncherView {
     }
 
     /// What a summon does to the view before the window is shown: the field
-    /// focused, and its text selected so the next key replaces it.
+    /// focused, and its text selected so the next key replaces it, unless
+    /// `hotkey.selectQueryOnSummon` is off.
     pub fn summoned(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let select = !self.keys.keep_query_unselected;
         self.field.update(cx, |field, cx| {
             field.focus(window, cx);
-            field.select_all(window, cx);
+            if select {
+                field.select_all(window, cx);
+            }
         });
         cx.notify();
     }

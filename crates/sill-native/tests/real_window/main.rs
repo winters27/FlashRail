@@ -43,6 +43,7 @@ in_child!(
     a_launch_forwarded_while_a_quit_waits_is_left_for_the_next_app,
     enter_on_an_answer_copies_it,
     record_keystrokes,
+    a_summon_keeps_the_query_unselected_when_asked,
     a_panic_in_a_search_answer_ends_with_76,
     typing_into_an_unfocused_field_types_once,
     the_tray_menu_closes_when_the_keyboard_goes_elsewhere,
@@ -111,6 +112,10 @@ const CASES: &[(&str, fn())] = &[
         enter_on_an_answer_copies_it,
     ),
     ("launcher::record_keystrokes", record_keystrokes),
+    (
+        "launcher::a_summon_keeps_the_query_unselected_when_asked",
+        a_summon_keeps_the_query_unselected_when_asked,
+    ),
     (
         "launcher::a_panic_in_a_search_answer_ends_with_76",
         a_panic_in_a_search_answer_ends_with_76,
