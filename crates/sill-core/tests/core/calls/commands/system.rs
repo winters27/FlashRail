@@ -181,6 +181,7 @@ fn choose_region() {
         .expect("somebody was waiting");
     let chosen = core.threads.handle().block_on(choosing).expect("the choice ran");
     assert_eq!(chosen, Ok(Region { left: 1, top: 1, width: 1, height: 1 }));
+    built.shell.run_pending();
     assert!(core.dismiss_on_blur.dismisses(), "the overlay's hold went with it");
 }
 

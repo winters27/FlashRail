@@ -1079,7 +1079,11 @@ pub fn keep_main_through_capture(core: &'static core::Core) {
 /// clicking away dismisses it again.
 pub fn capture_over(core: &'static core::Core) {
     core.shell.refocus_launcher();
-    core.launcher.release_capture();
+    // Let go only once the launcher has the keyboard back: a job queued
+    // behind the refocus runs after it on the UI thread. Let go at once, the
+    // focus still on its way back would read as clicking away.
+    core.shell
+        .run_on_main(Box::new(move || core.launcher.release_capture()));
 }
 
 #[cfg(test)]

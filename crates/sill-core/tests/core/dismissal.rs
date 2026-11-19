@@ -51,6 +51,7 @@ fn a_capture_begun_twice_ends_once() {
     sill_core::keep_main_through_capture(built.core);
     sill_core::keep_main_through_capture(built.core);
     sill_core::capture_over(built.core);
+    built.shell.run_pending();
     assert!(built.core.dismiss_on_blur.dismisses());
 }
 

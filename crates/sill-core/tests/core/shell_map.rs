@@ -320,7 +320,7 @@ fn the_end_of_a_capture_refocuses_the_launcher() {
     sill_core::keep_main_through_capture(built.core);
     assert!(built.shell.calls().is_empty(), "taking the hold asks the presenter nothing");
     sill_core::capture_over(built.core);
-    assert_eq!(built.shell.calls(), vec![Call::RefocusLauncher]);
+    assert_eq!(built.shell.calls(), vec![Call::RefocusLauncher, Call::RunOnMain]);
 }
 
 fn with_a_screen(built: &Built) {
@@ -383,8 +383,9 @@ fn the_overlay_is_put_away_and_the_launcher_refocused() {
         .block_on(sill_core::commands::system::take_overlay_down(core));
     assert_eq!(
         built.shell.calls(),
-        vec![Call::PutAway(Window::Capture), Call::RefocusLauncher]
+        vec![Call::PutAway(Window::Capture), Call::RefocusLauncher, Call::RunOnMain]
     );
+    built.shell.run_pending();
     assert!(core.dismiss_on_blur.dismisses());
     assert!(core.frozen.0.lock().unwrap().is_none());
 
@@ -396,8 +397,9 @@ fn the_overlay_is_put_away_and_the_launcher_refocused() {
     sill_core::commands::system::cancel_overlay(core);
     assert_eq!(
         built.shell.calls(),
-        vec![Call::PutAway(Window::Capture), Call::RefocusLauncher]
+        vec![Call::PutAway(Window::Capture), Call::RefocusLauncher, Call::RunOnMain]
     );
+    built.shell.run_pending();
     assert!(core.dismiss_on_blur.dismisses());
     assert!(core.frozen.0.lock().unwrap().is_none());
 }

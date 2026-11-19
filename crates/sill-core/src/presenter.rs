@@ -258,7 +258,9 @@ pub trait Shell: Send + Sync {
     /// Applies the size, then re-centres on the launcher's monitor.
     fn resize_launcher(&self, size: LauncherSize);
     fn restyle(&self, look: Look);
-    /// Gives the launcher the keyboard back if it is shown, then releases the capture hold.
+    /// Gives the launcher the keyboard back if it is shown. The brain lets go
+    /// of the capture hold in a job it queues behind this, so the presenter
+    /// runs this before any job queued after it.
     fn refocus_launcher(&self);
     /// Shows the tray menu at a screen point.
     fn tray_menu(&self, at: (i32, i32));

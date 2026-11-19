@@ -97,6 +97,7 @@ fn keep_main_through_capture() {
     assert!(core.dismiss_on_blur.wanted(), "the setting is left as it was");
 
     sill_core::capture_over(core);
+    built.shell.run_pending();
     assert!(
         core.dismiss_on_blur.dismisses(),
         "a second hold replaced the first, so one end lets go"
@@ -111,16 +112,26 @@ fn capture_over() {
     let built = crate::support::core_in(temp.path());
     let core = built.core;
 
+    sill_core::keep_main_through_capture(core);
+    sill_core::capture_over(core);
+    assert_eq!(built.shell.calls(), vec![Call::RefocusLauncher, Call::RunOnMain]);
+    assert!(
+        !core.dismiss_on_blur.dismisses(),
+        "the hold was let go before the launcher had the keyboard back"
+    );
+    built.shell.run_pending();
+    assert!(core.dismiss_on_blur.dismisses(), "the hold was never let go");
+
     let picker = core.dismiss_on_blur.hold(Holder::Picker("session".to_string()));
     sill_core::keep_main_through_capture(core);
     sill_core::capture_over(core);
-
-    assert_eq!(built.shell.calls(), vec![Call::RefocusLauncher]);
+    built.shell.run_pending();
     assert!(core.dismiss_on_blur.held(), "another holder's hold is not the capture's to let go");
     drop(picker);
     assert!(core.dismiss_on_blur.dismisses());
 
     sill_core::capture_over(core);
+    built.shell.run_pending();
     assert!(
         core.dismiss_on_blur.dismisses(),
         "an end with no capture holding lets go of nothing it did not take"
