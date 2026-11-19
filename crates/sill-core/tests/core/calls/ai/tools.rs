@@ -184,3 +184,94 @@ fn run_action() {
         with: None
     }));
 }
+
+/// One tool, run the way the model runs it.
+fn tool(core: &'static sill_core::core::Core, name: &'static str, args: Value) -> impl std::future::Future<Output = Value> + Send + 'static {
+    async move { sill_core::ai::tools::run(core, name, &args).await }
+}
+
+/// Nothing to look for says so; a row the index holds is found by its name.
+#[test]
+fn search_sill() {
+    let temp = crate::support::data_dir();
+    let core = core_in(temp.path()).core;
+    let runtime = core.threads.handle();
+    assert_eq!(
+        runtime.block_on(tool(core, "search_sill", json!({ "query": "" }))),
+        json!({ "error": "Give it something to search for." })
+    );
+
+    let row: sill_core::registry::CommandRecord = serde_json::from_value(json!({
+        "id": "test:quillwort",
+        "extension": "test",
+        "extensionTitle": "Test",
+        "command": "quillwort",
+        "title": "Quillwort Notes",
+        "mode": "view",
+        "entrypoint": "quillwort.js",
+    }))
+    .expect("a command record");
+    runtime.block_on(sill_core::adopt_commands(core, vec![row], None));
+
+    let found = runtime.block_on(tool(core, "search_sill", json!({ "query": "quillwort" })));
+    assert_eq!(found["results"][0]["name"], json!("Quillwort Notes"), "{found}");
+}
+
+/// The history is read only after a yes on the card, and only what matches.
+#[test]
+fn read_clipboard() {
+    use sill_core::clipboard::kind::Kind;
+    use sill_core::clipboard::store::Recording;
+
+    let temp = crate::support::data_dir();
+    let core = core_in(temp.path()).core;
+    let store = core.clipboard_history.as_ref().expect("the history opens").store();
+    for (hash, text) in [("one", "quillwort and moss"), ("two", "something else")] {
+        store
+            .record(Recording {
+                hash,
+                kind: Kind::Text,
+                text,
+                html: None,
+                app: None,
+                app_path: None,
+                bytes: 0,
+                now: 1_700_000_000,
+            })
+            .expect("a row");
+    }
+    drop(store);
+    let asking = || tool(core, "read_clipboard", json!({ "query": "quillwort" }));
+
+    assert_eq!(
+        answered(core, false, asking()),
+        json!({
+            "refused": true,
+            "note": "They said no to Read the clipboard history. Do not ask for it again.",
+        })
+    );
+    let read = answered(core, true, asking());
+    assert_eq!(read["found"], json!(1), "{read}");
+    assert_eq!(read["entries"][0]["text"], json!("quillwort and moss"));
+}
+
+/// The actions a kind accepts, and which of them ask first.
+#[test]
+fn what_can_be_done() {
+    let temp = crate::support::data_dir();
+    let core = core_in(temp.path()).core;
+
+    let done = core.threads.handle().block_on(tool(
+        core,
+        "what_can_be_done",
+        json!({ "target": "hello", "kind": "text" }),
+    ));
+    assert_eq!(done["kind"], json!("text"), "{done}");
+    let copy = done["actions"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .find(|one| one["action"] == json!("sill.clipboard.copy"))
+        .expect("copying is one");
+    assert_eq!(copy["asks_first"], json!(false));
+}

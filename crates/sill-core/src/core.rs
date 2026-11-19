@@ -74,6 +74,10 @@ pub struct Core {
     pub sums: crate::sums::Sums,
     /// The AI conversations, read from the data folder by `build`.
     pub chat: crate::ai::chat::Chat,
+    /// What every AI provider has cost, read from the data folder by `build`.
+    pub ledger: crate::ai::ledger::Ledger,
+    /// Sill's own MCP server for Claude Code, started the first time a turn needs it.
+    pub mcp_link: crate::ai::mcp::link::Link,
     /// The extension store's catalogue while the store is open.
     pub store: crate::store::StoreState,
     /// The notes, read from the data folder when first asked.
@@ -241,6 +245,8 @@ impl Core {
         // conversations is not empty every morning. Nothing is opened.
         let chat = crate::ai::chat::Chat::new();
         chat.load(config.paths.data_dir());
+        let ledger = crate::ai::ledger::Ledger::new();
+        ledger.load(config.paths.data_dir());
         let file_index = config.paths.data_dir().join("file-index.bin");
         let core = Core {
             paths: config.paths,
@@ -257,6 +263,8 @@ impl Core {
             fresh_processes: crate::state::Fresh::new(crate::processes::FRESH_FOR),
             sums: crate::sums::Sums::default(),
             chat,
+            ledger,
+            mcp_link: crate::ai::mcp::link::Link::new(),
             store: crate::store::StoreState::default(),
             notes: crate::notes::Notes::default(),
             previews: crate::previews::Previews::new(),

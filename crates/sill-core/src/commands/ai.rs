@@ -1,11 +1,9 @@
 //! What the window can ask of the AI side.
 
-use tauri::{AppHandle, State};
-
 use crate::ai::chat::{Summary, Turn};
 use crate::ai::openai::Attached;
 use crate::ai::provider::{self, chosen, what_is_missing, Provider};
-use crate::state::PrefsState;
+use crate::core::Core;
 
 /// What Windows Hello can do on this machine.
 ///
@@ -14,9 +12,9 @@ use crate::state::PrefsState;
 /// and believes a model cannot touch their machine without their fingerprint,
 /// which on a machine with nothing enrolled is not true. The row says which it
 /// is, and the approval card says it again at the moment it matters.
-#[derive(serde::Serialize)]
+#[derive(Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct HelloHere {
+pub struct HelloHere {
     /// Whether a person can actually be asked for.
     pub ready: bool,
     /// Why not, when not. Absent when they can.
@@ -28,9 +26,8 @@ pub(crate) struct HelloHere {
 ///
 /// Only ever called by the settings panel opening, so the WinRT round trip is
 /// bought once by somebody looking at the row rather than on any hot path.
-#[tauri::command]
-pub(crate) async fn ai_hello() -> Result<HelloHere, String> {
-    let had = tauri::async_runtime::spawn_blocking(crate::hello::available)
+pub async fn ai_hello() -> Result<HelloHere, String> {
+    let had = tokio::task::spawn_blocking(crate::hello::available)
         .await
         .map_err(|err| format!("could not ask Windows about Windows Hello: {err}"))?;
 
@@ -46,9 +43,9 @@ pub(crate) async fn ai_hello() -> Result<HelloHere, String> {
 /// anybody ever discovers that Tab does anything. So it carries enough to draw
 /// that chip without a second call: the name, the model, and which of the
 /// three kinds of provider it is.
-#[derive(serde::Serialize)]
+#[derive(Debug, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Ready {
+pub struct Ready {
     /// Whether anything is set up at all.
     pub ready: bool,
     /// Which provider, so the window can draw its mark.
@@ -108,9 +105,8 @@ fn kind_of(provider: &Provider) -> String {
 /// Asked before offering the question rather than after: a launcher that
 /// invites you to press Tab and then says "no provider" has wasted the
 /// keystroke and the sentence you typed.
-#[tauri::command]
-pub(crate) async fn ai_ready(prefs: State<'_, PrefsState>) -> Result<Ready, String> {
-    let settings = prefs.inner.lock().await.ai.clone();
+pub async fn ai_ready(core: &'static Core) -> Result<Ready, String> {
+    let settings = core.prefs.inner.lock().await.ai.clone();
 
     let Some(chosen) = chosen(&settings) else {
         return Ok(Ready {
@@ -154,9 +150,8 @@ pub(crate) async fn ai_ready(prefs: State<'_, PrefsState>) -> Result<Ready, Stri
 }
 
 /// The conversation so far, for a window that has just opened.
-#[tauri::command]
-pub(crate) fn ai_transcript(app: AppHandle) -> Vec<Turn> {
-    crate::core::of(&app).chat.transcript()
+pub fn ai_transcript(core: &'static Core) -> Vec<Turn> {
+    core.chat.transcript()
 }
 
 /// What the open conversation has cost so far.
@@ -164,9 +159,8 @@ pub(crate) fn ai_transcript(app: AppHandle) -> Vec<Turn> {
 /// Asked alongside the transcript when a window opens or a conversation is
 /// resumed. Every turn after that arrives with the new total on its done
 /// event, so this is read once per opening rather than polled.
-#[tauri::command]
-pub(crate) fn ai_spent(app: AppHandle) -> crate::ai::chat::Spent {
-    crate::core::of(&app).chat.spent()
+pub fn ai_spent(core: &'static Core) -> crate::ai::chat::Spent {
+    core.chat.spent()
 }
 
 /// What every provider has cost over its lifetime, for the settings panel.
@@ -174,27 +168,19 @@ pub(crate) fn ai_spent(app: AppHandle) -> crate::ai::chat::Spent {
 /// Read once when the panel opens. Nothing here changes while somebody is
 /// looking at Settings unless they are also asking a question, and a total
 /// that is a turn behind for the length of a visit is not worth a stream.
-#[tauri::command]
-pub(crate) fn ai_usage(ledger: State<'_, crate::ai::ledger::Ledger>) -> Vec<crate::ai::ledger::Usage> {
-    ledger.report(crate::dates::today())
+pub fn ai_usage(core: &'static Core) -> Vec<crate::ai::ledger::Usage> {
+    core.ledger.report(crate::dates::today())
 }
 
 /// Forgets one provider's totals, and answers with what is left.
-#[tauri::command]
-pub(crate) fn ai_usage_reset(
-    app: AppHandle,
-    ledger: State<'_, crate::ai::ledger::Ledger>,
-    provider: String,
-) -> Vec<crate::ai::ledger::Usage> {
-    ledger.forget(&provider);
-    ledger.save(&app);
-    ledger.report(crate::dates::today())
+pub fn ai_usage_reset(core: &'static Core, provider: String) -> Vec<crate::ai::ledger::Usage> {
+    core.ledger.forget(&provider);
+    core.ledger.save(core);
+    core.ledger.report(crate::dates::today())
 }
 
 /// Forgets the conversation.
-#[tauri::command]
-pub(crate) fn ai_clear(app: AppHandle) {
-    let core = crate::core::of(&app);
+pub fn ai_clear(core: &'static Core) {
     core.chat.clear();
     core.chat.save(core);
 }
@@ -208,14 +194,12 @@ pub(crate) fn ai_clear(app: AppHandle) {
 ///
 /// Returns the whole answer as well, so a caller that only wants the text does
 /// not have to reassemble it from the events.
-#[tauri::command]
-pub(crate) async fn ai_ask(
-    app: AppHandle,
-    prefs: State<'_, PrefsState>,
+pub async fn ai_ask(
+    core: &'static Core,
     question: String,
     attachments: Option<Vec<Attached>>,
 ) -> Result<String, String> {
-    let chosen = who_answers(&prefs).await?;
+    let chosen = who_answers(core).await?;
     let attachments = attachments.unwrap_or_default();
 
     // Before the request, not after: the conversation is named by its first
@@ -230,28 +214,24 @@ pub(crate) async fn ai_ask(
         question.clone()
     };
 
-    let core = crate::core::of(&app);
     core.chat.begin(&naming, crate::state::now_seconds());
     core.chat.save(core);
 
-    let answer = crate::ai::chat::ask(&app, &chosen, &question, attachments).await;
+    let answer = crate::ai::chat::ask(core, &chosen, &question, attachments).await;
     core.chat.save(core);
     answer
 }
 
 /// Asks the next question of the conversation already open.
-#[tauri::command]
-pub(crate) async fn ai_follow_up(
-    app: AppHandle,
-    prefs: State<'_, PrefsState>,
+pub async fn ai_follow_up(
+    core: &'static Core,
     question: String,
     attachments: Option<Vec<Attached>>,
 ) -> Result<String, String> {
-    let chosen = who_answers(&prefs).await?;
+    let chosen = who_answers(core).await?;
 
     let answer =
-        crate::ai::chat::ask(&app, &chosen, &question, attachments.unwrap_or_default()).await;
-    let core = crate::core::of(&app);
+        crate::ai::chat::ask(core, &chosen, &question, attachments.unwrap_or_default()).await;
     core.chat.save(core);
     answer
 }
@@ -261,8 +241,7 @@ pub(crate) async fn ai_follow_up(
 /// Asked for rather than repeated, because a picture pasted from the clipboard
 /// never touches the disk and so cannot be measured by the reader that knows
 /// these numbers.
-#[tauri::command]
-pub(crate) fn ai_limits() -> crate::ai::files::Limits {
+pub fn ai_limits() -> crate::ai::files::Limits {
     crate::ai::files::limits()
 }
 
@@ -271,14 +250,10 @@ pub(crate) fn ai_limits() -> crate::ai::files::Limits {
 /// Not a cancel: what has already arrived is kept and becomes the answer.
 /// Somebody who stops a reply has usually read enough of it, and throwing that
 /// away would make the button one nobody dares press.
-#[tauri::command]
-pub(crate) fn ai_stop(
-    halt: State<'_, crate::ai::approval::Halt>,
-    pending: State<'_, crate::ai::approval::Pending>,
-) {
-    halt.stop();
+pub fn ai_stop(core: &'static Core) {
+    core.halt.stop();
     // A card still waiting is part of the turn being stopped.
-    pending.refuse_everything();
+    core.approval.refuse_everything();
 }
 
 /// Reads a file into something that can be handed to a model.
@@ -286,8 +261,7 @@ pub(crate) fn ai_stop(
 /// One at a time, and each answers for itself. A person choosing five files
 /// where one is a zip should get four attached and one explained, rather than
 /// nothing and a message about the zip.
-#[tauri::command]
-pub(crate) fn ai_attach(path: String) -> Result<Attached, String> {
+pub fn ai_attach(path: String) -> Result<Attached, String> {
     crate::ai::files::read(&path)
 }
 
@@ -299,9 +273,8 @@ pub(crate) fn ai_attach(path: String) -> Result<Attached, String> {
 ///
 /// Shown and focused when it is already there, because asking for a window
 /// you already have open means bring it to me.
-#[tauri::command]
-pub(crate) async fn open_ask(app: AppHandle) -> Result<(), String> {
-    ask_window(crate::core::of(&app))
+pub async fn open_ask(core: &'static Core) -> Result<(), String> {
+    ask_window(core)
 }
 
 /// Opens the AI window, or brings it forward when it is already open.
@@ -334,13 +307,8 @@ pub fn ask_window(core: &'static crate::core::Core) -> Result<(), String> {
 /// Its own command rather than a field on the next question, because the turn
 /// it answers is sitting waiting for it: the model asked, the loop paused, and
 /// nothing else will happen until this arrives or the wait runs out.
-#[tauri::command]
-pub(crate) fn ai_decide(
-    pending: State<'_, crate::ai::approval::Pending>,
-    id: String,
-    allowed: bool,
-) {
-    pending.decide(&id, allowed);
+pub fn ai_decide(core: &'static Core, id: String, allowed: bool) {
+    core.approval.decide(&id, allowed);
 }
 
 /// The card that is up and unanswered, for a window that has just opened.
@@ -349,11 +317,8 @@ pub(crate) fn ai_decide(
 /// the event went nowhere and the question that caused the window to open is
 /// the one it cannot hear. This is how it hears it. At most one, because the
 /// thing that raised it is paused until it is answered.
-#[tauri::command]
-pub(crate) fn ai_outstanding(
-    pending: State<'_, crate::ai::approval::Pending>,
-) -> Option<crate::ai::approval::Asking> {
-    pending.outstanding()
+pub fn ai_outstanding(core: &'static Core) -> Option<crate::ai::approval::Asking> {
+    core.approval.outstanding()
 }
 
 /// Refuses everything still waiting.
@@ -361,33 +326,27 @@ pub(crate) fn ai_outstanding(
 /// What leaving a conversation means. Without it a card nobody answered holds
 /// its turn open for a minute and a half, and the action lands long after
 /// somebody moved on to something else.
-#[tauri::command]
-pub(crate) fn ai_refuse_pending(pending: State<'_, crate::ai::approval::Pending>) {
-    pending.refuse_everything();
+pub fn ai_refuse_pending(core: &'static Core) {
+    core.approval.refuse_everything();
 }
 
 /// Every conversation, newest first.
-#[tauri::command]
-pub(crate) fn ai_conversations(app: AppHandle) -> Vec<Summary> {
-    crate::core::of(&app).chat.summaries(crate::state::now_seconds())
+pub fn ai_conversations(core: &'static Core) -> Vec<Summary> {
+    core.chat.summaries(crate::state::now_seconds())
 }
 
 /// Forgets one.
 ///
 /// Answers with what is left, so the list that asked can redraw without a
 /// second call and without working out for itself what removing one did.
-#[tauri::command]
-pub(crate) fn ai_forget(app: AppHandle, id: String) -> Vec<Summary> {
-    let core = crate::core::of(&app);
+pub fn ai_forget(core: &'static Core, id: String) -> Vec<Summary> {
     core.chat.forget(&id);
     core.chat.save(core);
     core.chat.summaries(crate::state::now_seconds())
 }
 
 /// Forgets all of them.
-#[tauri::command]
-pub(crate) fn ai_forget_all(app: AppHandle) {
-    let core = crate::core::of(&app);
+pub fn ai_forget_all(core: &'static Core) {
     core.chat.clear();
     core.chat.save(core);
 }
@@ -396,17 +355,14 @@ pub(crate) fn ai_forget_all(app: AppHandle) {
 ///
 /// Not `ai_clear`, which forgets everything. The one set aside is still
 /// offered back from the root list until it goes stale.
-#[tauri::command]
-pub(crate) fn ai_new(app: AppHandle) {
-    let core = crate::core::of(&app);
+pub fn ai_new(core: &'static Core) {
     core.chat.set_aside();
     core.chat.save(core);
 }
 
 /// Reopens a conversation, and answers with everything said in it.
-#[tauri::command]
-pub(crate) fn ai_resume(app: AppHandle, id: String) -> Result<Vec<Turn>, String> {
-    let chat = &crate::core::of(&app).chat;
+pub fn ai_resume(core: &'static Core, id: String) -> Result<Vec<Turn>, String> {
+    let chat = &core.chat;
     if !chat.resume(&id, crate::state::now_seconds()) {
         return Err("That conversation is no longer here.".to_string());
     }
@@ -419,8 +375,8 @@ pub(crate) fn ai_resume(app: AppHandle, id: String) -> Result<Vec<Turn>, String>
 /// The same two checks in front of both ways of asking. Written once, because
 /// the failure it guards against is a request going out shaped for a provider
 /// that has no address.
-async fn who_answers(prefs: &State<'_, PrefsState>) -> Result<Provider, String> {
-    let settings = prefs.inner.lock().await.ai.clone();
+async fn who_answers(core: &'static Core) -> Result<Provider, String> {
+    let settings = core.prefs.inner.lock().await.ai.clone();
 
     let chosen = chosen(&settings)
         .ok_or_else(|| "Nothing is set up to answer. Choose a provider in Settings.".to_string())?;
@@ -432,9 +388,9 @@ async fn who_answers(prefs: &State<'_, PrefsState>) -> Result<Provider, String> 
 }
 
 /// One model somebody can choose.
-#[derive(serde::Serialize)]
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Model {
+pub struct Model {
     /// What goes into the request.
     pub id: String,
     /// What the settings window shows.
@@ -449,8 +405,7 @@ pub(crate) struct Model {
 /// An empty list is not a failure: the settings window offers a text field
 /// instead of a picker, which still works. A service that will not say what it
 /// has should not stop somebody naming a model themselves.
-#[tauri::command]
-pub(crate) async fn ai_models(provider: Provider) -> Result<Vec<Model>, String> {
+pub async fn ai_models(provider: Provider) -> Result<Vec<Model>, String> {
     if provider.wire == provider::Wire::ClaudeCode {
         // Its own aliases rather than an endpoint. Claude Code resolves
         // `sonnet` to whichever model that currently means.
@@ -511,8 +466,7 @@ fn nothing_to_ask_with(provider: &Provider) -> Option<String> {
 /// window working the names out for itself, and then the rule for what a model
 /// is called lives in two places: the launcher's chip would shorten one way
 /// and the settings window another, and nothing would make them agree.
-#[tauri::command]
-pub(crate) fn ai_named(providers: Vec<Provider>) -> Vec<String> {
+pub fn ai_named(providers: Vec<Provider>) -> Vec<String> {
     providers
         .iter()
         .map(|one| provider::short_model(one.wire, &one.model))
@@ -520,8 +474,7 @@ pub(crate) fn ai_named(providers: Vec<Provider>) -> Vec<String> {
 }
 
 /// The services Sill knows how to reach, for the settings window.
-#[tauri::command]
-pub(crate) fn ai_known() -> Vec<Offer> {
+pub fn ai_known() -> Vec<Offer> {
     provider::KNOWN
         .iter()
         .map(|known| Offer {
@@ -538,7 +491,7 @@ pub(crate) fn ai_known() -> Vec<Offer> {
 /// up, and somebody about to paste a key should be told which.
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Offer {
+pub struct Offer {
     #[serde(flatten)]
     pub provider: Provider,
     pub note: String,

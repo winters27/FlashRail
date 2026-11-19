@@ -56,7 +56,6 @@
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
-use tauri::{AppHandle, Manager};
 
 /// One tool, as the model is told about it.
 pub struct Tool {
@@ -370,7 +369,7 @@ pub fn known(name: &str) -> bool {
 /// not text, a clipboard with nothing in it. Only a name Sill does not know is
 /// worth stopping for, and even that comes back as a message the model can act
 /// on.
-pub async fn run(app: &AppHandle, name: &str, args: &Value) -> Value {
+pub async fn run(core: &'static crate::core::Core, name: &str, args: &Value) -> Value {
     let text = |key: &str| -> String {
         args.get(key)
             .and_then(Value::as_str)
@@ -380,20 +379,20 @@ pub async fn run(app: &AppHandle, name: &str, args: &Value) -> Value {
     };
 
     match name {
-        "search_sill" => search_sill(app, &text("query")).await,
-        "find_files" => find_files(crate::core::of(app), &text("query")),
-        "search_web" => super::searching::run(app, &text("query")).await,
-        "read_file" => read_file(app, &text("path")).await,
-        "list_directory" => list_directory(app, &text("path")).await,
-        "read_clipboard" => read_clipboard(app, &text("query")).await,
+        "search_sill" => search_sill(core, &text("query")).await,
+        "find_files" => find_files(core, &text("query")),
+        "search_web" => super::searching::run(core, &text("query")).await,
+        "read_file" => read_file(core, &text("path")).await,
+        "list_directory" => list_directory(core, &text("path")).await,
+        "read_clipboard" => read_clipboard(core, &text("query")).await,
         "list_windows" => list_windows(),
-        "system_state" => system_state(crate::core::of(app)),
-        "read_selection" => read_selection(app).await,
-        "read_screen" => read_screen(crate::core::of(app), args).await,
-        "what_can_be_done" => what_can_be_done(app, &text("target"), &text("kind")),
+        "system_state" => system_state(core),
+        "read_selection" => read_selection(core).await,
+        "read_screen" => read_screen(core, args).await,
+        "what_can_be_done" => what_can_be_done(core, &text("target"), &text("kind")),
         "run_action" => {
             run_action(
-                crate::core::of(app),
+                core,
                 &text("action"),
                 &text("target"),
                 &text("kind"),
@@ -405,12 +404,12 @@ pub async fn run(app: &AppHandle, name: &str, args: &Value) -> Value {
     }
 }
 
-async fn search_sill(app: &AppHandle, query: &str) -> Value {
+async fn search_sill(core: &'static crate::core::Core, query: &str) -> Value {
     if query.is_empty() {
         return json!({ "error": "Give it something to search for." });
     }
 
-    let state = app.state::<crate::state::RegistryState>();
+    let state = &core.registry;
     let index = state.index();
 
     let found: Vec<Value> = crate::registry::search(
@@ -532,7 +531,7 @@ a project or a log, which is most of what it is asked to do, and there is a
 consent mechanism here already rather than a reason to invent silence.
 */
 async fn permitted(
-    app: &AppHandle,
+    core: &'static crate::core::Core,
     path: &str,
     title: &str,
     touches: &str,
@@ -541,7 +540,7 @@ async fn permitted(
 
     if how == crate::reach::Reading::IfAllowed {
         if let Some(refused) =
-            ask(crate::core::of(app), title, &path.display().to_string(), touches).await
+            ask(core, title, &path.display().to_string(), touches).await
         {
             return Err(refused);
         }
@@ -550,9 +549,9 @@ async fn permitted(
     Ok(path)
 }
 
-async fn read_file(app: &AppHandle, path: &str) -> Value {
+async fn read_file(core: &'static crate::core::Core, path: &str) -> Value {
     match permitted(
-        app,
+        core,
         path,
         "Read a file",
         "reads a file outside your home folder",
@@ -594,9 +593,9 @@ fn read_text_at(path: &Path) -> Value {
 }
 
 /// Looks in a folder, under the same rule reading a file answers to.
-async fn list_directory(app: &AppHandle, path: &str) -> Value {
+async fn list_directory(core: &'static crate::core::Core, path: &str) -> Value {
     match permitted(
-        app,
+        core,
         path,
         "Look in a folder",
         "reads a folder outside your home folder",
@@ -644,11 +643,11 @@ decision as handing it the current selection, and the selection has always
 asked. Reading the history did not, which made it the quieter way to the same
 data.
 */
-async fn read_clipboard(app: &AppHandle, query: &str) -> Value {
+async fn read_clipboard(core: &'static crate::core::Core, query: &str) -> Value {
     // Not running is an ordinary state rather than a fault: somebody can turn
     // clipboard history off, and the answer should say so instead of failing.
     // Checked before asking, so nobody is asked about something that is off.
-    let Some(clipboard) = app.try_state::<crate::clipboard::monitor::Clipboard>() else {
+    let Some(clipboard) = core.clipboard_history.as_ref() else {
         return json!({ "error": "Clipboard history is not running on this machine." });
     };
 
@@ -659,7 +658,7 @@ async fn read_clipboard(app: &AppHandle, query: &str) -> Value {
     };
 
     if let Some(refused) = ask(
-        crate::core::of(app),
+        core,
         "Read the clipboard history",
         &subject,
         "reads what you have copied",
@@ -725,9 +724,9 @@ window and puts the clipboard back afterwards, so a model calling this while
 somebody is mid-sentence in another application is a keystroke they did not
 send.
 */
-async fn read_selection(app: &AppHandle) -> Value {
+async fn read_selection(core: &'static crate::core::Core) -> Value {
     if let Some(refused) = ask(
-        crate::core::of(app),
+        core,
         "Read the selection",
         "whatever is selected in front",
         "reads what you have selected",
@@ -740,9 +739,8 @@ async fn read_selection(app: &AppHandle) -> Value {
     // Off the runtime: the capture waits up to 400 ms on another application.
     // Borrowed and given straight back, so Sill's own Ctrl+C never stays on
     // the person's clipboard and the history never records it.
-    let handle = app.clone();
     let text = tokio::task::spawn_blocking(move || {
-        let held = crate::selection::Held::take(crate::core::of(&handle));
+        let held = crate::selection::Held::take(core);
         let text = held.capture();
         held.give_back();
         text
@@ -829,13 +827,13 @@ pub async fn read_screen(core: &'static crate::core::Core, args: &Value) -> Valu
 }
 
 /// What can be done to a thing, and which of it asks first.
-fn what_can_be_done(app: &AppHandle, target: &str, kind: &str) -> Value {
+fn what_can_be_done(core: &'static crate::core::Core, target: &str, kind: &str) -> Value {
     let object = match super::acting::object_for(target, Some(kind)) {
         Ok(object) => object,
         Err(why) => return json!({ "error": why }),
     };
 
-    let registry = app.state::<crate::action::ActionRegistry>();
+    let registry = &core.actions;
 
     let actions: Vec<Value> = registry
         .for_kind(object.kind)

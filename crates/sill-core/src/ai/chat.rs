@@ -33,7 +33,6 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 use serde::Serialize;
-use tauri::Manager;
 
 use super::openai::{Attached, Message, Part, Usage};
 use super::provider::{Provider, Wire};
@@ -321,8 +320,8 @@ fn cut_at(text: &str, most: usize) -> usize {
 }
 
 /// Records one thing and tells the window about it.
-fn tell(app: &tauri::AppHandle, telling: &mut Telling, told: Told) {
-    let bus = &crate::core::of(app).bus;
+fn tell(core: &'static crate::core::Core, telling: &mut Telling, told: Told) {
+    let bus = &core.bus;
     match &told {
         Told::Text(piece) => bus.publish::<AiSaid>(piece.clone()),
         Told::Thinking(piece) => bus.publish::<AiThinking>(piece.clone()),
@@ -1002,7 +1001,18 @@ impl crate::bus::Event for AiFailed {
 /// conversation that fails half way still shows what was asked. The answer is
 /// remembered when it is finished, because half an answer is not a turn.
 pub async fn ask(
-    app: &tauri::AppHandle,
+    core: &'static crate::core::Core,
+    provider: &Provider,
+    question: &str,
+    attachments: Vec<Attached>,
+) -> Result<String, String> {
+    ask_finding_cli(core, &super::claude_code::locate, provider, question, attachments).await
+}
+
+/// [`ask`], with where Claude Code is found handed in, so a case can name a stand-in.
+pub async fn ask_finding_cli(
+    core: &'static crate::core::Core,
+    locate: &(dyn Fn() -> Option<std::path::PathBuf> + Sync),
     provider: &Provider,
     question: &str,
     attachments: Vec<Attached>,
@@ -1016,7 +1026,7 @@ pub async fn ask(
         return Err("there is nothing to ask".to_string());
     }
 
-    let chat = &crate::core::of(app).chat;
+    let chat = &core.chat;
     chat.said(
         Message::with(question, attachments),
         crate::state::now_seconds(),
@@ -1025,8 +1035,8 @@ pub async fn ask(
     let began = Instant::now();
 
     let answer = match provider.wire {
-        Wire::ClaudeCode => through_the_cli(app, provider, question).await,
-        Wire::OpenAi => over_http(app, provider, &chat.context()).await,
+        Wire::ClaudeCode => through_the_cli(core, locate, provider, question).await,
+        Wire::OpenAi => over_http(core, provider, &chat.context()).await,
         // Anthropic's own format is not written yet. Saying so is better than
         // sending it a request shaped for somebody else and reporting whatever
         // it says about that.
@@ -1066,7 +1076,7 @@ pub async fn ask(
             } else {
                 answer.finished.model.as_str()
             };
-            let ledger = app.state::<super::ledger::Ledger>();
+            let ledger = &core.ledger;
             ledger.record(
                 &provider.id,
                 answered_by,
@@ -1074,15 +1084,15 @@ pub async fn ask(
                 crate::state::now_seconds(),
                 &super::ledger::day_key(crate::dates::today()),
             );
-            ledger.save(app);
+            ledger.save(core);
 
-            crate::core::of(app)
+            core
                 .bus
                 .publish::<AiDone>(answer.finished);
             Ok(answer.text)
         }
         Err(why) => {
-            crate::core::of(app).bus.publish::<AiFailed>(why.clone());
+            core.bus.publish::<AiFailed>(why.clone());
             Err(why)
         }
     }
@@ -1104,7 +1114,7 @@ const MOST_STEPS: usize = 6;
 /// comes back with words and no calls, which is the ordinary case on the very
 /// first round when nothing needed looking up.
 async fn over_http(
-    app: &tauri::AppHandle,
+    core: &'static crate::core::Core,
     provider: &Provider,
     messages: &[Message],
 ) -> Result<Answer, String> {
@@ -1122,15 +1132,12 @@ async fn over_http(
 
     // The number this turn started at. Everything below asks whether it has
     // moved, which is the only thing "stop" means.
-    // Read and dropped on the same line rather than bound. A managed state
-    // guard held across an await makes the whole future not `Send`, and Tauri
-    // needs it to be; the error says nothing about which line did it.
-    let since = app.state::<super::approval::Halt>().mark();
-    let give_up = || app.state::<super::approval::Halt>().stopped(since);
+    let since = core.halt.mark();
+    let give_up = || core.halt.stopped(since);
 
     let heard = |telling: &mut Telling, piece: Piece| match piece {
-        Piece::Text(text) => tell(app, telling, Told::Text(text)),
-        Piece::Thinking(thought) => tell(app, telling, Told::Thinking(thought)),
+        Piece::Text(text) => tell(core, telling, Told::Text(text)),
+        Piece::Thinking(thought) => tell(core, telling, Told::Thinking(thought)),
     };
 
     // The cost of a turn is the cost of every request in it.
@@ -1200,7 +1207,7 @@ async fn over_http(
             // takes a moment, and a window showing nothing during it looks
             // like a window that has stopped.
             tell(
-                app,
+                core,
                 &mut telling,
                 Told::Using(Step {
                     id: call.id.clone(),
@@ -1209,12 +1216,12 @@ async fn over_http(
                 }),
             );
 
-            let found = super::tools::run(app, &name, &arguments).await;
+            let found = super::tools::run(core, &name, &arguments).await;
 
             // A tool never fails as an `Err`; it answers with an `error`
             // field, which is what a failure looks like from here.
             tell(
-                app,
+                core,
                 &mut telling,
                 Told::Used(Used {
                     id: call.id.clone(),
@@ -1278,11 +1285,11 @@ fn subject_in(arguments: &serde_json::Value) -> String {
 /// answer at all. The reason is written to the log rather than dropped,
 /// because "it stopped using the tools" is otherwise a silent change in
 /// behaviour with nowhere to look.
-async fn the_toolset(
-    app: &tauri::AppHandle,
+pub async fn the_toolset(
+    core: &'static crate::core::Core,
     data_dir: &std::path::Path,
 ) -> Option<super::mcp::Config> {
-    let reachable = match app.state::<super::mcp::link::Link>().reachable(app).await {
+    let reachable = match core.mcp_link.reachable(core).await {
         Ok(reachable) => reachable,
         Err(why) => {
             crate::log::write(&format!("[ai] no tools for Claude Code: {why}"));
@@ -1312,20 +1319,21 @@ async fn the_toolset(
 /// Only the new question is sent: the CLI holds the conversation and is asked
 /// to continue the session it gave us last time.
 async fn through_the_cli(
-    app: &tauri::AppHandle,
+    core: &'static crate::core::Core,
+    locate: &(dyn Fn() -> Option<std::path::PathBuf> + Sync),
     provider: &Provider,
     question: &str,
 ) -> Result<Answer, String> {
     use super::claude_code::Event;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-    let binary = super::claude_code::locate().ok_or_else(|| {
+    let binary = locate().ok_or_else(|| {
         "Claude Code is not installed, or not somewhere Sill can find it. \
          Install it, or choose a provider with a key instead."
             .to_string()
     })?;
 
-    let data_dir = crate::core::of(app).paths.data_dir().to_path_buf();
+    let data_dir = core.paths.data_dir().to_path_buf();
 
     let working = super::claude_code::neutral_directory(&data_dir);
     std::fs::create_dir_all(&working)
@@ -1334,14 +1342,14 @@ async fn through_the_cli(
     // Sill's own tools, over MCP, because this CLI has no other way to be
     // handed any. Awaited before the chat state is borrowed below: the port is
     // opened once and this is where that happens.
-    let tools = the_toolset(app, &data_dir).await;
+    let tools = the_toolset(core, &data_dir).await;
 
-    let chat = &crate::core::of(app).chat;
+    let chat = &core.chat;
 
     // The reason for the folder is in `claude_code.rs`: a session that is not
     // bare runs the hooks and servers of wherever it starts.
     let mut child = super::claude_code::start(
-        crate::core::of(app),
+        core,
         &binary,
         super::claude_code::arguments(
             chat.session().as_deref(),
@@ -1377,8 +1385,8 @@ async fn through_the_cli(
     // Same rule as over HTTP: stop is the counter having moved. Checked per
     // line received, which is where this loop wakes up anyway; a stop pressed
     // while the CLI is silent takes effect on its next line.
-    let since = app.state::<super::approval::Halt>().mark();
-    let give_up = || app.state::<super::approval::Halt>().stopped(since);
+    let since = core.halt.mark();
+    let give_up = || core.halt.stopped(since);
 
     if let Some(stdout) = child.stdout.take() {
         let mut lines = BufReader::new(stdout).lines();
@@ -1393,8 +1401,8 @@ async fn through_the_cli(
             }
 
             match super::claude_code::parse_event(&line) {
-                Event::Text(piece) => tell(app, &mut telling, Told::Text(piece)),
-                Event::Thinking(piece) => tell(app, &mut telling, Told::Thinking(piece)),
+                Event::Text(piece) => tell(core, &mut telling, Told::Text(piece)),
+                Event::Thinking(piece) => tell(core, &mut telling, Told::Thinking(piece)),
                 Event::Model(model) => finished.model = model,
                 Event::CallBegun { at, id, name } => {
                     calls.insert(at, (id, name, String::new()));
@@ -1409,7 +1417,7 @@ async fn through_the_cli(
                         let arguments: serde_json::Value =
                             serde_json::from_str(&arguments).unwrap_or(serde_json::Value::Null);
                         tell(
-                            app,
+                            core,
                             &mut telling,
                             Told::Using(Step {
                                 id,
@@ -1420,7 +1428,7 @@ async fn through_the_cli(
                     }
                 }
                 Event::CallAnswered { id, failed } => {
-                    tell(app, &mut telling, Told::Used(Used { id, ok: !failed }))
+                    tell(core, &mut telling, Told::Used(Used { id, ok: !failed }))
                 }
                 Event::Session(id) => chat.set_session(id),
                 Event::Failed(why) => failure = Some(why),

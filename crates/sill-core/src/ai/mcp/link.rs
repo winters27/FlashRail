@@ -64,16 +64,16 @@ impl Link {
     /// A failure leaves the cell empty rather than remembering it, so a port
     /// that could not be bound this second is tried again next time rather
     /// than turning one bad moment into a dead feature until Sill restarts.
-    pub async fn reachable(&self, app: &tauri::AppHandle) -> Result<Reachable, String> {
+    pub async fn reachable(&self, core: &'static crate::core::Core) -> Result<Reachable, String> {
         self.started
-            .get_or_try_init(|| async { start(app.clone()).await })
+            .get_or_try_init(|| async { start(core).await })
             .await
             .cloned()
     }
 }
 
-/// Binds a port and starts answering on it.
-async fn start(app: tauri::AppHandle) -> Result<Reachable, String> {
+/// Binds a port and starts answering on it, on the core's runtime.
+async fn start(core: &'static crate::core::Core) -> Result<Reachable, String> {
     // Port zero, so the operating system picks a free one. A fixed port is a
     // port that is sometimes already taken, and by something that is not Sill.
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
@@ -91,10 +91,9 @@ async fn start(app: tauri::AppHandle) -> Result<Reachable, String> {
         token: token.clone(),
     };
 
-    tauri::async_runtime::spawn(async move {
-        serve(listener, token, move |name, arguments| {
-            let app = app.clone();
-            async move { crate::ai::tools::run(&app, &name, &arguments).await }
+    core.threads.handle().spawn(async move {
+        serve(listener, token, move |name, arguments| async move {
+            crate::ai::tools::run(core, &name, &arguments).await
         })
         .await;
     });
@@ -122,7 +121,8 @@ where
         let token = token.clone();
         let run = run.clone();
 
-        tauri::async_runtime::spawn(async move {
+        // On whichever runtime is serving, which is the core's in the app.
+        tokio::spawn(async move {
             talk(socket, &token, run).await;
         });
     }

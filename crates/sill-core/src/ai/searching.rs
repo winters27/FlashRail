@@ -30,7 +30,6 @@ use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::{json, Value};
-use tauri::AppHandle;
 
 use crate::core::Core;
 
@@ -159,12 +158,12 @@ fn shortened(text: &str) -> String {
 /// Never `Err`, like every tool in this module. A box that is off, an address
 /// that is wrong and a query with nothing in it are all facts the turn should
 /// continue with.
-pub async fn run(app: &AppHandle, query: &str) -> Value {
+pub async fn run(core: &'static Core, query: &str) -> Value {
     if query.is_empty() {
         return json!({ "error": "Give it something to search for." });
     }
 
-    let Some(address) = instance(crate::core::of(app)).await else {
+    let Some(address) = instance(core).await else {
         return json!({
             "error": "No web search is set up. There is a field for the address of a \
                       SearXNG instance in Settings, AI, under The web."
