@@ -9,68 +9,1074 @@
     }
   ],
   "moves": [
-    { "name": "icu_collections", "from": "2.3.0", "to": "2.4.0", "reason": "gpui-pre 0.3.12 needs icu_segmenter ^2.3, which resolves to 2.4.0 and pins its icu_* siblings with ~2.4.0" },
-    { "name": "icu_locale_core", "from": "2.3.0", "to": "2.4.0", "reason": "required ^2.4.0 by icu_locale_fallback, icu_properties and icu_provider 2.4.0 (GPUI's icu_segmenter)" },
-    { "name": "icu_normalizer", "from": "2.3.0", "to": "2.4.0", "reason": "one icu_* 2.4 family with GPUI's icu_segmenter 2.4.0" },
-    { "name": "icu_normalizer_data", "from": "2.3.0", "to": "2.4.0", "reason": "required ~2.4.0 by icu_normalizer 2.4.0" },
-    { "name": "icu_properties", "from": "2.3.0", "to": "2.4.0", "reason": "required ~2.4.0 by icu_normalizer 2.4.0" },
-    { "name": "icu_properties_data", "from": "2.3.0", "to": "2.4.0", "reason": "required ~2.4.0 by icu_properties 2.4.0" },
-    { "name": "icu_provider", "from": "2.3.1", "to": "2.4.0", "reason": "required ^2.4.0 by icu_normalizer, icu_properties and icu_segmenter 2.4.0" },
-    { "name": "proc-macro-crate", "from": "2.0.2", "to": "2.0.0", "reason": "cargo's choice for glib-macros' ^2.0 once toml_datetime moves to 0.6.11 (2.0.0 takes toml_edit ^0.20.2)" },
-    { "name": "tinystr", "from": "0.8.4", "to": "0.8.5", "reason": "required ^0.8.5 by icu_locale_core 2.4.0" },
-    { "name": "toml", "from": "0.8.2", "to": "0.8.23", "reason": "required ^0.8.8 by cbindgen 0.28 (gpui-pre-apple's build dependency) and rust-i18n-support 4.2.4" },
-    { "name": "toml_datetime", "from": "0.6.3", "to": "0.6.11", "reason": "required ^0.6.11 by toml 0.8.23 and toml_edit 0.22.27" },
-    { "name": "yoke", "from": "0.8.3", "to": "0.8.4", "reason": "required ^0.8.4 by icu_collections, icu_provider and zerovec at their 2.4 and 0.11.9 versions" },
-    { "name": "yoke-derive", "from": "0.8.2", "to": "0.8.4", "reason": "required ^0.8.4 by yoke 0.8.4" },
-    { "name": "zerovec", "from": "0.11.8", "to": "0.11.9", "reason": "required ^0.11.9 by the icu_* 2.4.0 crates and tinystr 0.8.5" },
-    { "name": "zerovec-derive", "from": "0.11.6", "to": "0.11.7", "reason": "required by zerovec 0.11.9" }
+    {
+      "name": "icu_collections",
+      "from": "2.3.0",
+      "to": "2.4.0",
+      "reason": "gpui-pre 0.3.12 needs icu_segmenter ^2.3, which resolves to 2.4.0 and pins its icu_* siblings with ~2.4.0"
+    },
+    {
+      "name": "icu_locale_core",
+      "from": "2.3.0",
+      "to": "2.4.0",
+      "reason": "required ^2.4.0 by icu_locale_fallback, icu_properties and icu_provider 2.4.0 (GPUI's icu_segmenter)"
+    },
+    {
+      "name": "icu_normalizer",
+      "from": "2.3.0",
+      "to": "2.4.0",
+      "reason": "one icu_* 2.4 family with GPUI's icu_segmenter 2.4.0"
+    },
+    {
+      "name": "icu_normalizer_data",
+      "from": "2.3.0",
+      "to": "2.4.0",
+      "reason": "required ~2.4.0 by icu_normalizer 2.4.0"
+    },
+    {
+      "name": "icu_properties",
+      "from": "2.3.0",
+      "to": "2.4.0",
+      "reason": "required ~2.4.0 by icu_normalizer 2.4.0"
+    },
+    {
+      "name": "icu_properties_data",
+      "from": "2.3.0",
+      "to": "2.4.0",
+      "reason": "required ~2.4.0 by icu_properties 2.4.0"
+    },
+    {
+      "name": "icu_provider",
+      "from": "2.3.1",
+      "to": "2.4.0",
+      "reason": "required ^2.4.0 by icu_normalizer, icu_properties and icu_segmenter 2.4.0"
+    },
+    {
+      "name": "proc-macro-crate",
+      "from": "2.0.2",
+      "to": "2.0.0",
+      "reason": "cargo's choice for glib-macros' ^2.0 once toml_datetime moves to 0.6.11 (2.0.0 takes toml_edit ^0.20.2)"
+    },
+    {
+      "name": "tinystr",
+      "from": "0.8.4",
+      "to": "0.8.5",
+      "reason": "required ^0.8.5 by icu_locale_core 2.4.0"
+    },
+    {
+      "name": "toml",
+      "from": "0.8.2",
+      "to": "0.8.23",
+      "reason": "required ^0.8.8 by cbindgen 0.28 (gpui-pre-apple's build dependency) and rust-i18n-support 4.2.4"
+    },
+    {
+      "name": "toml_datetime",
+      "from": "0.6.3",
+      "to": "0.6.11",
+      "reason": "required ^0.6.11 by toml 0.8.23 and toml_edit 0.22.27"
+    },
+    {
+      "name": "yoke",
+      "from": "0.8.3",
+      "to": "0.8.4",
+      "reason": "required ^0.8.4 by icu_collections, icu_provider and zerovec at their 2.4 and 0.11.9 versions"
+    },
+    {
+      "name": "yoke-derive",
+      "from": "0.8.2",
+      "to": "0.8.4",
+      "reason": "required ^0.8.4 by yoke 0.8.4"
+    },
+    {
+      "name": "zerovec",
+      "from": "0.11.8",
+      "to": "0.11.9",
+      "reason": "required ^0.11.9 by the icu_* 2.4.0 crates and tinystr 0.8.5"
+    },
+    {
+      "name": "zerovec-derive",
+      "from": "0.11.6",
+      "to": "0.11.7",
+      "reason": "required by zerovec 0.11.9"
+    }
   ],
   "removals": [
-    { "name": "tauri-plugin-clipboard-manager", "from": "2.3.2", "reason": "the clipboard plugin leaves: the brain writes through its platform, whose Windows clipboard is the clipboard module's own" },
-    { "name": "fixedbitset", "from": "0.5.7", "reason": "reached only through the clipboard plugin (wl-clipboard-rs's petgraph, Linux)" },
-    { "name": "foldhash", "from": "0.1.5", "reason": "reached only through the clipboard plugin (hashbrown 0.15.5, Linux)" },
-    { "name": "hashbrown", "from": "0.15.5", "reason": "reached only through the clipboard plugin (petgraph, Linux); hashbrown's other versions are unchanged" },
-    { "name": "os_pipe", "from": "1.2.3", "reason": "reached only through the clipboard plugin (wl-clipboard-rs, Linux)" },
-    { "name": "petgraph", "from": "0.8.3", "reason": "reached only through the clipboard plugin (wl-clipboard-rs, Linux)" },
-    { "name": "tree_magic_mini", "from": "3.2.2", "reason": "reached only through the clipboard plugin (wl-clipboard-rs, Linux)" },
-    { "name": "wl-clipboard-rs", "from": "0.9.3", "reason": "the clipboard plugin's Wayland half, never built for Windows" },
-    { "name": "tauri-plugin-opener", "from": "2.5.4", "reason": "the opener plugin leaves: the brain opens through its platform, whose Windows opener is ShellExecuteW; `open` 5.4.2 stays, reached by GPUI's Linux backend" },
-    { "name": "tauri-plugin-dialog", "from": "2.7.2", "reason": "the dialog plugin leaves: the brain asks every question through Shell::dialog, which the presenter answers" },
-    { "name": "tauri-plugin-fs", "from": "2.5.1", "reason": "reached only through the dialog plugin" },
-    { "name": "rfd", "from": "0.16.0", "reason": "reached only through the dialog plugin; the native presenter's Shell::dialog brings it back with its own commit" },
-    { "name": "tauri-plugin-single-instance", "from": "2.4.3", "reason": "the single-instance plugin leaves: the supervisor owns the claim, so the brain has none" },
-    { "name": "tauri-plugin-autostart", "from": "2.5.1", "reason": "the autostart plugin leaves: the brain owns the login entry through its platform, and only the installed Sill writes it" },
-    { "name": "auto-launch", "from": "0.5.0", "reason": "reached only through the autostart plugin" },
-    { "name": "winreg", "from": "0.10.1", "reason": "reached only through auto-launch" },
-    { "name": "dirs", "from": "4.0.0", "reason": "reached only through auto-launch; dirs' other versions are unchanged" },
-    { "name": "dirs-sys", "from": "0.3.7", "reason": "reached only through dirs 4.0.0; dirs-sys's other versions are unchanged" },
-    { "name": "tauri-plugin-updater", "from": "2.11.0", "reason": "the updater plugin leaves: the brain checks the same channel itself, and installing waits for the native installer" },
-    { "name": "minisign-verify", "from": "0.2.5", "reason": "reached only through the updater plugin, which verified downloads" },
-    { "name": "zip", "from": "4.6.1", "reason": "reached only through the updater plugin; zip 8.6.0, the brain's own, is unchanged" },
-    { "name": "derive_arbitrary", "from": "1.4.2", "reason": "reached only through zip 4.6.1" },
-    { "name": "xattr", "from": "1.6.1", "reason": "reached only through the updater plugin (Unix only)" },
-    { "name": "osakit", "from": "0.3.1", "reason": "reached only through the updater plugin (macOS only)" },
-    { "name": "objc2-osa-kit", "from": "0.3.2", "reason": "reached only through osakit (macOS only)" },
-    { "name": "tauri-plugin-global-shortcut", "from": "2.3.2", "reason": "the global-shortcut plugin leaves: the brain registers its hotkeys through its platform with global-hotkey 0.8.0, the version the plugin used" },
-    { "name": "tauri-plugin", "from": "2.6.3", "reason": "the plugins' build helper, reached only through the plugins; the global-shortcut plugin was the last" }
+    {
+      "name": "tauri-plugin-clipboard-manager",
+      "from": "2.3.2",
+      "reason": "the clipboard plugin leaves: the brain writes through its platform, whose Windows clipboard is the clipboard module's own"
+    },
+    {
+      "name": "fixedbitset",
+      "from": "0.5.7",
+      "reason": "reached only through the clipboard plugin (wl-clipboard-rs's petgraph, Linux)"
+    },
+    {
+      "name": "foldhash",
+      "from": "0.1.5",
+      "reason": "reached only through the clipboard plugin (hashbrown 0.15.5, Linux)"
+    },
+    {
+      "name": "hashbrown",
+      "from": "0.15.5",
+      "reason": "reached only through the clipboard plugin (petgraph, Linux); hashbrown's other versions are unchanged"
+    },
+    {
+      "name": "os_pipe",
+      "from": "1.2.3",
+      "reason": "reached only through the clipboard plugin (wl-clipboard-rs, Linux)"
+    },
+    {
+      "name": "petgraph",
+      "from": "0.8.3",
+      "reason": "reached only through the clipboard plugin (wl-clipboard-rs, Linux)"
+    },
+    {
+      "name": "tree_magic_mini",
+      "from": "3.2.2",
+      "reason": "reached only through the clipboard plugin (wl-clipboard-rs, Linux)"
+    },
+    {
+      "name": "wl-clipboard-rs",
+      "from": "0.9.3",
+      "reason": "the clipboard plugin's Wayland half, never built for Windows"
+    },
+    {
+      "name": "tauri-plugin-opener",
+      "from": "2.5.4",
+      "reason": "the opener plugin leaves: the brain opens through its platform, whose Windows opener is ShellExecuteW; `open` 5.4.2 stays, reached by GPUI's Linux backend"
+    },
+    {
+      "name": "tauri-plugin-dialog",
+      "from": "2.7.2",
+      "reason": "the dialog plugin leaves: the brain asks every question through Shell::dialog, which the presenter answers"
+    },
+    {
+      "name": "tauri-plugin-fs",
+      "from": "2.5.1",
+      "reason": "reached only through the dialog plugin"
+    },
+    {
+      "name": "rfd",
+      "from": "0.16.0",
+      "reason": "reached only through the dialog plugin; the native presenter's Shell::dialog brings it back with its own commit"
+    },
+    {
+      "name": "tauri-plugin-single-instance",
+      "from": "2.4.3",
+      "reason": "the single-instance plugin leaves: the supervisor owns the claim, so the brain has none"
+    },
+    {
+      "name": "tauri-plugin-autostart",
+      "from": "2.5.1",
+      "reason": "the autostart plugin leaves: the brain owns the login entry through its platform, and only the installed Sill writes it"
+    },
+    {
+      "name": "auto-launch",
+      "from": "0.5.0",
+      "reason": "reached only through the autostart plugin"
+    },
+    {
+      "name": "winreg",
+      "from": "0.10.1",
+      "reason": "reached only through auto-launch"
+    },
+    {
+      "name": "dirs",
+      "from": "4.0.0",
+      "reason": "reached only through auto-launch; dirs' other versions are unchanged"
+    },
+    {
+      "name": "dirs-sys",
+      "from": "0.3.7",
+      "reason": "reached only through dirs 4.0.0; dirs-sys's other versions are unchanged"
+    },
+    {
+      "name": "tauri-plugin-updater",
+      "from": "2.11.0",
+      "reason": "the updater plugin leaves: the brain checks the same channel itself, and installing waits for the native installer"
+    },
+    {
+      "name": "minisign-verify",
+      "from": "0.2.5",
+      "reason": "reached only through the updater plugin, which verified downloads"
+    },
+    {
+      "name": "zip",
+      "from": "4.6.1",
+      "reason": "reached only through the updater plugin; zip 8.6.0, the brain's own, is unchanged"
+    },
+    {
+      "name": "derive_arbitrary",
+      "from": "1.4.2",
+      "reason": "reached only through zip 4.6.1"
+    },
+    {
+      "name": "xattr",
+      "from": "1.6.1",
+      "reason": "reached only through the updater plugin (Unix only)"
+    },
+    {
+      "name": "osakit",
+      "from": "0.3.1",
+      "reason": "reached only through the updater plugin (macOS only)"
+    },
+    {
+      "name": "objc2-osa-kit",
+      "from": "0.3.2",
+      "reason": "reached only through osakit (macOS only)"
+    },
+    {
+      "name": "tauri-plugin-global-shortcut",
+      "from": "2.3.2",
+      "reason": "the global-shortcut plugin leaves: the brain registers its hotkeys through its platform with global-hotkey 0.8.0, the version the plugin used"
+    },
+    {
+      "name": "tauri-plugin",
+      "from": "2.6.3",
+      "reason": "the plugins' build helper, reached only through the plugins; the global-shortcut plugin was the last"
+    },
+    {
+      "name": "alloc-no-stdlib",
+      "from": "2.0.4",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "alloc-stdlib",
+      "from": "0.2.4",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "atk",
+      "from": "0.18.2",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "atk-sys",
+      "from": "0.18.2",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "base64",
+      "from": "0.21.7",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "bit-set",
+      "from": "0.8.0",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "bit-vec",
+      "from": "0.8.0",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "brotli",
+      "from": "8.0.4",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "brotli-decompressor",
+      "from": "5.0.3",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "bs58",
+      "from": "0.5.1",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "cairo-rs",
+      "from": "0.18.5",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "cairo-sys-rs",
+      "from": "0.18.2",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "camino",
+      "from": "1.2.5",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "cargo-platform",
+      "from": "0.1.9",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "cargo_metadata",
+      "from": "0.19.2",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "cargo_toml",
+      "from": "0.22.3",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "cesu8",
+      "from": "1.1.0",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "cfb",
+      "from": "0.7.3",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "cfg-expr",
+      "from": "0.15.8",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "cookie",
+      "from": "0.18.2",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "core-graphics",
+      "from": "0.25.0",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "cssparser",
+      "from": "0.36.0",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "cssparser-macros",
+      "from": "0.6.1",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "ctor",
+      "from": "0.8.0",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "ctor-proc-macro",
+      "from": "0.0.7",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "darling",
+      "from": "0.23.0",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "darling_core",
+      "from": "0.23.0",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "darling_macro",
+      "from": "0.23.0",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "dbus",
+      "from": "0.9.12",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "defmt",
+      "from": "1.1.1",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "defmt-macros",
+      "from": "1.1.1",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "defmt-parser",
+      "from": "1.0.0",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "dlopen2",
+      "from": "0.8.2",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "dlopen2_derive",
+      "from": "0.4.3",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "dom_query",
+      "from": "0.27.0",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "dtoa",
+      "from": "1.0.11",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "dtoa-short",
+      "from": "0.3.5",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "dtor",
+      "from": "0.3.0",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "dtor-proc-macro",
+      "from": "0.0.6",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "embed_plist",
+      "from": "1.2.2",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "erased-serde",
+      "from": "0.4.10",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "field-offset",
+      "from": "0.3.6",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "gdk",
+      "from": "0.18.2",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "gdk-pixbuf",
+      "from": "0.18.5",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "gdk-pixbuf-sys",
+      "from": "0.18.0",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "gdk-sys",
+      "from": "0.18.2",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "gdkwayland-sys",
+      "from": "0.18.2",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "gdkx11",
+      "from": "0.18.2",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "gdkx11-sys",
+      "from": "0.18.2",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "gio",
+      "from": "0.18.4",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "gio-sys",
+      "from": "0.18.1",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "glib",
+      "from": "0.18.5",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "glib-macros",
+      "from": "0.18.5",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "glib-sys",
+      "from": "0.18.1",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "gobject-sys",
+      "from": "0.18.0",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "gtk",
+      "from": "0.18.2",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "gtk-sys",
+      "from": "0.18.2",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "gtk3-macros",
+      "from": "0.18.2",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "hashbrown",
+      "from": "0.12.3",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "html5ever",
+      "from": "0.38.0",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "ico",
+      "from": "0.5.0",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "indexmap",
+      "from": "1.9.3",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "infer",
+      "from": "0.19.0",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "javascriptcore-rs",
+      "from": "1.1.2",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "javascriptcore-rs-sys",
+      "from": "1.1.1",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "jiff",
+      "from": "0.2.35",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "jiff-core",
+      "from": "0.1.0",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "jiff-static",
+      "from": "0.2.35",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "jiff-tzdb",
+      "from": "0.1.8",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "jiff-tzdb-platform",
+      "from": "0.1.3",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "jni",
+      "from": "0.21.1",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "json-patch",
+      "from": "3.0.1",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "jsonptr",
+      "from": "0.6.3",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "libappindicator",
+      "from": "0.9.0",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "libappindicator-sys",
+      "from": "0.9.0",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "libdbus-sys",
+      "from": "0.2.7",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "markup5ever",
+      "from": "0.38.0",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "objc2-core-location",
+      "from": "0.3.2",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "objc2-exception-helper",
+      "from": "0.1.1",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "objc2-web-kit",
+      "from": "0.3.2",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "pango",
+      "from": "0.18.3",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "pango-sys",
+      "from": "0.18.0",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "phf_codegen",
+      "from": "0.13.1",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "plist",
+      "from": "1.10.0",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "proc-macro-crate",
+      "from": "1.3.1",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "proc-macro-crate",
+      "from": "2.0.0",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "proc-macro-error",
+      "from": "1.0.4",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "proc-macro-error-attr",
+      "from": "1.0.4",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "schemars",
+      "from": "0.8.22",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "schemars",
+      "from": "0.9.0",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "schemars_derive",
+      "from": "0.8.22",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "selectors",
+      "from": "0.36.1",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "serde-untagged",
+      "from": "0.1.9",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "serde_derive_internals",
+      "from": "0.29.1",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "serde_with",
+      "from": "3.22.0",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "serde_with_macros",
+      "from": "3.22.0",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "serialize-to-javascript",
+      "from": "0.1.2",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "serialize-to-javascript-impl",
+      "from": "0.1.2",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "servo_arc",
+      "from": "0.4.3",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "softbuffer",
+      "from": "0.4.8",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "soup3",
+      "from": "0.5.0",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "soup3-sys",
+      "from": "0.5.0",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "string_cache",
+      "from": "0.9.0",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "string_cache_codegen",
+      "from": "0.6.1",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "swift-rs",
+      "from": "1.0.8",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "syn",
+      "from": "1.0.109",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "system-deps",
+      "from": "6.2.2",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "tao",
+      "from": "0.35.3",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "tao-macros",
+      "from": "0.1.4",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "target-lexicon",
+      "from": "0.12.16",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "tauri",
+      "from": "2.11.5",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "tauri-build",
+      "from": "2.6.3",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "tauri-codegen",
+      "from": "2.6.3",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "tauri-macros",
+      "from": "2.6.3",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "tauri-runtime",
+      "from": "2.11.3",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "tauri-runtime-wry",
+      "from": "2.11.4",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "tauri-utils",
+      "from": "2.9.3",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "tauri-winres",
+      "from": "0.3.6",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "tendril",
+      "from": "0.5.1",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "time-macros",
+      "from": "0.2.32",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "toml",
+      "from": "0.9.12+spec-1.1.0",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "toml_datetime",
+      "from": "0.7.5+spec-1.1.0",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "toml_edit",
+      "from": "0.19.15",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "toml_edit",
+      "from": "0.20.2",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "typeid",
+      "from": "1.0.3",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "unic-char-property",
+      "from": "0.9.0",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "unic-char-range",
+      "from": "0.9.0",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "unic-common",
+      "from": "0.9.0",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "unic-ucd-ident",
+      "from": "0.9.0",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "unic-ucd-version",
+      "from": "0.9.0",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "urlpattern",
+      "from": "0.3.0",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "version-compare",
+      "from": "0.2.1",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "web_atoms",
+      "from": "0.2.6",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "webkit2gtk",
+      "from": "2.0.2",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "webkit2gtk-sys",
+      "from": "2.0.2",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "webview2-com",
+      "from": "0.38.2",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "webview2-com-macros",
+      "from": "0.8.1",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "webview2-com-sys",
+      "from": "0.38.2",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "window-vibrancy",
+      "from": "0.6.0",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "windows-sys",
+      "from": "0.45.0",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "windows-targets",
+      "from": "0.42.2",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "windows_aarch64_gnullvm",
+      "from": "0.42.2",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "windows_aarch64_msvc",
+      "from": "0.42.2",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "windows_i686_gnu",
+      "from": "0.42.2",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "windows_i686_msvc",
+      "from": "0.42.2",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "windows_x86_64_gnu",
+      "from": "0.42.2",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "windows_x86_64_gnullvm",
+      "from": "0.42.2",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "windows_x86_64_msvc",
+      "from": "0.42.2",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "winnow",
+      "from": "0.5.40",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "wry",
+      "from": "0.55.1",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    },
+    {
+      "name": "x11-dl",
+      "from": "2.21.0",
+      "reason": "reached only through Tauri and WebView2, which leave the brain"
+    }
   ],
   "additions": [
-    { "name": "windows", "to": "0.57.0", "reason": "sysinfo 0.31.4 in GPUI's tree; windows 0.62.2, which Sill and Tauri use, is unchanged" },
-    { "name": "windows", "to": "0.58.0", "reason": "gpui-base 0.10.0 and gpui-component 0.10.0; windows 0.62.2 is unchanged" },
-    { "name": "windows-core", "to": "0.57.0", "reason": "windows 0.57.0's own core; windows-core 0.62.2 is unchanged" },
-    { "name": "windows-core", "to": "0.58.0", "reason": "windows 0.58.0's own core; windows-core 0.62.2 is unchanged" },
-    { "name": "windows-implement", "to": "0.57.0", "reason": "windows-core 0.57.0's own; windows-implement 0.60.2 is unchanged" },
-    { "name": "windows-implement", "to": "0.58.0", "reason": "windows-core 0.58.0's own; windows-implement 0.60.2 is unchanged" },
-    { "name": "windows-interface", "to": "0.57.0", "reason": "windows-core 0.57.0's own; windows-interface 0.59.3 is unchanged" },
-    { "name": "windows-interface", "to": "0.58.0", "reason": "windows-core 0.58.0's own; windows-interface 0.59.3 is unchanged" },
-    { "name": "windows-result", "to": "0.1.2", "reason": "windows-core 0.57.0's own; the versions already in the lock are unchanged" },
-    { "name": "windows-result", "to": "0.2.0", "reason": "windows-core 0.58.0 and windows-strings 0.1.0; the versions already in the lock are unchanged" },
-    { "name": "windows-strings", "to": "0.1.0", "reason": "windows-core 0.58.0's own; the versions already in the lock are unchanged" },
-    { "name": "windows-strings", "to": "0.3.1", "reason": "windows-registry 0.4.0's own; the versions already in the lock are unchanged" },
-    { "name": "windows-registry", "to": "0.4.0", "reason": "gpui-pre-reqwest 0.12.15 in GPUI's tree; windows-registry 0.6.1 is unchanged" },
-    { "name": "windows-sys", "to": "0.48.0", "reason": "dirs-sys 0.4.1 in GPUI's tree; the versions already in the lock are unchanged" },
-    { "name": "windows-targets", "to": "0.48.5", "reason": "windows-sys 0.48.0's own; the versions already in the lock are unchanged" },
-    { "name": "windows-capture", "to": "1.5.0", "reason": "zed-scap 0.0.8-zed in GPUI's tree, a screen-capture crate (not one of the windows-rs crates its name resembles); new to the lock" },
-    { "name": "tauri-winrt-notification", "to": "0.8.1", "reason": "notify-rust 4.18.2 under gpui-pre-linux, GPUI's Linux backend; never built for Windows, and deps-gate walks the Windows build only" }
+    {
+      "name": "windows",
+      "to": "0.57.0",
+      "reason": "sysinfo 0.31.4 in GPUI's tree; windows 0.62.2, which Sill and Tauri use, is unchanged"
+    },
+    {
+      "name": "windows",
+      "to": "0.58.0",
+      "reason": "gpui-base 0.10.0 and gpui-component 0.10.0; windows 0.62.2 is unchanged"
+    },
+    {
+      "name": "windows-core",
+      "to": "0.57.0",
+      "reason": "windows 0.57.0's own core; windows-core 0.62.2 is unchanged"
+    },
+    {
+      "name": "windows-core",
+      "to": "0.58.0",
+      "reason": "windows 0.58.0's own core; windows-core 0.62.2 is unchanged"
+    },
+    {
+      "name": "windows-implement",
+      "to": "0.57.0",
+      "reason": "windows-core 0.57.0's own; windows-implement 0.60.2 is unchanged"
+    },
+    {
+      "name": "windows-implement",
+      "to": "0.58.0",
+      "reason": "windows-core 0.58.0's own; windows-implement 0.60.2 is unchanged"
+    },
+    {
+      "name": "windows-interface",
+      "to": "0.57.0",
+      "reason": "windows-core 0.57.0's own; windows-interface 0.59.3 is unchanged"
+    },
+    {
+      "name": "windows-interface",
+      "to": "0.58.0",
+      "reason": "windows-core 0.58.0's own; windows-interface 0.59.3 is unchanged"
+    },
+    {
+      "name": "windows-result",
+      "to": "0.1.2",
+      "reason": "windows-core 0.57.0's own; the versions already in the lock are unchanged"
+    },
+    {
+      "name": "windows-result",
+      "to": "0.2.0",
+      "reason": "windows-core 0.58.0 and windows-strings 0.1.0; the versions already in the lock are unchanged"
+    },
+    {
+      "name": "windows-strings",
+      "to": "0.1.0",
+      "reason": "windows-core 0.58.0's own; the versions already in the lock are unchanged"
+    },
+    {
+      "name": "windows-strings",
+      "to": "0.3.1",
+      "reason": "windows-registry 0.4.0's own; the versions already in the lock are unchanged"
+    },
+    {
+      "name": "windows-registry",
+      "to": "0.4.0",
+      "reason": "gpui-pre-reqwest 0.12.15 in GPUI's tree; windows-registry 0.6.1 is unchanged"
+    },
+    {
+      "name": "windows-sys",
+      "to": "0.48.0",
+      "reason": "dirs-sys 0.4.1 in GPUI's tree; the versions already in the lock are unchanged"
+    },
+    {
+      "name": "windows-targets",
+      "to": "0.48.5",
+      "reason": "windows-sys 0.48.0's own; the versions already in the lock are unchanged"
+    },
+    {
+      "name": "windows-capture",
+      "to": "1.5.0",
+      "reason": "zed-scap 0.0.8-zed in GPUI's tree, a screen-capture crate (not one of the windows-rs crates its name resembles); new to the lock"
+    },
+    {
+      "name": "tauri-winrt-notification",
+      "to": "0.8.1",
+      "reason": "notify-rust 4.18.2 under gpui-pre-linux, GPUI's Linux backend; never built for Windows, and deps-gate walks the Windows build only"
+    }
   ]
 }

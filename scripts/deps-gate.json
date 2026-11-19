@@ -1,24 +1,13 @@
 {
-  "roots": ["sill-native", "sill-supervisor"],
+  "roots": ["sill-core", "sill-native", "sill-supervisor"],
   "minimums": {
+    "sill-core": 354,
     "sill-native": 419,
     "sill-supervisor": 41
   },
-  "pending": {
-    "sill-core": "depends on Tauri until Tauri leaves the brain; it moves into roots then"
-  },
+  "pending": {},
   "alsoForbidden": {
-    "sill-core": [
-      "gpui",
-      "gpui-*",
-      "tauri-plugin-clipboard-manager",
-      "tauri-plugin-opener",
-      "tauri-plugin-dialog",
-      "tauri-plugin-single-instance",
-      "tauri-plugin-autostart",
-      "tauri-plugin-updater",
-      "tauri-plugin-global-shortcut"
-    ]
+    "sill-core": ["gpui", "gpui-*"]
   },
   "allow": []
 }

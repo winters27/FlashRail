@@ -16,7 +16,7 @@
 //! arms a timer. Summoning inside the grace period disarms it, and nothing
 //! was let go, so that path costs exactly what it costs without this. Only a
 //! launcher that has genuinely been left alone pays anything to come back.
-//!
+
 use std::time::Duration;
 
 use crate::core::Core;

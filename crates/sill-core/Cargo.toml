@@ -25,18 +25,10 @@ name = "sill-mcp-bridge"
 path = "src/bin/sill-mcp-bridge.rs"
 test = false
 
-# Unused: nothing in this crate calls it. It stays until Tauri leaves the
-# crate, because removing it also takes the crates only it reaches out of
-# Cargo.lock, a lock change of its own. sill-native and the supervisor pin
-# `embed-resource` exactly, so it holds nothing for them.
-[build-dependencies]
-tauri-build = { version = "2", features = [] }
-
 [dependencies]
 # Sill's own program and identity, shared with the supervisor; the supervisor
 # never depends on the brain.
 sill-supervisor = { path = "../sill-supervisor" }
-tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
 # preserve_order, so reformatting JSON does not reorder somebody's keys.
 # Without it a Value is backed by a BTreeMap and every round trip sorts each
@@ -66,15 +58,6 @@ windows-core = "0.62.2"
 # call produces means naming the crate it comes from. Pinned to the version
 # `windows` itself depends on, for the same reason windows-core is.
 windows-future = "0.3.2"
-# Reaching the webview's own suspend, which Tauri does not wrap. Pinned to the
-# version Tauri itself depends on, so the controller it hands back and the
-# interface we cast it to are the same type.
-webview2-com = "0.38.2"
-# The `Interface` trait that performs that cast has to come from the
-# windows-core those interfaces were generated against, which is a version
-# behind the one the rest of this crate uses. Two versions of one crate is the
-# price of reaching past the wrapper; renamed so which is which stays obvious.
-webview2-core = { package = "windows-core", version = "0.61.2" }
 window-vibrancy = "0.8.0"
 # The handle shape window-vibrancy takes, lent from a bare HWND. The version
 # window-vibrancy itself depends on, so the trait is the one it asks for.
