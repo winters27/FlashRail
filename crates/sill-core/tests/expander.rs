@@ -18,60 +18,23 @@
 
 use std::time::{Duration, Instant};
 
-use std::sync::Arc;
-
-use sill_core::core::{Config, Core};
-use sill_core::paths::{Install, Paths};
-use sill_core::platform::FakePlatform;
-use sill_core::presenter::FakeShell;
+use sill_core::core::Core;
 use sill_core::snippets::expander::{arm, armed, facts, stop, Expander};
 
-/// A core of its own on the fakes, whose expander a case arms.
+/// The core binary's data folders: a case's core is shut down and its folder removed when the
+/// case ends, and a folder left behind fails the case.
+#[allow(dead_code)]
+#[path = "core/support.rs"]
+mod support;
+
+/// A core of its own on the fakes, whose expander a case arms, with the data folder that holds
+/// it until the case ends.
 ///
 /// The hook belongs to the core it reaches through, so each case gets one.
-/// Its data folder is under the target folder, as the core binary's are, and
-/// outlives the case with the core; each run first removes the folders
-/// earlier runs left, passing over any touched in the last ten minutes.
-fn fresh_core() -> &'static Core {
-    static SWEPT: std::sync::Once = std::sync::Once::new();
-    let root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("expander-data");
-    SWEPT.call_once(|| {
-        let Ok(entries) = std::fs::read_dir(&root) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let old = entry
-                .metadata()
-                .and_then(|meta| meta.modified())
-                .ok()
-                .and_then(|at| at.elapsed().ok())
-                .is_some_and(|age| age > Duration::from_secs(600));
-            if old {
-                let _ = std::fs::remove_dir_all(entry.path());
-            }
-        }
-    });
-    std::fs::create_dir_all(&root).expect("the data folders' parent");
-    let data = tempfile::Builder::new()
-        .prefix("core-")
-        .tempdir_in(&root)
-        .expect("a data folder")
-        .keep();
-    let paths = Paths::new(
-        data.clone(),
-        Install::Development,
-        &data,
-        &sill_core::paths::workspace_root(),
-    );
-    Core::build(
-        Config {
-            paths,
-            startup: Arc::new(sill_core::startup::FakeStartup::new()),
-        },
-        Arc::new(FakeShell::new()),
-        Arc::new(FakePlatform::new()),
-    )
-    .expect("a core builds on the fakes")
+fn fresh_core() -> (support::DataDir, &'static Core) {
+    let data = support::data_dir();
+    let core = support::core_in(data.path()).core;
+    (data, core)
 }
 
 /// Hook cases that install the dictation hook take turns: it is one per process.
@@ -109,7 +72,7 @@ fn switching_expansion_off_takes_the_hook_out_rather_than_muting_it() {
     // every keystroke on the machine, in every application. Leaving it
     // installed and teaching it to ignore everything means Sill is still in
     // the path of every key the user presses in order to do nothing.
-    let core = fresh_core();
+    let (_data, core) = fresh_core();
     let expander = &core.expander;
     assert!(!armed(&expander), "armed before anything started it");
 
@@ -125,7 +88,7 @@ fn arming_twice_does_not_start_two_hooks() {
     // Every settings save calls this, so it is reached far more often than it
     // is meant to do anything. Two hooks would mean every keystroke handled
     // twice, and only one of them ever removed.
-    let core = fresh_core();
+    let (_data, core) = fresh_core();
     let expander = &core.expander;
 
     arm(core);
@@ -145,7 +108,7 @@ fn arming_twice_does_not_start_two_hooks() {
 fn stopping_something_that_was_never_started_is_harmless() {
     // Reached on every save while expansion has always been off, which is the
     // ordinary case for anyone not using snippets.
-    let core = fresh_core();
+    let (_data, core) = fresh_core();
     let expander = &core.expander;
 
     stop(&expander);
@@ -159,7 +122,7 @@ fn it_can_be_started_again_after_being_stopped() {
     // Switching a setting off and back on is a thing people do, and a stop
     // that left the running flag set would make the second start silently do
     // nothing.
-    let core = fresh_core();
+    let (_data, core) = fresh_core();
     let expander = &core.expander;
 
     arm(core);
@@ -188,7 +151,7 @@ fn it_can_be_started_again_after_being_stopped() {
 /// diagnosis needs.
 #[test]
 fn the_hook_reports_installation_and_keystrokes_separately() {
-    let core = fresh_core();
+    let (_data, core) = fresh_core();
     let expander = &core.expander;
 
     let (installed, before) = facts(&expander);
@@ -242,10 +205,13 @@ mod calls {
     #[test]
     fn apply_dictation() {
         let _one = ONE_HOOK.lock().unwrap_or_else(|p| p.into_inner());
-        let core = fresh_core();
+        let (_data, core) = fresh_core();
 
         sill_core::apply_dictation(core, &dictation_on(), false);
-        assert!(HotkeyListener::state().installed, "switched on, the hook is in");
+        assert!(
+            HotkeyListener::state().installed,
+            "switched on, the hook is in"
+        );
         assert!(core.dictation.settings().enabled);
 
         sill_core::apply_dictation(core, &DictationSettings::default(), false);
@@ -263,7 +229,7 @@ mod calls {
             #[test]
             fn enable_hotkey() {
                 let _one = ONE_HOOK.lock().unwrap_or_else(|p| p.into_inner());
-                let core = fresh_core();
+                let (_data, core) = fresh_core();
                 let chord =
                     sill_core::dictation::hotkey::chord_from_shortcut("Ctrl+Alt+Shift", "F23")
                         .expect("a chord");
@@ -297,7 +263,7 @@ mod calls {
         #[test]
         fn check() {
             let _one = ONE_HOOK.lock().unwrap_or_else(|p| p.into_inner());
-            let core = fresh_core();
+            let (_data, core) = fresh_core();
             // The summon key is one of the hook's hotkeys by default, which
             // alone makes the hook wanted.
             core.expander.set_hotkeys(Vec::new());
@@ -307,7 +273,10 @@ mod calls {
             sill_core::hooks::check(core, Cause::Woke);
 
             assert!(!armed(&core.expander), "an unwanted snippet hook went in");
-            assert!(!HotkeyListener::state().installed, "an unwanted dictation hook went in");
+            assert!(
+                !HotkeyListener::state().installed,
+                "an unwanted dictation hook went in"
+            );
             assert!(core.threads.live().is_empty(), "{:?}", core.threads.live());
         }
 
@@ -316,13 +285,16 @@ mod calls {
         #[test]
         fn snippet_hook() {
             let _one = ONE_HOOK.lock().unwrap_or_else(|p| p.into_inner());
-            let core = fresh_core();
+            let (_data, core) = fresh_core();
             core.expander.set_enabled(true);
             sill_core::status::report(core, "snippet-hook", "planted", None);
 
             sill_core::hooks::check(core, Cause::Typed);
 
-            assert!(until(|| armed(&core.expander)), "the check did not install it");
+            assert!(
+                until(|| armed(&core.expander)),
+                "the check did not install it"
+            );
             assert!(
                 until(|| !troubles(core).contains(&"snippet-hook".to_string())),
                 "the trouble stands: {:?}",
@@ -337,7 +309,7 @@ mod calls {
         #[test]
         fn dictation_hook() {
             let _one = ONE_HOOK.lock().unwrap_or_else(|p| p.into_inner());
-            let core = fresh_core();
+            let (_data, core) = fresh_core();
             core.dictation.set_settings(dictation_on());
 
             sill_core::hooks::check(core, Cause::Woke);
@@ -363,7 +335,7 @@ mod calls {
                 use sill_core::commands::settings::{set_command_hotkey, set_preferences};
 
                 let _one = ONE_HOOK.lock().unwrap_or_else(|p| p.into_inner());
-                let core = fresh_core();
+                let (_data, core) = fresh_core();
                 let runtime = core.threads.handle();
 
                 let saved = runtime
@@ -378,8 +350,14 @@ mod calls {
                 let on_disk = sill_core::preferences::Preferences::load(
                     &sill_core::preferences::path(core.paths.data_dir()),
                 );
-                assert_eq!(on_disk.bindings, saved.bindings, "the file in the data folder");
-                assert!(settle(&core.expander, true), "the hook answers to the new key");
+                assert_eq!(
+                    on_disk.bindings, saved.bindings,
+                    "the file in the data folder"
+                );
+                assert!(
+                    settle(&core.expander, true),
+                    "the hook answers to the new key"
+                );
 
                 let mut quiet = runtime
                     .block_on(set_command_hotkey(core, "app:editor".into(), "".into()))
