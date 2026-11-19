@@ -2,8 +2,6 @@
 
 use std::collections::BTreeMap;
 
-use tauri::{AppHandle, Manager, State};
-
 use crate::core::Core;
 use crate::everything_ipc;
 use crate::registry::CommandRecord;
@@ -59,9 +57,8 @@ pub(crate) struct SourceCount {
     pub(crate) count: usize,
 }
 
-#[tauri::command]
-pub(crate) async fn diagnostics(app: AppHandle) -> Result<Diagnostics, String> {
-    Ok(gather(crate::core::of(&app)))
+pub async fn diagnostics(core: &'static Core) -> Result<Diagnostics, String> {
+    Ok(gather(core))
 }
 
 /// The same reading, for whoever wants it without being a command.
@@ -115,19 +112,12 @@ has just been asked for diagnostics should be able to read the file before
 deciding to send it. Opening it is the last thing this does, for the same
 reason.
 */
-#[tauri::command]
-pub(crate) async fn export_diagnostics(
-    app: AppHandle,
-    timings: State<'_, crate::timing::Timings>,
-) -> Result<String, String> {
-    let facts = gather(crate::core::of(&app));
-    let report = timings.report();
-    let dir = data_dir(crate::core::of(&app));
+pub async fn export_diagnostics(core: &'static Core) -> Result<String, String> {
+    let facts = gather(core);
+    let report = core.timings.report();
+    let dir = data_dir(core);
 
-    let troubles = app
-        .try_state::<crate::status::Status>()
-        .map(|status| status.all())
-        .unwrap_or_default();
+    let troubles = core.status.all();
 
     // Read rather than remembered. The log is the file this is about and it is
     // still being appended to; anything cached would be the wrong end of it.
@@ -177,7 +167,7 @@ pub(crate) async fn export_diagnostics(
 
     // Opened so it can be read before it is sent. A failure to open is not a
     // failure to export: the file is written and its path is on screen.
-    let _ = crate::reach::open(crate::core::of(&app), &shown, None);
+    let _ = crate::reach::open(core, &shown, None);
 
     Ok(shown)
 }

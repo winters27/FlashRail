@@ -5597,6 +5597,8 @@
         "calls::commands::automation::schedulable",
         "calls::commands::automation::schedule",
         "calls::commands::automation::unschedule",
+        "calls::commands::diagnostics::diagnostics",
+        "calls::commands::diagnostics::export_diagnostics",
         "calls::commands::diagnostics::gather",
         "calls::commands::extension_updates::announce",
         "calls::commands::extension_updates::apply",

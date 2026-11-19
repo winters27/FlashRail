@@ -55,3 +55,58 @@ fn gather() {
         "the hook is a fact about the machine, and a built core has not installed it"
     );
 }
+
+/// The panel's reading is the gatherer's, for the same index.
+#[test]
+fn diagnostics() {
+    let _alone = crate::support::SPAWNING
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let temp = crate::support::data_dir();
+    let core = core_in(temp.path()).core;
+    core.registry.update_index(|index| index.commands.push(app("Paint")));
+
+    let read = core
+        .threads
+        .handle()
+        .block_on(sill_core::commands::diagnostics::diagnostics(core))
+        .expect("the reading");
+    let said = serde_json::to_value(read).expect("JSON");
+
+    assert_eq!(said["indexedCommands"], 1);
+    assert_eq!(said["dataDir"], temp.path().to_string_lossy().as_ref());
+    assert_eq!(said["version"], env!("CARGO_PKG_VERSION"));
+}
+
+/// The bundle is written into the data folder, holds the facts and the core's troubles, and is opened.
+#[test]
+fn export_diagnostics() {
+    let _alone = crate::support::SPAWNING
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let core = built.core;
+    core.registry.update_index(|index| index.commands.push(app("Paint")));
+
+    let written = core
+        .threads
+        .handle()
+        .block_on(sill_core::commands::diagnostics::export_diagnostics(core))
+        .expect("the bundle is written");
+
+    let path = std::path::Path::new(&written);
+    assert_eq!(path.parent(), Some(temp.path()), "in the data folder");
+    let name = path.file_name().unwrap().to_string_lossy().into_owned();
+    assert!(name.starts_with("sill-diagnostics-") && name.ends_with(".txt"), "{name}");
+    let text = std::fs::read_to_string(path).expect("readable");
+    assert!(text.contains(env!("CARGO_PKG_VERSION")), "the version is in it");
+    assert_eq!(
+        built.platform.calls().last(),
+        Some(&sill_core::platform::PlatformCall::Open {
+            target: written.clone(),
+            with: None
+        }),
+        "opened so it can be read before it is sent"
+    );
+}
