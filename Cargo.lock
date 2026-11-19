@@ -6895,12 +6895,17 @@ dependencies = [
 name = "sill-native"
 version = "0.4.8"
 dependencies = [
+ "async-channel",
  "embed-resource",
  "gpui-base",
  "gpui-component",
  "gpui-kit",
  "gpui-kit-assets",
  "gpui-pre",
+ "gpui-pre-windows",
+ "raw-window-handle",
+ "serde_json",
+ "sill-core",
  "sill-supervisor",
  "windows 0.62.2",
  "windows-core 0.62.2",

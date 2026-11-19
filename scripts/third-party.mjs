@@ -21,7 +21,8 @@
  * An MPL-2.0 crate gets a line saying where its source is (section 3.2).
  *
  * It fails on a licence outside `ALLOWED`, on a crate with no licence field, on a crate that needs
- * its notice and carries no file for it (unless `UNPACKAGED` names it, with the text to ship), on
+ * its notice and carries no file for it (unless `UNPACKAGED_FILES` names it, with the file from its
+ * repository in `scripts/licences/`), on
  * a crate known to embed assets under another licence (`EMBEDS`) whose notice `resources/NOTICE`
  * does not carry, and on a `NOTICE` that lacks one of `NOTICES`. Sill's own crates are
  * AGPL-3.0-only and listed in no file here.
@@ -49,7 +50,9 @@ const ALLOWED = new Set([
   "BSD-2-Clause",
   "BSD-3-Clause",
   "BSL-1.0",
+  "bzip2-1.0.6",
   "CC0-1.0",
+  "CDLA-Permissive-2.0",
   "ISC",
   "MIT",
   "MIT-0",
@@ -63,34 +66,52 @@ const ALLOWED = new Set([
 const NO_NOTICE = new Set(["0BSD", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "CC0-1.0", "MIT-0", "Unlicense"]);
 
 /**
- * Crates whose licence needs its notice and whose package carries no licence file. Each ships the
- * MIT licence text with the authors its manifest names as the copyright holders. Replacing one
- * with the file from the crate's own repository, at the released version, is better.
+ * Crates whose licence needs its notice and whose package carries no licence file: the licence
+ * file from the crate's own repository, kept in `scripts/licences/`, for the version it was taken
+ * for. `source` is where it came from: the commit the locked version was published from where
+ * the file was there, otherwise the first commit that added it. A locked version other than
+ * `version` fails, so a moved crate has its file taken again.
  */
-const UNPACKAGED = {
-  seahash: "MIT",
-  simd_helpers: "MIT",
-  taffy: "MIT",
-  "rust-i18n-support": "MIT",
+const UNPACKAGED_FILES = {
+  "clipboard-win": {
+    version: "5.4.1",
+    source: "https://github.com/DoumanAsh/clipboard-win/blob/3b27cf2bfd1adcfa6e0264eb51c1025ddaf0f342/LICENSE",
+  },
+  realfft: {
+    version: "3.5.0",
+    source: "https://github.com/HEnquist/realfft/blob/9fdcf59c60c7ecacbf75774d378a068811a2e6ea/LICENSE",
+  },
+  "rust-i18n-support": {
+    version: "4.2.4",
+    source: "https://github.com/longbridge/rust-i18n/blob/5f3ea5ba03395f2f2908e3587e01788cfdfd3555/LICENSE",
+  },
+  seahash: {
+    version: "4.1.0",
+    source: "https://gitlab.redox-os.org/redox-os/seahash/-/blob/3088c5c912b70b586d27bf553fbe964e025a2c89/LICENSE",
+  },
+  simd_helpers: {
+    version: "0.1.0",
+    source: "https://github.com/lu-zero/simd_helpers/blob/82040194cd05affb060bf94d6f19f82a771d07fb/LICENSE",
+  },
+  taffy: {
+    version: "0.15.1",
+    source: "https://github.com/DioxusLabs/taffy/blob/0064bd54cbe38bf1d8bcd6ec6ab0704d45fb048a/LICENSE",
+  },
 };
 
-const MIT_TEXT = `Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.`;
+/** `UNPACKAGED_FILES` with each file's text, `{ name: { version, source, text } }`. */
+function unpackagedTexts() {
+  const out = {};
+  for (const [name, one] of Object.entries(UNPACKAGED_FILES)) {
+    const path = join(root, "scripts", "licences", `${name}.txt`);
+    if (!existsSync(path)) {
+      fail(`UNPACKAGED_FILES names ${name}, and scripts/licences/${name}.txt is missing`);
+      continue;
+    }
+    out[name] = { ...one, text: readFileSync(path, "utf8") };
+  }
+  return out;
+}
 
 /** Crates that carry assets under a licence other than their own: the NOTICE section heading that names them, and the file whose text ships. */
 const EMBEDS = {
@@ -216,7 +237,7 @@ const apacheText = (text) => /^\s*Apache License\s+Version 2\.0, January 2004/.t
  * files. Returns `texts`, each distinct text (by sha256 of its words) with the crates carrying
  * it; `sources`, a line for each MPL-2.0 crate; and `problems`.
  */
-export function attribution(crates, filesOf, unpackaged = UNPACKAGED) {
+export function attribution(crates, filesOf, unpackaged) {
   const texts = new Map();
   const sources = [];
   const problems = [];
@@ -243,20 +264,22 @@ export function attribution(crates, filesOf, unpackaged = UNPACKAGED) {
     const ship = free ? files.filter((one) => /^notice/i.test(one.name)) : files;
     for (const one of ship) add(flat(one.text), `${label} (${one.name})`);
     if (free || ship.length) continue;
-    if (unpackaged[p.name] === "MIT") {
-      const holders = p.authors?.length ? p.authors.join(", ") : `the ${p.name} authors`;
-      add(`MIT License\n\nCopyright (c) ${holders}\n\n${MIT_TEXT}`, `${label} (its package carries no licence file: the MIT licence, its manifest's authors as the holders)`);
+    const kept = unpackaged[p.name];
+    if (kept && kept.version === p.version) {
+      add(flat(kept.text), `${label} (its package carries no licence file: the LICENSE from its repository, ${kept.source})`);
       continue;
     }
     problems.push(
-      `${label} is under "${p.license}", which asks for its notice in the binary, and its package carries no licence file; ` +
-        "take the file from its repository at that version, or name it in UNPACKAGED",
+      kept
+        ? `${label}'s licence file in scripts/licences/ was taken for ${kept.version}; take it again from its repository at ${p.version}`
+        : `${label} is under "${p.license}", which asks for its notice in the binary, and its package carries no licence file; ` +
+            "take the file from its repository at that version into scripts/licences/ and name it in UNPACKAGED_FILES",
     );
   }
   for (const name of Object.keys(unpackaged)) {
     const p = crates.find((one) => one.name === name);
-    if (!p) problems.push(`UNPACKAGED names ${name}, which the build no longer ships`);
-    else if (filesOf(p).some((one) => !apacheText(one.text))) problems.push(`UNPACKAGED names ${name}, whose package now carries a licence file`);
+    if (!p) problems.push(`UNPACKAGED_FILES names ${name}, which the build no longer ships`);
+    else if (filesOf(p).some((one) => !apacheText(one.text))) problems.push(`UNPACKAGED_FILES names ${name}, whose package now carries a licence file`);
   }
   return { texts, sources, problems };
 }
@@ -267,6 +290,7 @@ function selfTest() {
   const apache = [{ name: "LICENSE-APACHE", text: "                              Apache License\n                        Version 2.0, January 2004\n" }];
   const files = { mit, "mit-too": mit, "only-apache": apache, notice: [...apache, { name: "NOTICE", text: "Copyright N" }] };
   const run = (crates, unpackaged = {}) => attribution(crates, (p) => files[p.name] ?? [], unpackaged);
+  const kept = (version) => ({ version, source: "https://example.invalid/LICENSE", text: "MIT License\n\nCopyright (c) K" });
   const notices = [
     ["MIT with its file", run([crate("mit", "MIT")]), 0, 1],
     ["MIT with no file", run([crate("bare", "MIT")]), 1, 0],
@@ -276,8 +300,9 @@ function selfTest() {
     ["Apache-2.0 ships its NOTICE", run([crate("notice", "Apache-2.0")]), 0, 1],
     ["a proc-macro ships nothing", run([crate("bare", "MIT", "proc-macro")]), 0, 0],
     ["one text for two crates", run([crate("mit", "MIT"), crate("mit-too", "MIT")]), 0, 1],
-    ["an unpackaged MIT crate", run([crate("bare", "MIT")], { bare: "MIT" }), 0, 1],
-    ["a stale unpackaged entry", run([crate("mit", "MIT")], { mit: "MIT", gone: "MIT" }), 2, 1],
+    ["an unpackaged MIT crate", run([crate("bare", "MIT")], { bare: kept("1.0.0") }), 0, 1],
+    ["an unpackaged crate whose file was taken for another version", run([crate("bare", "MIT")], { bare: kept("0.9.0") }), 1, 0],
+    ["a stale unpackaged entry", run([crate("mit", "MIT")], { mit: kept("1.0.0"), gone: kept("1.0.0") }), 2, 1],
   ];
   for (const [name, got, problems, texts] of notices) {
     if (got.problems.length !== problems || got.texts.size !== texts) {
@@ -381,7 +406,7 @@ for (const p of crates) {
   embedded.push(`${p.name} ${p.version} embeds ${e.what}. Its ${e.file}:\n\n${readFileSync(file, "utf8").replace(/\r\n/g, "\n").trimEnd()}\n`);
 }
 
-const owed = attribution(crates, licenceFiles);
+const owed = attribution(crates, licenceFiles, unpackagedTexts());
 for (const problem of owed.problems) fail(problem);
 const owedTexts = [...owed.texts.values()]
   .sort((a, b) => a.carriers[0].localeCompare(b.carriers[0]))
