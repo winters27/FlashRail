@@ -11,24 +11,20 @@
 //! four implementations that drift.
 
 use serde_json::Value;
-use tauri::{AppHandle, Manager, State};
 
-use crate::action::{ActionCtx, ActionRegistry};
+use crate::action::ActionCtx;
+use crate::core::Core;
 use crate::object::Object;
 use crate::registry;
-use crate::state::{
-    now_seconds, save_ranking_soon, CatalogState, PrefsState, RegistryState, MOVED_TO,
-};
+use crate::state::{now_seconds, save_ranking_soon, MOVED_TO};
 
 /// Runs a command from the root list.
 ///
 /// Frecency is recorded before the action runs rather than after, so a command
 /// that fails still counts as chosen. The user picked it; that is the signal
 /// being learned, not whether it worked.
-#[tauri::command]
-pub(crate) async fn launch_command(
-    app: AppHandle,
-    state: State<'_, RegistryState>,
+pub async fn launch_command(
+    core: &'static Core,
     id: String,
     // What was in the field when this was chosen, so Sill can learn the
     // user's own shorthand for it. Typing `ggm` and choosing Gmail says
@@ -39,7 +35,8 @@ pub(crate) async fn launch_command(
     // Everything a search could have offered, not just the index. A snippet,
     // a quicklink and Sill's own settings are all things the launcher shows
     // and none of them are in `commands`.
-    let record = state
+    let record = core
+        .registry
         .index()
         .everything()
         .find(|c| c.id == id)
@@ -53,7 +50,7 @@ pub(crate) async fn launch_command(
 
         // Copy, change, swap. Nothing waits on this and nothing waits on the
         // write that follows it.
-        let (path, text) = state.record(move |ranking| {
+        let (path, text) = core.registry.record(move |ranking| {
             ranking.frecency.record(&id, now);
 
             // The query as it was typed, not as it was matched. The shorthand
@@ -66,13 +63,13 @@ pub(crate) async fn launch_command(
             ranking.path.clone()
         });
 
-        save_ranking_soon(crate::core::of(&app), &path, text);
+        save_ranking_soon(core, &path, text);
     }
 
     let object = Object::from_record(&record)
         .ok_or_else(|| format!("{} is a kind of thing Sill cannot act on", record.title))?;
 
-    let actions = app.state::<ActionRegistry>();
+    let actions = &core.actions;
     let action = actions
         .primary(object.kind)
         .ok_or_else(|| format!("nothing is bound to Enter for {}", record.title))?;
@@ -99,7 +96,7 @@ pub(crate) async fn launch_command(
     }
 
     let outcome = actions
-        .perform(&ActionCtx::new(crate::core::of(&app)), action.as_ref(), &object)
+        .perform(&ActionCtx::new(core), action.as_ref(), &object)
         .await?;
 
     /*
@@ -114,7 +111,7 @@ pub(crate) async fn launch_command(
     let toggle = if record.mode == "system" {
         crate::system::toggle_state(
             &record.entrypoint,
-            &crate::system::live(&crate::core::of(&app).fresh_live),
+            &crate::system::live(&core.fresh_live),
         )
     } else {
         None
@@ -135,7 +132,7 @@ pub(crate) async fn launch_command(
 /// What the UI needs to show once a command is running.
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct LaunchedCommand {
+pub struct LaunchedCommand {
     pub session: String,
     pub title: String,
     pub extension_title: String,
@@ -194,15 +191,13 @@ extension's name, and the same `Permits` decides. The session is looked up
 rather than trusted: the window sends an id, and the id means nothing except
 through the host's own map of live sessions.
 */
-#[tauri::command]
-pub(crate) async fn perform_builtin(
-    app: AppHandle,
+pub async fn perform_builtin(
+    core: &'static Core,
     session: String,
     tag: String,
     props: Value,
 ) -> Result<String, String> {
     {
-        let core = crate::core::of(&app);
         let extension = crate::host::extension_of(&core.host, &session).await;
 
         let Some(extension) = extension else {
@@ -235,7 +230,7 @@ pub(crate) async fn perform_builtin(
         "Action.CopyToClipboard" => {
             let content = text_of(props.get("content"))
                 .ok_or_else(|| "that action carried nothing to copy".to_string())?;
-            crate::core::of(&app)
+            core
                 .platform
                 .set_clipboard_text(&content)
                 .map_err(|e| e.to_string())?;
@@ -254,7 +249,7 @@ pub(crate) async fn perform_builtin(
             // Sill opens get through.
             let target = crate::reach::target(target)?;
 
-            crate::core::of(&app)
+            core
                 .platform
                 .open(&target, None)
                 .map_err(|e| e.to_string())?;
@@ -264,7 +259,7 @@ pub(crate) async fn perform_builtin(
         "Action.Paste" => {
             let content = text_of(props.get("content"))
                 .ok_or_else(|| "that action carried nothing to paste".to_string())?;
-            crate::core::of(&app)
+            core
                 .platform
                 .set_clipboard_text(&content)
                 .map_err(|e| e.to_string())?;
@@ -272,7 +267,7 @@ pub(crate) async fn perform_builtin(
             // It said "paste injection is not built yet" and only copied,
             // which was honest at the time and is no longer true: the same
             // synthetic input dictation has always used does this.
-            crate::dictation::paste::deliver(crate::core::of(&app));
+            crate::dictation::paste::deliver(core);
             Ok("Pasted".to_string())
         }
 
@@ -288,12 +283,12 @@ pub(crate) async fn perform_builtin(
 /// is nothing to look it up in.
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct ObjectRef {
-    id: String,
-    mode: String,
+pub struct ObjectRef {
+    pub id: String,
+    pub mode: String,
     /// The result's `entrypoint`: a path, a panel, a stored id, a value.
-    target: String,
-    title: String,
+    pub target: String,
+    pub title: String,
 }
 
 impl ObjectRef {
@@ -339,11 +334,8 @@ impl ObjectRef {
 /// The folder the thing is already in is never offered. It is the one
 /// destination that cannot be right, and it would otherwise rank first for
 /// somebody typing the name of where they are.
-#[tauri::command]
-pub(crate) async fn search_destinations(
-    prefs: State<'_, PrefsState>,
-    catalog: State<'_, CatalogState>,
-    state: State<'_, RegistryState>,
+pub async fn search_destinations(
+    core: &'static Core,
     query: String,
     // What is being moved, so its own folder can be left out.
     source: String,
@@ -353,7 +345,7 @@ pub(crate) async fn search_destinations(
         .map(|parent| parent.to_string_lossy().to_string())
         .unwrap_or_default();
 
-    let recent = { state.ranking().frecency.recent_with_prefix(MOVED_TO, 8) };
+    let recent = { core.registry.ranking().frecency.recent_with_prefix(MOVED_TO, 8) };
 
     // Always. These are read off the disk rather than looked up, so a folder
     // made a minute ago is here even though no index has seen it yet, and a
@@ -378,14 +370,15 @@ pub(crate) async fn search_destinations(
             })
             .collect();
 
-        let settings = prefs.inner.lock().await.files.clone();
+        let settings = core.prefs.inner.lock().await.files.clone();
         let wanted = settings.max_results as usize;
 
         // Then the index, for everywhere else on the machine. Sill's own only:
         // the whole-volume indexer answers with files as well and cannot be
         // asked for folders alone, so it would spend a search returning things
         // that cannot be a destination.
-        let found = catalog
+        let found = core
+            .catalog
             .inner
             .load()
             .search(typed, wanted, &settings.only_in);
@@ -415,17 +408,16 @@ pub(crate) async fn search_destinations(
 /// The row in the list and the key bound to it both end here, through the same
 /// action and the same idea of which picture is meant. Screenshot with the
 /// shortcut Windows already has, then ask for the words.
-#[tauri::command]
-pub(crate) async fn extract_text_from_last_image(app: AppHandle) -> Result<String, String> {
-    let object = crate::bindings::last_image(crate::core::of(&app))?;
+pub async fn extract_text_from_last_image(core: &'static Core) -> Result<String, String> {
+    let object = crate::bindings::last_image(core)?;
 
-    let registry = app.state::<ActionRegistry>();
+    let registry = &core.actions;
     let action = registry
         .get("sill.extractText")
         .ok_or_else(|| "text recognition is not available".to_string())?;
 
     let outcome = registry
-        .perform(&ActionCtx::new(crate::core::of(&app)), action.as_ref(), &object)
+        .perform(&ActionCtx::new(core), action.as_ref(), &object)
         .await?;
     Ok(outcome.message)
 }
@@ -439,13 +431,12 @@ pub(crate) async fn extract_text_from_last_image(app: AppHandle) -> Result<Strin
 /// The row is still never looked up by id. It arrives whole, for the reason
 /// this was keyed on the mode to begin with: a file result is in no index to
 /// be looked up in, and an id that has to resolve is an id that can fail to.
-#[tauri::command]
-pub(crate) async fn actions_for(
-    actions: State<'_, ActionRegistry>,
-    prefs: State<'_, crate::state::PrefsState>,
+pub async fn actions_for(
+    core: &'static Core,
     mode: String,
     object: Option<ObjectRef>,
 ) -> Result<Vec<crate::action::ActionInfo>, String> {
+    let actions = &core.actions;
     // The chords come along with the list rather than being asked for
     // separately: a second call would be a second opinion about what Ctrl+
     // Shift+C does, and this one is already made per selection change.
@@ -453,7 +444,7 @@ pub(crate) async fn actions_for(
     // The names come with them for the same reason, and because the two are
     // read under one lock rather than two.
     let (keys, aliases) = {
-        let held = prefs.inner.lock().await;
+        let held = core.prefs.inner.lock().await;
         (held.action_keys.clone(), held.aliases.clone())
     };
 
@@ -488,16 +479,15 @@ pub(crate) async fn actions_for(
 /// and it is what folded renaming and moving back in here. Both were commands
 /// of their own that did the work themselves, which made them the two actions
 /// nothing but the page could run.
-#[tauri::command]
-pub(crate) async fn run_action(
-    app: AppHandle,
+pub async fn run_action(
+    core: &'static Core,
     action: String,
     object: ObjectRef,
     argument: Option<String>,
 ) -> Result<crate::action::Outcome, String> {
     let object = object.into_object()?;
 
-    let registry = app.state::<ActionRegistry>();
+    let registry = &core.actions;
     let chosen = registry
         .get(&action)
         .ok_or_else(|| format!("no such action: {action}"))?;
@@ -514,7 +504,7 @@ pub(crate) async fn run_action(
 
     let outcome = registry
         .perform(
-            &ActionCtx::answering(crate::core::of(&app), argument),
+            &ActionCtx::answering(core, argument),
             chosen.as_ref(),
             &object,
         )
@@ -532,12 +522,8 @@ pub(crate) async fn run_action(
 }
 
 /// Reverses an action that said it could be reversed.
-#[tauri::command]
-pub(crate) async fn undo_action(
-    app: AppHandle,
-    undo: crate::action::Undo,
-) -> Result<String, String> {
-    crate::action::undo(crate::core::of(&app), &undo)
+pub async fn undo_action(core: &'static Core, undo: crate::action::Undo) -> Result<String, String> {
+    crate::action::undo(core, &undo)
 }
 
 /// Counts a use of something the window opened by itself.
@@ -551,10 +537,8 @@ pub(crate) async fn undo_action(
 ///
 /// Separate from `launch_command` rather than folded into it because these
 /// genuinely are not launches; what they share is only that they count.
-#[tauri::command]
-pub(crate) async fn record_use(
-    app: AppHandle,
-    state: State<'_, RegistryState>,
+pub async fn record_use(
+    core: &'static Core,
     id: String,
     query: Option<String>,
     // Whether the query belongs in the history that Up walks back through.
@@ -567,7 +551,7 @@ pub(crate) async fn record_use(
 ) -> Result<(), String> {
     let now = now_seconds();
 
-    let (path, text) = state.record(move |ranking| {
+    let (path, text) = core.registry.record(move |ranking| {
         ranking.frecency.record(&id, now);
 
         if let Some(query) = query.as_deref() {
@@ -580,7 +564,7 @@ pub(crate) async fn record_use(
         ranking.path.clone()
     });
 
-    save_ranking_soon(crate::core::of(&app), &path, text);
+    save_ranking_soon(core, &path, text);
 
     Ok(())
 }
@@ -590,7 +574,6 @@ pub(crate) async fn record_use(
 /// For walking back through past queries in an empty field. Only queries that
 /// reached something: a launcher offering back the half-finished strings
 /// somebody abandoned would mostly be offering them their mistakes.
-#[tauri::command]
-pub(crate) async fn query_history(state: State<'_, RegistryState>) -> Result<Vec<String>, String> {
-    Ok(state.ranking().frecency.history().to_vec())
+pub async fn query_history(core: &'static Core) -> Result<Vec<String>, String> {
+    Ok(core.registry.ranking().frecency.history().to_vec())
 }
