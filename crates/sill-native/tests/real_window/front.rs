@@ -162,102 +162,144 @@ pub fn holder() -> Holder {
     }
 }
 
-/// Puts `window`, one of this process's, in front and keeps it there for [`HELD`].
+/// Puts `window`, one of this process's, in front and keeps it there for [`HELD`], waiting
+/// with `wait` between checks (a pump for a thread whose windows must answer).
 ///
-/// When another process holds the foreground instead, it is named, the session is waited out
-/// until quiet (no keyboard or mouse input for 1.5 s, and the foreground unchanged for 1 s),
-/// and the foreground is taken again. Answers the other programs' windows that were waited
-/// out, in the order they took it; fails naming the window in front when `bound` passes
-/// without `window` holding the foreground. `wait` runs between checks (a pump for a thread
-/// whose windows must answer, nothing on GPUI's thread).
+/// The steps are [`Bringing`]'s. A thread whose windows are GPUI's drives it with GPUI's own
+/// timers instead (the real-window child), because a thread that sleeps here for more than
+/// 5 s stops answering its windows, Windows puts a "not responding" ghost in place of the
+/// case's window, and the foreground cannot come back to it.
 pub fn bring(
     window: isize,
     bound: Duration,
     wait: &mut dyn FnMut(),
 ) -> Result<Vec<Holder>, String> {
-    let started = Instant::now();
-    let mut waited: Vec<Holder> = Vec::new();
+    let mut bringing = Bringing::new(window, bound);
     loop {
-        sill_core::summon::force_foreground(HWND(window as *mut core::ffi::c_void));
-        if holds(window, wait) {
-            return Ok(waited);
-        }
-        let other = holder();
-        let ours = other.pid == std::process::id();
-        if !ours && !waited.iter().any(|seen| seen.hwnd == other.hwnd) {
-            println!("real_window: {other} took the foreground; waiting until it is quiet");
-            waited.push(other.clone());
-        }
-        if started.elapsed() > bound {
-            return Err(format!(
-                "Windows kept the case's own window behind for {} s: {other} is in front{}",
-                bound.as_secs(),
-                if ours {
-                    " (a window of this process)"
-                } else {
-                    ", and kept the foreground through every quiet wait"
-                }
-            ));
-        }
-        if !ours {
-            quiet(started + bound, wait);
+        match bringing.step() {
+            Step::Done(done) => return done,
+            Step::Wait(pause) => {
+                wait();
+                std::thread::sleep(pause);
+            }
         }
     }
 }
 
-/// Whether `window` comes to the front within 1 s and stays there for [`HELD`].
-fn holds(window: isize, wait: &mut dyn FnMut()) -> bool {
-    let started = Instant::now();
-    let mut since: Option<Instant> = None;
-    while started.elapsed() < Duration::from_secs(1) + HELD {
+/// What [`Bringing::step`] asks of its driver: wait this long and step again, or stop.
+pub enum Step {
+    Wait(Duration),
+    Done(Result<Vec<Holder>, String>),
+}
+
+/// Putting one window in front, one check at a time.
+///
+/// It forces the foreground to the window and counts it there once it has held it for
+/// [`HELD`]. When another process holds the foreground instead, it is named, the session is
+/// waited out until quiet (no keyboard or mouse input for 1.5 s, and the foreground unchanged
+/// for 1 s), and the foreground is taken again. Done with the other programs' windows that
+/// were waited out, in the order they took it, or with the window in front named once `bound`
+/// passes without the window holding the foreground.
+pub struct Bringing {
+    window: isize,
+    bound: Duration,
+    started: Instant,
+    waited: Vec<Holder>,
+    phase: Phase,
+}
+
+enum Phase {
+    Force,
+    /// Forced at `forced`; in front since `held`.
+    Holding {
+        forced: Instant,
+        held: Option<Instant>,
+    },
+    /// Another process in front: `front` has been there since `since`.
+    Quiet {
+        front: isize,
+        since: Instant,
+    },
+}
+
+impl Bringing {
+    pub fn new(window: isize, bound: Duration) -> Bringing {
+        Bringing {
+            window,
+            bound,
+            started: Instant::now(),
+            waited: Vec::new(),
+            phase: Phase::Force,
+        }
+    }
+
+    pub fn step(&mut self) -> Step {
         // SAFETY: a read of the foreground window.
         let front = unsafe { GetForegroundWindow() }.0 as isize;
-        if front == window {
-            let at = *since.get_or_insert_with(Instant::now);
-            if at.elapsed() >= HELD {
-                return true;
+        let now = Instant::now();
+        match &mut self.phase {
+            Phase::Force => {
+                sill_core::summon::force_foreground(HWND(self.window as *mut core::ffi::c_void));
+                self.phase = Phase::Holding {
+                    forced: now,
+                    held: None,
+                };
+                Step::Wait(Duration::from_millis(10))
             }
-        } else if since.is_some() {
-            return false;
+            Phase::Holding { forced, held } => {
+                if front == self.window {
+                    if now - *held.get_or_insert(now) >= HELD {
+                        return Step::Done(Ok(std::mem::take(&mut self.waited)));
+                    }
+                    return Step::Wait(Duration::from_millis(10));
+                }
+                if held.is_none() && now - *forced < Duration::from_secs(1) + HELD {
+                    return Step::Wait(Duration::from_millis(10));
+                }
+                // It never came, or it came and was taken away.
+                let other = holder();
+                let ours = other.pid == std::process::id();
+                if !ours && !self.waited.iter().any(|seen| seen.hwnd == other.hwnd) {
+                    println!("real_window: {other} took the foreground; waiting until it is quiet");
+                    self.waited.push(other.clone());
+                }
+                if self.started.elapsed() > self.bound {
+                    return Step::Done(Err(format!(
+                        "Windows kept the case's own window behind for {} s: {other} is in front{}",
+                        self.bound.as_secs(),
+                        if ours {
+                            " (a window of this process)"
+                        } else {
+                            ", and kept the foreground through every quiet wait"
+                        }
+                    )));
+                }
+                self.phase = if ours {
+                    Phase::Force
+                } else {
+                    Phase::Quiet {
+                        front: other.hwnd,
+                        since: now,
+                    }
+                };
+                Step::Wait(Duration::from_millis(10))
+            }
+            Phase::Quiet { front: was, since } => {
+                if front != *was {
+                    (*was, *since) = (front, now);
+                }
+                let quiet = now - *since >= Duration::from_secs(1) && idle_ms() >= 1_500;
+                if quiet || self.started.elapsed() > self.bound {
+                    self.phase = Phase::Force;
+                }
+                Step::Wait(Duration::from_millis(20))
+            }
         }
-        wait();
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    false
-}
-
-/// Waits, until `deadline` at most, for no input for 1.5 s and the same window in front for 1 s.
-fn quiet(deadline: Instant, wait: &mut dyn FnMut()) {
-    // SAFETY: a read of the foreground window.
-    let read = || unsafe { GetForegroundWindow() }.0 as isize;
-    let (mut front, mut since) = (read(), Instant::now());
-    while Instant::now() < deadline {
-        let now = read();
-        if now != front {
-            (front, since) = (now, Instant::now());
-        }
-        if since.elapsed() >= Duration::from_secs(1) && idle_ms() >= 1_500 {
-            return;
-        }
-        wait();
-        std::thread::sleep(Duration::from_millis(20));
-    }
-}
-
-/// Waits until the session has had no keyboard or mouse input for 1.5 s, for at most 120 s.
-pub fn until_still() {
-    let started = Instant::now();
-    while idle_ms() < 1_500 {
-        assert!(
-            started.elapsed() < Duration::from_secs(120),
-            "the person kept using the keyboard or mouse for 120 s, and a summon would take it"
-        );
-        std::thread::sleep(Duration::from_millis(100));
     }
 }
 
 /// Milliseconds since the session's last keyboard or mouse input.
-fn idle_ms() -> u32 {
+pub fn idle_ms() -> u32 {
     // SAFETY: takes nothing and returns the milliseconds since the system started.
     let now = unsafe { windows::Win32::System::SystemInformation::GetTickCount() };
     now.wrapping_sub(last_input())

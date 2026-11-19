@@ -595,8 +595,11 @@ pub fn child(case: &str) {
         let now = Instant::now();
         shell.summon(Summon::Toggle { pressed_at: now });
         shell.summon(Summon::Toggle { pressed_at: now });
-    } else {
-        in_front(other);
+    } else if let Err(why) =
+        crate::front::bring(other, crate::front::BOUND, &mut crate::front::pump)
+    {
+        // Before GPUI's loop runs, so the pump reaches only the case's own plain window.
+        panic!("{why}");
     }
     let (link, case_link) =
         if case == "a_launch_forwarded_while_a_quit_waits_is_left_for_the_next_app" {
@@ -826,23 +829,42 @@ fn press(raw: isize, vk: u16) {
 }
 
 /// Puts `window`, one of this process's, in front, waiting out another program that takes the
-/// foreground meanwhile, and fails naming the window that kept it.
-fn in_front(window: isize) {
-    if let Err(why) = crate::front::bring(window, crate::front::BOUND, &mut || {}) {
-        panic!("{why}");
+/// foreground meanwhile, and fails naming the window that kept it. Waits on GPUI's timers, so
+/// this thread keeps answering its windows: one that sleeps 5 s is ghosted by Windows.
+async fn in_front(window: isize, cx: &mut AsyncApp) {
+    let mut bringing = crate::front::Bringing::new(window, crate::front::BOUND);
+    loop {
+        match bringing.step() {
+            crate::front::Step::Done(Ok(_)) => return,
+            crate::front::Step::Done(Err(why)) => panic!("{why}"),
+            crate::front::Step::Wait(pause_for) => pause(cx, pause_for.as_millis() as u64).await,
+        }
+    }
+}
+
+/// Waits until the session has had no keyboard or mouse input for 1.5 s, for at most 120 s,
+/// on GPUI's timers.
+async fn until_still(cx: &mut AsyncApp) {
+    let started = Instant::now();
+    while crate::front::idle_ms() < 1_500 {
+        assert!(
+            started.elapsed() < Duration::from_secs(120),
+            "the person kept using the keyboard or mouse for 120 s, and a summon would take it"
+        );
+        pause(cx, 100).await;
     }
 }
 
 /// The summon key. A summon starts from the case's own window in front, so the keyboard the
 /// launcher takes is this process's and no other program's activation is still on its way.
-fn toggle(test: &Case) {
+async fn toggle(test: &Case, cx: &mut AsyncApp) {
     // With the tray menu up the summon is what closes it, so nothing else takes the keyboard.
     if !shown(test) {
         // The launcher takes the keyboard from whoever has it: a key the person presses while
         // it is up goes into its field. A summon waits until the session has been still a while.
-        until_still();
+        until_still(cx).await;
         if tray_menu() == 0 {
-            in_front(test.other);
+            in_front(test.other, cx).await;
         }
         test.toggled_at
             .store(test.core.launcher.went_away_count(), Ordering::SeqCst);
@@ -893,7 +915,7 @@ async fn summoned(test: &Case, cx: &mut AsyncApp, painted_before: usize) {
     );
 }
 
-use crate::front::{last_input, until_still};
+use crate::front::last_input;
 
 /// Put away: hidden, and the field has let go of the keyboard, so its caret
 /// does not blink while nobody sees it.
@@ -921,14 +943,14 @@ async fn summon_type_dismiss(test: &Case, cx: &mut AsyncApp) {
         sill_core::launcher::place::physical(size, dpi),
         "the window was made at another size than the launcher's"
     );
-    toggle(test);
+    toggle(test, cx).await;
     summoned(test, cx, 0).await;
     type_into(launcher(test), "fire");
     until(cx, "the text reaches the field", |cx| field(cx).0 == "fire").await;
-    toggle(test);
+    toggle(test, cx).await;
     put_away(test, cx, "the launcher hides on a second press").await;
     assert_eq!(test.core.launcher.went_away_count(), 1);
-    toggle(test);
+    toggle(test, cx).await;
     summoned(test, cx, 1).await;
     assert_eq!(field(cx).0, "fire", "a summon cleared the query");
     drop(sill_core::summon::dismiss(test.core, Dismiss::Restore));
@@ -967,7 +989,7 @@ async fn toggles_sent_before_the_drain(test: &Case, cx: &mut AsyncApp) {
 
 /// A close request hides the launcher and keeps its window; a summon brings it back typeable.
 async fn a_close_puts_it_away(test: &Case, cx: &mut AsyncApp) {
-    toggle(test);
+    toggle(test, cx).await;
     summoned(test, cx, 0).await;
     let first = launcher(test);
     // SAFETY: posts to a window of this process.
@@ -978,7 +1000,7 @@ async fn a_close_puts_it_away(test: &Case, cx: &mut AsyncApp) {
         unsafe { IsWindow(Some(hwnd(first))) }.as_bool(),
         "the close destroyed the window"
     );
-    toggle(test);
+    toggle(test, cx).await;
     summoned(test, cx, 1).await;
     assert_eq!(launcher(test), first);
     type_into(first, "x");
@@ -987,7 +1009,7 @@ async fn a_close_puts_it_away(test: &Case, cx: &mut AsyncApp) {
 
 /// A window something else destroyed is made again by the next summon, which shows it typeable.
 async fn a_destroyed_window_is_made_again(test: &Case, cx: &mut AsyncApp) {
-    toggle(test);
+    toggle(test, cx).await;
     summoned(test, cx, 0).await;
     let first = launcher(test);
     test.core.shell.run_on_main(Box::new(move || {
@@ -998,7 +1020,7 @@ async fn a_destroyed_window_is_made_again(test: &Case, cx: &mut AsyncApp) {
         launcher(test) == 0
     })
     .await;
-    toggle(test);
+    toggle(test, cx).await;
     until(cx, "a new window is made", |_| {
         let now = launcher(test);
         now != 0 && now != first
@@ -1016,14 +1038,14 @@ async fn a_destroyed_window_is_made_again(test: &Case, cx: &mut AsyncApp) {
 /// it, is let go by the next command rather than waited on, and the summon
 /// that command carries makes a new one and shows it typeable.
 async fn a_window_gpui_removed_is_made_again(test: &Case, cx: &mut AsyncApp) {
-    toggle(test);
+    toggle(test, cx).await;
     summoned(test, cx, 0).await;
     let first = launcher(test);
     let windows = cx.update(|cx| cx.windows());
     for window in windows {
         let _ = window.update(cx, |_, window, _| window.remove_window());
     }
-    toggle(test);
+    toggle(test, cx).await;
     until(cx, "a new window is made", |_| {
         let now = launcher(test);
         now != 0 && now != first
@@ -1085,7 +1107,7 @@ fn other_window() -> isize {
 
 /// Clicking away hides the launcher once, and leaves the keyboard where it went.
 async fn clicking_away_dismisses_once(test: &Case, cx: &mut AsyncApp) {
-    toggle(test);
+    toggle(test, cx).await;
     summoned(test, cx, 0).await;
     let other = other_window();
     sill_core::summon::force_foreground(hwnd(other));
@@ -1108,7 +1130,7 @@ async fn clicking_away_dismisses_once(test: &Case, cx: &mut AsyncApp) {
 /// With dismissal on blur forced off, the launcher stays behind another
 /// window, and the summon key brings it to the front rather than hiding it.
 async fn autohide_off_keeps_it(test: &Case, cx: &mut AsyncApp) {
-    toggle(test);
+    toggle(test, cx).await;
     summoned(test, cx, 0).await;
     let other = other_window();
     sill_core::summon::force_foreground(hwnd(other));
@@ -1118,7 +1140,7 @@ async fn autohide_off_keeps_it(test: &Case, cx: &mut AsyncApp) {
     .await;
     pause(cx, 200).await;
     assert!(shown(test), "the launcher hid with dismissal forced off");
-    toggle(test);
+    toggle(test, cx).await;
     until(cx, "the key brings it forward", |_| {
         foreground() == launcher(test)
     })
@@ -1132,7 +1154,7 @@ async fn autohide_off_keeps_it(test: &Case, cx: &mut AsyncApp) {
 /// Typing asks the brain and draws its rows; Down selects the next, Enter
 /// opens it with what was typed, and Escape puts the launcher away.
 async fn typing_searches_and_enter_opens(test: &Case, cx: &mut AsyncApp) {
-    toggle(test);
+    toggle(test, cx).await;
     summoned(test, cx, 0).await;
     type_into(launcher(test), "fi");
     until(cx, "the rows for what was typed are drawn", |cx| {
@@ -1172,7 +1194,7 @@ async fn typing_searches_and_enter_opens(test: &Case, cx: &mut AsyncApp) {
     press(launcher(test), VK_ESCAPE.0);
     put_away(test, cx, "Escape puts it away").await;
     assert_eq!(test.core.launcher.went_away_count(), 1);
-    toggle(test);
+    toggle(test, cx).await;
     summoned(test, cx, 1).await;
     // The query is selected, so what is typed replaces it.
     type_into(launcher(test), "q");
@@ -1184,7 +1206,7 @@ async fn typing_searches_and_enter_opens(test: &Case, cx: &mut AsyncApp) {
 
 /// The brain's own search answers the launcher: Sill's settings are found by name.
 async fn the_brains_own_search_answers(test: &Case, cx: &mut AsyncApp) {
-    toggle(test);
+    toggle(test, cx).await;
     summoned(test, cx, 0).await;
     type_into(launcher(test), "appearance");
     within(cx, 15, "the brain's search answers with rows", |cx| {
@@ -1197,9 +1219,9 @@ async fn the_brains_own_search_answers(test: &Case, cx: &mut AsyncApp) {
         rows(cx).0.first()
     );
     // Selected, so the next key replaces it: the brain is asked for what is in the field.
-    toggle(test);
+    toggle(test, cx).await;
     put_away(test, cx, "hidden").await;
-    toggle(test);
+    toggle(test, cx).await;
     summoned(test, cx, 1).await;
     type_into(launcher(test), "zqxvj");
     within(
@@ -1326,7 +1348,7 @@ async fn the_tray_menu(test: &Case, cx: &mut AsyncApp) {
         "GPUI's tasks waited for the menu"
     );
     assert!(tray_menu() != 0, "the menu closed by itself");
-    toggle(test);
+    toggle(test, cx).await;
     until(cx, "a summon closes the menu", |_| tray_menu() == 0).await;
     summoned(test, cx, 0).await;
 }
@@ -1341,7 +1363,7 @@ async fn a_thousand_dismissals(test: &Case, cx: &mut AsyncApp) {
     // brain's dismissal is stale when the drain reaches it.
     let other = test.other;
     for round in 0..1000u64 {
-        toggle(test);
+        toggle(test, cx).await;
         until(cx, "the launcher is shown", |_| shown(test)).await;
         until(cx, "the launcher is in front", |_| {
             foreground() == launcher(test)
@@ -1400,13 +1422,13 @@ async fn a_thousand_dismissals(test: &Case, cx: &mut AsyncApp) {
 
 /// With `hotkey.selectQueryOnSummon` off, a summon leaves the query as it was, caret at its end.
 async fn a_summon_keeps_the_query_unselected_when_asked(test: &Case, cx: &mut AsyncApp) {
-    toggle(test);
+    toggle(test, cx).await;
     summoned(test, cx, 0).await;
     type_into(launcher(test), "fi");
     until(cx, "the text reaches the field", |cx| field(cx).0 == "fi").await;
-    toggle(test);
+    toggle(test, cx).await;
     put_away(test, cx, "hidden").await;
-    toggle(test);
+    toggle(test, cx).await;
     until(cx, "the launcher is shown", |_| shown(test)).await;
     until(cx, "the launcher is in front", |_| {
         foreground() == launcher(test)
@@ -1459,7 +1481,7 @@ async fn record_keystrokes(test: &Case, cx: &mut AsyncApp) {
         VK_LSHIFT, VK_MENU, VK_SHIFT,
     };
     use windows::Win32::UI::WindowsAndMessaging::{WM_SYSKEYDOWN, WM_SYSKEYUP};
-    toggle(test);
+    toggle(test, cx).await;
     summoned(test, cx, 0).await;
     let seen: Arc<Mutex<Vec<sill_core::launcher::keys::RawKey>>> = Arc::default();
     let into = seen.clone();
@@ -1529,7 +1551,7 @@ async fn record_keystrokes(test: &Case, cx: &mut AsyncApp) {
         // Whatever the key did is undone, so the next starts from the same place.
         drop(sill_core::summon::dismiss(test.core, Dismiss::Restore));
         put_away(test, cx, "hidden between keys").await;
-        toggle(test);
+        toggle(test, cx).await;
         summoned(test, cx, test.summons.load(Ordering::SeqCst) - 1).await;
     }
     let fixture = serde_json::json!({
@@ -1558,7 +1580,7 @@ async fn record_keystrokes(test: &Case, cx: &mut AsyncApp) {
 /// A panic in an async callback of the launcher's (a search's answer, polled on the UI thread)
 /// takes the caught path: the brain stopped and the process ended with 76, never 101.
 async fn a_panic_in_a_search_answer_ends_with_76(test: &Case, cx: &mut AsyncApp) {
-    toggle(test);
+    toggle(test, cx).await;
     summoned(test, cx, 0).await;
     type_into(launcher(test), "panic!");
     pause(cx, 10_000).await;
@@ -1568,7 +1590,7 @@ async fn a_panic_in_a_search_answer_ends_with_76(test: &Case, cx: &mut AsyncApp)
 /// Enter on the calculator's answer copies the answer, through the brain's own Enter for an
 /// answer row (its copy action), not the index's launch, which knows no such row.
 async fn enter_on_an_answer_copies_it(test: &Case, cx: &mut AsyncApp) {
-    toggle(test);
+    toggle(test, cx).await;
     summoned(test, cx, 0).await;
     type_into(launcher(test), "2+2");
     until(cx, "the answer row is drawn", |cx| {
@@ -1590,7 +1612,7 @@ async fn enter_on_an_answer_copies_it(test: &Case, cx: &mut AsyncApp) {
 /// own message is taken by the table, and the character message after it, which Windows makes
 /// of every key it translates, does not type it a second time.
 async fn typing_into_an_unfocused_field_types_once(test: &Case, cx: &mut AsyncApp) {
-    toggle(test);
+    toggle(test, cx).await;
     summoned(test, cx, 0).await;
     let windows = cx.update(|cx| cx.windows());
     for window in windows {
@@ -1692,7 +1714,7 @@ async fn shots(test: &Case, cx: &mut AsyncApp, theme: &str) {
             crate::shot::take(rect, &dir.join(format!("{theme}-{name}.bmp")));
         }
     };
-    toggle(test);
+    toggle(test, cx).await;
     summoned(test, cx, 0).await;
     assert_eq!(field(cx).0, "", "a fresh launcher has text in its field");
     pause(cx, 400).await;
@@ -1710,9 +1732,9 @@ async fn shots(test: &Case, cx: &mut AsyncApp, theme: &str) {
     until(cx, "the third row is selected", |cx| rows(cx).1 == 2).await;
     pause(cx, 400).await;
     take(rect, "3-selected-row");
-    toggle(test);
+    toggle(test, cx).await;
     put_away(test, cx, "hidden").await;
-    toggle(test);
+    toggle(test, cx).await;
     summoned(test, cx, 1).await;
     assert_eq!(field(cx).0, "fire", "a summon cleared the query");
     pause(cx, 400).await;
@@ -1769,13 +1791,13 @@ async fn shots(test: &Case, cx: &mut AsyncApp, theme: &str) {
         ),
         "6-tray-menu",
     );
-    toggle(test);
+    toggle(test, cx).await;
     until(cx, "a summon closes the menu", |_| tray_menu() == 0).await;
     until(cx, "the launcher is back in front", |_| {
         shown(test) && foreground() == launcher(test)
     })
     .await;
-    toggle(test);
+    toggle(test, cx).await;
     put_away(test, cx, "hidden").await;
     pause(cx, 400).await;
     take(rect, "7-hidden");
