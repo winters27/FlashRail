@@ -49,6 +49,8 @@ in_child!(
     a_panic_in_the_fields_observer_ends_with_76,
     a_panic_in_a_drained_command_ends_with_76,
     typing_into_an_unfocused_field_types_once,
+    a_resize_draws_its_first_frame_at_the_new_size,
+    commands_met_while_the_window_is_busy_are_applied_after_in_order,
     the_tray_menu_closes_when_the_keyboard_goes_elsewhere,
     shots,
     shots_light,
@@ -142,6 +144,14 @@ const CASES: &[(&str, fn())] = &[
     (
         "launcher::typing_into_an_unfocused_field_types_once",
         typing_into_an_unfocused_field_types_once,
+    ),
+    (
+        "launcher::a_resize_draws_its_first_frame_at_the_new_size",
+        a_resize_draws_its_first_frame_at_the_new_size,
+    ),
+    (
+        "launcher::commands_met_while_the_window_is_busy_are_applied_after_in_order",
+        commands_met_while_the_window_is_busy_are_applied_after_in_order,
     ),
     (
         "launcher::the_tray_menu_closes_when_the_keyboard_goes_elsewhere",

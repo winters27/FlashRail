@@ -83,6 +83,11 @@ pub const CHILDREN: &[(&str, u32)] = &[
         sill_supervisor::code::RESTART_AFTER_PANIC,
     ),
     ("typing_into_an_unfocused_field_types_once", 0),
+    ("a_resize_draws_its_first_frame_at_the_new_size", 0),
+    (
+        "commands_met_while_the_window_is_busy_are_applied_after_in_order",
+        0,
+    ),
     ("the_tray_menu_closes_when_the_keyboard_goes_elsewhere", 0),
     ("shots", 0),
     ("shots_light", 0),
@@ -724,6 +729,12 @@ pub fn child(case: &str) {
                 }
                 "typing_into_an_unfocused_field_types_once" => {
                     typing_into_an_unfocused_field_types_once(&test, cx).await
+                }
+                "a_resize_draws_its_first_frame_at_the_new_size" => {
+                    a_resize_draws_its_first_frame_at_the_new_size(&test, cx).await
+                }
+                "commands_met_while_the_window_is_busy_are_applied_after_in_order" => {
+                    commands_met_while_the_window_is_busy(&test, cx).await
                 }
                 "the_tray_menu_closes_when_the_keyboard_goes_elsewhere" => {
                     the_tray_menu_closes_when_the_keyboard_goes_elsewhere(&test, cx).await
@@ -1626,6 +1637,93 @@ async fn a_panic_in_a_search_answer_ends_with_76(test: &Case, cx: &mut AsyncApp)
     type_into(launcher(test), "panic!");
     pause(cx, 10_000).await;
     panic!("the panic did not end the app");
+}
+
+/// A resize while the launcher is up reaches GPUI: once the window has its new size, the
+/// frame drawn next is laid out at it. A resize made while GPUI's app is borrowed loses
+/// GPUI's resize callback, and the view goes on drawing at the old size.
+async fn a_resize_draws_its_first_frame_at_the_new_size(test: &Case, cx: &mut AsyncApp) {
+    use sill_core::launcher::place::{physical, window_dpi};
+    toggle(test, cx).await;
+    summoned(test, cx, 0).await;
+    let (size, _) = test.brain.appearance();
+    let bigger = sill_core::presenter::LauncherSize {
+        width: size.width + 40.0,
+        height: size.height + 60.0,
+    };
+    let want = physical(bigger, window_dpi(launcher(test)));
+    test.shell.resize_launcher(bigger);
+    until(cx, "the window takes its new size", |_| {
+        client_size(launcher(test)) == want
+    })
+    .await;
+    let seen = std::rc::Rc::new(std::cell::Cell::new(None));
+    let window = cx.update(|cx| cx.windows())[0];
+    window
+        .update(cx, |_, window, _| {
+            let seen = seen.clone();
+            window.on_next_frame(move |window, _| {
+                let drawn = window.viewport_size();
+                seen.set(Some((f32::from(drawn.width), f32::from(drawn.height))));
+            });
+            window.refresh();
+        })
+        .expect("the launcher's window can be updated");
+    until(cx, "a frame is drawn", |_| seen.get().is_some()).await;
+    let (width, height) = seen.get().unwrap_or_default();
+    assert!(
+        (width - bigger.width as f32).abs() < 0.5 && (height - bigger.height as f32).abs() < 0.5,
+        "the frame after the resize was laid out at {width} x {height}, not {} x {}",
+        bigger.width,
+        bigger.height
+    );
+}
+
+/// Commands the drain meets while GPUI is busy with the window are kept at the head of its
+/// queue and applied once each, in order, once the window can be updated again. Here a
+/// message loop inside a frame callback (the window procedure's, holding GPUI's app, as a
+/// modal loop of Windows' inside one would) runs the drain's wake, so the drain meets the
+/// window busy. A loop inside a task would not: GPUI posts no wake while a task runs.
+async fn commands_met_while_the_window_is_busy(test: &Case, cx: &mut AsyncApp) {
+    // Shown, so it draws frames.
+    toggle(test, cx).await;
+    summoned(test, cx, 0).await;
+    let applied: Arc<Mutex<Vec<&'static str>>> = Arc::default();
+    let during: Arc<Mutex<Option<Vec<&'static str>>>> = Arc::default();
+    let window = cx.update(|cx| cx.windows())[0];
+    let (shell, applied_in, during_in) = (test.shell.clone(), applied.clone(), during.clone());
+    window
+        .update(cx, move |_, window, _| {
+            window.on_next_frame(move |_, _| {
+                for name in ["first", "second"] {
+                    let applied = applied_in.clone();
+                    shell.run_on_main(Box::new(move || applied.lock().unwrap().push(name)));
+                }
+                let until = Instant::now() + Duration::from_millis(300);
+                while Instant::now() < until {
+                    crate::front::pump();
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                *during_in.lock().unwrap() = Some(applied_in.lock().unwrap().clone());
+            });
+            window.refresh();
+        })
+        .expect("the launcher's window can be updated");
+    until(cx, "the frame callback ran", |_| {
+        during.lock().unwrap().is_some()
+    })
+    .await;
+    let during = during.lock().unwrap().clone().unwrap_or_default();
+    assert!(
+        during.is_empty(),
+        "a command was applied while the window was busy: {during:?}"
+    );
+    until(cx, "both commands are applied", |_| {
+        applied.lock().unwrap().len() >= 2
+    })
+    .await;
+    pause(cx, 200).await;
+    assert_eq!(*applied.lock().unwrap(), ["first", "second"]);
 }
 
 /// The query whose row's icon panics when the list's drawing asks for it.
