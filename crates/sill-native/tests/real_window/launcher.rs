@@ -29,7 +29,9 @@ use sill_native::ui::brain::{Answer, Brain, CoreBrain, KeyPrefs};
 use sill_native::ui::launcher::current;
 use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-use windows::Win32::UI::Input::KeyboardAndMouse::{VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    VK_DOWN, VK_ESCAPE, VK_LEFT, VK_NEXT, VK_RETURN,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     DestroyWindow, FindWindowW, GetForegroundWindow, IsWindow, IsWindowVisible, PostMessageW, IDOK,
     WM_CHAR, WM_CLOSE, WM_COMMAND, WM_KEYDOWN, WM_KEYUP,
@@ -154,33 +156,89 @@ fn scripted_row(id: &str, title: &str, source: &str, kind: &str, matched: &[usiz
     }
 }
 
-/// The rows a scripted search answers: a root list for an empty field, four
-/// for anything starting with "f", the calculator's answer for "2+2", and
-/// nothing for anything else.
+/// A program of Windows' own, whose icon the brain extracts.
+fn system_program(name: &str) -> String {
+    let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".to_string());
+    format!("{windir}\\System32\\{name}")
+}
+
+/// The rows a scripted search answers: a root list for an empty field (programs with their
+/// own icons, Sill's commands on their marks, a setting, a switch), thirty for "many", four
+/// for anything starting with "f", the calculator's answer for "2+2", and nothing for
+/// anything else.
 fn scripted(query: &str) -> Vec<Row> {
     if query == "2+2" {
         return vec![scripted_row("answer:2+2", "4", "2+2", "Copy", &[])];
+    }
+    if query == "many" {
+        return (1..=30)
+            .map(|at| {
+                let mut one = scripted_row(
+                    &format!("app:item-{at:02}"),
+                    &format!("Item {at:02}"),
+                    "",
+                    "Application",
+                    &[],
+                );
+                one.target = system_program("notepad.exe");
+                one.icon = sill_core::launcher::marks::Icon::File {
+                    path: one.target.clone(),
+                    letter: "I".into(),
+                };
+                one
+            })
+            .collect();
     }
     if query.is_empty() {
         let row = |id: &str, title: &str, source: &str, kind: &str| {
             scripted_row(id, title, source, kind, &[])
         };
+        let program = |id: &str, title: &str, exe: &str| {
+            let mut one = row(id, title, "", "Application");
+            one.target = system_program(exe);
+            one.icon = sill_core::launcher::marks::Icon::File {
+                path: one.target.clone(),
+                letter: sill_core::launcher::marks::letter(title),
+            };
+            one
+        };
+        let marked = |mut one: Row, mark: &str| {
+            one.icon = sill_core::launcher::marks::Icon::Tile(mark.to_string());
+            one
+        };
+        let mut notepad = program("app:code", "Notepad", "notepad.exe");
+        notepad.alias = Some("np".to_string());
+        let mut bluetooth = marked(
+            row("system:bluetooth", "Bluetooth", "", "System Control"),
+            "general",
+        );
+        bluetooth.toggle = Some(true);
         return vec![
-            row("app:code", "Visual Studio Code", "", "Application"),
-            row("app:terminal", "Terminal", "", "Application"),
-            row(
-                "builtin:clipboard",
-                "Clipboard History",
-                "Everything you copied",
-                "Command",
+            notepad,
+            program("app:terminal", "Command Prompt", "cmd.exe"),
+            marked(
+                row(
+                    "builtin:clipboard",
+                    "Clipboard History",
+                    "Everything you copied",
+                    "Command",
+                ),
+                "clipboard",
             ),
-            row("setting:display", "Display", "System", "Windows Settings"),
-            row(
-                "sill-setting:appearance:Theme",
-                "Theme",
-                "Appearance",
-                "Sill Setting",
+            marked(
+                row("setting:display", "Display", "System", "Windows Settings"),
+                "displays",
             ),
+            marked(
+                row(
+                    "sill-setting:appearance:Theme",
+                    "Theme",
+                    "Appearance",
+                    "Sill Setting",
+                ),
+                "appearance",
+            ),
+            bluetooth,
         ];
     }
     if !query.starts_with('f') {
@@ -190,6 +248,9 @@ fn scripted(query: &str) -> Vec<Row> {
     let row = |id: &str, title: &str, source: &str, kind: &str| {
         scripted_row(id, title, source, kind, &matched)
     };
+    let mut fire = row("emoji:fire", "Fire", "", "Emoji");
+    fire.subtitle = "\u{1f525}".to_string();
+    fire.icon = sill_core::launcher::marks::Icon::Emoji(fire.subtitle.clone());
     vec![
         row("app:firefox", "Firefox", "", "Application"),
         row(
@@ -204,7 +265,7 @@ fn scripted(query: &str) -> Vec<Row> {
             "Search the folders Sill reads",
             "Command",
         ),
-        row("emoji:fire", "Fire", "", "Emoji"),
+        fire,
     ]
 }
 
@@ -216,6 +277,8 @@ pub struct Counting {
     pub painted: AtomicUsize,
     pub searches: AtomicUsize,
     pub scripted: bool,
+    /// What a scripted brain says about the first scan: still reading, or done.
+    pub reading: std::sync::atomic::AtomicBool,
     pub opened: Mutex<Vec<(String, String)>>,
     /// Whether each summon took the keyboard, in order.
     pub took_focus: Mutex<Vec<bool>>,
@@ -317,7 +380,7 @@ impl Brain for Counting {
     }
     fn building(&self) -> Answer<bool> {
         if self.scripted {
-            return Box::pin(std::future::ready(false));
+            return Box::pin(std::future::ready(self.reading.load(Ordering::SeqCst)));
         }
         self.inner.building()
     }
@@ -484,6 +547,7 @@ pub fn child(case: &str) {
         painted: AtomicUsize::new(0),
         searches: AtomicUsize::new(0),
         scripted: case != "the_brains_own_search_answers",
+        reading: std::sync::atomic::AtomicBool::new(false),
         opened: Mutex::new(Vec::new()),
         took_focus: Mutex::new(Vec::new()),
     });
@@ -699,6 +763,25 @@ fn type_into(raw: isize, text: &str) {
         // SAFETY: posts to a window of this process.
         unsafe { PostMessageW(Some(hwnd(raw)), WM_CHAR, WPARAM(unit as usize), LPARAM(1)) }
             .expect("the character is posted");
+    }
+}
+
+/// Runs `change` on the launcher's view in its window.
+fn on_view(
+    cx: &mut AsyncApp,
+    change: impl Fn(
+        &mut sill_native::ui::launcher::LauncherView,
+        &mut gpui_kit::Window,
+        &mut gpui_kit::Context<sill_native::ui::launcher::LauncherView>,
+    ),
+) {
+    let windows = cx.update(|cx| cx.windows());
+    for window in windows {
+        let _ = window.update(cx, |_, window, cx| {
+            if let Some(view) = current(cx) {
+                view.update(cx, |view, cx| change(view, window, cx));
+            }
+        });
     }
 }
 
@@ -1650,6 +1733,40 @@ async fn shots(test: &Case, cx: &mut AsyncApp, theme: &str) {
     .await;
     pause(cx, 400).await;
     take(rect, "5-no-results");
+    // Still reading: the first scan running, nothing found yet.
+    test.brain.reading.store(true, Ordering::SeqCst);
+    on_view(cx, |view, _, cx| view.index_changed(cx));
+    pause(cx, 400).await;
+    take(rect, "8-still-reading");
+    test.brain.reading.store(false, Ordering::SeqCst);
+    on_view(cx, |view, _, cx| view.index_changed(cx));
+    // Thirty rows, then a screen down: the selection below the fold, brought into view.
+    on_view(cx, |view, window, cx| view.set_query("many", window, cx));
+    until(cx, "thirty rows are drawn", |cx| rows(cx).0.len() == 30).await;
+    pause(cx, 600).await;
+    take(rect, "9-thirty-rows");
+    press(launcher(test), VK_NEXT.0);
+    until(cx, "a screen down is selected", |cx| rows(cx).1 == 10).await;
+    pause(cx, 400).await;
+    take(rect, "10-thirty-rows-page-down");
+    // The status line: Enter on the calculator's answer copies it and says so.
+    on_view(cx, |view, window, cx| view.set_query("2+2", window, cx));
+    until(cx, "the answer is drawn", |cx| rows(cx).0.len() == 1).await;
+    press(launcher(test), VK_RETURN.0);
+    pause(cx, 600).await;
+    take(rect, "11-status-line");
+    // The action panel over a row, then the Sill menu.
+    on_view(cx, |view, window, cx| view.set_query("fire", window, cx));
+    until(cx, "the rows are drawn", |cx| rows(cx).0.len() == 4).await;
+    pause(cx, 600).await;
+    on_view(cx, |view, _, cx| view.toggle_panel(cx));
+    pause(cx, 400).await;
+    take(rect, "12-action-panel");
+    on_view(cx, |view, _, cx| view.toggle_panel(cx));
+    on_view(cx, |view, _, cx| view.toggle_menu(cx));
+    pause(cx, 400).await;
+    take(rect, "13-sill-menu");
+    on_view(cx, |view, _, cx| view.toggle_menu(cx));
     test.shell
         .tray_menu((rect.0 + rect.2 / 2, rect.1 + rect.3 + 120));
     until(cx, "the menu is up", |_| tray_menu() != 0).await;

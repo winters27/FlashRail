@@ -18,6 +18,13 @@ fn up_at_the_top_walks_back_through_what_was_searched_and_down_walks_forward(
     let mut launcher = open_over(cx, brain);
     launcher.pressed("up");
     assert_eq!(launcher.query(), "firefox");
+    assert!(
+        launcher
+            .calls()
+            .contains(&sill_native::ui::brain::BrainCall::Search("firefox".to_string())),
+        "the recalled query was not searched: {:?}",
+        launcher.calls()
+    );
     let selection = launcher
         .view
         .read_with(launcher.cx, |view, cx| view.selection(cx));

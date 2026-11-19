@@ -367,6 +367,8 @@ impl LauncherView {
                 field.select_all(window, cx);
             }
         });
+        // Setting the field's text is not an edit, so nothing else searches for it.
+        self.search(cx);
         cx.notify();
         true
     }
@@ -392,6 +394,14 @@ impl LauncherView {
             .await
         })
         .detach();
+    }
+
+    /// Puts `text` in the field, as if it had been typed over what was there.
+    pub fn set_query(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.field.update(cx, |field, cx| {
+            field.set_value(text.to_string(), window, cx)
+        });
+        self.search(cx);
     }
 
     /// The status line's words.
@@ -718,6 +728,7 @@ impl LauncherView {
                 self.field
                     .update(cx, |field, cx| field.set_value("", window, cx));
                 self.selected = 0;
+                self.search(cx);
             }
             Follow::RefreshSwitches => self.refresh_switches(cx),
         }
