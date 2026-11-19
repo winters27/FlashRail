@@ -11,7 +11,8 @@
 //! timer, no child process, no hook, no socket, and it sets no process-wide
 //! value, so two cores can be built side by side in one test binary.
 //! [`Core::start`] is what starts the background work, once, after the
-//! presenter is ready. [`Core::shutdown`] stops it, once, within a bound.
+//! presenter is ready: every duty `crate::startup` lists, in order.
+//! [`Core::shutdown`] stops it, once, within a bound.
 //!
 //! The core is leaked into a `&'static`: it lives as long as the process,
 //! and a task or a callback can hold it without counting references.
@@ -26,15 +27,26 @@ use crate::job::{Job, SessionJob};
 use crate::paths::Paths;
 use crate::platform::Platform;
 use crate::presenter::Shell;
+use crate::startup::Startup;
 use crate::threads::{StopReport, Threads};
 
 /// How long a shutdown may take in all: threads, runtime, flushes.
 pub const SHUTDOWN_BOUND: Duration = Duration::from_secs(2);
 
 /// What [`Core::build`] needs that only the running program knows.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Config {
     pub paths: Paths,
+    /// What the start does that reaches the machine itself: the app's is a
+    /// [`RealStartup`](crate::startup::RealStartup), a case's a
+    /// [`FakeStartup`](crate::startup::FakeStartup).
+    pub startup: Arc<dyn Startup>,
+}
+
+impl std::fmt::Debug for Config {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Config").field("paths", &self.paths).finish_non_exhaustive()
+    }
 }
 
 /// The brain.
@@ -163,6 +175,12 @@ pub struct Core {
     pub hotkeys: crate::hotkey_host::Host,
     /// The scripts started from the launcher that have not ended, by job.
     pub running_scripts: crate::commands::scripts::Running,
+    /// What the start does that reaches the machine itself.
+    pub startup: Arc<dyn Startup>,
+    /// The watch on the folders applications install into, once the start has begun it.
+    pub installs: OnceLock<crate::apps_watch::AppWatcher>,
+    /// The preferences as `build` read them, for a start that finds them busy; taken by the start.
+    started_with: std::sync::Mutex<Option<crate::preferences::Preferences>>,
     /// Set once by the app at start; absent where no supervisor runs.
     session_job: OnceLock<SessionJob>,
     started: AtomicBool,
@@ -192,25 +210,26 @@ impl Core {
         // and can leave one behind it, so this is the last clean answer.
         let first_run = crate::FirstRun::of(config.paths.data_dir());
         let prefs = crate::state::PrefsState::read(config.paths.data_dir());
+        // Nothing else can hold the lock yet: the core that would share it
+        // does not exist until this returns.
+        let read = prefs
+            .inner
+            .try_lock()
+            .map(|read| read.clone())
+            .unwrap_or_default();
         let clipboard_history = crate::clipboard::monitor::Clipboard::open(config.paths.data_dir());
-        if let (Some(history), Ok(read)) = (&clipboard_history, prefs.inner.try_lock()) {
+        if let Some(history) = &clipboard_history {
             history.set_rules(crate::privacy::clipboard_rules(&read));
         }
         let grants = crate::exthost::grants::Grants::open(config.paths.data_dir());
         let host = crate::state::HostState::new(&config.paths);
         let expander = crate::snippets::expander::Expander::new();
-        if let Ok(read) = prefs.inner.try_lock() {
-            expander.set_enabled(read.snippets.expand_keywords);
-            expander.set_tap_binding(crate::tap_binding(&read.taps));
-            expander.set_hyper(read.hyper.key);
-            expander.set_hotkeys(crate::hotkeys::from_prefs(&read));
-        }
+        expander.set_enabled(read.snippets.expand_keywords);
+        expander.set_tap_binding(crate::tap_binding(&read.taps));
+        expander.set_hyper(read.hyper.key);
+        expander.set_hotkeys(crate::hotkeys::from_prefs(&read));
         let dismiss_on_blur = {
-            let wanted = prefs
-                .inner
-                .try_lock()
-                .map(|read| read.hotkey.dismiss_on_blur)
-                .unwrap_or(true);
+            let wanted = read.hotkey.dismiss_on_blur;
             // Opening devtools takes focus, which would dismiss the launcher
             // the instant somebody tried to inspect it. Read from the
             // environment once, for the whole run.
@@ -223,15 +242,12 @@ impl Core {
         // Read on every summon, from a path that may not wait, so it is kept
         // as an atomic rather than behind the preferences lock.
         let placement = crate::placement::Placement::default();
-        if let Ok(read) = prefs.inner.try_lock() {
-            placement.set(read.appearance.summon_on);
-        }
+        placement.set(read.appearance.summon_on);
         // Before anything can take a picture, so a run that starts in private
         // mode never photographs the screen while the setting is on its way.
         let privacy = crate::privacy::Privacy::default();
-        if let Ok(read) = prefs.inner.try_lock() {
-            privacy.set(read.privacy.paused);
-        }
+        privacy.set(read.privacy.paused);
+        let dictation = crate::dictation::service::DictationService::new();
         let icons = crate::icons::Icons::new(Some(config.paths.data_dir().join("icons.json")));
         // What was said before Sill was last closed, so the list of past
         // conversations is not empty every morning. Nothing is opened.
@@ -285,7 +301,7 @@ impl Core {
             expander,
             hook_watch: crate::hooks::Watch::default(),
             sapi: crate::tts::sapi::Sapi::default(),
-            dictation: crate::dictation::service::DictationService::new(),
+            dictation,
             updates: crate::update::Updates::default(),
             whisper: crate::dictation::server::WhisperServer::new(),
             engine_updates: crate::dictation::engine_update::EngineUpdates::default(),
@@ -306,6 +322,9 @@ impl Core {
             actions: crate::actions::builtins(),
             hotkeys: crate::hotkey_host::Host::default(),
             running_scripts: crate::commands::scripts::Running::new(),
+            startup: config.startup,
+            installs: OnceLock::new(),
+            started_with: std::sync::Mutex::new(Some(read)),
             session_job: OnceLock::new(),
             started: AtomicBool::new(false),
             stopping: AtomicBool::new(false),
@@ -318,20 +337,31 @@ impl Core {
     ///
     /// Returns whether this call was the one that started it.
     ///
-    /// Starts, in order: publishing what extensions ask the window for; the
-    /// clipboard history's prune and count cap, and its watcher when recording
-    /// is on; reading the platform's events, registering every hotkey the
-    /// preferences name and putting the tray icon up when they want it, as
-    /// jobs on the UI thread.
+    /// Called on the presenter's UI thread once the launcher window exists.
+    /// Runs every duty in [`crate::startup::DUTIES`], in order, the summon key
+    /// first; each starts its work and returns, so nothing here waits on the
+    /// disk.
     pub fn start(&'static self) -> bool {
         if self.stopping.load(Ordering::SeqCst) || self.started.swap(true, Ordering::SeqCst) {
             return false;
         }
-        crate::host::forward_events(self);
-        crate::clipboard::monitor::start(self);
-        crate::hotkey_host::start(self);
-        crate::tray::start(self);
+        crate::startup::run(self);
         true
+    }
+
+    /// The preferences the start works from: as they are now, or as `build`
+    /// read them when somebody holds the lock, so a busy lock never leaves a
+    /// key unregistered for the run. The kept reading is let go either way.
+    pub(crate) fn preferences_to_start_with(&self) -> crate::preferences::Preferences {
+        let kept = self
+            .started_with
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take();
+        match self.prefs.inner.try_lock() {
+            Ok(now) => now.clone(),
+            Err(_) => kept.unwrap_or_default(),
+        }
     }
 
     /// Whether [`Core::start`] has run.

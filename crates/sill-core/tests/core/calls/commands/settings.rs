@@ -392,7 +392,7 @@ fn welcome() {
     let runtime = core.threads.handle();
 
     assert!(matches!(runtime.block_on(settings::welcome(core, false)), Ok(None)), "not yet");
-    sill_core::hotkey_host::start(core);
+    sill_core::hotkey_host::start(core, &sill_core::preferences::Preferences::default());
     built.shell.run_pending();
 
     let welcome = runtime

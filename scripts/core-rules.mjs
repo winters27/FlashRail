@@ -554,6 +554,31 @@ export function crateSpawnsCurrent(lockText, record) {
   return [];
 }
 
+const FAKES = /\b(?:FakeStartup|FakeShell|FakePlatform)\b/g;
+const BUILDS_CORE = /\bCore::build\s*\(/;
+const REAL_START = /\bRealStartup\b/;
+
+/**
+ * The app runs on the real machine: its code, outside its tests, names none of
+ * the brain's fakes, and a file of it that builds the core hands it the real
+ * start. A core built on a `FakeStartup` would start without its keyboard
+ * hook, its index or its startup link, and look fine doing it.
+ */
+export function appRules(files) {
+  const found = [];
+  for (const { path, text } of files) {
+    if (!path.startsWith("crates/sill-native/src/")) continue;
+    const lexed = code(withoutTestItems(text));
+    for (const hit of lexed.matchAll(FAKES)) {
+      found.push(problem(path, lineOf(text, hit.index), `names ${hit[0]}, a test stand-in, in the app's own code`));
+    }
+    if (BUILDS_CORE.test(lexed) && !REAL_START.test(lexed)) {
+      found.push(problem(path, lineOf(text, lexed.search(BUILDS_CORE)), "builds the core without naming RealStartup, so nothing says its start reaches the machine"));
+    }
+  }
+  return found;
+}
+
 export function coreProblems() {
   const found = [];
   const launches = JSON.parse(readText(LAUNCHES));
@@ -575,6 +600,7 @@ export function coreProblems() {
   found.push(...winrtListed((path) => existsSync(join(root, path))));
   found.push(...eventRules([...brain, ...app].map((path) => ({ path, text: readText(path) })), JSON.parse(readText(EVENTS))));
   found.push(...supervisorRules(supervisor.map((path) => ({ path, text: readText(path) })), launches));
+  found.push(...appRules(app.map((path) => ({ path, text: readText(path) }))));
   found.push(...listedFiles(launches, (path) => existsSync(join(root, path))));
   found.push(...crateSpawnsCurrent(readText("Cargo.lock"), JSON.parse(readText(CRATE_SPAWNS))));
   counts["crates/sill-native"] = app.length;
@@ -696,6 +722,14 @@ export function selfTests() {
   expect("an event in a test module is not the brain's", eventRules(rs(x, declared() + "#[cfg(test)]\nmod tests {\n" + declared("t:x", "Probe") + "}\n"), events()), false);
   expect("an event in a comment is not declared", eventRules(rs(x, declared() + "// impl Event for Gone {}\n"), events()), false);
   expect("an event in sill-native is held to the list", eventRules(rs("crates/sill-native/src/x.rs", declared()), events()), true);
+  const native = "crates/sill-native/src/lib.rs";
+  const real = "let core = Core::build(Config { paths, startup: Arc::new(RealStartup) }, shell, platform);\n";
+  expect("the app builds the core on the real start", appRules(rs(native, real)), false);
+  expect("the app builds the core on a fake start", appRules(rs(native, real.replace("RealStartup", "FakeStartup::new()"))), true);
+  expect("the app builds the core naming no start", appRules(rs(native, "let core = Core::build(config, shell, platform);\n")), true);
+  expect("the app names a fake shell", appRules(rs(native, "let shell = sill_core::presenter::FakeShell::new();\n")), true);
+  expect("the app's tests use the fakes", appRules(rs(native, "#[cfg(test)]\nmod tests { fn t() { let p = FakePlatform::new(); } }\n")), false);
+  expect("a fake in a brain file is not the app's", appRules(rs("crates/sill-core/src/x.rs", "let s = FakeStartup::new();\n")), false);
   expect("a listed file that is gone", listedFiles(launches, () => false), true);
   expect("a listed file with no reason", listedFiles({ ...launches, supervisor: [{ file: "a" }] }, () => true), true);
 

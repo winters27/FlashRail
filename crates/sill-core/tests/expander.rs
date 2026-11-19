@@ -64,7 +64,10 @@ fn fresh_core() -> &'static Core {
         &sill_core::paths::workspace_root(),
     );
     Core::build(
-        Config { paths },
+        Config {
+            paths,
+            startup: Arc::new(sill_core::startup::FakeStartup::new()),
+        },
         Arc::new(FakeShell::new()),
         Arc::new(FakePlatform::new()),
     )

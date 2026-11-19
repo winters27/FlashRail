@@ -7,30 +7,46 @@ use sill_core::core::{Config, Core};
 use sill_core::paths::{Install, Paths};
 use sill_core::platform::FakePlatform;
 use sill_core::presenter::FakeShell;
+use sill_core::startup::FakeStartup;
 
-/// What a case gets: the core and the two fakes it was built on.
+/// What a case gets: the core and the three fakes it was built on.
 pub struct Built {
     pub core: &'static Core,
     pub shell: Arc<FakeShell>,
     pub platform: Arc<FakePlatform>,
+    pub startup: Arc<FakeStartup>,
 }
 
 /// A development core whose data folder is `data`, reading resources from the repository.
 pub fn core_in(data: &Path) -> Built {
+    core_with(data, Install::Development, FakeStartup::new())
+}
+
+/// A core of the install kind `install` whose data folder is `data`, started through `startup`.
+pub fn core_with(data: &Path, install: Install, startup: FakeStartup) -> Built {
     let shell = Arc::new(FakeShell::new());
     let platform = Arc::new(FakePlatform::new());
+    let startup = Arc::new(startup);
     let paths = Paths::new(
         data.to_path_buf(),
-        Install::Development,
+        install,
         data,
         &sill_core::paths::workspace_root(),
     );
-    let core = Core::build(Config { paths }, shell.clone(), platform.clone())
-        .expect("a core builds on the fakes");
+    let core = Core::build(
+        Config {
+            paths,
+            startup: startup.clone(),
+        },
+        shell.clone(),
+        platform.clone(),
+    )
+    .expect("a core builds on the fakes");
     Built {
         core,
         shell,
         platform,
+        startup,
     }
 }
 

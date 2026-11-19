@@ -22,15 +22,7 @@ pub const TRAY_TROUBLE: &str = "tray";
 pub const TOOLTIP: &str = "Sill";
 
 /// Puts the icon up at start when the preferences want it. Called once, by `Core::start`.
-pub fn start(core: &'static Core) {
-    let wanted = core
-        .prefs
-        .inner
-        .try_lock()
-        .map(|prefs| prefs.general.show_in_tray)
-        // Busy at start is not a reason to leave Sill with no visible sign
-        // it is running; the setting defaults to on.
-        .unwrap_or(true);
+pub fn start(core: &'static Core, wanted: bool) {
     if wanted {
         apply(core, true);
     }

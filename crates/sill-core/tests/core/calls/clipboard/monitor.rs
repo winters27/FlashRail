@@ -44,6 +44,20 @@ fn watching(platform: &FakePlatform) {
     }
 }
 
+/// Waits for the start's prune and cap, which run on a thread of their own, to finish.
+fn tidied(core: &'static Core) {
+    let deadline = Instant::now() + RECORDED_WITHIN;
+    while core
+        .threads
+        .live()
+        .iter()
+        .any(|(name, _)| name == sill_core::clipboard::monitor::TIDY)
+    {
+        assert!(Instant::now() < deadline, "the start's prune never finished");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -88,6 +102,7 @@ fn start() {
     }
 
     assert!(core.start(), "the core starts");
+    tidied(core);
     let mut kept: Vec<String> = rows(core).into_iter().map(|entry| entry.text).collect();
     kept.sort();
     assert_eq!(
@@ -112,6 +127,7 @@ fn start() {
     .expect("the preferences are written");
     let private = core_in(paused.path());
     assert!(private.core.start(), "the private core starts");
+    tidied(private.core);
     assert!(
         !private
             .core
@@ -125,6 +141,43 @@ fn start() {
         !private.platform.calls().contains(&PlatformCall::WatchClipboard),
         "and nothing waits for clipboard changes"
     );
+}
+
+/// The start does not wait for the history: with its store held, the core
+/// still starts at once and the summon key is still asked for, and the prune
+/// runs on its own thread once the store is free.
+#[test]
+fn start_leaves_the_tidy_to_its_thread() {
+    let temp = crate::support::data_dir();
+    std::fs::write(
+        temp.path().join("preferences.json"),
+        r#"{ "clipboard": { "retainDays": 7 } }"#,
+    )
+    .expect("the preferences are written");
+    let built = core_in(temp.path());
+    let core = built.core;
+    seed(core, "copied last month", now() - 60 * 60 * 24 * 40);
+
+    let history = core.clipboard_history.as_ref().expect("the history opened");
+    let held = history.store();
+    let (started, done) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = started.send(core.start());
+    });
+    assert_eq!(
+        done.recv_timeout(Duration::from_secs(5)),
+        Ok(true),
+        "the start waited for the clipboard history"
+    );
+    built.shell.run_pending();
+    assert_eq!(
+        core.hotkeys.registered().first().map(String::as_str),
+        Some("Alt+Space"),
+        "the summon key was not asked for while the history was busy"
+    );
+    drop(held);
+    tidied(core);
+    assert!(row(core, "copied last month").is_none(), "the old row was not pruned");
 }
 
 /// Every copy the platform reports is recorded as what it is: text with its

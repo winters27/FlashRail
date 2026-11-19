@@ -15,7 +15,10 @@ fn core() -> &'static sill_core::core::Core {
             &sill_core::paths::workspace_root(),
         );
         sill_core::core::Core::build(
-            sill_core::core::Config { paths },
+            sill_core::core::Config {
+                paths,
+                startup: std::sync::Arc::new(sill_core::startup::FakeStartup::new()),
+            },
             std::sync::Arc::new(sill_core::presenter::FakeShell::new()),
             std::sync::Arc::new(sill_core::platform::FakePlatform::new()),
         )

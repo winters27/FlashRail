@@ -39,6 +39,7 @@ pub mod session;
 pub mod shell;
 pub mod sleep;
 pub mod snippets;
+pub mod startup;
 pub mod state;
 pub mod status;
 pub mod stores;
@@ -183,7 +184,7 @@ fn first_run() {
     assert!(!first.answerable(), "nothing has asked Windows for the summon key yet");
     assert!(!first.take());
 
-    sill_core::hotkey_host::start(built.core);
+    sill_core::hotkey_host::start(built.core, &sill_core::preferences::Preferences::default());
     assert!(!first.answerable(), "queued behind the registration, not before it");
     built.shell.run_pending();
     assert!(first.answerable());

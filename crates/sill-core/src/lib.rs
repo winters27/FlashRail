@@ -94,6 +94,7 @@ pub mod settings_index;
 pub mod shell;
 pub mod sleep;
 pub mod snippets;
+pub mod startup;
 pub mod state;
 pub mod status;
 pub mod store;
@@ -155,25 +156,26 @@ impl bus::Event for RegistryUpdated {
 /// A missing index is normal on a fresh checkout: nothing has been built yet,
 /// so the root list is simply empty rather than an error.
 ///
-/// Called from a plain thread, never from the runtime: it waits for the
-/// preferences lock.
+/// Starts the work and returns: the preferences are read on the runtime, so
+/// the caller never waits for their lock, and may be the UI thread.
 pub fn load_registry(core: &'static core::Core) {
     let data_dir = core.paths.data_dir().to_path_buf();
     let frecency_path = registry::frecency_path(&data_dir);
     let cache_path = registry::cache_path(&data_dir);
 
     let state = &core.registry;
-    let (sources, aliases) = {
-        let prefs = core.prefs.inner.blocking_lock();
-        (
-            prefs.sources.clone(),
-            registry::Aliases::new(&prefs.aliases),
-        )
-    };
     let index_paths = index_paths(core);
     let workspaces = profiles_store::path(core);
 
     core.threads.handle().spawn(async move {
+        let (sources, aliases) = {
+            let prefs = core.prefs.inner.lock().await;
+            (
+                prefs.sources.clone(),
+                registry::Aliases::new(&prefs.aliases),
+            )
+        };
+
         /*
          * Held for the whole of the first build, and put down however it ends.
          *
@@ -913,6 +915,17 @@ impl FirstRun {
         Self::new(fresh || forced, fresh)
     }
 
+    /// Whether there was no settings file, so the start writes the first one.
+    pub(crate) fn unwritten(&self) -> bool {
+        self.unwritten
+    }
+
+    /// A first run as given, for the cases of what the start does with one.
+    #[cfg(test)]
+    pub(crate) fn for_test(owed: bool, unwritten: bool) -> Self {
+        Self::new(owed, unwritten)
+    }
+
     /// Says the summon key has been offered to Windows and answered.
     pub(crate) fn key_was_asked_for(&self) {
         self.asked.store(true, std::sync::atomic::Ordering::Release);
@@ -976,8 +989,8 @@ const SUMMON_SECTION: &str = "general";
 /// rule and a test says so.
 ///
 /// What Windows answered is recorded when the registration job runs on the UI
-/// thread, so the app calls this as a job queued after `Core::start`. Whether
-/// this is a first run is the core's own `first_run`.
+/// thread, so the start calls this as a job queued behind it. Whether this is
+/// a first run is the core's own `first_run`.
 pub fn report_summon_trouble(core: &'static core::Core, summon: &str) {
     let first_run = core.first_run.owed();
     let taken = core

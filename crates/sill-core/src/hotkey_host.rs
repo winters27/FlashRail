@@ -65,15 +65,11 @@ impl Host {
 
 /// Starts reading the platform's events and registers every key the preferences name.
 ///
-/// Called once, by `Core::start`. Once the summon key's registration has run,
-/// the first run's welcome can say what Windows answered.
-pub fn start(core: &'static Core) {
+/// Called once, by `Core::start`, with the preferences it started with. Once
+/// the summon key's registration has run, the first run's welcome can say what
+/// Windows answered.
+pub fn start(core: &'static Core, prefs: &crate::preferences::Preferences) {
     serve(core);
-    let Ok(prefs) = core.prefs.inner.try_lock() else {
-        crate::say!("the preferences were busy at start, so no hotkey was registered");
-        core.first_run.key_was_asked_for();
-        return;
-    };
     register(core, &prefs.hotkey.summon, Target::Summon);
     // Queued behind the registration, so it runs once Windows has answered.
     core.shell

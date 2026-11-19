@@ -504,7 +504,23 @@ pub fn is_ignored(app: Option<&str>, ignored: &[String]) -> bool {
 /// are the ones `Core::build` set from the preferences, through the same
 /// derivation a settings save uses, so private mode is honoured here as
 /// there. Nothing when the history's store could not be opened.
+///
+/// On a registered thread of its own: the start runs on the UI thread, and a
+/// history of thousands of rows takes a while to prune.
 pub fn start(core: &'static Core) {
+    if core.clipboard_history.is_none() {
+        return;
+    }
+    let started = core.threads.spawn(TIDY, Writes::Yes, move |_stop| tidy(core));
+    if let Err(err) = started {
+        crate::say!("the clipboard history was not tidied or watched: {err}");
+    }
+}
+
+/// The thread that prunes and caps the history at start, then starts the watcher.
+pub const TIDY: &str = "sill-clipboard-tidy";
+
+fn tidy(core: &'static Core) {
     let Some(history) = &core.clipboard_history else {
         return;
     };
