@@ -409,3 +409,236 @@ fn welcome() {
         "a welcome already on screen is refreshed"
     );
 }
+
+/// Saves `change` over the core's preferences with every hotkey off.
+fn save(built: &Built, change: impl FnOnce(&mut Preferences)) {
+    let mut prefs = quiet(built);
+    change(&mut prefs);
+    built
+        .core
+        .threads
+        .handle()
+        .block_on(sill_core::commands::settings::set_preferences(built.core, prefs))
+        .expect("saved");
+}
+
+/// A launcher row as the index holds one.
+fn row(id: &str, title: &str, mode: &str) -> sill_core::registry::CommandRecord {
+    serde_json::from_value(serde_json::json!({
+        "id": id,
+        "extension": "test",
+        "extensionTitle": "Test",
+        "command": id,
+        "title": title,
+        "mode": mode,
+        "entrypoint": id,
+    }))
+    .expect("a command record")
+}
+
+/// The settings list shows the index alphabetically with each row's name and whether it is hidden.
+#[test]
+fn index_rows() {
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let core = built.core;
+    let runtime = core.threads.handle();
+    runtime.block_on(sill_core::adopt_commands(
+        core,
+        vec![row("test:ledger", "Quillwort Ledger", "app"), row("test:bramble", "Bramble", "folder")],
+        None,
+    ));
+    save(&built, |prefs| {
+        prefs.aliases = vec![sill_core::registry::Alias {
+            alias: "ql".into(),
+            command: "test:ledger".into(),
+        }];
+        prefs.sources.hidden = vec!["test:bramble".into()];
+    });
+
+    let page = runtime
+        .block_on(settings::index_rows(core, String::new(), Some("all".into())))
+        .expect("listed");
+    let shown: Vec<(&str, Option<&str>, bool)> = page
+        .rows
+        .iter()
+        .filter(|one| one.id.starts_with("test:"))
+        .map(|one| (one.title.as_str(), one.alias.as_deref(), one.hidden))
+        .collect();
+    assert_eq!(shown, vec![("Bramble", None, true), ("Quillwort Ledger", Some("ql"), false)]);
+
+    let apps = runtime
+        .block_on(settings::index_rows(core, "QUILL".into(), Some("app".into())))
+        .expect("listed");
+    assert_eq!(
+        (apps.total, apps.rows.iter().map(|one| one.id.as_str()).collect::<Vec<_>>()),
+        (1, vec!["test:ledger"])
+    );
+}
+
+/// The reference is the sections every key comes from.
+#[test]
+fn keyboard_reference() {
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let core = built.core;
+    let runtime = core.threads.handle();
+
+    let sheet = runtime.block_on(settings::keyboard_reference(core)).expect("read");
+    let sections = runtime.block_on(settings::reference_sections(core));
+    assert!(!sheet.is_empty());
+    assert_eq!(
+        serde_json::to_value(&sheet).expect("serialised"),
+        serde_json::to_value(&sections).expect("serialised")
+    );
+}
+
+/// Enter belongs to opening the selected row; a chord nothing uses belongs to nothing.
+#[test]
+fn key_owners() {
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let core = built.core;
+    let runtime = core.threads.handle();
+
+    let owners = runtime
+        .block_on(settings::key_owners(core, "Enter".into()))
+        .expect("read");
+    assert!(owners.iter().any(|one| one.chord == "Enter"), "{owners:?}");
+    assert_eq!(
+        runtime
+            .block_on(settings::key_owners(core, "Ctrl+Alt+Shift+F19".into()))
+            .map(|owners| owners.len()),
+        Ok(0)
+    );
+}
+
+/// A chord the preferences bind runs its target, however it is spelled; any other runs nothing.
+#[test]
+fn press_hotkey() {
+    let temp = crate::support::data_dir();
+    // Written before the core reads it, so no save arms the keyboard hook.
+    std::fs::write(
+        temp.path().join("preferences.json"),
+        r#"{ "hotkey": { "summon": "", "switcher": "Ctrl+Alt+Shift+F21", "capture": "", "captureScreen": "" } }"#,
+    )
+    .expect("the preferences are written");
+    let built = core_in(temp.path());
+    let core = built.core;
+    let runtime = core.threads.handle();
+
+    assert_eq!(
+        runtime.block_on(settings::press_hotkey(core, "Ctrl+Alt+Shift+F20".into())),
+        Ok(false)
+    );
+    assert_eq!(runtime.block_on(settings::press_hotkey(core, "not a key".into())), Ok(false));
+    assert_eq!(
+        runtime.block_on(settings::press_hotkey(core, "Shift+Alt+Ctrl+F21".into())),
+        Ok(true)
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !built
+        .shell
+        .calls()
+        .contains(&Call::Summon(sill_core::presenter::Summon::Switcher))
+    {
+        assert!(std::time::Instant::now() < deadline, "the switcher was never asked for");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// The profiles are this machine's terminals, each once, at most one of them the default.
+#[test]
+fn terminal_profiles() {
+    // Reading the machine starts wsl.exe where the registry has no list.
+    let _alone = crate::support::SPAWNING
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let core = built.core;
+
+    let profiles = core.threads.handle().block_on(settings::terminal_profiles(core));
+    assert!(profiles.iter().filter(|one| one.default).count() <= 1, "{profiles:?}");
+    let mut names: Vec<String> = profiles.iter().map(|one| one.name.to_lowercase()).collect();
+    names.sort();
+    names.dedup();
+    assert_eq!(names.len(), profiles.len(), "a profile listed twice: {profiles:?}");
+}
+
+/// The arrows always move; a preset adds its own chords.
+#[test]
+fn navigation_chords() {
+    use sill_core::navigation::{Move, Preset};
+
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let core = built.core;
+    let runtime = core.threads.handle();
+
+    let plain = runtime.block_on(settings::navigation_chords(core)).expect("read");
+    assert_eq!((plain.get("Down"), plain.get("Ctrl+J")), (Some(&Move::Next), None));
+    save(&built, |prefs| prefs.navigation.preset = Preset::Vim);
+    let vim = runtime.block_on(settings::navigation_chords(core)).expect("read");
+    assert_eq!((vim.get("Down"), vim.get("Ctrl+J")), (Some(&Move::Next), Some(&Move::Next)));
+}
+
+/// Each movement's chord, and an override replacing it.
+#[test]
+fn navigation_keys() {
+    use sill_core::navigation::Move;
+
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let core = built.core;
+    let runtime = core.threads.handle();
+    let next = |keys: Vec<settings::NavigationKey>| {
+        keys.into_iter()
+            .find(|one| one.id == Move::Next)
+            .map(|one| (one.chord, one.overridden))
+    };
+
+    assert_eq!(
+        next(runtime.block_on(settings::navigation_keys(core)).expect("read")),
+        Some(("Down".to_string(), false))
+    );
+    save(&built, |prefs| {
+        prefs.navigation.overrides.insert(Move::Next, "Ctrl+Alt+N".into());
+    });
+    assert_eq!(
+        next(runtime.block_on(settings::navigation_keys(core)).expect("read")),
+        Some(("Ctrl+Alt+N".to_string(), true))
+    );
+}
+
+/// Every action once, with its chord; an action given a chord of its own says so.
+#[test]
+fn action_shortcuts() {
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let core = built.core;
+    let runtime = core.threads.handle();
+    let copy = |rows: Vec<settings::ActionShortcut>| {
+        let mut ids: Vec<String> = rows.iter().map(|one| one.id.clone()).collect();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), rows.len(), "an action listed twice");
+        rows.into_iter()
+            .find(|one| one.id == "sill.clipboard.copy")
+            .map(|one| (one.title, one.chord, one.overridden))
+    };
+
+    let (title, _, overridden) = copy(runtime.block_on(settings::action_shortcuts(core)).expect("read"))
+        .expect("the copy action is listed");
+    assert_eq!((title.as_str(), overridden), ("Copy", false));
+    save(&built, |prefs| {
+        prefs
+            .action_keys
+            .overrides
+            .insert("sill.clipboard.copy".into(), "Ctrl+Alt+Shift+C".into());
+    });
+    assert_eq!(
+        copy(runtime.block_on(settings::action_shortcuts(core)).expect("read")),
+        Some(("Copy".to_string(), "Ctrl+Alt+Shift+C".to_string(), true))
+    );
+}

@@ -3,8 +3,6 @@
 use crate::hotkeys::Target;
 use crate::{apply_autostart, apply_dictation, apply_window_size, same_dictation};
 
-use tauri::{AppHandle, Manager, State};
-
 use crate::state::PrefsState;
 use crate::{clipboard, preferences, preferences_transfer, settings_index, snippets, summon};
 
@@ -571,7 +569,7 @@ pub async fn set_alias(
 /// not three unrelated screens.
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct IndexRow {
+pub struct IndexRow {
     pub id: String,
     pub title: String,
     /// The index mode, which the window turns into a readable kind.
@@ -595,16 +593,14 @@ pub(crate) struct IndexRow {
 const ROWS: usize = 200;
 
 /// Everything in the index, for the settings list.
-#[tauri::command]
-pub(crate) async fn index_rows(
-    state: State<'_, crate::state::RegistryState>,
-    prefs: State<'_, crate::state::PrefsState>,
+pub async fn index_rows(
+    core: &'static crate::core::Core,
     query: String,
     // An index mode, or nothing for all of them.
     mode: Option<String>,
 ) -> Result<IndexPage, String> {
     let (aliases, bindings, hidden) = {
-        let prefs = prefs.inner.lock().await;
+        let prefs = core.prefs.inner.lock().await;
         (
             crate::registry::Aliases::new(&prefs.aliases),
             prefs.bindings.clone(),
@@ -612,7 +608,7 @@ pub(crate) async fn index_rows(
         )
     };
 
-    let index = state.index();
+    let index = core.registry.index();
 
     Ok(rows_for(
         index
@@ -688,7 +684,7 @@ pub(crate) fn rows_for<'a>(
 /// quietly showing the first two hundred as though that were all of them.
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct IndexPage {
+pub struct IndexPage {
     pub rows: Vec<IndexRow>,
     pub total: usize,
 }
@@ -787,13 +783,10 @@ pub async fn set_pinned(
 /// sources the keys come from: the movement preset, the action shortcuts and
 /// the summon key. A written list would be wrong the first time one of them
 /// changed, and the person reading it would have no way to tell.
-#[tauri::command]
-pub(crate) async fn keyboard_reference(
-    app: AppHandle,
-    _actions: State<'_, crate::action::ActionRegistry>,
-    _prefs: State<'_, crate::state::PrefsState>,
+pub async fn keyboard_reference(
+    core: &'static crate::core::Core,
 ) -> Result<Vec<crate::keysheet::KeySection>, String> {
-    Ok(reference_sections(crate::core::of(&app)).await)
+    Ok(reference_sections(core).await)
 }
 
 /// What already runs on a key, from the same sheet the reference draws.
@@ -803,14 +796,11 @@ pub(crate) async fn keyboard_reference(
 /// global keys against each other, the bindings against each other, the action
 /// keys against the actions on one list. A chord could pass all three and do
 /// two things. This is the one answer, and it is the sheet a person reads.
-#[tauri::command]
-pub(crate) async fn key_owners(
+pub async fn key_owners(
+    core: &'static crate::core::Core,
     accelerator: String,
-    app: AppHandle,
-    _actions: State<'_, crate::action::ActionRegistry>,
-    _prefs: State<'_, crate::state::PrefsState>,
 ) -> Result<Vec<crate::keysheet::KeyOwner>, String> {
-    let sections = reference_sections(crate::core::of(&app)).await;
+    let sections = reference_sections(core).await;
     Ok(crate::keysheet::owners_of(&sections, &accelerator))
 }
 
@@ -831,24 +821,22 @@ pub async fn hotkey_chords(core: &'static crate::core::Core) -> Result<Vec<Strin
 ///
 /// Says whether the chord was one. Matched by what the chord means rather
 /// than by its spelling, so `Alt+Ctrl+U` runs what `Ctrl+Alt+U` was saved as.
-#[tauri::command]
-pub(crate) async fn press_hotkey(
+pub async fn press_hotkey(
+    core: &'static crate::core::Core,
     accelerator: String,
-    app: AppHandle,
-    prefs: State<'_, crate::state::PrefsState>,
 ) -> Result<bool, String> {
     let Some(chord) = crate::hotkeys::parse(&accelerator) else {
         return Ok(false);
     };
     let hotkeys = {
-        let prefs = prefs.inner.lock().await;
+        let prefs = core.prefs.inner.lock().await;
         crate::hotkeys::from_prefs(&prefs)
     };
     let Some(hit) = hotkeys.iter().find(|one| one.chord == chord) else {
         return Ok(false);
     };
     crate::hotkeys::dispatch(
-        crate::core::of(&app),
+        core,
         hit.target.clone(),
         crate::hotkeys::Heard::BySillsWindow,
     );
@@ -1040,9 +1028,7 @@ pub async fn welcome(
 /// Asked for when the list is opened, not on a keystroke: it reads a settings
 /// file and runs `wsl.exe`, and neither is work to do because somebody typed a
 /// letter.
-#[tauri::command]
-pub(crate) async fn terminal_profiles(app: AppHandle) -> Vec<crate::terminals::Profile> {
-    let core = crate::core::of(&app);
+pub async fn terminal_profiles(core: &'static crate::core::Core) -> Vec<crate::terminals::Profile> {
     tokio::task::spawn_blocking(move || {
         crate::terminals::available(&|spec, tree| core.spawn_helper(spec, tree))
     })
@@ -1278,20 +1264,18 @@ mod tests {
 /// opinions about what Ctrl+N does. The window normalises a key event into one
 /// chord string and looks it up, rather than testing eleven movements against
 /// every press.
-#[tauri::command]
-pub(crate) async fn navigation_chords(
-    prefs: State<'_, crate::state::PrefsState>,
+pub async fn navigation_chords(
+    core: &'static crate::core::Core,
 ) -> Result<std::collections::BTreeMap<String, crate::navigation::Move>, String> {
-    let navigation = prefs.inner.lock().await.navigation.clone();
+    let navigation = core.prefs.inner.lock().await.navigation.clone();
     Ok(crate::navigation::chords(&navigation))
 }
 
 /// What each movement resolves to, for the settings rows.
-#[tauri::command]
-pub(crate) async fn navigation_keys(
-    prefs: State<'_, crate::state::PrefsState>,
+pub async fn navigation_keys(
+    core: &'static crate::core::Core,
 ) -> Result<Vec<NavigationKey>, String> {
-    let navigation = prefs.inner.lock().await.navigation.clone();
+    let navigation = core.prefs.inner.lock().await.navigation.clone();
 
     Ok(crate::navigation::Move::ALL
         .into_iter()
@@ -1307,7 +1291,7 @@ pub(crate) async fn navigation_keys(
 /// One movement, as a settings row shows it.
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct NavigationKey {
+pub struct NavigationKey {
     pub id: crate::navigation::Move,
     pub title: &'static str,
     /// What actually happens, not what was preferred. See `navigation::effective`.
@@ -1325,12 +1309,11 @@ pub(crate) struct NavigationKey {
 /// clash depends on which actions appear together, and that is an answer only
 /// the registry has: Copy Path and Close Window can share a key because a file
 /// and a window are never the same row. The panel draws what this says.
-#[tauri::command]
-pub(crate) async fn action_shortcuts(
-    actions: State<'_, crate::action::ActionRegistry>,
-    prefs: State<'_, crate::state::PrefsState>,
+pub async fn action_shortcuts(
+    core: &'static crate::core::Core,
 ) -> Result<Vec<ActionShortcut>, String> {
-    let keys = prefs.inner.lock().await.action_keys.clone();
+    let actions = &core.actions;
+    let keys = core.prefs.inner.lock().await.action_keys.clone();
 
     // Every clash, from every list an action can appear on. An action shown on
     // two kinds is contested if it is contested on either of them.
@@ -1394,7 +1377,7 @@ pub(crate) async fn action_shortcuts(
 /// One action, as a settings row shows it.
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct ActionShortcut {
+pub struct ActionShortcut {
     pub id: String,
     pub title: String,
     /// The accelerator, or empty for an action with no key.
