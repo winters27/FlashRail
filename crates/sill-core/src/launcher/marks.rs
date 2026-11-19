@@ -296,9 +296,9 @@ pub fn png_of(data_uri: &str) -> Option<Vec<u8>> {
 }
 
 /// The lightness at or under which Sill's mark is left clear when it is inked, and the
-/// lightness at or over which it is ink in full: the dark backing drops away, the metal's
-/// mid-tones shade between.
-pub const INK_CLEAR: f32 = 0.22;
+/// lightness at or over which it is ink in full: the dark backing and the frame's dim bevel
+/// drop away, which at 20 px would read as specks, and the S's own mid-tones shade between.
+pub const INK_CLEAR: f32 = 0.45;
 pub const INK_FULL: f32 = 0.75;
 
 /// Sill's mark redrawn in one ink, for the light theme: how light each pixel of the metal is

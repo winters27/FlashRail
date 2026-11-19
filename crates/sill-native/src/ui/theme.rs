@@ -94,6 +94,25 @@ pub fn window_fill(light: bool) -> Hsla {
     fill
 }
 
+/// The footer's recessed band: black over the surface.
+pub fn chin(light: bool) -> Hsla {
+    hsla(0., 0., 0., if light { 0.045 } else { 0.16 })
+}
+
+/// What the list fades into where it meets the footer: the window's surface with the footer's
+/// band laid on it, at the surface's own opacity over the backdrop.
+pub fn fade(light: bool) -> Hsla {
+    let surface = window_fill(light).to_rgb();
+    let shade = 1.0 - chin(light).a;
+    gpui_kit::Rgba {
+        r: surface.r * shade,
+        g: surface.g * shade,
+        b: surface.b * shade,
+        a: surface.a,
+    }
+    .into()
+}
+
 /// The launcher's colours for `theme`.
 pub fn row_colours(theme: sill_core::preferences::Theme) -> RowColours {
     let light = is_light(theme);
@@ -102,6 +121,7 @@ pub fn row_colours(theme: sill_core::preferences::Theme) -> RowColours {
     RowColours {
         light,
         fill: window_fill(light),
+        fade: fade(light),
         text: text(light),
         lead: text_muted(light),
         hairline: hairline(light),
@@ -119,7 +139,7 @@ pub fn row_colours(theme: sill_core::preferences::Theme) -> RowColours {
         chip: ink(light, 0.07),
         knob_on: core_background(light),
         thumb: ink(light, 0.16),
-        chin: black(if light { 0.045 } else { 0.16 }),
+        chin: chin(light),
         hairline_strong: ink(light, if light { 0.16 } else { 0.12 }),
         // The menu's base mixed with its lift: frost's base at 92 % under 13 % of the accent's
         // ink, frost-light's under 55 % white.

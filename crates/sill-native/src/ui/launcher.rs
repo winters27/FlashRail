@@ -134,6 +134,8 @@ const SILL_MARK: &[u8] = include_bytes!("../../../../static/sill.png");
 /// How far the list fades into the footer while rows run on under it: the room the list keeps
 /// below a row brought into view, so the selected row is never faded.
 pub const FADE: f32 = list::EDGE_GAP + list::INSET;
+/// The fade's last pixels, drawn in full.
+pub const FADE_HELD: f32 = 3.0;
 
 /// Sill's mark for the theme: as made on a dark one, in the light theme's own ink on the light.
 fn mark_for(light: bool) -> Arc<gpui_kit::Image> {
@@ -193,6 +195,8 @@ pub struct RowColours {
     pub keycap_drop: Hsla,
     /// The window's surface, laid over the backdrop.
     pub fill: Hsla,
+    /// What the list fades into above the footer: the surface under the footer's band.
+    pub fade: Hsla,
     /// The text typed, and a row's title.
     pub text: Hsla,
     /// The magnifier.
@@ -1560,20 +1564,32 @@ impl LauncherView {
             );
         }
         // Rows running on under the footer fade into it, the scrollbar's track left clear.
+        // It ends in the footer's own colour, and in full for the last few pixels, so no sliver
+        // of the next row shows against the footer's edge.
         if list::runs_under(&self.lines, self.scroll_top, self.viewport) {
-            let clear = self.colours.fill.opacity(0.0);
-            drawn.push(
+            let end = self.colours.fade;
+            let clear = end.opacity(0.0);
+            let band = |top: f32, tall: f32| {
                 div()
                     .absolute()
-                    .bottom_0()
+                    .top(px(top))
                     .left_0()
                     .right(px(SCROLLBAR))
-                    .h(px(FADE))
+                    .h(px(tall))
+            };
+            let at = self.viewport - FADE;
+            drawn.push(
+                band(at, FADE - FADE_HELD)
                     .bg(gpui_kit::linear_gradient(
                         180.,
                         gpui_kit::linear_color_stop(clear, 0.),
-                        gpui_kit::linear_color_stop(self.colours.fill, 1.),
+                        gpui_kit::linear_color_stop(end, 1.),
                     ))
+                    .into_any_element(),
+            );
+            drawn.push(
+                band(self.viewport - FADE_HELD, FADE_HELD)
+                    .bg(end)
                     .into_any_element(),
             );
         }
