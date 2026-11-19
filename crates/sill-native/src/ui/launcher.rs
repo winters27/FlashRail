@@ -137,10 +137,14 @@ pub const FADE: f32 = list::EDGE_GAP + list::INSET;
 /// The fade's last pixels, drawn in full.
 pub const FADE_HELD: f32 = 3.0;
 
+/// How much of the light theme's ink the mark carries where its metal is brightest: the footer
+/// is an accessory, so the mark sits lighter than full black.
+pub const LIGHT_MARK_STRENGTH: f32 = 0.85;
+
 /// Sill's mark for the theme: as made on a dark one, in the light theme's own ink on the light.
 fn mark_for(light: bool) -> Arc<gpui_kit::Image> {
     let bytes = if light {
-        sill_core::launcher::marks::inked_mark(SILL_MARK, [0, 0, 0])
+        sill_core::launcher::marks::inked_mark(SILL_MARK, [0, 0, 0], LIGHT_MARK_STRENGTH)
     } else {
         None
     };
@@ -209,6 +213,8 @@ pub struct RowColours {
     pub matched: Hsla,
     /// A row's source and kind, and the hint when nothing was found.
     pub meta: Hsla,
+    /// The footer's words, a step under `meta`.
+    pub footer: Hsla,
     /// A lettered tile, and its letter.
     pub tile: Hsla,
     pub tile_text: Hsla,
@@ -1746,7 +1752,7 @@ impl LauncherView {
             .items_center()
             .gap(px(CHIN_INSET))
             .rounded(px(CONTROL_RADIUS))
-            .text_color(colours.tile_text)
+            .text_color(colours.footer)
             .hover(|style| style.bg(colours.chip).text_color(colours.text))
             .on_mouse_down(
                 MouseButton::Left,

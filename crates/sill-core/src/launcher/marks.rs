@@ -303,9 +303,10 @@ pub const INK_CLEAR: f32 = 0.32;
 pub const INK_FULL: f32 = 0.75;
 
 /// Sill's mark redrawn in one ink, for the light theme: how light each pixel of the metal is
-/// becomes how much of `ink` covers it, so the S and its frame draw in the ink and the dark box
-/// behind them is gone. `None` for bytes that are not a PNG with a colour or grey channel.
-pub fn inked_mark(png_bytes: &[u8], ink: [u8; 3]) -> Option<Vec<u8>> {
+/// becomes how much of `ink` covers it, up to `strength` where the metal is brightest, so the S
+/// and its frame draw in the ink and the dark box behind them is gone. `None` for bytes that
+/// are not a PNG with a colour or grey channel.
+pub fn inked_mark(png_bytes: &[u8], ink: [u8; 3], strength: f32) -> Option<Vec<u8>> {
     let mut decoder = png::Decoder::new(std::io::Cursor::new(png_bytes));
     decoder.set_transformations(
         png::Transformations::normalize_to_color8() | png::Transformations::ALPHA,
@@ -326,7 +327,7 @@ pub fn inked_mark(png_bytes: &[u8], ink: [u8; 3]) -> Option<Vec<u8>> {
         } else {
             (f32::from(pixel[0]) / 255.0, pixel[1])
         };
-        let cover = ((lightness - INK_CLEAR) / (INK_FULL - INK_CLEAR)).clamp(0.0, 1.0);
+        let cover = ((lightness - INK_CLEAR) / (INK_FULL - INK_CLEAR)).clamp(0.0, 1.0) * strength;
         inked.extend_from_slice(&[
             ink[0],
             ink[1],
@@ -371,11 +372,18 @@ mod tests {
     #[test]
     fn the_inked_mark_is_all_ink_with_its_dark_box_gone_and_its_metal_kept() {
         let before = rgba(SILL_MARK);
-        let after = rgba(&inked_mark(SILL_MARK, [20, 21, 22]).expect("the mark inks"));
+        let after = rgba(&inked_mark(SILL_MARK, [20, 21, 22], 1.0).expect("the mark inks"));
+        let softened = rgba(&inked_mark(SILL_MARK, [20, 21, 22], 0.85).expect("the mark inks"));
         assert_eq!(before.len(), after.len());
         let mut dark = 0;
         let mut bright = 0;
-        for (was, now) in before.iter().zip(&after) {
+        for ((was, now), soft) in before.iter().zip(&after).zip(&softened) {
+            assert!(
+                (f32::from(soft[3]) - f32::from(now[3]) * 0.85).abs() <= 1.0,
+                "at 0.85 strength each pixel carries 85 % of the full ink: {} against {}",
+                soft[3],
+                now[3]
+            );
             assert_eq!(&now[..3], &[20, 21, 22], "every pixel is the ink");
             let lightness =
                 (0.2126 * was[0] as f32 + 0.7152 * was[1] as f32 + 0.0722 * was[2] as f32) / 255.0;
@@ -394,7 +402,7 @@ mod tests {
         }
         assert!(dark > 5_000, "{dark} pixels of the box were read");
         assert!(bright > 2_000, "{bright} pixels of the metal were read");
-        assert_eq!(inked_mark(b"not a png", [0, 0, 0]), None);
+        assert_eq!(inked_mark(b"not a png", [0, 0, 0], 1.0), None);
     }
 
     #[test]

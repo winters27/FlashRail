@@ -6359,6 +6359,7 @@
         "ui::subclass::tests::active_and_click_active_are_not",
         "ui::subclass::tests::inactive_is_a_deactivation_whatever_the_high_word",
         "ui::theme::tests::the_dark_theme_keeps_v048s_secondary_text_and_match_colour",
+        "ui::theme::tests::the_footers_words_sit_a_step_under_the_headings_on_both_themes",
         "ui::theme::tests::the_light_themes_secondary_text_and_matches_read_on_a_row_and_a_selected_row",
         "ui::tray_menu::tests::a_point_survives_the_message",
         "ui::tray_menu::tests::open_summons_and_quit_quits"

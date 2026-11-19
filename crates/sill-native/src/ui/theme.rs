@@ -12,7 +12,8 @@
 //! they draw frost's. The changes from v0.4.8: the field's prompt, raised to
 //! about 4.5:1 against the window's surface on both themes; and on the light
 //! theme, the secondary text raised to at least 4.5:1 and the matched letters
-//! drawn in the accent's deepest step, at least 3:1 on a row and a selected row.
+//! drawn in the accent's deepest step, at least 3:1 on a row and a selected row; and on both,
+//! the footer's words a step under a heading's ink.
 
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::{hsla, App, Hsla};
@@ -42,6 +43,12 @@ pub fn text_secondary(light: bool) -> Hsla {
 /// The muted text a lead glyph, a heading, a row's source and its kind are drawn in.
 pub fn text_muted(light: bool) -> Hsla {
     ink(light, if light { 0.62 } else { 0.5 })
+}
+
+/// The footer's words ("Open", "Actions"): a step under a heading's ink, so the footer reads
+/// as quieter than the list it serves.
+pub fn text_footer(light: bool) -> Hsla {
+    ink(light, if light { 0.54 } else { 0.42 })
 }
 
 /// The letters of a title the query matched: the accent, and on the light theme its deepest
@@ -128,6 +135,7 @@ pub fn row_colours(theme: sill_core::preferences::Theme) -> RowColours {
         selected: accent(light, 0.16),
         matched: matched(light),
         meta: text_muted(light),
+        footer: text_footer(light),
         tile: tile_fill(light),
         tile_text: text_secondary(light),
         hover: ink(light, 0.04),
@@ -282,5 +290,24 @@ mod tests {
         assert_eq!(colours.meta, ink(false, 0.5));
         assert_eq!(colours.tile_text, ink(false, 0.62));
         assert_eq!(colours.matched, accent(false, 1.0));
+    }
+
+    #[test]
+    fn the_footers_words_sit_a_step_under_the_headings_on_both_themes() {
+        for (theme, heading, footer) in [(Theme::Frost, 0.5, 0.42), (Theme::FrostLight, 0.62, 0.54)]
+        {
+            let colours = row_colours(theme);
+            let light = theme == Theme::FrostLight;
+            assert_eq!(
+                colours.lead,
+                ink(light, heading),
+                "{theme:?}: a heading's ink"
+            );
+            assert_eq!(
+                colours.footer,
+                ink(light, footer),
+                "{theme:?}: the footer's words"
+            );
+        }
     }
 }
