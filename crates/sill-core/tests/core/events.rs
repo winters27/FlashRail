@@ -272,3 +272,64 @@ fn every_payload_keeps_its_json() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// Each golden has the shape v0.4.8 sent: its kind, and for an object its
+/// keys, read from v0.4.8's own source into `fixtures/v048_event_keys.json`
+/// rather than from the code that wrote the goldens.
+#[test]
+fn every_golden_has_the_shape_v048_sent() {
+    use serde_json::Value;
+
+    let goldens = workspace("crates/sill-core/tests/core/fixtures/events");
+    let shapes: Value = serde_json::from_str(
+        &std::fs::read_to_string(workspace("crates/sill-core/tests/core/fixtures/v048_event_keys.json"))
+            .expect("v0.4.8's shapes"),
+    )
+    .expect("v0.4.8's shapes are JSON");
+    let keys = |value: &Value| -> BTreeSet<String> {
+        value.as_object().map(|map| map.keys().cloned().collect()).unwrap_or_default()
+    };
+    let strings = |value: &Value| -> BTreeSet<String> {
+        value
+            .as_array()
+            .map(|list| list.iter().filter_map(Value::as_str).map(str::to_string).collect())
+            .unwrap_or_default()
+    };
+    let mut wrong = Vec::new();
+    for one in every_event() {
+        let Some(shape) = shapes["events"].get(one.ty) else {
+            wrong.push(format!("{} has no v0.4.8 shape recorded", one.ty));
+            continue;
+        };
+        let text = std::fs::read_to_string(goldens.join(format!("{}.json", one.ty))).expect("its golden");
+        let golden: Value = serde_json::from_str(&text).expect("a golden is JSON");
+        let kind = shape["kind"].as_str().unwrap_or_default();
+        let fits = match kind {
+            "null" => golden.is_null(),
+            "string" => golden.is_string(),
+            "number" => golden.is_number(),
+            "array" => golden.as_array().is_some_and(|items| {
+                let want = strings(&shape["items"]);
+                want.is_empty() || items.iter().all(|item| keys(item) == want)
+            }),
+            "object" => {
+                let (all, optional) = (strings(&shape["keys"]), strings(&shape["optional"]));
+                let have = keys(&golden);
+                have.is_subset(&all) && all.difference(&optional).all(|key| have.contains(key))
+            }
+            "tagged" => {
+                let tag = shape["tag"].as_str().unwrap_or_default();
+                golden[tag].as_str().is_some_and(|variant| {
+                    let mut want = strings(&shape["variants"][variant]);
+                    want.insert(tag.to_string());
+                    shape["variants"].get(variant).is_some() && keys(&golden) == want
+                })
+            }
+            _ => false,
+        };
+        if !fits {
+            wrong.push(format!("{}'s golden {golden} is not the {kind} v0.4.8 sent ({shape})", one.ty));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

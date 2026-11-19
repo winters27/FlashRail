@@ -1,0 +1,29 @@
+{
+  "about": "The top-level JSON of each event's payload as v0.4.8 (5b7f6fa) serialized it, read from src-tauri/src at that commit, not from the code under test. Optional keys were skipped when empty.",
+  "events": {
+    "AiAsking": { "kind": "object", "keys": ["id", "title", "subject", "touches", "instead", "lasting"], "optional": ["instead", "lasting"], "from": "src-tauri/src/ai/approval.rs:34 Asking" },
+    "AiSaid": { "kind": "string", "from": "src-tauri/src/ai/chat.rs:208 Told::Text" },
+    "AiThinking": { "kind": "string", "from": "src-tauri/src/ai/chat.rs:208 Told::Thinking" },
+    "AiUsing": { "kind": "object", "keys": ["id", "tool", "subject"], "from": "src-tauri/src/ai/chat.rs:44 Step" },
+    "AiUsed": { "kind": "object", "keys": ["id", "ok"], "from": "src-tauri/src/ai/chat.rs:55 Used" },
+    "AiDone": { "kind": "object", "keys": ["model", "usage", "durationMs", "generatingMs", "cost", "spent"], "from": "src-tauri/src/ai/chat.rs:66 Finished" },
+    "AiFailed": { "kind": "string", "from": "src-tauri/src/ai/chat.rs:1046" },
+    "ClipboardChanged": { "kind": "null", "from": "src-tauri/src/clipboard/monitor.rs:100" },
+    "ClipboardSkipped": { "kind": "object", "keys": ["what", "length"], "from": "src-tauri/src/clipboard/monitor.rs:567 Skipped" },
+    "ExtensionUpdatesChanged": { "kind": "object", "keys": ["behind", "doing", "asking", "failed", "checkedAt"], "from": "src-tauri/src/store/updates.rs:365 Standing" },
+    "PreferencesChanged": { "kind": "object", "keys": ["general", "dictation", "tts", "widgets", "hotkey", "clipboard", "snippets", "taps", "ai", "appearance", "sources", "files", "browsers", "store", "webSearch", "screenshot", "scripts", "hyper", "bindings", "aliases", "navigation", "actionKeys", "emoji", "privacy", "mcp", "layouts"], "from": "src-tauri/src/preferences.rs:1184 Preferences" },
+    "ScriptDone": { "kind": "object", "keys": ["job", "title", "stdout", "stderr", "code", "ended", "truncated", "tookMs"], "from": "src-tauri/src/commands/scripts.rs:79 Finished" },
+    "VoiceDownload": { "kind": "object", "keys": ["fraction", "stage"], "from": "src-tauri/src/commands/system.rs:1241 json!" },
+    "StoreInstall": { "kind": "tagged", "tag": "stage", "variants": { "fetching": ["done", "total"], "dependencies": ["said"], "building": ["command", "done", "total"], "bundling": ["said"] }, "from": "src-tauri/src/extension_install.rs:851 Progress" },
+    "DictationStatus": { "kind": "string", "from": "src-tauri/src/dictation/panel.rs:37 PanelStatus" },
+    "DictationBands": { "kind": "array", "from": "src-tauri/src/dictation/panel.rs:199" },
+    "DictationHidden": { "kind": "null", "from": "src-tauri/src/dictation/panel.rs:209" },
+    "DictationMessage": { "kind": "string", "from": "src-tauri/src/dictation/service.rs:414" },
+    "DictationRecorded": { "kind": "object", "keys": ["at", "text", "words", "spokenMs", "transcribeMs", "provider", "model", "app"], "from": "src-tauri/src/dictation/history.rs:40 Entry" },
+    "DictationSetup": { "kind": "tagged", "tag": "stage", "variants": { "engineDownload": ["bytesDownloaded", "totalBytes"], "model": ["bytesDownloaded", "totalBytes"], "failed": ["error"], "engine": [], "verifying": [], "starting": [], "ready": [] }, "from": "src-tauri/src/dictation/models.rs SetupProgress" },
+    "RegistryUpdated": { "kind": "number", "from": "src-tauri/src/lib.rs:271" },
+    "ExtensionUi": { "kind": "tagged", "tag": "kind", "variants": { "render": ["session", "ops"], "showToast": ["session", "id", "title", "message", "style", "actions"], "updateToast": ["session", "id", "title", "message", "style", "actions"], "hideToast": ["session", "id"], "showHud": ["session", "text"], "setSearchText": ["session", "text"], "navigation": ["session", "depth", "pop"], "popToRoot": ["session"], "closeMainWindow": ["session"], "crashed": ["session", "reason"], "closed": ["session", "reason"] }, "from": "src-tauri/src/exthost/api.rs:26 UiEvent" },
+    "StatusChanged": { "kind": "array", "items": ["id", "message", "section"], "from": "src-tauri/src/status.rs:40 Trouble" },
+    "UpdateChanged": { "kind": "tagged", "tag": "kind", "variants": { "available": ["version", "notes"], "downloading": ["version", "percent"], "ready": ["version"], "failed": ["why"], "unknown": [], "upToDate": [] }, "from": "src-tauri/src/update.rs:60 Progress" }
+  }
+}
