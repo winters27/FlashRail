@@ -53,6 +53,10 @@ in_child!(
 
 /// Every case: its name as `--list` prints it, and its body, which panics to fail.
 const CASES: &[(&str, fn())] = &[
+    (
+        "front::another_process_taking_the_foreground_is_waited_out_or_named",
+        front::another_process_taking_the_foreground_is_waited_out_or_named,
+    ),
     ("launcher::summon_type_dismiss", summon_type_dismiss),
     (
         "launcher::toggles_sent_before_the_drain",
@@ -181,6 +185,10 @@ fn main() {
                 "no child case {case}"
             );
             launcher::child(case);
+            return;
+        }
+        if flag == "--thief" {
+            front::thief(case);
             return;
         }
     }

@@ -5,15 +5,34 @@
 //! it: its grant fails with error 5. So the case first puts a window of its own in front, with
 //! the same thread-input attach the launcher's summon uses, checks that it is in front, and only
 //! then grants the right to the one process it names. Either step refused fails the case.
+//!
+//! Another program on the desktop can take the foreground in the middle of a case (a
+//! notification, an installer, a window the person opens). [`bring`] tells that apart from
+//! Windows refusing: it names whoever holds the foreground, waits until the session is quiet
+//! (no input, and the foreground left where it is), takes it back, and fails naming that window
+//! only when it keeps the foreground for the whole bound.
 
-use windows::core::w;
-use windows::Win32::Foundation::{GetLastError, HWND, LPARAM, LRESULT, WPARAM};
+use std::time::{Duration, Instant};
+
+use windows::core::{w, PCWSTR};
+use windows::Win32::Foundation::{CloseHandle, GetLastError, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::{
+    OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    GetForegroundWindow, PeekMessageW, RegisterClassW, ShowWindow, TranslateMessage, MSG,
-    PM_REMOVE, SW_SHOW, WINDOW_EX_STYLE, WNDCLASSW, WS_OVERLAPPEDWINDOW,
+    GetClassNameW, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId, PeekMessageW,
+    RegisterClassW, ShowWindow, TranslateMessage, MSG, PM_REMOVE, SW_SHOW, WINDOW_EX_STYLE,
+    WNDCLASSW, WS_OVERLAPPEDWINDOW,
 };
+
+/// How long a case waits for its own window to be in front, quiet waits included.
+pub const BOUND: Duration = Duration::from_secs(30);
+
+/// How long a window stays in front before it counts as there: a program that takes the
+/// foreground back at once has not let it go.
+const HELD: Duration = Duration::from_millis(200);
 
 /// A window of this process in front, for as long as it lives.
 pub struct Front {
@@ -23,63 +42,32 @@ pub struct Front {
 impl Front {
     /// Puts a window of this process in front, and fails when Windows keeps it behind.
     pub fn take() -> Front {
-        unsafe extern "system" fn procedure(
-            hwnd: HWND,
-            message: u32,
-            wparam: WPARAM,
-            lparam: LPARAM,
-        ) -> LRESULT {
-            // SAFETY: the arguments Windows handed in, unchanged.
-            unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
-        }
-        // SAFETY: plain Win32 calls with values owned by this frame.
-        let hwnd = unsafe {
-            let instance = GetModuleHandleW(None).expect("the module");
-            let class = w!("SillRealWindowFront");
-            // A second registration in one process fails; the class is already there.
-            RegisterClassW(&WNDCLASSW {
-                lpfnWndProc: Some(procedure),
-                hInstance: instance.into(),
-                lpszClassName: class,
-                ..Default::default()
-            });
-            let hwnd = CreateWindowExW(
-                WINDOW_EX_STYLE(0),
-                class,
+        let front = Front {
+            hwnd: plain_window(
+                w!("SillRealWindowFront"),
                 w!("Sill real-window: the case's own window"),
-                WS_OVERLAPPEDWINDOW,
                 60,
-                60,
-                320,
-                200,
-                None,
-                None,
-                Some(instance.into()),
-                None,
-            )
-            .expect("the case's window");
-            let _ = ShowWindow(hwnd, SW_SHOW);
-            hwnd
+            ),
         };
-        let front = Front { hwnd };
-        sill_core::summon::force_foreground(hwnd);
-        let started = std::time::Instant::now();
-        // SAFETY: a read of the foreground window.
-        while unsafe { GetForegroundWindow() } != hwnd {
-            assert!(
-                started.elapsed() < std::time::Duration::from_secs(5),
-                "Windows kept the case's own window behind, so the case cannot hand the foreground on"
-            );
-            pump();
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+        front.retake(BOUND).unwrap_or_else(|why| panic!("{why}"));
+        front
+    }
+
+    /// Puts this window in front again, as [`bring`] does, and readies the grant.
+    pub fn retake(&self, bound: Duration) -> Result<Vec<Holder>, String> {
+        let waited = bring(self.hwnd.0 as isize, bound, &mut pump)?;
         // In front is not enough to grant: Windows lets the process that had the last input do
         // that (this machine's foreground lock never times out). F24, which no keyboard has and
         // nothing binds, pressed into this window and handled. Measured: left out, the grant is
         // refused with error 5, unless the person happens to be typing into this window.
         press_f24();
         pump();
-        front
+        Ok(waited)
+    }
+
+    /// This window's handle.
+    pub fn hwnd(&self) -> isize {
+        self.hwnd.0 as isize
     }
 
     /// Lets process `pid`, and no other, take the foreground; fails when Windows refuses.
@@ -88,7 +76,7 @@ impl Front {
     /// incorrect" (error 87), measured on a child granted straight after its start; that one
     /// answer is waited out, for at most 5 s. Any other refusal fails at once.
     pub fn grant(&self, pid: u32) {
-        let started = std::time::Instant::now();
+        let started = Instant::now();
         loop {
             // SAFETY: names a process and grants it a right.
             let Err(e) = (unsafe { AllowSetForegroundWindow(pid) }) else {
@@ -96,13 +84,13 @@ impl Front {
             };
             // SAFETY: reads this thread's last error.
             let code = unsafe { GetLastError() }.0;
-            if code != 87 || started.elapsed() > std::time::Duration::from_secs(5) {
+            if code != 87 || started.elapsed() > Duration::from_secs(5) {
                 panic!(
                     "Windows refused to let process {pid} take the foreground: {e} (error {code})"
                 );
             }
             pump();
-            std::thread::sleep(std::time::Duration::from_millis(5));
+            std::thread::sleep(Duration::from_millis(5));
         }
     }
 }
@@ -111,6 +99,244 @@ impl Drop for Front {
     fn drop(&mut self) {
         // SAFETY: destroys the window this value made, on its own thread.
         let _ = unsafe { DestroyWindow(self.hwnd) };
+    }
+}
+
+/// The window in front and who it belongs to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Holder {
+    pub hwnd: isize,
+    pub pid: u32,
+    pub title: String,
+    pub class: String,
+    pub exe: String,
+}
+
+impl std::fmt::Display for Holder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{:?} (class {}, {} pid {}, window {:#x})",
+            self.title, self.class, self.exe, self.pid, self.hwnd
+        )
+    }
+}
+
+/// Whoever holds the foreground now. No window in front reads as handle 0 and pid 0.
+pub fn holder() -> Holder {
+    // SAFETY: reads of a window's owner, text and class into buffers this frame owns, and of a
+    // process's image name through a handle closed before returning.
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        let mut text = [0u16; 256];
+        let n = GetWindowTextW(hwnd, &mut text).max(0) as usize;
+        let title = String::from_utf16_lossy(&text[..n]);
+        let n = GetClassNameW(hwnd, &mut text).max(0) as usize;
+        let class = String::from_utf16_lossy(&text[..n]);
+        let mut exe = String::from("an unreadable program");
+        if let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+            let mut path = [0u16; 1024];
+            let mut len = path.len() as u32;
+            if QueryFullProcessImageNameW(
+                process,
+                PROCESS_NAME_WIN32,
+                windows::core::PWSTR(path.as_mut_ptr()),
+                &mut len,
+            )
+            .is_ok()
+            {
+                let full = String::from_utf16_lossy(&path[..len as usize]);
+                exe = full.rsplit('\\').next().unwrap_or(&full).to_string();
+            }
+            let _ = CloseHandle(process);
+        }
+        Holder {
+            hwnd: hwnd.0 as isize,
+            pid,
+            title,
+            class,
+            exe,
+        }
+    }
+}
+
+/// Puts `window`, one of this process's, in front and keeps it there for [`HELD`].
+///
+/// When another process holds the foreground instead, it is named, the session is waited out
+/// until quiet (no keyboard or mouse input for 1.5 s, and the foreground unchanged for 1 s),
+/// and the foreground is taken again. Answers the other programs' windows that were waited
+/// out, in the order they took it; fails naming the window in front when `bound` passes
+/// without `window` holding the foreground. `wait` runs between checks (a pump for a thread
+/// whose windows must answer, nothing on GPUI's thread).
+pub fn bring(
+    window: isize,
+    bound: Duration,
+    wait: &mut dyn FnMut(),
+) -> Result<Vec<Holder>, String> {
+    let started = Instant::now();
+    let mut waited: Vec<Holder> = Vec::new();
+    loop {
+        sill_core::summon::force_foreground(HWND(window as *mut core::ffi::c_void));
+        if holds(window, wait) {
+            return Ok(waited);
+        }
+        let other = holder();
+        let ours = other.pid == std::process::id();
+        if !ours && !waited.iter().any(|seen| seen.hwnd == other.hwnd) {
+            println!("real_window: {other} took the foreground; waiting until it is quiet");
+            waited.push(other.clone());
+        }
+        if started.elapsed() > bound {
+            return Err(format!(
+                "Windows kept the case's own window behind for {} s: {other} is in front{}",
+                bound.as_secs(),
+                if ours {
+                    " (a window of this process)"
+                } else {
+                    ", and kept the foreground through every quiet wait"
+                }
+            ));
+        }
+        if !ours {
+            quiet(started + bound, wait);
+        }
+    }
+}
+
+/// Whether `window` comes to the front within 1 s and stays there for [`HELD`].
+fn holds(window: isize, wait: &mut dyn FnMut()) -> bool {
+    let started = Instant::now();
+    let mut since: Option<Instant> = None;
+    while started.elapsed() < Duration::from_secs(1) + HELD {
+        // SAFETY: a read of the foreground window.
+        let front = unsafe { GetForegroundWindow() }.0 as isize;
+        if front == window {
+            let at = *since.get_or_insert_with(Instant::now);
+            if at.elapsed() >= HELD {
+                return true;
+            }
+        } else if since.is_some() {
+            return false;
+        }
+        wait();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    false
+}
+
+/// Waits, until `deadline` at most, for no input for 1.5 s and the same window in front for 1 s.
+fn quiet(deadline: Instant, wait: &mut dyn FnMut()) {
+    // SAFETY: a read of the foreground window.
+    let read = || unsafe { GetForegroundWindow() }.0 as isize;
+    let (mut front, mut since) = (read(), Instant::now());
+    while Instant::now() < deadline {
+        let now = read();
+        if now != front {
+            (front, since) = (now, Instant::now());
+        }
+        if since.elapsed() >= Duration::from_secs(1) && idle_ms() >= 1_500 {
+            return;
+        }
+        wait();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Waits until the session has had no keyboard or mouse input for 1.5 s, for at most 120 s.
+pub fn until_still() {
+    let started = Instant::now();
+    while idle_ms() < 1_500 {
+        assert!(
+            started.elapsed() < Duration::from_secs(120),
+            "the person kept using the keyboard or mouse for 120 s, and a summon would take it"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Milliseconds since the session's last keyboard or mouse input.
+fn idle_ms() -> u32 {
+    // SAFETY: takes nothing and returns the milliseconds since the system started.
+    let now = unsafe { windows::Win32::System::SystemInformation::GetTickCount() };
+    now.wrapping_sub(last_input())
+}
+
+/// When the session last had input from a keyboard or mouse, in Windows' ticks.
+pub fn last_input() -> u32 {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+    let mut info = LASTINPUTINFO {
+        cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+        dwTime: 0,
+    };
+    // SAFETY: a read into a local sized as the call requires.
+    let _ = unsafe { GetLastInputInfo(&mut info) };
+    info.dwTime
+}
+
+/// A plain top-level window of this process, shown, `offset` pixels from the screen's corner.
+pub fn plain_window(class: PCWSTR, title: PCWSTR, offset: i32) -> HWND {
+    unsafe extern "system" fn procedure(
+        hwnd: HWND,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        // SAFETY: the arguments Windows handed in, unchanged.
+        unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+    }
+    // SAFETY: plain Win32 calls with values owned by this frame.
+    unsafe {
+        let instance = GetModuleHandleW(None).expect("the module");
+        // A second registration in one process fails; the class is already there.
+        RegisterClassW(&WNDCLASSW {
+            lpfnWndProc: Some(procedure),
+            hInstance: instance.into(),
+            lpszClassName: class,
+            ..Default::default()
+        });
+        let hwnd = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            class,
+            title,
+            WS_OVERLAPPEDWINDOW,
+            offset,
+            offset,
+            320,
+            200,
+            None,
+            None,
+            Some(instance.into()),
+            None,
+        )
+        .expect("a window of the case's own");
+        let _ = ShowWindow(hwnd, SW_SHOW);
+        hwnd
+    }
+}
+
+/// The title a planted thief's window carries.
+pub const THIEF_TITLE: &str = "Sill real-window: a planted foreground thief";
+
+/// Runs as a planted thief (`--thief a-while` or `--thief relentless`): a window of its own put
+/// in front with the grant its parent gave and taken back every 30 ms, for 2.5 s and then left
+/// alone, or for as long as it lives. Ends after 60 s if nobody ends it first.
+pub fn thief(mode: &str) {
+    let busy = match mode {
+        "a-while" => Duration::from_millis(2_500),
+        "relentless" => Duration::from_secs(60),
+        other => panic!("no thief mode {other}"),
+    };
+    let title = windows::core::HSTRING::from(THIEF_TITLE);
+    let window = plain_window(w!("SillRealWindowThief"), PCWSTR(title.as_ptr()), 140);
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(60) {
+        if started.elapsed() < busy {
+            sill_core::summon::force_foreground(window);
+        }
+        pump();
+        std::thread::sleep(Duration::from_millis(30));
     }
 }
 
@@ -149,4 +375,63 @@ pub fn pump() {
             DispatchMessageW(&msg);
         }
     }
+}
+
+/// A planted thief: another process keeps taking the foreground from the case's window for a
+/// while and then leaves it, and the case takes it back once it is quiet, naming the thief; a
+/// thief that never stops fails the bound with the thief's window named.
+pub fn another_process_taking_the_foreground_is_waited_out_or_named() {
+    let front = Front::take();
+    let exe = std::env::current_exe().expect("the test's own path");
+    let start = |mode: &str| {
+        let mut spec = sill_core::helper::Spec::person(exe.as_os_str());
+        spec.arg("--thief").arg(mode);
+        let child = sill_core::helper::spawn_person(&spec).expect("the thief starts");
+        front.grant(child.id());
+        child
+    };
+    let until_taken = |pid: u32| {
+        let started = Instant::now();
+        while holder().pid != pid {
+            assert!(
+                started.elapsed() < Duration::from_secs(10),
+                "the planted thief never took the foreground: {} is in front",
+                holder()
+            );
+            pump();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let mut busy = start("a-while");
+    until_taken(busy.id());
+    let waited = front.retake(BOUND);
+    let _ = busy.kill();
+    let _ = busy.wait();
+    let waited = waited.unwrap_or_else(|why| panic!("a thief that stopped won: {why}"));
+    assert!(
+        waited
+            .iter()
+            .any(|h| h.pid == busy.id() && h.title == THIEF_TITLE),
+        "the thief was not named as waited out: {waited:?}"
+    );
+    // SAFETY: a read of the foreground window.
+    assert_eq!(
+        unsafe { GetForegroundWindow() }.0 as isize,
+        front.hwnd(),
+        "the case's window is not back in front"
+    );
+
+    let mut relentless = start("relentless");
+    until_taken(relentless.id());
+    let lost = front.retake(Duration::from_secs(4));
+    let _ = relentless.kill();
+    let _ = relentless.wait();
+    let why = lost.expect_err("a thief that keeps taking the foreground was beaten");
+    assert!(
+        why.contains(THIEF_TITLE) && why.contains(&relentless.id().to_string()),
+        "the failure does not name the thief's window and process: {why}"
+    );
+    front
+        .retake(BOUND)
+        .unwrap_or_else(|why| panic!("the foreground did not come back after the thief: {why}"));
 }

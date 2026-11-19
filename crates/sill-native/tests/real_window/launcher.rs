@@ -804,17 +804,11 @@ fn press(raw: isize, vk: u16) {
     }
 }
 
-/// Puts `window`, one of this process's, in front, and fails when Windows keeps it behind.
+/// Puts `window`, one of this process's, in front, waiting out another program that takes the
+/// foreground meanwhile, and fails naming the window that kept it.
 fn in_front(window: isize) {
-    sill_core::summon::force_foreground(hwnd(window));
-    let started = Instant::now();
-    while foreground() != window {
-        assert!(
-            started.elapsed() < Duration::from_secs(5),
-            "Windows kept the case's own window behind: {:#x} is in front",
-            foreground()
-        );
-        std::thread::sleep(Duration::from_millis(5));
+    if let Err(why) = crate::front::bring(window, crate::front::BOUND, &mut || {}) {
+        panic!("{why}");
     }
 }
 
@@ -878,34 +872,7 @@ async fn summoned(test: &Case, cx: &mut AsyncApp, painted_before: usize) {
     );
 }
 
-/// Waits until the session has had no keyboard or mouse input for 1.5 s, for at most 120 s.
-fn until_still() {
-    let started = Instant::now();
-    loop {
-        // SAFETY: takes nothing and returns the milliseconds since the system started.
-        let now = unsafe { windows::Win32::System::SystemInformation::GetTickCount() };
-        if now.wrapping_sub(last_input()) >= 1_500 {
-            return;
-        }
-        assert!(
-            started.elapsed() < Duration::from_secs(120),
-            "the person kept using the keyboard or mouse for 120 s, and a summon would take it"
-        );
-        std::thread::sleep(Duration::from_millis(100));
-    }
-}
-
-/// When the session last had input from a keyboard or mouse, in Windows' ticks.
-fn last_input() -> u32 {
-    use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
-    let mut info = LASTINPUTINFO {
-        cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
-        dwTime: 0,
-    };
-    // SAFETY: a read into a local sized as the call requires.
-    let _ = unsafe { GetLastInputInfo(&mut info) };
-    info.dwTime
-}
+use crate::front::{last_input, until_still};
 
 /// Put away: hidden, and the field has let go of the keyboard, so its caret
 /// does not blink while nobody sees it.
