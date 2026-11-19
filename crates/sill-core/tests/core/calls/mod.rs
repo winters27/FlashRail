@@ -24,6 +24,7 @@ pub mod host;
 pub mod host_bridge;
 pub mod hotkey_host;
 pub mod load_registry;
+pub mod outside;
 pub mod privacy;
 pub mod quicklinks;
 pub mod reach;
@@ -127,36 +128,66 @@ fn report_summon_trouble() {
     use sill_core::hotkeys::Target;
     use sill_core::presenter::Window;
 
-    let temp = crate::support::data_dir();
-    let built = crate::support::core_in(temp.path());
-    // The report also queues the tray's tooltip; only the windows opened count here.
-    let opened = || -> Vec<Call> {
-        built
+    // A data folder with no settings file is a first run; one with a file is not.
+    let refused = |first: bool| {
+        let temp = crate::support::data_dir();
+        if !first {
+            std::fs::write(temp.path().join("preferences.json"), "{}").expect("a settings file");
+        }
+        let built = crate::support::core_in(temp.path());
+        assert_eq!(built.core.first_run.owed(), first);
+        sill_core::report_summon_trouble(built.core, "Alt+Space");
+        assert!(built.shell.calls().is_empty(), "a key that was never refused reported something");
+
+        built.platform.refuse("Alt+Space");
+        sill_core::hotkey_host::register(built.core, "Alt+Space", Target::Summon);
+        built.shell.run_pending();
+        built.shell.clear();
+
+        sill_core::report_summon_trouble(built.core, "Alt+Space");
+        assert!(
+            built.core.status.all().iter().any(|one| one.id == "summon-hotkey"),
+            "the refused summon key raised no trouble"
+        );
+        // The report also queues the tray's tooltip; only the windows opened count here.
+        let opened: Vec<Call> = built
             .shell
             .calls()
             .into_iter()
             .filter(|call| matches!(call, Call::Open(..)))
-            .collect()
+            .collect();
+        (temp, opened)
     };
 
-    sill_core::report_summon_trouble(built.core, "Alt+Space", false);
-    assert!(built.shell.calls().is_empty(), "a key that was never refused reported something");
+    let (_first, opened) = refused(true);
+    assert!(opened.is_empty(), "a first run opened settings over the welcome");
 
-    built.platform.refuse("Alt+Space");
-    sill_core::hotkey_host::register(built.core, "Alt+Space", Target::Summon);
-    built.shell.run_pending();
-    built.shell.clear();
-
-    sill_core::report_summon_trouble(built.core, "Alt+Space", true);
-    assert!(
-        built.core.status.all().iter().any(|one| one.id == "summon-hotkey"),
-        "the refused summon key raised no trouble"
-    );
-    assert!(opened().is_empty(), "a first run opened settings over the welcome");
-
-    sill_core::report_summon_trouble(built.core, "Alt+Space", false);
+    let (_later, opened) = refused(false);
     assert_eq!(
-        opened(),
+        opened,
         vec![Call::Open(Window::Settings, "settings?section=general".to_string())]
     );
+}
+
+/// The crate root's `FirstRun`, as the core holds it: a folder with no settings file owes a
+/// welcome, answerable once the summon key's registration has run, and handed over once.
+#[test]
+fn first_run() {
+    let temp = crate::support::data_dir();
+    let built = crate::support::core_in(temp.path());
+    let first = &built.core.first_run;
+    assert!(first.owed());
+    assert!(!first.answerable(), "nothing has asked Windows for the summon key yet");
+    assert!(!first.take());
+
+    sill_core::hotkey_host::start(built.core);
+    assert!(!first.answerable(), "queued behind the registration, not before it");
+    built.shell.run_pending();
+    assert!(first.answerable());
+    assert!(first.take(), "the welcome is handed over");
+    assert!(!first.take(), "and only once");
+
+    let set_up = crate::support::data_dir();
+    std::fs::write(set_up.path().join("preferences.json"), "{}").expect("a settings file");
+    assert!(!crate::support::core_in(set_up.path()).core.first_run.owed());
 }

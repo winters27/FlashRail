@@ -78,6 +78,8 @@ pub struct Core {
     pub store: crate::store::StoreState,
     /// The notes, read from the data folder when first asked.
     pub notes: crate::notes::Notes,
+    /// Whether this is the first run here, and whether the summon key has been asked for yet.
+    pub first_run: crate::FirstRun,
     /// The file index of the folders the preferences name, and where it is cached.
     pub catalog: crate::state::CatalogState,
     /// The watcher that keeps the file index current, while there are folders to watch.
@@ -174,6 +176,9 @@ impl Core {
         shell: Arc<dyn Shell>,
         platform: Arc<dyn Platform>,
     ) -> std::io::Result<&'static Core> {
+        // Asked before the file is read: reading puts an unreadable file aside
+        // and can leave one behind it, so this is the last clean answer.
+        let first_run = crate::FirstRun::of(config.paths.data_dir());
         let prefs = crate::state::PrefsState::read(config.paths.data_dir());
         let clipboard_history = crate::clipboard::monitor::Clipboard::open(config.paths.data_dir());
         if let (Some(history), Ok(read)) = (&clipboard_history, prefs.inner.try_lock()) {
@@ -238,6 +243,7 @@ impl Core {
             chat,
             store: crate::store::StoreState::default(),
             notes: crate::notes::Notes::default(),
+            first_run,
             catalog: crate::state::CatalogState {
                 cache: Arc::new(Some(file_index)),
                 ..Default::default()

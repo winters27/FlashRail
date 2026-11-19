@@ -902,8 +902,24 @@ impl FirstRun {
         }
     }
 
+    /// The answer for a data folder: first when it holds no settings file.
+    ///
+    /// `SILL_FIRST_RUN` forces it, which is how the welcome is looked at again
+    /// without throwing away somebody's settings to do it. It does not make the
+    /// file absent, so nothing is written and nothing is lost. Said out loud,
+    /// because a welcome on a machine set up for months is alarming without a
+    /// line saying it was asked for.
+    pub(crate) fn of(data_dir: &std::path::Path) -> Self {
+        let fresh = !preferences::path(data_dir).exists();
+        let forced = std::env::var_os("SILL_FIRST_RUN").is_some();
+        if forced && !fresh {
+            println!("[sill] SILL_FIRST_RUN set: showing the welcome without writing anything");
+        }
+        Self::new(fresh || forced, fresh)
+    }
+
     /// Says the summon key has been offered to Windows and answered.
-    fn key_was_asked_for(&self) {
+    pub(crate) fn key_was_asked_for(&self) {
         self.asked.store(true, std::sync::atomic::Ordering::Release);
     }
 
@@ -911,7 +927,7 @@ impl FirstRun {
     ///
     /// For the startup path, which decides what else to do about a refused key
     /// but is not the thing that hands the welcome over.
-    fn owed(&self) -> bool {
+    pub fn owed(&self) -> bool {
         self.owed.load(std::sync::atomic::Ordering::Acquire)
     }
 
@@ -924,7 +940,7 @@ impl FirstRun {
     /// Taken rather than read, so the welcome is handed over once. The window
     /// asks on mount and on the event, and only one of those two should put a
     /// welcome on screen.
-    pub(crate) fn take(&self) -> bool {
+    pub fn take(&self) -> bool {
         use std::sync::atomic::Ordering;
 
         self.asked.load(Ordering::Acquire) && self.owed.swap(false, Ordering::AcqRel)
@@ -932,7 +948,7 @@ impl FirstRun {
 
     /// Whether the registration outcome is known, which is what makes the
     /// welcome answerable at all.
-    pub(crate) fn answerable(&self) -> bool {
+    pub fn answerable(&self) -> bool {
         self.asked.load(std::sync::atomic::Ordering::Acquire)
     }
 }
@@ -965,8 +981,10 @@ const SUMMON_SECTION: &str = "general";
 /// rule and a test says so.
 ///
 /// What Windows answered is recorded when the registration job runs on the UI
-/// thread, so the app calls this as a job queued after `Core::start`.
-pub fn report_summon_trouble(core: &'static core::Core, summon: &str, first_run: bool) {
+/// thread, so the app calls this as a job queued after `Core::start`. Whether
+/// this is a first run is the core's own `first_run`.
+pub fn report_summon_trouble(core: &'static core::Core, summon: &str) {
+    let first_run = core.first_run.owed();
     let taken = core
         .hotkeys
         .conflicts
@@ -1098,27 +1116,7 @@ fn manage_before_windows(app: &tauri::App) {
     // replacing it.
     let prefs_path = preferences::path(&data_dir);
 
-    /*
-     * Whether Sill has run here, asked before the file is read.
-     *
-     * `Preferences::load` puts an unreadable file aside and can leave one
-     * behind it, so this is the last moment the question has a clean answer.
-     *
-     * `SILL_FIRST_RUN` forces it, which is how the welcome is looked at again
-     * without throwing away somebody's settings to do it. It does not make the
-     * file absent, so nothing is written and nothing is lost.
-     */
-    let fresh = !prefs_path.exists();
-    let forced = std::env::var_os("SILL_FIRST_RUN").is_some();
-
-    // Said out loud, like `SILL_NO_AUTOHIDE` below. A welcome appearing on a
-    // machine that has been set up for months is alarming without a line
-    // saying it was asked for.
-    if forced && !fresh {
-        println!("[sill] SILL_FIRST_RUN set: showing the welcome without writing anything");
-    }
-
-    app.manage(FirstRun::new(fresh || forced, fresh));
+    // Whether Sill has run here is the core's `first_run`, asked by `Core::build`.
 
     let prefs = preferences::Preferences::load(&prefs_path);
 

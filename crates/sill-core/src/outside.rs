@@ -41,9 +41,8 @@ anything in the registry and asks on the same terms the model does, because
 anything able to type the command could have run the program itself.
 */
 
-use tauri::{AppHandle, Manager};
-
-use crate::action::{ActionCtx, ActionRegistry, Capability};
+use crate::action::{ActionCtx, Capability};
+use crate::core::Core;
 use crate::reach::{Ask, Trust};
 
 /**
@@ -63,20 +62,18 @@ Answers rather than acting on both, because the caller has a second thing to do
 with the answer: a launch that asked for nothing is somebody who wanted the
 window they already have, and that still has to toggle.
 */
-pub fn arrived(app: &AppHandle, argv: &[String]) -> bool {
+pub fn arrived(core: &'static Core, argv: &[String]) -> bool {
     let Some(asked) = crate::reach::asked_of(argv) else {
         return false;
     };
 
-    let app = app.clone();
-
     // Spawned, because this waits ninety seconds on somebody reading a card
     // and the single instance callback runs on the thread that received the
     // other process's message.
-    tauri::async_runtime::spawn(async move {
+    core.threads.handle().spawn(async move {
         match asked {
-            Ok(ask) => run(&app, ask).await,
-            Err(why) => refuse(&app, why),
+            Ok(ask) => run(core, ask).await,
+            Err(why) => refuse(core, why),
         }
     });
 
@@ -84,47 +81,39 @@ pub fn arrived(app: &AppHandle, argv: &[String]) -> bool {
 }
 
 /// Runs one, once whoever it belongs to has agreed to it.
-async fn run(app: &AppHandle, ask: Ask) {
-    // Copied out before anything awaits. The registry is managed state
-    // borrowed from the app, and holding that borrow across an await is what
-    // stops this compiling; both of these are `'static` and so survive it.
-    let found = {
-        let registry = app.state::<ActionRegistry>();
-        registry
-            .get(&ask.action)
-            .map(|found| (found.title().to_string(), found.capabilities()))
-    };
+pub async fn run(core: &'static Core, ask: Ask) {
+    let registry = &core.actions;
+    let found = registry
+        .get(&ask.action)
+        .map(|found| (found.title().to_string(), found.capabilities()));
 
     let Some((title, capabilities)) = found else {
-        return refuse(app, format!("Sill has no action called {}.", ask.action));
+        return refuse(core, format!("Sill has no action called {}.", ask.action));
     };
 
     if let Err(why) = crate::reach::may_run(ask.trust, &ask.action, capabilities) {
-        return refuse(app, why);
+        return refuse(core, why);
     }
 
     let object = match crate::ai::acting::object_for(&ask.target, ask.kind.as_deref()) {
         Ok(object) => object,
-        Err(why) => return refuse(app, why),
+        Err(why) => return refuse(core, why),
     };
 
-    let accepts = {
-        let registry = app.state::<ActionRegistry>();
-        registry
-            .get(&ask.action)
-            .is_some_and(|found| found.accepts(object.kind))
-    };
+    let accepts = registry
+        .get(&ask.action)
+        .is_some_and(|found| found.accepts(object.kind));
 
     if !accepts {
-        return refuse(app, format!("{title} cannot be done to {}.", object.title));
+        return refuse(core, format!("{title} cannot be done to {}.", object.title));
     }
 
     if asks_first(ask.trust, capabilities) {
-        let pending = app.state::<crate::ai::approval::Pending>();
+        let pending = &core.approval;
         let id = pending.next_id();
 
         crate::ai::approval::raise(
-            crate::core::of(app),
+            core,
             crate::ai::approval::Asking {
                 id: id.clone(),
                 title: title.to_string(),
@@ -154,30 +143,27 @@ async fn run(app: &AppHandle, ask: Ask) {
             }
             crate::ai::approval::Answer::Unanswered => {
                 return refuse(
-                    app,
+                    core,
                     format!("Nobody answered about {title}, so nothing was done."),
                 );
             }
         }
     }
 
-    let ctx = ActionCtx::answering(crate::core::of(app), ask.argument.clone());
+    let ctx = ActionCtx::answering(core, ask.argument.clone());
 
-    let outcome = {
-        let registry = app.state::<ActionRegistry>();
-        let Some(found) = registry.get(&ask.action) else {
-            return refuse(app, format!("Sill has no action called {}.", ask.action));
-        };
-        registry.perform(&ctx, found.as_ref(), &object).await
+    let Some(found) = registry.get(&ask.action) else {
+        return refuse(core, format!("Sill has no action called {}.", ask.action));
     };
+    let outcome = registry.perform(&ctx, found.as_ref(), &object).await;
 
     match outcome {
         Ok(outcome) => {
             crate::say!("[outside] {}", outcome.message);
             // Whatever was last refused is no longer the news.
-            crate::status::resolved(crate::core::of(app), REFUSED);
+            crate::status::resolved(core, REFUSED);
         }
-        Err(why) => refuse(app, why),
+        Err(why) => refuse(core, why),
     }
 }
 
@@ -242,8 +228,8 @@ fn shown(target: &str) -> String {
 }
 
 /// Says why nothing happened, somewhere it can be read afterwards.
-fn refuse(app: &AppHandle, why: impl Into<String>) {
-    crate::status::report(crate::core::of(app), REFUSED, why, None);
+fn refuse(core: &'static Core, why: impl Into<String>) {
+    crate::status::report(core, REFUSED, why, None);
 }
 
 #[cfg(test)]

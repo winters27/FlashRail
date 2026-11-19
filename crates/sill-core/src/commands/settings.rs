@@ -1006,7 +1006,7 @@ pub(crate) async fn welcome(
     prefs: State<'_, crate::state::PrefsState>,
     again: bool,
 ) -> Result<Option<crate::welcome::Welcome>, String> {
-    let first = app.state::<crate::FirstRun>();
+    let first = &crate::core::of(&app).first_run;
 
     if !first.answerable() {
         return Ok(None);
