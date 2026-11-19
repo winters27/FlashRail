@@ -7,6 +7,8 @@
 
 pub mod fonts;
 pub mod launch;
+pub mod shell;
+pub mod ui;
 
 use gpui_kit::{
     div, prelude::*, px, size, App, Bounds, Context, TitlebarOptions, Window,

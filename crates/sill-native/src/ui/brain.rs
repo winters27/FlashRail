@@ -1,0 +1,476 @@
+//! What the launcher asks of the brain, as one trait.
+//!
+//! [`CoreBrain`] answers from the running `Core`. [`FakeBrain`] records every
+//! call and answers from what a test told it, and is ordinary public code so
+//! the crate's integration tests can build the launcher over it. Each method
+//! is one call into the brain: no rule about the launcher's behaviour lives
+//! in either implementation.
+//!
+//! The calls that do brain work answer later, as an [`Answer`]: the work runs
+//! on the brain's own runtime, never on the UI thread, which only awaits it.
+
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use sill_core::core::Core;
+use sill_core::launcher::rows::{after_launch, row, After, Row};
+use sill_core::navigation::Move;
+use sill_core::preferences::{Appearance, SummonOn};
+use sill_core::presenter::{LauncherSize, Look};
+
+/// The trouble raised when the launcher's window could not be made.
+pub const WINDOW_TROUBLE: &str = sill_core::tray::WINDOW_TROUBLE;
+
+/// The trouble raised when a summon could not place the launcher where it belongs.
+pub const PLACEMENT_TROUBLE: &str = "launcher-placement";
+
+/// Brain work the UI thread awaits.
+pub type Answer<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;
+
+/// What the key handler reads from the preferences.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct KeyPrefs {
+    pub navigation: BTreeMap<String, Move>,
+    pub hotkeys: Vec<String>,
+    /// Ctrl and a digit pick a row.
+    pub numeric: bool,
+    /// The rows a screen moves.
+    pub page: usize,
+}
+
+/// The launcher's calls into the brain. Every method is called on the UI thread.
+pub trait Brain: Send + Sync + 'static {
+    /// A summon is about to place and show the launcher.
+    fn showing(&self);
+    /// The launcher is on the screen; `took_focus` says whether it got the keyboard.
+    fn shown(&self, took_focus: bool);
+    /// The first frame with the field focused and its text selected is on the screen.
+    fn painted(&self);
+    /// The launcher is putting itself away: counts the dismissal and runs what
+    /// every dismissal runs. Handing the keyboard back is the caller's, after the hide.
+    fn dismissing(&self);
+    /// The launcher lost the keyboard at dismissal count `stamped`: whether that
+    /// dismisses it. A yes has already counted the dismissal.
+    fn blurred(&self, stamped: u64) -> bool;
+    /// The dismissal count now, stamped when the window loses the keyboard.
+    fn stamp(&self) -> u64;
+    /// Which screen a summon puts the launcher on.
+    fn summon_on(&self) -> SummonOn;
+    /// The launcher's size and look as the preferences set them.
+    fn appearance(&self) -> (LauncherSize, Look);
+    /// The window could not be made: say so, and keep the tray up so the person can quit.
+    fn window_failed(&self, why: &str);
+    /// The window was made: anything said about it not being made is over.
+    fn window_made(&self);
+    /// A summon could not place the launcher, or `None` when the last one could.
+    fn placement(&self, failed: Option<&str>);
+    /// The launcher is ready to be summoned, `since_start` after the process started.
+    fn ready(&self, since_start: Duration);
+    /// Starts the brain's background work, off the UI thread, and returns at once.
+    /// Once; later calls do nothing.
+    fn start(&self);
+    /// Stops the brain, within its bound. Once; later calls return at once.
+    fn shutdown(&self);
+    /// The root search's rows for `query`.
+    fn search(&self, query: String) -> Answer<Result<Vec<Row>, String>>;
+    /// Opens the row `id`, chosen with `query` in the field, and puts the
+    /// launcher away when what opened is finished with it. Answers what the
+    /// launch said it did.
+    fn open(&self, id: String, query: String) -> Answer<Result<String, String>>;
+    /// The navigation chords, the hotkeys and the rest the key handler reads.
+    fn keys(&self) -> Answer<KeyPrefs>;
+    /// Runs Sill's global hotkey `accelerator`, pressed while the launcher had the keyboard.
+    fn press_hotkey(&self, accelerator: String);
+    /// Opens Sill's settings.
+    fn open_settings(&self);
+    /// A launch the supervisor forwarded, `argv` as it was started. One from
+    /// a second launch that asked for nothing brings the launcher up. Returns
+    /// once it has been handed on.
+    fn forwarded(&self, from_a_second_launch: bool, argv: Vec<String>);
+}
+
+/// The size and look a set of appearance preferences gives the launcher.
+pub fn appearance_of(appearance: &Appearance) -> (LauncherSize, Look) {
+    (
+        sill_core::launcher_size(appearance),
+        Look {
+            backdrop: appearance.backdrop,
+            tint_alpha: appearance.tint_alpha,
+            theme: appearance.theme,
+        },
+    )
+}
+
+/// The brain of the running app.
+pub struct CoreBrain(pub &'static Core);
+
+/// What a brain future answers when the brain is stopping and did not run it.
+const STOPPING: &str = "Sill is stopping";
+
+impl Brain for CoreBrain {
+    fn showing(&self) {
+        sill_core::summon::show(self.0);
+    }
+
+    fn shown(&self, took_focus: bool) {
+        sill_core::summon::shown(self.0, took_focus);
+    }
+
+    fn painted(&self) {
+        self.0.timings.summon_painted();
+    }
+
+    fn dismissing(&self) {
+        sill_core::summon::put_away(self.0);
+    }
+
+    fn blurred(&self, stamped: u64) -> bool {
+        sill_core::summon::blurred(self.0, stamped)
+    }
+
+    fn stamp(&self) -> u64 {
+        self.0.launcher.stamp()
+    }
+
+    fn summon_on(&self) -> SummonOn {
+        self.0.placement.get()
+    }
+
+    fn appearance(&self) -> (LauncherSize, Look) {
+        // The UI thread never waits on the preferences: busy, it draws the
+        // defaults until the next save restyles and resizes it. Read once, at
+        // start; every later change arrives as a restyle or a resize.
+        match self.0.prefs.inner.try_lock() {
+            Ok(prefs) => appearance_of(&prefs.appearance),
+            Err(_) => {
+                sill_core::say!(
+                    "the preferences were busy at start; the launcher opens with the default look"
+                );
+                appearance_of(&Appearance::default())
+            }
+        }
+    }
+
+    fn window_failed(&self, why: &str) {
+        // The details are for the log; the person is told what they can act on.
+        sill_core::say!("the launcher's window could not be made: {why}");
+        sill_core::status::report(
+            self.0,
+            WINDOW_TROUBLE,
+            "Sill could not open its launcher. Press the summon key to try again, or quit Sill from its tray icon.",
+            None,
+        );
+        sill_core::tray::apply(self.0, true);
+    }
+
+    fn window_made(&self) {
+        sill_core::status::resolved(self.0, WINDOW_TROUBLE);
+    }
+
+    fn placement(&self, failed: Option<&str>) {
+        match failed {
+            Some(why) => {
+                sill_core::say!("the launcher could not be placed: {why}");
+                sill_core::status::report(
+                    self.0,
+                    PLACEMENT_TROUBLE,
+                    "Sill could not fit its launcher to the screen it opened on, so it may look the wrong size there.",
+                    None,
+                );
+            }
+            None => sill_core::status::resolved(self.0, PLACEMENT_TROUBLE),
+        }
+    }
+
+    fn ready(&self, since_start: Duration) {
+        self.0.timings.ready(since_start);
+    }
+
+    fn start(&self) {
+        // On a thread of the brain's own: whatever the start does, the UI
+        // thread neither runs it nor waits for it.
+        let core = self.0;
+        let started = core
+            .threads
+            .spawn("sill-start", sill_core::threads::Writes::No, move |_| {
+                core.start();
+            });
+        if let Err(err) = started {
+            sill_core::say!("the brain's background work could not be started: {err}");
+        }
+    }
+
+    fn shutdown(&self) {
+        self.0.shutdown();
+        // The icon is the one platform object Windows does not remove for a process that ended.
+        self.0.platform.destroy_tray();
+    }
+
+    fn search(&self, query: String) -> Answer<Result<Vec<Row>, String>> {
+        let core = self.0;
+        let work = core.run(sill_core::commands::search::search_commands(core, query));
+        Box::pin(async move {
+            match work.await {
+                Ok(Some(found)) => found.map(|results| results.iter().map(row).collect()),
+                _ => Err(STOPPING.to_string()),
+            }
+        })
+    }
+
+    fn open(&self, id: String, query: String) -> Answer<Result<String, String>> {
+        let core = self.0;
+        let work = core.run(async move {
+            let launched =
+                sill_core::commands::launch::launch_command(core, id, Some(query)).await?;
+            let after = after_launch(&launched.mode, &launched.session, launched.toggle);
+            if after == After::Dismiss {
+                sill_core::commands::system::dismiss(core);
+            }
+            if after == After::View {
+                sill_core::say!(
+                    "{} opens a view of its own, which is not drawn natively yet",
+                    launched.title
+                );
+            }
+            Ok(launched.message)
+        });
+        Box::pin(async move { work.await.ok().flatten().unwrap_or(Err(STOPPING.to_string())) })
+    }
+
+    fn keys(&self) -> Answer<KeyPrefs> {
+        let core = self.0;
+        let work = core.run(async move {
+            let (numeric, page) = {
+                let prefs = core.prefs.inner.lock().await;
+                (prefs.navigation.numeric, prefs.appearance.visible_rows as usize)
+            };
+            KeyPrefs {
+                navigation: sill_core::commands::settings::navigation_chords(core)
+                    .await
+                    .unwrap_or_default(),
+                hotkeys: sill_core::commands::settings::hotkey_chords(core)
+                    .await
+                    .unwrap_or_default(),
+                numeric,
+                page,
+            }
+        });
+        Box::pin(async move { work.await.ok().flatten().unwrap_or_default() })
+    }
+
+    fn press_hotkey(&self, accelerator: String) {
+        let core = self.0;
+        drop(core.run(async move {
+            if let Err(why) = sill_core::commands::settings::press_hotkey(core, accelerator).await {
+                sill_core::say!("a hotkey pressed in the launcher did not run: {why}");
+            }
+        }));
+    }
+
+    fn open_settings(&self) {
+        let core = self.0;
+        drop(core.run(async move {
+            if let Err(why) = sill_core::commands::settings::open_settings(core, None).await {
+                sill_core::say!("the settings did not open: {why}");
+            }
+        }));
+    }
+
+    fn forwarded(&self, from_a_second_launch: bool, argv: Vec<String>) {
+        let asked = sill_core::outside::arrived(self.0, &argv);
+        if from_a_second_launch && !asked {
+            sill_core::summon::toggle_main(self.0, Instant::now());
+        }
+    }
+}
+
+/// One call [`FakeBrain`] saw.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BrainCall {
+    Showing,
+    Shown(bool),
+    Painted,
+    Dismissing,
+    Blurred(u64),
+    Stamp,
+    SummonOn,
+    Appearance,
+    WindowFailed(String),
+    WindowMade,
+    Placement(Option<String>),
+    Ready,
+    Start,
+    Shutdown,
+    Search(String),
+    Open(String, String),
+    Keys,
+    PressHotkey(String),
+    OpenSettings,
+    Forwarded(bool, Vec<String>),
+}
+
+/// A [`Brain`] that records every call and answers from what it was told.
+pub struct FakeBrain {
+    calls: Mutex<Vec<BrainCall>>,
+    stamp: Mutex<u64>,
+    dismisses: Mutex<bool>,
+    summon_on: Mutex<SummonOn>,
+    appearance: Mutex<Appearance>,
+    rows: Mutex<Vec<Row>>,
+}
+
+impl Default for FakeBrain {
+    fn default() -> Self {
+        FakeBrain {
+            calls: Mutex::new(Vec::new()),
+            stamp: Mutex::new(0),
+            dismisses: Mutex::new(true),
+            summon_on: Mutex::new(SummonOn::Primary),
+            appearance: Mutex::new(Appearance::default()),
+            rows: Mutex::new(Vec::new()),
+        }
+    }
+}
+
+impl FakeBrain {
+    /// Dismisses on blur, summons on the primary screen, default appearance, no rows.
+    pub fn new() -> FakeBrain {
+        FakeBrain::default()
+    }
+
+    /// Every call so far, in order.
+    pub fn calls(&self) -> Vec<BrainCall> {
+        self.calls.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    /// Whether losing the keyboard dismisses, from now on.
+    pub fn dismiss_on_blur(&self, yes: bool) {
+        *self.dismisses.lock().unwrap_or_else(|p| p.into_inner()) = yes;
+    }
+
+    /// The appearance the next `appearance` answers from.
+    pub fn set_appearance(&self, appearance: Appearance) {
+        *self.appearance.lock().unwrap_or_else(|p| p.into_inner()) = appearance;
+    }
+
+    /// The rows every search answers.
+    pub fn set_rows(&self, rows: Vec<Row>) {
+        *self.rows.lock().unwrap_or_else(|p| p.into_inner()) = rows;
+    }
+
+    fn record(&self, call: BrainCall) {
+        self.calls
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(call);
+    }
+
+    fn advance(&self) {
+        *self.stamp.lock().unwrap_or_else(|p| p.into_inner()) += 1;
+    }
+}
+
+impl Brain for FakeBrain {
+    fn showing(&self) {
+        self.record(BrainCall::Showing);
+    }
+
+    fn shown(&self, took_focus: bool) {
+        self.record(BrainCall::Shown(took_focus));
+    }
+
+    fn painted(&self) {
+        self.record(BrainCall::Painted);
+    }
+
+    fn dismissing(&self) {
+        self.record(BrainCall::Dismissing);
+        self.advance();
+    }
+
+    fn blurred(&self, stamped: u64) -> bool {
+        self.record(BrainCall::Blurred(stamped));
+        let current = *self.stamp.lock().unwrap_or_else(|p| p.into_inner());
+        let dismisses = *self.dismisses.lock().unwrap_or_else(|p| p.into_inner());
+        if current != stamped || !dismisses {
+            return false;
+        }
+        self.advance();
+        true
+    }
+
+    fn stamp(&self) -> u64 {
+        self.record(BrainCall::Stamp);
+        *self.stamp.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn summon_on(&self) -> SummonOn {
+        self.record(BrainCall::SummonOn);
+        *self.summon_on.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn appearance(&self) -> (LauncherSize, Look) {
+        self.record(BrainCall::Appearance);
+        appearance_of(&self.appearance.lock().unwrap_or_else(|p| p.into_inner()))
+    }
+
+    fn window_failed(&self, why: &str) {
+        self.record(BrainCall::WindowFailed(why.to_string()));
+    }
+
+    fn window_made(&self) {
+        self.record(BrainCall::WindowMade);
+    }
+
+    fn placement(&self, failed: Option<&str>) {
+        self.record(BrainCall::Placement(failed.map(str::to_string)));
+    }
+
+    fn ready(&self, _since_start: Duration) {
+        self.record(BrainCall::Ready);
+    }
+
+    fn start(&self) {
+        self.record(BrainCall::Start);
+    }
+
+    fn shutdown(&self) {
+        self.record(BrainCall::Shutdown);
+    }
+
+    fn search(&self, query: String) -> Answer<Result<Vec<Row>, String>> {
+        self.record(BrainCall::Search(query));
+        let rows = self.rows.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        Box::pin(std::future::ready(Ok(rows)))
+    }
+
+    fn open(&self, id: String, query: String) -> Answer<Result<String, String>> {
+        self.record(BrainCall::Open(id, query));
+        Box::pin(std::future::ready(Ok(String::new())))
+    }
+
+    fn keys(&self) -> Answer<KeyPrefs> {
+        self.record(BrainCall::Keys);
+        let navigation = sill_core::navigation::chords(&Default::default());
+        Box::pin(std::future::ready(KeyPrefs {
+            navigation,
+            page: 10,
+            ..KeyPrefs::default()
+        }))
+    }
+
+    fn press_hotkey(&self, accelerator: String) {
+        self.record(BrainCall::PressHotkey(accelerator));
+    }
+
+    fn open_settings(&self) {
+        self.record(BrainCall::OpenSettings);
+    }
+
+    fn forwarded(&self, from_a_second_launch: bool, argv: Vec<String>) {
+        self.record(BrainCall::Forwarded(from_a_second_launch, argv));
+    }
+}

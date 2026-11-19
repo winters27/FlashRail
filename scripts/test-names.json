@@ -6281,7 +6281,23 @@
         "launch::tests::a_quoted_program_name_ends_at_its_closing_quote",
         "launch::tests::an_unclosed_quote_takes_the_whole_line_as_the_name",
         "launch::tests::no_arguments_leaves_nothing",
-        "launch::tests::the_new_command_line_quotes_the_program_and_keeps_the_tail"
+        "launch::tests::the_new_command_line_quotes_the_program_and_keeps_the_tail",
+        "shell::tests::a_dismissal_is_answered_once_it_is_done",
+        "shell::tests::a_job_is_queued_not_run",
+        "shell::tests::no_window_shows_nothing",
+        "shell::tests::requests_before_the_drain_wait_in_order",
+        "ui::driver::tests::a_show_before_the_window_is_applied_once_it_exists",
+        "ui::driver::tests::a_summon_after_the_window_was_destroyed_makes_it_and_shows_it",
+        "ui::driver::tests::a_window_that_could_not_be_made_is_tried_again_by_the_next_summon",
+        "ui::driver::tests::nothing_shows_the_window_after_quit",
+        "ui::driver::tests::the_blur_guard_decides_a_deactivation",
+        "ui::driver::tests::two_toggles_kept_while_starting_show_then_hide",
+        "ui::events::tests::a_card_that_went_away_is_kept_as_none",
+        "ui::events::tests::a_flood_leaves_one_wake_and_the_last_value",
+        "ui::events::tests::after_unsubscribe_nothing_is_written",
+        "ui::events::tests::no_subscription_is_an_intent",
+        "ui::guard::tests::a_callback_that_returns_answers_through_the_guard_and_leaves_no_depth",
+        "ui::guard::tests::with_no_path_installed_a_panic_goes_on_and_the_depth_is_put_back"
       ]
     },
     "sill-native/test/fonts": {
