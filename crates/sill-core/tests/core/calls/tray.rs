@@ -8,6 +8,29 @@ use sill_core::presenter::{Call, Summon};
 
 use crate::support::core_in;
 
+/// While the launcher window could not be made, switching the icon off leaves it up,
+/// and makes it when there is none; once the window is there, off is off again.
+#[test]
+fn apply_keeps_the_icon_while_the_window_cannot_open() {
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    sill_core::status::report(
+        built.core,
+        sill_core::tray::WINDOW_TROUBLE,
+        "The launcher window could not be made.",
+        None,
+    );
+
+    sill_core::tray::apply(built.core, false);
+    built.shell.run_pending();
+    assert!(built.platform.tray_exists(), "Sill was left with no window and no icon");
+
+    sill_core::status::resolved(built.core, sill_core::tray::WINDOW_TROUBLE);
+    sill_core::tray::apply(built.core, false);
+    built.shell.run_pending();
+    assert!(!built.platform.tray_exists(), "the setting was not honoured once the window was back");
+}
+
 /// On, off, on: the icon is made, destroyed and made again, each as a job on the UI
 /// thread, with the tooltip Sill gives it; asked for while it is up, nothing changes.
 #[test]

@@ -18,6 +18,12 @@ use crate::platform::TrayButton;
 /// report that says it did not appear agree about which failure they mean.
 pub const TRAY_TROUBLE: &str = "tray";
 
+/// The trouble the presenter raises when the launcher window could not be made.
+///
+/// While it stands the icon is the only way left to reach Sill, so it stays
+/// up whatever the setting says.
+pub const WINDOW_TROUBLE: &str = "native-launcher";
+
 /// What the icon says when it is pointed at, before anything has gone wrong.
 pub const TOOLTIP: &str = "Sill";
 
@@ -29,9 +35,20 @@ pub fn start(core: &'static Core, wanted: bool) {
 }
 
 /// Shows or hides the icon, on the UI thread.
+///
+/// Never hidden while the launcher window could not be made: then the icon is
+/// the only way left to reach Sill, or to quit it.
 pub fn apply(core: &'static Core, enabled: bool) {
     core.shell.run_on_main(Box::new(move || {
-        if !enabled {
+        let windowless = core
+            .status
+            .all()
+            .iter()
+            .any(|one| one.id == WINDOW_TROUBLE);
+        if !enabled && windowless {
+            crate::say!("the tray icon stays: the launcher window could not be made");
+        }
+        if !enabled && !windowless {
             core.platform.destroy_tray();
             // Turning it off is not a failure to create it, and leaving the
             // report standing would mark the row that had just been used
