@@ -1612,6 +1612,11 @@ async fn enter_on_an_answer_copies_it(test: &Case, cx: &mut AsyncApp) {
 /// own message is taken by the table, and the character message after it, which Windows makes
 /// of every key it translates, does not type it a second time.
 async fn typing_into_an_unfocused_field_types_once(test: &Case, cx: &mut AsyncApp) {
+    // The field's keyboard is GPUI's, and this case is about it alone: losing the foreground
+    // would put the launcher away and take the focus off the field, whoever took it. Another
+    // program can take the foreground at any moment, so the case does not dismiss on it, and
+    // takes the foreground itself during the pause to show that it holds.
+    test.core.dismiss_on_blur.set(false);
     toggle(test, cx).await;
     summoned(test, cx, 0).await;
     let windows = cx.update(|cx| cx.windows());
@@ -1644,7 +1649,16 @@ async fn typing_into_an_unfocused_field_types_once(test: &Case, cx: &mut AsyncAp
         !field(cx).0.is_empty()
     })
     .await;
+    sill_core::summon::force_foreground(hwnd(test.other));
+    until(cx, "another window takes the foreground", |_| {
+        foreground() == test.other
+    })
+    .await;
     pause(cx, 300).await;
+    assert!(
+        shown(test),
+        "the launcher was put away when another window took the foreground"
+    );
     let (text, _, focused) = field(cx);
     assert_eq!(
         text, "a",
