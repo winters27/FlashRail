@@ -332,6 +332,9 @@ impl Brain for Counting {
     fn quit(&self) {
         self.inner.quit();
     }
+    fn history(&self) -> Answer<Vec<String>> {
+        self.inner.history()
+    }
     fn actions(&self, row: Row) -> Answer<Result<Vec<sill_core::action::ActionInfo>, String>> {
         self.inner.actions(row)
     }

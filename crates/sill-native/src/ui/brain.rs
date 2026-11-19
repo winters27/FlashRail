@@ -99,6 +99,8 @@ pub trait Brain: Send + Sync + 'static {
     fn launch(&self, id: String) -> Answer<Result<String, String>>;
     /// Quits Sill.
     fn quit(&self);
+    /// The queries searched before, most recent first.
+    fn history(&self) -> Answer<Vec<String>>;
     /// What can be done to `row`, in the brain's order, its chords resolved.
     fn actions(&self, row: Row) -> Answer<Result<Vec<ActionInfo>, String>>;
     /// Runs the action `id` on `row`: what it said, and the activity entry that takes it back.
@@ -345,6 +347,18 @@ impl Brain for CoreBrain {
         sill_core::commands::system::quit_app(self.0);
     }
 
+    fn history(&self) -> Answer<Vec<String>> {
+        let core = self.0;
+        let work = core.run(sill_core::commands::launch::query_history(core));
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .and_then(Result::ok)
+                .unwrap_or_default()
+        })
+    }
+
     fn actions(&self, row: Row) -> Answer<Result<Vec<ActionInfo>, String>> {
         let core = self.0;
         let work = core.run(sill_core::commands::launch::actions_for(
@@ -431,6 +445,7 @@ pub enum BrainCall {
     Building,
     Launch(String),
     Quit,
+    History,
     Actions(String),
     RunAction(String, String),
     Undo(u64),
@@ -452,6 +467,7 @@ pub struct FakeBrain {
     actions: Mutex<Vec<ActionInfo>>,
     ran: Mutex<(String, Option<u64>)>,
     switched: Mutex<bool>,
+    past: Mutex<Vec<String>>,
 }
 
 impl Default for FakeBrain {
@@ -469,6 +485,7 @@ impl Default for FakeBrain {
             actions: Mutex::new(Vec::new()),
             ran: Mutex::new((String::new(), None)),
             switched: Mutex::new(true),
+            past: Mutex::new(Vec::new()),
         }
     }
 }
@@ -503,6 +520,11 @@ impl FakeBrain {
     pub fn set_actions(&self, actions: Vec<ActionInfo>, ran: (String, Option<u64>)) {
         *self.actions.lock().unwrap_or_else(|p| p.into_inner()) = actions;
         *self.ran.lock().unwrap_or_else(|p| p.into_inner()) = ran;
+    }
+
+    /// The queries searched before, most recent first, as `history` answers from now on.
+    pub fn set_history(&self, past: Vec<String>) {
+        *self.past.lock().unwrap_or_else(|p| p.into_inner()) = past;
     }
 
     /// Which way every switch reads from now on.
@@ -671,6 +693,12 @@ impl Brain for FakeBrain {
 
     fn quit(&self) {
         self.record(BrainCall::Quit);
+    }
+
+    fn history(&self) -> Answer<Vec<String>> {
+        self.record(BrainCall::History);
+        let past = self.past.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        Box::pin(std::future::ready(past))
     }
 
     fn actions(&self, row: Row) -> Answer<Result<Vec<ActionInfo>, String>> {

@@ -17,6 +17,7 @@ use gpui_kit::{
 };
 use sill_core::launcher::enter::Follow;
 use sill_core::launcher::footer::{self, MenuItem, MenuKey, MENU};
+use sill_core::launcher::history;
 use sill_core::launcher::keys::{self, KeyAction, KeyInput, KeyState, Outcome};
 use sill_core::launcher::list::{self, Line};
 use sill_core::launcher::marks::Icon;
@@ -251,6 +252,9 @@ pub struct LauncherView {
     panel: Option<Panel>,
     /// The last action's undo, and the field's text it was offered with.
     undo: Option<(u64, String)>,
+    /// The queries searched before, most recent first, and where Up has walked to in them.
+    past: Vec<String>,
+    walked: history::Walked,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -315,12 +319,56 @@ impl LauncherView {
             asked: String::new(),
             panel: None,
             undo: None,
+            past: Vec::new(),
+            walked: None,
             _subscriptions: vec![changed],
         };
         view.read_keys(cx);
         view.read_building(cx);
+        view.read_history(cx);
         view.search(cx);
         view
+    }
+
+    /// Reads the queries searched before, and starts the walk through them again.
+    fn read_history(&mut self, cx: &mut Context<Self>) {
+        self.walked = None;
+        let answer = self.brain.history();
+        cx.spawn(async move |view, cx| {
+            polled("the search history", async move {
+                let past = answer.await;
+                let _ = view.update(cx, |view, _| view.past = past);
+            })
+            .await
+        })
+        .detach();
+    }
+
+    /// Up at the top, or Down while walking: the field shows a query searched before, and
+    /// answers whether the key was that.
+    fn recalled(&mut self, movement: Move, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let query = self.query(cx);
+        let selection = self.selection(cx);
+        let all_selected = !query.is_empty() && selection == (0..query.len());
+        let Some(recalled) = history::recall(
+            &self.past,
+            self.walked,
+            self.selected,
+            &query,
+            all_selected,
+            movement,
+        ) else {
+            return false;
+        };
+        self.walked = recalled.walked;
+        self.field.update(cx, |field, cx| {
+            field.set_value(recalled.text.clone(), window, cx);
+            if recalled.select_all {
+                field.select_all(window, cx);
+            }
+        });
+        cx.notify();
+        true
     }
 
     /// The index changed: whether the first scan still runs is read again, and the field
@@ -413,6 +461,7 @@ impl LauncherView {
         // A launch's words are cleared on the next summon, never at a dismissal.
         self.status.clear();
         self.menu = None;
+        self.read_history(cx);
         self.field.update(cx, |field, cx| {
             field.focus(window, cx);
             if select {
@@ -555,6 +604,9 @@ impl LauncherView {
         let id = self.searched;
         self.answering = Some(id);
         let query = self.query(cx);
+        if query.is_empty() {
+            self.walked = None;
+        }
         let answer = self.brain.search(query.clone());
         cx.spawn(async move |view, cx| {
             polled("the search's answer", async move {
@@ -950,6 +1002,8 @@ impl LauncherView {
             KeyAction::Move(Move::Open) => self.open_selected(cx),
             KeyAction::Move(Move::Actions) => self.open_panel(cx),
             KeyAction::Move(Move::Back) => self.send.send(Command::Hide),
+            KeyAction::Move(movement @ (Move::Previous | Move::Next))
+                if self.recalled(movement, window, cx) => {}
             KeyAction::Move(movement) => {
                 self.selected = match movement {
                     Move::SectionNext if !self.rows.is_empty() => {

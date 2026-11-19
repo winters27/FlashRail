@@ -7,6 +7,7 @@
 //! real-window suite's.
 
 mod footer;
+mod history;
 mod journey;
 mod list;
 mod panel;

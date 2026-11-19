@@ -6,6 +6,7 @@
 
 pub mod enter;
 pub mod footer;
+pub mod history;
 pub mod keys;
 pub mod lifecycle;
 pub mod list;
