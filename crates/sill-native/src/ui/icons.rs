@@ -1,7 +1,8 @@
 //! The images a row's icon slot draws: file icons the brain extracted, and Sill's marks.
 //!
 //! A file icon is asked for once per path and kept, at most [`KEPT`] of them, the oldest
-//! forgotten first; until its answer lands the slot is empty, and a path with no icon draws the
+//! forgotten first, and let go by GPUI too (its decoded image and its texture); until its
+//! answer lands the slot is empty, and a path with no icon draws the
 //! lettered tile. A failed ask is not kept: the row is lettered until the list next changes,
 //! and asked again then. A mark is Phosphor's
 //! path data made into a small SVG, drawn by GPUI's own image element.
@@ -65,21 +66,39 @@ impl Icons {
     }
 
     /// The brain answered for `path`: PNG bytes, none, or a failure, which is not kept.
-    pub fn answered(&mut self, path: String, answer: Result<Option<Vec<u8>>, String>) {
+    /// Answers the images forgotten to make room, which GPUI still holds (its asset cache keeps
+    /// every image drawn, and its atlas every texture) until the caller lets them go; an image
+    /// whose bytes another kept path draws is not among them.
+    pub fn answered(
+        &mut self,
+        path: String,
+        answer: Result<Option<Vec<u8>>, String>,
+    ) -> Vec<Arc<Image>> {
         self.asking.remove(&path);
         let Ok(bytes) = answer else {
             self.failed.insert(path);
-            return;
+            return Vec::new();
         };
         let icon = bytes.map(|bytes| Arc::new(Image::from_bytes(ImageFormat::Png, bytes)));
         if self.files.insert(path.clone(), icon).is_none() {
             self.order.push_back(path);
         }
+        let mut forgotten = Vec::new();
         while self.order.len() > KEPT {
             if let Some(oldest) = self.order.pop_front() {
-                self.files.remove(&oldest);
+                if let Some(Some(image)) = self.files.remove(&oldest) {
+                    forgotten.push(image);
+                }
             }
         }
+        forgotten.retain(|image| {
+            !self
+                .files
+                .values()
+                .flatten()
+                .any(|kept| kept.id() == image.id())
+        });
+        forgotten
     }
 
     /// How many file icons are kept now.

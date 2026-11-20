@@ -6462,6 +6462,7 @@
         "ime::the_escape_that_drops_a_composition_leaves_the_launcher_up",
         "journey::typing_searches_the_arrows_move_and_enter_opens_with_what_was_typed",
         "list::a_file_icon_is_asked_for_once_and_kept",
+        "list::a_forgotten_file_icon_leaves_gpuis_image_cache",
         "list::a_move_pressed_before_a_query_set_in_code_is_answered_moves_the_new_rows",
         "list::page_down_scrolls_the_selection_just_into_view",
         "list::the_list_is_drawn_under_headings_and_the_section_keys_step_through_them",

@@ -890,14 +890,31 @@ impl LauncherView {
         cx.spawn(async move |view, cx| {
             polled("an icon's answer", async move {
                 let icon = answer.await;
-                let _ = view.update(cx, |view, cx| {
-                    view.icons.answered(path, icon);
-                    cx.notify();
+                let _ = view.update_in(cx, |view, window, cx| {
+                    view.icon_answered(path, icon, window, cx)
                 });
             })
             .await
         })
         .detach();
+    }
+
+    /// The brain answered the icon of `path`: it is kept, and the icons forgotten to make room
+    /// are let go from GPUI's image cache and every window's texture atlas.
+    pub fn icon_answered(
+        &mut self,
+        path: String,
+        icon: Result<Option<Vec<u8>>, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for image in self.icons.answered(path, icon) {
+            if let Some(render) = image.clone().get_render_image(window, cx) {
+                cx.drop_image(render, Some(window));
+            }
+            image.remove_asset(cx);
+        }
+        cx.notify();
     }
 
     /// Reads keystrokes with `reader` from now on.

@@ -65,7 +65,11 @@ fn page_down_scrolls_the_selection_just_into_view(cx: &mut TestAppContext) {
     let (top, viewport) = launcher
         .view
         .read_with(launcher.cx, |view, _| view.scroll());
-    assert_eq!((top, viewport), (0.0, 408.0), "ten rows and the list's inset");
+    assert_eq!(
+        (top, viewport),
+        (0.0, 408.0),
+        "ten rows and the list's inset"
+    );
     launcher.pressed("pagedown");
     assert_eq!(launcher.selected(), 10);
     // Row 10's top is 404; its foot and the gap clear the usable 404 by 48.
@@ -156,4 +160,46 @@ fn a_file_icon_is_asked_for_once_and_kept(cx: &mut TestAppContext) {
         .view
         .read_with(launcher.cx, |view, _| view.icons().len());
     assert_eq!(kept, 1);
+}
+
+/// The oldest of more than 400 file icons is let go by GPUI too: its decoded image is no longer
+/// in GPUI's asset cache once a 401st distinct icon is answered.
+#[gpui::test]
+fn a_forgotten_file_icon_leaves_gpuis_image_cache(cx: &mut TestAppContext) {
+    use sill_native::ui::icons::{Held, KEPT};
+    let mut file = row("app", "Notepad", "", "Application");
+    file.icon = Icon::File {
+        path: "C:\\notepad.exe".into(),
+        letter: "N".into(),
+    };
+    let brain = std::sync::Arc::new(sill_native::ui::brain::FakeBrain::new());
+    brain.set_rows(vec![file]);
+    brain.set_icon("C:\\notepad.exe", Ok(Some(b"the first icon".to_vec())));
+    let mut launcher = crate::open_over(cx, brain);
+    launcher.view.update(launcher.cx, |_, cx| cx.notify());
+    launcher.cx.run_until_parked();
+    let first = launcher
+        .view
+        .read_with(launcher.cx, |view, _| view.icons().held("C:\\notepad.exe"));
+    let Held::Answered(Some(first)) = first else {
+        panic!("the first icon was not answered");
+    };
+    assert!(
+        launcher.cx.update(|_, cx| first.is_asset_cached(cx)),
+        "the drawn icon is not in GPUI's cache"
+    );
+    let view = launcher.view.clone();
+    launcher.cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            for n in 0..KEPT {
+                let path = format!("C:\\icon{n}.exe");
+                let bytes = format!("icon {n}").into_bytes();
+                view.icon_answered(path, Ok(Some(bytes)), window, cx);
+            }
+        })
+    });
+    assert!(
+        !launcher.cx.update(|_, cx| first.is_asset_cached(cx)),
+        "the forgotten icon is still in GPUI's cache"
+    );
 }
