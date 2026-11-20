@@ -18,6 +18,7 @@ mod launch;
 mod launcher;
 mod layouts;
 mod shot;
+mod uia;
 
 /// A case that runs the child case of the same name.
 macro_rules! in_child {
@@ -120,6 +121,10 @@ const CASES: &[(&str, fn())] = &[
     (
         "launcher::enter_on_an_answer_copies_it",
         enter_on_an_answer_copies_it,
+    ),
+    (
+        "uia::the_launcher_is_read_and_heard_through_ui_automation",
+        uia::the_launcher_is_read_and_heard_through_ui_automation,
     ),
     ("launcher::record_keystrokes", record_keystrokes),
     (

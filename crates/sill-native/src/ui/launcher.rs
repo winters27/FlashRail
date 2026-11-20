@@ -13,7 +13,7 @@ use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::{
     div, img, point, prelude::*, px, AnyElement, BoxShadow, Context, Entity, EntityInputHandler,
     FocusHandle, Focusable, FontWeight, HighlightStyle, Hsla, KeystrokeEvent, MouseButton,
-    MouseDownEvent, ObjectFit, ScrollEvent, SharedString, StyledText, Subscription, Window,
+    MouseDownEvent, ObjectFit, Role, ScrollEvent, SharedString, StyledText, Subscription, Window,
 };
 use sill_core::launcher::elsewhere;
 use sill_core::launcher::enter::Follow;
@@ -272,6 +272,11 @@ pub struct LauncherView {
     /// Selection moves pressed while the search for a new query ran, made on its rows once it
     /// answers: a new query's rows start at the top, which would undo a move made on the old.
     moves_when_shown: Vec<Move>,
+    /// Where what the window says is announced to a screen reader, and what it last said.
+    announce: Option<Box<dyn FnMut(&str)>>,
+    announced: Option<String>,
+    /// Summoned and not put away since.
+    up: bool,
     keys: KeyPrefs,
     /// How a keystroke is read: through Windows' keyboard state in the app, from GPUI's own
     /// fields on its test platform.
@@ -371,6 +376,9 @@ impl LauncherView {
             answering: None,
             open_when_shown: None,
             moves_when_shown: Vec::new(),
+            announce: None,
+            announced: None,
+            up: false,
             keys: KeyPrefs::default(),
             read_key: key_input,
             lines: Vec::new(),
@@ -481,6 +489,23 @@ impl LauncherView {
         });
         self.not_drawn = None;
         self.search(cx);
+    }
+
+    /// What the window says (its status line, else the words drawn in place of the list) goes to
+    /// `sink` each time it changes, for a screen reader.
+    pub fn announce_with(&mut self, sink: Box<dyn FnMut(&str)>) {
+        self.announce = Some(sink);
+    }
+
+    /// Announces what the window says now, when it is not what it said last.
+    fn announce_now(&mut self, saying: Option<String>) {
+        if saying == self.announced {
+            return;
+        }
+        if let (Some(text), Some(sink)) = (&saying, self.announce.as_mut()) {
+            sink(text);
+        }
+        self.announced = saying;
     }
 
     /// The status line's words.
@@ -692,6 +717,7 @@ impl LauncherView {
         // A launch's words are cleared on the next summon, never at a dismissal; a restart's
         // notice takes their place once.
         self.status = self.brain.notice().unwrap_or_default();
+        self.up = true;
         self.menu = None;
         self.not_drawn = None;
         self.read_history(cx);
@@ -712,6 +738,9 @@ impl LauncherView {
         self.menu = None;
         self.panel = None;
         self.not_drawn = None;
+        // Nothing is said while it is away, and what it says when it is next up is said then.
+        self.up = false;
+        self.announced = None;
         window.blur(cx);
         cx.notify();
     }
@@ -1850,7 +1879,14 @@ impl LauncherView {
                 })
                 .child(row.kind.clone()),
         };
+        let count = self.rows.len();
         div()
+            .id(("row", index))
+            .role(Role::ListBoxOption)
+            .aria_label(row.title.clone())
+            .aria_selected(selected)
+            .aria_position_in_set(index + 1)
+            .aria_size_of_set(count)
             .size_full()
             .px(px(ROW_INSET))
             .flex()
@@ -2059,6 +2095,16 @@ impl LauncherView {
             }
             None => None,
         };
+        // The status line comes before the words drawn in place of the list, as it is the
+        // newer of the two.
+        let saying = self.up.then(|| {
+            if self.status.is_empty() {
+                pane.as_ref().map(|(_, headline, _)| headline.clone())
+            } else {
+                Some(self.status.clone())
+            }
+        });
+        self.announce_now(saying.flatten());
         let listed = pane.is_none();
         let chin = self.chin(cx);
         // A popover that opened or closed since the last frame starts its transition here,
@@ -2137,6 +2183,9 @@ impl LauncherView {
             .child(div().h(px(1.)).w_full().flex_none().bg(colours.hairline))
             .child(
                 div()
+                    .id("results")
+                    .role(Role::ListBox)
+                    .aria_label("Results")
                     .flex_1()
                     .min_h_0()
                     .relative()

@@ -14,6 +14,7 @@ pub mod theme;
 #[cfg(test)]
 mod theme_parity;
 pub mod tray_menu;
+pub mod uia;
 
 use std::sync::Arc;
 
@@ -99,6 +100,16 @@ pub fn open_launcher(
         })
     });
     subclass::install(hwnd, send.clone(), brain.clone());
+    // What the window says, raised for a screen reader by a provider hosted on it, which goes
+    // with the view.
+    let announcer = uia::Announcer::new(hwnd);
+    view.update(cx, |view, _| {
+        view.announce_with(Box::new(move |text| {
+            if let Err(why) = announcer.say(text) {
+                sill_core::say!("could not announce {text:?}: {why}");
+            }
+        }))
+    });
     // The backdrop is applied after the view's background is clear, and
     // nothing changes the window's background appearance after it.
     sill_core::summon::apply_backdrop(hwnd, look.backdrop, look.tint_alpha, look.theme);

@@ -6,6 +6,7 @@
 //! `FakeBrain`. What needs a real window (focus, the foreground, Windows' keyboard state) is the
 //! real-window suite's.
 
+mod announce;
 mod elsewhere;
 mod footer;
 mod history;

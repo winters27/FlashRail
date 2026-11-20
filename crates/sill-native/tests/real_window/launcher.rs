@@ -30,7 +30,7 @@ use sill_native::ui::launcher::current;
 use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    VK_DOWN, VK_ESCAPE, VK_LEFT, VK_NEXT, VK_RETURN,
+    VK_BACK, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_NEXT, VK_RETURN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DestroyWindow, FindWindowW, GetForegroundWindow, IsWindow, IsWindowVisible, PostMessageW, IDOK,
@@ -64,6 +64,7 @@ pub const CHILDREN: &[(&str, u32)] = &[
         sill_supervisor::code::QUIT,
     ),
     ("enter_on_an_answer_copies_it", 0),
+    ("the_launcher_is_read_and_heard_through_ui_automation", 0),
     ("record_keystrokes", 0),
     ("record_german_keystrokes", 0),
     ("a_summon_keeps_the_query_unselected_when_asked", 0),
@@ -773,6 +774,9 @@ pub fn child(case: &str) {
                     forwarded_while_a_quit_waits(&test, cx).await
                 }
                 "enter_on_an_answer_copies_it" => enter_on_an_answer_copies_it(&test, cx).await,
+                "the_launcher_is_read_and_heard_through_ui_automation" => {
+                    read_and_heard(&test, cx).await
+                }
                 "record_keystrokes" => record_keystrokes(&test, cx).await,
                 "record_german_keystrokes" => record_german_keystrokes(&test, cx).await,
                 "a_summon_keeps_the_query_unselected_when_asked" => {
@@ -1987,6 +1991,38 @@ async fn enter_on_an_answer_copies_it(test: &Case, cx: &mut AsyncApp) {
         test.brain.opened.lock().unwrap().as_slice(),
         [("answer:2+2".to_string(), "2+2".to_string())]
     );
+}
+
+/// The child half of `uia::the_launcher_is_read_and_heard_through_ui_automation`: the root list
+/// up until the client has read it and listens, then nothing found for "zqx", then the clipboard
+/// history's Enter, which the native launcher names in place of the list.
+async fn read_and_heard(test: &Case, cx: &mut AsyncApp) {
+    let dir = PathBuf::from(std::env::var_os(crate::uia::DIR_VARIABLE).expect("the case's folder"));
+    toggle(test, cx).await;
+    summoned(test, cx, 0).await;
+    until(cx, "the root rows are drawn", |cx| rows(cx).0.len() > 1).await;
+    std::fs::write(dir.join("hwnd.txt"), launcher(test).to_string()).unwrap();
+    within(cx, 60, "the client listens", |_| {
+        dir.join("ready.txt").exists()
+    })
+    .await;
+    type_into(launcher(test), "zqx");
+    until(cx, "nothing is found for zqx", |cx| {
+        field(cx).0 == "zqx" && rows(cx).0.is_empty()
+    })
+    .await;
+    pause(cx, 1000).await;
+    for _ in 0..3 {
+        press(launcher(test), VK_BACK.0);
+    }
+    type_into(launcher(test), "clip");
+    until(cx, "the clipboard history's row is drawn", |cx| {
+        field(cx).0 == "clip" && rows(cx).0 == ["builtin:clipboard"]
+    })
+    .await;
+    press(launcher(test), VK_RETURN.0);
+    pause(cx, 1000).await;
+    std::fs::write(dir.join("done.txt"), "1").unwrap();
 }
 
 /// A character typed while the field has let go of the keyboard goes into it once: the key's

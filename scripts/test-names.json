@@ -6362,6 +6362,7 @@
         "shell::tests::a_job_is_queued_not_run",
         "shell::tests::no_window_shows_nothing",
         "shell::tests::requests_before_the_drain_wait_in_order",
+        "tests::the_quit_bound_covers_the_quit_bodys_own_deadlines",
         "ui::dialog::tests::each_filter_becomes_one_pattern_list",
         "ui::dialog::tests::with_no_brain_a_request_is_answered_as_cancelled",
         "ui::driver::tests::a_show_before_the_window_is_applied_once_it_exists",
@@ -6432,12 +6433,14 @@
         "launcher::the_tray_menu_runs_beside_the_drain_and_a_summon_closes_it",
         "launcher::toggles_sent_before_the_drain",
         "launcher::typing_into_an_unfocused_field_types_once",
-        "launcher::typing_searches_and_enter_opens_the_selected_row"
+        "launcher::typing_searches_and_enter_opens_the_selected_row",
+        "uia::the_launcher_is_read_and_heard_through_ui_automation"
       ]
     },
     "sill-native/test/views": {
       "ignored": [],
       "run": [
+        "announce::each_new_thing_the_window_says_is_announced_once",
         "elsewhere::a_blank_query_gets_only_its_commands",
         "elsewhere::a_failed_search_elsewhere_says_so_and_the_offers_still_come",
         "elsewhere::a_query_replaced_within_120_ms_is_never_looked_for_elsewhere",
