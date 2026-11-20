@@ -6489,7 +6489,9 @@
         "panel::the_filter_takes_the_keys_and_escape_clears_it_then_closes",
         "panel::the_panel_opens_moves_runs_and_offers_the_undo",
         "panel::the_popovers_appear_over_150_ms_and_go_over_100",
-        "panel::with_less_motion_a_popover_comes_and_goes_at_once"
+        "panel::with_less_motion_a_popover_comes_and_goes_at_once",
+        "pointer::a_clicked_row_wheeled_away_is_brought_back_at_the_next_list_change",
+        "pointer::a_press_dragged_off_the_sill_menu_runs_nothing"
       ]
     },
     "sill-native/test/vsync_park": {

@@ -11,9 +11,10 @@ use std::sync::Arc;
 
 use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::{
-    div, img, point, prelude::*, px, AnyElement, BoxShadow, Context, Entity, EntityInputHandler,
-    FocusHandle, Focusable, FontWeight, HighlightStyle, Hsla, KeystrokeEvent, MouseButton,
-    MouseDownEvent, ObjectFit, Role, ScrollEvent, SharedString, StyledText, Subscription, Window,
+    div, img, point, prelude::*, px, AnyElement, BoxShadow, ClickEvent, Context, Entity,
+    EntityInputHandler, FocusHandle, Focusable, FontWeight, HighlightStyle, Hsla, KeystrokeEvent,
+    MouseButton, MouseDownEvent, ObjectFit, Role, ScrollEvent, SharedString, StyledText,
+    Subscription, Window,
 };
 use sill_core::launcher::elsewhere;
 use sill_core::launcher::enter::Follow;
@@ -685,12 +686,11 @@ impl LauncherView {
         face.id("update-pill")
             .cursor_pointer()
             .hover(|style| style.bg(colours.info_fill_strong).text_color(colours.text))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|view, _: &MouseDownEvent, _, cx| {
-                    guard("a press on the update pill", || view.press_update(cx))
-                }),
-            )
+            // A press and its release on the pill, as v0.4.8's `onclick`: a press dragged off
+            // does nothing.
+            .on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
+                guard("a press on the update pill", || view.press_update(cx))
+            }))
             .into_any_element()
     }
 
@@ -846,9 +846,10 @@ impl LauncherView {
         &self.icons
     }
 
-    /// Brings the selected row into view, unless the pointer chose it.
+    /// Brings the selected row into view, but once after the pointer chose it (it is where the
+    /// pointer is), as v0.4.8 skipped one scroll after a pointer's selection.
     fn reveal(&mut self) {
-        if self.pointer_selected || self.viewport <= 0.0 {
+        if std::mem::take(&mut self.pointer_selected) || self.viewport <= 0.0 {
             return;
         }
         self.scroll_top =
@@ -1982,6 +1983,7 @@ impl LauncherView {
         let count = self.rows.len();
         div()
             .id(("row", index))
+            .debug_selector(move || format!("row-{index}"))
             .role(Role::ListBoxOption)
             .aria_label(row.title.clone())
             .aria_selected(selected)
@@ -2364,12 +2366,9 @@ impl LauncherView {
             .rounded(px(CONTROL_RADIUS))
             .text_color(colours.footer)
             .hover(|style| style.bg(colours.chip).text_color(colours.text))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |view, _: &MouseDownEvent, _, cx| {
-                    guard("a press on the footer", || pressed(view, cx))
-                }),
-            )
+            .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
+                guard("a press on the footer", || pressed(view, cx))
+            }))
             .child(words)
             .children(caps.into_iter().map(|cap| keycap(cap, colours)))
     }
@@ -2389,12 +2388,9 @@ impl LauncherView {
             .rounded(px(CONTROL_RADIUS))
             .when(open, |this| this.bg(colours.chip))
             .hover(|style| style.bg(colours.chip))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|view, _: &MouseDownEvent, _, cx| {
-                    guard("a press on the Sill menu", || view.toggle_menu(cx))
-                }),
-            )
+            .on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
+                guard("a press on the Sill menu", || view.toggle_menu(cx))
+            }))
             .child(img(self.mark.clone()).size(px(MENU_MARK)));
         let status = (!self.status.is_empty()).then(|| {
             div()
@@ -2586,17 +2582,15 @@ impl LauncherView {
                                 })
                             },
                         ))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |view, _: &MouseDownEvent, _, cx| {
+                        .on_click(cx.listener(
+                            move |view, _: &ClickEvent, _, cx| {
                                 guard("a press on the action panel", || {
                                     if view.panel.is_some() {
                                         view.run_entry(index, cx)
                                     }
-                                });
-                                cx.stop_propagation();
-                            }),
-                        )
+                                })
+                            },
+                        ))
                     })
                     .child(
                         div()
@@ -2781,17 +2775,15 @@ impl LauncherView {
                                 })
                             },
                         ))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |view, _: &MouseDownEvent, _, cx| {
+                        .on_click(cx.listener(
+                            move |view, _: &ClickEvent, _, cx| {
                                 guard("a press on the Sill menu", || {
                                     if view.menu.is_some() {
                                         view.run_menu(at, cx)
                                     }
-                                });
-                                cx.stop_propagation();
-                            }),
-                        )
+                                })
+                            },
+                        ))
                     })
                     .child(
                         div()

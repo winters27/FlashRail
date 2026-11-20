@@ -16,6 +16,7 @@ mod list;
 mod narrow;
 mod not_drawn;
 mod panel;
+mod pointer;
 
 use std::sync::Arc;
 
