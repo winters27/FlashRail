@@ -18,6 +18,11 @@
  * GPUI maps and stays about 1 MB at rest. No DLL the app (`sill-app.exe`) imports at load time has
  * a file of its name in the app's own folder, which the loader would take before System32's.
  *
+ * Licences: every package the workspace build compiles and links into `sill-app.exe` or the
+ * supervisor (cargo's unit graph of the same build; not a build script, a proc-macro or what only
+ * they use, not a member) is named by version in `resources/THIRD-PARTY.txt`, which
+ * `third-party.mjs` makes from the dependency tree; the tree is an approximation of the build.
+ *
  * The executables come from cargo's own report (`--message-format=json`), never from a folder
  * listing, so a stale exe in `target` is never what gets checked. Both cargo runs reuse what
  * `verify:rust` built. The reader checks itself first against `notepad.exe`, so a reader that
@@ -230,6 +235,32 @@ function selfTest() {
     ["reads notepad's CompanyName", version && /Microsoft/.test(versionInfo(version.data).strings.CompanyName ?? "")],
     ["reads notepad's fixed version", version && versionInfo(version.data).fixed?.[0] >= 10],
     ["finds a planted byte sequence", Buffer.concat([Buffer.alloc(9), Buffer.from("wOF2abc")]).indexOf(Buffer.from("wOF2abc")) === 9],
+    [
+      "reads a package id in each of cargo's forms",
+      packageOf("registry+https://github.com/rust-lang/crates.io-index#syn@2.0.119") === "syn 2.0.119" &&
+        packageOf("path+file:///C:/Sill/vendor/gpui-pre#0.3.12") === "gpui-pre 0.3.12" &&
+        packageOf("syn 2.0.119 (registry+https://github.com/rust-lang/crates.io-index)") === "syn 2.0.119",
+    ],
+    [
+      "names a compiled crate the notice leaves out, and no build script or proc-macro",
+      JSON.stringify(
+        unnamed(
+          [
+            ["named", "lib"],
+            ["left-out", "lib"],
+            ["a-macro", "proc-macro"],
+            ["a-script", "custom-build"],
+            ["a-build-scripts-own", "lib"],
+          ].map(([name, kind]) => ({
+            package_id: `registry+https://github.com/rust-lang/crates.io-index#${name}@1.0.0`,
+            manifest_path: `C:\\registry\\${name}\\Cargo.toml`,
+            target: { kind: [kind] },
+          })),
+          "named 1.0.0 | MIT | crates.io | https://example.org\n",
+          new Set(["named 1.0.0", "left-out 1.0.0", "a-macro 1.0.0", "a-script 1.0.0"]),
+        ),
+      ) === JSON.stringify(["left-out 1.0.0"]),
+    ],
   ];
   for (const [what, passed] of checks) {
     if (passed) ok(`self-test: ${what}`);
@@ -247,6 +278,93 @@ function memberNames() {
 }
 const members = memberNames();
 
+/**
+ * A cargo package id as `name version`: `registry+https://...#syn@2.0.119`, a git or path id
+ * whose name is its last path part (`path+file:///C:/x/syn#2.0.119`), or the older
+ * `syn 2.0.119 (registry+...)`.
+ */
+function packageOf(id) {
+  const old = /^(\S+) (\S+) \(/.exec(id);
+  if (old) return `${old[1]} ${old[2]}`;
+  const hash = id.lastIndexOf("#");
+  if (hash < 0) return id;
+  const after = id.slice(hash + 1);
+  const at = after.lastIndexOf("@");
+  if (at >= 0) return `${after.slice(0, at)} ${after.slice(at + 1)}`;
+  const path = id.slice(0, hash).replace(/[/\\]+$/, "");
+  return `${path.slice(path.search(/[^/\\]*$/))} ${after}`;
+}
+
+/**
+ * The packages linked into the two programs that ship, `sill-app.exe` and the supervisor's
+ * `sill-native.exe`: from cargo's own unit graph for the same build, every unit those
+ * programs' units reach, never through a build script's run or into a proc-macro. A build
+ * script's own dependencies (cc, embed-resource, ort's downloader) are compiled by the same
+ * build and run on this machine only, and `cargo metadata` cannot tell them apart (its resolve
+ * unifies features, so ort's downloader reads as ort's own dependency). The unit graph is
+ * cargo's plan for exactly this build; `--unit-graph` is unstable, read with the pinned
+ * toolchain's `RUSTC_BOOTSTRAP`, and builds nothing.
+ */
+function linked(args) {
+  const r = spawnSync("cargo", [...args, "--unit-graph", "-Z", "unstable-options"], {
+    cwd: root,
+    encoding: "utf8",
+    maxBuffer: 1 << 28,
+    env: { ...process.env, RUSTC_BOOTSTRAP: "1" },
+  });
+  if (r.status !== 0) {
+    fail(`cargo ${args.join(" ")} --unit-graph`, `exited ${r.status}: ${r.stderr}`);
+    return new Set();
+  }
+  const { units } = JSON.parse(r.stdout);
+  const shipped = (u) =>
+    u.mode === "build" &&
+    u.target.kind.includes("bin") &&
+    ((packageOf(u.pkg_id).startsWith("sill-native ") && u.target.name === "sill-app") ||
+      (packageOf(u.pkg_id).startsWith("sill-supervisor ") && u.target.name === "sill-native"));
+  const queue = units.map((u, at) => [u, at]).filter(([u]) => shipped(u)).map(([, at]) => at);
+  if (queue.length !== 2) fail("the unit graph", `holds ${queue.length} shipped programs, wanted sill-app and sill-native`);
+  const reached = new Set();
+  while (queue.length) {
+    const at = queue.pop();
+    if (reached.has(at)) continue;
+    const unit = units[at];
+    if (unit.mode !== "build" || unit.target.kind.includes("proc-macro") || unit.target.kind.includes("custom-build")) continue;
+    reached.add(at);
+    for (const dep of unit.dependencies) queue.push(dep.index);
+  }
+  return new Set([...reached].map((at) => packageOf(units[at].pkg_id)));
+}
+
+/**
+ * The packages compiled into what ships that the licence notice does not name: every
+ * `compiler-artifact` of the build that is not a workspace member's, a build script or a
+ * proc-macro, and that a program can link (`shipped`), checked by name and version against
+ * `resources/THIRD-PARTY.txt`'s lines. The notice comes from the dependency tree's
+ * approximation; this is what the compiler built.
+ */
+function unnamed(artifacts, notice, shipped) {
+  const named = new Set(
+    notice
+      .split(/\r?\n/)
+      .map((line) => /^(\S+) (\S+) \|/.exec(line))
+      .filter(Boolean)
+      .map((m) => `${m[1]} ${m[2]}`),
+  );
+  const missing = new Set();
+  for (const m of artifacts) {
+    const kinds = m.target?.kind ?? [];
+    if (kinds.includes("custom-build") || kinds.includes("proc-macro")) continue;
+    if (members.has(m.manifest_path.toLowerCase())) continue;
+    const pkg = packageOf(m.package_id);
+    if (shipped.has(pkg) && !named.has(pkg)) missing.add(pkg);
+  }
+  return [...missing].sort();
+}
+
+/** The `compiler-artifact` messages of the last `cargo build` run, for the licence check. */
+let built = [];
+
 function cargoExecutables(args) {
   const r = spawnSync("cargo", args, { cwd: root, encoding: "utf8", maxBuffer: 1 << 30, stdio: ["ignore", "pipe", "inherit"] });
   if (r.status !== 0) {
@@ -254,9 +372,11 @@ function cargoExecutables(args) {
     return [];
   }
   const found = [];
+  const artifacts = [];
   for (const line of r.stdout.split("\n")) {
     if (!line.startsWith("{")) continue;
     const m = JSON.parse(line);
+    if (m.reason === "compiler-artifact") artifacts.push(m);
     if (m.reason !== "compiler-artifact" || !m.executable) continue;
     found.push({
       pkg: members.get(m.manifest_path.toLowerCase()) ?? "(not a member)",
@@ -266,6 +386,7 @@ function cargoExecutables(args) {
       exe: m.executable,
     });
   }
+  if (args[0] === "build") built = artifacts;
   return found;
 }
 
@@ -375,6 +496,19 @@ if (supervisor) {
   if (outside.length) fail(supervisor.exe, `imports outside the supervisor's list: ${outside.join(", ")}`);
   else ok(`${supervisor.exe}: imports ${names.join(", ")}${delayed.length ? `; delayed ${delayed.join(", ")}` : ""}`);
 }
+
+const notice = readFileSync(join(root, "resources", "THIRD-PARTY.txt"), "utf8");
+const compiled = new Set(built.map((m) => m.package_id)).size;
+const shipped = linked(["build", "--workspace", "--locked", "--all-features"]);
+const missing = unnamed(built, notice, shipped);
+const builtPackages = new Set(built.map((m) => packageOf(m.package_id)));
+const planned = [...shipped].filter((pkg) => !builtPackages.has(pkg));
+if (planned.length) fail("the unit graph", `links ${planned.join(", ")}, which the build did not compile`);
+else ok(`the unit graph's ${shipped.size} linked packages are all among those the build compiled`);
+if (built.length === 0) fail("cargo build", "reported no compiled package");
+else if (missing.length) {
+  fail("resources/THIRD-PARTY.txt", `does not name ${missing.join(", ")}, which the build compiled (run node scripts/third-party.mjs)`);
+} else ok(`resources/THIRD-PARTY.txt names every package of the ${compiled} the build compiled`);
 
 console.log(`${exes.length} executables read`);
 if (failures) {
