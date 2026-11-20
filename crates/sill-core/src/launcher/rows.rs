@@ -310,6 +310,24 @@ pub fn moved(selected: usize, count: usize, page: usize, movement: Move) -> usiz
     }
 }
 
+/// The row selected once `rows` replace the rows on screen, where the row with id `held` was
+/// selected at `at` (v0.4.8's `selectionAfter`): a new query starts at the top; the same query
+/// follows the selected row by its id, since files and pages arrive a moment after the
+/// commands; a row that is gone keeps its place while that place exists, else the top.
+pub fn selection_after(held: Option<&str>, at: usize, rows: &[Row], same_query: bool) -> usize {
+    if !same_query {
+        return 0;
+    }
+    if let Some(found) = held.and_then(|id| rows.iter().position(|row| row.id == id)) {
+        return found;
+    }
+    if at < rows.len() {
+        at
+    } else {
+        0
+    }
+}
+
 /// What the list says when the search found nothing: a headline naming what
 /// was typed, when anything was, and a hint.
 pub fn nothing_found(query: &str) -> (String, String) {
@@ -352,6 +370,80 @@ pub fn after_launch(mode: &str, session: &str, toggle: Option<bool>) -> After {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// v0.4.8's seven `results.test.ts` cases under "keeping the selection while the list
+    /// changes", each as its own.
+    mod keeping_the_selection_while_the_list_changes {
+        use super::super::{selection_after, Row};
+
+        fn rows(ids: &[&str]) -> Vec<Row> {
+            ids.iter()
+                .map(|id| Row {
+                    id: id.to_string(),
+                    ..Row::default()
+                })
+                .collect()
+        }
+
+        #[test]
+        fn a_new_query_starts_at_the_top() {
+            assert_eq!(
+                selection_after(Some("notepad"), 4, &rows(&["a", "notepad", "c"]), false),
+                0
+            );
+        }
+
+        #[test]
+        fn a_late_page_of_files_does_not_move_the_highlighted_row() {
+            let grown = rows(&["a", "notepad", "c", "file1", "file2"]);
+            assert_eq!(selection_after(Some("notepad"), 1, &grown, true), 1);
+        }
+
+        #[test]
+        fn a_row_that_moved_up_is_followed() {
+            assert_eq!(
+                selection_after(Some("notepad"), 3, &rows(&["notepad", "a", "b"]), true),
+                0
+            );
+        }
+
+        /// Not one of v0.4.8's: each of its seven holds with the row followed by position alone
+        /// (its "moved up" row lands on the top fallback), so none shows the id is followed.
+        #[test]
+        fn a_row_pushed_down_by_new_rows_above_it_is_followed() {
+            assert_eq!(
+                selection_after(Some("notepad"), 0, &rows(&["a", "notepad", "b"]), true),
+                1
+            );
+        }
+
+        #[test]
+        fn a_row_that_is_gone_falls_back_to_the_same_position() {
+            assert_eq!(
+                selection_after(Some("vanished"), 1, &rows(&["a", "b", "c"]), true),
+                1
+            );
+        }
+
+        #[test]
+        fn a_row_that_is_gone_from_a_shorter_list_falls_back_to_the_top() {
+            assert_eq!(
+                selection_after(Some("vanished"), 7, &rows(&["a", "b"]), true),
+                0
+            );
+        }
+
+        #[test]
+        fn an_empty_list_is_the_top_whatever_was_held() {
+            assert_eq!(selection_after(Some("notepad"), 3, &[], true), 0);
+        }
+
+        #[test]
+        fn nothing_held_starts_where_it_was_if_that_still_exists() {
+            assert_eq!(selection_after(None, 2, &rows(&["a", "b", "c"]), true), 2);
+            assert_eq!(selection_after(None, 9, &rows(&["a", "b", "c"]), true), 0);
+        }
+    }
 
     #[test]
     fn an_extension_command_names_its_extension_and_says_more_only_when_there_is_more() {

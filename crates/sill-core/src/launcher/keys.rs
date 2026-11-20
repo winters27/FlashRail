@@ -289,6 +289,57 @@ pub fn route(input: &KeyInput, state: &KeyState) -> Outcome {
     }
 }
 
+/// Where a key goes once the Sill menu has passed it on, in v0.4.8's order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Route {
+    /// The open action panel takes it.
+    Panel,
+    /// Ctrl+Z takes back the last action.
+    Undo,
+    /// The selected row's action with this chord runs: the panel entry at the index.
+    Action(usize),
+    /// What [`route`] answered.
+    Outcome,
+}
+
+/// Where a key routed to `outcome` goes (v0.4.8's launcher steps 5, 6 and 11): the open
+/// action panel takes every key but Sill's hotkeys, the settings chord and the keys a browser
+/// would act on; then Ctrl+Z, while an undo is offered for what the field holds; then an
+/// action's own chord (`chord`, the entry `panel::shortcut_for` found), when the key types
+/// nothing and no text is selected, before the navigation chords and even for a key a browser
+/// would act on, as the page's handler still saw a key the layout had cancelled.
+pub fn precedence(
+    outcome: &Outcome,
+    input: &KeyInput,
+    panel_open: bool,
+    undo_offered: bool,
+    text_selected: bool,
+    chord: Option<usize>,
+) -> Route {
+    let before_the_panel = matches!(
+        outcome,
+        Outcome::Stopped
+            | Outcome::Handled(KeyAction::PressHotkey(_))
+            | Outcome::Handled(KeyAction::OpenSettings)
+    );
+    if panel_open && !before_the_panel {
+        return Route::Panel;
+    }
+    if (input.ctrl || input.meta) && !input.alt && input.key == "Z" && undo_offered {
+        return Route::Undo;
+    }
+    let late = matches!(
+        outcome,
+        Outcome::Pass | Outcome::Stopped | Outcome::Handled(KeyAction::Move(_))
+    );
+    if late && !is_typing(input) && !input.composing && !text_selected {
+        if let Some(at) = chord {
+            return Route::Action(at);
+        }
+    }
+    Route::Outcome
+}
+
 /// Whether a key belongs to the IME rather than to the launcher, as the DOM's `isComposing`
 /// said for v0.4.8: a composition is still marked in the field when the key arrives, or one
 /// ended at or after the key was pressed, so this key ended it and its own message reached the
@@ -554,6 +605,68 @@ mod tests {
             route(&input("0", true, false, false, None), &s),
             Outcome::Stopped,
             "Ctrl+0 is a browser key"
+        );
+    }
+
+    /// v0.4.8's steps 5, 6 and 11 in their order: the open panel before Ctrl+Z, Ctrl+Z before
+    /// an action's chord, the chord before the navigation chords; Sill's hotkeys, the settings
+    /// chord and a browser's keys before the panel.
+    #[test]
+    fn the_panel_then_undo_then_an_actions_chord_come_before_the_key_table() {
+        let down = Outcome::Handled(KeyAction::Move(Move::Next));
+        let arrow = input("down", false, false, false, None);
+        let undo = input("z", true, false, false, None);
+        let copy = input("c", true, false, true, None);
+        let letter = input("a", false, false, false, Some("a"));
+        assert_eq!(
+            precedence(&down, &arrow, true, true, false, Some(1)),
+            Route::Panel
+        );
+        assert_eq!(
+            precedence(&Outcome::Pass, &undo, true, true, false, None),
+            Route::Panel,
+            "the panel takes Ctrl+Z while it is open"
+        );
+        for first in [
+            Outcome::Stopped,
+            Outcome::Handled(KeyAction::PressHotkey("Alt+Space".into())),
+            Outcome::Handled(KeyAction::OpenSettings),
+        ] {
+            assert_eq!(
+                precedence(&first, &arrow, true, false, false, None),
+                Route::Outcome,
+                "{first:?} comes before the panel"
+            );
+        }
+        assert_eq!(
+            precedence(&Outcome::Pass, &undo, false, true, false, Some(0)),
+            Route::Undo,
+            "Ctrl+Z before an action with that chord"
+        );
+        assert_eq!(
+            precedence(&Outcome::Pass, &undo, false, false, false, None),
+            Route::Outcome,
+            "no undo offered: Ctrl+Z is the field's"
+        );
+        assert_eq!(
+            precedence(&down, &copy, false, false, false, Some(2)),
+            Route::Action(2),
+            "an action's chord before the navigation chords"
+        );
+        assert_eq!(
+            precedence(&Outcome::Stopped, &copy, false, false, false, Some(2)),
+            Route::Action(2),
+            "a browser's key still reaches an action's chord"
+        );
+        assert_eq!(
+            precedence(&Outcome::Pass, &copy, false, false, true, Some(2)),
+            Route::Outcome,
+            "text selected: the chord is the field's"
+        );
+        assert_eq!(
+            precedence(&Outcome::Pass, &letter, false, false, false, Some(0)),
+            Route::Outcome,
+            "a key that types is never an action's chord"
         );
     }
 

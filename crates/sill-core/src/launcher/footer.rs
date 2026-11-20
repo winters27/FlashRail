@@ -9,6 +9,12 @@ use std::collections::BTreeMap;
 
 use crate::navigation::Move;
 
+/// What the status line says when the switches on screen could not be read again after an
+/// action said `status`.
+pub fn switches_failed(status: &str, why: &str) -> String {
+    format!("{status}, but the row may be out of date: {why}")
+}
+
 /// What the status line says while a search's failure stands.
 pub fn search_failed(why: &str) -> String {
     format!("search failed: {why}")

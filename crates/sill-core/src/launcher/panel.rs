@@ -8,7 +8,9 @@
 
 use crate::action::ActionInfo;
 use crate::action_keys::{Modifier, Shortcut};
+use crate::launcher::enter::Follow;
 use crate::launcher::keys::KeyInput;
+use crate::launcher::rows::Row;
 
 /// One entry of the panel.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -203,9 +205,43 @@ pub fn view_of(action: &str) -> Option<&'static str> {
 /// The action that takes a row's alias away, after which the list is searched again.
 pub const CLEAR_ALIAS: &str = "sill.row.alias.clear";
 
+/// What the launcher does once `action` ran on `row` and answered: a switch's row reads every
+/// switch on screen again, and taking an alias away searches again, since the row's name moved.
+pub fn after_run(action: &str, row: &Row) -> Vec<Follow> {
+    let mut follow = Vec::new();
+    if row.toggle.is_some() {
+        follow.push(Follow::RefreshSwitches);
+    }
+    if action == CLEAR_ALIAS {
+        follow.push(Follow::SearchAgain);
+    }
+    follow
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A switch's row reads its switches again after an action, and taking an alias away
+    /// searches again; any other action is followed by nothing.
+    #[test]
+    fn what_follows_an_action_is_the_switches_read_again_or_a_search() {
+        let plain = Row::default();
+        let switch = Row {
+            toggle: Some(true),
+            ..Row::default()
+        };
+        assert_eq!(after_run("sill.copyPath", &plain), Vec::<Follow>::new());
+        assert_eq!(
+            after_run("sill.copyPath", &switch),
+            [Follow::RefreshSwitches]
+        );
+        assert_eq!(after_run(CLEAR_ALIAS, &plain), [Follow::SearchAgain]);
+        assert_eq!(
+            after_run(CLEAR_ALIAS, &switch),
+            [Follow::RefreshSwitches, Follow::SearchAgain]
+        );
+    }
 
     fn input(key: &str) -> KeyInput {
         KeyInput {

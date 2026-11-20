@@ -19,11 +19,11 @@ use sill_core::launcher::elsewhere;
 use sill_core::launcher::enter::Follow;
 use sill_core::launcher::footer::{self, MenuItem, MenuKey, MENU};
 use sill_core::launcher::history;
-use sill_core::launcher::keys::{self, KeyAction, KeyInput, KeyState, Outcome};
+use sill_core::launcher::keys::{self, KeyAction, KeyInput, KeyState, Outcome, Route};
 use sill_core::launcher::list::{self, Line};
 use sill_core::launcher::marks::Icon;
 use sill_core::launcher::panel::{self, PanelKey};
-use sill_core::launcher::rows::{moved, Row};
+use sill_core::launcher::rows::{moved, selection_after, Row};
 use sill_core::navigation::Move;
 
 use crate::shell::{Command, Sender};
@@ -1142,16 +1142,8 @@ impl LauncherView {
     /// query is the same, else the first.
     fn show(&mut self, rows: Vec<Row>, query: String, cx: &mut Context<Self>) {
         let same_query = query == self.showing;
-        let held = self.rows.get(self.selected).map(|row| row.id.clone());
-        self.selected = if !same_query {
-            0
-        } else if let Some(at) = held.and_then(|id| rows.iter().position(|row| row.id == id)) {
-            at
-        } else if self.selected < rows.len() {
-            self.selected
-        } else {
-            0
-        };
+        let held = self.rows.get(self.selected).map(|row| row.id.as_str());
+        self.selected = selection_after(held, self.selected, &rows, same_query);
         self.lines = list::lines(&rows);
         self.rows = rows;
         self.icons.retry_failures();
@@ -1264,10 +1256,7 @@ impl LauncherView {
                                 }
                             }
                         }
-                        Err(why) => {
-                            view.status =
-                                format!("{}, but the row may be out of date: {why}", view.status);
-                        }
+                        Err(why) => view.status = footer::switches_failed(&view.status, &why),
                     }
                     cx.notify();
                 });
@@ -1359,7 +1348,7 @@ impl LauncherView {
         cx.spawn(async move |view, cx| {
             polled("what an action did", async move {
                 let ran = answer.await;
-                let _ = view.update(cx, |view, cx| {
+                let _ = view.update_in(cx, |view, window, cx| {
                     match ran {
                         Ok((message, undo)) => {
                             view.status = message;
@@ -1367,11 +1356,8 @@ impl LauncherView {
                                 view.undo = Some((undo, query));
                                 view.status = footer::with_undo(&view.status);
                             }
-                            if row.toggle.is_some() {
-                                view.refresh_switches(cx);
-                            }
-                            if entry.id == panel::CLEAR_ALIAS {
-                                view.search(cx);
+                            for follow in panel::after_run(&entry.id, &row) {
+                                view.followed(follow, window, cx);
                             }
                         }
                         Err(why) => view.status = why,
@@ -1487,35 +1473,31 @@ impl LauncherView {
             numeric: self.keys.numeric,
         };
         let outcome = keys::route(&input, &state);
-        // The action panel takes every key but Sill's hotkeys, the keys a browser would act on
-        // and the settings chord, which come before it.
-        if self.panel.is_some()
-            && !matches!(
-                outcome,
-                Outcome::Stopped
-                    | Outcome::Handled(KeyAction::PressHotkey(_))
-                    | Outcome::Handled(KeyAction::OpenSettings)
-            )
-        {
-            self.panel_key(&input, cx);
-            return true;
-        }
-        // Ctrl+Z takes back the last action while the field holds what it was done with.
-        if (input.ctrl || input.meta) && !input.alt && input.key == "Z" && self.take_back(cx) {
-            return true;
-        }
-        // An action's own chord, when the key types nothing and no text is selected; it comes
-        // before the navigation chords, and a key a browser would act on still reaches it, as
-        // the page's handler still saw a key the layout had cancelled.
-        let late = matches!(
-            outcome,
-            Outcome::Pass | Outcome::Stopped | Outcome::Handled(KeyAction::Move(_))
-        );
-        if late && !keys::is_typing(&input) && !input.composing && self.selection(cx).is_empty() {
-            if let Some(at) = panel::shortcut_for(&input, &self.actions) {
+        let query = self.query(cx);
+        let undo_offered = self.undo.as_ref().is_some_and(|(_, said)| *said == query);
+        let text_selected = !self.selection(cx).is_empty();
+        let chord = panel::shortcut_for(&input, &self.actions);
+        match keys::precedence(
+            &outcome,
+            &input,
+            self.panel.is_some(),
+            undo_offered,
+            text_selected,
+            chord,
+        ) {
+            Route::Panel => {
+                self.panel_key(&input, cx);
+                return true;
+            }
+            Route::Undo => {
+                self.take_back(cx);
+                return true;
+            }
+            Route::Action(at) => {
                 self.run_entry(at, cx);
                 return true;
             }
+            Route::Outcome => {}
         }
         let action = match outcome {
             Outcome::Pass => return false,
