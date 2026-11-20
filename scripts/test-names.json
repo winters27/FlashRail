@@ -6467,6 +6467,8 @@
         "list::the_list_is_drawn_under_headings_and_the_section_keys_step_through_them",
         "narrow::a_launcher_narrower_than_its_own_width_keeps_everything_inside_it",
         "not_drawn::a_view_enter_cannot_open_is_named_in_place_of_the_list_until_the_next_key",
+        "panel::a_closing_menu_takes_no_press",
+        "panel::a_popover_open_at_a_dismissal_is_not_drawn_at_the_next_summon",
         "panel::a_switch_reads_where_it_is_after_an_action_without_a_search",
         "panel::an_actions_own_chord_runs_it",
         "panel::the_action_key_says_when_there_is_nothing_to_act_on",

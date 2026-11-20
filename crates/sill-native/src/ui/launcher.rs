@@ -797,6 +797,12 @@ impl LauncherView {
     pub fn put_away(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
         self.panel = None;
+        // A hidden window draws no frame, so a popover open at the hide would only start going
+        // in the next summon's first frame, drawn in full over the launcher just summoned.
+        self.menu_pop = Pop::default();
+        self.panel_pop = Pop::default();
+        self.menu_last = None;
+        self.panel_last = None;
         self.not_drawn = None;
         // Nothing is said while it is away, and what it says when it is next up is said then.
         self.up = false;
@@ -2531,6 +2537,7 @@ impl LauncherView {
     ) -> AnyElement {
         let motion = sill_core::launcher::motion::frame(shown);
         let colours = self.colours;
+        let live = self.panel.is_some();
         let shown = panel::shown(&self.actions, &open.filter);
         let mut entries: Vec<AnyElement> = Vec::new();
         for (at, index) in shown.iter().copied().enumerate() {
@@ -2565,25 +2572,33 @@ impl LauncherView {
                     .gap(px(CHIN_INSET))
                     .rounded(px(CONTROL_RADIUS))
                     .when(chosen, |this| this.bg(colours.selected))
-                    .on_mouse_move(
-                        cx.listener(move |view, _: &gpui_kit::MouseMoveEvent, _, cx| {
-                            guard("the pointer over the action panel", || {
-                                if let Some(open) = view.panel.as_mut() {
-                                    if open.selected != at {
-                                        open.selected = at;
-                                        cx.notify();
+                    // A panel on its way out is drawn, and takes no press: the scrim over the
+                    // window still does, as v0.4.8's leaving popover was inert.
+                    .when(live, |this| {
+                        this.on_mouse_move(cx.listener(
+                            move |view, _: &gpui_kit::MouseMoveEvent, _, cx| {
+                                guard("the pointer over the action panel", || {
+                                    if let Some(open) = view.panel.as_mut() {
+                                        if open.selected != at {
+                                            open.selected = at;
+                                            cx.notify();
+                                        }
                                     }
-                                }
-                            })
-                        }),
-                    )
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |view, _: &MouseDownEvent, _, cx| {
-                            guard("a press on the action panel", || view.run_entry(index, cx));
-                            cx.stop_propagation();
-                        }),
-                    )
+                                })
+                            },
+                        ))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |view, _: &MouseDownEvent, _, cx| {
+                                guard("a press on the action panel", || {
+                                    if view.panel.is_some() {
+                                        view.run_entry(index, cx)
+                                    }
+                                });
+                                cx.stop_propagation();
+                            }),
+                        )
+                    })
                     .child(
                         div()
                             .size(px(MENU_GLYPH_BOX))
@@ -2707,6 +2722,7 @@ impl LauncherView {
     ) -> AnyElement {
         let colours = self.colours;
         let motion = sill_core::launcher::motion::frame(shown);
+        let live = self.menu.is_some();
         let mut entries: Vec<AnyElement> = Vec::new();
         for (at, entry) in MENU.iter().enumerate() {
             if entry.after_a_line {
@@ -2743,6 +2759,7 @@ impl LauncherView {
             entries.push(
                 div()
                     .id(at)
+                    .debug_selector(move || format!("sill-menu-entry-{at}"))
                     .h(px(MENU_ITEM))
                     .px(px(CONTROL_INSET))
                     .flex()
@@ -2753,23 +2770,30 @@ impl LauncherView {
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(ink)
                     .when(chosen, |this| this.bg(colours.selected))
-                    .on_mouse_move(
-                        cx.listener(move |view, _: &gpui_kit::MouseMoveEvent, _, cx| {
-                            guard("the pointer over the Sill menu", || {
-                                if view.menu.is_some() && view.menu != Some(at) {
-                                    view.menu = Some(at);
-                                    cx.notify();
-                                }
-                            })
-                        }),
-                    )
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |view, _: &MouseDownEvent, _, cx| {
-                            guard("a press on the Sill menu", || view.run_menu(at, cx));
-                            cx.stop_propagation();
-                        }),
-                    )
+                    // A menu on its way out is drawn, and takes no press.
+                    .when(live, |this| {
+                        this.on_mouse_move(cx.listener(
+                            move |view, _: &gpui_kit::MouseMoveEvent, _, cx| {
+                                guard("the pointer over the Sill menu", || {
+                                    if view.menu.is_some() && view.menu != Some(at) {
+                                        view.menu = Some(at);
+                                        cx.notify();
+                                    }
+                                })
+                            },
+                        ))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |view, _: &MouseDownEvent, _, cx| {
+                                guard("a press on the Sill menu", || {
+                                    if view.menu.is_some() {
+                                        view.run_menu(at, cx)
+                                    }
+                                });
+                                cx.stop_propagation();
+                            }),
+                        )
+                    })
                     .child(
                         div()
                             .size(px(MENU_GLYPH_BOX))

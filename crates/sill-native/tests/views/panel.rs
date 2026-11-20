@@ -209,6 +209,73 @@ fn the_popovers_appear_over_150_ms_and_go_over_100(cx: &mut TestAppContext) {
     assert_eq!(drawn_after(&mut launcher, 150).0, Some(1.0));
 }
 
+/// A popover open when the launcher is put away is not drawn again at the next summon: a hidden
+/// window draws no frame for it to go in.
+#[gpui::test]
+fn a_popover_open_at_a_dismissal_is_not_drawn_at_the_next_summon(cx: &mut TestAppContext) {
+    let mut launcher = open_over(cx, brain());
+    let view = launcher.view.clone();
+    for open in ["the action panel", "the Sill menu"] {
+        if open == "the action panel" {
+            launcher.pressed("ctrl-k");
+        } else {
+            launcher
+                .cx
+                .update(|_, cx| view.update(cx, |view, cx| view.toggle_menu(cx)));
+        }
+        drawn_after(&mut launcher, 200);
+        assert_ne!(
+            drawn_after(&mut launcher, 0),
+            (None, None),
+            "{open} is not drawn"
+        );
+        launcher.cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.put_away(window, cx);
+                view.summoned(window, cx);
+            })
+        });
+        assert_eq!(
+            drawn_after(&mut launcher, 0),
+            (None, None),
+            "{open}, open at the dismissal, is drawn in the summon's first frame"
+        );
+    }
+}
+
+/// A Sill menu on its way out takes no press: Escape, then a press where "Quit Sill" is drawn
+/// within its 100 ms, quits nothing.
+#[gpui::test]
+fn a_closing_menu_takes_no_press(cx: &mut TestAppContext) {
+    let mut launcher = open_over(cx, brain());
+    let view = launcher.view.clone();
+    launcher
+        .cx
+        .update(|_, cx| view.update(cx, |view, cx| view.toggle_menu(cx)));
+    drawn_after(&mut launcher, 200);
+    let quit = launcher
+        .cx
+        .debug_bounds("sill-menu-entry-5")
+        .expect("Quit Sill is not drawn");
+    launcher.pressed("escape");
+    drawn_after(&mut launcher, 0);
+    drawn_after(&mut launcher, 40);
+    assert!(
+        launcher
+            .view
+            .read_with(launcher.cx, |view, _| view.popovers_drawn().0.is_some()),
+        "the menu is not drawn while it goes"
+    );
+    launcher
+        .cx
+        .simulate_click(quit.center(), gpui::Modifiers::none());
+    launcher.cx.run_until_parked();
+    assert!(
+        !launcher.calls().contains(&BrainCall::Quit),
+        "a press on the closing menu quit Sill"
+    );
+}
+
 /// With less motion asked for, a popover is there at once and gone at once.
 #[gpui::test]
 fn with_less_motion_a_popover_comes_and_goes_at_once(cx: &mut TestAppContext) {
