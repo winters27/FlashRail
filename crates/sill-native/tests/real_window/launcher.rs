@@ -2354,7 +2354,9 @@ fn prompt_contrast(picture: &crate::shot::Picture, raw: isize) -> (f64, [u8; 3],
     let rows = y0 + at(6.0)..y0 + at(SEARCH_HEIGHT - 6.0);
     // The prompt is about 250 px long at 18 px; its end is well short of 300.
     let inked = x0 + at(text)..x0 + at(text + 300.0);
-    let empty = x0 + at(text + 400.0)..x0 + client_size(raw).0 - at(SEARCH_INSET + 10.0);
+    // The field's empty run between the prompt's end and the AI chip, which sits at the row's
+    // end on a surface of its own.
+    let empty = x0 + at(text + 300.0)..x0 + at(text + 420.0);
     let mut sum = [0u64; 3];
     let mut count = 0u64;
     for y in rows.clone() {

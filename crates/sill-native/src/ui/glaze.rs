@@ -16,7 +16,7 @@
 //! CSS gives a shadow's blur as twice the Gaussian's sigma; GPUI's `blur_radius` is the sigma.
 //! [`shadow`] takes the stylesheet's numbers and halves the blur.
 
-use gpui_kit::{div, point, prelude::*, px, relative, BoxShadow, Div, Hsla};
+use gpui_kit::{div, point, prelude::*, px, BoxShadow, Div, Hsla};
 
 /// Which way a layer's mask runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,19 +36,6 @@ pub fn strength(mask: Mask, at: f32) -> f32 {
         Mask::Down => 1.0 - 0.75 * at,
         Mask::Across => 1.0 - (2.0 * at - 1.0).abs(),
     }
-}
-
-/// `count` bands along `mask`: each one's start and length as shares of the layer, and the
-/// mask's strength at its middle.
-pub fn bands(mask: Mask, count: usize) -> Vec<(f32, f32, f32)> {
-    let count = count.max(1);
-    let share = 1.0 / count as f32;
-    (0..count)
-        .map(|at| {
-            let start = at as f32 * share;
-            (start, share, strength(mask, start + share / 2.0))
-        })
-        .collect()
 }
 
 /// A shadow as the stylesheet writes it: offset, blur and spread in CSS pixels.
@@ -140,44 +127,63 @@ pub fn layer(
     let Some((mask, count)) = mask else {
         return whole(over).opacity(opacity);
     };
-    let count = count.max(1);
-    over.children(
-        bands(mask, count)
-            .into_iter()
-            .enumerate()
-            .map(|(at, (start, share, strong))| {
-                let band = div().absolute().overflow_hidden().opacity(strong * opacity);
-                let inner = div().absolute();
-                let shift = -(at as f32);
-                let span = count as f32;
-                match mask {
-                    Mask::Down => band
-                        .left_0()
-                        .right_0()
-                        .top(relative(start))
-                        .h(relative(share))
-                        .child(whole(
-                            inner
-                                .left_0()
-                                .w_full()
-                                .top(relative(shift))
-                                .h(relative(span)),
-                        )),
-                    Mask::Across => band
-                        .top_0()
-                        .bottom_0()
-                        .left(relative(start))
-                        .w(relative(share))
-                        .child(whole(
-                            inner
-                                .top_0()
-                                .h_full()
-                                .left(relative(shift))
-                                .w(relative(span)),
-                        )),
+    // Painted rather than laid out: a band's clip is widened to whole device pixels on both
+    // sides, so bands cut at fractions of a pixel overlap by one and draw that pixel twice
+    // (bright dots along a lit edge). Cut here on whole device pixels instead.
+    over.child(
+        gpui_kit::canvas(
+            |_, _, _| (),
+            move |bounds, _, window, _| {
+                let scale = window.scale_factor();
+                let radii =
+                    gpui_kit::Corners::all(px(radius)).clamp_radii_for_quad_size(bounds.size);
+                let (from, to) = match mask {
+                    Mask::Down => (f32::from(bounds.top()), f32::from(bounds.bottom())),
+                    Mask::Across => (f32::from(bounds.left()), f32::from(bounds.right())),
+                };
+                let cuts = cuts(from, to, scale, count);
+                for pair in cuts.windows(2) {
+                    let (a, b) = (pair[0], pair[1]);
+                    // Just inside each edge, so widening to whole pixels lands on the edge.
+                    let (near, far) =
+                        (px((a as f32 + 0.01) / scale), px((b as f32 - 0.01) / scale));
+                    let middle = ((a + b) as f32 / 2.0 / scale - from) / (to - from).max(1.0);
+                    let strong = strength(mask, middle) * opacity;
+                    let clip = match mask {
+                        Mask::Down => gpui_kit::Bounds::from_corners(
+                            gpui_kit::point(bounds.left(), near),
+                            gpui_kit::point(bounds.right(), far),
+                        ),
+                        Mask::Across => gpui_kit::Bounds::from_corners(
+                            gpui_kit::point(near, bounds.top()),
+                            gpui_kit::point(far, bounds.bottom()),
+                        ),
+                    };
+                    let faded: Vec<BoxShadow> = shadows
+                        .iter()
+                        .map(|one| BoxShadow {
+                            color: one.color.opacity(strong),
+                            ..one.clone()
+                        })
+                        .collect();
+                    window.with_content_mask(
+                        Some(gpui_kit::ContentMask { bounds: clip }),
+                        |window| window.paint_inset_shadows(bounds, radii, &faded),
+                    );
                 }
-            }),
+            },
+        )
+        .size_full(),
     )
+}
+
+/// Where a layer from `from` to `to` (logical pixels) at `scale` is cut into at most `count`
+/// bands: whole device pixels, first and last included, each band at least one pixel.
+pub fn cuts(from: f32, to: f32, scale: f32, count: usize) -> Vec<i64> {
+    let (first, last) = ((from * scale).floor() as i64, (to * scale).ceil() as i64);
+    let pixels = (last - first).max(1);
+    let count = (count.max(1) as i64).min(pixels);
+    (0..=count).map(|at| first + pixels * at / count).collect()
 }
 
 impl Glaze {
@@ -274,32 +280,34 @@ mod tests {
         assert_eq!(strength(Mask::Across, 0.0), 0.0);
         assert_eq!(strength(Mask::Across, 0.5), 1.0);
         assert_eq!(strength(Mask::Across, 1.0), 0.0);
+        // Cut on whole device pixels at every scale, from the pixel the layer starts in to the
+        // one it ends in, each band at least a pixel and none shared: a pixel two bands both
+        // drew is twice as bright.
+        for (from, to, scale) in [
+            (17.3, 417.3, 1.0),
+            (17.3, 417.3, 1.25),
+            (8.0, 260.0, 1.5),
+            (0.0, 3.0, 1.0),
+        ] {
+            let cut = cuts(from, to, scale, 96);
+            assert_eq!(cut[0], (from * scale).floor() as i64);
+            assert_eq!(*cut.last().unwrap(), (to * scale).ceil() as i64);
+            assert!(cut.windows(2).all(|pair| pair[1] > pair[0]), "{cut:?}");
+            assert!(cut.len() - 1 <= 96);
+        }
+        assert_eq!(cuts(0.0, 3.0, 1.0, 96).len() - 1, 3, "thinner than a pixel");
+        // The step between neighbours of 96 bands is under a fortieth of the mask.
+        let cut = cuts(0.0, 400.0, 1.0, 96);
+        let middles: Vec<f32> = cut
+            .windows(2)
+            .map(|p| (p[0] + p[1]) as f32 / 800.0)
+            .collect();
         for mask in [Mask::Down, Mask::Across] {
-            let drawn = bands(mask, 48);
-            assert_eq!(drawn.len(), 48);
-            let mut reached = 0.0;
-            for (start, share, _) in &drawn {
-                assert!(
-                    (start - reached).abs() < 1e-5,
-                    "{mask:?}: a gap or an overlap"
-                );
-                reached = start + share;
-            }
-            assert!(
-                (reached - 1.0).abs() < 1e-5,
-                "{mask:?}: the bands stop at {reached}"
-            );
-            // The strongest step between neighbours is the mask's slope over one band.
-            let step = drawn
+            let step = middles
                 .windows(2)
-                .map(|pair| (pair[0].2 - pair[1].2).abs())
+                .map(|p| (strength(mask, p[0]) - strength(mask, p[1])).abs())
                 .fold(0.0, f32::max);
-            let most = if mask == Mask::Down {
-                0.75 / 47.0
-            } else {
-                2.0 / 47.0
-            };
-            assert!(step <= most + 1e-5, "{mask:?}: a step of {step}");
+            assert!(step < 1.0 / 40.0, "{mask:?}: a step of {step}");
         }
         assert_eq!(band_count(Mask::Across, 400.0), 96);
         assert_eq!(band_count(Mask::Down, 250.0), 48);
