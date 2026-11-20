@@ -518,6 +518,9 @@ impl Brain for Counting {
     fn notice(&self) -> Option<String> {
         self.inner.notice()
     }
+    fn summon_checks(&self) {
+        // The update checks ask GitHub and the store; the suite reaches no network.
+    }
     fn history(&self) -> Answer<Vec<String>> {
         self.inner.history()
     }

@@ -69,6 +69,7 @@ fn a_restarts_notice_is_on_the_status_line_at_the_next_summon_once(cx: &mut Test
             BrainCall::Notice,
             BrainCall::History,
             BrainCall::FileSearchGap,
+            BrainCall::SummonChecks,
         ]
         .map(|call| count(brain, &call))
     };
@@ -82,7 +83,8 @@ fn a_restarts_notice_is_on_the_status_line_at_the_next_summon_once(cx: &mut Test
     assert_eq!(
         asked(&brain),
         before.map(|n| n + 1),
-        "the notice, the history and the file-search gap are each asked once per summon"
+        "the notice, the history, the file-search gap and the update checks are each asked once \
+         per summon"
     );
     summoned_again(&mut launcher);
     assert_eq!(status(&mut launcher), "", "the notice is shown once");

@@ -123,6 +123,9 @@ pub trait Brain: Send + Sync + 'static {
     /// What a summon's status line says before anything is done: the notice that Sill was
     /// started again after it stopped unexpectedly, withdrawn as it is shown, or `None`.
     fn notice(&self) -> Option<String>;
+    /// What every summon has the brain check, each on its own throttle: whether Sill or an
+    /// extension has an update, and that the launcher reads again what it could not read.
+    fn summon_checks(&self);
     /// The queries searched before, most recent first.
     fn history(&self) -> Answer<Vec<String>>;
     /// What can be done to `row`, in the brain's order, its chords resolved.
@@ -449,6 +452,19 @@ impl Brain for CoreBrain {
         sill_core::crash::notice_seen(self.0)
     }
 
+    fn summon_checks(&self) {
+        let core = self.0;
+        drop(core.run(async move {
+            sill_core::commands::settings::forget_unreadable(
+                core,
+                sill_core::status::Surface::Launcher,
+            )
+            .await;
+            sill_core::commands::update::check_for_update(core, false).await;
+            sill_core::commands::extension_updates::check_extension_updates(core, false).await;
+        }));
+    }
+
     fn history(&self) -> Answer<Vec<String>> {
         let core = self.0;
         let work = core.run(sill_core::commands::launch::query_history(core));
@@ -553,6 +569,7 @@ pub enum BrainCall {
     Launch(String),
     Quit,
     Notice,
+    SummonChecks,
     History,
     Actions(String),
     RunAction(String, String),
@@ -889,6 +906,10 @@ impl Brain for FakeBrain {
     fn notice(&self) -> Option<String> {
         self.record(BrainCall::Notice);
         self.notice.lock().unwrap_or_else(|p| p.into_inner()).take()
+    }
+
+    fn summon_checks(&self) {
+        self.record(BrainCall::SummonChecks);
     }
 
     fn history(&self) -> Answer<Vec<String>> {

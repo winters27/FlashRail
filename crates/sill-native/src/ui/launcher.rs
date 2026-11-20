@@ -774,6 +774,7 @@ impl LauncherView {
         self.not_drawn = None;
         self.read_history(cx);
         self.ask_file_search_gap(cx);
+        self.brain.summon_checks();
         cx.notify();
     }
 
