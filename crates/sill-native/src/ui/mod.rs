@@ -5,6 +5,7 @@ pub mod dialog;
 pub mod drain;
 pub mod driver;
 pub mod events;
+pub mod glaze;
 pub mod guard;
 pub mod icons;
 pub mod launcher;

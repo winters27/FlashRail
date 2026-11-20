@@ -227,6 +227,18 @@ impl Updating {
         self.running || !self.outcome.is_empty()
     }
 
+    /// What a pointer resting on the second line shows once a batch has ended: the whole of
+    /// what it left, or the line itself when there is no more; nothing while a batch runs.
+    pub fn hint(&self) -> &str {
+        if self.running {
+            ""
+        } else if !self.detail.is_empty() {
+            &self.detail
+        } else {
+            &self.outcome
+        }
+    }
+
     /// The second line's words.
     pub fn under(&self) -> &str {
         if self.running {
@@ -379,5 +391,38 @@ mod tests {
             !row.stacked(),
             "a batch where everything worked leaves nothing to say"
         );
+    }
+
+    /// The second line's tooltip once a batch has ended: the whole of what failed, or the line
+    /// itself; nothing while a batch runs.
+    #[test]
+    fn the_second_lines_tooltip_is_the_whole_of_what_a_batch_left() {
+        let mut row = Updating::default();
+        row.standing(&Standing {
+            failed: vec![Failure {
+                title: "Git".to_string(),
+                why: "npm was not found\nInstall Node".to_string(),
+            }],
+            ..Standing::default()
+        });
+        assert_eq!(row.under(), "Git: npm was not found");
+        assert_eq!(
+            row.hint(),
+            "Git: npm was not found Git: npm was not found\nInstall Node"
+        );
+        row.standing(&Standing {
+            failed: vec![Failure {
+                title: "Git".to_string(),
+                why: "npm was not found".to_string(),
+            }],
+            ..Standing::default()
+        });
+        assert_eq!(
+            row.hint(),
+            "Git: npm was not found",
+            "with no more to say, the line itself"
+        );
+        row.standing(&applying("Git", 0, 1));
+        assert_eq!(row.hint(), "", "a running batch has no tooltip");
     }
 }

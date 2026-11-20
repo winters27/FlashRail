@@ -508,6 +508,16 @@ impl Sheet {
         Sheet { theme, tokens }
     }
 
+    /// The same tokens with `token` declared as `value`, as an element that sets it has them.
+    fn with(&self, token: &str, value: &str) -> Sheet {
+        let mut tokens = self.tokens.clone();
+        tokens.insert(token.to_string(), value.to_string());
+        Sheet {
+            theme: self.theme,
+            tokens,
+        }
+    }
+
     /// `text` with every `var()` replaced by what it names.
     fn substituted(&self, text: &str, depth: usize) -> Result<String, String> {
         if depth > 32 {
@@ -785,7 +795,7 @@ fn the_launchers_colours_are_v048s_tokens_on_both_themes() {
 /// The colours drawn otherwise than v0.4.8's stylesheet, each with the stylesheet's value and
 /// the launcher's: the field's prompt raised to read, the footer's words at a heading's ink
 /// (under `--text-2` on dark), the light theme's secondary text and matches raised, the fade into the footer,
-/// the menu's one-ring rim, a keycap's face for its gradient, and the backdrop's dark tint.
+/// a keycap's face for its gradient, and the backdrop's dark tint.
 #[test]
 fn the_colours_drawn_otherwise_are_the_ones_chosen() {
     for (theme, name) in THEMES {
@@ -839,22 +849,6 @@ fn the_colours_drawn_otherwise_are_the_ones_chosen() {
             drawn(c.fade),
             [fill[0] * shade, fill[1] * shade, fill[2] * shade, fill[3]],
         );
-        // One ring in the accent, inside the range the masked rim fades through.
-        let rim = s.colour("--menu-rim");
-        let glaze: f64 = s.value("--glaze-opacity").parse().expect("a number");
-        let drawn_rim = drawn(c.menu_rim);
-        let top = rim[3] * glaze;
-        same(
-            "the rim's colour",
-            [drawn_rim[0], drawn_rim[1], drawn_rim[2], 1.0],
-            [rim[0], rim[1], rim[2], 1.0],
-        );
-        assert!(
-            (top * 0.25..=top).contains(&drawn_rim[3]),
-            "{name}: the rim at {}, outside {:.3} to {top:.3}",
-            drawn_rim[3],
-            top * 0.25
-        );
         // A keycap's face is the colour its radial gradient settles on, between its stops.
         let stops = s.stops("--keycap");
         let face = drawn(c.keycap);
@@ -881,5 +875,114 @@ fn the_colours_drawn_otherwise_are_the_ones_chosen() {
             assert_eq!(core, [12, 12, 13, 255]);
             assert_eq!(tint, (10, 10, 11));
         }
+    }
+}
+
+/// `top` laid over `under`, straight alpha, as a browser composites a background image over a
+/// background colour.
+fn laid(top: Rgba, under: Rgba) -> Rgba {
+    let alpha = top[3] + under[3] * (1.0 - top[3]);
+    let mut out = [0.0; 4];
+    if alpha > 0.0 {
+        for at in 0..3 {
+            out[at] = (top[at] * top[3] + under[at] * under[3] * (1.0 - top[3])) / alpha;
+        }
+    }
+    out[3] = alpha;
+    out
+}
+
+/// The light off a glazed surface's top and foot, as the stylesheet's `--sheen` writes it: a
+/// one-rectangle image of white at 3 % on the dark themes, a white gradient on the light.
+fn sheen_of(s: &Sheet) -> (Rgba, Rgba) {
+    let value = s.value("--sheen");
+    if value.starts_with("url(") {
+        assert!(
+            value.contains("fill='white'") && value.contains("fill-opacity='0.03'"),
+            "{}: a sheen this does not read: {value}",
+            s.theme
+        );
+        let white = [1.0, 1.0, 1.0, 0.03];
+        return (white, white);
+    }
+    let stops = s.stops("--sheen");
+    assert_eq!(stops.len(), 2, "{}: a sheen of two stops", s.theme);
+    (stops[0], stops[1])
+}
+
+/// Every colour of the glaze is its token in the stylesheet: a control's, a tooltip's and a
+/// popover's face with the light over it, the edge, the rim and the highlight, lit and not, and
+/// the one strength they are drawn at.
+#[test]
+fn the_glaze_is_v048s_on_both_themes() {
+    for (theme, name) in THEMES {
+        let g = row_colours(theme).glaze;
+        let s = Sheet::of(name);
+        let (top, foot) = sheen_of(&s);
+        let faced = |what: &str, drawn_face: (Hsla, Hsla), base: Rgba| {
+            same(
+                &format!("{name}: {what}'s top"),
+                drawn(drawn_face.0),
+                laid(top, base),
+            );
+            same(
+                &format!("{name}: {what}'s foot"),
+                drawn(drawn_face.1),
+                laid(foot, base),
+            );
+        };
+        faced(
+            "a control",
+            g.control,
+            s.rule(".sill-glaze", "background-color"),
+        );
+        faced(
+            "a tooltip",
+            g.card,
+            s.with("--glaze-base", "var(--menu-base)")
+                .rule(".sill-glaze", "background-color"),
+        );
+        faced(
+            "a popover",
+            g.menu,
+            s.rule(".sill-menu", "background-color"),
+        );
+        faced("the unset chip", g.unset, s.colour("--accent-fill"));
+        let pairs = [
+            ("the edge", g.edge, s.layers("--glaze-edge")[0]),
+            ("the ring", g.ring, s.colour("--glaze-ring")),
+            ("the lit ring", g.ring_lit, s.colour("--glaze-ring-lit")),
+            ("the fall inside", g.inner, s.colour("--glaze-inner")),
+            ("the bounce", g.bounce, s.colour("--glaze-bounce")),
+            ("the lift", g.lift, s.colour("--glaze-lift")),
+            ("the highlight", g.spec, s.colour("--glaze-spec")),
+            (
+                "the lit highlight",
+                g.spec_lit,
+                s.colour("--glaze-spec-lit"),
+            ),
+            (
+                "the soft highlight",
+                g.spec_soft,
+                s.colour("--glaze-spec-soft"),
+            ),
+            ("a popover's rim", g.menu_rim, s.colour("--menu-rim")),
+            ("its fall inward", g.menu_inner, s.colour("--menu-inner")),
+            ("its highlight", g.menu_spec, s.colour("--menu-spec")),
+            (
+                "its soft highlight",
+                g.menu_spec_soft,
+                s.colour("--menu-spec-soft"),
+            ),
+        ];
+        for (what, native, css) in pairs {
+            same(&format!("{name}: {what}"), drawn(native), css);
+        }
+        let strength: f64 = s.value("--glaze-opacity").parse().expect("a number");
+        assert!(
+            (f64::from(g.opacity) - strength).abs() < 1e-6,
+            "{name}: the glaze at {}, the stylesheet's {strength}",
+            g.opacity
+        );
     }
 }

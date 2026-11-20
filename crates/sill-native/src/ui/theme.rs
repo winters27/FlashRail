@@ -89,19 +89,123 @@ pub fn accent(light: bool, alpha: f32) -> Hsla {
     accent
 }
 
+/// The theme's secondary background, opaque: what the window's surface and a popover's base
+/// are made of.
+pub fn secondary(light: bool) -> Hsla {
+    gpui_kit::rgb(if light { 0xdadbdf } else { 0x1a1a1b }).into()
+}
+
 /// The window's surface: the secondary background at 88 %, over the backdrop.
 ///
 /// Frost's for every dark theme until the other themes' surfaces are carried
 /// here; frost-light's for the light one.
 pub fn window_fill(light: bool) -> Hsla {
-    let (r, g, b) = if light {
-        (0xda, 0xdb, 0xdf)
-    } else {
-        (0x1a, 0x1a, 0x1b)
+    secondary(light).opacity(0.88)
+}
+
+/// `color-mix(in srgb, a share, b)` as CSS Color 5 mixes, `share` from 0 to 1: alpha
+/// premultiplied, the two shares making a whole.
+pub fn mix(a: Hsla, share: f32, b: Hsla) -> Hsla {
+    let (a, b) = (a.to_rgb(), b.to_rgb());
+    let (wa, wb) = (share, 1.0 - share);
+    let alpha = a.a * wa + b.a * wb;
+    let channel = |x: f32, y: f32| {
+        if alpha > 0.0 {
+            (x * a.a * wa + y * b.a * wb) / alpha
+        } else {
+            0.0
+        }
     };
-    let mut fill: Hsla = gpui_kit::rgb((r << 16) | (g << 8) | b).into();
-    fill.a = 0.88;
-    fill
+    gpui_kit::Rgba {
+        r: channel(a.r, b.r),
+        g: channel(a.g, b.g),
+        b: channel(a.b, b.b),
+        a: alpha,
+    }
+    .into()
+}
+
+/// `top` laid over `under`, both at their own opacity, as one colour.
+pub fn over(top: Hsla, under: Hsla) -> Hsla {
+    let (t, u) = (top.to_rgb(), under.to_rgb());
+    let alpha = t.a + u.a * (1.0 - t.a);
+    let channel = |x: f32, y: f32| {
+        if alpha > 0.0 {
+            (x * t.a + y * u.a * (1.0 - t.a)) / alpha
+        } else {
+            0.0
+        }
+    };
+    gpui_kit::Rgba {
+        r: channel(t.r, u.r),
+        g: channel(t.g, u.g),
+        b: channel(t.b, u.b),
+        a: alpha,
+    }
+    .into()
+}
+
+/// The light off the top of a glazed surface (`--sheen`) laid over `face`: its top and its foot.
+/// White at 3 % across the whole of it on the dark themes; on the light one white falling from
+/// 70 % to 25 %.
+pub fn sheen(light: bool, face: Hsla) -> (Hsla, Hsla) {
+    let white = |alpha| hsla(0., 0., 1., alpha);
+    if light {
+        (over(white(0.7), face), over(white(0.25), face))
+    } else {
+        let lit = over(white(0.03), face);
+        (lit, lit)
+    }
+}
+
+/// The popover's base before it is lifted: the secondary background at 92 %.
+pub fn menu_base(light: bool) -> Hsla {
+    secondary(light).opacity(0.92)
+}
+
+/// The Sill menu's and the action panel's fill: their base with the lift mixed in, 13 % of the
+/// accent's ink on the dark themes, 55 % white on the light.
+pub fn menu_fill(light: bool) -> Hsla {
+    if light {
+        mix(hsla(0., 0., 1., 1.), 0.55, menu_base(light))
+    } else {
+        mix(accent(light, 1.0), 0.13, menu_base(light))
+    }
+}
+
+/// The glaze's colours, from the stylesheet's `--glaze-*` and `--menu-*` tokens.
+pub fn glaze(light: bool) -> crate::ui::glaze::Glaze {
+    let white = |alpha| hsla(0., 0., 1., alpha);
+    let pick = |dark: f32, lit: f32| if light { lit } else { dark };
+    // The accent's tint mixed into the base, as the control's `background-color` is: 6 % of the
+    // accent on the dark themes, 40 % white on the light.
+    let tinted = |base: Hsla| {
+        if light {
+            mix(white(1.0), 0.4, base)
+        } else {
+            mix(accent(light, 1.0), 0.06, base)
+        }
+    };
+    crate::ui::glaze::Glaze {
+        control: sheen(light, tinted(ink(light, 0.04))),
+        unset: sheen(light, accent(light, 0.16)),
+        card: sheen(light, tinted(menu_base(light))),
+        menu: sheen(light, menu_fill(light)),
+        edge: hsla(0., 0., 0., pick(0.3, 0.1)),
+        ring: accent(light, pick(0.3, 0.26)),
+        ring_lit: accent(light, pick(0.42, 0.36)),
+        inner: accent(light, pick(0.1, 0.06)),
+        bounce: white(pick(0.08, 0.5)),
+        lift: ink(light, pick(0.05, 0.03)),
+        spec: white(pick(0.3, 0.85)),
+        spec_lit: white(pick(0.45, 1.0)),
+        spec_soft: white(pick(0.08, 0.35)),
+        menu_rim: accent(light, 0.5),
+        menu_inner: accent(light, 0.16),
+        menu_spec: white(0.55),
+        menu_spec_soft: white(pick(0.1, 0.4)),
+        opacity: 0.85,
+    }
 }
 
 /// The footer's recessed band: black over the surface.
@@ -166,17 +270,11 @@ pub fn row_colours(theme: sill_core::preferences::Theme) -> RowColours {
         thumb: ink(light, 0.16),
         chin: chin(light),
         hairline_strong: ink(light, if light { 0.16 } else { 0.12 }),
-        // The menu's base mixed with its lift: frost's base at 92 % under 13 % of the accent's
-        // ink, frost-light's under 55 % white, mixed as `color-mix` mixes, alpha premultiplied.
-        menu_fill: if light {
-            gpui_kit::rgba(0xeff0f1f6).into()
-        } else {
-            gpui_kit::rgba(0x2b2f31ed).into()
-        },
+        menu_fill: menu_fill(light),
         menu_edge: black(if light { 0.12 } else { 0.45 }),
         // `--elevation-menu`, which the light theme does not restate.
         menu_drop: black(0.7),
-        menu_rim: accent(light, 0.25),
+        glaze: glaze(light),
         danger: gpui_kit::rgb(if light { 0xb91c1c } else { 0xef4444 }).into(),
         // v0.4.8's keycap is a radial gradient, lit at its foot; its face is drawn here as the
         // colour the gradient settles on across the cap.

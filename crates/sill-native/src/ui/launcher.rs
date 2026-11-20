@@ -29,6 +29,7 @@ use sill_core::navigation::Move;
 
 use crate::shell::{Command, Sender};
 use crate::ui::brain::{Brain, KeyPrefs};
+use crate::ui::glaze;
 use crate::ui::guard::{guard, polled};
 use crate::ui::icons::{Held, Icons};
 use crate::ui::motion::{Pop, Scaled};
@@ -203,11 +204,12 @@ pub struct RowColours {
     /// The footer's recessed band, and the rule between its segments.
     pub chin: Hsla,
     pub hairline_strong: Hsla,
-    /// The Sill menu's surface, its edge, the shadow it casts and its rim.
+    /// The Sill menu's fill under its light, its edge and the shadow it casts.
     pub menu_fill: Hsla,
     pub menu_edge: Hsla,
     pub menu_drop: Hsla,
-    pub menu_rim: Hsla,
+    /// The glass a control, a tooltip and a popover are cut from.
+    pub glaze: crate::ui::glaze::Glaze,
     /// An entry that ends something, while selected.
     pub danger: Hsla,
     /// A keycap's face, its lit top, its shaded foot and the shadow it casts.
@@ -346,8 +348,32 @@ pub struct LauncherView {
     /// when it began running, for the bar's sweep.
     updating: Updating,
     updating_since: Option<std::time::Instant>,
+    /// The tooltip: what the pointer rests on, and whether it has rested there long enough;
+    /// each rest's number, so a rest the pointer left before its time shows nothing; and where
+    /// each element with a tooltip was last drawn.
+    hint: Option<Hint>,
+    hint_rests: u64,
+    hint_at: std::rc::Rc<std::cell::RefCell<Vec<(HintOn, gpui_kit::Bounds<gpui_kit::Pixels>)>>>,
     _subscriptions: Vec<Subscription>,
 }
+
+/// What a tooltip describes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HintOn {
+    /// The extension-updates row's second line, once a batch has ended.
+    UpdateOutcome,
+}
+
+/// The pointer resting on an element with a tooltip.
+#[derive(Clone, Copy, Debug)]
+struct Hint {
+    on: HintOn,
+    rest: u64,
+    shown: bool,
+}
+
+/// A tooltip's corners.
+pub const HINT_RADIUS: f32 = 8.0;
 
 /// The UI thread's message loop, counted in steps: two per message, one as it is handed out of
 /// the queue and one when its handling ends, so the count is even while the loop waits for or
@@ -455,6 +481,9 @@ impl LauncherView {
             panel_last: None,
             updating: Updating::default(),
             updating_since: None,
+            hint: None,
+            hint_rests: 0,
+            hint_at: Default::default(),
             _subscriptions: vec![changed, composed],
         };
         view.read_keys(cx);
@@ -644,6 +673,168 @@ impl LauncherView {
         (self.menu_last, self.panel_last)
     }
 
+    /// The tooltip on screen: what it describes and what it says.
+    pub fn hint_shown(&self) -> Option<(HintOn, String)> {
+        let shown = self.hint.filter(|hint| hint.shown)?;
+        let text = self.hint_text(shown.on);
+        (!text.is_empty()).then_some((shown.on, text))
+    }
+
+    /// What the tooltip on `on` says now: read at every frame, so it changes in place.
+    fn hint_text(&self, on: HintOn) -> String {
+        match on {
+            HintOn::UpdateOutcome => self.updating.hint().to_string(),
+        }
+    }
+
+    /// The pointer came onto an element with a tooltip, or left it: once it has rested there
+    /// for the tooltip's rest, the tooltip shows; leaving hides it.
+    fn hint_hovered(&mut self, on: HintOn, over: bool, cx: &mut Context<Self>) {
+        if !over {
+            if self.hint.is_some_and(|hint| hint.on == on) {
+                self.hide_hint(cx);
+            }
+            return;
+        }
+        self.hint_rests += 1;
+        let rest = self.hint_rests;
+        self.hint = Some(Hint {
+            on,
+            rest,
+            shown: false,
+        });
+        cx.spawn(async move |view, cx| {
+            polled("a tooltip's rest", async move {
+                cx.background_executor()
+                    .timer(sill_core::launcher::hint::REST)
+                    .await;
+                let _ = view.update(cx, |view, cx| {
+                    if let Some(hint) = view.hint.as_mut().filter(|hint| hint.rest == rest) {
+                        hint.shown = true;
+                        cx.notify();
+                    }
+                });
+            })
+            .await
+        })
+        .detach();
+    }
+
+    /// The tooltip goes, and a rest still running shows nothing.
+    fn hide_hint(&mut self, cx: &mut Context<Self>) {
+        if self.hint.take().is_some_and(|hint| hint.shown) {
+            cx.notify();
+        }
+    }
+
+    /// `element` with the tooltip `on`: a rest on it shows the tooltip, leaving or pressing it
+    /// hides it, and where it is drawn is kept for placing the tooltip.
+    fn hinted(
+        &self,
+        on: HintOn,
+        element: gpui_kit::Stateful<gpui_kit::Div>,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::Stateful<gpui_kit::Div> {
+        let at = self.hint_at.clone();
+        element
+            .relative()
+            .on_hover(cx.listener(move |view, over: &bool, _, cx| {
+                guard("the pointer on an element with a tooltip", || {
+                    view.hint_hovered(on, *over, cx)
+                })
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|view, _: &MouseDownEvent, _, cx| {
+                    guard("a press on an element with a tooltip", || {
+                        view.hide_hint(cx)
+                    })
+                }),
+            )
+            .child(
+                gpui_kit::canvas(
+                    move |bounds, _, _| {
+                        let mut at = at.borrow_mut();
+                        at.retain(|(drawn, _)| *drawn != on);
+                        at.push((on, bounds));
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            )
+    }
+
+    /// The tooltip, when the pointer has rested on an element long enough: the glaze at a
+    /// card's corner over the popover's base, above the element when there is room and below it
+    /// when not, its words wrapping past the tooltip's widest.
+    fn tooltip(&self, window: &mut Window) -> Option<AnyElement> {
+        use sill_core::launcher::hint;
+        let (on, text) = self.hint_shown()?;
+        let around = self
+            .hint_at
+            .borrow()
+            .iter()
+            .find(|(drawn, _)| *drawn == on)
+            .map(|(_, bounds)| *bounds)?;
+        let run = window.text_style().to_run(text.len());
+        let lines = window
+            .text_system()
+            .shape_text(
+                SharedString::from(text.clone()),
+                px(META_SIZE),
+                &[run],
+                Some(px(hint::MAX_WIDTH - 2.0 * hint::INSET_X)),
+                None,
+            )
+            .ok()?;
+        let (mut wide, mut tall) = (0.0f32, 0.0f32);
+        for line in &lines {
+            let size = line.size(px(META_LINE));
+            wide = wide.max(f32::from(size.width));
+            tall += f32::from(size.height);
+        }
+        let width = (wide.ceil() + 2.0 * hint::INSET_X).min(hint::MAX_WIDTH);
+        let height = tall + 2.0 * hint::INSET_Y;
+        let (left, top) = hint::place(
+            hint::Rect {
+                left: around.origin.x.into(),
+                top: around.origin.y.into(),
+                width: around.size.width.into(),
+                height: around.size.height.into(),
+            },
+            width,
+            height,
+            f32::from(window.viewport_size().width),
+        );
+        let glaze = self.colours.glaze;
+        Some(
+            glaze::face(
+                glaze.card,
+                div()
+                    .absolute()
+                    .left(px(left))
+                    .top(px(top))
+                    .w(px(width))
+                    .px(px(hint::INSET_X))
+                    .py(px(hint::INSET_Y))
+                    .rounded(px(HINT_RADIUS))
+                    .shadow(self.popover_shadow())
+                    .text_size(px(META_SIZE))
+                    .line_height(px(META_LINE))
+                    .text_color(self.colours.text),
+            )
+            .debug_selector(|| "tooltip".to_string())
+            // The rim and the highlight behind the words, as on every glazed thing but a popover.
+            .child(glaze.menu_rim(HINT_RADIUS, height))
+            .child(glaze.menu_spec(HINT_RADIUS, width))
+            .child(div().relative().child(text))
+            .into_any_element(),
+        )
+    }
+
     /// The update pill pressed: what it does is the brain's; a failure goes on the status line.
     pub fn press_update(&mut self, cx: &mut Context<Self>) {
         let Some(press) = self.update.as_ref().and_then(|pill| pill.press) else {
@@ -820,6 +1011,7 @@ impl LauncherView {
         self.menu_last = None;
         self.panel_last = None;
         self.not_drawn = None;
+        self.hint = None;
         // Nothing is said while it is away, and what it says when it is next up is said then.
         self.up = false;
         self.announced = None;
@@ -1495,6 +1687,10 @@ impl LauncherView {
         // A view's name drawn in place of the list gives way to any key, which is then routed
         // as it would have been.
         self.clear_not_drawn(cx);
+        // Escape takes a tooltip down, whatever else it does.
+        if input.key == "Escape" {
+            self.hide_hint(cx);
+        }
         // The IME's keys are the field's, before the menu's or the panel's: its composition's,
         // and the one that ended it, which can arrive after the commit as a plain Enter or
         // Escape.
@@ -2096,8 +2292,10 @@ impl LauncherView {
                             .child(title)
                             .children(alias),
                     )
-                    .child(
-                        div()
+                    .child({
+                        let line = div()
+                            .id("update-line")
+                            .debug_selector(|| "update-line".to_string())
                             .min_w_0()
                             .overflow_hidden()
                             .whitespace_nowrap()
@@ -2105,8 +2303,15 @@ impl LauncherView {
                             .text_size(px(META_SIZE))
                             .line_height(px(META_LINE))
                             .text_color(colours.meta)
-                            .child(self.updating.under().to_string()),
-                    )
+                            .child(self.updating.under().to_string());
+                        // What the last batch left, with the whole of it on a rest: the line
+                        // ellipsises, and the reason is the part worth reading.
+                        if self.updating.running {
+                            line
+                        } else {
+                            self.hinted(HintOn::UpdateOutcome, line, cx)
+                        }
+                    })
                     .children(self.updating.running.then(|| self.update_bar(cx)))
             } else {
                 div()
@@ -2243,6 +2448,14 @@ impl Render for LauncherView {
     }
 }
 
+/// The Sill menu's height: its entries, the lines between them and its padding.
+pub fn menu_height() -> f32 {
+    let lines = MENU.iter().filter(|entry| entry.after_a_line).count();
+    MENU.len() as f32 * MENU_ITEM
+        + lines as f32 * (1.0 + 2.0 * SEPARATOR_MARGIN_Y)
+        + 2.0 * MENU_PADDING
+}
+
 /// A popover's width in a window `width` across: its own, or what the window leaves inside its
 /// edges when the screen made the launcher narrower than that.
 pub fn popover_width(width: f32) -> f32 {
@@ -2361,6 +2574,7 @@ impl LauncherView {
         let menu = menu_drawn.map(|drawn| self.menu_element(drawn.state, drawn.shown, across, cx));
         let action_panel = panel_drawn
             .map(|drawn| self.panel_element(height, across, drawn.state, drawn.shown, cx));
+        let tooltip = self.tooltip(window);
         div()
             .size_full()
             .relative()
@@ -2463,6 +2677,8 @@ impl LauncherView {
             .child(chin)
             .children(menu)
             .children(action_panel)
+            // Over everything, and taking no press.
+            .children(tooltip)
     }
 
     /// A segment of the footer: its words, then a keycap for each key, pressed with the mouse.
@@ -2603,46 +2819,46 @@ impl LauncherView {
             )
     }
 
-    /// The popover surface the action panel and the Sill menu share.
+    /// The popover surface the action panel and the Sill menu share (`.sill-menu`): the lifted
+    /// base under the light off its top, its edge and the shadow it casts. Its rim and its
+    /// highlight go over what it holds, [`Self::popover_light`].
     fn popover(&self, id: &'static str, across: f32) -> gpui_kit::Stateful<gpui_kit::Div> {
-        let colours = self.colours;
-        div()
-            .id(id)
-            .debug_selector(move || id.to_string())
-            .absolute()
-            .bottom(px(MENU_ABOVE))
-            .w(px(across))
-            .flex()
-            .flex_col()
-            .overflow_hidden()
-            .rounded(px(MENU_RADIUS))
-            .bg(colours.menu_fill)
-            .shadow(vec![
-                BoxShadow {
-                    color: colours.menu_edge,
-                    offset: point(px(0.), px(0.)),
-                    blur_radius: px(0.),
-                    spread_radius: px(1.),
-                    inset: false,
-                },
-                BoxShadow {
-                    color: colours.menu_drop,
-                    offset: point(px(0.), px(16.)),
-                    blur_radius: px(40.),
-                    spread_radius: px(-12.),
-                    inset: false,
-                },
-                BoxShadow {
-                    color: colours.menu_rim,
-                    offset: point(px(0.), px(0.)),
-                    blur_radius: px(0.),
-                    spread_radius: px(1.),
-                    inset: true,
-                },
-            ])
-            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                guard("a press on a popover's edge", || cx.stop_propagation())
-            })
+        glaze::face(
+            self.colours.glaze.menu,
+            div()
+                .absolute()
+                .bottom(px(MENU_ABOVE))
+                .w(px(across))
+                .flex()
+                .flex_col()
+                .overflow_hidden()
+                .rounded(px(MENU_RADIUS))
+                .shadow(self.popover_shadow()),
+        )
+        .id(id)
+        .debug_selector(move || id.to_string())
+        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+            guard("a press on a popover's edge", || cx.stop_propagation())
+        })
+    }
+
+    /// What a popover and a tooltip cast: their edge all the way round and the shadow under
+    /// them (`--menu-edge`, `--elevation-menu`).
+    fn popover_shadow(&self) -> Vec<BoxShadow> {
+        vec![
+            glaze::shadow(self.colours.menu_edge, 0., 0., 0., 1., false),
+            glaze::shadow(self.colours.menu_drop, 0., 16., 40., -12., false),
+        ]
+    }
+
+    /// A popover's rim and highlight, laid over its rows so a selected row's fill cannot cover
+    /// them: `across` wide and about `tall` high.
+    fn popover_light(&self, across: f32, tall: f32) -> [gpui_kit::Div; 2] {
+        let glaze = self.colours.glaze;
+        [
+            glaze.menu_rim(MENU_RADIUS, tall),
+            glaze.menu_spec(MENU_RADIUS, across),
+        ]
     }
 
     /// The action panel over the window, at its bottom right, its scrim closing it.
@@ -2823,7 +3039,8 @@ impl LauncherView {
                             .children(entries)
                             .children(empty),
                     )
-                    .children(filter),
+                    .children(filter)
+                    .children(self.popover_light(across, tallest)),
                 gpui_kit::Anchor::BottomRight,
                 motion.scale,
             ))
@@ -2955,47 +3172,29 @@ impl LauncherView {
                 }),
             )
             .child(Scaled::new(
-                div()
-                    .id("sill-menu-surface")
-                    .debug_selector(|| "sill-menu-surface".to_string())
-                    .absolute()
-                    .left(px(MENU_EDGE))
-                    .bottom(px(MENU_ABOVE - motion.lowered))
-                    .opacity(motion.opacity)
-                    .w(px(across))
-                    .p(px(MENU_PADDING))
-                    .flex()
-                    .flex_col()
-                    .rounded(px(MENU_RADIUS))
-                    .bg(colours.menu_fill)
-                    .shadow(vec![
-                        BoxShadow {
-                            color: colours.menu_edge,
-                            offset: point(px(0.), px(0.)),
-                            blur_radius: px(0.),
-                            spread_radius: px(1.),
-                            inset: false,
-                        },
-                        BoxShadow {
-                            color: colours.menu_drop,
-                            offset: point(px(0.), px(16.)),
-                            blur_radius: px(40.),
-                            spread_radius: px(-12.),
-                            inset: false,
-                        },
-                        BoxShadow {
-                            color: colours.menu_rim,
-                            offset: point(px(0.), px(0.)),
-                            blur_radius: px(0.),
-                            spread_radius: px(1.),
-                            inset: true,
-                        },
-                    ])
-                    // A press on the menu's own padding is not a press beside it.
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                        guard("a press on the Sill menu's edge", || cx.stop_propagation())
-                    })
-                    .children(entries),
+                glaze::face(
+                    colours.glaze.menu,
+                    div()
+                        .absolute()
+                        .left(px(MENU_EDGE))
+                        .bottom(px(MENU_ABOVE - motion.lowered))
+                        .opacity(motion.opacity)
+                        .w(px(across))
+                        .p(px(MENU_PADDING))
+                        .flex()
+                        .flex_col()
+                        .overflow_hidden()
+                        .rounded(px(MENU_RADIUS))
+                        .shadow(self.popover_shadow()),
+                )
+                .id("sill-menu-surface")
+                .debug_selector(|| "sill-menu-surface".to_string())
+                // A press on the menu's own padding is not a press beside it.
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    guard("a press on the Sill menu's edge", || cx.stop_propagation())
+                })
+                .children(entries)
+                .children(self.popover_light(across, menu_height())),
                 gpui_kit::Anchor::BottomLeft,
                 motion.scale,
             ))
