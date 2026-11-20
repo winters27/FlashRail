@@ -1119,3 +1119,21 @@ fn the_chroma_washes_are_v048s() {
         }
     }
 }
+
+/// The tracking the launcher sets is the stylesheet's: `--track-tight` on the query and an
+/// answer's title, `--track-micro` on an alias chip.
+#[test]
+fn the_tracking_is_v048s() {
+    use crate::ui::launcher::{TRACK_MICRO, TRACK_TIGHT};
+    let s = Sheet::of("frost");
+    let em = |token: &str| -> f32 {
+        let value = s.value(token);
+        value
+            .trim()
+            .strip_suffix("em")
+            .and_then(|n| n.parse().ok())
+            .unwrap_or_else(|| panic!("{token}: not ems: {value}"))
+    };
+    assert_eq!(TRACK_TIGHT, em("--track-tight"));
+    assert_eq!(TRACK_MICRO, em("--track-micro"));
+}

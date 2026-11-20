@@ -47,6 +47,10 @@ pub const LEAD_BOX: f32 = 26.0;
 pub const LEAD_GLYPH: f32 = 20.0;
 /// The field's text size.
 pub const QUERY_SIZE: f32 = 18.0;
+/// Tracking, in ems: tightened on the query and an answer's title (`--track-tight`), opened
+/// on an alias chip (`--track-micro`).
+pub const TRACK_TIGHT: f32 = -0.01;
+pub const TRACK_MICRO: f32 = 0.02;
 /// The field's prompt while it is empty.
 pub const PLACEHOLDER: &str = "Search for apps and commands\u{2026}";
 
@@ -2486,6 +2490,7 @@ impl LauncherView {
         let numeric = self.keys.numeric && index < 9;
         let icon = self.icon_slot(index, cx);
         let row = &self.rows[index];
+        let face = &self.face;
         let stacked = row.update && self.updating.stacked();
         let title = div()
             .flex_shrink(1.)
@@ -2494,6 +2499,10 @@ impl LauncherView {
             .whitespace_nowrap()
             .text_ellipsis()
             .text_size(px(if row.answer { QUERY_SIZE } else { TITLE_SIZE }))
+            // An answer's title is set at the query's size, tracked as the query is.
+            .when(row.answer, |this| {
+                this.font_features(crate::ui::theme::tracked(face, TRACK_TIGHT))
+            })
             .line_height(px(TITLE_LINE))
             .font_weight(FontWeight::MEDIUM)
             .text_color(colours.text)
@@ -2507,6 +2516,7 @@ impl LauncherView {
                 .rounded(px(TILE_RADIUS))
                 .bg(colours.chip)
                 .text_size(px(CHIP_SIZE))
+                .font_features(crate::ui::theme::tracked(face, TRACK_MICRO))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(colours.accent_bright)
                 .whitespace_nowrap()
@@ -2930,8 +2940,10 @@ impl LauncherView {
                         div()
                             .flex_1()
                             .min_w_0()
-                            // Segoe UI Variable has a separate cut for text this size.
+                            // Segoe UI Variable has a separate cut for text this size, and large
+                            // text wants a touch of negative tracking.
                             .font_family(face.display.clone())
+                            .font_features(crate::ui::theme::tracked(&face, TRACK_TIGHT))
                             .text_size(px(QUERY_SIZE))
                             .text_color(colours.text)
                             .child(Input::new(&self.field)),
