@@ -241,6 +241,19 @@ fn scripted(query: &str) -> Vec<Row> {
         clipboard.icon = sill_core::launcher::marks::Icon::Tile("clipboard".to_string());
         return vec![clipboard];
     }
+    if query == "updates" {
+        let mut behind = scripted_row(
+            "extensions-behind:2",
+            "2 extensions have updates",
+            "Git, Spotify",
+            "Updates",
+            &[],
+        );
+        behind.update = true;
+        behind.icon = sill_core::launcher::marks::Icon::Tile("store".to_string());
+        let after = scripted_row("app:code", "Notepad", "", "Application", &[]);
+        return vec![behind, after];
+    }
     if query == "many" {
         return (1..=30)
             .map(|at| {
@@ -432,6 +445,13 @@ impl Brain for Counting {
         if query == "panic!" {
             // Polled by the launcher's own task on the UI thread, as every answer is.
             return Box::pin(async { panic!("on purpose: a search answer that panics") });
+        }
+        if self.scripted && query == "failing" {
+            return Box::pin(std::future::ready(Err(
+                "the index of installed programs is being read again after a change to the \
+                 Start menu, and could not be searched until it is"
+                    .to_string(),
+            )));
         }
         if self.scripted {
             return Box::pin(std::future::ready(Ok(scripted(&query))));
@@ -2392,6 +2412,76 @@ async fn shots(test: &Case, cx: &mut AsyncApp, theme: &str) {
     take(rect, "14-not-drawn");
     press(launcher(test), VK_DOWN.0);
     until(cx, "a key gives the list back", |cx| !named(cx)).await;
+    // The states no real-window brain produces on its own, each put in place as its event
+    // would: a search that fails (its long reason giving way at the footer's centre), the
+    // updates row's batch running with its bar and then what it left, and the update pill.
+    on_view(cx, |view, window, cx| view.set_query("failing", window, cx));
+    until(cx, "the search failed", |cx| {
+        cx.update(|cx| current(cx).is_some_and(|view| view.read(cx).status().starts_with("search failed")))
+    })
+    .await;
+    pause(cx, 400).await;
+    take(rect, "15-search-failed");
+    on_view(cx, |view, window, cx| view.set_query("updates", window, cx));
+    until(cx, "the updates row is drawn", |cx| rows(cx).0.len() == 2).await;
+    pause(cx, 400).await;
+    take(rect, "16-updates-row");
+    on_view(cx, |view, _, cx| {
+        view.extension_updates(
+            &sill_core::store::updates::Standing {
+                doing: sill_core::store::updates::Doing::Applying {
+                    title: "Git".into(),
+                    done: 1,
+                    total: 2,
+                },
+                ..Default::default()
+            },
+            cx,
+        );
+        view.store_progress(
+            &sill_core::extension_install::Progress::Fetching { done: 1, total: 2 },
+            cx,
+        );
+    });
+    pause(cx, 400).await;
+    take(rect, "17-updates-row-running");
+    on_view(cx, |view, _, cx| {
+        view.extension_updates(&sill_core::store::updates::Standing::default(), cx)
+    });
+    on_view(cx, |view, window, cx| view.set_query("", window, cx));
+    toggle(test, cx).await;
+    put_away(test, cx, "hidden").await;
+    toggle(test, cx).await;
+    summoned(test, cx, 2).await;
+    for (name, progress) in [
+        (
+            "18-update-pill-available",
+            sill_core::update::Progress::Available {
+                version: "0.5.0".into(),
+                notes: None,
+            },
+        ),
+        (
+            "19-update-pill-downloading",
+            sill_core::update::Progress::Downloading {
+                version: "0.5.0".into(),
+                percent: Some(40),
+            },
+        ),
+        (
+            "20-update-pill-ready",
+            sill_core::update::Progress::Ready {
+                version: "0.5.0".into(),
+            },
+        ),
+    ] {
+        on_view(cx, |view, _, cx| view.set_update(&progress, cx));
+        pause(cx, 500).await;
+        take(rect, name);
+    }
+    on_view(cx, |view, _, cx| {
+        view.set_update(&sill_core::update::Progress::Unknown, cx)
+    });
     test.shell
         .tray_menu((rect.0 + rect.2 / 2, rect.1 + rect.3 + 120));
     until(cx, "the menu is up", |_| tray_menu() != 0).await;
