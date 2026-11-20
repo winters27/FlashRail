@@ -11,6 +11,7 @@ mod footer;
 mod history;
 mod journey;
 mod list;
+mod not_drawn;
 mod panel;
 
 use std::sync::Arc;

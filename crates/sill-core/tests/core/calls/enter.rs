@@ -39,10 +39,13 @@ fn open() {
         "Enter on an answer did not copy it"
     );
 
+    let refused = run(row("sill:clipboard", "builtin", "Clipboard History", ""))
+        .expect("a view not drawn is refused, not failed");
     assert_eq!(
-        run(row("sill:clipboard", "builtin", "Clipboard History", "")),
-        Err("The clipboard history is not drawn natively yet".to_string())
+        refused.message,
+        "The clipboard history is not in the native launcher yet"
     );
+    assert_eq!(refused.follow, Follow::NotDrawn);
 
     assert_eq!(
         run(row("app:nowhere", "app", "Nowhere", "")),

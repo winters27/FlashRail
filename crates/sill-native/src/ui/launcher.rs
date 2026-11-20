@@ -283,6 +283,9 @@ pub struct LauncherView {
     icons: Icons,
     /// The status line's words: what the last thing done came to, or why it did not.
     status: String,
+    /// A view Enter reached that the launcher does not draw natively yet, named: drawn in place
+    /// of the list until the next key, press, query, summon or hide, the rows kept under it.
+    not_drawn: Option<String>,
     /// The Sill menu, while it is open: its selected entry.
     menu: Option<usize>,
     /// The first scan of what is installed is still running.
@@ -345,6 +348,7 @@ impl LauncherView {
                         if view.undo.as_ref().is_some_and(|(_, said)| *said != query) {
                             view.undo = None;
                         }
+                        view.not_drawn = None;
                         view.search(cx);
                     }
                 })
@@ -371,6 +375,7 @@ impl LauncherView {
             pointer_selected: false,
             icons: Icons::default(),
             status: String::new(),
+            not_drawn: None,
             menu: None,
             building: false,
             mark: mark_for(colours.light),
@@ -470,12 +475,35 @@ impl LauncherView {
         self.field.update(cx, |field, cx| {
             field.set_value(text.to_string(), window, cx)
         });
+        self.not_drawn = None;
         self.search(cx);
     }
 
     /// The status line's words.
     pub fn status(&self) -> &str {
         &self.status
+    }
+
+    /// The view Enter reached that is not drawn natively yet, while its words are drawn in
+    /// place of the list.
+    pub fn not_drawn(&self) -> Option<&str> {
+        self.not_drawn.as_deref()
+    }
+
+    /// Enter reached a view the launcher does not draw natively yet: `headline` names it in
+    /// place of the list, and the status line says nothing over it.
+    fn refused(&mut self, headline: String, cx: &mut Context<Self>) {
+        sill_core::say!("{headline}");
+        self.status.clear();
+        self.not_drawn = Some(headline);
+        cx.notify();
+    }
+
+    /// The view's name gives way to the list again.
+    fn clear_not_drawn(&mut self, cx: &mut Context<Self>) {
+        if self.not_drawn.take().is_some() {
+            cx.notify();
+        }
     }
 
     /// The update pill as it is drawn while the status line says nothing.
@@ -661,6 +689,7 @@ impl LauncherView {
         // notice takes their place once.
         self.status = self.brain.notice().unwrap_or_default();
         self.menu = None;
+        self.not_drawn = None;
         self.read_history(cx);
         self.ask_file_search_gap(cx);
         self.field.update(cx, |field, cx| {
@@ -678,6 +707,7 @@ impl LauncherView {
     pub fn put_away(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
         self.panel = None;
+        self.not_drawn = None;
         window.blur(cx);
         cx.notify();
     }
@@ -973,8 +1003,7 @@ impl LauncherView {
                 Press::Nothing => return,
                 Press::Store => {
                     // The store is a view the native launcher does not draw yet.
-                    self.status = sill_core::launcher::enter::not_drawn("The store");
-                    cx.notify();
+                    self.refused(sill_core::launcher::enter::not_drawn("The store"), cx);
                     return;
                 }
                 Press::Apply => cx.notify(),
@@ -999,6 +1028,10 @@ impl LauncherView {
                     }
                 };
                 let _ = view.update_in(cx, |view, window, cx| {
+                    if opened.follow == Follow::NotDrawn {
+                        view.refused(opened.message, cx);
+                        return;
+                    }
                     if !opened.message.is_empty() {
                         view.status = opened.message.clone();
                     }
@@ -1024,6 +1057,8 @@ impl LauncherView {
             }
             Follow::RefreshSwitches => self.refresh_switches(cx),
             Follow::AskFileSearchAgain => self.ask_file_search_gap(cx),
+            // Drawn in place of the list before this is reached.
+            Follow::NotDrawn => {}
         }
     }
 
@@ -1140,7 +1175,7 @@ impl LauncherView {
             return;
         }
         if let Some(view) = panel::view_of(&entry.id) {
-            self.status = sill_core::launcher::enter::not_drawn(view);
+            self.refused(sill_core::launcher::enter::not_drawn(view), cx);
             return;
         }
         let query = self.query(cx);
@@ -1238,6 +1273,9 @@ impl LauncherView {
         cx: &mut Context<Self>,
     ) -> bool {
         let input = (self.read_key)(event);
+        // A view's name drawn in place of the list gives way to any key, which is then routed
+        // as it would have been.
+        self.clear_not_drawn(cx);
         // The Sill menu's keys come before the launcher's, while it is open.
         if let Some(selected) = self.menu {
             let plain = !input.ctrl && !input.alt && !input.shift && !input.meta;
@@ -1981,7 +2019,20 @@ impl LauncherView {
         let lines = self.list(cx);
         let colours = self.colours;
         let nothing = self.rows.is_empty() && self.answering.is_none();
-        let (headline, hint) = footer::standing(&self.showing, self.building);
+        // A view Enter could not open is named in place of the list, in the empty list's style.
+        let pane = match &self.not_drawn {
+            Some(headline) => Some((
+                "not-drawn",
+                headline.clone(),
+                sill_core::launcher::enter::NOT_DRAWN_HINT.to_string(),
+            )),
+            None if nothing => {
+                let (headline, hint) = footer::standing(&self.showing, self.building);
+                Some(("empty", headline, hint))
+            }
+            None => None,
+        };
+        let listed = pane.is_none();
         let chin = self.chin(cx);
         // A popover that opened or closed since the last frame starts its transition here,
         // and asks for frames until it is done.
@@ -2025,6 +2076,11 @@ impl LauncherView {
             .overflow_hidden()
             .rounded(px(WINDOW_RADIUS))
             .bg(colours.fill)
+            // A press anywhere puts the list back in place of a view's name, before whatever
+            // was pressed takes it.
+            .capture_any_mouse_down(cx.listener(|view, _: &MouseDownEvent, _, cx| {
+                guard("a press in the launcher", || view.clear_not_drawn(cx))
+            }))
             .child(
                 div()
                     .h(px(SEARCH_HEIGHT))
@@ -2061,9 +2117,10 @@ impl LauncherView {
                     .on_scroll(cx.listener(|view, event: &ScrollEvent, _, cx| {
                         guard("the list's wheel", || view.wheeled(event, cx))
                     }))
-                    .when(nothing, |this| {
+                    .when_some(pane, |this, (named, headline, hint)| {
                         this.child(
                             div()
+                                .debug_selector(|| named.to_string())
                                 .size_full()
                                 .flex()
                                 .flex_col()
@@ -2096,7 +2153,7 @@ impl LauncherView {
                                 ),
                         )
                     })
-                    .when(!nothing, |this| this.children(lines)),
+                    .when(listed, |this| this.children(lines)),
             )
             .child(chin)
             .children(menu)

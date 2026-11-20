@@ -23,6 +23,9 @@ pub enum Follow {
     RefreshSwitches,
     /// File search was asked to start: whether files can be searched is asked again.
     AskFileSearchAgain,
+    /// The row opens a view the launcher does not draw natively yet: nothing was done, and the
+    /// message names the view, drawn in place of the list rather than on the status line.
+    NotDrawn,
 }
 
 /// What Enter did: the words a status line would show, and what the launcher does next.
@@ -39,12 +42,21 @@ impl Opened {
             follow,
         }
     }
+
+    /// Enter reached `view`, which the launcher does not draw natively yet.
+    fn not_drawn(view: &str) -> Opened {
+        Opened::said(not_drawn(view), Follow::NotDrawn)
+    }
 }
 
-/// The words for a view the launcher does not draw natively yet.
+/// The words for a view the launcher does not draw natively yet: the headline drawn in place of
+/// the list.
 pub fn not_drawn(view: &str) -> String {
-    format!("{view} is not drawn natively yet")
+    format!("{view} is not in the native launcher yet")
 }
+
+/// The line under that headline.
+pub const NOT_DRAWN_HINT: &str = "Quit this and start Sill (sill.exe) to use it.";
 
 fn target(row: &Row) -> ObjectRef {
     ObjectRef {
@@ -145,7 +157,7 @@ pub async fn open(core: &'static Core, row: Row, query: String) -> Result<Opened
                     if crate::bindings::last_image(core).is_err() {
                         "nothing has been copied as a picture yet".to_string()
                     } else {
-                        return Err(not_drawn("The markup window"));
+                        return Ok(Opened::not_drawn("The markup window"));
                     }
                 }
                 Capture::ExtractText => {
@@ -166,10 +178,10 @@ pub async fn open(core: &'static Core, row: Row, query: String) -> Result<Opened
             if holes.is_empty() {
                 launch(core, row, query).await
             } else {
-                Err(not_drawn("A snippet's fields"))
+                Ok(Opened::not_drawn("A snippet's fields"))
             }
         }
-        Enter::View(view) => Err(not_drawn(&capitalised(view))),
+        Enter::View(view) => Ok(Opened::not_drawn(&capitalised(view))),
         Enter::Launch => launch(core, row, query).await,
     }
 }
@@ -190,7 +202,7 @@ async fn launch(core: &'static Core, row: Row, query: String) -> Result<Opened, 
         }
         After::Stay => Ok(Opened::said(launched.message, Follow::Nothing)),
         After::Switch => Ok(Opened::said(launched.message, Follow::RefreshSwitches)),
-        After::View => Err(not_drawn(&format!("{}'s own view", launched.title))),
+        After::View => Ok(Opened::not_drawn(&format!("{}'s own view", launched.title))),
     }
 }
 
