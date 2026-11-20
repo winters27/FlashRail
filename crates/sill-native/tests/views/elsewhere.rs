@@ -108,7 +108,7 @@ fn a_failed_search_elsewhere_says_so_and_the_offers_still_come(cx: &mut TestAppC
     let status = launcher
         .view
         .read_with(launcher.cx, |view, _| view.status().to_string());
-    assert_eq!(status, "file search failed: the index is gone");
+    assert_eq!(status, "File search failed: the index is gone");
     assert_eq!(
         launcher.ids().last().map(String::as_str),
         Some("websearch:Search for f")

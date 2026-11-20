@@ -12,8 +12,9 @@
 //! they draw frost's. The changes from v0.4.8: the field's prompt, raised to
 //! about 4.5:1 against the window's surface on both themes; and on the light
 //! theme, the secondary text raised to at least 4.5:1 and the matched letters
-//! drawn in the accent's deepest step, at least 3:1 on a row and a selected row; and on both,
-//! the footer's words a step under a heading's ink.
+//! drawn in the accent's deepest step, at least 3:1 on a row and a selected row, and the info
+//! and danger inks deepened to read on a pale surface; and on both, the footer's words at a
+//! heading's ink.
 
 use gpui_kit::base::input::CursorBlink;
 use gpui_kit::component::{Theme, ThemeMode};
@@ -46,10 +47,10 @@ pub fn text_muted(light: bool) -> Hsla {
     ink(light, if light { 0.62 } else { 0.5 })
 }
 
-/// The footer's words ("Open", "Actions"): a step under a heading's ink, so the footer reads
-/// as quieter than the list it serves.
+/// The footer's words ("Open", "Actions"): a heading's ink, v0.4.8's `--text-2`, a clear step
+/// under a row's title and at least the status line beside them.
 pub fn text_footer(light: bool) -> Hsla {
-    ink(light, if light { 0.54 } else { 0.42 })
+    text_muted(light)
 }
 
 /// The letters of a title the query matched: the accent, and on the light theme its deepest
@@ -138,14 +139,20 @@ pub fn row_colours(theme: sill_core::preferences::Theme) -> RowColours {
         matched: matched(light),
         meta: text_muted(light),
         footer: text_footer(light),
-        // v0.4.8's `--info` family on every theme: `--accent-blue` (#6b9dff), its face at 13 %
-        // and 22 %, `--info-lit`'s rim, catch and shade. Its outer bloom is left out (no glows).
-        info: gpui_kit::rgb(0x6b9dff).into(),
-        info_fill: gpui_kit::rgba(0x6b9dff21).into(),
-        info_fill_strong: gpui_kit::rgba(0x6b9dff38).into(),
-        info_rim: gpui_kit::rgba(0x6b9dff38).into(),
-        info_top: white(0.18),
-        info_foot: black(0.35),
+        // The `--info` family: on dark v0.4.8's, `--accent-blue` (#6b9dff), its face at 13 % and
+        // 22 %, `--info-lit`'s rim, catch and shade; on light the ink deepened to read on its
+        // face, the face lifted with white and lit from above. The outer bloom is left out (no
+        // glows).
+        info: gpui_kit::rgb(if light { 0x364e80 } else { 0x6b9dff }).into(),
+        info_fill: gpui_kit::rgba(if light { 0xe8efff8c } else { 0x6b9dff21 }).into(),
+        info_fill_strong: gpui_kit::rgba(if light { 0xdce7ffcc } else { 0x6b9dff38 }).into(),
+        info_rim: if light {
+            Hsla::from(gpui_kit::rgb(0x6b9dff)).opacity(0.3)
+        } else {
+            gpui_kit::rgba(0x6b9dff38).into()
+        },
+        info_top: white(if light { 0.85 } else { 0.18 }),
+        info_foot: black(if light { 0.1 } else { 0.35 }),
         tile: tile_fill(light),
         tile_text: text_secondary(light),
         hover: ink(light, 0.04),
@@ -170,7 +177,7 @@ pub fn row_colours(theme: sill_core::preferences::Theme) -> RowColours {
         // `--elevation-menu`, which the light theme does not restate.
         menu_drop: black(0.7),
         menu_rim: accent(light, 0.25),
-        danger: gpui_kit::rgb(0xef4444).into(),
+        danger: gpui_kit::rgb(if light { 0xb91c1c } else { 0xef4444 }).into(),
         // v0.4.8's keycap is a radial gradient, lit at its foot; its face is drawn here as the
         // colour the gradient settles on across the cap.
         keycap: gpui_kit::rgb(if light { 0xd9dade } else { 0x17181a }).into(),
@@ -356,9 +363,10 @@ mod tests {
         assert_eq!(colours.matched, accent(false, 1.0));
     }
 
+    /// The footer's words read at least as the status line beside them: a heading's ink.
     #[test]
-    fn the_footers_words_sit_a_step_under_the_headings_on_both_themes() {
-        for (theme, heading, footer) in [(Theme::Frost, 0.5, 0.42), (Theme::FrostLight, 0.62, 0.54)]
+    fn the_footers_words_are_a_headings_ink_on_both_themes() {
+        for (theme, heading, footer) in [(Theme::Frost, 0.5, 0.5), (Theme::FrostLight, 0.62, 0.62)]
         {
             let colours = row_colours(theme);
             let light = theme == Theme::FrostLight;

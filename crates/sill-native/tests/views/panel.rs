@@ -131,7 +131,7 @@ fn the_action_key_says_when_there_is_nothing_to_act_on(cx: &mut TestAppContext) 
     let mut launcher = open_over(cx, bare);
     launcher.pressed("ctrl-k");
     assert_eq!(panel(&mut launcher), None);
-    assert_eq!(status(&mut launcher), "no actions here");
+    assert_eq!(status(&mut launcher), "No actions here");
 }
 
 #[gpui::test]

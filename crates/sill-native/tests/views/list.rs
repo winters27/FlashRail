@@ -233,6 +233,36 @@ fn a_forgotten_file_icon_leaves_gpuis_image_cache_and_texture_atlas(cx: &mut Tes
     );
 }
 
+/// A row keeps its width whether or not the list runs past the window: the scrollbar is drawn
+/// over the rows' right padding, so the kind labels never move as it comes and goes.
+#[gpui::test]
+fn a_rows_right_edge_stays_put_when_the_list_starts_to_scroll(cx: &mut TestAppContext) {
+    let brain = std::sync::Arc::new(sill_native::ui::brain::FakeBrain::new());
+    let few: Vec<_> = (0..2)
+        .map(|at| row("app", &format!("Item {at:02}"), "", "Application"))
+        .collect();
+    let many: Vec<_> = (0..30)
+        .map(|at| row("app", &format!("Item {at:02}"), "", "Application"))
+        .collect();
+    brain.set_rows(few);
+    let mut launcher = crate::open_over(cx, brain.clone());
+    at_default_size(&mut launcher);
+    let right = |launcher: &mut Launcher| {
+        launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
+        let bounds = launcher.cx.debug_bounds("row-0").expect("the first row");
+        f32::from(bounds.right())
+    };
+    let fits = right(&mut launcher);
+    brain.set_rows(many);
+    launcher.typed("i");
+    assert_eq!(launcher.ids().len(), 30);
+    let scrolls = right(&mut launcher);
+    assert_eq!(
+        fits, scrolls,
+        "the rows end at {fits} while the list fits and at {scrolls} once it scrolls"
+    );
+}
+
 /// A search that fails shows why in place of the list: no row of the query before it stays on
 /// screen or takes Enter or a move, and the footer offers nothing to open. The next search that
 /// answers draws its rows again.

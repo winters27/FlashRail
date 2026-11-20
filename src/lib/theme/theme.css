@@ -1249,6 +1249,22 @@
   --accent-bright: #395660;
   --accent-rgb: 93, 127, 138;
 
+  /*
+   * The semantic inks the dark theme's values cannot carry onto a pale surface.
+   * `--accent-blue` (#6b9dff) reads 1.4:1 on the chin and the red 2:1. The info
+   * ink is the blue half mixed with black (5.9:1 on its face); the face is lit
+   * from above with white, as glass on a pale surface is, and its foot only
+   * softly shaded, so it is raised from the chin rather than sunk into it.
+   */
+  --danger: #b91c1c;
+  --info: #364e80;
+  --info-fill: rgba(232, 239, 255, 0.55);
+  --info-fill-strong: rgba(220, 231, 255, 0.8);
+  --info-lit:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.85),
+    inset 0 -1px 0 0 rgba(0, 0, 0, 0.1),
+    inset 0 0 0 1px rgba(var(--accent-blue-rgb), 0.3);
+
   /* Descending, for the reason in the callout above. */
   --grey-0: #eaebee;
   --grey-1: #e0e1e5;

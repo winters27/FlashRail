@@ -96,7 +96,7 @@ fn a_launch_that_says_nothing_leaves_opening_on_the_line(cx: &mut TestAppContext
     brain.set_rows(vec![row("app", "Firefox", "", "Application")]);
     let mut launcher = open_over(cx, brain);
     launcher.pressed("enter");
-    assert_eq!(status(&mut launcher), "opening Firefox");
+    assert_eq!(status(&mut launcher), "Opening Firefox");
 }
 
 #[gpui::test]
@@ -179,7 +179,7 @@ fn the_update_pill_gives_way_to_the_status_line_and_its_press_failing_says_why(
         .contains(&BrainCall::StartUpdate(UpdatePress::Install)));
     assert_eq!(
         status(&mut launcher),
-        "the update could not be installed: offline"
+        "The update could not be installed: offline"
     );
     assert_eq!(shown(&mut launcher), None, "the status line beats the pill");
     summoned_again(&mut launcher);
@@ -274,6 +274,43 @@ fn the_updates_row_applies_once_shows_its_batch_and_sends_a_parked_one_to_the_st
         Some("The store is not in the native launcher yet".to_string())
     );
     assert_eq!(status(&mut launcher), "");
+}
+
+/// The updates row is 48 tall while it stacks its batch's line under its title, and its bar sits
+/// inside it with air under it; at rest it is a row's 40.
+#[gpui::test]
+fn the_stacked_updates_row_holds_its_line_and_bar_inside_it(cx: &mut TestAppContext) {
+    let brain = std::sync::Arc::new(FakeBrain::new());
+    let mut behind = row("extensions-behind", "2 extensions", "", "Updates");
+    behind.update = true;
+    brain.set_rows(vec![behind, row("app", "Notepad", "", "Application")]);
+    let mut launcher = open_over(cx, brain);
+    let bounds = |launcher: &mut Launcher, named: &'static str| {
+        launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
+        launcher.cx.debug_bounds(named)
+    };
+    let at_rest = bounds(&mut launcher, "row-0").expect("the updates row");
+    assert_eq!(f32::from(at_rest.size.height), 40.0);
+    launcher.pressed("enter");
+    let stacked = bounds(&mut launcher, "row-0").expect("the updates row");
+    let bar = bounds(&mut launcher, "update-bar").expect("the bar");
+    let next = bounds(&mut launcher, "row-1").expect("the row under it");
+    assert_eq!(
+        f32::from(stacked.size.height),
+        48.0,
+        "the stacked row's height"
+    );
+    assert!(
+        f32::from(bar.bottom()) <= f32::from(stacked.bottom()) - 4.0,
+        "the bar ends at {:?}, within 4 of the row's foot at {:?}",
+        bar.bottom(),
+        stacked.bottom()
+    );
+    assert!(bar.top() > stacked.top(), "the bar starts above the row");
+    assert!(
+        next.top() >= stacked.bottom(),
+        "the row under it is not moved down for the taller row"
+    );
 }
 
 /// An apply the brain refuses, or that ends before its batch can say where it stands (the

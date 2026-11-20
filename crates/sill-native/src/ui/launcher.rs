@@ -59,6 +59,9 @@ pub const ROW_RADIUS: f32 = 8.0;
 pub const TITLE_SIZE: f32 = 15.0;
 pub const TITLE_LINE: f32 = 20.0;
 pub const META_SIZE: f32 = 12.0;
+/// A second line of meta under a title (`--line-meta`): set, or GPUI gives 12 px text about
+/// 19 px of line.
+pub const META_LINE: f32 = 14.0;
 /// The tile a row's first letter is drawn on, and its corners.
 pub const TILE: f32 = 26.0;
 pub const TILE_RADIUS: f32 = 5.0;
@@ -94,7 +97,7 @@ pub const DOT_GAP: f32 = 8.0;
 /// The update row's bar while a batch runs (8rem by 2px), and its gap under the line.
 pub const UPDATE_BAR_WIDTH: f32 = 128.0;
 pub const UPDATE_BAR_HEIGHT: f32 = 2.0;
-pub const UPDATE_BAR_GAP: f32 = 3.0;
+pub const UPDATE_BAR_GAP: f32 = 4.0;
 /// The scrollbar: its track's width, and the thumb inside it.
 pub const SCROLLBAR: f32 = 10.0;
 pub const THUMB: f32 = 6.0;
@@ -148,20 +151,22 @@ pub const FADE: f32 = list::EDGE_GAP + list::INSET;
 /// The fade's last pixels, drawn in full.
 pub const FADE_HELD: f32 = 3.0;
 
-/// How much of the light theme's ink the mark carries where its metal is brightest: the footer
-/// is an accessory, so the mark sits lighter than full black.
-pub const LIGHT_MARK_STRENGTH: f32 = 0.85;
+/// How much of the light theme's ink the mark carries: `--text-2`'s 62 %, the footer's words'
+/// level, flat across the S and its frame.
+pub const LIGHT_MARK_STRENGTH: f32 = 0.62;
 
-/// Sill's mark for the theme: as made on a dark one, in the light theme's own ink on the light.
+/// Sill's mark on the light theme: `marks::flat_mark` of [`SILL_MARK`] in black at
+/// [`LIGHT_MARK_STRENGTH`], inked once and kept here, not on the UI thread at each view and
+/// theme change (68 ms in a debug build). A views case holds it to that inking.
+pub const SILL_MARK_LIGHT: &[u8] = include_bytes!("sill-light.png");
+
+/// Sill's mark for the theme: as made on a dark one, a flat silhouette in the light theme's own
+/// ink on the light (shaded by its metal's lightness, the S's lower bowl went nearly clear).
 fn mark_for(light: bool) -> Arc<gpui_kit::Image> {
-    let bytes = if light {
-        sill_core::launcher::marks::inked_mark(SILL_MARK, [0, 0, 0], LIGHT_MARK_STRENGTH)
-    } else {
-        None
-    };
+    let bytes = if light { SILL_MARK_LIGHT } else { SILL_MARK };
     Arc::new(gpui_kit::Image::from_bytes(
         gpui_kit::ImageFormat::Png,
-        bytes.unwrap_or_else(|| SILL_MARK.to_vec()),
+        bytes.to_vec(),
     ))
 }
 /// The words when nothing was found.
@@ -554,6 +559,11 @@ impl LauncherView {
     /// The status line's words.
     pub fn status(&self) -> &str {
         &self.status
+    }
+
+    /// Why the search for the query showing failed, while that is drawn in place of the list.
+    pub fn search_failure(&self) -> Option<&str> {
+        self.search_failed.as_deref()
     }
 
     /// The view Enter reached that is not drawn natively yet, while its words are drawn in
@@ -1920,6 +1930,13 @@ impl LauncherView {
     /// motion).
     fn update_bar(&self, cx: &mut Context<Self>) -> gpui_kit::Div {
         let colours = self.colours;
+        // The accent's deepest step on light, where the accent itself reads 2.3:1 on a selected
+        // row; the track a strong hairline, so the bar's length reads before it fills.
+        let fill = if colours.light {
+            colours.accent_bright
+        } else {
+            colours.accent
+        };
         let piece = match self.updating.far {
             Some(far) => div()
                 .absolute()
@@ -1927,7 +1944,7 @@ impl LauncherView {
                 .left_0()
                 .h_full()
                 .w(px(UPDATE_BAR_WIDTH * far.clamp(0.0, 1.0)))
-                .bg(colours.accent),
+                .bg(fill),
             None => {
                 let width = UPDATE_BAR_WIDTH * 0.4;
                 let left = if self.reduce_motion {
@@ -1944,17 +1961,18 @@ impl LauncherView {
                     .left(px(left))
                     .h_full()
                     .w(px(width))
-                    .bg(colours.accent)
+                    .bg(fill)
             }
         };
         div()
+            .debug_selector(|| "update-bar".to_string())
             .relative()
             .mt(px(UPDATE_BAR_GAP))
             .w(px(UPDATE_BAR_WIDTH))
             .h(px(UPDATE_BAR_HEIGHT))
             .overflow_hidden()
             .rounded_full()
-            .bg(colours.chip)
+            .bg(colours.hairline_strong)
             .child(piece)
     }
 
@@ -2085,6 +2103,7 @@ impl LauncherView {
                             .whitespace_nowrap()
                             .text_ellipsis()
                             .text_size(px(META_SIZE))
+                            .line_height(px(META_LINE))
                             .text_color(colours.meta)
                             .child(self.updating.under().to_string()),
                     )
@@ -2128,7 +2147,7 @@ impl LauncherView {
                 .text_color(self.colours.meta)
                 .child(label)
                 .into_any_element(),
-            Line::Row(index) => self.row_element(index, cx),
+            Line::Row(index) | Line::Stacked(index) => self.row_element(index, cx),
         }
     }
 
@@ -2137,10 +2156,9 @@ impl LauncherView {
         let (tops, content) = list::tops(&self.lines);
         let range = list::visible(&self.lines, self.scroll_top, self.viewport);
         let mut drawn = Vec::with_capacity(range.len() + 1);
-        // A list that overflows gives its scrollbar's track its own room at the right, as the
-        // browser's scrollbar took from the list's width, so no row runs under the thumb.
-        let overflows = content > self.viewport && self.viewport > 0.0;
-        let right = LIST_INSET + if overflows { SCROLLBAR } else { 0.0 };
+        // Rows keep their width whether or not the list overflows: the thumb is drawn over
+        // their right padding, where no ink sits, so the kind labels never move.
+        let right = LIST_INSET;
         for at in range {
             let top = tops[at] - self.scroll_top;
             let tall = list::height(&self.lines, at);
@@ -2156,20 +2174,14 @@ impl LauncherView {
                     .into_any_element(),
             );
         }
-        // Rows running on under the footer fade into it, the scrollbar's track left clear.
-        // It ends in the footer's own colour, and in full for the last few pixels, so no sliver
-        // of the next row shows against the footer's edge.
+        // Rows running on under the footer fade into it, the thumb drawn over the fade. It ends
+        // in the footer's own colour, and in full for the last few pixels, so no sliver of the
+        // next row shows against the footer's edge.
         if list::runs_under(&self.lines, self.scroll_top, self.viewport) {
             let end = self.colours.fade;
             let clear = end.opacity(0.0);
-            let band = |top: f32, tall: f32| {
-                div()
-                    .absolute()
-                    .top(px(top))
-                    .left_0()
-                    .right(px(SCROLLBAR))
-                    .h(px(tall))
-            };
+            let band =
+                |top: f32, tall: f32| div().absolute().top(px(top)).left_0().right_0().h(px(tall));
             let at = self.viewport - FADE;
             drawn.push(
                 band(at, FADE - FADE_HELD)
@@ -2183,6 +2195,25 @@ impl LauncherView {
             drawn.push(
                 band(self.viewport - FADE_HELD, FADE_HELD)
                     .bg(end)
+                    .into_any_element(),
+            );
+        }
+        // Rows scrolled up under the search row fade into the window's surface there, as they
+        // fade into the footer below: no row is cut by a hard edge.
+        if self.scroll_top > 0.5 {
+            let surface = self.colours.fill;
+            drawn.push(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(FADE - FADE_HELD))
+                    .bg(gpui_kit::linear_gradient(
+                        180.,
+                        gpui_kit::linear_color_stop(surface, 0.),
+                        gpui_kit::linear_color_stop(surface.opacity(0.0), 1.),
+                    ))
                     .into_any_element(),
             );
         }
@@ -2227,6 +2258,19 @@ pub fn list_height(height: f32) -> f32 {
 impl LauncherView {
     /// The launcher's frame: the search row, the line under it, and the list or its empty state.
     fn draw(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui_kit::Div {
+        // The extension-updates row is drawn taller while it says something under its title.
+        let stacked = self
+            .updating
+            .stacked()
+            .then(|| self.rows.iter().position(|row| row.update))
+            .flatten();
+        if self.lines.iter().find_map(|line| match line {
+            Line::Stacked(at) => Some(*at),
+            _ => None,
+        }) != stacked
+        {
+            list::stacked(&mut self.lines, stacked);
+        }
         let viewport = list_height(f32::from(window.viewport_size().height));
         if viewport != self.viewport {
             self.viewport = viewport;

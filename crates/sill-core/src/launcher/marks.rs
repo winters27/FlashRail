@@ -307,6 +307,31 @@ pub const INK_FULL: f32 = 0.75;
 /// and its frame draw in the ink and the dark box behind them is gone. `None` for bytes that
 /// are not a PNG with a colour or grey channel.
 pub fn inked_mark(png_bytes: &[u8], ink: [u8; 3], strength: f32) -> Option<Vec<u8>> {
+    redrawn(png_bytes, ink, |lightness| {
+        ((lightness - INK_CLEAR) / (INK_FULL - INK_CLEAR)).clamp(0.0, 1.0) * strength
+    })
+}
+
+/// The lightness a flat mark's ink starts at, and half the width of the ramp its edge is drawn
+/// over: the dark box behind the S (under 0.15) stays clear, and the S's darker lower bowl and
+/// its frame (from about 0.2) are ink. Drawn at 20 px with the ink starting at 0.32 the lower
+/// bowl and the left of the S were gone.
+pub const FLAT_INK: f32 = 0.2;
+pub const FLAT_RAMP: f32 = 0.04;
+
+/// Sill's mark as one flat ink, for the light theme: every pixel of its S and frame (lighter
+/// than [`FLAT_INK`]) covered by `ink` at `strength` alike, the dark box behind them gone, over
+/// a narrow ramp at the threshold so the edges stay smooth. Shading by lightness, as
+/// [`inked_mark`] does, leaves the S's darker lower bowl nearly clear at 20 px.
+pub fn flat_mark(png_bytes: &[u8], ink: [u8; 3], strength: f32) -> Option<Vec<u8>> {
+    redrawn(png_bytes, ink, |lightness| {
+        ((lightness - (FLAT_INK - FLAT_RAMP)) / (2.0 * FLAT_RAMP)).clamp(0.0, 1.0) * strength
+    })
+}
+
+/// The PNG redrawn in `ink`, each pixel covered as `cover` answers for its lightness (times its
+/// own alpha).
+fn redrawn(png_bytes: &[u8], ink: [u8; 3], cover: impl Fn(f32) -> f32) -> Option<Vec<u8>> {
     let mut decoder = png::Decoder::new(std::io::Cursor::new(png_bytes));
     decoder.set_transformations(
         png::Transformations::normalize_to_color8() | png::Transformations::ALPHA,
@@ -327,7 +352,7 @@ pub fn inked_mark(png_bytes: &[u8], ink: [u8; 3], strength: f32) -> Option<Vec<u
         } else {
             (f32::from(pixel[0]) / 255.0, pixel[1])
         };
-        let cover = ((lightness - INK_CLEAR) / (INK_FULL - INK_CLEAR)).clamp(0.0, 1.0) * strength;
+        let cover = cover(lightness);
         inked.extend_from_slice(&[
             ink[0],
             ink[1],
@@ -367,6 +392,53 @@ mod tests {
             .chunks_exact(4)
             .map(|pixel| [pixel[0], pixel[1], pixel[2], pixel[3]])
             .collect()
+    }
+
+    /// The light mark the native launcher keeps (`sill-native/src/ui/sill-light.png`) is this
+    /// inking of Sill's mark, black at 62 %: inked here, never on the UI thread. Written again
+    /// with `SILL_WRITE_LIGHT_MARK=1` after the mark or the inking changes.
+    #[test]
+    fn the_light_mark_the_launcher_keeps_is_its_flat_inking() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../sill-native/src/ui/sill-light.png");
+        let inked = flat_mark(SILL_MARK, [0, 0, 0], 0.62).expect("the mark inks");
+        if std::env::var_os("SILL_WRITE_LIGHT_MARK").is_some() {
+            std::fs::write(&path, &inked).expect("the light mark is written");
+        }
+        let kept = std::fs::read(&path).expect("the launcher's light mark");
+        assert!(
+            kept == inked,
+            "{} is not the flat inking of static/sill.png: set SILL_WRITE_LIGHT_MARK=1 and run this \
+             case to write it again",
+            path.display()
+        );
+    }
+
+    /// The flat mark covers the S's mid-tones as fully as its bright metal, and leaves the dark
+    /// box clear: one weight of ink on the light theme, the lower bowl included.
+    #[test]
+    fn the_flat_mark_inks_its_mid_tones_as_fully_as_its_metal() {
+        let before = rgba(SILL_MARK);
+        let after = rgba(&flat_mark(SILL_MARK, [0, 0, 0], 0.62).expect("the mark inks"));
+        let full = (0.62_f32 * 255.0).round();
+        let (mut mid, mut dark) = (0, 0);
+        for (was, now) in before.iter().zip(&after) {
+            let lightness =
+                (0.2126 * was[0] as f32 + 0.7152 * was[1] as f32 + 0.0722 * was[2] as f32) / 255.0;
+            if was[3] == 255 && (0.4..0.6).contains(&lightness) {
+                mid += 1;
+                assert!(
+                    (f32::from(now[3]) - full).abs() <= 1.0,
+                    "a mid-tone of the S carries {} of ink, not the flat {full}",
+                    now[3]
+                );
+            }
+            if was[3] == 255 && lightness < 0.15 {
+                dark += 1;
+                assert_eq!(now[3], 0, "the opaque dark box is left clear");
+            }
+        }
+        assert!(mid > 0 && dark > 0, "the mark has mid-tones and a dark box");
     }
 
     #[test]

@@ -49,6 +49,6 @@ fn open() {
 
     assert_eq!(
         run(row("app:nowhere", "app", "Nowhere", "")),
-        Err("could not open: no such command: app:nowhere".to_string())
+        Err("Could not open: no such command: app:nowhere".to_string())
     );
 }

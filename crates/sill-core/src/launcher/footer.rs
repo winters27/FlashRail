@@ -78,28 +78,28 @@ pub fn update_pill(progress: &crate::update::Progress) -> Option<UpdatePill> {
 /// What the status line says when pressing the update pill failed.
 pub fn update_failed(press: UpdatePress, why: &str) -> String {
     match press {
-        UpdatePress::Install => format!("the update could not be installed: {why}"),
+        UpdatePress::Install => format!("The update could not be installed: {why}"),
         UpdatePress::Restart => format!("Could not restart for the update: {why}"),
     }
 }
 
 /// What the status line says when the search outside the index failed.
 pub fn file_search_failed(why: &str) -> String {
-    format!("file search failed: {why}")
+    format!("File search failed: {why}")
 }
 
 /// What the status line says while a launch is under way.
 pub fn opening(title: &str) -> String {
-    format!("opening {title}")
+    format!("Opening {title}")
 }
 
 /// What the status line says when a launch failed.
 pub fn could_not_open(why: &str) -> String {
-    format!("could not open: {why}")
+    format!("Could not open: {why}")
 }
 
 /// What the status line says when the action key finds nothing to act on.
-pub const NO_ACTIONS: &str = "no actions here";
+pub const NO_ACTIONS: &str = "No actions here";
 
 /// The words that offer an undo.
 pub const UNDO_OFFER: &str = " \u{b7} Ctrl+Z to undo";
@@ -344,7 +344,7 @@ mod tests {
         assert_eq!(pill(Progress::Failed { why: "x".into() }), None);
         assert_eq!(
             update_failed(UpdatePress::Install, "offline"),
-            "the update could not be installed: offline"
+            "The update could not be installed: offline"
         );
         assert_eq!(
             update_failed(UpdatePress::Restart, "busy"),
@@ -366,8 +366,10 @@ mod tests {
             ("Search failed".into(), "Done.".into())
         );
         assert_eq!(search_failed(" "), ("Search failed".into(), String::new()));
-        assert_eq!(could_not_open("gone"), "could not open: gone");
-        assert_eq!(opening("Notepad"), "opening Notepad");
+        assert_eq!(could_not_open("gone"), "Could not open: gone");
+        assert_eq!(opening("Notepad"), "Opening Notepad");
+        assert_eq!(file_search_failed("gone"), "File search failed: gone");
+        assert_eq!(NO_ACTIONS, "No actions here");
     }
 
     #[test]

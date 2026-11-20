@@ -783,8 +783,8 @@ fn the_launchers_colours_are_v048s_tokens_on_both_themes() {
 }
 
 /// The colours drawn otherwise than v0.4.8's stylesheet, each with the stylesheet's value and
-/// the launcher's: the field's prompt raised to read, the footer's words a step under the
-/// headings, the light theme's secondary text and matches raised, the fade into the footer,
+/// the launcher's: the field's prompt raised to read, the footer's words at a heading's ink
+/// (under `--text-2` on dark), the light theme's secondary text and matches raised, the fade into the footer,
 /// the menu's one-ring rim, a keycap's face for its gradient, and the backdrop's dark tint.
 #[test]
 fn the_colours_drawn_otherwise_are_the_ones_chosen() {
@@ -803,7 +803,8 @@ fn the_colours_drawn_otherwise_are_the_ones_chosen() {
             drawn(text_prompt(light)),
             ink_at(light, prompt),
         );
-        // The footer's segments were `--text-2` in v0.4.8's footer.
+        // The footer's segments were `--text-2` in v0.4.8's footer; here they are a heading's
+        // ink, so they read at least as the status line beside them.
         same(
             "v0.4.8's footer words",
             s.colour("--text-2"),
@@ -812,7 +813,7 @@ fn the_colours_drawn_otherwise_are_the_ones_chosen() {
         same(
             "the footer's words",
             drawn(c.footer),
-            ink_at(light, if light { 0.54 } else { 0.42 }),
+            ink_at(light, if light { 0.62 } else { 0.5 }),
         );
         if light {
             same(

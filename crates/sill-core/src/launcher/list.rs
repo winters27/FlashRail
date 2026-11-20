@@ -9,6 +9,10 @@ use crate::launcher::rows::Row;
 
 /// A row's height.
 pub const ROW: f32 = 40.0;
+/// A row drawn with a second line under its title (the extension-updates row while a batch runs
+/// or says what it left): a row and `--space-2` more, so a 20 px title, a 14 px line, a 4 px gap
+/// and a 2 px bar sit inside it with air above and below.
+pub const STACKED: f32 = 48.0;
 /// A heading's height at the top of the list, and anywhere below it.
 pub const HEADING_FIRST: f32 = 30.0;
 pub const HEADING: f32 = 44.0;
@@ -17,11 +21,37 @@ pub const INSET: f32 = 4.0;
 /// The room a row is kept from the list's edge when the selection brings it into view.
 pub const EDGE_GAP: f32 = 8.0;
 
-/// One line of the list: a heading, or the row at an index into the ranked rows.
+/// One line of the list: a heading, or the row at an index into the ranked rows, at a row's
+/// height or stacked ([`STACKED`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Line {
     Heading(String),
     Row(usize),
+    Stacked(usize),
+}
+
+impl Line {
+    /// The ranked index of the row this line draws, if it draws one.
+    pub fn row(&self) -> Option<usize> {
+        match self {
+            Line::Row(at) | Line::Stacked(at) => Some(*at),
+            Line::Heading(_) => None,
+        }
+    }
+}
+
+/// `lines` with the row at ranked index `row` drawn stacked, or every row at a row's height
+/// for `None`.
+pub fn stacked(lines: &mut [Line], row: Option<usize>) {
+    for line in lines.iter_mut() {
+        if let Some(at) = line.row() {
+            *line = if Some(at) == row {
+                Line::Stacked(at)
+            } else {
+                Line::Row(at)
+            };
+        }
+    }
 }
 
 /// The list's lines for `rows`: each group's heading, then its rows, the groups in the order
@@ -55,6 +85,7 @@ pub fn height(lines: &[Line], at: usize) -> f32 {
         Line::Heading(_) if at == 0 => HEADING_FIRST,
         Line::Heading(_) => HEADING,
         Line::Row(_) => ROW,
+        Line::Stacked(_) => STACKED,
     }
 }
 
@@ -75,11 +106,11 @@ fn starts(lines: &[Line]) -> Vec<usize> {
     let mut starts = Vec::new();
     let mut after_heading = true;
     for line in lines {
-        match line {
-            Line::Heading(_) => after_heading = true,
-            Line::Row(at) => {
+        match line.row() {
+            None => after_heading = true,
+            Some(at) => {
                 if after_heading {
-                    starts.push(*at);
+                    starts.push(at);
                 }
                 after_heading = false;
             }
@@ -119,7 +150,7 @@ pub fn section_previous(lines: &[Line], from: usize) -> usize {
 fn drawn_at(lines: &[Line], row: usize) -> usize {
     lines
         .iter()
-        .position(|line| *line == Line::Row(row))
+        .position(|line| line.row() == Some(row))
         .unwrap_or(usize::MAX)
 }
 
@@ -128,13 +159,13 @@ fn drawn_at(lines: &[Line], row: usize) -> usize {
 /// to its end; any other is moved just clear of the nearer edge by [`EDGE_GAP`], with the
 /// heading directly above it brought along, or left where it is when it is in view already.
 pub fn scroll_for(lines: &[Line], row: usize, scroll_top: f32, viewport: f32) -> f32 {
-    let Some(at) = lines.iter().position(|line| *line == Line::Row(row)) else {
+    let Some(at) = lines.iter().position(|line| line.row() == Some(row)) else {
         return scroll_top;
     };
     let (tops, content) = tops(lines);
     let end = (content - viewport).max(0.0);
-    let first_row = lines.iter().position(|line| matches!(line, Line::Row(_)));
-    let last_row = lines.iter().rposition(|line| matches!(line, Line::Row(_)));
+    let first_row = lines.iter().position(|line| line.row().is_some());
+    let last_row = lines.iter().rposition(|line| line.row().is_some());
     if Some(at) == first_row {
         return 0.0;
     }
@@ -142,7 +173,7 @@ pub fn scroll_for(lines: &[Line], row: usize, scroll_top: f32, viewport: f32) ->
         return end;
     }
     let mut top = tops[at];
-    let mut tall = ROW;
+    let mut tall = height(lines, at);
     if at > 0 && matches!(lines[at - 1], Line::Heading(_)) {
         let heading = height(lines, at - 1);
         top -= heading;
@@ -209,6 +240,23 @@ mod tests {
 
     fn heading(label: &str) -> Line {
         Line::Heading(label.to_string())
+    }
+
+    /// A stacked row is 48 tall and pushes the rows under it down by the 8 it takes; it is the
+    /// same row to every move, and stacking another or none puts it back.
+    #[test]
+    fn a_stacked_row_is_taller_and_still_the_same_row() {
+        let mut lines = vec![Line::Row(0), Line::Row(1), Line::Row(2)];
+        stacked(&mut lines, Some(1));
+        assert_eq!(lines, vec![Line::Row(0), Line::Stacked(1), Line::Row(2)]);
+        assert_eq!(height(&lines, 1), STACKED);
+        assert_eq!(
+            tops(&lines).0,
+            vec![INSET, INSET + ROW, INSET + ROW + STACKED]
+        );
+        assert_eq!(drawn_at(&lines, 1), 1);
+        stacked(&mut lines, None);
+        assert_eq!(lines, vec![Line::Row(0), Line::Row(1), Line::Row(2)]);
     }
 
     #[test]

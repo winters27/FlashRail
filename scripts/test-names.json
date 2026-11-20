@@ -4362,6 +4362,7 @@
         "launcher::list::tests::a_row_already_in_view_does_not_move_the_list",
         "launcher::list::tests::a_row_below_the_view_is_brought_up_to_it_with_the_gap",
         "launcher::list::tests::a_row_near_the_top_never_asks_for_a_negative_position",
+        "launcher::list::tests::a_stacked_row_is_taller_and_still_the_same_row",
         "launcher::list::tests::one_kind_of_result_gets_no_heading_at_all",
         "launcher::list::tests::only_the_lines_in_view_are_drawn",
         "launcher::list::tests::sections_step_through_the_drawn_order_and_stop_at_the_ends",
@@ -4373,8 +4374,10 @@
         "launcher::marks::tests::a_png_answer_decodes_and_anything_else_is_none",
         "launcher::marks::tests::an_action_icon_name_is_drawn_as_its_outline",
         "launcher::marks::tests::every_mark_with_a_hue_has_a_drawing_and_every_hue_is_one_of_the_fourteen",
+        "launcher::marks::tests::the_flat_mark_inks_its_mid_tones_as_fully_as_its_metal",
         "launcher::marks::tests::the_icon_slot_takes_the_first_choice_that_fits",
         "launcher::marks::tests::the_inked_mark_is_all_ink_with_its_dark_box_gone_and_its_metal_kept",
+        "launcher::marks::tests::the_light_mark_the_launcher_keeps_is_its_flat_inking",
         "launcher::motion::tests::a_popover_moves_as_v048s_did",
         "launcher::motion::tests::a_reversal_starts_where_the_popover_was_drawn",
         "launcher::panel::tests::a_row_is_asked_for_once_by_its_mode_id_and_alias",
@@ -6401,7 +6404,7 @@
         "ui::subclass::tests::inactive_is_a_deactivation_whatever_the_high_word",
         "ui::theme::tests::the_caret_blinks_as_windows_has_it",
         "ui::theme::tests::the_dark_theme_keeps_v048s_secondary_text_and_match_colour",
-        "ui::theme::tests::the_footers_words_sit_a_step_under_the_headings_on_both_themes",
+        "ui::theme::tests::the_footers_words_are_a_headings_ink_on_both_themes",
         "ui::theme::tests::the_light_themes_secondary_text_and_matches_read_on_a_row_and_a_selected_row",
         "ui::theme_parity::the_colours_drawn_otherwise_are_the_ones_chosen",
         "ui::theme_parity::the_evaluator_reads_what_the_stylesheet_writes",
@@ -6472,6 +6475,7 @@
         "footer::a_restarts_notice_is_on_the_status_line_at_the_next_summon_once",
         "footer::the_footers_middle_cell_is_drawn_empty_at_the_windows_centre",
         "footer::the_sill_menu_takes_its_keys_and_runs_its_entry",
+        "footer::the_stacked_updates_row_holds_its_line_and_bar_inside_it",
         "footer::the_update_pill_gives_way_to_the_status_line_and_its_press_failing_says_why",
         "footer::the_updates_row_applies_once_shows_its_batch_and_sends_a_parked_one_to_the_store",
         "footer::what_enter_came_to_stays_on_the_status_line_until_the_next_summon",
@@ -6486,6 +6490,7 @@
         "list::a_file_icon_is_asked_for_once_and_kept",
         "list::a_forgotten_file_icon_leaves_gpuis_image_cache_and_texture_atlas",
         "list::a_move_pressed_before_a_query_set_in_code_is_answered_moves_the_new_rows",
+        "list::a_rows_right_edge_stays_put_when_the_list_starts_to_scroll",
         "list::page_down_scrolls_the_selection_just_into_view",
         "list::the_list_is_drawn_under_headings_and_the_section_keys_step_through_them",
         "narrow::a_launcher_narrower_than_its_own_width_keeps_its_footer_and_popovers_inside_it",
@@ -6777,6 +6782,11 @@
       "binary": "sill-native/test/views",
       "name": "narrow::a_launcher_narrower_than_its_own_width_keeps_everything_inside_it",
       "reason": "renamed for what they check: the narrow case, the icon release case, and the failed-search footer case"
+    },
+    {
+      "binary": "sill-native/lib/sill_native",
+      "name": "ui::theme::tests::the_footers_words_sit_a_step_under_the_headings_on_both_themes",
+      "reason": "the footer words case is named for the heading ink they now share"
     }
   ]
 }
