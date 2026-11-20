@@ -24,6 +24,60 @@ pub struct Frame {
     pub scale: f32,
 }
 
+/// How long a state change takes (`--motion-state`): a row's fill, a switch, a control lit
+/// under the pointer.
+pub const STATE_MS: f32 = 120.0;
+
+/// `cubic-bezier(x1, y1, x2, y2)` at `t` from 0 to 1, as CSS times it: the curve's x solved for
+/// `t` by Newton's method, falling back to halving, then its y. `y` may pass 1 on the way.
+pub fn cubic_bezier(x1: f32, y1: f32, x2: f32, y2: f32, t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    let along = |a: f32, b: f32, s: f32| {
+        let u = 1.0 - s;
+        3.0 * u * u * s * a + 3.0 * u * s * s * b + s * s * s
+    };
+    let slope = |a: f32, b: f32, s: f32| {
+        let u = 1.0 - s;
+        3.0 * u * u * a + 6.0 * u * s * (b - a) + 3.0 * s * s * (1.0 - b)
+    };
+    let mut s = t;
+    for _ in 0..8 {
+        let off = along(x1, x2, s) - t;
+        let d = slope(x1, x2, s);
+        if off.abs() < 1e-6 || d.abs() < 1e-6 {
+            break;
+        }
+        s = (s - off / d).clamp(0.0, 1.0);
+    }
+    if (along(x1, x2, s) - t).abs() > 1e-4 {
+        let (mut low, mut high) = (0.0f32, 1.0f32);
+        for _ in 0..40 {
+            s = (low + high) / 2.0;
+            if along(x1, x2, s) < t {
+                low = s;
+            } else {
+                high = s;
+            }
+        }
+    }
+    along(y1, y2, s)
+}
+
+/// `--ease`, `cubic-bezier(0.175, 0.885, 0.32, 1.25)`: quick off the mark and a touch past the
+/// end before it settles.
+pub fn ease(t: f32) -> f32 {
+    cubic_bezier(0.175, 0.885, 0.32, 1.25, t)
+}
+
+/// How far a state change is, from 0 to 1 (passing 1 a little on the way), `elapsed_ms` after
+/// it began; at once with less motion asked for.
+pub fn state(elapsed_ms: f32, reduced: bool) -> f32 {
+    if reduced {
+        return 1.0;
+    }
+    ease(elapsed_ms / STATE_MS)
+}
+
 /// Svelte's `cubicOut`.
 pub fn cubic_out(t: f32) -> f32 {
     let f = t - 1.0;
@@ -80,6 +134,24 @@ pub fn moving(elapsed_ms: f32, entering: bool, reduced: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `--ease` starts at 0 and ends at 1, passes 1 on the way (its second control point is at
+    /// 1.25), and is quick off the mark; a state change takes 120 ms, and none with less motion.
+    #[test]
+    fn a_state_change_eases_as_v048s_did() {
+        assert!(ease(0.0).abs() < 1e-4);
+        assert!((ease(1.0) - 1.0).abs() < 1e-4);
+        let peak = (1..100)
+            .map(|at| ease(at as f32 / 100.0))
+            .fold(0.0, f32::max);
+        assert!(peak > 1.0 && peak < 1.15, "the overshoot peaks at {peak}");
+        assert!(ease(0.25) > 0.6, "slow off the mark: {}", ease(0.25));
+        // A straight line is its own curve.
+        assert!((cubic_bezier(0.0, 0.0, 1.0, 1.0, 0.3) - 0.3).abs() < 1e-3);
+        assert!((state(60.0, false) - ease(0.5)).abs() < 1e-6);
+        assert!((state(120.0, false) - 1.0).abs() < 1e-4);
+        assert_eq!(state(0.0, true), 1.0);
+    }
 
     /// A transition reversed part way carries on from where it was drawn: the time into the
     /// other direction answers the same shown.

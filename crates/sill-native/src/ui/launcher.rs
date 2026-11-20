@@ -373,6 +373,10 @@ pub struct LauncherView {
     /// The theme's chroma wash as last drawn, and the theme, strength and size it was drawn
     /// for.
     wash: Option<(WashFor, Option<Arc<gpui_kit::Image>>)>,
+    /// The 120 ms state changes; the row and the footer control under the pointer.
+    tweens: crate::ui::motion::Tweens,
+    pointer_row: Option<usize>,
+    pointer_on: Option<&'static str>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -533,6 +537,9 @@ impl LauncherView {
             look: sill_core::presenter::Look::of(&Default::default()),
             face: crate::ui::theme::typeface(Default::default(), Default::default()),
             wash: None,
+            tweens: Default::default(),
+            pointer_row: None,
+            pointer_on: None,
             _subscriptions: vec![changed, composed],
         };
         view.read_keys(cx);
@@ -1079,6 +1086,10 @@ impl LauncherView {
         self.not_drawn = None;
         self.hint = None;
         self.chip_lit = false;
+        // Nothing moves while it is away; the next summon draws every state where it is.
+        self.tweens.clear();
+        self.pointer_row = None;
+        self.pointer_on = None;
         // Nothing is said while it is away, and what it says when it is next up is said then.
         self.up = false;
         self.announced = None;
@@ -1303,7 +1314,15 @@ impl LauncherView {
         let face = chip::face(&asker, &self.query(cx));
         let colours = self.colours;
         let glaze = colours.glaze;
-        let lit = if self.chip_lit { 1.0 } else { 0.0 };
+        let lit = self
+            .tweens
+            .number(
+                "chip",
+                if self.chip_lit { 1.0 } else { 0.0 },
+                cx.background_executor().now(),
+                self.reduce_motion,
+            )
+            .clamp(0.0, 1.0);
         // `22ch` and a line box of the face's own height (`line-height: normal`).
         let run = window.text_style().to_run(1);
         let zero = window
@@ -1443,6 +1462,11 @@ impl LauncherView {
             ));
         }
         self.wash.as_ref().and_then(|(_, image)| image.clone())
+    }
+
+    /// Whether a state change was still moving in the last frame drawn.
+    pub fn state_moving(&self) -> bool {
+        self.tweens.moving
     }
 
     /// Whether a chroma wash is drawn now, and for which theme.
@@ -2366,39 +2390,64 @@ fn character(text: &str, colours: RowColours) -> gpui_kit::Div {
 }
 
 /// A switch, on or off.
-fn switch(on: bool, colours: RowColours) -> gpui_kit::Div {
+/// A switch on or off, its track, ring and knob easing between the two over 120 ms (`key`
+/// names it among the moving values).
+fn switch(
+    key: &str,
+    on: bool,
+    colours: RowColours,
+    tweens: &mut crate::ui::motion::Tweens,
+    now: std::time::Instant,
+    reduced: bool,
+) -> gpui_kit::Div {
+    let track = tweens.colour(
+        &format!("track:{key}"),
+        if on { colours.accent } else { colours.chip },
+        now,
+        reduced,
+    );
+    let ring = tweens.colour(
+        &format!("ring:{key}"),
+        colours.hairline.opacity(if on { 0.0 } else { 1.0 }),
+        now,
+        reduced,
+    );
+    let left = tweens.number(
+        &format!("knob:{key}"),
+        if on {
+            SWITCH_WIDTH - KNOB - KNOB_INSET
+        } else {
+            KNOB_INSET
+        },
+        now,
+        reduced,
+    );
+    let knob = tweens.colour(
+        &format!("knob-ink:{key}"),
+        if on {
+            colours.knob_on
+        } else {
+            colours.tile_text
+        },
+        now,
+        reduced,
+    );
     div()
         .flex_none()
         .relative()
         .w(px(SWITCH_WIDTH))
         .h(px(SWITCH_HEIGHT))
         .rounded_full()
-        .bg(if on { colours.accent } else { colours.chip })
-        .when(!on, |this| {
-            this.shadow(vec![BoxShadow {
-                color: colours.hairline,
-                offset: point(px(0.), px(0.)),
-                blur_radius: px(0.),
-                spread_radius: px(1.),
-                inset: true,
-            }])
-        })
+        .bg(track)
+        .shadow(vec![glaze::shadow(ring, 0., 0., 0., 1., true)])
         .child(
             div()
                 .absolute()
                 .top(px(KNOB_INSET))
-                .left(px(if on {
-                    SWITCH_WIDTH - KNOB - KNOB_INSET
-                } else {
-                    KNOB_INSET
-                }))
+                .left(px(left))
                 .size(px(KNOB))
                 .rounded_full()
-                .bg(if on {
-                    colours.knob_on
-                } else {
-                    colours.tile_text
-                }),
+                .bg(knob),
         )
 }
 
@@ -2471,7 +2520,7 @@ impl LauncherView {
     /// The extension-updates batch's bar, 128 by 2 px: filled as far as the install has got,
     /// or, while it cannot say, a 40 % piece sweeping across every 1.4 s (still with less
     /// motion).
-    fn update_bar(&self, cx: &mut Context<Self>) -> gpui_kit::Div {
+    fn update_bar(&mut self, cx: &mut Context<Self>) -> gpui_kit::Div {
         let colours = self.colours;
         // The accent's deepest step on light, where the accent itself reads 2.3:1 on a selected
         // row; the track a strong hairline, so the bar's length reads before it fills.
@@ -2481,12 +2530,19 @@ impl LauncherView {
             colours.accent
         };
         let piece = match self.updating.far {
+            // The fill follows the install straight over 120 ms, as its width's transition did.
             Some(far) => div()
                 .absolute()
                 .top_0()
                 .left_0()
                 .h_full()
-                .w(px(UPDATE_BAR_WIDTH * far.clamp(0.0, 1.0)))
+                .w(px(UPDATE_BAR_WIDTH
+                    * self.tweens.linear(
+                        "update-bar",
+                        far.clamp(0.0, 1.0),
+                        cx.background_executor().now(),
+                        self.reduce_motion,
+                    )))
                 .bg(fill),
             None => {
                 let width = UPDATE_BAR_WIDTH * 0.4;
@@ -2495,7 +2551,10 @@ impl LauncherView {
                 } else {
                     let now = cx.background_executor().now();
                     let since = now.duration_since(self.updating_since.unwrap_or(now));
-                    let p = (since.as_millis() % 1_400) as f32 / 1_400.0;
+                    // Each sweep eased on `--ease`, as its animation was.
+                    let p = sill_core::launcher::motion::ease(
+                        (since.as_millis() % 1_400) as f32 / 1_400.0,
+                    );
                     width * (-1.0 + 3.5 * p)
                 };
                 div()
@@ -2524,7 +2583,27 @@ impl LauncherView {
         let selected = index == self.selected;
         let numeric = self.keys.numeric && index < 9;
         let icon = self.icon_slot(index, cx);
+        let now = cx.background_executor().now();
+        let reduced = self.reduce_motion;
         let row = &self.rows[index];
+        let fill = self.tweens.colour(
+            &format!("row:{}", row.id),
+            if selected {
+                colours.selected
+            } else if self.pointer_row == Some(index) {
+                colours.hover
+            } else {
+                colours.hover.opacity(0.0)
+            },
+            now,
+            reduced,
+        );
+        let catch = self.tweens.colour(
+            &format!("catch:{}", row.id),
+            colours.catch.opacity(if selected { 1.0 } else { 0.0 }),
+            now,
+            reduced,
+        );
         let face = &self.face;
         let stacked = row.update && self.updating.stacked();
         let title = div()
@@ -2574,7 +2653,7 @@ impl LauncherView {
             }
         });
         let right = match row.toggle {
-            Some(on) => switch(on, colours),
+            Some(on) => switch(&row.id, on, colours, &mut self.tweens, now, reduced),
             None => div()
                 .flex_none()
                 .flex()
@@ -2608,13 +2687,20 @@ impl LauncherView {
             .items_center()
             .gap(px(ROW_GAP))
             .rounded(px(ROW_RADIUS))
-            .when(selected, |this| {
-                this.bg(colours.selected)
-                    .shadow(vec![edge(colours.catch, 0., 1.)])
-            })
-            .when(!selected, |this| {
-                this.hover(|style| style.bg(colours.hover))
-            })
+            // The selected row's fill and lit top, or the fill under the pointer, easing in and
+            // out over 120 ms.
+            .bg(fill)
+            .shadow(vec![edge(catch, 0., 1.)])
+            .on_hover(cx.listener(move |view, over: &bool, _, cx| {
+                guard("the pointer over a row", || {
+                    if *over {
+                        view.pointer_row = Some(index);
+                    } else if view.pointer_row == Some(index) {
+                        view.pointer_row = None;
+                    }
+                    cx.notify();
+                })
+            }))
             .when(row.update, |this| {
                 this.border_b_1().border_color(colours.hairline)
             })
@@ -2824,6 +2910,7 @@ pub fn list_height(height: f32) -> f32 {
 impl LauncherView {
     /// The launcher's frame: the search row, the line under it, and the list or its empty state.
     fn draw(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui_kit::Div {
+        self.tweens.begin();
         // The extension-updates row is drawn taller while it says something under its title.
         let stacked = self
             .updating
@@ -2931,7 +3018,7 @@ impl LauncherView {
         let asker = self.ai_chip(window, cx);
         let wash = self.wash(window, cx);
         let face = self.face.clone();
-        div()
+        let root = div()
             .size_full()
             .relative()
             .flex()
@@ -3061,12 +3148,58 @@ impl LauncherView {
             .children(menu)
             .children(action_panel)
             // Over everything, and taking no press.
-            .children(tooltip)
+            .children(tooltip);
+        // What moved this frame asks for the next; nothing animates in a window not in front.
+        self.tweens.end();
+        if self.tweens.moving && window.is_window_active() {
+            window.request_animation_frame();
+        }
+        root
     }
 
     /// A segment of the footer: its words, then a keycap for each key, pressed with the mouse.
-    fn segment(
+    /// The footer control `id` lit while the pointer is over it (or `held`, a menu open from
+    /// it): its fill and its words, each easing there over 120 ms.
+    fn lit(&mut self, id: &'static str, held: bool, cx: &mut Context<Self>) -> (Hsla, Hsla) {
+        let colours = self.colours;
+        let now = cx.background_executor().now();
+        let on = held || self.pointer_on == Some(id);
+        let fill = self.tweens.colour(
+            &format!("fill:{id}"),
+            colours.chip.opacity(if on { 1.0 } else { 0.0 }),
+            now,
+            self.reduce_motion,
+        );
+        let words = self.tweens.colour(
+            &format!("words:{id}"),
+            if on { colours.text } else { colours.footer },
+            now,
+            self.reduce_motion,
+        );
+        (fill, words)
+    }
+
+    /// `element`, the footer control `id`, telling the view while the pointer is over it.
+    fn pointed_at(
         &self,
+        id: &'static str,
+        element: gpui_kit::Stateful<gpui_kit::Div>,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::Stateful<gpui_kit::Div> {
+        element.on_hover(cx.listener(move |view, over: &bool, _, cx| {
+            guard("the pointer over the footer", || {
+                if *over {
+                    view.pointer_on = Some(id);
+                } else if view.pointer_on == Some(id) {
+                    view.pointer_on = None;
+                }
+                cx.notify();
+            })
+        }))
+    }
+
+    fn segment(
+        &mut self,
         id: &'static str,
         words: &'static str,
         caps: Vec<String>,
@@ -3074,7 +3207,8 @@ impl LauncherView {
         cx: &mut Context<Self>,
     ) -> gpui_kit::Stateful<gpui_kit::Div> {
         let colours = self.colours;
-        div()
+        let (fill, ink) = self.lit(id, false, cx);
+        let element = div()
             .id(id)
             .debug_selector(move || id.to_string())
             .flex_none()
@@ -3084,8 +3218,9 @@ impl LauncherView {
             .items_center()
             .gap(px(CHIN_INSET))
             .rounded(px(CONTROL_RADIUS))
-            .text_color(colours.footer)
-            .hover(|style| style.bg(colours.chip).text_color(colours.text))
+            .bg(fill)
+            .text_color(ink);
+        self.pointed_at(id, element, cx)
             .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
                 guard("a press on the footer", || pressed(view, cx))
             }))
@@ -3098,6 +3233,7 @@ impl LauncherView {
     fn chin(&mut self, cx: &mut Context<Self>) -> gpui_kit::Div {
         let colours = self.colours;
         let open = self.menu.is_some();
+        let (fill, _) = self.lit("sill-menu", open, cx);
         let button = div()
             .id("sill-menu")
             .flex_none()
@@ -3106,8 +3242,9 @@ impl LauncherView {
             .flex()
             .items_center()
             .rounded(px(CONTROL_RADIUS))
-            .when(open, |this| this.bg(colours.chip))
-            .hover(|style| style.bg(colours.chip))
+            .bg(fill);
+        let button = self
+            .pointed_at("sill-menu", button, cx)
             .on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
                 guard("a press on the Sill menu", || view.toggle_menu(cx))
             }))
@@ -3290,7 +3427,12 @@ impl LauncherView {
                     .items_center()
                     .gap(px(CHIN_INSET))
                     .rounded(px(CONTROL_RADIUS))
-                    .when(chosen, |this| this.bg(colours.selected))
+                    .bg(self.tweens.colour(
+                        &format!("entry:{}", entry.id),
+                        colours.selected.opacity(if chosen { 1.0 } else { 0.0 }),
+                        cx.background_executor().now(),
+                        self.reduce_motion,
+                    ))
                     // A panel on its way out is drawn, and takes no press: the scrim over the
                     // window still does, as v0.4.8's leaving popover was inert.
                     .when(live, |this| {

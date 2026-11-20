@@ -16,6 +16,7 @@ mod ime;
 mod journey;
 mod list;
 mod look;
+mod motion;
 mod narrow;
 mod not_drawn;
 mod panel;
