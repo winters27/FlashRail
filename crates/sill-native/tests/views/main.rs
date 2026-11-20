@@ -17,6 +17,7 @@ mod journey;
 mod list;
 mod look;
 mod motion;
+mod order;
 mod narrow;
 mod not_drawn;
 mod panel;

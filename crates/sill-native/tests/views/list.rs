@@ -32,25 +32,27 @@ fn the_list_is_drawn_under_headings_and_the_section_keys_step_through_them(
     let lines = launcher
         .view
         .read_with(launcher.cx, |view, _| view.lines().to_vec());
+    // The rows are held in the order drawn: Delta, ranked after Colour, is drawn with the
+    // other applications.
     assert_eq!(
         lines,
         vec![
             Line::Heading("Applications".into()),
             Line::Row(0),
             Line::Row(1),
-            Line::Row(3),
-            Line::Heading("Windows Settings".into()),
             Line::Row(2),
+            Line::Heading("Windows Settings".into()),
+            Line::Row(3),
         ]
     );
     launcher.pressed("alt-down");
     assert_eq!(
         launcher.selected(),
-        2,
+        3,
         "Alt+Down goes to the next section's first row"
     );
     launcher.pressed("alt-down");
-    assert_eq!(launcher.selected(), 2, "the last section has none after it");
+    assert_eq!(launcher.selected(), 3, "the last section has none after it");
     launcher.pressed("alt-up");
     assert_eq!(launcher.selected(), 0);
 }

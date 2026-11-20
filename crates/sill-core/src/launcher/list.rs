@@ -1,9 +1,11 @@
 //! The result list as drawn: its headings, its sections, and where it scrolls.
 //!
-//! The rows stay in the order the search ranked them, and the selection is an index into that
-//! order. The list draws them grouped under headings, each group where its best row put it, so
-//! the arrows step through the ranked order while the screen shows the grouped one, as v0.4.8's
-//! did. Every height here is fixed, so where a row sits is arithmetic and never a measurement.
+//! The rows are put in the order the list draws them ([`in_display_order`]): grouped under
+//! headings, each group where its best row put it, ranked inside it. Every index into the rows
+//! (the selection, a `Ctrl N` hint, Ctrl and a digit, a section jump) is then the order on
+//! screen, so Down steps to the row drawn below. v0.4.8 kept the ranked order under a grouped
+//! screen, so Down could jump between groups; that is not copied. Every height here is fixed, so
+//! where a row sits is arithmetic and never a measurement.
 
 use crate::launcher::rows::Row;
 
@@ -52,6 +54,27 @@ pub fn stacked(lines: &mut [Line], row: Option<usize>) {
             };
         }
     }
+}
+
+/// `rows` in the order the list draws them: each group in the order its best row was ranked,
+/// and inside a group the ranked order kept.
+pub fn in_display_order(rows: Vec<Row>) -> Vec<Row> {
+    let mut order: Vec<String> = Vec::new();
+    for row in &rows {
+        if !order.contains(&row.group) {
+            order.push(row.group.clone());
+        }
+    }
+    let mut rows: Vec<(usize, Row)> = rows
+        .into_iter()
+        .map(|row| {
+            let group = order.iter().position(|g| *g == row.group).unwrap_or(0);
+            (group, row)
+        })
+        .collect();
+    // Stable, so the ranked order holds inside each group.
+    rows.sort_by_key(|(group, _)| *group);
+    rows.into_iter().map(|(_, row)| row).collect()
 }
 
 /// The list's lines for `rows`: each group's heading, then its rows, the groups in the order
@@ -236,6 +259,31 @@ mod tests {
                 ..Row::default()
             })
             .collect()
+    }
+
+    /// Rows ranked with a group split by another are put in the order they are drawn: each
+    /// group whole where its best row ranked it, ranked inside; the lines then run through the
+    /// rows in order, so every index into them is a place on screen, and a section jump lands
+    /// on the row drawn first in the next group.
+    #[test]
+    fn the_rows_are_in_the_order_they_are_drawn() {
+        let ranked = rows(&["Apps", "Settings", "Apps", "Files", "Settings"]);
+        let shown = in_display_order(ranked);
+        let ids: Vec<&str> = shown.iter().map(|row| row.id.as_str()).collect();
+        assert_eq!(ids, ["r0", "r2", "r1", "r4", "r3"]);
+        let drawn: Vec<usize> = lines(&shown).iter().filter_map(Line::row).collect();
+        assert_eq!(drawn, [0, 1, 2, 3, 4], "the lines skip about the rows");
+        let lines = lines(&shown);
+        assert_eq!(section_next(&lines, 0), 2, "Apps to Settings");
+        assert_eq!(section_next(&lines, 2), 4, "Settings to Files");
+        assert_eq!(
+            section_previous(&lines, 3),
+            2,
+            "back to the start of Settings"
+        );
+        // One group, or none, keeps the ranked order whole.
+        let one = in_display_order(rows(&["Apps", "Apps"]));
+        assert_eq!(one[0].id, "r0");
     }
 
     fn heading(label: &str) -> Line {

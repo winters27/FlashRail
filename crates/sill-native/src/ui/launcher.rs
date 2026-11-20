@@ -1464,6 +1464,11 @@ impl LauncherView {
         self.wash.as_ref().and_then(|(_, image)| image.clone())
     }
 
+    /// The row the pointer last moved over, while it has not left the list.
+    pub fn pointer_row(&self) -> Option<usize> {
+        self.pointer_row
+    }
+
     /// Whether a state change was still moving in the last frame drawn.
     pub fn state_moving(&self) -> bool {
         self.tweens.moving
@@ -1711,6 +1716,9 @@ impl LauncherView {
     /// `rows` on screen as the answer to `query`: the selection kept on the same row while the
     /// query is the same, else the first.
     fn show(&mut self, rows: Vec<Row>, query: String, cx: &mut Context<Self>) {
+        // In the order they are drawn, so the selection and every index into the rows is a
+        // place on screen.
+        let rows = list::in_display_order(rows);
         self.search_failed = None;
         let same_query = query == self.showing;
         let held = self.rows.get(self.selected).map(|row| row.id.as_str());
@@ -2588,12 +2596,15 @@ impl LauncherView {
         let row = &self.rows[index];
         let fill = self.tweens.colour(
             &format!("row:{}", row.id),
+            // The row the pointer last moved over keeps `--fill-2` while the pointer is
+            // elsewhere (a keyboard scroll moved it off); the row under the pointer itself is
+            // `--fill-1`, which wins as v0.4.8's `:hover` rule did.
             if selected {
                 colours.selected
             } else if self.pointer_row == Some(index) {
-                colours.hover
+                colours.tile
             } else {
-                colours.hover.opacity(0.0)
+                colours.tile.opacity(0.0)
             },
             now,
             reduced,
@@ -2691,16 +2702,19 @@ impl LauncherView {
             // out over 120 ms.
             .bg(fill)
             .shadow(vec![edge(catch, 0., 1.)])
-            .on_hover(cx.listener(move |view, over: &bool, _, cx| {
-                guard("the pointer over a row", || {
-                    if *over {
-                        view.pointer_row = Some(index);
-                    } else if view.pointer_row == Some(index) {
-                        view.pointer_row = None;
-                    }
-                    cx.notify();
-                })
-            }))
+            .when(!selected, |this| {
+                this.hover(|style| style.bg(colours.hover))
+            })
+            .on_mouse_move(
+                cx.listener(move |view, _: &gpui_kit::MouseMoveEvent, _, cx| {
+                    guard("the pointer moving over a row", || {
+                        if view.pointer_row != Some(index) {
+                            view.pointer_row = Some(index);
+                            cx.notify();
+                        }
+                    })
+                }),
+            )
             .when(row.update, |this| {
                 this.border_b_1().border_color(colours.hairline)
             })
@@ -3084,6 +3098,14 @@ impl LauncherView {
                     .overflow_hidden()
                     .on_scroll(cx.listener(|view, event: &ScrollEvent, _, cx| {
                         guard("the list's wheel", || view.wheeled(event, cx))
+                    }))
+                    // Leaving the list forgets the row the pointer last moved over.
+                    .on_hover(cx.listener(|view, over: &bool, _, cx| {
+                        guard("the pointer leaving the list", || {
+                            if !*over && view.pointer_row.take().is_some() {
+                                cx.notify();
+                            }
+                        })
                     }))
                     .when_some(pane, |this, (named, headline, hint)| {
                         this.child(
