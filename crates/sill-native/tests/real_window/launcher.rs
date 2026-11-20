@@ -2082,6 +2082,67 @@ async fn forwarded_while_a_quit_waits(test: &Case, cx: &mut AsyncApp) {
 
 /// Every state the launcher has, each held to its assertions; with
 /// `SILL_SHOTS_DIR` set, a picture of each too, named `<theme>-<n>-<state>`.
+/// WCAG's contrast between two sRGB colours.
+fn contrast(a: [u8; 3], b: [u8; 3]) -> f64 {
+    let luminance = |rgb: [u8; 3]| {
+        let linear = |c: u8| {
+            let c = f64::from(c) / 255.0;
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * linear(rgb[0]) + 0.7152 * linear(rgb[1]) + 0.0722 * linear(rgb[2])
+    };
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// The field's prompt in `picture`, taken of the launcher window `raw`'s rectangle: the
+/// contrast of its strongest ink, where the prompt is drawn, against the ground the field's
+/// empty end shows, with the ink and the ground.
+fn prompt_contrast(picture: &crate::shot::Picture, raw: isize) -> (f64, [u8; 3], [u8; 3]) {
+    use sill_native::ui::launcher::{LEAD_BOX, SEARCH_GAP, SEARCH_HEIGHT, SEARCH_INSET};
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::Gdi::ClientToScreen;
+    let scale = f64::from(sill_core::launcher::place::window_dpi(raw)) / 96.0;
+    let (left, top, _, _) = crate::shot::window_rect(raw);
+    let mut origin = POINT::default();
+    // SAFETY: a local the call only writes into.
+    let _ = unsafe { ClientToScreen(hwnd(raw), &mut origin) };
+    let (x0, y0) = (origin.x - left, origin.y - top);
+    let at = |logical: f32| (f64::from(logical) * scale).round() as i32;
+    let text = SEARCH_INSET + LEAD_BOX + SEARCH_GAP;
+    let rows = y0 + at(6.0)..y0 + at(SEARCH_HEIGHT - 6.0);
+    // The prompt is about 250 px long at 18 px; its end is well short of 300.
+    let inked = x0 + at(text)..x0 + at(text + 300.0);
+    let empty = x0 + at(text + 400.0)..x0 + client_size(raw).0 - at(SEARCH_INSET + 10.0);
+    let mut sum = [0u64; 3];
+    let mut count = 0u64;
+    for y in rows.clone() {
+        for x in empty.clone() {
+            for (channel, value) in picture.at(x, y).iter().enumerate() {
+                sum[channel] += u64::from(*value);
+            }
+            count += 1;
+        }
+    }
+    assert!(count > 0, "no ground to measure against");
+    let ground = sum.map(|total| (total as f64 / count as f64).round() as u8);
+    let mut strongest = (1.0, ground);
+    for y in rows {
+        for x in inked.clone() {
+            let pixel = picture.at(x, y);
+            let ratio = contrast(pixel, ground);
+            if ratio > strongest.0 {
+                strongest = (ratio, pixel);
+            }
+        }
+    }
+    (strongest.0, strongest.1, ground)
+}
+
 async fn shots(test: &Case, cx: &mut AsyncApp, theme: &str) {
     let dir = std::env::var_os("SILL_SHOTS_DIR").map(PathBuf::from);
     let take = |rect: (i32, i32, i32, i32), name: &str| {
@@ -2095,6 +2156,37 @@ async fn shots(test: &Case, cx: &mut AsyncApp, theme: &str) {
     pause(cx, 400).await;
     let rect = crate::shot::window_rect(launcher(test));
     take(rect, "1-empty");
+    // The prompt over a black window and a white window behind the launcher, in this one batch
+    // with no Enter before it. The field lets go of the keyboard first, so no caret is drawn
+    // beside the prompt, and the window stays the foreground one.
+    on_view(cx, |_, window, cx| window.blur(cx));
+    for (white, behind) in [(false, "black"), (true, "white")] {
+        let backdrop = crate::shot::backdrop(launcher(test), white);
+        pause(cx, 700).await;
+        assert!(
+            shown(test) && foreground() == launcher(test),
+            "the launcher is not up in front of the {behind} window"
+        );
+        let picture = crate::shot::capture(rect);
+        crate::shot::remove(backdrop);
+        if let Some(dir) = &dir {
+            crate::shot::write(
+                &picture,
+                &dir.join(format!("{theme}-1-empty-over-{behind}.bmp")),
+            );
+        }
+        let (ratio, ink, ground) = prompt_contrast(&picture, launcher(test));
+        println!("prompt: {theme} over {behind}: {ratio:.2}:1, ink {ink:?} on {ground:?}");
+        assert!(
+            ratio >= 4.5,
+            "the prompt reads {ratio:.2}:1 over a {behind} window on the {theme} theme \
+             (ink {ink:?} on {ground:?})"
+        );
+    }
+    on_view(cx, |view, window, cx| {
+        window.focus(&view.field_focus(cx), cx)
+    });
+    until(cx, "the field has the keyboard again", |cx| field(cx).2).await;
     type_into(launcher(test), "fire");
     until(cx, "the rows are drawn", |cx| {
         field(cx).0 == "fire" && rows(cx).0.len() == 4

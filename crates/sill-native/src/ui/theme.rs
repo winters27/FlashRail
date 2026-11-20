@@ -62,10 +62,11 @@ pub fn matched(light: bool) -> Hsla {
     }
 }
 
-/// The field's prompt: about 4.5:1 against the window's surface, measured on
-/// screenshots of both themes, and still a step below typed text.
+/// The field's prompt: at least 4.5:1 with a black window and with a white window behind the
+/// launcher, measured on screenshots of both themes (the real-window shots), and still a step
+/// below typed text.
 pub fn text_prompt(light: bool) -> Hsla {
-    ink(light, if light { 0.58 } else { 0.47 })
+    ink(light, if light { 0.62 } else { 0.5 })
 }
 
 /// A one-pixel line between bands.

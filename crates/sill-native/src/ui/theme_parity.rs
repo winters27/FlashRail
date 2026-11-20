@@ -792,7 +792,7 @@ fn the_colours_drawn_otherwise_are_the_ones_chosen() {
         let light = is_light(theme);
         let c = row_colours(theme);
         let s = Sheet::of(name);
-        let prompt = if light { 0.58 } else { 0.47 };
+        let prompt = if light { 0.62 } else { 0.5 };
         same(
             "v0.4.8's prompt",
             s.colour("--text-4"),

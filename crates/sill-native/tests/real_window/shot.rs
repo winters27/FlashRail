@@ -26,8 +26,50 @@ pub fn window_rect(hwnd: isize) -> (i32, i32, i32, i32) {
     )
 }
 
+/// What the screen showed in a rectangle: its size, and its pixels row by row, top first, each
+/// blue, green, red and a spare byte.
+pub struct Picture {
+    pub width: i32,
+    pub height: i32,
+    pub pixels: Vec<u8>,
+}
+
+impl Picture {
+    /// The pixel at `x`, `y` as red, green and blue.
+    pub fn at(&self, x: i32, y: i32) -> [u8; 3] {
+        let at = ((y * self.width + x) * 4) as usize;
+        [self.pixels[at + 2], self.pixels[at + 1], self.pixels[at]]
+    }
+}
+
 /// Writes what the screen shows in `rect` to `path`.
 pub fn take(rect: (i32, i32, i32, i32), path: &Path) {
+    write(&capture(rect), path);
+}
+
+/// Writes `picture` to `path` as a BMP.
+pub fn write(picture: &Picture, path: &Path) {
+    let (width, height, pixels) = (picture.width, picture.height, &picture.pixels);
+    let mut file = Vec::with_capacity(54 + pixels.len());
+    let size = 54 + pixels.len() as u32;
+    file.extend_from_slice(b"BM");
+    file.extend_from_slice(&size.to_le_bytes());
+    file.extend_from_slice(&0u32.to_le_bytes());
+    file.extend_from_slice(&54u32.to_le_bytes());
+    file.extend_from_slice(&40u32.to_le_bytes());
+    file.extend_from_slice(&width.to_le_bytes());
+    file.extend_from_slice(&(-height).to_le_bytes());
+    file.extend_from_slice(&1u16.to_le_bytes());
+    file.extend_from_slice(&32u16.to_le_bytes());
+    file.extend_from_slice(&[0u8; 24]);
+    file.extend_from_slice(pixels);
+    std::fs::create_dir_all(path.parent().expect("a folder")).expect("the folder");
+    std::fs::write(path, file).expect("the picture is written");
+    println!("shot: {}", path.display());
+}
+
+/// What the screen shows in `rect`, as it is composed.
+pub fn capture(rect: (i32, i32, i32, i32)) -> Picture {
     let (left, top, width, height) = rect;
     let mut pixels = vec![0u8; (width * height * 4) as usize];
     // SAFETY: device contexts and a bitmap this frame makes and releases;
@@ -75,20 +117,85 @@ pub fn take(rect: (i32, i32, i32, i32), path: &Path) {
         let _ = DeleteDC(memory);
         ReleaseDC(None, screen);
     }
-    let mut file = Vec::with_capacity(54 + pixels.len());
-    let size = 54 + pixels.len() as u32;
-    file.extend_from_slice(b"BM");
-    file.extend_from_slice(&size.to_le_bytes());
-    file.extend_from_slice(&0u32.to_le_bytes());
-    file.extend_from_slice(&54u32.to_le_bytes());
-    file.extend_from_slice(&40u32.to_le_bytes());
-    file.extend_from_slice(&width.to_le_bytes());
-    file.extend_from_slice(&(-height).to_le_bytes());
-    file.extend_from_slice(&1u16.to_le_bytes());
-    file.extend_from_slice(&32u16.to_le_bytes());
-    file.extend_from_slice(&[0u8; 24]);
-    file.extend_from_slice(&pixels);
-    std::fs::create_dir_all(path.parent().expect("a folder")).expect("the folder");
-    std::fs::write(path, file).expect("the picture is written");
-    println!("shot: {}", path.display());
+    Picture {
+        width,
+        height,
+        pixels,
+    }
+}
+
+/// A plain window of black or white under the launcher `over`, covering its rectangle and
+/// 120 px around it, shown without taking the foreground: the backdrop a see-through launcher
+/// is measured over.
+pub fn backdrop(over: isize, white: bool) -> isize {
+    use windows::core::w;
+    use windows::Win32::Graphics::Gdi::{GetStockObject, BLACK_BRUSH, HBRUSH, WHITE_BRUSH};
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, RegisterClassW, SetWindowPos, SWP_NOACTIVATE,
+        SWP_SHOWWINDOW, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+    };
+    unsafe extern "system" fn procedure(
+        hwnd: HWND,
+        message: u32,
+        wparam: windows::Win32::Foundation::WPARAM,
+        lparam: windows::Win32::Foundation::LPARAM,
+    ) -> windows::Win32::Foundation::LRESULT {
+        // SAFETY: the arguments Windows handed in, unchanged.
+        unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+    }
+    let (left, top, width, height) = window_rect(over);
+    let (class, brush) = if white {
+        (w!("SillRealWindowWhite"), WHITE_BRUSH)
+    } else {
+        (w!("SillRealWindowBlack"), BLACK_BRUSH)
+    };
+    // SAFETY: plain Win32 calls with values owned by this frame; a class registered twice is
+    // refused and the first registration stands.
+    unsafe {
+        let instance = GetModuleHandleW(None).expect("the module");
+        RegisterClassW(&WNDCLASSW {
+            lpfnWndProc: Some(procedure),
+            hInstance: instance.into(),
+            lpszClassName: class,
+            hbrBackground: HBRUSH(GetStockObject(brush).0),
+            ..Default::default()
+        });
+        let window = CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            class,
+            w!("Sill real-window: a backdrop"),
+            WS_POPUP,
+            left - 120,
+            top - 120,
+            width + 240,
+            height + 240,
+            None,
+            None,
+            Some(instance.into()),
+            None,
+        )
+        .expect("a backdrop window");
+        SetWindowPos(
+            window,
+            Some(HWND(over as *mut core::ffi::c_void)),
+            left - 120,
+            top - 120,
+            width + 240,
+            height + 240,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        )
+        .expect("the backdrop goes under the launcher");
+        window.0 as isize
+    }
+}
+
+/// Destroys a backdrop window.
+pub fn remove(window: isize) {
+    // SAFETY: a window this thread made.
+    let _ = unsafe {
+        windows::Win32::UI::WindowsAndMessaging::DestroyWindow(HWND(
+            window as *mut core::ffi::c_void,
+        ))
+    };
 }
