@@ -111,7 +111,27 @@ public static class Meter {
         public ulong SharedCommitUsage;
     }
 
-    public class Thread_ { public int Id; public string Name; public ulong Cycles; public long Created; }
+    [DllImport("ntdll.dll")] static extern int NtQueryInformationThread(IntPtr h, int cls, out IntPtr info, int size, IntPtr returned);
+    const uint THREAD_QUERY_INFORMATION = 0x0040;
+    const int ThreadQuerySetWin32StartAddress = 9;
+
+    public class Thread_ { public int Id; public string Name; public ulong Cycles; public long Created; public string Start; }
+
+    /// Where a thread began, as module+offset: what names a thread nobody named.
+    static string StartOf(int tid, ProcessModuleCollection modules) {
+        IntPtr h = OpenThread(THREAD_QUERY_INFORMATION | THREAD_QUERY_LIMITED_INFORMATION, false, tid);
+        if (h == IntPtr.Zero) return "";
+        IntPtr at;
+        int status = NtQueryInformationThread(h, ThreadQuerySetWin32StartAddress, out at, IntPtr.Size, IntPtr.Zero);
+        CloseHandle(h);
+        if (status != 0 || modules == null) return "";
+        long a = at.ToInt64();
+        foreach (ProcessModule m in modules) {
+            long b = m.BaseAddress.ToInt64();
+            if (a >= b && a < b + m.ModuleMemorySize) return string.Format("{0}+0x{1:x}", m.ModuleName, a - b);
+        }
+        return string.Format("0x{0:x}", a);
+    }
 
     public static ulong ProcessCycles(int pid) {
         IntPtr h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
@@ -132,6 +152,8 @@ public static class Meter {
 
     public static Thread_[] Threads(int pid) {
         var list = new List<Thread_>();
+        ProcessModuleCollection modules = null;
+        try { modules = Process.GetProcessById(pid).Modules; } catch (Exception) { }
         IntPtr snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
         var e = new THREADENTRY32(); e.dwSize = (uint)Marshal.SizeOf(typeof(THREADENTRY32));
         if (Thread32First(snap, ref e)) {
@@ -145,6 +167,7 @@ public static class Meter {
                 if (GetThreadDescription(h, out text) >= 0 && text != IntPtr.Zero) { t.Name = Marshal.PtrToStringUni(text); LocalFree(text); }
                 long ex, k, u; GetThreadTimes(h, out t.Created, out ex, out k, out u);
                 CloseHandle(h);
+                t.Start = t.Name == "" ? StartOf(t.Id, modules) : "";
                 list.Add(t);
             } while (Thread32Next(snap, ref e));
         }
@@ -326,7 +349,7 @@ function Measure-Idle([int]$Top, [int]$Seconds, [double]$Rate) {
     $p1 = @{}; $threads = @()
     foreach ($id in $ids) {
         $p1[$id] = [Meter]::ProcessCycles($id)
-        foreach ($t in [Meter]::Threads($id)) { $threads += [pscustomobject]@{ Pid = $id; Id = $t.Id; Name = $t.Name; Created = $t.Created; Cycles = $t.Cycles - [uint64]($t0["$id/$($t.Id)"] ?? $t.Cycles) } }
+        foreach ($t in [Meter]::Threads($id)) { $threads += [pscustomobject]@{ Pid = $id; Id = $t.Id; Name = $t.Name; Start = $t.Start; Created = $t.Created; Cycles = $t.Cycles - [uint64]($t0["$id/$($t.Id)"] ?? $t.Cycles) } }
     }
     $elapsed = $w.Elapsed.TotalSeconds
     $switches1 = & $cs $ids
@@ -338,7 +361,7 @@ function Measure-Idle([int]$Top, [int]$Seconds, [double]$Rate) {
         $named = foreach ($t in $mine) {
             $key = "$id/$($t.Id)"
             $sw = if ($switches0.ContainsKey($key) -and $switches1.ContainsKey($key)) { $switches1[$key] - $switches0[$key] } else { $null }
-            [pscustomobject]@{ Name = $(if ($t -eq $main) { 'main' } elseif ($t.Name) { $t.Name } else { "tid $($t.Id)" }); Cycles = $t.Cycles; Core = $t.Cycles / ($Rate * $elapsed); Switches = $sw }
+            [pscustomobject]@{ Name = $(if ($t -eq $main) { 'main' } elseif ($t.Name) { $t.Name } else { "tid $($t.Id) from $($t.Start)" }); Cycles = $t.Cycles; Core = $t.Cycles / ($Rate * $elapsed); Switches = $sw }
         }
         [pscustomobject]@{
             Name = $p.Name; Pid = $id

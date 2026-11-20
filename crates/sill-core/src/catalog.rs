@@ -299,6 +299,45 @@ pub fn changes_the_index(kind: &notify::EventKind) -> bool {
     }
 }
 
+/// The watches that cover `root` as the walk does, each a path and whether everything below it
+/// is watched: the root's own entries, and each folder directly in it with all below, but the
+/// folders the walk skips by name ([`NOISE`]). `folders` are the root's own folders, links left
+/// out, as the walk follows none. A skipped folder can change all day (`AppData` does, under a
+/// home folder) and every change in a watched tree wakes the watcher, wanted or not.
+pub fn watches(root: &Path, folders: &[PathBuf]) -> Vec<(PathBuf, bool)> {
+    let mut plan = vec![(root.to_path_buf(), false)];
+    plan.extend(
+        folders
+            .iter()
+            .filter(|folder| !is_noise(folder))
+            .map(|folder| (folder.clone(), true)),
+    );
+    plan
+}
+
+/// Whether `folder` is one the walk skips wherever it is, by its name.
+pub fn is_noise(folder: &Path) -> bool {
+    folder
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| NOISE.contains(&name))
+}
+
+/// The folders directly in `root`, links and junctions left out.
+pub fn folders_in(root: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| {
+            entry
+                .file_type()
+                .is_ok_and(|kind| kind.is_dir() && !kind.is_symlink())
+        })
+        .map(|entry| entry.path())
+        .collect()
+}
+
 /// Whether a changed path is one the index would have contained.
 ///
 /// The walk skips these directories, so a file appearing inside one changes

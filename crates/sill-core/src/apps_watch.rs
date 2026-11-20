@@ -133,13 +133,27 @@ impl AppWatcher {
             })
             .ok()?;
 
+        // Each root's own entries and the folders in it, each with all below, but the folders
+        // directly in it the file index skips by name, as the file index's watch does.
         let mut watching = 0;
         for root in &roots {
-            match watcher.watch(root, RecursiveMode::Recursive) {
-                Ok(()) => watching += 1,
-                // A missing folder is ordinary: not every machine has a
-                // public Desktop or a pinned taskbar folder.
-                Err(err) => crate::say!("apps: cannot watch {}: {err}", root.display()),
+            let plan = crate::catalog::watches(root, &crate::catalog::folders_in(root));
+            let mut watched = false;
+            for (path, below) in plan {
+                let mode = if below {
+                    RecursiveMode::Recursive
+                } else {
+                    RecursiveMode::NonRecursive
+                };
+                match watcher.watch(&path, mode) {
+                    Ok(()) => watched = true,
+                    // A missing folder is ordinary: not every machine has a
+                    // public Desktop or a pinned taskbar folder.
+                    Err(err) => crate::say!("apps: cannot watch {}: {err}", path.display()),
+                }
+            }
+            if watched {
+                watching += 1;
             }
         }
 

@@ -12,6 +12,42 @@ use crate::catalog::{changes_the_index, worth_indexing, NOISE, SYSTEM};
 use std::path::Path;
 use std::path::PathBuf;
 
+// ------------------------------------------------------- what is watched
+
+/// A home folder is watched as its own entries and each folder in it the walk enters, never as
+/// one tree: `AppData` and the other skipped folders directly in it wake no watcher.
+#[test]
+fn a_home_folder_is_watched_without_the_folders_the_walk_skips() {
+    let home = Path::new(r"C:\Users\me");
+    let folders: Vec<PathBuf> = ["AppData", "Documents", "node_modules", ".cargo", "code"]
+        .iter()
+        .map(|name| home.join(name))
+        .collect();
+    assert_eq!(
+        crate::catalog::watches(home, &folders),
+        vec![
+            (PathBuf::from(r"C:\Users\me"), false),
+            (PathBuf::from(r"C:\Users\me\Documents"), true),
+            (PathBuf::from(r"C:\Users\me\code"), true),
+        ]
+    );
+}
+
+/// The folders in a root are its own folders, not its files.
+#[test]
+fn the_folders_in_a_root_leave_out_its_files() {
+    let root = tempfile::tempdir().expect("a folder");
+    std::fs::create_dir(root.path().join("kept")).expect("a folder in it");
+    std::fs::write(root.path().join("a file"), b"x").expect("a file in it");
+    std::fs::create_dir(root.path().join("AppData")).expect("a skipped folder");
+    let mut found = crate::catalog::folders_in(root.path());
+    found.sort();
+    assert_eq!(
+        found,
+        vec![root.path().join("AppData"), root.path().join("kept")]
+    );
+}
+
 // ------------------------------------------------------- where it happened
 
 #[test]

@@ -582,7 +582,7 @@ pub(crate) struct CatalogWatcher {
     // Behind a mutex because Tauri's managed state is shared across threads
     // and a watcher is only `Send`. Nothing ever locks it: the field exists to
     // keep the watcher alive, and dropping it is what stops the watching.
-    _watcher: std::sync::Mutex<Box<dyn notify::Watcher + Send>>,
+    _watcher: Arc<std::sync::Mutex<Box<dyn notify::Watcher + Send>>>,
     /// The sender a stop wakes the watching thread through.
     wake: Arc<std::sync::Mutex<Option<std::sync::mpsc::Sender<Vec<PathBuf>>>>>,
 }
@@ -644,11 +644,30 @@ impl CatalogWatcher {
             })
             .ok()?;
 
+        // Each root's own entries and the folders in it the walk enters, each with all below:
+        // never a whole home folder, whose `AppData` changes all day.
+        let mut covered = std::collections::HashSet::new();
         for root in &roots {
-            if let Err(err) = watcher.watch(root, RecursiveMode::Recursive) {
-                crate::say!("file index: cannot watch {}: {err}", root.display());
+            for (path, below) in crate::catalog::watches(root, &crate::catalog::folders_in(root)) {
+                let mode = if below {
+                    RecursiveMode::Recursive
+                } else {
+                    RecursiveMode::NonRecursive
+                };
+                match watcher.watch(&path, mode) {
+                    Ok(()) if below => {
+                        covered.insert(path);
+                    }
+                    Ok(()) => {}
+                    Err(err) => crate::say!("file index: cannot watch {}: {err}", path.display()),
+                }
             }
         }
+        let watcher: Arc<std::sync::Mutex<Box<dyn notify::Watcher + Send>>> =
+            Arc::new(std::sync::Mutex::new(Box::new(watcher)));
+        // The thread watches a folder made in a root once it is reported; it holds the watcher
+        // weakly, so the watcher (and its sender) still go with this value.
+        let adding = Arc::downgrade(&watcher);
 
         let started = threads.spawn("sill-file-watch", Writes::Yes, move |stop| {
             use std::sync::atomic::Ordering;
@@ -708,6 +727,31 @@ impl CatalogWatcher {
                     }
                 }
 
+                // A folder made directly in a root is watched from now on, with all below it.
+                for path in &changed {
+                    let new_folder = roots
+                        .iter()
+                        .any(|root| path.parent() == Some(root.as_path()))
+                        && !covered.contains(path)
+                        && !crate::catalog::is_noise(path)
+                        && std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir());
+                    if !new_folder {
+                        continue;
+                    }
+                    let Some(watcher) = adding.upgrade() else {
+                        return;
+                    };
+                    let mut watcher = watcher.lock().unwrap_or_else(|e| e.into_inner());
+                    match watcher.watch(path, RecursiveMode::Recursive) {
+                        Ok(()) => {
+                            covered.insert(path.clone());
+                        }
+                        Err(err) => {
+                            crate::say!("file index: cannot watch {}: {err}", path.display())
+                        }
+                    }
+                }
+
                 last = std::time::Instant::now();
                 state.patch(threads, changed.into_iter().collect(), roots.clone());
             }
@@ -719,7 +763,7 @@ impl CatalogWatcher {
         }
 
         Some(Self {
-            _watcher: std::sync::Mutex::new(Box::new(watcher)),
+            _watcher: watcher,
             wake,
         })
     }
