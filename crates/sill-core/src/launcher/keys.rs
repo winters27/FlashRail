@@ -289,6 +289,17 @@ pub fn route(input: &KeyInput, state: &KeyState) -> Outcome {
     }
 }
 
+/// Whether a key belongs to the IME rather than to the launcher, as the DOM's `isComposing`
+/// said for v0.4.8: a composition is still marked in the field when the key arrives, or one
+/// ended at or after the key was pressed, so this key ended it and its own message reached the
+/// launcher only after the commit (an IME's commit Enter can). `ended_at` and `pressed_at` are
+/// the message clock's milliseconds, which wrap; the clock moves in ticks of about 16 ms, so
+/// a key pressed within the tick a composition ended by other means (a candidate chosen with
+/// the mouse) is the only ordinary key this takes for the IME's.
+pub fn belongs_to_ime(marked: bool, ended_at: Option<u32>, pressed_at: u32) -> bool {
+    marked || ended_at.is_some_and(|ended| ended.wrapping_sub(pressed_at) as i32 >= 0)
+}
+
 /// Whether the key types a character: one character, and no Ctrl, Alt or
 /// Super held. Space counts.
 pub fn is_typing(input: &KeyInput) -> bool {
@@ -543,6 +554,35 @@ mod tests {
             route(&input("0", true, false, false, None), &s),
             Outcome::Stopped,
             "Ctrl+0 is a browser key"
+        );
+    }
+
+    /// The IME's own keys: one while text is marked, and the key whose press ended the
+    /// composition, whichever reached the launcher first; never a later key, the clock wrapping
+    /// included.
+    #[test]
+    fn a_key_belongs_to_the_ime_while_marked_or_when_its_press_ended_the_composition() {
+        assert!(belongs_to_ime(true, None, 1_000), "marked text at the key");
+        assert!(!belongs_to_ime(false, None, 1_000), "nothing composed");
+        assert!(
+            belongs_to_ime(false, Some(1_000), 1_000),
+            "ended in the tick the key was pressed"
+        );
+        assert!(
+            belongs_to_ime(false, Some(1_016), 1_000),
+            "ended after the key was pressed: the commit was handled first"
+        );
+        assert!(
+            !belongs_to_ime(false, Some(1_000), 1_016),
+            "a key pressed after a composition ended by the mouse"
+        );
+        assert!(
+            belongs_to_ime(false, Some(5), u32::MAX - 10),
+            "ended after the key, across the clock's wrap"
+        );
+        assert!(
+            !belongs_to_ime(false, Some(u32::MAX - 10), 5),
+            "pressed after, across the clock's wrap"
         );
     }
 

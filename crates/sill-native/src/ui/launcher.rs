@@ -281,6 +281,12 @@ pub struct LauncherView {
     /// How a keystroke is read: through Windows' keyboard state in the app, from GPUI's own
     /// fields on its test platform.
     read_key: fn(&KeystrokeEvent) -> KeyInput,
+    /// Whether the field held an IME's marked text when it last changed, and when a
+    /// composition last ended, on the message clock: the key whose press ended it can reach
+    /// this handler after the commit, and is still the IME's.
+    marked: bool,
+    composition_ended: Option<u32>,
+    clock: KeyClock,
     /// The rows as the list draws them, under their headings.
     lines: Vec<Line>,
     /// How far the list is scrolled, and how tall it was last drawn.
@@ -330,6 +336,26 @@ pub struct LauncherView {
     _subscriptions: Vec<Subscription>,
 }
 
+/// The message clock, in milliseconds: when the key being handled was pressed, and now.
+pub struct KeyClock {
+    pub pressed: Box<dyn Fn() -> u32>,
+    pub now: Box<dyn Fn() -> u32>,
+}
+
+impl KeyClock {
+    /// Windows' own: the key message's time (GPUI handles a key straight from the message
+    /// `GetMessageW` returned) and the tick count, which that time is read on.
+    pub fn windows() -> KeyClock {
+        KeyClock {
+            // SAFETY: plain reads of this thread's last message time and the system's ticks.
+            pressed: Box::new(|| unsafe {
+                windows::Win32::UI::WindowsAndMessaging::GetMessageTime() as u32
+            }),
+            now: Box::new(|| unsafe { windows::Win32::System::SystemInformation::GetTickCount() }),
+        }
+    }
+}
+
 /// The open action panel: its filter and its selected shown entry.
 #[derive(Clone, Debug, Default)]
 struct Panel {
@@ -346,10 +372,20 @@ impl LauncherView {
         cx: &mut Context<Self>,
     ) -> Self {
         let field = cx.new(|cx| InputState::new(window, cx).placeholder(PLACEHOLDER));
-        let changed = cx.subscribe(
+        // An IME's composition is marked text, which the field reports no change for; it ends
+        // when the marked text is committed or dropped. Read at every change of the field, as
+        // whichever of its change and its redraw comes first is the one that sees the end.
+        let composed = cx.observe_in(&field, window, |view: &mut LauncherView, _, window, cx| {
+            guard("the field's composition", || {
+                view.read_composition(window, cx)
+            })
+        });
+        let changed = cx.subscribe_in(
             &field,
-            |view: &mut LauncherView, _, event: &InputEvent, cx| {
+            window,
+            |view: &mut LauncherView, _, event: &InputEvent, window, cx| {
                 guard("the field's changes", || {
+                    view.read_composition(window, cx);
                     if matches!(event, InputEvent::Change) {
                         // An undo is offered only while the field holds what it was offered with.
                         let query = view.query(cx);
@@ -381,6 +417,9 @@ impl LauncherView {
             up: false,
             keys: KeyPrefs::default(),
             read_key: key_input,
+            marked: false,
+            composition_ended: None,
+            clock: KeyClock::windows(),
             lines: Vec::new(),
             scroll_top: 0.0,
             viewport: 0.0,
@@ -407,7 +446,7 @@ impl LauncherView {
             panel_last: None,
             updating: Updating::default(),
             updating_since: None,
-            _subscriptions: vec![changed],
+            _subscriptions: vec![changed, composed],
         };
         view.read_keys(cx);
         view.read_building(cx);
@@ -704,6 +743,11 @@ impl LauncherView {
         }
     }
 
+    /// The field, for a case that drives its input handler as an IME does.
+    pub fn field(&self) -> &Entity<InputState> {
+        &self.field
+    }
+
     /// The field's focus handle, for a summon to give it the keyboard.
     pub fn field_focus(&self, cx: &gpui_kit::App) -> FocusHandle {
         self.field.read(cx).focus_handle(cx)
@@ -852,6 +896,31 @@ impl LauncherView {
     /// Reads keystrokes with `reader` from now on.
     pub fn read_keys_with(&mut self, reader: fn(&KeystrokeEvent) -> KeyInput) {
         self.read_key = reader;
+    }
+
+    /// Times keys and compositions with `clock` from now on.
+    pub fn time_keys_with(&mut self, clock: KeyClock) {
+        self.clock = clock;
+    }
+
+    /// Whether the field holds marked text now; marked text gone since it was last read is a
+    /// composition that ended, now.
+    fn read_composition(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let marked = self.field.update(cx, |field, cx| {
+            field.marked_text_range(window, cx).is_some()
+        });
+        if self.marked && !marked {
+            self.composition_ended = Some((self.clock.now)());
+        }
+        self.marked = marked;
+    }
+
+    /// Whether the key being handled is the IME's: marked text in the field at the key, or a
+    /// composition its press ended. A composition's end answers for one key, the next.
+    fn ime_has_key(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.read_composition(window, cx);
+        let ended = self.composition_ended.take();
+        keys::belongs_to_ime(self.marked, ended, (self.clock.pressed)())
     }
 
     /// Keeps `subscription` for as long as the view lives.
@@ -1359,6 +1428,12 @@ impl LauncherView {
         // A view's name drawn in place of the list gives way to any key, which is then routed
         // as it would have been.
         self.clear_not_drawn(cx);
+        // The IME's keys are the field's, before the menu's or the panel's: its composition's,
+        // and the one that ended it, which can arrive after the commit as a plain Enter or
+        // Escape.
+        if self.ime_has_key(window, cx) {
+            return false;
+        }
         // The Sill menu's keys come before the launcher's, while it is open.
         if let Some(selected) = self.menu {
             let plain = !input.ctrl && !input.alt && !input.shift && !input.meta;
@@ -1506,7 +1581,11 @@ pub fn raw_key(event: &KeystrokeEvent) -> keys::RawKey {
         gpui_key: stroke.key.to_string(),
         gpui_key_char: stroke.key_char.clone(),
         held: event.is_held,
-        // A composition's keys reach the field, not this handler; AltGr's text is the field's.
+        // GPUI prefers character input for a key whose text comes as a character message,
+        // AltGr's among them: that text is the field's. An IME's keys are not marked here: GPUI
+        // hands a key message to the window before `TranslateMessage`, so a composition's keys,
+        // its commit's Enter among them, do reach this handler, and the view asks the field
+        // whether the IME has the key (`LauncherView::key`).
         composing: matches!(
             event.input_preference,
             gpui_kit::InputPreference::CharacterInput

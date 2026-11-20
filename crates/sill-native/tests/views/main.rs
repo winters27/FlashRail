@@ -10,6 +10,7 @@ mod announce;
 mod elsewhere;
 mod footer;
 mod history;
+mod ime;
 mod journey;
 mod list;
 mod narrow;
