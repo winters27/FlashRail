@@ -319,9 +319,6 @@ pub fn row_colours(theme: sill_core::preferences::Theme, glass: f32) -> RowColou
         menu_drop: black(0.7),
         glaze: glaze(p),
         danger: gpui_kit::rgb(if light { 0xb91c1c } else { 0xef4444 }).into(),
-        // v0.4.8's keycap is a radial gradient, lit at its foot; its face is drawn here as the
-        // colour the gradient settles on across the cap.
-        keycap: gpui_kit::rgb(if light { 0xd9dade } else { 0x17181a }).into(),
         keycap_lit: white(if light { 0.9 } else { 0.12 }),
         keycap_shade: black(if light { 0.12 } else { 0.35 }),
         keycap_drop: black(if light { 0.12 } else { 0.45 }),

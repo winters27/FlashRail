@@ -819,7 +819,8 @@ fn the_launchers_colours_are_v048s_tokens_on_every_theme_and_glass() {
 /// The colours drawn otherwise than v0.4.8's stylesheet, each with the stylesheet's value and
 /// the launcher's: the field's prompt raised to read, the footer's words at a heading's ink
 /// (under `--text-2` on dark), the light theme's secondary text and matches raised, the fade into the footer,
-/// a keycap's face for its gradient, and the backdrop's dark tint.
+/// and the backdrop's dark tint; with them, a keycap's gradient and the window's inner edge,
+/// which are drawn as the stylesheet draws them.
 #[test]
 fn the_colours_drawn_otherwise_are_the_ones_chosen() {
     for (theme, name) in THEMES {
@@ -873,22 +874,43 @@ fn the_colours_drawn_otherwise_are_the_ones_chosen() {
             drawn(c.fade),
             [fill[0] * shade, fill[1] * shade, fill[2] * shade, fill[3]],
         );
-        // A keycap's face is the colour its radial gradient settles on, between its stops.
-        let stops = s.stops("--keycap");
-        let face = drawn(c.keycap);
-        for at in 0..3 {
-            let (low, high) = (
-                stops[0][at].min(stops[1][at]),
-                stops[0][at].max(stops[1][at]),
-            );
-            assert!(
-                (low..=high).contains(&face[at]),
-                "{name}: the keycap {:?} outside {:?} to {:?}",
-                bytes(face),
-                bytes(stops[0]),
-                bytes(stops[1])
+        // A keycap's face is its radial gradient: the same ellipse, the same two stops.
+        let crate::ui::paint::Layer::Radial {
+            radii,
+            centre,
+            stops,
+        } = crate::ui::paint::keycap(light)
+        else {
+            panic!("{name}: a keycap's face is not radial");
+        };
+        let written = s.value("--keycap");
+        let (function, arguments) = call(written.trim()).expect("a gradient");
+        assert_eq!(function, "radial-gradient");
+        let parts = split_top(arguments, ',');
+        let shape: Vec<f64> = words(&parts[0])
+            .iter()
+            .filter(|word| *word != "at")
+            .map(|word| percentage(word).unwrap().unwrap() / 100.0)
+            .collect();
+        let ours = [radii.0, radii.1, centre.0, centre.1].map(f64::from);
+        assert!(
+            shape.iter().zip(ours).all(|(a, b)| (a - b).abs() < 1e-6),
+            "{name}: the keycap's ellipse {shape:?} against {ours:?}"
+        );
+        for (one, theirs) in stops.iter().zip(s.stops("--keycap")) {
+            let [r, g, b] = one.rgb.map(|c| f64::from(c) / 255.0);
+            same(
+                &format!("{name}: a keycap's stop"),
+                [r, g, b, f64::from(one.alpha)],
+                theirs,
             );
         }
+        // The window's inner edge (`--bevel-window`): one hairline all the way round.
+        same(
+            &format!("{name}: the window's bevel"),
+            drawn(c.hairline),
+            s.layers("--bevel-window")[0],
+        );
         // The backdrop's tint: the light theme's is `--core-background`; every dark one's is
         // v0.4.8's (10, 10, 11), a step under frost's `--core-background` #0c0c0d as v0.4.8's
         // Rust tinted every dark theme.

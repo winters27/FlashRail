@@ -171,6 +171,25 @@ pub fn expanded(stops: &[Stop], strength: f32) -> Vec<(f32, [f32; 4])> {
     out
 }
 
+/// A keycap's face (`--keycap`): `radial-gradient(75% 75% at 50% 92%, ...)`, lit at its foot,
+/// from `--grey-2` (#1c1c1f) to #0e0f11 on the dark themes and #eaebee to #c7c9cf on the light.
+pub fn keycap(light: bool) -> Layer {
+    let (inner, outer) = if light {
+        ([0xea, 0xeb, 0xee], [0xc7, 0xc9, 0xcf])
+    } else {
+        ([0x1c, 0x1c, 0x1f], [0x0e, 0x0f, 0x11])
+    };
+    Layer::Radial {
+        radii: (0.75, 0.75),
+        centre: (0.5, 0.92),
+        stops: vec![stop(0.0, inner, 1.0), stop(1.0, outer, 1.0)],
+    }
+}
+
+/// The size a keycap's face is drawn at, stretched to each cap: a gradient given in shares of
+/// its box is the same gradient at any size.
+pub const KEYCAP_FACE: u32 = 64;
+
 /// The stops of one layer as tiny-skia takes them.
 fn stops_of(stops: &[Stop], strength: f32) -> Vec<GradientStop> {
     expanded(stops, strength)

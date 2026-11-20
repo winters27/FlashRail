@@ -6428,6 +6428,7 @@
         "ui::theme_parity::the_evaluator_reads_what_the_stylesheet_writes",
         "ui::theme_parity::the_glaze_is_v048s_on_every_theme",
         "ui::theme_parity::the_launchers_colours_are_v048s_tokens_on_every_theme_and_glass",
+        "ui::theme_parity::the_tracking_is_v048s",
         "ui::tray_menu::tests::a_point_survives_the_message",
         "ui::tray_menu::tests::open_summons_and_quit_quits"
       ]

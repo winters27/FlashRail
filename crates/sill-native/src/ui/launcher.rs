@@ -217,8 +217,8 @@ pub struct RowColours {
     pub glaze: crate::ui::glaze::Glaze,
     /// An entry that ends something, while selected.
     pub danger: Hsla,
-    /// A keycap's face, its lit top, its shaded foot and the shadow it casts.
-    pub keycap: Hsla,
+    /// A keycap's lit top, its shaded foot and the shadow it casts; its face is
+    /// `paint::keycap`'s gradient.
     pub keycap_lit: Hsla,
     pub keycap_shade: Hsla,
     pub keycap_drop: Hsla,
@@ -2262,6 +2262,24 @@ fn bevel(colours: RowColours) -> Vec<BoxShadow> {
     ]
 }
 
+/// A keycap's face for the light theme or the dark ones, drawn once.
+fn keycap_face(light: bool) -> Option<Arc<gpui_kit::Image>> {
+    static FACES: std::sync::OnceLock<[Option<Arc<gpui_kit::Image>>; 2]> =
+        std::sync::OnceLock::new();
+    FACES.get_or_init(|| {
+        [false, true].map(|light| {
+            crate::ui::paint::wash_png(
+                &[crate::ui::paint::keycap(light)],
+                1.0,
+                crate::ui::paint::KEYCAP_FACE,
+                crate::ui::paint::KEYCAP_FACE,
+            )
+            .map(|png| Arc::new(gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Png, png)))
+        })
+    })[usize::from(light)]
+    .clone()
+}
+
 /// A keycap reading `text`.
 pub fn keycap(text: impl Into<SharedString>, colours: RowColours) -> gpui_kit::Div {
     let text: SharedString = text.into();
@@ -2277,19 +2295,39 @@ pub fn keycap(text: impl Into<SharedString>, colours: RowColours) -> gpui_kit::D
         .flex()
         .items_center()
         .justify_center()
+        .relative()
         .rounded(px(TILE_RADIUS))
-        .bg(colours.keycap)
-        .shadow(vec![
-            edge(colours.keycap_lit, 0., 1.),
-            edge(colours.keycap_shade, 0., -1.),
-            BoxShadow {
-                color: colours.keycap_drop,
-                offset: point(px(0.), px(1.)),
-                blur_radius: px(2.),
-                spread_radius: px(0.),
-                inset: false,
-            },
-        ])
+        .shadow(vec![glaze::shadow(
+            colours.keycap_drop,
+            0.,
+            1.,
+            2.,
+            0.,
+            false,
+        )])
+        // The face, lit at its foot, then the bevel over it: an element's inset shadows are
+        // drawn under its children, so the bevel is a layer of its own above the face.
+        .children(keycap_face(colours.light).map(|face| {
+            img(face)
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .rounded(px(TILE_RADIUS))
+                .object_fit(ObjectFit::Fill)
+        }))
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .rounded(px(TILE_RADIUS))
+                .shadow(vec![
+                    edge(colours.keycap_lit, 0., 1.),
+                    edge(colours.keycap_shade, 0., -1.),
+                ]),
+        )
         .text_size(px(if symbol { CAP_SYMBOL_SIZE } else { CAP_SIZE }))
         .when(symbol, |this| this.line_height(px(CAP_HEIGHT)))
         .font_weight(FontWeight::MEDIUM)
@@ -2379,13 +2417,10 @@ impl LauncherView {
                 let mut fill: Hsla =
                     gpui_kit::rgb(((r as u32) << 16) | ((g as u32) << 8) | b as u32).into();
                 fill.a = a as f32 / 255.0;
-                slot.bg(fill).shadow(vec![BoxShadow {
-                    color: colours.hairline,
-                    offset: point(px(0.), px(0.)),
-                    blur_radius: px(0.),
-                    spread_radius: px(1.),
-                    inset: true,
-                }])
+                // The ring sits outside the swatch (`--ring-outside`), so the colour fills the
+                // whole tile.
+                slot.bg(fill)
+                    .shadow(vec![glaze::shadow(colours.hairline, 0., 0., 0., 1., false)])
             }
             Icon::Equals => slot.child(
                 div()
@@ -2950,8 +2985,6 @@ impl LauncherView {
                     )
                     .children(asker),
             )
-            // The window's edge is the one-pixel line Windows draws around the
-            // frame; a second line of Sill's inside it would read as a box.
             .child(div().h(px(1.)).w_full().flex_none().bg(colours.hairline))
             .child(
                 div()
@@ -3013,6 +3046,18 @@ impl LauncherView {
                     .when(listed, |this| this.children(lines)),
             )
             .child(chin)
+            // The window's inner edge (`--bevel-window`), a hairline all the way round, drawn as a
+            // one-pixel border so it snaps at every scale, and taking no room.
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .rounded(px(WINDOW_RADIUS))
+                    .border_1()
+                    .border_color(colours.hairline),
+            )
             .children(menu)
             .children(action_panel)
             // Over everything, and taking no press.
