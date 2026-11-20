@@ -229,6 +229,17 @@ fn scripted(query: &str) -> Vec<Row> {
     if query == "2+2" {
         return vec![scripted_row("answer:2+2", "4", "2+2", "Copy", &[])];
     }
+    if query == "clip" {
+        let mut clipboard = scripted_row(
+            "builtin:clipboard",
+            "Clipboard History",
+            "Everything you copied",
+            "Command",
+            &[0, 1, 2, 3],
+        );
+        clipboard.icon = sill_core::launcher::marks::Icon::Tile("clipboard".to_string());
+        return vec![clipboard];
+    }
     if query == "many" {
         return (1..=30)
             .map(|at| {
@@ -456,6 +467,14 @@ impl Brain for Counting {
         // only recorded, so no case opens a real program.
         if row.mode == "answer" {
             return self.inner.open(row, query);
+        }
+        // The clipboard history is a view the launcher does not draw natively yet, as the brain
+        // answers for it.
+        if row.id == "builtin:clipboard" {
+            return Box::pin(std::future::ready(Ok(Opened {
+                message: sill_core::launcher::enter::not_drawn("The clipboard history"),
+                follow: Follow::NotDrawn,
+            })));
         }
         Box::pin(std::future::ready(Ok(Opened {
             message: String::new(),
@@ -2244,6 +2263,21 @@ async fn shots(test: &Case, cx: &mut AsyncApp, theme: &str) {
     pause(cx, 400).await;
     take(rect, "13-sill-menu");
     on_view(cx, |view, _, cx| view.toggle_menu(cx));
+    // A view Enter cannot open natively, named in place of the list; a key gives the list back.
+    let named = |cx: &mut AsyncApp| {
+        cx.update(|cx| current(cx).is_some_and(|view| view.read(cx).not_drawn().is_some()))
+    };
+    on_view(cx, |view, window, cx| view.set_query("clip", window, cx));
+    until(cx, "the clipboard history is the row", |cx| {
+        rows(cx).0 == ["builtin:clipboard"]
+    })
+    .await;
+    press(launcher(test), VK_RETURN.0);
+    until(cx, "the clipboard history is named", named).await;
+    pause(cx, 400).await;
+    take(rect, "14-not-drawn");
+    press(launcher(test), VK_DOWN.0);
+    until(cx, "a key gives the list back", |cx| !named(cx)).await;
     test.shell
         .tray_menu((rect.0 + rect.2 / 2, rect.1 + rect.3 + 120));
     until(cx, "the menu is up", |_| tray_menu() != 0).await;
