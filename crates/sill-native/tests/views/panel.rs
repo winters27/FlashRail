@@ -209,6 +209,31 @@ fn the_popovers_appear_over_150_ms_and_go_over_100(cx: &mut TestAppContext) {
     assert_eq!(drawn_after(&mut launcher, 150).0, Some(1.0));
 }
 
+/// A popover closed while it still appears goes from how far it was shown, and one reopened while
+/// it still goes comes back from there: neither jumps.
+#[gpui::test]
+fn a_popover_reversed_part_way_carries_on_from_where_it_was(cx: &mut TestAppContext) {
+    let mut launcher = open_over(cx, brain());
+    launcher.pressed("ctrl-k");
+    drawn_after(&mut launcher, 0);
+    let (_, coming) = drawn_after(&mut launcher, 75);
+    let coming = coming.expect("the panel is drawn");
+    launcher.pressed("escape");
+    let (_, going) = drawn_after(&mut launcher, 0);
+    assert!(
+        going.is_some_and(|t| (t - coming).abs() < 0.01),
+        "closed at {coming} shown, it went from {going:?}"
+    );
+    let (_, going) = drawn_after(&mut launcher, 10);
+    let going = going.expect("the panel is still going");
+    launcher.pressed("ctrl-k");
+    let (_, back) = drawn_after(&mut launcher, 0);
+    assert!(
+        back.is_some_and(|t| (t - going).abs() < 0.01),
+        "reopened at {going} shown, it came back from {back:?}"
+    );
+}
+
 /// A popover open when the launcher is put away is not drawn again at the next summon: a hidden
 /// window draws no frame for it to go in.
 #[gpui::test]

@@ -45,6 +45,20 @@ pub fn shown(elapsed_ms: f32, entering: bool, reduced: bool) -> f32 {
     }
 }
 
+/// How far into its appearance (`entering`) or its going a popover is when it is `shown` that
+/// far, in milliseconds: [`shown`] the other way round. A transition reversed part way starts
+/// from here, so the popover carries on from where it was drawn, as a Svelte transition
+/// reversed from its current point does, and its remaining time is what that distance takes.
+pub fn elapsed_at(shown: f32, entering: bool) -> f32 {
+    // cubicOut's inverse: t = 1 + cbrt(y - 1).
+    let undo = |y: f32| 1.0 + (y.clamp(0.0, 1.0) - 1.0).cbrt();
+    if entering {
+        undo(shown) * ENTER_MS
+    } else {
+        undo(1.0 - shown) * EXIT_MS
+    }
+}
+
 /// The popover drawn at progress `t`.
 pub fn frame(t: f32) -> Frame {
     let t = t.clamp(0.0, 1.0);
@@ -63,6 +77,31 @@ pub fn moving(elapsed_ms: f32, entering: bool, reduced: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A transition reversed part way carries on from where it was drawn: the time into the
+    /// other direction answers the same shown.
+    #[test]
+    fn a_reversal_starts_where_the_popover_was_drawn() {
+        for (entering, ms) in [
+            (true, 0.0),
+            (true, 40.0),
+            (true, 75.0),
+            (true, 150.0),
+            (false, 0.0),
+            (false, 30.0),
+            (false, 100.0),
+        ] {
+            let at = shown(ms, entering, false);
+            let back = elapsed_at(at, entering);
+            assert!(
+                (back - ms).abs() < 0.01,
+                "{entering} {ms} ms: shown {at}, back at {back} ms"
+            );
+        }
+        // Half shown is 20.6 ms into the 100 ms going: 1 - cubicOut(t) = 0.5 at t = 1 - cbrt(0.5).
+        assert!((elapsed_at(0.5, false) - 20.63).abs() < 0.01);
+        assert!((shown(elapsed_at(0.5, false), false, false) - 0.5).abs() < 0.001);
+    }
 
     /// v0.4.8's numbers: 150 ms in, 100 ms out, cubicOut, opacity t, 6 px of lift and 3 % of
     /// scale at the start; none of it with less motion.

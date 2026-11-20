@@ -121,13 +121,29 @@ impl<T: Clone> Pop<T> {
         reduced: bool,
     ) -> Option<Drawn<T>> {
         use sill_core::launcher::motion;
+        let into = |since: Option<std::time::Instant>| {
+            since.map_or(f32::MAX, |since| {
+                now.saturating_duration_since(since).as_secs_f32() * 1000.0
+            })
+        };
+        // A reversal part way starts the other direction from where the popover was drawn.
+        let from = |shown: f32, entering: bool| {
+            let ms = motion::elapsed_at(shown, entering);
+            now.checked_sub(std::time::Duration::from_secs_f32(ms / 1000.0))
+                .unwrap_or(now)
+        };
         match (self.drawn.is_some(), open.is_some()) {
             (false, true) => {
-                self.since = Some(now);
+                let going = self
+                    .leaving
+                    .is_some()
+                    .then(|| motion::shown(into(self.since), false, reduced));
+                self.since = Some(going.map_or(now, |shown| from(shown, true)));
                 self.leaving = None;
             }
             (true, false) => {
-                self.since = Some(now);
+                let coming = motion::shown(into(self.since), true, reduced);
+                self.since = Some(from(coming, false));
                 self.leaving = self.drawn.take();
             }
             _ => {}
