@@ -325,7 +325,10 @@ pub async fn apply(core: &'static Core, only: Option<String>) {
         .filter(|it| only.as_ref().is_none_or(|name| *name == it.extension))
         .collect();
 
+    // Every way out says where things stand, the two that apply nothing included: the
+    // launcher marks its row running at the press, before any of this answers.
     if wanted.is_empty() {
+        announce(core, updates.read(&data_dir));
         return;
     }
 
@@ -337,6 +340,7 @@ pub async fn apply(core: &'static Core, only: Option<String>) {
     let store_state = &core.store;
     if let Err(holder) = store_state.hold_staging(store::Staging::Background) {
         crate::say!("not applying extension updates: {holder:?} is already installing");
+        announce(core, updates.read(&data_dir));
         return;
     }
 

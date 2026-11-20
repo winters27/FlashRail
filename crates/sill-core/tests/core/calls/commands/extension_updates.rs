@@ -356,7 +356,13 @@ fn apply() {
     // Somebody is installing from the store: the batch waits for the next check.
     core.store.hold_staging(Staging::Person).expect("the person's turn");
     within(core, "a deferred batch", extension_updates::apply(core, None));
-    assert_eq!(*seen.lock().unwrap(), Vec::new(), "nothing was tried");
+    let deferred = std::mem::take(&mut *seen.lock().unwrap());
+    assert_eq!(
+        deferred.iter().map(|it| it.doing.clone()).collect::<Vec<_>>(),
+        vec![Doing::Nothing],
+        "a deferred batch says nothing runs, so a row marked running before it lets go"
+    );
+    assert!(deferred[0].failed.is_empty(), "nothing was tried");
     assert_eq!(core.store.hold_staging(Staging::Background), Err(Staging::Person), "the person still has it");
     core.store.release_staging(Staging::Person);
 
@@ -398,7 +404,15 @@ fn apply_extension_updates() {
     );
 
     assert_eq!(answered, Ok(()));
-    assert_eq!(*seen.lock().unwrap(), Vec::new());
+    assert_eq!(
+        seen.lock()
+            .unwrap()
+            .iter()
+            .map(|it| it.doing.clone())
+            .collect::<Vec<_>>(),
+        vec![Doing::Nothing],
+        "nothing to apply still says nothing runs"
+    );
     assert_eq!(core.store.hold_staging(Staging::Person), Ok(()), "no batch took the lock");
     assert_eq!(
         core.extension_updates.read(temp.path()).behind,
