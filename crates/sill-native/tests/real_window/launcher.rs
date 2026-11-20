@@ -2417,7 +2417,9 @@ async fn shots(test: &Case, cx: &mut AsyncApp, theme: &str) {
     // updates row's batch running with its bar and then what it left, and the update pill.
     on_view(cx, |view, window, cx| view.set_query("failing", window, cx));
     until(cx, "the search failed", |cx| {
-        cx.update(|cx| current(cx).is_some_and(|view| view.read(cx).status().starts_with("search failed")))
+        cx.update(|cx| {
+            current(cx).is_some_and(|view| view.read(cx).status().starts_with("search failed"))
+        })
     })
     .await;
     pause(cx, 400).await;
