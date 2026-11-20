@@ -1,4 +1,4 @@
-// Modified for Sill: H2, H9. Pristine and patched hashes are in vendor/gpui.json.
+// Modified for Sill: H2, H9, H10. Pristine and patched hashes are in vendor/gpui.json.
 #![cfg(target_os = "windows")]
 
 mod clipboard;
@@ -40,7 +40,7 @@ pub(crate) use vsync::*;
 pub(crate) use window::*;
 pub(crate) use wrapper::*;
 
-pub use platform::{WindowsPlatform, set_end_session_fallback};
+pub use platform::{WindowsPlatform, message_steps, set_end_session_fallback};
 pub use vsync_park::wake_counts;
 pub use direct_write::{LETTER_SPACING_TAG, letter_spacing_feature};
 

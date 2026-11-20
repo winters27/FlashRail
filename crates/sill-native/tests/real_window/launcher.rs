@@ -93,6 +93,7 @@ pub const CHILDREN: &[(&str, u32)] = &[
     ("the_tray_menu_closes_when_the_keyboard_goes_elsewhere", 0),
     ("shots", 0),
     ("shots_light", 0),
+    (crate::ime::CHILD, 0),
 ];
 
 /// Runs `case` in a child process and fails unless it ends with its code. A
@@ -831,6 +832,7 @@ pub fn child(case: &str) {
                 }
                 "shots" => shots(&test, cx, "dark").await,
                 "shots_light" => shots(&test, cx, "light").await,
+                crate::ime::CHILD => crate::ime::commit_enter(&test, cx).await,
                 other => panic!("no child case {other}"),
             }
             restore(before);
@@ -856,7 +858,7 @@ fn restore(window: isize) {
     }
 }
 
-async fn pause(cx: &mut AsyncApp, ms: u64) {
+pub(crate) async fn pause(cx: &mut AsyncApp, ms: u64) {
     cx.background_executor()
         .timer(Duration::from_millis(ms))
         .await;
@@ -884,17 +886,17 @@ async fn until(cx: &mut AsyncApp, what: &str, holds: impl FnMut(&mut AsyncApp) -
     within(cx, 5, what, holds).await;
 }
 
-fn launcher(test: &Case) -> isize {
+pub(crate) fn launcher(test: &Case) -> isize {
     test.shell.launcher_hwnd().unwrap_or(0)
 }
 
-fn shown(test: &Case) -> bool {
+pub(crate) fn shown(test: &Case) -> bool {
     let raw = launcher(test);
     raw != 0 && sill_native::shell::is_visible(raw)
 }
 
 /// The field's text, its selection, and whether it has the keyboard.
-fn field(cx: &mut AsyncApp) -> (String, std::ops::Range<usize>, bool) {
+pub(crate) fn field(cx: &mut AsyncApp) -> (String, std::ops::Range<usize>, bool) {
     let windows = cx.update(|cx| cx.windows());
     for window in windows {
         let read = window.update(cx, |_, window, cx| {
@@ -936,7 +938,7 @@ fn type_into(raw: isize, text: &str) {
 }
 
 /// Runs `change` on the launcher's view in its window.
-fn on_view(
+pub(crate) fn on_view(
     cx: &mut AsyncApp,
     change: impl Fn(
         &mut sill_native::ui::launcher::LauncherView,
@@ -999,7 +1001,7 @@ async fn until_still(cx: &mut AsyncApp) {
 
 /// The summon key. A summon starts from the case's own window in front, so the keyboard the
 /// launcher takes is this process's and no other program's activation is still on its way.
-async fn toggle(test: &Case, cx: &mut AsyncApp) {
+pub(crate) async fn toggle(test: &Case, cx: &mut AsyncApp) {
     // With the tray menu up the summon is what closes it, so nothing else takes the keyboard.
     if !shown(test) {
         // The launcher takes the keyboard from whoever has it: a key the person presses while
@@ -1018,7 +1020,7 @@ async fn toggle(test: &Case, cx: &mut AsyncApp) {
 /// Summoned: shown, in front, the field focused with its text selected, the paint reported.
 /// Each step that can fail says which: the summon not reported, the keyboard not taken, or a
 /// dismissal (the loss of the keyboard) right after it.
-async fn summoned(test: &Case, cx: &mut AsyncApp, painted_before: usize) {
+pub(crate) async fn summoned(test: &Case, cx: &mut AsyncApp, painted_before: usize) {
     let summons = test.summons.load(Ordering::SeqCst);
     until(cx, "the summon is reported shown", |_| {
         test.brain.shown.load(Ordering::SeqCst) >= summons

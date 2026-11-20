@@ -1,0 +1,77 @@
+# H10: the main thread's message loop counts its steps, so an application can tell a change made while a message was being taken from one made while a message was being handled. Applied by scripts/vendor-gpui.mjs in the order H1, H2, H3, H4, H5, H6, H8, H9, H10.
+
+@@@ crate=gpui-pre-windows file=src/gpui_windows.rs
+<<<<<<< old
+pub use platform::{WindowsPlatform, set_end_session_fallback};
+=======
+pub use platform::{WindowsPlatform, message_steps, set_end_session_fallback};
+>>>>>>> new
+
+@@@ crate=gpui-pre-windows file=src/platform.rs
+<<<<<<< old
+            while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                if !self.inner.translate_accelerator(&msg) {
+                    _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+=======
+            while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                if !self.inner.translate_accelerator(&msg) {
+                    _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+                step_message();
+            }
+>>>>>>> new
+
+@@@ crate=gpui-pre-windows file=src/platform.rs
+<<<<<<< old
+    fn translate_accelerator(&self, msg: &MSG) -> bool {
+        if msg.message != WM_KEYDOWN && msg.message != WM_SYSKEYDOWN {
+=======
+    fn translate_accelerator(&self, msg: &MSG) -> bool {
+        // H10: every message either loop takes is handed here first.
+        step_message();
+        if msg.message != WM_KEYDOWN && msg.message != WM_SYSKEYDOWN {
+>>>>>>> new
+
+@@@ crate=gpui-pre-windows file=src/platform.rs
+<<<<<<< old
+                    let process_message = |msg: &_| {
+                        if !self.translate_accelerator(msg) {
+                            _ = unsafe { TranslateMessage(msg) };
+                            unsafe { DispatchMessageW(msg) };
+                        }
+                    };
+=======
+                    let process_message = |msg: &_| {
+                        if !self.translate_accelerator(msg) {
+                            _ = unsafe { TranslateMessage(msg) };
+                            unsafe { DispatchMessageW(msg) };
+                        }
+                        step_message();
+                    };
+>>>>>>> new
+
+@@@ crate=gpui-pre-windows file=src/platform.rs
+<<<<<<< old
+const PLATFORM_WINDOW_CLASS_NAME: PCWSTR = w!("Zed::PlatformWindow");
+=======
+/// H10: the main thread's message loop steps twice per message, once as the message is handed
+/// out of the queue and once when its handling ends, so the count is even while the loop waits
+/// for or takes a message (hooks and messages sent to a window inside that retrieval run then)
+/// and odd while a message it took is being handled.
+static MESSAGE_STEPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn step_message() {
+    MESSAGE_STEPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// H10: the main thread's message loop's steps so far (see `MESSAGE_STEPS`).
+pub fn message_steps() -> u64 {
+    MESSAGE_STEPS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+const PLATFORM_WINDOW_CLASS_NAME: PCWSTR = w!("Zed::PlatformWindow");
+>>>>>>> new

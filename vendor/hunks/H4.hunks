@@ -1,4 +1,4 @@
-# H4: a variable font file gets a face at every weight it covers. Applied by scripts/vendor-gpui.mjs in the order H1, H2, H3, H4, H5, H6, H8, H9.
+# H4: a variable font file gets a face at every weight it covers. Applied by scripts/vendor-gpui.mjs in the order H1, H2, H3, H4, H5, H6, H8, H9, H10.
 
 @@@ crate=gpui-pre-windows file=src/direct_write.rs
 <<<<<<< old

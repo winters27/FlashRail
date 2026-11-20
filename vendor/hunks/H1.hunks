@@ -1,4 +1,4 @@
-# H1: the application embeds its own manifest. Applied by scripts/vendor-gpui.mjs in the order H1, H2, H3, H4, H5, H6, H8, H9.
+# H1: the application embeds its own manifest. Applied by scripts/vendor-gpui.mjs in the order H1, H2, H3, H4, H5, H6, H8, H9, H10.
 
 @@@ crate=gpui-pre file=Cargo.toml
 <<<<<<< old

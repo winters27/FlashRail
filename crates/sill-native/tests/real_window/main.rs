@@ -14,6 +14,7 @@
 //! `--child <name>`, because GPUI's loop runs once per process.
 
 mod front;
+mod ime;
 mod launch;
 mod launcher;
 mod layouts;
@@ -185,7 +186,20 @@ const CASES: &[(&str, fn())] = &[
         "launch::the_first_launch_reaches_the_brain_after_its_start",
         launch::the_first_launch_reaches_the_brain_after_its_start,
     ),
+    (
+        "ime::the_japanese_imes_commit_enter_opens_nothing",
+        ime::the_japanese_imes_commit_enter_opens_nothing,
+    ),
 ];
+
+/// Why the case running now did not run, when it could not: counted apart from the cases that
+/// passed, and named in the run's last line.
+static NOT_RUN: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Ends the case running now as not run, for `why`; the case returns right after.
+pub fn not_run(why: &str) {
+    *NOT_RUN.lock().unwrap_or_else(|p| p.into_inner()) = Some(why.to_string());
+}
 
 /// libtest options that take a value, so the value is not read as a filter.
 const VALUED: &[&str] = &[
@@ -260,12 +274,28 @@ fn main() {
         );
         return;
     }
+    let mut not_run = Vec::new();
     for (name, case) in &cases {
         println!("real_window: {name} ...");
         case();
-        println!("real_window: {name} ok");
+        match NOT_RUN.lock().unwrap_or_else(|p| p.into_inner()).take() {
+            Some(why) => {
+                println!("real_window: {name} NOT RUN: {why}");
+                not_run.push(*name);
+            }
+            None => println!("real_window: {name} ok"),
+        }
     }
-    println!("real_window: {} cases passed", cases.len());
+    if not_run.is_empty() {
+        println!("real_window: {} cases passed", cases.len());
+    } else {
+        println!(
+            "real_window: {} cases passed, {} not run: {}",
+            cases.len() - not_run.len(),
+            not_run.len(),
+            not_run.join(", ")
+        );
+    }
 }
 
 /// The filter, checked on every run before any case: a filtered run that took every case would

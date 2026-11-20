@@ -1,4 +1,4 @@
-// Modified for Sill: H2, H3, H9. Pristine and patched hashes are in vendor/gpui.json.
+// Modified for Sill: H2, H3, H9, H10. Pristine and patched hashes are in vendor/gpui.json.
 use std::{
     cell::{Cell, RefCell},
     ffi::{OsStr, OsString},
@@ -818,6 +818,7 @@ impl Platform for WindowsPlatform {
                     _ = TranslateMessage(&msg);
                     DispatchMessageW(&msg);
                 }
+                step_message();
             }
         }
 
@@ -1420,6 +1421,8 @@ impl WindowsPlatformInner {
     }
 
     fn translate_accelerator(&self, msg: &MSG) -> bool {
+        // H10: every message either loop takes is handed here first.
+        step_message();
         if msg.message != WM_KEYDOWN && msg.message != WM_SYSKEYDOWN {
             return false;
         }
@@ -1596,6 +1599,7 @@ impl WindowsPlatformInner {
                             _ = unsafe { TranslateMessage(msg) };
                             unsafe { DispatchMessageW(msg) };
                         }
+                        step_message();
                     };
                     let peek_msg = |msg: &mut _, msg_kind| unsafe {
                         PeekMessageW(msg, None, 0, 0, PM_REMOVE | msg_kind).as_bool()
@@ -2118,6 +2122,21 @@ static END_SESSION_FALLBACK: std::sync::OnceLock<fn()> = std::sync::OnceLock::ne
 /// because the AppCell was borrowed. Set once at start; later calls are ignored.
 pub fn set_end_session_fallback(fallback: fn()) {
     let _ = END_SESSION_FALLBACK.set(fallback);
+}
+
+/// H10: the main thread's message loop steps twice per message, once as the message is handed
+/// out of the queue and once when its handling ends, so the count is even while the loop waits
+/// for or takes a message (hooks and messages sent to a window inside that retrieval run then)
+/// and odd while a message it took is being handled.
+static MESSAGE_STEPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn step_message() {
+    MESSAGE_STEPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// H10: the main thread's message loop's steps so far (see `MESSAGE_STEPS`).
+pub fn message_steps() -> u64 {
+    MESSAGE_STEPS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 const PLATFORM_WINDOW_CLASS_NAME: PCWSTR = w!("Zed::PlatformWindow");

@@ -4274,7 +4274,7 @@
         "launcher::keys::tests::a_character_typed_into_the_focused_field_is_the_fields",
         "launcher::keys::tests::a_character_typed_while_the_field_has_let_go_goes_into_it",
         "launcher::keys::tests::a_composition_and_a_lone_modifier_always_pass",
-        "launcher::keys::tests::a_key_belongs_to_the_ime_while_marked_or_when_its_press_ended_the_composition",
+        "launcher::keys::tests::a_key_belongs_to_the_ime_while_marked_or_when_its_own_retrieval_ended_the_composition",
         "launcher::keys::tests::a_sill_hotkey_pressed_in_the_launcher_runs_it",
         "launcher::keys::tests::captured_german_keystrokes_read_as_v048_read_them",
         "launcher::keys::tests::captured_keystrokes_read_as_v048_read_them",
@@ -6418,6 +6418,7 @@
       "ignored": [],
       "run": [
         "front::another_process_taking_the_foreground_is_waited_out_or_named",
+        "ime::the_japanese_imes_commit_enter_opens_nothing",
         "launch::from_pwsh_in_a_pseudoconsole_the_app_starts",
         "launch::the_first_launch_reaches_the_brain_after_its_start",
         "launch::the_stop_notice_stays_until_it_is_dismissed",
@@ -6472,6 +6473,8 @@
         "footer::what_enter_came_to_stays_on_the_status_line_until_the_next_summon",
         "history::up_at_the_top_walks_back_through_what_was_searched_and_down_walks_forward",
         "ime::an_enter_after_a_candidate_chosen_with_the_mouse_opens_the_row",
+        "ime::marked_text_in_a_field_without_the_keyboard_takes_no_key",
+        "ime::nothing_composed_before_a_dismissal_takes_a_key_of_the_next_summon",
         "ime::the_enter_that_commits_a_composition_opens_nothing_whichever_comes_first",
         "ime::the_escape_that_drops_a_composition_leaves_the_launcher_up",
         "journey::typing_searches_the_arrows_move_and_enter_opens_with_what_was_typed",
@@ -6748,6 +6751,11 @@
       "binary": "sill-native/lib/sill_native",
       "name": "link::tests::a_handle_that_is_not_a_pipe_is_refused",
       "reason": "replaced by a_handle_that_is_not_a_pipe_or_not_a_job_is_refused, which holds each check to a handle of its own"
+    },
+    {
+      "binary": "sill-core/lib/sill_core",
+      "name": "launcher::keys::tests::a_key_belongs_to_the_ime_while_marked_or_when_its_press_ended_the_composition",
+      "reason": "the IME key test is named for the message-loop step it now reads, not the clock"
     }
   ]
 }

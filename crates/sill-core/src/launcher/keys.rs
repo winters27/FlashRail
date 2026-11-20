@@ -341,14 +341,20 @@ pub fn precedence(
 }
 
 /// Whether a key belongs to the IME rather than to the launcher, as the DOM's `isComposing`
-/// said for v0.4.8: a composition is still marked in the field when the key arrives, or one
-/// ended at or after the key was pressed, so this key ended it and its own message reached the
-/// launcher only after the commit (an IME's commit Enter can). `ended_at` and `pressed_at` are
-/// the message clock's milliseconds, which wrap; the clock moves in ticks of about 16 ms, so
-/// a key pressed within the tick a composition ended by other means (a candidate chosen with
-/// the mouse) is the only ordinary key this takes for the IME's.
-pub fn belongs_to_ime(marked: bool, ended_at: Option<u32>, pressed_at: u32) -> bool {
-    marked || ended_at.is_some_and(|ended| ended.wrapping_sub(pressed_at) as i32 >= 0)
+/// said for v0.4.8: a composition is still marked in the focused field when the key arrives,
+/// or one ended while the message loop was taking this key's own message, so the IME
+/// committed on this key and the key reached the launcher only after the commit (an IME's
+/// commit Enter can).
+///
+/// `ended` and `now` are the UI thread's message loop counted in steps, two per message: even
+/// while the loop waits for or takes a message, odd while it handles one. A key is handled at
+/// an odd step; the retrieval that produced it is the step before. A composition ended while
+/// any message was handled (a candidate clicked with the mouse, the key before) is at an odd
+/// step and never a later key's, and one ended in an earlier retrieval is two or more steps
+/// back, so only the step just before the key's own counts. Nothing here reads a clock, so the
+/// UI thread running late changes nothing.
+pub fn belongs_to_ime(marked: bool, ended: Option<u64>, now: u64) -> bool {
+    marked || ended.is_some_and(|ended| ended + 1 == now)
 }
 
 /// Whether the key types a character: one character, and no Ctrl, Alt or
@@ -670,32 +676,29 @@ mod tests {
         );
     }
 
-    /// The IME's own keys: one while text is marked, and the key whose press ended the
-    /// composition, whichever reached the launcher first; never a later key, the clock wrapping
-    /// included.
+    /// The IME's own keys: one while text is marked, and the key whose own message's retrieval
+    /// ended the composition; never a key after a composition ended while a message was
+    /// handled, nor one taken in a later retrieval.
     #[test]
-    fn a_key_belongs_to_the_ime_while_marked_or_when_its_press_ended_the_composition() {
-        assert!(belongs_to_ime(true, None, 1_000), "marked text at the key");
-        assert!(!belongs_to_ime(false, None, 1_000), "nothing composed");
+    fn a_key_belongs_to_the_ime_while_marked_or_when_its_own_retrieval_ended_the_composition() {
+        assert!(belongs_to_ime(true, None, 41), "marked text at the key");
+        assert!(!belongs_to_ime(false, None, 41), "nothing composed");
         assert!(
-            belongs_to_ime(false, Some(1_000), 1_000),
-            "ended in the tick the key was pressed"
+            belongs_to_ime(false, Some(40), 41),
+            "ended while this key's message was taken: the commit was handled first"
         );
         assert!(
-            belongs_to_ime(false, Some(1_016), 1_000),
-            "ended after the key was pressed: the commit was handled first"
+            !belongs_to_ime(false, Some(39), 41),
+            "ended while the message just before was handled (a candidate clicked with the \
+             mouse): the very next key is the person's"
         );
         assert!(
-            !belongs_to_ime(false, Some(1_000), 1_016),
-            "a key pressed after a composition ended by the mouse"
+            !belongs_to_ime(false, Some(38), 41),
+            "ended in an earlier retrieval, a message handled since"
         );
         assert!(
-            belongs_to_ime(false, Some(5), u32::MAX - 10),
-            "ended after the key, across the clock's wrap"
-        );
-        assert!(
-            !belongs_to_ime(false, Some(u32::MAX - 10), 5),
-            "pressed after, across the clock's wrap"
+            !belongs_to_ime(false, Some(41), 41),
+            "ended as this key was handled: read at the key itself, not a commit before it"
         );
     }
 

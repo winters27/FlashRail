@@ -36,7 +36,7 @@ const CRATES = [
   { name: 'gpui-pre', version: '0.3.12' },
   { name: 'gpui-pre-windows', version: '0.3.12' },
 ];
-const ORDER = ['H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'H8', 'H9'];
+const ORDER = ['H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'H8', 'H9', 'H10'];
 const GITATTRIBUTES_LINE = 'vendor/** -text';
 const OMIT = ['examples/'];
 const omitted = (file) => OMIT.some((folder) => file.startsWith(folder));

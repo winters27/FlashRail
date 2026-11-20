@@ -282,12 +282,14 @@ pub struct LauncherView {
     /// How a keystroke is read: through Windows' keyboard state in the app, from GPUI's own
     /// fields on its test platform.
     read_key: fn(&KeystrokeEvent) -> KeyInput,
-    /// Whether the field held an IME's marked text when it last changed, and when a
-    /// composition last ended, on the message clock: the key whose press ended it can reach
+    /// Whether the field held an IME's marked text when it last changed, and the message
+    /// loop's step when a composition last ended: the key whose message ended it can reach
     /// this handler after the commit, and is still the IME's.
     marked: bool,
-    composition_ended: Option<u32>,
-    clock: KeyClock,
+    composition_ended: Option<u64>,
+    steps: MessageSteps,
+    /// Where each reading of the composition is written, for the real IME's case.
+    ime_trace: Option<Box<dyn FnMut(&str)>>,
     /// The rows as the list draws them, under their headings.
     lines: Vec<Line>,
     /// How far the list is scrolled, and how tall it was last drawn.
@@ -337,23 +339,17 @@ pub struct LauncherView {
     _subscriptions: Vec<Subscription>,
 }
 
-/// The message clock, in milliseconds: when the key being handled was pressed, and now.
-pub struct KeyClock {
-    pub pressed: Box<dyn Fn() -> u32>,
-    pub now: Box<dyn Fn() -> u32>,
-}
+/// The UI thread's message loop, counted in steps: two per message, one as it is handed out of
+/// the queue and one when its handling ends, so the count is even while the loop waits for or
+/// takes a message and odd while it handles one.
+pub struct MessageSteps(pub Box<dyn Fn() -> u64>);
 
-impl KeyClock {
-    /// Windows' own: the key message's time (GPUI handles a key straight from the message
-    /// `GetMessageW` returned) and the tick count, which that time is read on.
-    pub fn windows() -> KeyClock {
-        KeyClock {
-            // SAFETY: plain reads of this thread's last message time and the system's ticks.
-            pressed: Box::new(|| unsafe {
-                windows::Win32::UI::WindowsAndMessaging::GetMessageTime() as u32
-            }),
-            now: Box::new(|| unsafe { windows::Win32::System::SystemInformation::GetTickCount() }),
-        }
+impl MessageSteps {
+    /// GPUI's Windows loop's own count. A key reaches the launcher while its message is
+    /// handled; an IME that commits from inside the retrieval of that key's message (a hook,
+    /// or a message sent to the window then) does so one step before it.
+    pub fn windows() -> MessageSteps {
+        MessageSteps(Box::new(gpui_windows::message_steps))
     }
 }
 
@@ -420,7 +416,8 @@ impl LauncherView {
             read_key: key_input,
             marked: false,
             composition_ended: None,
-            clock: KeyClock::windows(),
+            steps: MessageSteps::windows(),
+            ime_trace: None,
             lines: Vec::new(),
             scroll_top: 0.0,
             viewport: 0.0,
@@ -759,6 +756,9 @@ impl LauncherView {
     pub fn summoned(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.up {
             self.summon_begins(cx);
+            // Nothing composed before the dismissal answers for a key of this summon.
+            self.read_composition(window, cx);
+            self.composition_ended = None;
         }
         self.take_keyboard(window, cx);
     }
@@ -807,6 +807,15 @@ impl LauncherView {
         // Nothing is said while it is away, and what it says when it is next up is said then.
         self.up = false;
         self.announced = None;
+        // A composition left in the field is kept as typed text: the field keeps marked text
+        // over a blur, and marked text would make every key of the next summon the IME's.
+        self.field.update(cx, |field, cx| {
+            if field.marked_text_range(window, cx).is_some() {
+                field.unmark_text(window, cx);
+            }
+        });
+        self.marked = false;
+        self.composition_ended = None;
         window.blur(cx);
         cx.notify();
     }
@@ -923,29 +932,50 @@ impl LauncherView {
         self.read_key = reader;
     }
 
-    /// Times keys and compositions with `clock` from now on.
-    pub fn time_keys_with(&mut self, clock: KeyClock) {
-        self.clock = clock;
+    /// Counts the message loop's steps with `steps` from now on.
+    pub fn count_steps_with(&mut self, steps: MessageSteps) {
+        self.steps = steps;
+    }
+
+    /// Writes each reading of the composition to `trace` from now on.
+    pub fn trace_ime_with(&mut self, trace: Box<dyn FnMut(&str)>) {
+        self.ime_trace = Some(trace);
     }
 
     /// Whether the field holds marked text now; marked text gone since it was last read is a
-    /// composition that ended, now.
+    /// composition that ended, at this step of the message loop.
     fn read_composition(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let marked = self.field.update(cx, |field, cx| {
-            field.marked_text_range(window, cx).is_some()
-        });
+        let range = self
+            .field
+            .update(cx, |field, cx| field.marked_text_range(window, cx));
+        let marked = range.is_some();
         if self.marked && !marked {
-            self.composition_ended = Some((self.clock.now)());
+            self.composition_ended = Some((self.steps.0)());
         }
         self.marked = marked;
+        if let Some(trace) = self.ime_trace.as_mut() {
+            trace(&format!(
+                "marked {range:?} ended at step {:?}",
+                self.composition_ended
+            ));
+        }
     }
 
-    /// Whether the key being handled is the IME's: marked text in the field at the key, or a
-    /// composition its press ended. A composition's end answers for one key, the next.
+    /// Whether the key being handled is the IME's: marked text in the focused field at the
+    /// key, or a composition that ended while this key's own message was being taken. A
+    /// composition's end answers for one key, the next.
     fn ime_has_key(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.read_composition(window, cx);
         let ended = self.composition_ended.take();
-        keys::belongs_to_ime(self.marked, ended, (self.clock.pressed)())
+        let marked = self.marked && self.field_focused(window, cx);
+        let now = (self.steps.0)();
+        let theirs = keys::belongs_to_ime(marked, ended, now);
+        if let Some(trace) = self.ime_trace.as_mut() {
+            trace(&format!(
+                "key at step {now}: marked {marked}, ended at {ended:?}, the IME's {theirs}"
+            ));
+        }
+        theirs
     }
 
     /// Keeps `subscription` for as long as the view lives.

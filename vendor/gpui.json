@@ -9,7 +9,8 @@
     "H5",
     "H6",
     "H8",
-    "H9"
+    "H9",
+    "H10"
   ],
   "crates": [
     {
@@ -642,14 +643,14 @@
         },
         "src/gpui_windows.rs": {
           "pristine": "75343c98433a942fa1f4a700592e11361edb9a236a5523fd9a6327523b0c9b6a",
-          "patched": "c5941f9971d72436fe482fe9bf7798294ad952c32b4cbe27c390b5714c8b3449"
+          "patched": "955dccda805af3c738697b4f890b2ae7a9c7b9f2e3dd4e3c218a9136754dc41c"
         },
         "src/keyboard.rs": {
           "pristine": "4e373ce1a3f23b6527b1abb3051b59c96d5cc2b0f777d4d4097dd27dd1673516"
         },
         "src/platform.rs": {
           "pristine": "2249e81cbdd101f26cafa43aa03fdaaa5d52dbf819d100f1592c472e5c2f39d0",
-          "patched": "c859f33f9832730a446d7b4f3256463c3573f56e7e8450b4268b2809e0c43135"
+          "patched": "3625427b1b5b7dae47b6e3d341cd84223d2988144d9c9e1ef888225c11360b91"
         },
         "src/shaders.hlsl": {
           "pristine": "16045fea900725fcd9cc349266207078c7fe774507d38ed0b5832a320c7c55c5"
@@ -1399,6 +1400,46 @@
       "kind": "replace",
       "old": "        }\n    }\n    Ok(())\n}\n\nconst PLATFORM_WINDOW_CLASS_NAME: PCWSTR = w!(\"Zed::PlatformWindow\");\n",
       "new": "        }\n    }\n    Ok(())\n}\n\nstatic END_SESSION_FALLBACK: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();\n\n/// H9: registers the function `WM_ENDSESSION(TRUE)` calls when the quit callback could not run\n/// because the AppCell was borrowed. Set once at start; later calls are ignored.\npub fn set_end_session_fallback(fallback: fn()) {\n    let _ = END_SESSION_FALLBACK.set(fallback);\n}\n\nconst PLATFORM_WINDOW_CLASS_NAME: PCWSTR = w!(\"Zed::PlatformWindow\");\n"
+    },
+    {
+      "id": "H10",
+      "crate": "gpui-pre-windows",
+      "file": "src/gpui_windows.rs",
+      "kind": "replace",
+      "old": "pub use platform::{WindowsPlatform, set_end_session_fallback};\n",
+      "new": "pub use platform::{WindowsPlatform, message_steps, set_end_session_fallback};\n"
+    },
+    {
+      "id": "H10",
+      "crate": "gpui-pre-windows",
+      "file": "src/platform.rs",
+      "kind": "replace",
+      "old": "            while GetMessageW(&mut msg, None, 0, 0).as_bool() {\n                if !self.inner.translate_accelerator(&msg) {\n                    _ = TranslateMessage(&msg);\n                    DispatchMessageW(&msg);\n                }\n            }\n",
+      "new": "            while GetMessageW(&mut msg, None, 0, 0).as_bool() {\n                if !self.inner.translate_accelerator(&msg) {\n                    _ = TranslateMessage(&msg);\n                    DispatchMessageW(&msg);\n                }\n                step_message();\n            }\n"
+    },
+    {
+      "id": "H10",
+      "crate": "gpui-pre-windows",
+      "file": "src/platform.rs",
+      "kind": "replace",
+      "old": "    fn translate_accelerator(&self, msg: &MSG) -> bool {\n        if msg.message != WM_KEYDOWN && msg.message != WM_SYSKEYDOWN {\n",
+      "new": "    fn translate_accelerator(&self, msg: &MSG) -> bool {\n        // H10: every message either loop takes is handed here first.\n        step_message();\n        if msg.message != WM_KEYDOWN && msg.message != WM_SYSKEYDOWN {\n"
+    },
+    {
+      "id": "H10",
+      "crate": "gpui-pre-windows",
+      "file": "src/platform.rs",
+      "kind": "replace",
+      "old": "                    let process_message = |msg: &_| {\n                        if !self.translate_accelerator(msg) {\n                            _ = unsafe { TranslateMessage(msg) };\n                            unsafe { DispatchMessageW(msg) };\n                        }\n                    };\n",
+      "new": "                    let process_message = |msg: &_| {\n                        if !self.translate_accelerator(msg) {\n                            _ = unsafe { TranslateMessage(msg) };\n                            unsafe { DispatchMessageW(msg) };\n                        }\n                        step_message();\n                    };\n"
+    },
+    {
+      "id": "H10",
+      "crate": "gpui-pre-windows",
+      "file": "src/platform.rs",
+      "kind": "replace",
+      "old": "const PLATFORM_WINDOW_CLASS_NAME: PCWSTR = w!(\"Zed::PlatformWindow\");\n",
+      "new": "/// H10: the main thread's message loop steps twice per message, once as the message is handed\n/// out of the queue and once when its handling ends, so the count is even while the loop waits\n/// for or takes a message (hooks and messages sent to a window inside that retrieval run then)\n/// and odd while a message it took is being handled.\nstatic MESSAGE_STEPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);\n\nfn step_message() {\n    MESSAGE_STEPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);\n}\n\n/// H10: the main thread's message loop's steps so far (see `MESSAGE_STEPS`).\npub fn message_steps() -> u64 {\n    MESSAGE_STEPS.load(std::sync::atomic::Ordering::Relaxed)\n}\n\nconst PLATFORM_WINDOW_CLASS_NAME: PCWSTR = w!(\"Zed::PlatformWindow\");\n"
     }
   ]
 }

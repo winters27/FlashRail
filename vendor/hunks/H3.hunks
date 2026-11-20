@@ -1,4 +1,4 @@
-# H3: a panic on the VSyncProvider thread aborts the process. Applied by scripts/vendor-gpui.mjs in the order H1, H2, H3, H4, H5, H6, H8, H9.
+# H3: a panic on the VSyncProvider thread aborts the process. Applied by scripts/vendor-gpui.mjs in the order H1, H2, H3, H4, H5, H6, H8, H9, H10.
 
 @@@ crate=gpui-pre-windows file=src/platform.rs
 <<<<<<< old

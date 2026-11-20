@@ -73,4 +73,10 @@ if (Number(ran[1]) === 0) {
 if (!restoredAfter) {
   process.exit(1);
 }
-console.log("native-real: passed");
+// A case that needs what this machine lacks (the Japanese IME) says so and is not counted as
+// passed; its reason is repeated here, so a run that skipped it cannot read as having proved it.
+const notRun = [...(r.stdout ?? "").matchAll(/real_window: (\S+) NOT RUN: (.*)/g)];
+for (const [, name, why] of notRun) {
+  console.log(`native-real: NOT RUN ${name}: ${why}`);
+}
+console.log(notRun.length ? `native-real: passed, ${notRun.length} not run` : "native-real: passed");
