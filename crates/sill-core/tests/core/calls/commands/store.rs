@@ -152,6 +152,27 @@ fn start_idle_watchdog_lets_go_when_idle() {
     );
 }
 
+/// The idle watch lets go only of a catalogue nothing reached for within the timeout, deciding
+/// and letting go in one step: one reached for since stays held.
+#[test]
+fn start_idle_watchdog_keeps_a_catalogue_reached_for() {
+    let temp = crate::support::data_dir();
+    let core = core_in(temp.path()).core;
+    core.store.hold(catalog());
+    assert_eq!(
+        core.store.forget_if_idle(Duration::from_secs(3_600)),
+        None,
+        "a catalogue just reached for was let go"
+    );
+    assert!(core.store.held().is_some(), "the catalogue is kept");
+    assert!(
+        core.store.forget_if_idle(Duration::ZERO).is_some(),
+        "an idle catalogue is let go"
+    );
+    assert!(core.store.held().is_none(), "the catalogue is gone");
+    assert_eq!(core.store.forget_if_idle(Duration::ZERO), None, "nothing is left to let go");
+}
+
 /// One screen: the catalogue by downloads, what is installed and behind, and a folder install the index does not carry.
 #[test]
 fn store_browse() {

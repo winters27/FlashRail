@@ -513,7 +513,7 @@ else ok(`the unit graph's ${shipped.size} linked packages are all among those th
 if (built.length === 0) fail("cargo build", "reported no compiled package");
 else if (missing.length) {
   fail("resources/THIRD-PARTY.txt", `does not name ${missing.join(", ")}, which the build compiled (run node scripts/third-party.mjs)`);
-} else ok(`resources/THIRD-PARTY.txt names every package of the ${compiled} the build compiled`);
+} else ok(`resources/THIRD-PARTY.txt names every one of the ${shipped.size} packages the shipped programs link (of ${compiled} compiled)`);
 
 console.log(`${exes.length} executables read`);
 if (failures) {

@@ -150,6 +150,27 @@ gate people learn to ignore.
 | Summon, hotkey to being able to type | 25 ms median | 250 ms | `scripts/measure-summon.ps1` |
 | Rust core, idle, home folder indexed | 22.4 MB private | 40 MB | `scripts/device-tests.ps1` |
 
+### The native pair, kept here until it ships
+
+The native launcher (`sill-native.exe`, its supervisor, and `sill-app.exe`) is
+measured by `scripts/measure-native.ps1` on a release build, under a test
+instance of its own whose file index is one empty folder. Its rows are kept in
+this table and under `native` in `scripts/benchmarks.json`, and are not on the
+published page or in `docs/measurements` until the native app replaces the
+Tauri one.
+
+| What | Measured | Budget | Checked by |
+| --- | --- | --- | --- |
+| Native: the app at rest, hidden, 20 s | 0.050 % and 0.061 % of one core, of which the graphics driver's own thread 0.034 % | 0.1 % of one core | `scripts/measure-native.ps1` |
+| Native: the file and install watches at rest, hidden, 20 s | 0 context switches on each `notify-rs windows loop` | 0 switches | `scripts/measure-native.ps1`, which fails the run otherwise |
+| Native: the supervisor at rest, hidden, 20 s | 0 cycles, 0 context switches, 0.9 MB private | 0 switches, 2 MB | `scripts/measure-native.ps1` |
+| Native: cold start, the supervisor started to the app's ready | 335 ms median of 40 | 4,000 ms | `scripts/measure-native.ps1` |
+| Native: summon, show to the first focused frame | 4 ms median of 20 | 250 ms | `scripts/measure-native.ps1` |
+
+The graphics driver's thread is the floor at rest: any live Direct3D 11 device
+on NVIDIA's driver keeps one that wakes about 84 times a second, and the device
+stays open so a summon does not pay about 130 ms to make it again.
+
 **The keystroke budget is one frame at sixty hertz**, and that number is not
 headroom over a measurement. It is the deadline the work has: an answer that
 misses the frame it was typed in is a frame somebody spends looking at the old

@@ -340,7 +340,7 @@ fn dumps_marker() -> std::path::PathBuf {
 
 /// Where the crash dumps go.
 pub fn dumps_folder() -> std::path::PathBuf {
-    // A plain absolute path: Windows Error Reporting writes nothing to one with `..` in it.
+    // A plain absolute path, with no `..` in it, for the registry value.
     let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .and_then(std::path::Path::parent)

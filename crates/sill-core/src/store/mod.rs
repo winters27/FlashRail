@@ -1119,6 +1119,27 @@ impl StoreState {
         Some(at.elapsed())
     }
 
+    /// Lets go of it when nothing reached for it for `timeout`, deciding and letting go under
+    /// the lock a reach takes to say it reached, so a reach between the two is never lost.
+    /// Answers how long it had been idle when it let go.
+    pub fn forget_if_idle(&self, timeout: std::time::Duration) -> Option<std::time::Duration> {
+        let mut at = self.last_used.lock().ok()?;
+        let idle = (*at)?.elapsed();
+        if idle < timeout {
+            return None;
+        }
+        let dropped = self.inner.lock().ok()?.take().is_some();
+        if !dropped {
+            return None;
+        }
+        *at = None;
+        drop(at);
+        if let Ok(mut held) = self.galleries.lock() {
+            held.clear();
+        }
+        Some(idle)
+    }
+
     /// Lets go of it. Returns whether there was anything to let go of.
     pub fn forget(&self) -> bool {
         if let Ok(mut held) = self.galleries.lock() {

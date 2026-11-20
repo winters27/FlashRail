@@ -109,13 +109,20 @@ pub fn watch_idle(
             }
 
             // The watch ends before the catalogue goes: whoever sees it gone may start the next
-            // watch at once, and would be refused while this one still counted as running.
+            // watch at once, and would be refused while this one still counted as running. A
+            // reach after the end and before the release keeps it: `forget_if_idle` decides
+            // under the lock the reach takes, and a kept catalogue gets a watch again.
             state.end_watching();
-            if state.forget() {
-                crate::say!(
+            match state.forget_if_idle(timeout) {
+                Some(idle) => crate::say!(
                     "store catalogue idle for {}s; letting it go",
                     idle.as_secs()
-                );
+                ),
+                None => {
+                    if state.idle_for().is_some() {
+                        watch_idle(core, check, timeout);
+                    }
+                }
             }
             return;
         }

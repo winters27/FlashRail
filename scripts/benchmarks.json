@@ -201,5 +201,49 @@
       "how": "pwsh -File scripts/measure-idle.ps1",
       "recordedBy": "scripts/measure-idle.ps1"
     }
-  ]
+  ],
+  "native": {
+    "$comment": [
+      "The native pair's rows, each copied from the native table in docs/budgets.md.",
+      "Kept apart from `rows`, which the published page reads: these are not on it, and",
+      "nothing records their readings in docs/measurements, until the native app ships."
+    ],
+    "rows": [
+      {
+        "id": "native-app-at-rest",
+        "what": "Native: the app at rest, hidden, 20 s",
+        "budget": "0.1 % of one core",
+        "runs": "dedicated",
+        "how": "pwsh -File scripts/measure-native.ps1 -Hidden"
+      },
+      {
+        "id": "native-watches-at-rest",
+        "what": "Native: the file and install watches at rest, hidden, 20 s",
+        "budget": "0 switches",
+        "runs": "dedicated",
+        "how": "pwsh -File scripts/measure-native.ps1 -Hidden"
+      },
+      {
+        "id": "native-supervisor-at-rest",
+        "what": "Native: the supervisor at rest, hidden, 20 s",
+        "budget": "0 switches, 2 MB",
+        "runs": "dedicated",
+        "how": "pwsh -File scripts/measure-native.ps1 -Hidden"
+      },
+      {
+        "id": "native-cold-start",
+        "what": "Native: cold start, the supervisor started to the app's ready",
+        "budget": "4,000 ms",
+        "runs": "dedicated",
+        "how": "pwsh -File scripts/measure-native.ps1"
+      },
+      {
+        "id": "native-summon",
+        "what": "Native: summon, show to the first focused frame",
+        "budget": "250 ms",
+        "runs": "dedicated",
+        "how": "pwsh -File scripts/measure-native.ps1"
+      }
+    ]
+  }
 }

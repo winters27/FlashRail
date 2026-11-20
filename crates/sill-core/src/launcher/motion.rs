@@ -47,8 +47,11 @@ pub fn shown(elapsed_ms: f32, entering: bool, reduced: bool) -> f32 {
 
 /// How far into its appearance (`entering`) or its going a popover is when it is `shown` that
 /// far, in milliseconds: [`shown`] the other way round. A transition reversed part way starts
-/// from here, so the popover carries on from where it was drawn, as a Svelte transition
-/// reversed from its current point does, and its remaining time is what that distance takes.
+/// from here, so the popover carries on from where it was drawn along the other direction's
+/// curve, with no jump. That is not Svelte's reversal, which starts a new eased run from the
+/// drawn point lasting the direction's duration times the distance left: reopened at half
+/// shown this takes 119 ms where v0.4.8 took 75, and closed at 0.875 shown 96 ms where it took
+/// 87.5, a difference inside the 150 ms a popover moves for.
 pub fn elapsed_at(shown: f32, entering: bool) -> f32 {
     // cubicOut's inverse: t = 1 + cbrt(y - 1).
     let undo = |y: f32| 1.0 + (y.clamp(0.0, 1.0) - 1.0).cbrt();

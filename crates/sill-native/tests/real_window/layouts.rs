@@ -71,10 +71,44 @@ pub const US: &str = "00000409";
 
 /// Where a run notes each layout it loaded that the session did not hold, before it types with
 /// it: a run that is killed cannot unload it, so the next run (and `native-real` before and
-/// after the suite, through `--layouts-restore`) finds the note and does.
+/// after the suite, through `--layouts-restore`) finds the note and does. Outside `target`, so
+/// `cargo clean` cannot drop the note while the layout stays.
 pub fn marker() -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target/tmp/native-real/layout-loaded.txt")
+    let local = std::env::var_os("LOCALAPPDATA").expect("LOCALAPPDATA");
+    std::path::PathBuf::from(local)
+        .join("sill-tests")
+        .join("layout-loaded.txt")
+}
+
+/// The languages of the layouts the person's own settings load at sign-in
+/// (`HKCU\Keyboard Layout\Preload`), each the low word of a layout handle.
+fn persons_languages() -> Vec<isize> {
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
+    let mut found = Vec::new();
+    for at in 1..=32 {
+        let mut text = [0u16; 16];
+        let mut size = (text.len() * 2) as u32;
+        // SAFETY: a read of one string value into a buffer this frame owns, its size given.
+        let read = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                &HSTRING::from(r"Keyboard Layout\Preload"),
+                &HSTRING::from(at.to_string()),
+                RRF_RT_REG_SZ,
+                None,
+                Some(text.as_mut_ptr().cast()),
+                Some(&mut size),
+            )
+        };
+        if read.is_err() {
+            break;
+        }
+        let id = String::from_utf16_lossy(&text[..(size as usize / 2).saturating_sub(1)]);
+        if let Ok(id) = isize::from_str_radix(id.trim(), 16) {
+            found.push(id & 0xFFFF);
+        }
+    }
+    found
 }
 
 /// Loads the layout `id` for a run, as `load` does, and notes it in the marker unless the
@@ -111,18 +145,22 @@ pub fn unload_after_run(layout: isize) -> Result<(), String> {
     unloaded
 }
 
-/// Unloads each layout the marker notes that the session still holds, and removes the marker;
-/// a layout loaded since by anybody else is not touched. Answers each with its unload.
+/// Unloads each layout the marker notes that the session still holds, and removes the marker.
+/// A noted layout whose language the person's own settings load at sign-in is left: they
+/// added it since. A layout loaded since by a program is not told apart from the noted one.
+/// Answers each with its unload.
 pub fn restore() -> Vec<(isize, Result<(), String>)> {
     let path = marker();
     let Ok(noted) = std::fs::read_to_string(&path) else {
         return Vec::new();
     };
     let held = list();
+    let persons = persons_languages();
     let undone = noted
         .lines()
         .filter_map(|line| isize::from_str_radix(line.trim(), 16).ok())
         .filter(|layout| held.contains(layout))
+        .filter(|layout| !persons.contains(&(layout & 0xFFFF)))
         .map(|layout| (layout, unload(layout)))
         .collect();
     let _ = std::fs::remove_file(&path);

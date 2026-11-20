@@ -154,6 +154,35 @@ pub fn appearance_of(appearance: &Appearance) -> (LauncherSize, Look) {
     )
 }
 
+/// Where a summon's update checks ask.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SummonEndpoints {
+    /// GitHub's releases and the store, as every installed Sill asks.
+    Real,
+    /// A test instance asks only what its case serves: `SILL_UPDATE_ENDPOINT` for Sill's own
+    /// update, `SILL_STORE_INDEX` with `SILL_STORE_LISTINGS` for the store; with neither set it
+    /// asks nothing, so no case reaches the network or draws a pill for a real release.
+    Test {
+        update: Option<String>,
+        store: Option<(String, String)>,
+    },
+}
+
+/// Where the summon's update checks ask, for a test instance or not, reading `env`.
+pub fn summon_endpoints(
+    test_instance: bool,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> SummonEndpoints {
+    if !test_instance {
+        return SummonEndpoints::Real;
+    }
+    let store = env("SILL_STORE_INDEX").zip(env("SILL_STORE_LISTINGS"));
+    SummonEndpoints::Test {
+        update: env("SILL_UPDATE_ENDPOINT"),
+        store,
+    }
+}
+
 /// The brain of the running app.
 pub struct CoreBrain(pub &'static Core);
 
@@ -454,14 +483,34 @@ impl Brain for CoreBrain {
 
     fn summon_checks(&self) {
         let core = self.0;
+        let asked = summon_endpoints(sill_supervisor::identity().test_instance, &|name| {
+            std::env::var(name).ok()
+        });
         drop(core.run(async move {
             sill_core::commands::settings::forget_unreadable(
                 core,
                 sill_core::status::Surface::Launcher,
             )
             .await;
-            sill_core::commands::update::check_for_update(core, false).await;
-            sill_core::commands::extension_updates::check_extension_updates(core, false).await;
+            match asked {
+                SummonEndpoints::Real => {
+                    sill_core::commands::update::check_for_update(core, false).await;
+                    sill_core::commands::extension_updates::check_extension_updates(core, false)
+                        .await;
+                }
+                SummonEndpoints::Test { update, store } => {
+                    if let Some(update) = update {
+                        sill_core::update::check_at(core, &[update.as_str()], false).await;
+                    }
+                    if let Some((index, listings)) = store {
+                        let at = sill_core::commands::extension_updates::Endpoints {
+                            index: &index,
+                            listings: &listings,
+                        };
+                        sill_core::commands::extension_updates::check_at(core, at, false).await;
+                    }
+                }
+            }
         }));
     }
 
@@ -965,5 +1014,42 @@ impl Brain for FakeBrain {
 
     fn forwarded(&self, from_a_second_launch: bool, argv: Vec<String>) {
         self.record(BrainCall::Forwarded(from_a_second_launch, argv));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A test instance asks only the endpoints its case names, and nothing with none named; an
+    /// installed or development Sill asks the real ones.
+    #[test]
+    fn a_test_instance_asks_only_what_its_case_serves() {
+        let none = |_: &str| None;
+        assert_eq!(summon_endpoints(false, &none), SummonEndpoints::Real);
+        assert_eq!(
+            summon_endpoints(true, &none),
+            SummonEndpoints::Test {
+                update: None,
+                store: None
+            },
+            "a test instance with nothing named reaches the network"
+        );
+        let served = |name: &str| match name {
+            "SILL_UPDATE_ENDPOINT" => Some("http://127.0.0.1:9/releases".to_string()),
+            "SILL_STORE_INDEX" => Some("http://127.0.0.1:9/index".to_string()),
+            "SILL_STORE_LISTINGS" => Some("http://127.0.0.1:9/listings".to_string()),
+            _ => None,
+        };
+        assert_eq!(
+            summon_endpoints(true, &served),
+            SummonEndpoints::Test {
+                update: Some("http://127.0.0.1:9/releases".to_string()),
+                store: Some((
+                    "http://127.0.0.1:9/index".to_string(),
+                    "http://127.0.0.1:9/listings".to_string()
+                )),
+            }
+        );
     }
 }
