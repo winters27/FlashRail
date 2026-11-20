@@ -108,14 +108,15 @@ pub fn watch_idle(
                 continue;
             }
 
+            // The watch ends before the catalogue goes: whoever sees it gone may start the next
+            // watch at once, and would be refused while this one still counted as running.
+            state.end_watching();
             if state.forget() {
                 crate::say!(
                     "store catalogue idle for {}s; letting it go",
                     idle.as_secs()
                 );
             }
-
-            state.end_watching();
             return;
         }
     });
