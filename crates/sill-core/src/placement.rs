@@ -62,11 +62,11 @@ pub struct Area {
 }
 
 impl Area {
-    fn width(self) -> i32 {
+    pub fn width(self) -> i32 {
         self.right - self.left
     }
 
-    fn height(self) -> i32 {
+    pub fn height(self) -> i32 {
         self.bottom - self.top
     }
 }

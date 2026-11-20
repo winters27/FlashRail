@@ -1015,6 +1015,7 @@ async fn summoned(test: &Case, cx: &mut AsyncApp, painted_before: usize) {
         "the launcher was put away right after its summon (the keyboard went elsewhere)"
     );
     until(cx, "the launcher is shown", |_| shown(test)).await;
+    within_its_screen(launcher(test));
     until(cx, "the launcher is in front", |_| {
         foreground() == launcher(test)
     })
@@ -1035,6 +1036,23 @@ async fn summoned(test: &Case, cx: &mut AsyncApp, painted_before: usize) {
 }
 
 use crate::front::last_input;
+
+/// The launcher's visible frame lies inside the work area of the screen it is on, at whatever
+/// scale that screen has.
+fn within_its_screen(raw: isize) {
+    let frame = sill_core::launcher::place::frame(raw).expect("the launcher's rectangles");
+    let area = sill_core::placement::own_area(raw).expect("the work area of the launcher's screen");
+    let seen = frame.visible;
+    assert!(
+        seen.left >= area.left
+            && seen.top >= area.top
+            && seen.right <= area.right
+            && seen.bottom <= area.bottom,
+        "the launcher's visible frame {seen:?} is not inside the work area {area:?} of its screen \
+         (at {} DPI)",
+        sill_core::launcher::place::window_dpi(raw)
+    );
+}
 
 /// Put away: hidden, and the field has let go of the keyboard, so its caret
 /// does not blink while nobody sees it.

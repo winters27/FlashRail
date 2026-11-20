@@ -12,7 +12,9 @@
 //!    rectangle, which is how its own procedure changes its scale. It is sent,
 //!    not posted: Windows refuses to post it.
 //! 3. The final placement sets the position and the size together, so where
-//!    it lands does not depend on any resize Windows does on its own.
+//!    it lands does not depend on any resize Windows does on its own. The size
+//!    is the launcher's at that DPI, capped so the visible frame fits the work
+//!    area: at 150 % a 750-wide launcher is wider than a 1080-pixel screen.
 //! 4. Both are checked; a mismatch repeats 2 and 3 once, then is an error.
 //!
 //! What is centred is the window's visible frame, the extended frame bounds
@@ -87,6 +89,18 @@ pub fn physical(size: LauncherSize, dpi: u32) -> (i32, i32) {
 /// The presenter's scale as the DPI it stands for.
 pub fn dpi_of(scale: f32) -> u32 {
     (scale * 96.0).round() as u32
+}
+
+/// `client`, made no larger than lets the window's visible frame fit `area`: a launcher whose
+/// logical size is wider or taller than its screen at that screen's scale is drawn at the
+/// screen's size instead, so no part of it hangs off the edge or onto the next screen.
+pub fn fitted(client: (i32, i32), area: Area, frame: Frame) -> (i32, i32) {
+    let border_x = frame.visible.width() - frame.client.0;
+    let border_y = frame.visible.height() - frame.client.1;
+    (
+        client.0.min(area.width() - border_x).max(1),
+        client.1.min(area.height() - border_y).max(1),
+    )
 }
 
 /// Where the outer window goes, and its outer size, so that its client is
@@ -184,8 +198,8 @@ pub fn place(
             return Err("Windows gave the window no DPI".to_string());
         }
         let frame = frame(hwnd).ok_or("the window's rectangles could not be read")?;
-        let client = physical(size, dpi);
-        let goal = target(area, client, frame);
+        let wanted = physical(size, dpi);
+        let goal = target(area, fitted(wanted, area, frame), frame);
         let drawn = scale().map(dpi_of);
         if drawn != Some(dpi) {
             let mut suggested = goal.win32();
@@ -203,6 +217,7 @@ pub fn place(
         }
         // The rectangles again: the window's own DPI change moves and sizes it.
         let frame = self::frame(hwnd).ok_or("the window's rectangles could not be read")?;
+        let client = fitted(wanted, area, frame);
         let goal = target(area, client, frame);
         // SAFETY: places a hidden window of this process.
         unsafe {
@@ -283,6 +298,75 @@ mod tests {
         let visible_top = goal.top;
         assert_eq!((visible_left, visible_top), (585, 261));
         assert_eq!((goal.width(), goal.height()), (766, 525));
+    }
+
+    /// A 750-logical launcher on a work area 720 logical pixels wide is drawn 720 wide, its
+    /// height kept.
+    #[test]
+    fn a_launcher_wider_than_its_screen_is_drawn_at_the_screens_width() {
+        let frame = Frame {
+            outer: rect(0, 0, 750, 509),
+            visible: rect(0, 0, 750, 509),
+            client: (750, 509),
+        };
+        let narrow = Area {
+            left: 0,
+            top: 0,
+            right: 720,
+            bottom: 1040,
+        };
+        assert_eq!(fitted((750, 509), narrow, frame), (720, 509));
+        assert_eq!(
+            target(narrow, (720, 509), frame),
+            rect(0, 265, 720, 774),
+            "the narrowed launcher does not fill the area's width"
+        );
+        assert_eq!(
+            fitted((750, 509), AREA, frame),
+            (750, 509),
+            "a fit is changed"
+        );
+    }
+
+    /// Brandon's portrait screen at 150 %: 1080 pixels across, 720 logical, left of the primary
+    /// at negative coordinates. The launcher, 1125 by 764 at that scale, is drawn 1080 across
+    /// and lies inside the screen; with a frame its visible width is what fits.
+    #[test]
+    fn the_portrait_screen_at_150_percent_holds_the_whole_launcher() {
+        let portrait = Area {
+            left: -1080,
+            top: -801,
+            right: 0,
+            bottom: 1071,
+        };
+        let size = LauncherSize {
+            width: 750.0,
+            height: 509.0,
+        };
+        let wanted = physical(size, 144);
+        assert_eq!(wanted, (1125, 764));
+        let frameless = Frame {
+            outer: rect(0, 0, 1125, 764),
+            visible: rect(0, 0, 1125, 764),
+            client: (1125, 764),
+        };
+        let client = fitted(wanted, portrait, frameless);
+        assert_eq!(client, (1080, 764));
+        let goal = target(portrait, client, frameless);
+        assert_eq!(goal, rect(-1080, -247, 0, 517));
+        let framed = Frame {
+            outer: rect(0, 0, 1149, 776),
+            visible: rect(12, 0, 1137, 764),
+            client: (1125, 764),
+        };
+        let client = fitted(wanted, portrait, framed);
+        assert_eq!(client, (1080, 764), "the visible frame is what must fit");
+        let goal = target(portrait, client, framed);
+        assert_eq!(
+            (goal.left + 12, goal.left + 12 + 1080),
+            (-1080, 0),
+            "the visible frame is not inside the screen"
+        );
     }
 
     /// The client size follows the target screen's scale, rounded to whole pixels.

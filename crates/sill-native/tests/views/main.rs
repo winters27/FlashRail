@@ -12,6 +12,7 @@ mod footer;
 mod history;
 mod journey;
 mod list;
+mod narrow;
 mod not_drawn;
 mod panel;
 

@@ -2079,6 +2079,12 @@ impl Render for LauncherView {
     }
 }
 
+/// A popover's width in a window `width` across: its own, or what the window leaves inside its
+/// edges when the screen made the launcher narrower than that.
+pub fn popover_width(width: f32) -> f32 {
+    MENU_WIDTH.min((width - 2.0 * MENU_EDGE).max(0.0))
+}
+
 /// The list's height in a window of `height`: what the search row, the line under it and the
 /// footer leave.
 pub fn list_height(height: f32) -> f32 {
@@ -2152,10 +2158,11 @@ impl LauncherView {
         }
         self.menu_last = menu_drawn.as_ref().map(|drawn| drawn.shown);
         self.panel_last = panel_drawn.as_ref().map(|drawn| drawn.shown);
-        let menu = menu_drawn.map(|drawn| self.menu_element(drawn.state, drawn.shown, cx));
         let height = f32::from(window.viewport_size().height);
-        let action_panel =
-            panel_drawn.map(|drawn| self.panel_element(height, drawn.state, drawn.shown, cx));
+        let across = popover_width(f32::from(window.viewport_size().width));
+        let menu = menu_drawn.map(|drawn| self.menu_element(drawn.state, drawn.shown, across, cx));
+        let action_panel = panel_drawn
+            .map(|drawn| self.panel_element(height, across, drawn.state, drawn.shown, cx));
         div()
             .size_full()
             .relative()
@@ -2392,13 +2399,14 @@ impl LauncherView {
     }
 
     /// The popover surface the action panel and the Sill menu share.
-    fn popover(&self, id: &'static str) -> gpui_kit::Stateful<gpui_kit::Div> {
+    fn popover(&self, id: &'static str, across: f32) -> gpui_kit::Stateful<gpui_kit::Div> {
         let colours = self.colours;
         div()
             .id(id)
+            .debug_selector(move || id.to_string())
             .absolute()
             .bottom(px(MENU_ABOVE))
-            .w(px(MENU_WIDTH))
+            .w(px(across))
             .flex()
             .flex_col()
             .overflow_hidden()
@@ -2436,6 +2444,7 @@ impl LauncherView {
     fn panel_element(
         &mut self,
         window_height: f32,
+        across: f32,
         open: Panel,
         shown: f32,
         cx: &mut Context<Self>,
@@ -2584,7 +2593,7 @@ impl LauncherView {
                 }),
             )
             .child(Scaled::new(
-                self.popover("action-panel")
+                self.popover("action-panel", across)
                     .right(px(MENU_EDGE))
                     .bottom(px(MENU_ABOVE - motion.lowered))
                     .opacity(motion.opacity)
@@ -2609,7 +2618,13 @@ impl LauncherView {
     }
 
     /// The Sill menu over the window, its scrim closing it on a press outside.
-    fn menu_element(&mut self, selected: usize, shown: f32, cx: &mut Context<Self>) -> AnyElement {
+    fn menu_element(
+        &mut self,
+        selected: usize,
+        shown: f32,
+        across: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let colours = self.colours;
         let motion = sill_core::launcher::motion::frame(shown);
         let mut entries: Vec<AnyElement> = Vec::new();
@@ -2684,7 +2699,15 @@ impl LauncherView {
                             .justify_center()
                             .children(drawing.map(|image| img(image).size(px(MENU_GLYPH)))),
                     )
-                    .child(div().flex_1().child(entry.label))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(entry.label),
+                    )
                     .child(
                         div()
                             .flex_none()
@@ -2714,11 +2737,12 @@ impl LauncherView {
             .child(Scaled::new(
                 div()
                     .id("sill-menu-surface")
+                    .debug_selector(|| "sill-menu-surface".to_string())
                     .absolute()
                     .left(px(MENU_EDGE))
                     .bottom(px(MENU_ABOVE - motion.lowered))
                     .opacity(motion.opacity)
-                    .w(px(MENU_WIDTH))
+                    .w(px(across))
                     .p(px(MENU_PADDING))
                     .flex()
                     .flex_col()
