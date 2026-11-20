@@ -1,0 +1,884 @@
+//! The launcher's colours against v0.4.8's stylesheet, worked out as a browser works it out.
+//!
+//! `src/lib/theme/theme.css` (v0.4.8's, unchanged) declares each theme's tokens in blocks on
+//! `:root`, `[data-theme]` and `[data-theme="<name>"]`, and the root element of a page in a
+//! theme takes every such block in source order, the later winning. A token is resolved as the
+//! browser resolves it: each `var()` replaced by its token's value (or its fallback), then
+//! `rgb()`, `rgba()`, hex, `transparent`, `color-mix(in srgb, ..)` with premultiplied alpha, and
+//! `calc()`. Anything else fails the case naming what it could not read, so a construct this
+//! does not understand never passes as a colour.
+//!
+//! Each colour the launcher draws is compared, as the 8-bit RGBA it comes to, with the token or
+//! rule it is drawn from. The few drawn otherwise on purpose are listed with the stylesheet's
+//! value and the launcher's, so a change on either side fails.
+
+use std::collections::HashMap;
+
+use gpui_kit::Hsla;
+use sill_core::launcher::marks::Hue;
+use sill_core::preferences::Theme;
+
+use super::theme::*;
+
+const SHEET: &str = include_str!("../../../../src/lib/theme/theme.css");
+
+/// A colour as straight RGBA, each channel from 0 to 1.
+type Rgba = [f64; 4];
+
+/// The stylesheet with its comments taken out, quoted text kept whole.
+fn without_comments(css: &str) -> String {
+    let chars: Vec<char> = css.chars().collect();
+    let mut out = String::with_capacity(css.len());
+    let mut at = 0;
+    let mut quote = None;
+    while at < chars.len() {
+        let ch = chars[at];
+        match quote {
+            Some(q) => {
+                out.push(ch);
+                if ch == q {
+                    quote = None;
+                }
+                at += 1;
+            }
+            None if ch == '"' || ch == '\'' => {
+                quote = Some(ch);
+                out.push(ch);
+                at += 1;
+            }
+            None if ch == '/' && chars.get(at + 1) == Some(&'*') => {
+                at += 2;
+                while at < chars.len() && !(chars[at] == '*' && chars.get(at + 1) == Some(&'/')) {
+                    at += 1;
+                }
+                at += 2;
+            }
+            None => {
+                out.push(ch);
+                at += 1;
+            }
+        }
+    }
+    out
+}
+
+/// `text` split at each `separator` outside brackets and quotes.
+fn split_top(text: &str, separator: char) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut depth = 0i32;
+    let mut quote = None;
+    let mut current = String::new();
+    for ch in text.chars() {
+        match quote {
+            Some(q) => {
+                if ch == q {
+                    quote = None;
+                }
+            }
+            None => match ch {
+                '"' | '\'' => quote = Some(ch),
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' => depth -= 1,
+                _ if depth == 0 && ch == separator => {
+                    parts.push(std::mem::take(&mut current));
+                    continue;
+                }
+                _ => {}
+            },
+        }
+        current.push(ch);
+    }
+    parts.push(current);
+    parts
+}
+
+/// `text` split at whitespace outside brackets, empty parts left out.
+fn words(text: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut depth = 0i32;
+    let mut current = String::new();
+    for ch in text.chars() {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            _ if depth == 0 && ch.is_whitespace() => {
+                if !current.is_empty() {
+                    parts.push(std::mem::take(&mut current));
+                }
+                continue;
+            }
+            _ => {}
+        }
+        current.push(ch);
+    }
+    if !current.is_empty() {
+        parts.push(current);
+    }
+    parts
+}
+
+/// The stylesheet's rules outside any at-rule: each selector list and its declarations, in
+/// source order.
+fn rules(css: &str) -> Vec<(String, Vec<(String, String)>)> {
+    let chars: Vec<char> = without_comments(css).chars().collect();
+    let mut rules = Vec::new();
+    let mut at = 0;
+    while at < chars.len() {
+        let start = at;
+        let mut quote = None;
+        while at < chars.len() {
+            let ch = chars[at];
+            match quote {
+                Some(q) if ch == q => quote = None,
+                Some(_) => {}
+                None if ch == '"' || ch == '\'' => quote = Some(ch),
+                None if ch == '{' || ch == ';' => break,
+                None => {}
+            }
+            at += 1;
+        }
+        if at >= chars.len() {
+            break;
+        }
+        let prelude: String = chars[start..at]
+            .iter()
+            .collect::<String>()
+            .trim()
+            .to_string();
+        if chars[at] == ';' {
+            // A statement at-rule (`@import`).
+            at += 1;
+            continue;
+        }
+        let open = at;
+        let mut depth = 0;
+        let mut quote = None;
+        loop {
+            let ch = chars[at];
+            match quote {
+                Some(q) if ch == q => quote = None,
+                Some(_) => {}
+                None if ch == '"' || ch == '\'' => quote = Some(ch),
+                None if ch == '{' => depth += 1,
+                None if ch == '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                None => {}
+            }
+            at += 1;
+        }
+        let body: String = chars[open + 1..at].iter().collect();
+        at += 1;
+        // `@font-face`, `@media` and the like say nothing about a theme's tokens.
+        if prelude.starts_with('@') {
+            continue;
+        }
+        let declarations = split_top(&body, ';')
+            .into_iter()
+            .filter_map(|one| {
+                let (name, value) = one.split_once(':')?;
+                Some((name.trim().to_string(), value.trim().to_string()))
+            })
+            .collect();
+        rules.push((prelude, declarations));
+    }
+    rules
+}
+
+/// The index of the bracket that closes the one at `open`.
+fn closing(text: &str, open: usize) -> Result<usize, String> {
+    let mut depth = 0;
+    for (at, ch) in text.char_indices().skip_while(|(at, _)| *at < open) {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Ok(at);
+                }
+            }
+            _ => {}
+        }
+    }
+    Err(format!("an unclosed bracket in {text}"))
+}
+
+/// `name(arguments)` taken apart.
+fn call(text: &str) -> Result<(&str, &str), String> {
+    let open = text
+        .find('(')
+        .ok_or_else(|| format!("not a function: {text}"))?;
+    let close = closing(text, open)?;
+    if close + 1 != text.len() {
+        return Err(format!("more after a function: {text}"));
+    }
+    Ok((text[..open].trim(), &text[open + 1..close]))
+}
+
+/// A number, or a percentage, as `calc()` works with them.
+#[derive(Clone, Copy, Debug)]
+enum Amount {
+    Number(f64),
+    Percent(f64),
+}
+
+/// `calc()`'s arithmetic over numbers and percentages.
+fn arithmetic(text: &str) -> Result<Amount, String> {
+    let mut tokens = Vec::new();
+    let chars: Vec<char> = text.chars().collect();
+    let mut at = 0;
+    while at < chars.len() {
+        let ch = chars[at];
+        if ch.is_whitespace() {
+            at += 1;
+        } else if "+-*/()".contains(ch) {
+            tokens.push(ch.to_string());
+            at += 1;
+        } else {
+            let start = at;
+            while at < chars.len() && (chars[at].is_ascii_digit() || chars[at] == '.') {
+                at += 1;
+            }
+            if at < chars.len() && chars[at] == '%' {
+                at += 1;
+            }
+            if at == start {
+                return Err(format!("calc() holds something this does not read: {text}"));
+            }
+            tokens.push(chars[start..at].iter().collect());
+        }
+    }
+    let mut position = 0;
+    let value = sum(&tokens, &mut position)?;
+    if position != tokens.len() {
+        return Err(format!("calc() did not end where it should: {text}"));
+    }
+    Ok(value)
+}
+
+fn sum(tokens: &[String], at: &mut usize) -> Result<Amount, String> {
+    let mut left = product(tokens, at)?;
+    while let Some(op) = tokens.get(*at).filter(|t| *t == "+" || *t == "-").cloned() {
+        *at += 1;
+        let right = product(tokens, at)?;
+        let sign = if op == "+" { 1.0 } else { -1.0 };
+        left = match (left, right) {
+            (Amount::Number(a), Amount::Number(b)) => Amount::Number(a + sign * b),
+            (Amount::Percent(a), Amount::Percent(b)) => Amount::Percent(a + sign * b),
+            _ => return Err("calc() adds a number to a percentage".to_string()),
+        };
+    }
+    Ok(left)
+}
+
+fn product(tokens: &[String], at: &mut usize) -> Result<Amount, String> {
+    let mut left = factor(tokens, at)?;
+    while let Some(op) = tokens.get(*at).filter(|t| *t == "*" || *t == "/").cloned() {
+        *at += 1;
+        let right = factor(tokens, at)?;
+        left = match (op.as_str(), left, right) {
+            ("*", Amount::Number(a), Amount::Number(b)) => Amount::Number(a * b),
+            ("*", Amount::Number(a), Amount::Percent(b))
+            | ("*", Amount::Percent(b), Amount::Number(a)) => Amount::Percent(a * b),
+            ("/", Amount::Number(a), Amount::Number(b)) => Amount::Number(a / b),
+            ("/", Amount::Percent(a), Amount::Number(b)) => Amount::Percent(a / b),
+            _ => return Err("calc() multiplies two percentages".to_string()),
+        };
+    }
+    Ok(left)
+}
+
+fn factor(tokens: &[String], at: &mut usize) -> Result<Amount, String> {
+    let token = tokens
+        .get(*at)
+        .ok_or_else(|| "calc() ends early".to_string())?
+        .clone();
+    *at += 1;
+    if token == "(" {
+        let inner = sum(tokens, at)?;
+        if tokens.get(*at).map(String::as_str) != Some(")") {
+            return Err("calc() leaves a bracket open".to_string());
+        }
+        *at += 1;
+        return Ok(inner);
+    }
+    if token == "-" {
+        return Ok(match factor(tokens, at)? {
+            Amount::Number(a) => Amount::Number(-a),
+            Amount::Percent(a) => Amount::Percent(-a),
+        });
+    }
+    match token.strip_suffix('%') {
+        Some(number) => number
+            .parse()
+            .map(Amount::Percent)
+            .map_err(|_| format!("not a percentage: {token}")),
+        None => token
+            .parse()
+            .map(Amount::Number)
+            .map_err(|_| format!("not a number: {token}")),
+    }
+}
+
+/// A percentage, written plainly or as `calc()`.
+fn percentage(text: &str) -> Result<Option<f64>, String> {
+    let text = text.trim();
+    if text.starts_with("calc(") {
+        let (_, inner) = call(text)?;
+        return match arithmetic(inner)? {
+            Amount::Percent(p) => Ok(Some(p)),
+            Amount::Number(_) => Err(format!("a calc() that is not a percentage: {text}")),
+        };
+    }
+    match text.strip_suffix('%') {
+        Some(number) => number
+            .trim()
+            .parse()
+            .map(Some)
+            .map_err(|_| format!("not a percentage: {text}")),
+        None => Ok(None),
+    }
+}
+
+/// A channel or an alpha: a number, or a percentage of `full`.
+fn channel(text: &str, full: f64) -> Result<f64, String> {
+    let text = text.trim();
+    if let Some(p) = percentage(text)? {
+        return Ok(p / 100.0);
+    }
+    text.parse::<f64>()
+        .map(|n| n / full)
+        .map_err(|_| format!("not a channel: {text}"))
+}
+
+fn hex(digits: &str) -> Result<Rgba, String> {
+    let pair = |at: usize, len: usize| -> Result<f64, String> {
+        let part = &digits[at..at + len];
+        let value = u8::from_str_radix(part, 16).map_err(|_| format!("not hex: #{digits}"))?;
+        let value = if len == 1 { value * 17 } else { value };
+        Ok(f64::from(value) / 255.0)
+    };
+    match digits.len() {
+        3 | 4 => Ok([
+            pair(0, 1)?,
+            pair(1, 1)?,
+            pair(2, 1)?,
+            if digits.len() == 4 { pair(3, 1)? } else { 1.0 },
+        ]),
+        6 | 8 => Ok([
+            pair(0, 2)?,
+            pair(2, 2)?,
+            pair(4, 2)?,
+            if digits.len() == 8 { pair(6, 2)? } else { 1.0 },
+        ]),
+        _ => Err(format!("not a hex colour: #{digits}")),
+    }
+}
+
+/// A colour with every `var()` already put in.
+fn colour(text: &str) -> Result<Rgba, String> {
+    let text = text.trim();
+    if text == "transparent" {
+        return Ok([0.0; 4]);
+    }
+    if let Some(digits) = text.strip_prefix('#') {
+        return hex(digits);
+    }
+    let (name, arguments) = call(text)?;
+    match name {
+        "rgb" | "rgba" => {
+            let parts = split_top(arguments, ',');
+            if parts.len() != 3 && parts.len() != 4 {
+                return Err(format!("not an rgb() this reads: {text}"));
+            }
+            Ok([
+                channel(&parts[0], 255.0)?,
+                channel(&parts[1], 255.0)?,
+                channel(&parts[2], 255.0)?,
+                match parts.get(3) {
+                    Some(alpha) => channel(alpha, 1.0)?,
+                    None => 1.0,
+                },
+            ])
+        }
+        "color-mix" => mixed(arguments),
+        _ => Err(format!("not a colour this reads: {text}")),
+    }
+}
+
+/// One side of a `color-mix()`: its colour and its percentage, if it gave one.
+fn side(text: &str) -> Result<(Rgba, Option<f64>), String> {
+    let parts = words(text);
+    let (last, rest) = parts
+        .split_last()
+        .ok_or_else(|| format!("an empty side of color-mix(): {text}"))?;
+    if let Some(p) = percentage(last)? {
+        return Ok((colour(&rest.join(" "))?, Some(p)));
+    }
+    if let Some((first, rest)) = parts.split_first() {
+        if let Some(p) = percentage(first)? {
+            return Ok((colour(&rest.join(" "))?, Some(p)));
+        }
+    }
+    Ok((colour(text)?, None))
+}
+
+/// `color-mix(in srgb, a p%, b q%)`, as CSS Color 5 mixes: the percentages normalised to a
+/// whole, premultiplied by alpha, and a total under 100 % taken off the alpha.
+fn mixed(arguments: &str) -> Result<Rgba, String> {
+    let parts = split_top(arguments, ',');
+    if parts.len() != 3 || parts[0].trim() != "in srgb" {
+        return Err(format!("not a color-mix() this reads: {arguments}"));
+    }
+    let (a, pa) = side(&parts[1])?;
+    let (b, pb) = side(&parts[2])?;
+    let (pa, pb) = match (pa, pb) {
+        (None, None) => (50.0, 50.0),
+        (Some(p), None) => (p, 100.0 - p),
+        (None, Some(q)) => (100.0 - q, q),
+        (Some(p), Some(q)) => (p, q),
+    };
+    let total = pa + pb;
+    if total <= 0.0 {
+        return Err(format!("a color-mix() of nothing: {arguments}"));
+    }
+    let (wa, wb) = (pa / total, pb / total);
+    let alpha = a[3] * wa + b[3] * wb;
+    let mut out = [0.0; 4];
+    if alpha > 0.0 {
+        for at in 0..3 {
+            out[at] = (a[at] * a[3] * wa + b[at] * b[3] * wb) / alpha;
+        }
+    }
+    out[3] = alpha * (total / 100.0).min(1.0);
+    Ok(out)
+}
+
+/// A colour as the 8-bit RGBA it comes nearest to.
+fn bytes(rgba: Rgba) -> [u8; 4] {
+    rgba.map(|v| (v * 255.0).round().clamp(0.0, 255.0) as u8)
+}
+
+/// One of the launcher's colours, as straight RGBA.
+fn drawn(colour: Hsla) -> Rgba {
+    let rgb = colour.to_rgb();
+    [rgb.r, rgb.g, rgb.b, rgb.a].map(f64::from)
+}
+
+/// Whether two colours are drawn alike: every channel within half an 8-bit level, so a value
+/// that sits on a level's edge (0.7 of 255 is 178.5) matches whichever way it rounds, and one a
+/// level or more away does not.
+fn alike(a: Rgba, b: Rgba) -> bool {
+    a.iter()
+        .zip(b)
+        .all(|(x, y)| ((x - y) * 255.0).abs() <= 0.5 + 1e-6)
+}
+
+/// `a` and `b` drawn alike, or a failure naming `what` and both in 8-bit levels.
+fn same(what: &str, a: Rgba, b: Rgba) {
+    assert!(alike(a, b), "{what}: {:?} against {:?}", bytes(a), bytes(b));
+}
+
+/// One theme's tokens, as the page's root element in that theme has them.
+struct Sheet {
+    theme: &'static str,
+    tokens: HashMap<String, String>,
+}
+
+impl Sheet {
+    fn of(theme: &'static str) -> Sheet {
+        let own = format!("[data-theme=\"{theme}\"]");
+        let mut tokens = HashMap::new();
+        for (prelude, declarations) in rules(SHEET) {
+            let applies = split_top(&prelude, ',').iter().any(|selector| {
+                let selector = selector.trim();
+                selector == ":root" || selector == "[data-theme]" || selector == own
+            });
+            if applies {
+                for (name, value) in declarations {
+                    if name.starts_with("--") {
+                        tokens.insert(name, value);
+                    }
+                }
+            }
+        }
+        Sheet { theme, tokens }
+    }
+
+    /// `text` with every `var()` replaced by what it names.
+    fn substituted(&self, text: &str, depth: usize) -> Result<String, String> {
+        if depth > 32 {
+            return Err(format!("var() goes round in a circle at {text}"));
+        }
+        let mut out = String::new();
+        let mut rest = text;
+        while let Some(at) = rest.find("var(") {
+            out.push_str(&rest[..at]);
+            let close = closing(rest, at + 3)?;
+            let inner = &rest[at + 4..close];
+            let (name, fallback) = match inner.split_once(',') {
+                Some((name, fallback)) => (name.trim(), Some(fallback.trim())),
+                None => (inner.trim(), None),
+            };
+            let value = match (self.tokens.get(name), fallback) {
+                (Some(value), _) => value.as_str(),
+                (None, Some(fallback)) => fallback,
+                (None, None) => return Err(format!("{name} is not declared")),
+            };
+            out.push_str(&self.substituted(value, depth + 1)?);
+            rest = &rest[close + 1..];
+        }
+        out.push_str(rest);
+        Ok(out)
+    }
+
+    fn value(&self, token: &str) -> String {
+        let declared = self
+            .tokens
+            .get(token)
+            .unwrap_or_else(|| panic!("{}: {token} is not declared", self.theme));
+        self.substituted(declared, 0)
+            .unwrap_or_else(|why| panic!("{}: {token}: {why}", self.theme))
+    }
+
+    /// The colour a token comes to, before it is drawn in 8 bits.
+    fn exact(&self, token: &str) -> Rgba {
+        colour(&self.value(token)).unwrap_or_else(|why| panic!("{}: {token}: {why}", self.theme))
+    }
+
+    /// The colour a token comes to.
+    fn colour(&self, token: &str) -> Rgba {
+        self.exact(token)
+    }
+
+    /// The colour of each layer of a shadow token.
+    fn layers(&self, token: &str) -> Vec<Rgba> {
+        split_top(&self.value(token), ',')
+            .iter()
+            .map(|layer| {
+                let colours: Vec<_> = words(layer)
+                    .into_iter()
+                    .filter(|word| {
+                        word != "inset" && word.trim_end_matches("px").parse::<f64>().is_err()
+                    })
+                    .collect();
+                match colours.as_slice() {
+                    [one] => {
+                        colour(one).unwrap_or_else(|why| panic!("{}: {token}: {why}", self.theme))
+                    }
+                    _ => panic!(
+                        "{}: {token}: a shadow layer this does not read: {layer}",
+                        self.theme
+                    ),
+                }
+            })
+            .collect()
+    }
+
+    /// The colours a gradient token runs between, in order.
+    fn stops(&self, token: &str) -> Vec<Rgba> {
+        let value = self.value(token);
+        let (name, arguments) = call(&value).unwrap_or_else(|why| panic!("{token}: {why}"));
+        assert!(
+            name == "radial-gradient" || name == "linear-gradient",
+            "{token}: not a gradient this reads: {value}"
+        );
+        let parts = split_top(arguments, ',');
+        parts
+            .iter()
+            .enumerate()
+            .filter_map(|(at, part)| match colour(part) {
+                Ok(found) => Some(found),
+                // Only the first part may be the gradient's shape.
+                Err(_) if at == 0 => None,
+                Err(why) => panic!("{}: {token}: {why}", self.theme),
+            })
+            .collect()
+    }
+
+    /// The colour a rule's own declaration comes to, read in this theme.
+    fn rule(&self, selector: &str, property: &str) -> Rgba {
+        let declared = rules(SHEET)
+            .into_iter()
+            .filter(|(prelude, _)| prelude == selector)
+            .flat_map(|(_, declarations)| declarations)
+            .filter(|(name, _)| name == property)
+            .last()
+            .map(|(_, value)| value)
+            .unwrap_or_else(|| panic!("{selector} declares no {property}"));
+        let value = self
+            .substituted(&declared, 0)
+            .unwrap_or_else(|why| panic!("{}: {selector}: {why}", self.theme));
+        colour(&value).unwrap_or_else(|why| panic!("{}: {selector}: {why}", self.theme))
+    }
+}
+
+/// The ink (black or white) at `alpha`, as the stylesheet's `rgba(var(--ink), a)` draws it.
+fn ink_at(light: bool, alpha: f64) -> Rgba {
+    let v = if light { 0.0 } else { 1.0 };
+    [v, v, v, alpha]
+}
+
+const HUES: [&str; 14] = [
+    "red", "orange", "amber", "olive", "green", "teal", "cyan", "blue", "indigo", "violet",
+    "magenta", "rose", "brown", "slate",
+];
+
+const THEMES: [(Theme, &str); 2] = [(Theme::Frost, "frost"), (Theme::FrostLight, "frost-light")];
+
+#[test]
+fn the_evaluator_reads_what_the_stylesheet_writes() {
+    assert_eq!(bytes(colour("#fff").unwrap()), [255, 255, 255, 255]);
+    assert_eq!(bytes(colour("rgba(0, 0, 0, 0.5)").unwrap()), [0, 0, 0, 128]);
+    // Premultiplied: half of an opaque white with half of nothing is white at half.
+    assert_eq!(
+        bytes(colour("color-mix(in srgb, #ffffff 50%, transparent)").unwrap()),
+        [255, 255, 255, 128]
+    );
+    // Percentages under a whole are taken off the alpha.
+    assert_eq!(
+        bytes(colour("color-mix(in srgb, #000000 20%, #000000 30%)").unwrap()),
+        [0, 0, 0, 128]
+    );
+    assert!(matches!(arithmetic("(1 - 1) * 100%"), Ok(Amount::Percent(p)) if p == 0.0));
+    assert!(
+        colour("hsl(0 0% 0%)").is_err(),
+        "an unknown construct is refused"
+    );
+    assert!(colour("color-mix(in oklch, red, blue)").is_err());
+}
+
+/// Every colour the launcher draws is its theme's token, or the stylesheet's rule it comes
+/// from, as v0.4.8 drew it.
+#[test]
+fn the_launchers_colours_are_v048s_tokens_on_both_themes() {
+    for (theme, name) in THEMES {
+        let light = is_light(theme);
+        let c = row_colours(theme);
+        let s = Sheet::of(name);
+        let mut pairs = vec![
+            ("the window's surface", c.fill, s.colour("--window-fill")),
+            ("text", c.text, s.colour("--text-1")),
+            ("the selected row", c.selected, s.colour("--accent-fill")),
+            (
+                "the line under the search row",
+                c.hairline,
+                s.colour("--hairline"),
+            ),
+            (
+                "the stronger line",
+                c.hairline_strong,
+                s.colour("--hairline-strong"),
+            ),
+            ("a row under the pointer", c.hover, s.colour("--fill-1")),
+            ("a lettered tile", c.tile, s.colour("--fill-2")),
+            ("an alias chip", c.chip, s.colour("--fill-2")),
+            (
+                "the scrollbar's thumb",
+                c.thumb,
+                s.colour("--scrollbar-thumb"),
+            ),
+            ("the selected row's catch", c.catch, s.layers("--catch")[0]),
+            (
+                "a tile's lit edge",
+                c.bevel_lit,
+                s.layers("--bevel-tile")[0],
+            ),
+            (
+                "a tile's shaded edge",
+                c.bevel_shade,
+                s.layers("--bevel-tile")[1],
+            ),
+            ("the accent", c.accent, s.colour("--accent")),
+            (
+                "the accent's brightest step",
+                c.accent_bright,
+                s.colour("--accent-bright"),
+            ),
+            ("a switch's knob", c.knob_on, s.colour("--core-background")),
+            ("the footer's band", c.chin, s.colour("--chin")),
+            (
+                "the Sill menu",
+                c.menu_fill,
+                s.rule(".sill-menu", "background-color"),
+            ),
+            ("the menu's edge", c.menu_edge, s.layers("--menu-edge")[0]),
+            (
+                "the menu's shadow",
+                c.menu_drop,
+                s.layers("--elevation-menu")[0],
+            ),
+            ("an ending entry", c.danger, s.colour("--danger")),
+            ("the update pill", c.info, s.colour("--info")),
+            ("the pill's face", c.info_fill, s.colour("--info-fill")),
+            (
+                "the pill's pressed face",
+                c.info_fill_strong,
+                s.colour("--info-fill-strong"),
+            ),
+            ("the pill's lit top", c.info_top, s.layers("--info-lit")[0]),
+            (
+                "the pill's shaded foot",
+                c.info_foot,
+                s.layers("--info-lit")[1],
+            ),
+            ("the pill's rim", c.info_rim, s.layers("--info-lit")[2]),
+            (
+                "a keycap's lit top",
+                c.keycap_lit,
+                s.layers("--keycap-bevel")[0],
+            ),
+            (
+                "a keycap's shaded foot",
+                c.keycap_shade,
+                s.layers("--keycap-bevel")[1],
+            ),
+            (
+                "a keycap's shadow",
+                c.keycap_drop,
+                s.layers("--keycap-bevel")[2],
+            ),
+            // GPUI's own theme: the field's text, its border and its selection.
+            ("the field's text", text(light), s.colour("--text-1")),
+            (
+                "the field's border",
+                hairline(light),
+                s.colour("--hairline"),
+            ),
+        ];
+        if !light {
+            pairs.extend([
+                ("the magnifier", c.lead, s.colour("--text-3")),
+                ("a row's source and kind", c.meta, s.colour("--text-3")),
+                ("a tile's letter", c.tile_text, s.colour("--text-2")),
+                ("matched letters", c.matched, s.colour("--accent")),
+            ]);
+        }
+        let hues: Vec<(String, Hsla, Rgba)> = HUES
+            .iter()
+            .map(|hue| {
+                let token = format!("--tile-{hue}");
+                let css = s.colour(&token);
+                (token, tile_hue(Hue::named(hue).expect("a hue"), light), css)
+            })
+            .collect();
+        let wrong: Vec<String> = pairs
+            .into_iter()
+            .map(|(what, native, css)| (what.to_string(), native, css))
+            .chain(hues)
+            .filter(|(_, native, css)| !alike(drawn(*native), *css))
+            .map(|(what, native, css)| {
+                format!(
+                    "{what}: drawn {:?}, the stylesheet {:?}",
+                    bytes(drawn(native)),
+                    bytes(css)
+                )
+            })
+            .collect();
+        assert!(wrong.is_empty(), "{name}:\n{}", wrong.join("\n"));
+    }
+}
+
+/// The colours drawn otherwise than v0.4.8's stylesheet, each with the stylesheet's value and
+/// the launcher's: the field's prompt raised to read, the footer's words a step under the
+/// headings, the light theme's secondary text and matches raised, the fade into the footer,
+/// the menu's one-ring rim, a keycap's face for its gradient, and the backdrop's dark tint.
+#[test]
+fn the_colours_drawn_otherwise_are_the_ones_chosen() {
+    for (theme, name) in THEMES {
+        let light = is_light(theme);
+        let c = row_colours(theme);
+        let s = Sheet::of(name);
+        let prompt = if light { 0.58 } else { 0.47 };
+        same(
+            "v0.4.8's prompt",
+            s.colour("--text-4"),
+            ink_at(light, if light { 0.35 } else { 0.26 }),
+        );
+        same(
+            "the prompt",
+            drawn(text_prompt(light)),
+            ink_at(light, prompt),
+        );
+        // The footer's segments were `--text-2` in v0.4.8's footer.
+        same(
+            "v0.4.8's footer words",
+            s.colour("--text-2"),
+            ink_at(light, 0.62),
+        );
+        same(
+            "the footer's words",
+            drawn(c.footer),
+            ink_at(light, if light { 0.54 } else { 0.42 }),
+        );
+        if light {
+            same(
+                "v0.4.8's secondary text",
+                s.colour("--text-3"),
+                ink_at(true, 0.5),
+            );
+            same("a row's source and kind", drawn(c.meta), ink_at(true, 0.62));
+            same("the magnifier", drawn(c.lead), ink_at(true, 0.62));
+            same("a tile's letter", drawn(c.tile_text), ink_at(true, 0.72));
+            assert!(!alike(s.colour("--accent-bright"), s.colour("--accent")));
+            same(
+                "matched letters",
+                drawn(c.matched),
+                s.colour("--accent-bright"),
+            );
+        }
+        // The surface with the footer's band laid on it, at the surface's opacity.
+        let fill = s.colour("--window-fill");
+        let shade = 1.0 - s.colour("--chin")[3];
+        same(
+            "the fade",
+            drawn(c.fade),
+            [fill[0] * shade, fill[1] * shade, fill[2] * shade, fill[3]],
+        );
+        // One ring in the accent, inside the range the masked rim fades through.
+        let rim = s.colour("--menu-rim");
+        let glaze: f64 = s.value("--glaze-opacity").parse().expect("a number");
+        let drawn_rim = drawn(c.menu_rim);
+        let top = rim[3] * glaze;
+        same(
+            "the rim's colour",
+            [drawn_rim[0], drawn_rim[1], drawn_rim[2], 1.0],
+            [rim[0], rim[1], rim[2], 1.0],
+        );
+        assert!(
+            (top * 0.25..=top).contains(&drawn_rim[3]),
+            "{name}: the rim at {}, outside {:.3} to {top:.3}",
+            drawn_rim[3],
+            top * 0.25
+        );
+        // A keycap's face is the colour its radial gradient settles on, between its stops.
+        let stops = s.stops("--keycap");
+        let face = drawn(c.keycap);
+        for at in 0..3 {
+            let (low, high) = (
+                stops[0][at].min(stops[1][at]),
+                stops[0][at].max(stops[1][at]),
+            );
+            assert!(
+                (low..=high).contains(&face[at]),
+                "{name}: the keycap {:?} outside {:?} to {:?}",
+                bytes(face),
+                bytes(stops[0]),
+                bytes(stops[1])
+            );
+        }
+        // The backdrop's tint: the light theme's is `--core-background`; the dark one is
+        // v0.4.8's (10, 10, 11), a step under `--core-background`'s #0c0c0d as v0.4.8 had it.
+        let core = bytes(s.colour("--core-background"));
+        let tint = theme.tint();
+        if light {
+            assert_eq!([tint.0, tint.1, tint.2], core[..3]);
+        } else {
+            assert_eq!(core, [12, 12, 13, 255]);
+            assert_eq!(tint, (10, 10, 11));
+        }
+    }
+}

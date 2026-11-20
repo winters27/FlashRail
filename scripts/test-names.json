@@ -6383,6 +6383,9 @@
         "ui::theme::tests::the_dark_theme_keeps_v048s_secondary_text_and_match_colour",
         "ui::theme::tests::the_footers_words_sit_a_step_under_the_headings_on_both_themes",
         "ui::theme::tests::the_light_themes_secondary_text_and_matches_read_on_a_row_and_a_selected_row",
+        "ui::theme_parity::the_colours_drawn_otherwise_are_the_ones_chosen",
+        "ui::theme_parity::the_evaluator_reads_what_the_stylesheet_writes",
+        "ui::theme_parity::the_launchers_colours_are_v048s_tokens_on_both_themes",
         "ui::tray_menu::tests::a_point_survives_the_message",
         "ui::tray_menu::tests::open_summons_and_quit_quits"
       ]

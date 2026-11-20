@@ -11,6 +11,8 @@ pub mod launcher;
 pub mod motion;
 pub mod subclass;
 pub mod theme;
+#[cfg(test)]
+mod theme_parity;
 pub mod tray_menu;
 
 use std::sync::Arc;
