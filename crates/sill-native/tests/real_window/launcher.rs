@@ -2550,6 +2550,8 @@ async fn shots(test: &Case, cx: &mut AsyncApp, theme: &str) {
     put_away(test, cx, "hidden").await;
     toggle(test, cx).await;
     summoned(test, cx, 2).await;
+    // The pill is not drawn until SHIP; the pictures of it ask for it.
+    on_view(cx, |view, _, cx| view.draw_update_pill(true, cx));
     for (name, progress) in [
         (
             "18-update-pill-available",
@@ -2577,7 +2579,8 @@ async fn shots(test: &Case, cx: &mut AsyncApp, theme: &str) {
         take(rect, name);
     }
     on_view(cx, |view, _, cx| {
-        view.set_update(&sill_core::update::Progress::Unknown, cx)
+        view.set_update(&sill_core::update::Progress::Unknown, cx);
+        view.draw_update_pill(false, cx);
     });
     test.shell
         .tray_menu((rect.0 + rect.2 / 2, rect.1 + rect.3 + 120));

@@ -168,8 +168,24 @@ fn the_update_pill_gives_way_to_the_status_line_and_its_press_failing_says_why(
             view.update_pill_shown().map(|pill| pill.words.clone())
         })
     };
-    assert_eq!(shown(&mut launcher).as_deref(), Some("Update to 0.5.0"));
     let view = launcher.view.clone();
+    // Not drawn until the native app installs and updates itself, and a press does nothing.
+    assert_eq!(shown(&mut launcher), None, "the pill is drawn before SHIP");
+    launcher
+        .cx
+        .update(|_, cx| view.update(cx, |view, cx| view.press_update(cx)));
+    launcher.cx.run_until_parked();
+    assert!(
+        !brain
+            .calls()
+            .iter()
+            .any(|call| matches!(call, BrainCall::StartUpdate(_))),
+        "a pill not drawn was pressed"
+    );
+    launcher
+        .cx
+        .update(|_, cx| view.update(cx, |view, cx| view.draw_update_pill(true, cx)));
+    assert_eq!(shown(&mut launcher).as_deref(), Some("Update to 0.5.0"));
     launcher
         .cx
         .update(|_, cx| view.update(cx, |view, cx| view.press_update(cx)));

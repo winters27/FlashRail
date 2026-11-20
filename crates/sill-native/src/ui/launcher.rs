@@ -339,6 +339,8 @@ pub struct LauncherView {
     gap: Option<Row>,
     /// The update pill, drawn where the status line is while it says nothing.
     update: Option<footer::UpdatePill>,
+    /// Whether the update pill is drawn at all.
+    pill_drawn: bool,
     /// Windows asks for less motion: the popovers appear and go at once.
     reduce_motion: bool,
     /// The Sill menu's and the action panel's transitions.
@@ -495,6 +497,7 @@ impl LauncherView {
             walked: None,
             gap: None,
             update,
+            pill_drawn: false,
             reduce_motion,
             menu_pop: Pop::default(),
             panel_pop: Pop::default(),
@@ -643,7 +646,17 @@ impl LauncherView {
 
     /// The update pill as it is drawn while the status line says nothing.
     pub fn update_pill_shown(&self) -> Option<&footer::UpdatePill> {
-        self.update.as_ref().filter(|_| self.status.is_empty())
+        self.update
+            .as_ref()
+            .filter(|_| self.pill_drawn && self.status.is_empty())
+    }
+
+    /// Draws the update pill, or stops: it is not drawn until Sill installs and updates as the
+    /// native app, as pressing it would install or restart into the web launcher; a case that
+    /// takes a picture of it asks for it.
+    pub fn draw_update_pill(&mut self, drawn: bool, cx: &mut Context<Self>) {
+        self.pill_drawn = drawn;
+        cx.notify();
     }
 
     /// Where an update stands changed.
@@ -867,7 +880,7 @@ impl LauncherView {
 
     /// The update pill pressed: what it does is the brain's; a failure goes on the status line.
     pub fn press_update(&mut self, cx: &mut Context<Self>) {
-        let Some(press) = self.update.as_ref().and_then(|pill| pill.press) else {
+        let Some(press) = self.update_pill_shown().and_then(|pill| pill.press) else {
             return;
         };
         let answer = self.brain.start_update(press);
