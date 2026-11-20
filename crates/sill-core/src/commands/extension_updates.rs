@@ -337,12 +337,14 @@ pub async fn apply(core: &'static Core, only: Option<String>) {
     // deciding on an install in the store would delete the source they are
     // looking at; starting one while another batch is between its two steps
     // would delete the tree npm is running inside.
-    let store_state = &core.store;
-    if let Err(holder) = store_state.hold_staging(store::Staging::Background) {
-        crate::say!("not applying extension updates: {holder:?} is already installing");
-        announce(core, updates.read(&data_dir));
-        return;
-    }
+    let hold = match BatchHold::take(core) {
+        Ok(hold) => hold,
+        Err(holder) => {
+            crate::say!("not applying extension updates: {holder:?} is already installing");
+            announce(core, updates.read(&data_dir));
+            return;
+        }
+    };
 
     updates.start_batch();
 
@@ -368,10 +370,7 @@ pub async fn apply(core: &'static Core, only: Option<String>) {
         }
     }
 
-    store_state.release_staging(store::Staging::Background);
-    install::discard(&data_dir);
-
-    updates.set_doing(Doing::Nothing);
+    hold.finish();
 
     // **Once, after the batch.** `reload_index` is a full scan of the machine,
     // a PowerShell round trip and every Start Menu shortcut on it. One per
@@ -380,6 +379,48 @@ pub async fn apply(core: &'static Core, only: Option<String>) {
     crate::reload_index(core);
 
     announce(core, updates.read(&data_dir));
+}
+
+/// A batch's hold on the staging lock.
+///
+/// However the batch ends, its last update done, a panic out of one, or its future dropped
+/// unfinished (the core stopping), dropping the hold lets the lock go, discards the staging
+/// folder and marks nothing as being done. An end that is not the batch's own also says where
+/// things stand: the launcher marked its row running at the press, and nothing else would
+/// tell it the batch is over. The batch's own end says it after its scan.
+pub struct BatchHold {
+    core: &'static Core,
+    data_dir: std::path::PathBuf,
+    finished: bool,
+}
+
+impl BatchHold {
+    /// Takes the staging lock for a batch, or answers who holds it.
+    pub fn take(core: &'static Core) -> Result<BatchHold, store::Staging> {
+        core.store.hold_staging(store::Staging::Background)?;
+        Ok(BatchHold {
+            core,
+            data_dir: crate::state::data_dir(core),
+            finished: false,
+        })
+    }
+
+    /// The batch ended its own way and says so itself.
+    pub fn finish(mut self) {
+        self.finished = true;
+    }
+}
+
+impl Drop for BatchHold {
+    fn drop(&mut self) {
+        self.core.store.release_staging(store::Staging::Background);
+        install::discard(&self.data_dir);
+        let updates = &self.core.extension_updates;
+        updates.set_doing(Doing::Nothing);
+        if !self.finished {
+            announce(self.core, updates.read(&self.data_dir));
+        }
+    }
 }
 
 /// One update. `Ok(false)` means it needs somebody to look at it.

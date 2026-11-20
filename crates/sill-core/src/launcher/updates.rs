@@ -183,6 +183,14 @@ impl Updating {
         Press::Apply
     }
 
+    /// The press's own work was refused or ended before the batch could say so (the core
+    /// stopping, or a panic): no standing is coming, so the row is a row again, not running.
+    pub fn refused(&mut self) {
+        self.running = false;
+        self.line.clear();
+        self.far = None;
+    }
+
     /// The standing changed.
     pub fn standing(&mut self, standing: &Standing) {
         self.running = matches!(standing.doing, Doing::Applying { .. });
@@ -341,6 +349,13 @@ mod tests {
         assert_eq!(row.pressed(), Press::Apply);
         assert!(row.running && row.stacked());
         assert_eq!(row.pressed(), Press::Nothing);
+        row.refused();
+        assert!(!row.running, "a refused press left the row running");
+        assert_eq!(
+            row.pressed(),
+            Press::Apply,
+            "a refused press can be pressed again"
+        );
         row.standing(&applying("Git", 0, 2));
         assert_eq!(row.under(), "Updating Git, 0 of 2");
         row.install(&Progress::Fetching { done: 1, total: 2 });

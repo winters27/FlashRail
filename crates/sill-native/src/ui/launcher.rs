@@ -1197,7 +1197,9 @@ impl LauncherView {
         let Some(row) = self.rows.get(self.selected) else {
             return;
         };
-        if sill_core::launcher::rows::enter(row) == sill_core::launcher::rows::Enter::ApplyUpdates {
+        let applies =
+            sill_core::launcher::rows::enter(row) == sill_core::launcher::rows::Enter::ApplyUpdates;
+        if applies {
             match self.updating.pressed() {
                 Press::Nothing => return,
                 Press::Store => {
@@ -1221,6 +1223,11 @@ impl LauncherView {
                         sill_core::say!("{why}");
                         let _ = view.update(cx, |view, cx| {
                             view.status = why;
+                            // The batch marked running at the press never ran, or ended
+                            // before it could say so: nothing else will let the row go.
+                            if applies {
+                                view.updating.refused();
+                            }
                             cx.notify();
                         });
                         return;

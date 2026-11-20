@@ -389,6 +389,40 @@ fn apply() {
     assert_eq!(core.store.hold_staging(Staging::Background), Ok(()), "the lock was given back");
 }
 
+/// A batch ended by a panic out of one of its updates, or dropped unfinished, lets the
+/// staging lock go and says once that nothing runs, so a row marked running at the press
+/// lets go and the next batch is not refused.
+#[test]
+fn a_batch_ended_by_a_panic_lets_the_lock_go_and_says_nothing_runs() {
+    let temp = crate::support::data_dir();
+    let core = core_in(temp.path()).core;
+    let (_listening, seen) = announced(core);
+
+    let hold = extension_updates::BatchHold::take(core).expect("the lock is free");
+    core.extension_updates.set_doing(Doing::Applying {
+        title: "odd".to_string(),
+        done: 1,
+        total: 1,
+    });
+    let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        let _held = hold;
+        panic!("an update panicked");
+    }));
+
+    assert!(ended.is_err(), "the panic went through");
+    assert_eq!(
+        seen.lock()
+            .unwrap()
+            .iter()
+            .map(|it| it.doing.clone())
+            .collect::<Vec<_>>(),
+        vec![Doing::Nothing],
+        "the end says once that nothing runs"
+    );
+    assert_eq!(core.extension_updates.read(temp.path()).doing, Doing::Nothing);
+    assert_eq!(core.store.hold_staging(Staging::Person), Ok(()), "the lock was let go");
+}
+
 /// Naming an extension that is not behind applies nothing and takes no lock.
 #[test]
 fn apply_extension_updates() {

@@ -276,6 +276,38 @@ fn the_updates_row_applies_once_shows_its_batch_and_sends_a_parked_one_to_the_st
     assert_eq!(status(&mut launcher), "");
 }
 
+/// An apply the brain refuses, or that ends before its batch can say where it stands (the
+/// core stopping, a panic), leaves the row a row again: not running, so no frame is asked for
+/// its sweep, and a second Enter applies again.
+#[gpui::test]
+fn a_refused_apply_lets_the_updates_row_go(cx: &mut TestAppContext) {
+    let brain = std::sync::Arc::new(FakeBrain::new());
+    let mut behind = row("extensions-behind", "2 extensions", "", "Updates");
+    behind.update = true;
+    brain.set_rows(vec![behind]);
+    brain.set_opened(Err("Sill is stopping".to_string()));
+    let mut launcher = open_over(cx, brain);
+    launcher.pressed("enter");
+    let row = launcher
+        .view
+        .read_with(launcher.cx, |view, _| view.updating().clone());
+    assert!(
+        !row.running,
+        "a refused apply left the row running, its sweep asking for frames"
+    );
+    assert_eq!(status(&mut launcher), "Sill is stopping");
+    launcher.pressed("enter");
+    assert_eq!(
+        launcher
+            .calls()
+            .iter()
+            .filter(|call| matches!(call, BrainCall::Open(..)))
+            .count(),
+        2,
+        "the row refused a second Enter"
+    );
+}
+
 /// The footer's three tracks with nothing pinned, v0.4.8's default: the middle cell drawn
 /// empty at the window's centre, and the status line's side and the keys' side each half of
 /// what it leaves, so a status line longer than its half gives way there.
