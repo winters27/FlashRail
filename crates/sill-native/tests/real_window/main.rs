@@ -257,13 +257,16 @@ fn main() {
     }
     // What a killed run left loaded, unloaded; `native-real` runs this before and after the
     // suite.
-    // The crash-dump key a killed run left set is removed the same way.
+    // The crash-dump key a killed run left set is removed the same way, by `native-real`'s own
+    // restore only: the layout case starts this mode inside a run, whose key must stay set.
     if args.iter().any(|a| a == "--layouts-restore") {
         for (layout, unloaded) in layouts::restore() {
             println!("layouts-restore: {layout:#x} {unloaded:?}");
         }
-        for key in hold::disarm_dumps() {
-            println!("layouts-restore: removed the crash-dump key {key}");
+        if std::env::var("SILL_REAL_WINDOW").as_deref() != Ok("1") {
+            for key in hold::disarm_dumps() {
+                println!("layouts-restore: removed the crash-dump key {key}");
+            }
         }
         return;
     }
