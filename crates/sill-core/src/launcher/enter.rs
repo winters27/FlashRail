@@ -125,7 +125,8 @@ pub async fn open(core: &'static Core, row: Row, query: String) -> Result<Opened
         }
         Enter::ApplyUpdates => {
             crate::commands::extension_updates::apply_extension_updates(core, None).await?;
-            Ok(Opened::said("Updating extensions", Follow::Nothing))
+            // The row says how the batch goes, from its events: nothing on the status line.
+            Ok(Opened::said(String::new(), Follow::Nothing))
         }
         Enter::SetUpFileSearch => {
             let message = crate::commands::search::start_file_search(core).await?;

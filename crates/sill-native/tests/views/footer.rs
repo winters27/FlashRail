@@ -167,3 +167,77 @@ fn the_update_pill_gives_way_to_the_status_line_and_its_press_failing_says_why(
     });
     assert_eq!(shown(&mut launcher), None, "nothing newer, nothing said");
 }
+
+/// The extension-updates row: Enter applies and the row shows the batch's line, Enter again
+/// while it runs does nothing, the store's install fills its bar, and once every one left asks
+/// for more an Enter is refused by name for the store, which is not drawn natively yet.
+#[gpui::test]
+fn the_updates_row_applies_once_shows_its_batch_and_sends_a_parked_one_to_the_store(
+    cx: &mut TestAppContext,
+) {
+    use sill_core::extension_install::Progress;
+    use sill_core::store::updates::{Doing, Standing};
+    let brain = std::sync::Arc::new(FakeBrain::new());
+    let mut behind = row("extensions-behind", "2 extensions", "", "Updates");
+    behind.update = true;
+    brain.set_rows(vec![behind]);
+    let mut launcher = open_over(cx, brain);
+    let opens = |launcher: &Launcher| {
+        launcher
+            .calls()
+            .iter()
+            .filter(|call| matches!(call, BrainCall::Open(..)))
+            .count()
+    };
+    launcher.pressed("enter");
+    assert_eq!(opens(&launcher), 1, "Enter applies the updates");
+    let view = launcher.view.clone();
+    let running = |launcher: &mut Launcher| {
+        launcher
+            .view
+            .read_with(launcher.cx, |view, _| view.updating().clone())
+    };
+    assert!(
+        running(&mut launcher).running,
+        "the row runs before any event says so"
+    );
+    launcher.pressed("enter");
+    assert_eq!(
+        opens(&launcher),
+        1,
+        "a second Enter while it runs applied again"
+    );
+    launcher.cx.update(|_, cx| {
+        view.update(cx, |view, cx| {
+            view.extension_updates(
+                &Standing {
+                    doing: Doing::Applying {
+                        title: "Git".into(),
+                        done: 0,
+                        total: 2,
+                    },
+                    ..Standing::default()
+                },
+                cx,
+            );
+            view.store_progress(&Progress::Fetching { done: 1, total: 2 }, cx);
+        })
+    });
+    let now = running(&mut launcher);
+    assert_eq!(now.under(), "Fetching 1 of 2 files");
+    assert_eq!(now.far, Some(0.17));
+    launcher.cx.update(|_, cx| {
+        view.update(cx, |view, cx| {
+            view.extension_updates(
+                &Standing {
+                    asking: vec!["Git".into()],
+                    ..Standing::default()
+                },
+                cx,
+            )
+        })
+    });
+    launcher.pressed("enter");
+    assert_eq!(opens(&launcher), 1, "a parked batch was applied again");
+    assert_eq!(status(&mut launcher), "The store is not drawn natively yet");
+}

@@ -290,6 +290,12 @@ fn follow(events: Arc<ui::events::Events>, cx: &mut App) {
                         if let Some(settings) = changes.system_settings {
                             view.set_reduce_motion(settings.reduce_motion);
                         }
+                        if let Some(standing) = &changes.extension_updates {
+                            view.extension_updates(standing, cx);
+                        }
+                        if let Some(progress) = &changes.store_install {
+                            view.store_progress(progress, cx);
+                        }
                     });
                 });
             }

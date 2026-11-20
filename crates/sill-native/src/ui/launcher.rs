@@ -31,6 +31,7 @@ use crate::ui::brain::{Brain, KeyPrefs};
 use crate::ui::guard::{guard, polled};
 use crate::ui::icons::{Held, Icons};
 use crate::ui::motion::{Pop, Scaled};
+use sill_core::launcher::updates::{Press, Updating};
 
 /// The search row's height, in logical pixels.
 pub const SEARCH_HEIGHT: f32 = 60.0;
@@ -89,6 +90,10 @@ pub const CAP_GAP: f32 = 8.0;
 /// The update row's dot, and its gap from the label.
 pub const DOT: f32 = 7.0;
 pub const DOT_GAP: f32 = 8.0;
+/// The update row's bar while a batch runs (8rem by 2px), and its gap under the line.
+pub const UPDATE_BAR_WIDTH: f32 = 128.0;
+pub const UPDATE_BAR_HEIGHT: f32 = 2.0;
+pub const UPDATE_BAR_GAP: f32 = 3.0;
 /// The scrollbar: its track's width, and the thumb inside it.
 pub const SCROLLBAR: f32 = 10.0;
 pub const THUMB: f32 = 6.0;
@@ -307,6 +312,10 @@ pub struct LauncherView {
     /// How far shown each was in the last frame drawn.
     menu_last: Option<f32>,
     panel_last: Option<f32>,
+    /// The extension-updates row's batch: running, its line and bar, or what it left; and
+    /// when it began running, for the bar's sweep.
+    updating: Updating,
+    updating_since: Option<std::time::Instant>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -379,6 +388,8 @@ impl LauncherView {
             panel_pop: Pop::default(),
             menu_last: None,
             panel_last: None,
+            updating: Updating::default(),
+            updating_since: None,
             _subscriptions: vec![changed],
         };
         view.read_keys(cx);
@@ -476,6 +487,35 @@ impl LauncherView {
     pub fn set_update(&mut self, progress: &sill_core::update::Progress, cx: &mut Context<Self>) {
         self.update = footer::update_pill(progress);
         cx.notify();
+    }
+
+    /// Where the extension updates stand: the row's batch running, or what it left; an empty
+    /// field shows the root list again, as the count of what is behind may have moved.
+    pub fn extension_updates(
+        &mut self,
+        standing: &sill_core::store::updates::Standing,
+        cx: &mut Context<Self>,
+    ) {
+        self.updating.standing(standing);
+        if self.query(cx).is_empty() {
+            self.search(cx);
+        }
+        cx.notify();
+    }
+
+    /// The store's install said how far it is.
+    pub fn store_progress(
+        &mut self,
+        progress: &sill_core::extension_install::Progress,
+        cx: &mut Context<Self>,
+    ) {
+        self.updating.install(progress);
+        cx.notify();
+    }
+
+    /// The extension-updates row's batch.
+    pub fn updating(&self) -> &Updating {
+        &self.updating
     }
 
     /// Windows asked for less motion, or stopped asking.
@@ -928,6 +968,18 @@ impl LauncherView {
         let Some(row) = self.rows.get(self.selected) else {
             return;
         };
+        if sill_core::launcher::rows::enter(row) == sill_core::launcher::rows::Enter::ApplyUpdates {
+            match self.updating.pressed() {
+                Press::Nothing => return,
+                Press::Store => {
+                    // The store is a view the native launcher does not draw yet.
+                    self.status = sill_core::launcher::enter::not_drawn("The store");
+                    cx.notify();
+                    return;
+                }
+                Press::Apply => cx.notify(),
+            }
+        }
         if sill_core::launcher::rows::enter(row) == sill_core::launcher::rows::Enter::Launch {
             self.status = footer::opening(&row.title);
             cx.notify();
@@ -1622,12 +1674,56 @@ impl LauncherView {
     }
 
     /// The row at `index`.
+    /// The extension-updates batch's bar, 128 by 2 px: filled as far as the install has got,
+    /// or, while it cannot say, a 40 % piece sweeping across every 1.4 s (still with less
+    /// motion).
+    fn update_bar(&self, cx: &mut Context<Self>) -> gpui_kit::Div {
+        let colours = self.colours;
+        let piece = match self.updating.far {
+            Some(far) => div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .h_full()
+                .w(px(UPDATE_BAR_WIDTH * far.clamp(0.0, 1.0)))
+                .bg(colours.accent),
+            None => {
+                let width = UPDATE_BAR_WIDTH * 0.4;
+                let left = if self.reduce_motion {
+                    0.0
+                } else {
+                    let now = cx.background_executor().now();
+                    let since = now.duration_since(self.updating_since.unwrap_or(now));
+                    let p = (since.as_millis() % 1_400) as f32 / 1_400.0;
+                    width * (-1.0 + 3.5 * p)
+                };
+                div()
+                    .absolute()
+                    .top_0()
+                    .left(px(left))
+                    .h_full()
+                    .w(px(width))
+                    .bg(colours.accent)
+            }
+        };
+        div()
+            .relative()
+            .mt(px(UPDATE_BAR_GAP))
+            .w(px(UPDATE_BAR_WIDTH))
+            .h(px(UPDATE_BAR_HEIGHT))
+            .overflow_hidden()
+            .rounded_full()
+            .bg(colours.chip)
+            .child(piece)
+    }
+
     fn row_element(&mut self, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let colours = self.colours;
         let selected = index == self.selected;
         let numeric = self.keys.numeric && index < 9;
         let icon = self.icon_slot(index, cx);
         let row = &self.rows[index];
+        let stacked = row.update && self.updating.stacked();
         let title = div()
             .flex_shrink(1.)
             .min_w_0()
@@ -1715,7 +1811,36 @@ impl LauncherView {
                 }),
             )
             .child(icon)
-            .child(
+            .child(if stacked {
+                // A batch running or just ended: the source moves under the title, where the
+                // batch's line goes, with the bar under it while it runs.
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .flex()
+                            .items_baseline()
+                            .gap(px(TITLE_GAP))
+                            .overflow_hidden()
+                            .child(title)
+                            .children(alias),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_size(px(META_SIZE))
+                            .text_color(colours.meta)
+                            .child(self.updating.under().to_string()),
+                    )
+                    .children(self.updating.running.then(|| self.update_bar(cx)))
+            } else {
                 div()
                     .flex_1()
                     .min_w_0()
@@ -1725,8 +1850,8 @@ impl LauncherView {
                     .overflow_hidden()
                     .child(title)
                     .children(alias)
-                    .children(source),
-            )
+                    .children(source)
+            })
             .child(
                 div()
                     .flex_none()
@@ -1869,6 +1994,20 @@ impl LauncherView {
             .step(self.panel.as_ref(), now, self.reduce_motion);
         if menu_drawn.as_ref().is_some_and(|d| d.moving)
             || panel_drawn.as_ref().is_some_and(|d| d.moving)
+        {
+            window.request_animation_frame();
+        }
+        // The update row's sweep moves while a batch runs that cannot say how far it is.
+        if !self.updating.running {
+            self.updating_since = None;
+        } else if self.updating_since.is_none() {
+            self.updating_since = Some(now);
+        }
+        // Only while it is in front: a hidden launcher asks for no frames.
+        if self.updating.running
+            && self.updating.far.is_none()
+            && !self.reduce_motion
+            && window.is_window_active()
         {
             window.request_animation_frame();
         }
