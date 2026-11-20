@@ -7,12 +7,24 @@ use sill_native::ui::brain::{BrainCall, FakeBrain};
 
 use crate::{open_over, row, Launcher};
 
+/// Put away, then summoned as the drain summons: the view's summon once before the window is
+/// shown and once more after it takes the keyboard, both called here as `summoned`, the worst a
+/// caller can do.
 fn summoned_again(launcher: &mut Launcher) {
     let view = launcher.view.clone();
-    launcher
-        .cx
-        .update(|window, cx| view.update(cx, |view, cx| view.summoned(window, cx)));
+    launcher.cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.put_away(window, cx);
+            view.summoned(window, cx);
+            view.summoned(window, cx);
+        })
+    });
     launcher.cx.run_until_parked();
+}
+
+/// How many times the brain saw `call`.
+fn count(brain: &FakeBrain, call: &BrainCall) -> usize {
+    brain.calls().iter().filter(|seen| *seen == call).count()
 }
 
 fn status(launcher: &mut Launcher) -> String {
@@ -52,14 +64,28 @@ fn a_restarts_notice_is_on_the_status_line_at_the_next_summon_once(cx: &mut Test
     let mut launcher = open_over(cx, brain.clone());
     assert_eq!(status(&mut launcher), "");
     brain.set_notice("Sill stopped unexpectedly and was started again (code=0x4c).");
+    let asked = |brain: &FakeBrain| {
+        [
+            BrainCall::Notice,
+            BrainCall::History,
+            BrainCall::FileSearchGap,
+        ]
+        .map(|call| count(brain, &call))
+    };
+    let before = asked(&brain);
     summoned_again(&mut launcher);
     assert_eq!(
         status(&mut launcher),
-        "Sill stopped unexpectedly and was started again (code=0x4c)."
+        "Sill stopped unexpectedly and was started again (code=0x4c).",
+        "the summon that shows the notice wiped it"
+    );
+    assert_eq!(
+        asked(&brain),
+        before.map(|n| n + 1),
+        "the notice, the history and the file-search gap are each asked once per summon"
     );
     summoned_again(&mut launcher);
     assert_eq!(status(&mut launcher), "", "the notice is shown once");
-    assert!(brain.calls().contains(&BrainCall::Notice));
 }
 
 #[gpui::test]

@@ -370,9 +370,13 @@ fn restyle(presenter: &Presenter, cx: &mut AsyncApp) {
 
 /// Gives the launcher the keyboard and its field the focus, its text selected.
 fn refocus(presenter: &Presenter, cx: &mut AsyncApp) -> bool {
-    with_view(presenter, cx, |view, window, cx| view.summoned(window, cx));
+    with_view(presenter, cx, |view, window, cx| {
+        view.take_keyboard(window, cx)
+    });
     let took = sill_core::summon::force_foreground(hwnd(presenter.hwnd));
-    with_view(presenter, cx, |view, window, cx| view.summoned(window, cx));
+    with_view(presenter, cx, |view, window, cx| {
+        view.take_keyboard(window, cx)
+    });
     took
 }
 
@@ -451,7 +455,7 @@ impl Ops for Effects<'_> {
         let brain = presenter.brain.clone();
         let raw = presenter.hwnd;
         with_view(presenter, self.cx, move |view, window, cx| {
-            view.summoned(window, cx);
+            view.take_keyboard(window, cx);
             let entity = cx.entity();
             await_paint(window, entity, brain, raw, PAINT_WAIT_FRAMES);
         });

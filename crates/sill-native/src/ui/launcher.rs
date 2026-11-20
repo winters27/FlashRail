@@ -709,11 +709,19 @@ impl LauncherView {
         self.field.read(cx).focus_handle(cx)
     }
 
-    /// What a summon does to the view before the window is shown: the field
-    /// focused, and its text selected so the next key replaces it, unless
-    /// `hotkey.selectQueryOnSummon` is off.
+    /// What a summon does to the view before the window is shown. The first call since the
+    /// window was put away begins the summon; every call gives the field the keyboard, so a
+    /// summon may make it again once the window is in front.
     pub fn summoned(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let select = !self.keys.keep_query_unselected;
+        if !self.up {
+            self.summon_begins(cx);
+        }
+        self.take_keyboard(window, cx);
+    }
+
+    /// What one summon asks of the brain and resets, once: the brain withdraws a restart's
+    /// notice as it answers, so asking twice would wipe it.
+    fn summon_begins(&mut self, cx: &mut Context<Self>) {
         // A launch's words are cleared on the next summon, never at a dismissal; a restart's
         // notice takes their place once.
         self.status = self.brain.notice().unwrap_or_default();
@@ -722,6 +730,13 @@ impl LauncherView {
         self.not_drawn = None;
         self.read_history(cx);
         self.ask_file_search_gap(cx);
+        cx.notify();
+    }
+
+    /// The field focused, and its text selected so the next key replaces it, unless
+    /// `hotkey.selectQueryOnSummon` is off.
+    pub fn take_keyboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let select = !self.keys.keep_query_unselected;
         self.field.update(cx, |field, cx| {
             field.focus(window, cx);
             if select {
