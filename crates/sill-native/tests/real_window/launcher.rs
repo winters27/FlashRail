@@ -2161,6 +2161,25 @@ fn contrast(a: [u8; 3], b: [u8; 3]) -> f64 {
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
+/// Whether Windows shows shadows under windows (`SPI_GETDROPSHADOW`).
+fn drop_shadows() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SystemParametersInfoW, SPI_GETDROPSHADOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    };
+    let mut on = windows::core::BOOL(0);
+    // SAFETY: reads a BOOL into a local of that size.
+    unsafe {
+        SystemParametersInfoW(
+            SPI_GETDROPSHADOW,
+            0,
+            Some(&mut on as *mut _ as *mut core::ffi::c_void),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    }
+    .expect("the shadow setting");
+    on.as_bool()
+}
+
 /// The field's prompt in `picture`, taken of the launcher window `raw`'s rectangle: the
 /// contrast of its strongest ink, where the prompt is drawn, against the ground the field's
 /// empty end shows, with the ink and the ground.
@@ -2230,7 +2249,30 @@ async fn shots(test: &Case, cx: &mut AsyncApp, theme: &str) {
             "the launcher is not up in front of the {behind} window"
         );
         let picture = crate::shot::capture(rect);
+        // Windows' own shadow follows "Show shadows under windows": over the white window, the
+        // band just under the launcher's lower edge is darkened only while that is on.
+        let under = white.then(|| {
+            let (left, top, width, height) = rect;
+            let band = crate::shot::capture((left + width / 4, top + height + 2, width / 2, 8));
+            (0..width / 2)
+                .flat_map(|x| (0..8).map(move |y| (x, y)))
+                .map(|(x, y)| band.at(x, y).iter().take(3).copied().min().unwrap_or(255))
+                .min()
+                .unwrap_or(255)
+        });
         crate::shot::remove(backdrop);
+        if let Some(darkest) = under {
+            let on = drop_shadows();
+            println!(
+                "shadow: {theme}: shadows under windows {on}, darkest under the launcher {darkest}"
+            );
+            assert_eq!(
+                darkest < 245,
+                on,
+                "the launcher's shadow does not follow the setting: shadows under windows {on}, \
+                 the band under it darkest at {darkest} over white"
+            );
+        }
         if let Some(dir) = &dir {
             crate::shot::write(
                 &picture,
