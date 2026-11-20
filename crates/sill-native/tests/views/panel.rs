@@ -301,6 +301,39 @@ fn a_closing_menu_takes_no_press(cx: &mut TestAppContext) {
     );
 }
 
+/// An action panel on its way out takes no press either: Escape, then a press where its first
+/// action is drawn within its 100 ms, runs nothing.
+#[gpui::test]
+fn a_closing_panel_takes_no_press(cx: &mut TestAppContext) {
+    let mut launcher = open_over(cx, brain());
+    launcher.pressed("ctrl-k");
+    drawn_after(&mut launcher, 200);
+    let first = launcher
+        .cx
+        .debug_bounds("action-panel-entry-0")
+        .expect("the panel's first action is not drawn");
+    launcher.pressed("escape");
+    drawn_after(&mut launcher, 0);
+    drawn_after(&mut launcher, 40);
+    assert!(
+        launcher
+            .view
+            .read_with(launcher.cx, |view, _| view.popovers_drawn().1.is_some()),
+        "the panel is not drawn while it goes"
+    );
+    launcher
+        .cx
+        .simulate_click(first.center(), gpui::Modifiers::none());
+    launcher.cx.run_until_parked();
+    assert!(
+        !launcher
+            .calls()
+            .iter()
+            .any(|call| matches!(call, BrainCall::RunAction(..) | BrainCall::Open(..))),
+        "a press on the closing panel ran its action"
+    );
+}
+
 /// With less motion asked for, a popover is there at once and gone at once.
 #[gpui::test]
 fn with_less_motion_a_popover_comes_and_goes_at_once(cx: &mut TestAppContext) {

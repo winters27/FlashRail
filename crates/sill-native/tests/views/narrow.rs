@@ -52,7 +52,9 @@ fn long_words() -> FakeBrain {
 }
 
 #[gpui::test]
-fn a_launcher_narrower_than_its_own_width_keeps_everything_inside_it(cx: &mut TestAppContext) {
+fn a_launcher_narrower_than_its_own_width_keeps_its_footer_and_popovers_inside_it(
+    cx: &mut TestAppContext,
+) {
     let mut launcher = open_over(cx, std::sync::Arc::new(long_words()));
     // A 1080-pixel screen at 300 %.
     launcher
@@ -68,6 +70,16 @@ fn a_launcher_narrower_than_its_own_width_keeps_everything_inside_it(cx: &mut Te
             "{name} ends at {right}, past the window's {width}"
         );
     }
+    let (side_ends, _) = right_edge(&mut launcher, "footer-side");
+    let keys = launcher
+        .cx
+        .debug_bounds("footer-keys")
+        .expect("the footer's keys are not drawn");
+    assert!(
+        side_ends <= f32::from(keys.origin.x) + 0.5,
+        "the status side ends at {side_ends}, over the keys from {}",
+        f32::from(keys.origin.x)
+    );
     let view = launcher.view.clone();
     launcher
         .cx

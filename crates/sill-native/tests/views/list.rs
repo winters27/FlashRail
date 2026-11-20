@@ -162,22 +162,35 @@ fn a_file_icon_is_asked_for_once_and_kept(cx: &mut TestAppContext) {
     assert_eq!(kept, 1);
 }
 
-/// The oldest of more than 400 file icons is let go by GPUI too: its decoded image is no longer
-/// in GPUI's asset cache once a 401st distinct icon is answered.
+/// The oldest of more than 400 file icons is let go by GPUI too: once a 401st distinct icon is
+/// answered, its decoded image is no longer in GPUI's asset cache and its texture no longer in
+/// the window's atlas. Every icon is a real PNG, so the drawn one decodes and has a texture.
 #[gpui::test]
-fn a_forgotten_file_icon_leaves_gpuis_image_cache(cx: &mut TestAppContext) {
+fn a_forgotten_file_icon_leaves_gpuis_image_cache_and_texture_atlas(cx: &mut TestAppContext) {
     use sill_native::ui::icons::{Held, KEPT};
     let mut file = row("app", "Notepad", "", "Application");
     file.icon = Icon::File {
         path: "C:\\notepad.exe".into(),
         letter: "N".into(),
     };
+    // Real PNGs, each its own bytes: Sill's mark inked in a colour of its own.
+    let png = |n: u32| {
+        sill_core::launcher::marks::inked_mark(
+            include_bytes!("../../../../static/sill.png"),
+            [n as u8, (n >> 8) as u8, 7],
+            0.85,
+        )
+        .expect("a PNG")
+    };
     let brain = std::sync::Arc::new(sill_native::ui::brain::FakeBrain::new());
     brain.set_rows(vec![file]);
-    brain.set_icon("C:\\notepad.exe", Ok(Some(b"the first icon".to_vec())));
+    brain.set_icon("C:\\notepad.exe", Ok(Some(png(100_000))));
     let mut launcher = crate::open_over(cx, brain);
-    launcher.view.update(launcher.cx, |_, cx| cx.notify());
-    launcher.cx.run_until_parked();
+    for _ in 0..3 {
+        launcher.view.update(launcher.cx, |_, cx| cx.notify());
+        launcher.cx.run_until_parked();
+        launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
     let first = launcher
         .view
         .read_with(launcher.cx, |view, _| view.icons().held("C:\\notepad.exe"));
@@ -188,18 +201,81 @@ fn a_forgotten_file_icon_leaves_gpuis_image_cache(cx: &mut TestAppContext) {
         launcher.cx.update(|_, cx| first.is_asset_cached(cx)),
         "the drawn icon is not in GPUI's cache"
     );
+    let drawn = launcher
+        .cx
+        .update(|window, cx| first.clone().get_render_image(window, cx))
+        .expect("the drawn icon decoded");
+    assert!(
+        launcher
+            .cx
+            .update(|window, _| window.has_image_atlas_entry(&drawn)),
+        "the drawn icon is not in the window's texture atlas"
+    );
     let view = launcher.view.clone();
     launcher.cx.update(|window, cx| {
         view.update(cx, |view, cx| {
-            for n in 0..KEPT {
+            for n in 0..KEPT as u32 {
                 let path = format!("C:\\icon{n}.exe");
-                let bytes = format!("icon {n}").into_bytes();
-                view.icon_answered(path, Ok(Some(bytes)), window, cx);
+                view.icon_answered(path, Ok(Some(png(n))), window, cx);
             }
         })
     });
+    launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
     assert!(
         !launcher.cx.update(|_, cx| first.is_asset_cached(cx)),
         "the forgotten icon is still in GPUI's cache"
+    );
+    assert!(
+        !launcher
+            .cx
+            .update(|window, _| window.has_image_atlas_entry(&drawn)),
+        "the forgotten icon's texture is still in the window's atlas"
+    );
+}
+
+/// A search that fails shows why in place of the list: no row of the query before it stays on
+/// screen or takes Enter or a move, and the footer offers nothing to open. The next search that
+/// answers draws its rows again.
+#[gpui::test]
+fn a_failed_search_says_why_in_place_of_the_rows_and_opens_nothing(cx: &mut TestAppContext) {
+    let brain = std::sync::Arc::new(sill_native::ui::brain::FakeBrain::new());
+    brain.set_rows(vec![row("builtin", "Clipboard History", "", "Command")]);
+    let mut launcher = crate::open_over(cx, brain.clone());
+    launcher.typed("clip");
+    assert_eq!(launcher.ids(), ["builtin:Clipboard History"]);
+    brain.set_search_failing(Some("the index of installed programs is being read again"));
+    launcher.typed("x");
+    let drawn = |launcher: &mut Launcher, named: &'static str| {
+        launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
+        launcher.cx.debug_bounds(named).is_some()
+    };
+    assert!(
+        launcher.ids().is_empty(),
+        "the rows of the query before the failure are still on screen"
+    );
+    assert!(
+        drawn(&mut launcher, "search-failed"),
+        "the failure is not drawn in place of the list"
+    );
+    assert!(
+        !drawn(&mut launcher, "footer-open"),
+        "the footer offers Open with nothing to open"
+    );
+    launcher.pressed("down");
+    launcher.pressed("enter");
+    assert!(
+        !launcher
+            .calls()
+            .iter()
+            .any(|call| matches!(call, BrainCall::Open(..))),
+        "Enter under a failed search opened a row"
+    );
+    brain.set_search_failing(None);
+    launcher.typed("y");
+    assert_eq!(launcher.ids(), ["builtin:Clipboard History"]);
+    assert!(drawn(&mut launcher, "footer-open"), "Open is offered again");
+    assert!(
+        !drawn(&mut launcher, "search-failed"),
+        "the failure outlived an answer"
     );
 }

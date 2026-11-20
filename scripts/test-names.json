@@ -4260,7 +4260,7 @@
         "launcher::elsewhere::tests::takes_anything_with_a_scheme",
         "launcher::elsewhere::tests::the_file_search_row_says_why_files_cannot_be_searched",
         "launcher::elsewhere::tests::the_offers_come_address_path_then_the_web_search_last",
-        "launcher::footer::tests::a_successful_search_clears_only_a_searchs_failure",
+        "launcher::footer::tests::a_failed_search_says_so_and_why_in_a_sentence",
         "launcher::footer::tests::every_menu_entry_has_its_drawing",
         "launcher::footer::tests::still_reading_does_not_blame_the_word_typed",
         "launcher::footer::tests::the_footer_names_ctrl_k_unless_the_map_moved_the_actions_elsewhere",
@@ -6434,6 +6434,7 @@
         "launcher::a_quit_ends_the_app_with_0",
         "launcher::a_resize_draws_its_first_frame_at_the_new_size",
         "launcher::a_restart_ends_the_app_with_75",
+        "launcher::a_screen_narrower_than_the_launcher_holds_it_whole",
         "launcher::a_summon_keeps_the_query_unselected_when_asked",
         "launcher::a_thousand_dismissals_each_run_once",
         "launcher::a_window_gpui_removed_is_made_again",
@@ -6481,14 +6482,16 @@
         "ime::the_enter_that_commits_a_composition_opens_nothing_whichever_comes_first",
         "ime::the_escape_that_drops_a_composition_leaves_the_launcher_up",
         "journey::typing_searches_the_arrows_move_and_enter_opens_with_what_was_typed",
+        "list::a_failed_search_says_why_in_place_of_the_rows_and_opens_nothing",
         "list::a_file_icon_is_asked_for_once_and_kept",
-        "list::a_forgotten_file_icon_leaves_gpuis_image_cache",
+        "list::a_forgotten_file_icon_leaves_gpuis_image_cache_and_texture_atlas",
         "list::a_move_pressed_before_a_query_set_in_code_is_answered_moves_the_new_rows",
         "list::page_down_scrolls_the_selection_just_into_view",
         "list::the_list_is_drawn_under_headings_and_the_section_keys_step_through_them",
-        "narrow::a_launcher_narrower_than_its_own_width_keeps_everything_inside_it",
+        "narrow::a_launcher_narrower_than_its_own_width_keeps_its_footer_and_popovers_inside_it",
         "not_drawn::a_view_enter_cannot_open_is_named_in_place_of_the_list_until_the_next_key",
         "panel::a_closing_menu_takes_no_press",
+        "panel::a_closing_panel_takes_no_press",
         "panel::a_popover_open_at_a_dismissal_is_not_drawn_at_the_next_summon",
         "panel::a_popover_reversed_part_way_carries_on_from_where_it_was",
         "panel::a_switch_reads_where_it_is_after_an_action_without_a_search",
@@ -6759,6 +6762,21 @@
       "binary": "sill-core/lib/sill_core",
       "name": "launcher::keys::tests::a_key_belongs_to_the_ime_while_marked_or_when_its_press_ended_the_composition",
       "reason": "the IME key test is named for the message-loop step it now reads, not the clock"
+    },
+    {
+      "binary": "sill-core/lib/sill_core",
+      "name": "launcher::footer::tests::a_successful_search_clears_only_a_searchs_failure",
+      "reason": "renamed for what they check: the narrow case, the icon release case, and the failed-search footer case"
+    },
+    {
+      "binary": "sill-native/test/views",
+      "name": "list::a_forgotten_file_icon_leaves_gpuis_image_cache",
+      "reason": "renamed for what they check: the narrow case, the icon release case, and the failed-search footer case"
+    },
+    {
+      "binary": "sill-native/test/views",
+      "name": "narrow::a_launcher_narrower_than_its_own_width_keeps_everything_inside_it",
+      "reason": "renamed for what they check: the narrow case, the icon release case, and the failed-search footer case"
     }
   ]
 }

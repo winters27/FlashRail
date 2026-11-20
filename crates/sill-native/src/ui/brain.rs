@@ -586,6 +586,7 @@ pub struct FakeBrain {
     summon_on: Mutex<SummonOn>,
     appearance: Mutex<Appearance>,
     rows: Mutex<Vec<Row>>,
+    failing: Mutex<Option<String>>,
     found: Mutex<Result<Vec<Row>, String>>,
     offered: Mutex<Vec<Row>>,
     gap: Mutex<Option<Row>>,
@@ -610,6 +611,7 @@ impl Default for FakeBrain {
             summon_on: Mutex::new(SummonOn::Primary),
             appearance: Mutex::new(Appearance::default()),
             rows: Mutex::new(Vec::new()),
+            failing: Mutex::new(None),
             found: Mutex::new(Ok(Vec::new())),
             offered: Mutex::new(Vec::new()),
             gap: Mutex::new(None),
@@ -651,6 +653,11 @@ impl FakeBrain {
     /// The rows every search answers.
     pub fn set_rows(&self, rows: Vec<Row>) {
         *self.rows.lock().unwrap_or_else(|p| p.into_inner()) = rows;
+    }
+
+    /// Every search fails for `why` from now on, or answers its rows again for `None`.
+    pub fn set_search_failing(&self, why: Option<&str>) {
+        *self.failing.lock().unwrap_or_else(|p| p.into_inner()) = why.map(str::to_string);
     }
 
     /// What every search outside the index answers, the offers every query gets, and the row
@@ -802,6 +809,14 @@ impl Brain for FakeBrain {
 
     fn search(&self, query: String) -> Answer<Result<Vec<Row>, String>> {
         self.record(BrainCall::Search(query));
+        if let Some(why) = self
+            .failing
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+        {
+            return Box::pin(std::future::ready(Err(why)));
+        }
         let rows = self.rows.lock().unwrap_or_else(|p| p.into_inner()).clone();
         Box::pin(std::future::ready(Ok(rows)))
     }

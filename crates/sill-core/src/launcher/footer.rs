@@ -1,8 +1,8 @@
 //! The launcher's footer: the status line's words, the Sill menu, and the keys the footer names.
 //!
 //! The status line is one line of words at the footer's left: what the last thing the person
-//! did came to, or why it did not. A summon clears it; a search that succeeds clears a search's
-//! failure and nothing else. The footer names the two keys somebody reaches for, Enter and the
+//! did came to, or why it did not. A summon clears it. A search that fails says so in place of
+//! the list, not here. The footer names the two keys somebody reaches for, Enter and the
 //! one that opens the actions, in the glyphs v0.4.8 drew them in.
 
 use std::collections::BTreeMap;
@@ -15,10 +15,24 @@ pub fn switches_failed(status: &str, why: &str) -> String {
     format!("{status}, but the row may be out of date: {why}")
 }
 
-/// What the status line says while a search's failure stands.
-pub fn search_failed(why: &str) -> String {
-    format!("search failed: {why}")
+/// What the list says in place of its rows when the search for what was typed failed: the
+/// headline, and why as a sentence of its own. No row of an earlier query is drawn under it.
+pub fn search_failed(why: &str) -> (String, String) {
+    let why = why.trim().trim_end_matches('.');
+    let mut hint: String = why.chars().take(1).flat_map(char::to_uppercase).collect();
+    hint.push_str(
+        why.get(why.chars().next().map_or(0, char::len_utf8)..)
+            .unwrap_or(""),
+    );
+    if !hint.is_empty() {
+        hint.push('.');
+    }
+    ("Search failed".to_string(), hint)
 }
+
+/// Phosphor's regular `warning` (`@phosphor-icons/core`), on a 256-unit box: the glyph drawn in
+/// the danger ink beside a failed search's headline.
+pub const SEARCH_FAILED_GLYPH: &str = "M236.8,188.09,149.35,36.22h0a24.76,24.76,0,0,0-42.7,0L19.2,188.09a23.51,23.51,0,0,0,0,23.72A24.35,24.35,0,0,0,40.55,224h174.9a24.35,24.35,0,0,0,21.33-12.19A23.51,23.51,0,0,0,236.8,188.09ZM222.93,203.8a8.5,8.5,0,0,1-7.48,4.2H40.55a8.5,8.5,0,0,1-7.48-4.2,7.59,7.59,0,0,1,0-7.72L120.52,44.21a8.75,8.75,0,0,1,15,0l87.45,151.87A7.59,7.59,0,0,1,222.93,203.8ZM120,144V104a8,8,0,0,1,16,0v40a8,8,0,0,1-16,0Zm20,36a12,12,0,1,1-12-12A12,12,0,0,1,140,180Z";
 
 /// What pressing the update pill does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,16 +86,6 @@ pub fn update_failed(press: UpdatePress, why: &str) -> String {
 /// What the status line says when the search outside the index failed.
 pub fn file_search_failed(why: &str) -> String {
     format!("file search failed: {why}")
-}
-
-/// What the status line says after a search succeeded: a search's failure is over, anything
-/// else stays.
-pub fn after_search(status: &str) -> String {
-    if status.starts_with("search failed: ") {
-        String::new()
-    } else {
-        status.to_string()
-    }
 }
 
 /// What the status line says while a launch is under way.
@@ -349,9 +353,19 @@ mod tests {
     }
 
     #[test]
-    fn a_successful_search_clears_only_a_searchs_failure() {
-        assert_eq!(after_search(&search_failed("boom")), "");
-        assert_eq!(after_search("Ran Notepad"), "Ran Notepad");
+    fn a_failed_search_says_so_and_why_in_a_sentence() {
+        assert_eq!(
+            search_failed("the index is being read again"),
+            (
+                "Search failed".to_string(),
+                "The index is being read again.".to_string()
+            )
+        );
+        assert_eq!(
+            search_failed("Done."),
+            ("Search failed".into(), "Done.".into())
+        );
+        assert_eq!(search_failed(" "), ("Search failed".into(), String::new()));
         assert_eq!(could_not_open("gone"), "could not open: gone");
         assert_eq!(opening("Notepad"), "opening Notepad");
     }

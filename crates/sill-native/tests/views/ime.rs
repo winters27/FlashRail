@@ -196,7 +196,7 @@ fn nothing_composed_before_a_dismissal_takes_a_key_of_the_next_summon(cx: &mut T
     let mut launcher = seven_zip(cx);
     let steps = Steps::on(&mut launcher);
     let view = launcher.view.clone();
-    let mut away_and_back = |launcher: &mut Launcher| {
+    let away_and_back = |launcher: &mut Launcher| {
         launcher
             .cx
             .update(|window, cx| view.update(cx, |view, cx| view.put_away(window, cx)));

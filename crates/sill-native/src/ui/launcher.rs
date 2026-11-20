@@ -166,6 +166,8 @@ fn mark_for(light: bool) -> Arc<gpui_kit::Image> {
 }
 /// The words when nothing was found.
 pub const EMPTY_HEADLINE_SIZE: f32 = 13.0;
+/// The room between a failed search's warning glyph and its headline.
+pub const EMPTY_GLYPH_GAP: f32 = 6.0;
 pub const EMPTY_GAP: f32 = 8.0;
 pub const EMPTY_PADDING_Y: f32 = 24.0;
 
@@ -300,6 +302,9 @@ pub struct LauncherView {
     icons: Icons,
     /// The status line's words: what the last thing done came to, or why it did not.
     status: String,
+    /// Why the search for the query showing failed: drawn in place of the list, which holds
+    /// no row then, until a search answers.
+    search_failed: Option<String>,
     /// A view Enter reached that the launcher does not draw natively yet, named: drawn in place
     /// of the list until the next key, press, query, summon or hide, the rows kept under it.
     not_drawn: Option<String>,
@@ -424,6 +429,7 @@ impl LauncherView {
             pointer_selected: false,
             icons: Icons::default(),
             status: String::new(),
+            search_failed: None,
             not_drawn: None,
             menu: None,
             building: false,
@@ -1043,15 +1049,17 @@ impl LauncherView {
             Ok(rows) => rows,
             Err(why) => {
                 sill_core::say!("the search failed: {why}");
-                self.status = footer::search_failed(&why);
+                // No row of an earlier query stays on screen or takes a key under this one:
+                // the failure is drawn in place of the list, so Enter and the moves held for
+                // this answer have nothing to land on.
                 self.open_when_shown = None;
-                // The rows there were stay, so the moves are made on them.
-                self.make_held_moves(cx);
+                self.moves_when_shown.clear();
+                self.show(Vec::new(), query, cx);
+                self.search_failed = Some(why);
                 cx.notify();
                 return;
             }
         };
-        self.status = footer::after_search(&self.status);
         let wanted = elsewhere::wanted(&query);
         let mut rows = rows;
         // In the same paint as the commands, where files would have been.
@@ -1172,6 +1180,7 @@ impl LauncherView {
     /// `rows` on screen as the answer to `query`: the selection kept on the same row while the
     /// query is the same, else the first.
     fn show(&mut self, rows: Vec<Row>, query: String, cx: &mut Context<Self>) {
+        self.search_failed = None;
         let same_query = query == self.showing;
         let held = self.rows.get(self.selected).map(|row| row.id.as_str());
         self.selected = selection_after(held, self.selected, &rows, same_query);
@@ -2228,17 +2237,22 @@ impl LauncherView {
         let colours = self.colours;
         let nothing = self.rows.is_empty() && self.answering.is_none();
         // A view Enter could not open is named in place of the list, in the empty list's style.
-        let pane = match &self.not_drawn {
-            Some(headline) => Some((
+        let pane = match (&self.not_drawn, &self.search_failed) {
+            (Some(headline), _) => Some((
                 "not-drawn",
                 headline.clone(),
                 sill_core::launcher::enter::NOT_DRAWN_HINT.to_string(),
             )),
-            None if nothing => {
+            // A failed search, in the same style, its headline marked in the danger ink.
+            (None, Some(why)) if nothing => {
+                let (headline, hint) = footer::search_failed(why);
+                Some(("search-failed", headline, hint))
+            }
+            (None, _) if nothing => {
                 let (headline, hint) = footer::standing(&self.showing, self.building);
                 Some(("empty", headline, hint))
             }
-            None => None,
+            (None, _) => None,
         };
         // The status line comes before the words drawn in place of the list, as it is the
         // newer of the two.
@@ -2251,6 +2265,22 @@ impl LauncherView {
         });
         self.announce_now(saying.flatten());
         let listed = pane.is_none();
+        let warning = pane
+            .as_ref()
+            .is_some_and(|(named, ..)| *named == "search-failed")
+            .then(|| {
+                let rgba = colours.danger.to_rgb();
+                self.icons.mark(
+                    footer::SEARCH_FAILED_GLYPH,
+                    EMPTY_HEADLINE_SIZE as u32,
+                    (
+                        (rgba.r * 255.0) as u8,
+                        (rgba.g * 255.0) as u8,
+                        (rgba.b * 255.0) as u8,
+                        rgba.a,
+                    ),
+                )
+            });
         let chin = self.chin(cx);
         // A popover that opened or closed since the last frame starts its transition here,
         // and asks for frames until it is done.
@@ -2359,10 +2389,19 @@ impl LauncherView {
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(EMPTY_HEADLINE_SIZE))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(colours.tile_text)
-                                        .child(headline),
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(EMPTY_GLYPH_GAP))
+                                        .children(warning.map(|glyph| {
+                                            img(glyph).size(px(EMPTY_HEADLINE_SIZE)).flex_none()
+                                        }))
+                                        .child(
+                                            div()
+                                                .text_size(px(EMPTY_HEADLINE_SIZE))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(colours.tile_text)
+                                                .child(headline),
+                                        ),
                                 )
                                 .child(
                                     div()
@@ -2394,6 +2433,7 @@ impl LauncherView {
         let colours = self.colours;
         div()
             .id(id)
+            .debug_selector(move || id.to_string())
             .flex_none()
             .h(px(CONTROL_HEIGHT))
             .px(px(CONTROL_INSET))
@@ -2443,13 +2483,16 @@ impl LauncherView {
             .update_pill_shown()
             .cloned()
             .map(|pill| self.update_pill(pill, cx));
-        let open_row = self.segment(
-            "footer-open",
-            "Open",
-            vec!["\u{21b5}".to_string()],
-            |view, cx| view.open_selected(cx),
-            cx,
-        );
+        // A failed search left nothing to open, so Open is not offered.
+        let open_row = self.search_failed.is_none().then(|| {
+            self.segment(
+                "footer-open",
+                "Open",
+                vec!["\u{21b5}".to_string()],
+                |view, cx| view.open_selected(cx),
+                cx,
+            )
+        });
         let actions_segment = (!self.actions.is_empty()).then(|| {
             let caps = footer::keycaps(&footer::actions_chord(&self.keys.navigation));
             self.segment(
@@ -2510,7 +2553,7 @@ impl LauncherView {
                     .items_center()
                     .justify_end()
                     .gap(px(CHIN_INSET))
-                    .child(open_row)
+                    .children(open_row)
                     .children(split)
                     .children(actions_segment),
             )
@@ -2596,6 +2639,7 @@ impl LauncherView {
             entries.push(
                 div()
                     .id(("action", at))
+                    .debug_selector(move || format!("action-panel-entry-{at}"))
                     .flex_none()
                     .h(px(MENU_ITEM))
                     .px(px(CONTROL_INSET))
