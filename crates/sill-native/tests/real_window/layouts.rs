@@ -140,9 +140,12 @@ pub fn a_layout_a_killed_run_left_loaded_is_unloaded_by_the_next() {
         held || marker().exists(),
         "the German layout was loaded with no note"
     );
-    let restored = std::process::Command::new(std::env::current_exe().expect("this executable"))
-        .arg("--layouts-restore")
-        .status()
+    let exe = std::env::current_exe().expect("this executable");
+    let mut spec = sill_core::helper::Spec::person(exe.as_os_str());
+    spec.arg("--layouts-restore");
+    let restored = sill_core::helper::spawn_person(&spec)
+        .expect("the restore starts")
+        .wait()
         .expect("the restore runs");
     assert!(restored.success(), "the restore exited {restored}");
     if active() != typing {
