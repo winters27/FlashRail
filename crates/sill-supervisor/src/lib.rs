@@ -38,8 +38,11 @@ pub const APP_PROGRAM_FILE: &str = "sill-app.exe";
 /// Both exes carry this; the app refuses a `Hello` that carries another one.
 pub const BUILD: &str = env!("SILL_BUILD_ID");
 /// How long a quit may take: the orphan wait, the stop path's wait and the app's
-/// watchdog. 10 s until the real app's quit is measured.
-pub const QUIT_BOUND: Duration = Duration::from_secs(10);
+/// watchdog. The larger of twice the slowest quit measured on the release pair (825 ms of 20
+/// `--quit`s, 811 ms of 20 ends after the supervisor went, `scripts/measure-native.ps1`) and the
+/// quit body's own deadlines (the brain's shutdown bound, 2 s, and the link's, 1 s) plus 2 s.
+/// sill-native checks it against those deadlines.
+pub const QUIT_BOUND: Duration = Duration::from_secs(5);
 /// How long a peer waits while the mutex is held and no window answers, counted only between its
 /// sends. An answer of 2 (the supervisor is closing) starts it again from zero.
 pub const PEER_BUDGET: Duration = Duration::from_secs(2);
@@ -718,7 +721,7 @@ mod tests {
         assert!(!plain.gate);
         assert_eq!(plain.min_uptime, Duration::from_secs(60));
         assert!(plain.line().starts_with(
-            "thresholds gate=false min_uptime_ms=60000 window_ms=600000 quit_bound_ms=10000"
+            "thresholds gate=false min_uptime_ms=60000 window_ms=600000 quit_bound_ms=5000"
         ));
     }
 

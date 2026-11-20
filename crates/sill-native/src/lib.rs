@@ -427,3 +427,21 @@ fn end_session() {
 fn exit_now() -> std::future::Ready<()> {
     end()
 }
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    /// The supervisor waits the quit bound for the app's end, and the watchdog ends a caught
+    /// panic's body at it: it has to cover the body's own deadlines, the brain's shutdown and the
+    /// link's last frames, with 2 s to spare.
+    #[test]
+    fn the_quit_bound_covers_the_quit_bodys_own_deadlines() {
+        let body = sill_core::core::SHUTDOWN_BOUND + super::LINK_BOUND;
+        assert!(
+            sill_supervisor::QUIT_BOUND >= body + Duration::from_secs(2),
+            "the quit bound {:?} leaves less than 2 s over the body's {body:?}",
+            sill_supervisor::QUIT_BOUND
+        );
+    }
+}
