@@ -338,6 +338,100 @@ pub fn folders_in(root: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+/// The watches on a set of roots, kept as the folders in them come and go: each root's own
+/// entries, and each folder directly in it with everything below, but the noise ([`watches`]).
+///
+/// Shared by the file index's watch and the install watch. A folder made in a root after the
+/// start is watched once it is reported. One reported removed or renamed is let go, and watched
+/// again when a folder is there again: a deleted folder's watch dies with it, so a folder made
+/// again under the same name would otherwise go unwatched until Sill restarts.
+pub struct RootWatches {
+    roots: Vec<PathBuf>,
+    covered: std::collections::HashSet<PathBuf>,
+}
+
+impl RootWatches {
+    /// Watches `roots` with `watcher`, saying each watch that failed through `failed`; answers
+    /// the watches and how many roots got at least one.
+    pub fn start(
+        watcher: &mut dyn notify::Watcher,
+        roots: &[PathBuf],
+        mut failed: impl FnMut(&Path, &notify::Error),
+    ) -> (RootWatches, usize) {
+        let mut covered = std::collections::HashSet::new();
+        let mut watching = 0;
+        for root in roots {
+            let mut watched = false;
+            for (path, below) in watches(root, &folders_in(root)) {
+                let mode = if below {
+                    notify::RecursiveMode::Recursive
+                } else {
+                    notify::RecursiveMode::NonRecursive
+                };
+                match watcher.watch(&path, mode) {
+                    Ok(()) => {
+                        watched = true;
+                        if below {
+                            covered.insert(path);
+                        }
+                    }
+                    Err(err) => failed(&path, &err),
+                }
+            }
+            if watched {
+                watching += 1;
+            }
+        }
+        let roots = roots.to_vec();
+        (RootWatches { roots, covered }, watching)
+    }
+
+    /// Whether `path` lies directly in one of the roots: only such a path changes the watches.
+    pub fn in_a_root(&self, path: &Path) -> bool {
+        self.roots
+            .iter()
+            .any(|root| path.parent() == Some(root.as_path()))
+    }
+
+    /// Whether `path` is watched with everything below it.
+    pub fn covers(&self, path: &Path) -> bool {
+        self.covered.contains(path)
+    }
+
+    /// `path` was reported made, removed or renamed. When it lies directly in a root, a watch
+    /// on it is let go, and a folder there now that the walk enters (no link, no noise) is
+    /// watched with everything below it. Answers whether a watch was let go or made: a folder
+    /// came or went.
+    pub fn reported(
+        &mut self,
+        watcher: &mut dyn notify::Watcher,
+        path: &Path,
+        mut failed: impl FnMut(&Path, &notify::Error),
+    ) -> bool {
+        if !self.in_a_root(path) {
+            return false;
+        }
+        let let_go = self.covered.remove(path);
+        if let_go {
+            // A watch whose folder was deleted is already dead; letting it go may fail.
+            let _ = watcher.unwatch(path);
+        }
+        let folder = !is_noise(path)
+            && std::fs::symlink_metadata(path)
+                .is_ok_and(|meta| meta.is_dir() && !meta.file_type().is_symlink());
+        if !folder {
+            return let_go;
+        }
+        match watcher.watch(path, notify::RecursiveMode::Recursive) {
+            Ok(()) => {
+                self.covered.insert(path.to_path_buf());
+            }
+            Err(err) => failed(path, &err),
+        }
+        true
+    }
+}
+
 /// Whether a changed path is one the index would have contained.
 ///
 /// The walk skips these directories, so a file appearing inside one changes

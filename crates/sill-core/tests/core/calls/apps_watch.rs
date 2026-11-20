@@ -45,6 +45,20 @@ fn start() {
         "one install, one rebuild"
     );
 
+    // A program group made after the start asks for a rebuild, and is watched from then on:
+    // a shortcut an update writes in it seconds later asks for another.
+    let group = root.join("Foo");
+    std::fs::create_dir(&group).expect("a program group in the root");
+    rebuilds
+        .recv_timeout(Duration::from_secs(10))
+        .expect("a program group made in the root asks for a rebuild");
+    while rebuilds.recv_timeout(Duration::from_millis(500)).is_ok() {}
+    std::thread::sleep(Duration::from_secs(3));
+    std::fs::write(group.join("Foo.lnk"), "a shortcut").expect("a shortcut in the group");
+    rebuilds
+        .recv_timeout(Duration::from_secs(10))
+        .expect("a shortcut written in a folder made after the start asks for a rebuild");
+
     let report = built.core.shutdown();
     assert!(
         !report.not_stopped.iter().any(|name| name == "sill-install-watch"),

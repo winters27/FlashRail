@@ -598,8 +598,6 @@ impl CatalogWatcher {
         state: CatalogState,
         roots: Vec<PathBuf>,
     ) -> Option<Self> {
-        use notify::{RecursiveMode, Watcher};
-
         if roots.is_empty() {
             return None;
         }
@@ -646,27 +644,14 @@ impl CatalogWatcher {
 
         // Each root's own entries and the folders in it the walk enters, each with all below:
         // never a whole home folder, whose `AppData` changes all day.
-        let mut covered = std::collections::HashSet::new();
-        for root in &roots {
-            for (path, below) in crate::catalog::watches(root, &crate::catalog::folders_in(root)) {
-                let mode = if below {
-                    RecursiveMode::Recursive
-                } else {
-                    RecursiveMode::NonRecursive
-                };
-                match watcher.watch(&path, mode) {
-                    Ok(()) if below => {
-                        covered.insert(path);
-                    }
-                    Ok(()) => {}
-                    Err(err) => crate::say!("file index: cannot watch {}: {err}", path.display()),
-                }
-            }
-        }
+        let cannot = |path: &std::path::Path, err: &notify::Error| {
+            crate::say!("file index: cannot watch {}: {err}", path.display())
+        };
+        let (mut folders, _) = crate::catalog::RootWatches::start(&mut watcher, &roots, cannot);
         let watcher: Arc<std::sync::Mutex<Box<dyn notify::Watcher + Send>>> =
             Arc::new(std::sync::Mutex::new(Box::new(watcher)));
-        // The thread watches a folder made in a root once it is reported; it holds the watcher
-        // weakly, so the watcher (and its sender) still go with this value.
+        // The thread keeps the watches as folders in a root come and go, once reported; it
+        // holds the watcher weakly, so the watcher (and its sender) still go with this value.
         let adding = Arc::downgrade(&watcher);
 
         let started = threads.spawn("sill-file-watch", Writes::Yes, move |stop| {
@@ -727,29 +712,17 @@ impl CatalogWatcher {
                     }
                 }
 
-                // A folder made directly in a root is watched from now on, with all below it.
+                // A folder made, removed or renamed directly in a root: its watch is let go and
+                // made again for what is there now, before the patch reads it.
                 for path in &changed {
-                    let new_folder = roots
-                        .iter()
-                        .any(|root| path.parent() == Some(root.as_path()))
-                        && !covered.contains(path)
-                        && !crate::catalog::is_noise(path)
-                        && std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir());
-                    if !new_folder {
+                    if !folders.in_a_root(path) {
                         continue;
                     }
                     let Some(watcher) = adding.upgrade() else {
                         return;
                     };
                     let mut watcher = watcher.lock().unwrap_or_else(|e| e.into_inner());
-                    match watcher.watch(path, RecursiveMode::Recursive) {
-                        Ok(()) => {
-                            covered.insert(path.clone());
-                        }
-                        Err(err) => {
-                            crate::say!("file index: cannot watch {}: {err}", path.display())
-                        }
-                    }
+                    folders.reported(&mut **watcher, path, cannot);
                 }
 
                 last = std::time::Instant::now();

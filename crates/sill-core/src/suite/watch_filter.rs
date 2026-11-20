@@ -48,6 +48,51 @@ fn the_folders_in_a_root_leave_out_its_files() {
     );
 }
 
+/// A folder in a root that is removed and made again under the same name is watched again
+/// once it is reported, as the file index's watch reports it: a file written in it after is
+/// seen, where the deleted folder's watch would see nothing.
+#[test]
+fn a_folder_removed_and_made_again_in_a_root_is_watched_again() {
+    let root = tempfile::tempdir().expect("a folder");
+    let child = root.path().join("repo");
+    std::fs::create_dir(&child).expect("a folder in it");
+    let (tx, rx) = std::sync::mpsc::channel::<Vec<PathBuf>>();
+    let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+        if let Ok(event) = event {
+            let _ = tx.send(event.paths);
+        }
+    })
+    .expect("a watcher");
+    let roots = vec![root.path().to_path_buf()];
+    let (mut folders, watching) =
+        crate::catalog::RootWatches::start(&mut watcher, &roots, |path, err| {
+            panic!("cannot watch {}: {err}", path.display())
+        });
+    assert_eq!(watching, 1);
+    assert!(folders.covers(&child), "the folder in the root is watched");
+
+    std::fs::remove_dir_all(&child).expect("the folder is removed");
+    std::fs::create_dir(&child).expect("and made again");
+    // What the watch's thread does with each path reported directly in a root.
+    folders.reported(&mut watcher, &child, |path, err| {
+        panic!("cannot watch {}: {err}", path.display())
+    });
+    assert!(folders.covers(&child), "the folder made again is watched");
+    while rx.recv_timeout(std::time::Duration::from_millis(300)).is_ok() {}
+
+    let file = child.join("a.txt");
+    std::fs::write(&file, b"x").expect("a file in the folder made again");
+    let started = std::time::Instant::now();
+    let seen = loop {
+        match rx.recv_timeout(std::time::Duration::from_millis(200)) {
+            Ok(paths) if paths.contains(&file) => break true,
+            _ if started.elapsed() > std::time::Duration::from_secs(5) => break false,
+            _ => {}
+        }
+    };
+    assert!(seen, "a file written in the folder made again was never reported");
+}
+
 // ------------------------------------------------------- where it happened
 
 #[test]

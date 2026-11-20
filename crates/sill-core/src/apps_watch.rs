@@ -25,6 +25,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// How long to wait for an installer to stop writing.
@@ -69,6 +70,10 @@ impl Pace {
 enum Seen {
     /// Something that can change what Sill launches appeared or went away.
     Changed,
+    /// A path directly in a root was made, removed or renamed: a folder there may have come or
+    /// gone, which changes the watches, and what an installer put in it before it was watched
+    /// is read by the rebuild it then asks for.
+    Reported(PathBuf),
     /// The watcher was dropped, or Sill is stopping.
     Done,
 }
@@ -79,9 +84,9 @@ enum Seen {
 /// and ends its thread, which is what should happen.
 pub struct AppWatcher {
     // Behind a mutex because the core is shared across threads and a watcher
-    // is only `Send`. Nothing ever locks it: the field exists to keep the
-    // watcher alive.
-    _watcher: std::sync::Mutex<Box<dyn notify::Watcher + Send>>,
+    // is only `Send`. Held here to keep the watcher alive; the waiting thread
+    // holds it weakly and locks it to keep the watches as folders come and go.
+    _watcher: Arc<std::sync::Mutex<Box<dyn notify::Watcher + Send>>>,
     done: Sender<Seen>,
 }
 
@@ -105,14 +110,13 @@ impl AppWatcher {
         pace: Pace,
         reindex: impl Fn() + Send + 'static,
     ) -> Option<Self> {
-        use notify::{RecursiveMode, Watcher};
-
         if roots.is_empty() {
             return None;
         }
 
         let (tx, rx) = std::sync::mpsc::channel();
         let (done, wake) = (tx.clone(), tx.clone());
+        let in_a_root = roots.clone();
 
         let mut watcher =
             notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
@@ -125,6 +129,15 @@ impl AppWatcher {
                     return;
                 }
 
+                for path in &event.paths {
+                    if in_a_root
+                        .iter()
+                        .any(|root| path.parent() == Some(root.as_path()))
+                    {
+                        let _ = tx.send(Seen::Reported(path.clone()));
+                    }
+                }
+
                 if !event.paths.iter().any(|path| worth_reindexing(path)) {
                     return;
                 }
@@ -134,32 +147,22 @@ impl AppWatcher {
             .ok()?;
 
         // Each root's own entries and the folders in it, each with all below, but the folders
-        // directly in it the file index skips by name, as the file index's watch does.
-        let mut watching = 0;
-        for root in &roots {
-            let plan = crate::catalog::watches(root, &crate::catalog::folders_in(root));
-            let mut watched = false;
-            for (path, below) in plan {
-                let mode = if below {
-                    RecursiveMode::Recursive
-                } else {
-                    RecursiveMode::NonRecursive
-                };
-                match watcher.watch(&path, mode) {
-                    Ok(()) => watched = true,
-                    // A missing folder is ordinary: not every machine has a
-                    // public Desktop or a pinned taskbar folder.
-                    Err(err) => crate::say!("apps: cannot watch {}: {err}", path.display()),
-                }
-            }
-            if watched {
-                watching += 1;
-            }
-        }
+        // directly in it the file index skips by name, as the file index's watch does; kept by
+        // the waiting thread as folders in a root come and go.
+        // A missing folder is ordinary: not every machine has a public Desktop or a pinned
+        // taskbar folder.
+        let cannot = |path: &Path, err: &notify::Error| {
+            crate::say!("apps: cannot watch {}: {err}", path.display())
+        };
+        let (mut folders, watching) =
+            crate::catalog::RootWatches::start(&mut watcher, &roots, cannot);
 
         if watching == 0 {
             return None;
         }
+        let watcher: Arc<std::sync::Mutex<Box<dyn notify::Watcher + Send>>> =
+            Arc::new(std::sync::Mutex::new(Box::new(watcher)));
+        let keeping = Arc::downgrade(&watcher);
 
         // Written to the log rather than only to a console nobody sees in a
         // release build. "Sill did not notice my new application" is a
@@ -180,9 +183,29 @@ impl AppWatcher {
                 // scan twice.
                 let mut last = Instant::now();
 
-                while let Ok(Seen::Changed) = rx.recv() {
+                // A folder that came or went directly in a root: its watch made or let go at
+                // once, so what an installer writes in it next is seen.
+                let mut keep = |path: &Path| {
+                    let Some(watcher) = keeping.upgrade() else {
+                        return false;
+                    };
+                    let mut watcher = watcher.lock().unwrap_or_else(|e| e.into_inner());
+                    folders.reported(&mut **watcher, path, cannot)
+                };
+
+                loop {
+                    match rx.recv() {
+                        Ok(Seen::Changed) => {}
+                        Ok(Seen::Reported(path)) => {
+                            if !keep(&path) {
+                                continue;
+                            }
+                        }
+                        Ok(Seen::Done) | Err(_) => return,
+                    }
+
                     // Drain whatever else the installer is still writing.
-                    if !quiet_for(&rx, pace.settle, true) {
+                    if !quiet_for(&rx, pace.settle, true, &mut keep) {
                         return;
                     }
 
@@ -192,7 +215,7 @@ impl AppWatcher {
                     // seconds after a launch would stay invisible until
                     // something else changed.
                     if let Some(wait) = pace.quiet.checked_sub(last.elapsed()) {
-                        if !quiet_for(&rx, wait, false) {
+                        if !quiet_for(&rx, wait, false, &mut keep) {
                             return;
                         }
                     }
@@ -209,20 +232,32 @@ impl AppWatcher {
         }
 
         Some(Self {
-            _watcher: std::sync::Mutex::new(Box::new(watcher)),
+            _watcher: watcher,
             done,
         })
     }
 }
 
 /// Takes changes until `span` passes, or, when `restart` is set, until `span`
-/// passes with none arriving. Returns false when the watching is over.
-fn quiet_for(rx: &Receiver<Seen>, span: Duration, restart: bool) -> bool {
+/// passes with none arriving; a reported path is handed to `keep` as it comes,
+/// and counts as a change when a folder came or went. Returns false when the
+/// watching is over.
+fn quiet_for(
+    rx: &Receiver<Seen>,
+    span: Duration,
+    restart: bool,
+    keep: &mut impl FnMut(&Path) -> bool,
+) -> bool {
     let mut until = Instant::now() + span;
     loop {
         match rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
             Ok(Seen::Changed) => {
                 if restart {
+                    until = Instant::now() + span;
+                }
+            }
+            Ok(Seen::Reported(path)) => {
+                if keep(&path) && restart {
                     until = Instant::now() + span;
                 }
             }
@@ -237,8 +272,8 @@ fn quiet_for(rx: &Receiver<Seen>, span: Duration, restart: bool) -> bool {
 /// Its own function so the rule can be tested without a filesystem, a watcher
 /// or a two second wait. A directory has no extension and always counts: a
 /// whole program group appearing is exactly the event worth reacting to, and
-/// the events for the shortcuts inside it may arrive before the watch reaches
-/// that far down.
+/// the shortcuts an installer writes inside it may be written before the watch
+/// made for the new folder exists.
 pub(crate) fn worth_reindexing(path: &Path) -> bool {
     match path.extension() {
         Some(extension) => {

@@ -5252,6 +5252,7 @@
         "suite::watch_filter::a_drive_root_is_recognised_however_it_is_written",
         "suite::watch_filter::a_file_somebody_wrote_is_worth_rebuilding_for",
         "suite::watch_filter::a_folder_is_recognised_however_its_separators_lean",
+        "suite::watch_filter::a_folder_removed_and_made_again_in_a_root_is_watched_again",
         "suite::watch_filter::a_folder_somebody_added_is_watched_even_inside_one_normally_skipped",
         "suite::watch_filter::a_home_folder_is_watched_without_the_folders_the_walk_skips",
         "suite::watch_filter::a_path_under_no_root_at_all_is_judged_whole",
