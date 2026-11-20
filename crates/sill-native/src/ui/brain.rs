@@ -130,6 +130,8 @@ pub trait Brain: Send + Sync + 'static {
     fn history(&self) -> Answer<Vec<String>>;
     /// Who would answer a question asked now, for the AI chip and for Tab.
     fn ai_ready(&self) -> Answer<Result<sill_core::launcher::chip::Asker, String>>;
+    /// The path `typed` finished as far as the folder it names allows, or none.
+    fn complete_path(&self, typed: String) -> Answer<Option<String>>;
     /// What can be done to `row`, in the brain's order, its chords resolved.
     fn actions(&self, row: Row) -> Answer<Result<Vec<ActionInfo>, String>>;
     /// Runs the action `id` on `row`: what it said, and the activity entry that takes it back.
@@ -533,6 +535,13 @@ impl Brain for CoreBrain {
         })
     }
 
+    fn complete_path(&self, typed: String) -> Answer<Option<String>> {
+        let core = self.0;
+        // It reads the folder named: off the UI thread.
+        let work = core.run(async move { sill_core::commands::search::complete_path(typed) });
+        Box::pin(async move { work.await.ok().flatten().flatten() })
+    }
+
     fn actions(&self, row: Row) -> Answer<Result<Vec<ActionInfo>, String>> {
         let core = self.0;
         let work = core.run(sill_core::commands::launch::actions_for(
@@ -628,6 +637,7 @@ pub enum BrainCall {
     SummonChecks,
     History,
     AiReady,
+    CompletePath(String),
     Actions(String),
     RunAction(String, String),
     Undo(u64),
@@ -658,6 +668,7 @@ pub struct FakeBrain {
     notice: Mutex<Option<String>>,
     settings: Mutex<sill_core::session::SystemSettings>,
     asker: Mutex<Result<sill_core::launcher::chip::Asker, String>>,
+    completion: Mutex<Option<String>>,
 }
 
 impl Default for FakeBrain {
@@ -684,6 +695,7 @@ impl Default for FakeBrain {
             notice: Mutex::new(None),
             settings: Mutex::new(sill_core::session::SystemSettings::default()),
             asker: Mutex::new(Err("this brain has no AI".to_string())),
+            completion: Mutex::new(None),
         }
     }
 }
@@ -761,6 +773,11 @@ impl FakeBrain {
     /// Who `ai_ready` says would answer from now on; by default it fails, so no chip is drawn.
     pub fn set_ai(&self, asker: Result<sill_core::launcher::chip::Asker, String>) {
         *self.asker.lock().unwrap_or_else(|p| p.into_inner()) = asker;
+    }
+
+    /// What every path finishes as from now on; none by default.
+    pub fn set_completion(&self, finished: Option<&str>) {
+        *self.completion.lock().unwrap_or_else(|p| p.into_inner()) = finished.map(str::to_string);
     }
 
     /// Which way every switch reads from now on.
@@ -1001,6 +1018,16 @@ impl Brain for FakeBrain {
         self.record(BrainCall::AiReady);
         let asker = self.asker.lock().unwrap_or_else(|p| p.into_inner()).clone();
         Box::pin(std::future::ready(asker))
+    }
+
+    fn complete_path(&self, typed: String) -> Answer<Option<String>> {
+        self.record(BrainCall::CompletePath(typed));
+        let finished = self
+            .completion
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        Box::pin(std::future::ready(finished))
     }
 
     fn actions(&self, row: Row) -> Answer<Result<Vec<ActionInfo>, String>> {

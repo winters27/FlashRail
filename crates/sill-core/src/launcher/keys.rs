@@ -152,6 +152,10 @@ pub enum KeyAction {
     Insert(String),
     /// Open Sill's settings.
     OpenSettings,
+    /// Tab: finish the path typed, or ask the model what was typed ([`tab_does`]).
+    Tab,
+    /// `?` on an empty field: the keyboard reference.
+    KeySheet,
     /// Select the row at this index and open it.
     Jump(usize),
     /// A movement of the navigation map.
@@ -234,6 +238,24 @@ pub const TABLE: &[Row] = &[
         },
     },
     Row {
+        name: "tab",
+        // Swallowed whatever it asks: left alone it is the focus key, and the only other thing
+        // to focus is outside the window.
+        source: "+page.svelte:4141-4168",
+        rule: |input, _, _| {
+            (input.key == "Tab" && !input.ctrl && !input.alt)
+                .then_some(Outcome::Handled(KeyAction::Tab))
+        },
+    },
+    Row {
+        name: "the key sheet",
+        source: "+page.svelte:4185-4190, typing.ts:104-109",
+        rule: |input, state, _| {
+            (input.key == "?" && !input.ctrl && !input.meta && !input.alt && !state.has_query)
+                .then_some(Outcome::Handled(KeyAction::KeySheet))
+        },
+    },
+    Row {
         name: "numeric",
         source: "+page.svelte:4317-4329",
         rule: |input, state, _| {
@@ -286,6 +308,30 @@ pub fn route(input: &KeyInput, state: &KeyState) -> Outcome {
         Outcome::Stopped
     } else {
         Outcome::Pass
+    }
+}
+
+/// What Tab does with the field's text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TabDoes {
+    /// Nothing typed: nothing.
+    Nothing,
+    /// A path: finish it, as every shell and address bar does.
+    Complete(String),
+    /// Anything else: ask the model.
+    Ask(String),
+}
+
+/// What Tab does with `query` in the field, trimmed: a path finishes itself, anything else is a
+/// question for the model, and nothing typed asks nothing.
+pub fn tab_does(query: &str) -> TabDoes {
+    let typed = query.trim();
+    if typed.is_empty() {
+        TabDoes::Nothing
+    } else if crate::launcher::elsewhere::is_path(typed) {
+        TabDoes::Complete(typed.to_string())
+    } else {
+        TabDoes::Ask(typed.to_string())
     }
 }
 
@@ -712,6 +758,57 @@ mod tests {
         assert_eq!(route(&KeyInput::default(), &s), Outcome::Pass);
     }
 
+    /// Tab with no Ctrl and no Alt is always the launcher's (Shift too); `?` on a field that is
+    /// exactly empty is the key sheet's, and types itself after anything, a space included.
+    #[test]
+    fn tab_and_a_question_mark_on_an_empty_field_are_the_launchers() {
+        let map = standard();
+        let mut s = state(&map, &[]);
+        for shift in [false, true] {
+            assert_eq!(
+                route(&input("tab", false, false, shift, None), &s),
+                Outcome::Handled(KeyAction::Tab)
+            );
+        }
+        assert_ne!(
+            route(&input("tab", true, false, false, None), &s),
+            Outcome::Handled(KeyAction::Tab)
+        );
+        assert_ne!(
+            route(&input("tab", false, true, false, None), &s),
+            Outcome::Handled(KeyAction::Tab)
+        );
+        let question = input("?", false, false, true, Some("?"));
+        assert_eq!(route(&question, &s), Outcome::Handled(KeyAction::KeySheet));
+        s.has_query = true;
+        assert_eq!(route(&question, &s), Outcome::Pass, "typed after text");
+        s.has_query = false;
+        assert_ne!(
+            route(&input("?", true, false, true, None), &s),
+            Outcome::Handled(KeyAction::KeySheet)
+        );
+        s.field_focused = false;
+        assert_eq!(
+            route(&question, &s),
+            Outcome::Handled(KeyAction::Insert("?".into())),
+            "an unfocused field takes what is typed first"
+        );
+    }
+
+    /// Tab finishes a path, asks the model anything else, and does nothing with nothing typed.
+    #[test]
+    fn tab_finishes_a_path_or_asks_the_model() {
+        assert_eq!(tab_does("  "), TabDoes::Nothing);
+        assert_eq!(
+            tab_does(" C:\\Us "),
+            TabDoes::Complete("C:\\Us".to_string())
+        );
+        assert_eq!(
+            tab_does("what is rust"),
+            TabDoes::Ask("what is rust".to_string())
+        );
+    }
+
     /// The keystrokes `record_keystrokes` captured from a real launcher (Windows' keyboard state,
     /// the layout's answer and GPUI's keystroke) read as v0.4.8's page read the same keys.
     #[test]
@@ -823,7 +920,6 @@ mod tests {
             ("de-ue", "ü"),
             ("de-shift-ue", "Ü"),
             ("de-ss", "ß"),
-            ("de-shift-ss", "?"),
             ("de-shift-7", "/"),
         ] {
             let (_, input, held) = key(name);
@@ -831,6 +927,15 @@ mod tests {
             assert_eq!(input.produced.as_deref(), Some(typed), "{name}");
             assert_eq!(held, typed, "{name}: the field");
         }
+        // Shift and the sharp s make `?`: on an empty field the key sheet's, as v0.4.8 read the
+        // key the layout made; after any text it is typed. (The fixture's field holds the `?`
+        // the table typed before it had the key sheet's row.)
+        let (_, question, _) = key("de-shift-ss");
+        assert_eq!(question.produced.as_deref(), Some("?"));
+        assert_eq!(route(question, &s), Outcome::Handled(KeyAction::KeySheet));
+        s.has_query = true;
+        assert_eq!(route(question, &s), Outcome::Pass, "de-shift-ss after text");
+        s.has_query = false;
         for (name, typed) in [
             ("de-altgr-q", "@"),
             ("de-altgr-e", "\u{20ac}"),

@@ -1449,6 +1449,57 @@ impl LauncherView {
             .map(|(drawn, _)| drawn.theme)
     }
 
+    /// Tab: a path typed is finished, set in the field only if the field still holds what was
+    /// sent (reading a folder takes a moment, and an older answer would undo later typing);
+    /// anything else is asked of the model: why nobody can answer goes on the status line, and
+    /// an answer would open the AI chat, which the native launcher does not draw yet.
+    fn tab_pressed(&mut self, cx: &mut Context<Self>) {
+        match keys::tab_does(&self.query(cx)) {
+            keys::TabDoes::Nothing => {}
+            keys::TabDoes::Complete(typed) => {
+                let answer = self.brain.complete_path(typed.clone());
+                cx.spawn(async move |view, cx| {
+                    polled("a path's completion", async move {
+                        let Some(done) = answer.await else {
+                            return;
+                        };
+                        let _ = view.update_in(cx, |view, window, cx| {
+                            if view.query(cx).trim() == typed {
+                                view.set_query(&done, window, cx);
+                            }
+                        });
+                    })
+                    .await
+                })
+                .detach();
+            }
+            keys::TabDoes::Ask(_) => {
+                let answer = self.brain.ai_ready();
+                cx.spawn(async move |view, cx| {
+                    polled("who would answer", async move {
+                        let asker = answer.await;
+                        let _ = view.update(cx, |view, cx| match asker {
+                            Err(why) => {
+                                view.status = why;
+                                cx.notify();
+                            }
+                            Ok(asker) => match chip::not_ready(&asker) {
+                                Some(said) => {
+                                    view.status = said;
+                                    cx.notify();
+                                }
+                                None => view
+                                    .refused(sill_core::launcher::enter::not_drawn("AI Chat"), cx),
+                            },
+                        });
+                    })
+                    .await
+                })
+                .detach();
+            }
+        }
+    }
+
     /// Reads the keys again, after the preferences changed.
     pub fn read_keys(&mut self, cx: &mut Context<Self>) {
         let answer = self.brain.keys();
@@ -2035,6 +2086,13 @@ impl LauncherView {
                 field.focus(window, cx);
             }),
             KeyAction::OpenSettings => self.brain.open_settings(None),
+            KeyAction::Tab => self.tab_pressed(cx),
+            KeyAction::KeySheet => {
+                self.refused(
+                    sill_core::launcher::enter::not_drawn("The keyboard reference"),
+                    cx,
+                );
+            }
             KeyAction::PressHotkey(accelerator) => self.brain.press_hotkey(accelerator),
         }
         true

@@ -1,0 +1,97 @@
+//! Tab and `?` at the root: Tab finishes a path or asks the model what was typed, and `?` on an
+//! empty field is the keyboard reference's; neither types itself.
+
+use gpui::TestAppContext;
+use sill_core::launcher::chip::Asker;
+use sill_core::launcher::enter::not_drawn;
+use sill_native::ui::brain::{BrainCall, FakeBrain};
+
+use crate::{open_over, Launcher};
+
+fn status(launcher: &mut Launcher) -> String {
+    launcher
+        .view
+        .read_with(launcher.cx, |view, _| view.status().to_string())
+}
+
+fn named(launcher: &mut Launcher) -> Option<String> {
+    launcher
+        .view
+        .read_with(launcher.cx, |view, _| view.not_drawn().map(str::to_string))
+}
+
+/// A path finishes itself in the field; Tab with nothing typed does nothing and asks nothing;
+/// Tab never types a tab.
+#[gpui::test]
+fn tab_finishes_a_path_typed(cx: &mut TestAppContext) {
+    let brain = std::sync::Arc::new(FakeBrain::new());
+    brain.set_completion(Some("C:\\Users\\"));
+    let mut launcher = open_over(cx, brain);
+    launcher.pressed("tab");
+    assert_eq!(launcher.query(), "", "Tab typed into an empty field");
+    let asked = |launcher: &Launcher| {
+        launcher
+            .calls()
+            .iter()
+            .filter(|call| matches!(call, BrainCall::CompletePath(_) | BrainCall::AiReady))
+            .count()
+    };
+    // The one `ai_ready` is the chip's, asked as the view was made.
+    assert_eq!(
+        asked(&launcher),
+        1,
+        "Tab with nothing typed asked something"
+    );
+    launcher.typed("C:\\Us");
+    launcher.pressed("tab");
+    assert!(launcher
+        .calls()
+        .contains(&BrainCall::CompletePath("C:\\Us".to_string())));
+    assert_eq!(launcher.query(), "C:\\Users\\");
+}
+
+/// Words and Tab: nobody set up says why on the status line and stays; somebody set up would
+/// open the AI chat, which is named as not drawn natively; the brain failing says why.
+#[gpui::test]
+fn tab_asks_the_model_or_says_why_it_cannot(cx: &mut TestAppContext) {
+    let brain = std::sync::Arc::new(FakeBrain::new());
+    brain.set_ai(Ok(Asker {
+        why_not: "Nothing is set up to answer yet.".into(),
+        ..Asker::default()
+    }));
+    let mut launcher = open_over(cx, brain.clone());
+    launcher.typed("what is rust");
+    launcher.pressed("tab");
+    assert_eq!(
+        status(&mut launcher),
+        "Nothing is set up to answer yet. Set one up in Settings."
+    );
+    assert_eq!(launcher.query(), "what is rust", "the question went");
+    brain.set_ai(Ok(Asker {
+        ready: true,
+        id: "openai".into(),
+        name: "OpenAI".into(),
+        ..Asker::default()
+    }));
+    launcher.pressed("tab");
+    assert_eq!(named(&mut launcher), Some(not_drawn("AI Chat")));
+    brain.set_ai(Err("the brain stopped".into()));
+    launcher.pressed("tab");
+    assert_eq!(status(&mut launcher), "the brain stopped");
+}
+
+/// `?` on an exactly empty field names the keyboard reference and types nothing; after any
+/// text it is typed.
+#[gpui::test]
+fn a_question_mark_on_an_empty_field_is_the_keyboard_reference(cx: &mut TestAppContext) {
+    let mut launcher = open_over(cx, std::sync::Arc::new(FakeBrain::new()));
+    launcher.pressed("?");
+    assert_eq!(launcher.query(), "");
+    assert_eq!(
+        named(&mut launcher),
+        Some(not_drawn("The keyboard reference"))
+    );
+    launcher.typed("why");
+    launcher.pressed("?");
+    assert_eq!(launcher.query(), "why?");
+}

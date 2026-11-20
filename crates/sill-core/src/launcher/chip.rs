@@ -74,6 +74,13 @@ pub fn face(asker: &Asker, query: &str) -> Face {
     }
 }
 
+/// What the status line says when Tab asks a question and nobody is set up to answer, or
+/// `None` when somebody is: said where the search still is, so nothing has to be undone to get
+/// back to what was typed.
+pub fn not_ready(asker: &Asker) -> Option<String> {
+    (!asker.ready).then(|| format!("{} Set one up in Settings.", asker.why_not))
+}
+
 /// What a rest on the chip shows.
 pub fn tooltip(asker: &Asker) -> String {
     crate::launcher::hint::asking_is(asker.ready, &asker.kind, &asker.name, &asker.why_not)
@@ -123,6 +130,11 @@ mod tests {
             ..Asker::default()
         };
         assert_eq!(face(&unset, "hi"), Face::Unset);
+        assert_eq!(
+            not_ready(&unset).as_deref(),
+            Some("Nothing is set up to answer yet. Set one up in Settings.")
+        );
+        assert_eq!(not_ready(&openai("x")), None);
         assert_eq!(tooltip(&unset), "Nothing is set up to answer yet.");
         assert_eq!(tooltip(&openai("x")), "OpenAI answers when you press Tab");
     }

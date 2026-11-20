@@ -562,6 +562,9 @@ impl Brain for Counting {
     fn history(&self) -> Answer<Vec<String>> {
         self.inner.history()
     }
+    fn complete_path(&self, typed: String) -> Answer<Option<String>> {
+        self.inner.complete_path(typed)
+    }
     fn ai_ready(&self) -> Answer<Result<sill_core::launcher::chip::Asker, String>> {
         if let Some(asker) = self.asker.lock().unwrap_or_else(|p| p.into_inner()).clone() {
             return Box::pin(std::future::ready(Ok(asker)));

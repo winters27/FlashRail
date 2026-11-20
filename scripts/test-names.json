@@ -4286,6 +4286,8 @@
         "launcher::keys::tests::chords_are_spelled_as_the_navigation_map_spells_them",
         "launcher::keys::tests::ctrl_comma_opens_the_settings_and_ctrl_digits_pick_a_row_when_asked_to",
         "launcher::keys::tests::home_and_end_are_the_carets_once_there_is_text_and_the_rows_before",
+        "launcher::keys::tests::tab_and_a_question_mark_on_an_empty_field_are_the_launchers",
+        "launcher::keys::tests::tab_finishes_a_path_or_asks_the_model",
         "launcher::keys::tests::the_arrows_enter_and_escape_move_open_and_go_back",
         "launcher::keys::tests::the_panel_then_undo_then_an_actions_chord_come_before_the_key_table",
         "launcher::lifecycle::tests::closed_blurred",
@@ -6531,7 +6533,10 @@
         "panel::the_popovers_appear_over_150_ms_and_go_over_100",
         "panel::with_less_motion_a_popover_comes_and_goes_at_once",
         "pointer::a_clicked_row_wheeled_away_is_brought_back_at_the_next_list_change",
-        "pointer::a_press_dragged_off_the_sill_menu_runs_nothing"
+        "pointer::a_press_dragged_off_the_sill_menu_runs_nothing",
+        "tab::a_question_mark_on_an_empty_field_is_the_keyboard_reference",
+        "tab::tab_asks_the_model_or_says_why_it_cannot",
+        "tab::tab_finishes_a_path_typed"
       ]
     },
     "sill-native/test/vsync_park": {

@@ -20,6 +20,7 @@ mod narrow;
 mod not_drawn;
 mod panel;
 mod pointer;
+mod tab;
 
 use std::sync::Arc;
 
