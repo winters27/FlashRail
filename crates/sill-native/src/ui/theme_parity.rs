@@ -346,6 +346,14 @@ fn percentage(text: &str) -> Result<Option<f64>, String> {
 /// A channel or an alpha: a number, or a percentage of `full`.
 fn channel(text: &str, full: f64) -> Result<f64, String> {
     let text = text.trim();
+    // A number worked out by `calc()`, as the chroma washes write their alphas.
+    if text.starts_with("calc(") {
+        let (_, inner) = call(text)?;
+        return Ok(match arithmetic(inner)? {
+            Amount::Number(n) => n / full,
+            Amount::Percent(p) => p / 100.0,
+        });
+    }
     if let Some(p) = percentage(text)? {
         return Ok(p / 100.0);
     }
@@ -637,7 +645,18 @@ const HUES: [&str; 14] = [
     "magenta", "rose", "brown", "slate",
 ];
 
-const THEMES: [(Theme, &str); 2] = [(Theme::Frost, "frost"), (Theme::FrostLight, "frost-light")];
+const THEMES: [(Theme, &str); 7] = [
+    (Theme::Frost, "frost"),
+    (Theme::FrostLight, "frost-light"),
+    (Theme::Oilslick, "oilslick"),
+    (Theme::Graphite, "graphite"),
+    (Theme::Ember, "ember"),
+    (Theme::Moss, "moss"),
+    (Theme::Aberration, "aberration"),
+];
+
+/// The glass strengths every theme is held at.
+const GLASS: [f64; 3] = [0.0, 0.5, 1.0];
 
 #[test]
 fn the_evaluator_reads_what_the_stylesheet_writes() {
@@ -662,13 +681,17 @@ fn the_evaluator_reads_what_the_stylesheet_writes() {
 }
 
 /// Every colour the launcher draws is its theme's token, or the stylesheet's rule it comes
-/// from, as v0.4.8 drew it.
+/// from, as v0.4.8 drew it, on all seven themes at glass strengths 0, 0.5 and 1.
 #[test]
-fn the_launchers_colours_are_v048s_tokens_on_both_themes() {
-    for (theme, name) in THEMES {
+fn the_launchers_colours_are_v048s_tokens_on_every_theme_and_glass() {
+    for ((theme, name), glass) in THEMES
+        .into_iter()
+        .flat_map(|theme| GLASS.into_iter().map(move |glass| (theme, glass)))
+    {
         let light = is_light(theme);
-        let c = row_colours(theme);
-        let s = Sheet::of(name);
+        let c = row_colours(theme, glass as f32);
+        let s = Sheet::of(name).with("--glass-strength", &glass.to_string());
+        let name = format!("{name} at glass {glass}");
         let mut pairs = vec![
             ("the window's surface", c.fill, s.colour("--window-fill")),
             ("text", c.text, s.colour("--text-1")),
@@ -801,7 +824,7 @@ fn the_launchers_colours_are_v048s_tokens_on_both_themes() {
 fn the_colours_drawn_otherwise_are_the_ones_chosen() {
     for (theme, name) in THEMES {
         let light = is_light(theme);
-        let c = row_colours(theme);
+        let c = row_colours(theme, 1.0);
         let s = Sheet::of(name);
         let prompt = if light { 0.62 } else { 0.5 };
         same(
@@ -866,15 +889,18 @@ fn the_colours_drawn_otherwise_are_the_ones_chosen() {
                 bytes(stops[1])
             );
         }
-        // The backdrop's tint: the light theme's is `--core-background`; the dark one is
-        // v0.4.8's (10, 10, 11), a step under `--core-background`'s #0c0c0d as v0.4.8 had it.
+        // The backdrop's tint: the light theme's is `--core-background`; every dark one's is
+        // v0.4.8's (10, 10, 11), a step under frost's `--core-background` #0c0c0d as v0.4.8's
+        // Rust tinted every dark theme.
         let core = bytes(s.colour("--core-background"));
         let tint = theme.tint();
         if light {
             assert_eq!([tint.0, tint.1, tint.2], core[..3]);
         } else {
-            assert_eq!(core, [12, 12, 13, 255]);
-            assert_eq!(tint, (10, 10, 11));
+            if theme == Theme::Frost {
+                assert_eq!(core, [12, 12, 13, 255]);
+            }
+            assert_eq!(tint, (10, 10, 11), "{name}");
         }
     }
 }
@@ -915,9 +941,9 @@ fn sheen_of(s: &Sheet) -> (Rgba, Rgba) {
 /// popover's face with the light over it, the edge, the rim and the highlight, lit and not, and
 /// the one strength they are drawn at.
 #[test]
-fn the_glaze_is_v048s_on_both_themes() {
+fn the_glaze_is_v048s_on_every_theme() {
     for (theme, name) in THEMES {
-        let g = row_colours(theme).glaze;
+        let g = row_colours(theme, 1.0).glaze;
         let s = Sheet::of(name);
         let (top, foot) = sheen_of(&s);
         let faced = |what: &str, drawn_face: (Hsla, Hsla), base: Rgba| {
@@ -985,5 +1011,111 @@ fn the_glaze_is_v048s_on_both_themes() {
             "{name}: the glaze at {}, the stylesheet's {strength}",
             g.opacity
         );
+    }
+}
+
+/// A gradient's colour at `t`, premultiplied, between `stops` (position, straight RGBA) as a
+/// browser interpolates them (`premultiplied`) or as tiny-skia does (straight, then multiplied).
+fn along(stops: &[(f64, Rgba)], t: f64, premultiplied: bool) -> Rgba {
+    let multiply = |c: Rgba| [c[0] * c[3], c[1] * c[3], c[2] * c[3], c[3]];
+    let first = stops.first().expect("stops");
+    if t <= first.0 {
+        return multiply(first.1);
+    }
+    for pair in stops.windows(2) {
+        let ((a, ca), (b, cb)) = (pair[0], pair[1]);
+        if t <= b {
+            let f = if b > a { (t - a) / (b - a) } else { 1.0 };
+            let lerp = |x: Rgba, y: Rgba| [0, 1, 2, 3].map(|at| x[at] + (y[at] - x[at]) * f);
+            return if premultiplied {
+                lerp(multiply(ca), multiply(cb))
+            } else {
+                multiply(lerp(ca, cb))
+            };
+        }
+    }
+    multiply(stops.last().expect("stops").1)
+}
+
+/// The chroma washes are the stylesheet's `--chroma`, layer by layer: the same shapes, and the
+/// same colour all along each gradient at chroma strengths 0.5, 1 and 2, within a level.
+#[test]
+fn the_chroma_washes_are_v048s() {
+    use crate::ui::paint::{chroma, Layer};
+    for (theme, name) in THEMES {
+        let Some(layers) = chroma(theme) else {
+            let value = Sheet::of(name).value("--chroma");
+            assert_eq!(
+                value.trim(),
+                "none",
+                "{name} has a wash the launcher does not draw"
+            );
+            continue;
+        };
+        for strength in [0.5, 1.0, 2.0] {
+            let s = Sheet::of(name).with("--chroma-strength", &strength.to_string());
+            let css = split_top(&s.value("--chroma"), ',');
+            assert_eq!(css.len(), layers.len(), "{name}: the number of layers");
+            for (at, (written, layer)) in css.iter().zip(&layers).enumerate() {
+                let (function, arguments) = call(written.trim()).expect("a gradient");
+                let parts = split_top(arguments, ',');
+                let shape = words(&parts[0]);
+                let share = |word: &str| percentage(word).unwrap().unwrap() / 100.0;
+                let stops: Vec<crate::ui::paint::Stop> = match layer {
+                    Layer::Radial {
+                        radii,
+                        centre,
+                        stops,
+                    } => {
+                        assert_eq!(function, "radial-gradient", "{name} layer {at}");
+                        assert_eq!(shape[0], "ellipse");
+                        let close = |a: f64, b: f32| (a - f64::from(b)).abs() < 1e-6;
+                        assert!(
+                            close(share(&shape[1]), radii.0)
+                                && close(share(&shape[2]), radii.1)
+                                && close(share(&shape[4]), centre.0)
+                                && close(share(&shape[5]), centre.1),
+                            "{name} layer {at}: the shape {shape:?}"
+                        );
+                        stops.clone()
+                    }
+                    Layer::Down { stops } => {
+                        assert_eq!(
+                            (function, parts[0].trim()),
+                            ("linear-gradient", "180deg"),
+                            "{name} layer {at}"
+                        );
+                        stops.clone()
+                    }
+                };
+                let ours: Vec<(f64, Rgba)> = crate::ui::paint::expanded(&stops, strength as f32)
+                    .into_iter()
+                    .map(|(place, rgba)| (f64::from(place), rgba.map(f64::from)))
+                    .collect();
+                let theirs: Vec<(f64, Rgba)> = parts[1..]
+                    .iter()
+                    .map(|part| {
+                        let stop = words(part);
+                        let (place, paint) = stop.split_last().expect("a stop");
+                        (
+                            share(place),
+                            colour(&paint.join(" ")).expect("a stop's colour"),
+                        )
+                    })
+                    .collect();
+                // Within half a level of eight bits: the launcher's stops, cut finely and mixed
+                // straight as tiny-skia mixes them, against the browser's premultiplied mix.
+                for step in 0..=100 {
+                    let t = f64::from(step) / 100.0;
+                    let (a, b) = (along(&ours, t, false), along(&theirs, t, true));
+                    assert!(
+                        a.iter().zip(b).all(|(x, y)| ((x - y) * 255.0).abs() <= 0.5),
+                        "{name} layer {at} at {t} and strength {strength}: {:?} against {:?}",
+                        bytes(a),
+                        bytes(b)
+                    );
+                }
+            }
+        }
     }
 }

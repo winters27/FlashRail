@@ -55,7 +55,8 @@ pub struct Presenter {
     /// a resize or a restyle, so every window made draws the same.
     pub size: LauncherSize,
     pub look: Look,
-    pub satoshi: bool,
+    /// The faces Sill carries that loaded.
+    pub loaded: theme::Loaded,
     pub tray: Option<tray_menu::Owner>,
     /// Said to the supervisor as the quit begins, with whether it is a restart.
     pub quitting: Option<Quitting>,
@@ -74,7 +75,7 @@ impl Presenter {
         shell: Arc<NativeShell>,
         send: Sender,
         core: Option<&'static sill_core::core::Core>,
-        satoshi: bool,
+        loaded: theme::Loaded,
     ) -> Presenter {
         let (size, look) = brain.appearance();
         Presenter {
@@ -87,7 +88,7 @@ impl Presenter {
             hwnd: 0,
             size,
             look,
-            satoshi,
+            loaded,
             tray: None,
             quitting: None,
             recreated: None,
@@ -103,6 +104,7 @@ impl Presenter {
             &self.send,
             self.core,
             (self.size, self.look),
+            self.loaded,
             cx,
         )
     }
@@ -361,10 +363,11 @@ fn restyle(presenter: &Presenter, cx: &mut AsyncApp) {
             look.theme,
         );
     }
-    let satoshi = presenter.satoshi;
-    cx.update(|cx| theme::apply(look.theme, satoshi, cx));
+    let loaded = presenter.loaded;
+    cx.update(|cx| theme::apply(look, loaded, cx));
     with_view(presenter, cx, |view, _, cx| {
-        view.set_colours(theme::row_colours(look.theme), cx)
+        view.set_colours(theme::row_colours(look.theme, look.glass_strength), cx);
+        view.set_look(look, theme::typeface(look.font, loaded), cx);
     });
 }
 

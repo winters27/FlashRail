@@ -5846,6 +5846,7 @@
         "calls::commands::search::system_states",
         "calls::commands::search::timings",
         "calls::commands::search::window_preview",
+        "calls::commands::settings::a_change_to_how_the_launcher_is_drawn_restyles_it",
         "calls::commands::settings::action_shortcuts",
         "calls::commands::settings::emoji_tones",
         "calls::commands::settings::export_preferences",
@@ -6411,16 +6412,20 @@
         "ui::guard::tests::a_callback_that_returns_answers_through_the_guard_and_leaves_no_depth",
         "ui::guard::tests::every_poll_of_a_polled_future_runs_inside_the_guard",
         "ui::guard::tests::with_no_path_installed_a_panic_goes_on_and_the_depth_is_put_back",
+        "ui::paint::tests::a_wash_puts_its_colour_where_its_layers_say",
         "ui::subclass::tests::active_and_click_active_are_not",
         "ui::subclass::tests::inactive_is_a_deactivation_whatever_the_high_word",
+        "ui::theme::tests::each_face_is_v048s_with_its_features",
         "ui::theme::tests::the_caret_blinks_as_windows_has_it",
         "ui::theme::tests::the_dark_theme_keeps_v048s_secondary_text_and_match_colour",
         "ui::theme::tests::the_footers_words_are_a_headings_ink_on_both_themes",
         "ui::theme::tests::the_light_themes_secondary_text_and_matches_read_on_a_row_and_a_selected_row",
+        "ui::theme::tests::the_surface_follows_the_glass_strength",
+        "ui::theme_parity::the_chroma_washes_are_v048s",
         "ui::theme_parity::the_colours_drawn_otherwise_are_the_ones_chosen",
         "ui::theme_parity::the_evaluator_reads_what_the_stylesheet_writes",
-        "ui::theme_parity::the_glaze_is_v048s_on_both_themes",
-        "ui::theme_parity::the_launchers_colours_are_v048s_tokens_on_both_themes",
+        "ui::theme_parity::the_glaze_is_v048s_on_every_theme",
+        "ui::theme_parity::the_launchers_colours_are_v048s_tokens_on_every_theme_and_glass",
         "ui::tray_menu::tests::a_point_survives_the_message",
         "ui::tray_menu::tests::open_summons_and_quit_quits"
       ]
@@ -6462,6 +6467,7 @@
         "launcher::record_keystrokes",
         "launcher::shots",
         "launcher::shots_light",
+        "launcher::shots_oilslick",
         "launcher::summon_type_dismiss",
         "launcher::the_brains_own_search_answers",
         "launcher::the_tray_menu_closes_when_the_keyboard_goes_elsewhere",
@@ -6510,6 +6516,7 @@
         "list::a_rows_right_edge_stays_put_when_the_list_starts_to_scroll",
         "list::page_down_scrolls_the_selection_just_into_view",
         "list::the_list_is_drawn_under_headings_and_the_section_keys_step_through_them",
+        "look::a_themes_wash_and_the_face_follow_the_look",
         "narrow::a_launcher_narrower_than_its_own_width_keeps_its_footer_and_popovers_inside_it",
         "not_drawn::a_view_enter_cannot_open_is_named_in_place_of_the_list_until_the_next_key",
         "panel::a_closing_menu_takes_no_press",
@@ -6804,6 +6811,16 @@
       "binary": "sill-native/lib/sill_native",
       "name": "ui::theme::tests::the_footers_words_sit_a_step_under_the_headings_on_both_themes",
       "reason": "the footer words case is named for the heading ink they now share"
+    },
+    {
+      "binary": "sill-native/lib/sill_native",
+      "name": "ui::theme_parity::the_glaze_is_v048s_on_both_themes",
+      "reason": "renamed: the theme parity cases cover all seven themes now"
+    },
+    {
+      "binary": "sill-native/lib/sill_native",
+      "name": "ui::theme_parity::the_launchers_colours_are_v048s_tokens_on_both_themes",
+      "reason": "renamed: the theme parity cases cover all seven themes now"
     }
   ]
 }

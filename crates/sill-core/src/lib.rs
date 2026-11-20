@@ -1052,17 +1052,8 @@ pub fn report_summon_trouble(core: &'static core::Core, summon: &str) {
 ///
 /// One request to the presenter, which applies the look to every window it
 /// owns, on its own thread.
-pub fn apply_backdrops(
-    core: &'static core::Core,
-    backdrop: preferences::Backdrop,
-    tint_alpha: u8,
-    theme: preferences::Theme,
-) {
-    core.shell.restyle(presenter::Look {
-        backdrop,
-        tint_alpha,
-        theme,
-    });
+pub fn apply_backdrops(core: &'static core::Core, appearance: &preferences::Appearance) {
+    core.shell.restyle(presenter::Look::of(appearance));
 }
 
 /// Hides the launcher, so whatever was in front of it comes back.

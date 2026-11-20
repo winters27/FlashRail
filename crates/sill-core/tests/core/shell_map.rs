@@ -188,13 +188,25 @@ fn the_row_count_resizes_the_launcher() {
 #[test]
 fn a_new_backdrop_restyles_every_window() {
     let (_temp, built) = built();
-    sill_core::apply_backdrops(built.core, Backdrop::Blur, 120, Theme::Graphite);
+    let appearance = sill_core::preferences::Appearance {
+        backdrop: Backdrop::Blur,
+        tint_alpha: 120,
+        theme: Theme::Graphite,
+        glass_strength: 0.5,
+        chroma_strength: 1.5,
+        font: sill_core::preferences::InterfaceFont::Inter,
+        ..Default::default()
+    };
+    sill_core::apply_backdrops(built.core, &appearance);
     assert_eq!(
         built.shell.calls(),
         vec![Call::Restyle(Look {
             backdrop: Backdrop::Blur,
             tint_alpha: 120,
             theme: Theme::Graphite,
+            glass_strength: 0.5,
+            chroma_strength: 1.5,
+            font: sill_core::preferences::InterfaceFont::Inter,
         })]
     );
 }

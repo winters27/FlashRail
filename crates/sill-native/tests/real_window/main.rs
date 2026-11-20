@@ -58,6 +58,7 @@ in_child!(
     the_tray_menu_closes_when_the_keyboard_goes_elsewhere,
     shots,
     shots_light,
+    shots_oilslick,
     a_screen_narrower_than_the_launcher_holds_it_whole,
 );
 
@@ -180,6 +181,7 @@ const CASES: &[(&str, fn())] = &[
     ),
     ("launcher::shots", shots),
     ("launcher::shots_light", shots_light),
+    ("launcher::shots_oilslick", shots_oilslick),
     (
         "launch::from_pwsh_in_a_pseudoconsole_the_app_starts",
         launch::from_pwsh_in_a_pseudoconsole_the_app_starts,

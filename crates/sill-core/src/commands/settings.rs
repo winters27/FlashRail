@@ -294,16 +294,19 @@ pub async fn set_preferences(
     // page and leave the desktop still blurred through the old colour, which
     // reads as the window having a wrongly coloured halo until the next
     // restart.
-    if previous.appearance.backdrop != prefs.appearance.backdrop
-        || previous.appearance.tint_alpha != prefs.appearance.tint_alpha
-        || previous.appearance.theme.tint() != prefs.appearance.theme.tint()
+    //
+    // The native launcher draws its whole palette, its glass and its face from the look, so a
+    // theme, either strength or the face changing restyles it too.
+    let (was, now) = (&previous.appearance, &prefs.appearance);
+    if was.backdrop != now.backdrop
+        || was.tint_alpha != now.tint_alpha
+        || was.theme.tint() != now.theme.tint()
+        || was.theme != now.theme
+        || was.glass_strength != now.glass_strength
+        || was.chroma_strength != now.chroma_strength
+        || was.font != now.font
     {
-        crate::apply_backdrops(
-            core,
-            prefs.appearance.backdrop,
-            prefs.appearance.tint_alpha,
-            prefs.appearance.theme,
-        );
+        crate::apply_backdrops(core, now);
     }
 
     // Everything that decides what is *in* the index, rather than how the

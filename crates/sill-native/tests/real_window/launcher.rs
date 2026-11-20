@@ -93,6 +93,7 @@ pub const CHILDREN: &[(&str, u32)] = &[
     ("the_tray_menu_closes_when_the_keyboard_goes_elsewhere", 0),
     ("shots", 0),
     ("shots_light", 0),
+    ("shots_oilslick", 0),
     (crate::ime::CHILD, 0),
     ("a_screen_narrower_than_the_launcher_holds_it_whole", 0),
 ];
@@ -685,6 +686,14 @@ pub fn child(case: &str) {
         )
         .expect("the preferences are written");
     }
+    if case == "shots_oilslick" {
+        // A third theme: a dark one with its own accent and surface, and a chroma wash.
+        std::fs::write(
+            data.join("preferences.json"),
+            r#"{ "appearance": { "theme": "oilslick" } }"#,
+        )
+        .expect("the preferences are written");
+    }
     if case == "a_summon_keeps_the_query_unselected_when_asked" {
         std::fs::write(
             data.join("preferences.json"),
@@ -855,6 +864,7 @@ pub fn child(case: &str) {
                 }
                 "shots" => shots(&test, cx, "dark").await,
                 "shots_light" => shots(&test, cx, "light").await,
+                "shots_oilslick" => shots(&test, cx, "oilslick").await,
                 crate::ime::CHILD => crate::ime::commit_enter(&test, cx).await,
                 "a_screen_narrower_than_the_launcher_holds_it_whole" => {
                     a_screen_narrower_than_the_launcher_holds_it_whole(&test, cx).await
@@ -2581,6 +2591,28 @@ async fn shots(test: &Case, cx: &mut AsyncApp, theme: &str) {
     on_view(cx, |view, _, cx| {
         view.set_update(&sill_core::update::Progress::Unknown, cx);
         view.draw_update_pill(false, cx);
+    });
+    // The AI chip with somebody set up to answer, and a question typed: its mark, the model and
+    // the Tab key. Every shot before it has the chip asking for a setup.
+    *test.brain.asker.lock().unwrap_or_else(|p| p.into_inner()) =
+        Some(sill_core::launcher::chip::Asker {
+            ready: true,
+            id: "claudeCode".into(),
+            name: "Claude Code".into(),
+            model: "Sonnet 4.5".into(),
+            kind: "cli".into(),
+            why_not: String::new(),
+        });
+    on_view(cx, |view, window, cx| {
+        view.read_ai(cx);
+        view.set_query("fire", window, cx);
+    });
+    pause(cx, 500).await;
+    take(rect, "21-ai-chip-ready");
+    *test.brain.asker.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    on_view(cx, |view, window, cx| {
+        view.read_ai(cx);
+        view.set_query("", window, cx);
     });
     test.shell
         .tray_menu((rect.0 + rect.2 / 2, rect.1 + rect.3 + 120));

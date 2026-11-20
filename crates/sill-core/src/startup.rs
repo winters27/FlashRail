@@ -220,12 +220,7 @@ fn hotkeys(core: &'static Core, prefs: &Preferences) {
 
 /// The windows' backdrop, tint and theme, and the launcher's size.
 fn look(core: &'static Core, prefs: &Preferences) {
-    crate::apply_backdrops(
-        core,
-        prefs.appearance.backdrop,
-        prefs.appearance.tint_alpha,
-        prefs.appearance.theme,
-    );
+    crate::apply_backdrops(core, &prefs.appearance);
     crate::apply_window_size(core, &prefs.appearance);
 }
 

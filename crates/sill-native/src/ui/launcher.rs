@@ -363,7 +363,23 @@ pub struct LauncherView {
     /// after an answer that failed; and whether the pointer is over the chip.
     asker: Option<chip::Asker>,
     chip_lit: bool,
+    /// The look the window is drawn in, and the face its words take.
+    look: sill_core::presenter::Look,
+    face: crate::ui::theme::Typeface,
+    /// The theme's chroma wash as last drawn, and the theme, strength and size it was drawn
+    /// for.
+    wash: Option<(WashFor, Option<Arc<gpui_kit::Image>>)>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// What a chroma wash was drawn for: the theme, its strength in thousandths, and the window's
+/// size in pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct WashFor {
+    theme: sill_core::preferences::Theme,
+    strength: u32,
+    width: u32,
+    height: u32,
 }
 
 /// What a tooltip describes.
@@ -510,6 +526,9 @@ impl LauncherView {
             hint_at: Default::default(),
             asker: None,
             chip_lit: false,
+            look: sill_core::presenter::Look::of(&Default::default()),
+            face: crate::ui::theme::typeface(Default::default(), Default::default()),
+            wash: None,
             _subscriptions: vec![changed, composed],
         };
         view.read_keys(cx);
@@ -1363,6 +1382,71 @@ impl LauncherView {
                 .child(content)
                 .into_any_element(),
         )
+    }
+
+    /// The look the window is drawn in and the face its words take, from now on.
+    pub fn set_look(
+        &mut self,
+        look: sill_core::presenter::Look,
+        face: crate::ui::theme::Typeface,
+        cx: &mut Context<Self>,
+    ) {
+        self.look = look;
+        self.face = face;
+        cx.notify();
+    }
+
+    /// The face the launcher's words take now.
+    pub fn face(&self) -> &crate::ui::theme::Typeface {
+        &self.face
+    }
+
+    /// The theme's chroma wash at the window's size, drawn again when the theme, its strength or
+    /// the size changed since the last one; the one it replaces let go of in GPUI's caches.
+    fn wash(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Arc<gpui_kit::Image>> {
+        let size = window.viewport_size();
+        let wanted = WashFor {
+            theme: self.look.theme,
+            strength: (self.look.chroma_strength.clamp(0.0, 2.0) * 1000.0).round() as u32,
+            width: f32::from(size.width).round() as u32,
+            height: f32::from(size.height).round() as u32,
+        };
+        if self.wash.as_ref().map(|(drawn, _)| *drawn) != Some(wanted) {
+            if let Some((_, Some(old))) = self.wash.take() {
+                if let Some(render) = old.clone().get_render_image(window, cx) {
+                    cx.drop_image(render, Some(window));
+                }
+                old.remove_asset(cx);
+            }
+            let png = crate::ui::paint::chroma(wanted.theme).and_then(|layers| {
+                crate::ui::paint::wash_png(
+                    &layers,
+                    wanted.strength as f32 / 1000.0,
+                    wanted.width,
+                    wanted.height,
+                )
+            });
+            // Kept even when there is nothing to draw, so it is not worked out at every frame.
+            self.wash = Some((
+                wanted,
+                png.map(|png| {
+                    Arc::new(gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Png, png))
+                }),
+            ));
+        }
+        self.wash.as_ref().and_then(|(_, image)| image.clone())
+    }
+
+    /// Whether a chroma wash is drawn now, and for which theme.
+    pub fn wash_drawn(&self) -> Option<sill_core::preferences::Theme> {
+        self.wash
+            .as_ref()
+            .filter(|(_, image)| image.is_some())
+            .map(|(drawn, _)| drawn.theme)
     }
 
     /// Reads the keys again, after the preferences changed.
@@ -2742,6 +2826,8 @@ impl LauncherView {
             .map(|drawn| self.panel_element(height, across, drawn.state, drawn.shown, cx));
         let tooltip = self.tooltip(window);
         let asker = self.ai_chip(window, cx);
+        let wash = self.wash(window, cx);
+        let face = self.face.clone();
         div()
             .size_full()
             .relative()
@@ -2750,10 +2836,21 @@ impl LauncherView {
             .overflow_hidden()
             .rounded(px(WINDOW_RADIUS))
             .bg(colours.fill)
+            .font_features(face.features.clone())
             // A press anywhere puts the list back in place of a view's name, before whatever
             // was pressed takes it.
             .capture_any_mouse_down(cx.listener(|view, _: &MouseDownEvent, _, cx| {
                 guard("a press in the launcher", || view.clear_not_drawn(cx))
+            }))
+            // The theme's chroma wash, over the surface and under everything drawn on it.
+            .children(wash.map(|wash| {
+                img(wash)
+                    .debug_selector(|| "chroma".to_string())
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .object_fit(ObjectFit::Fill)
             }))
             .child(
                 div()
@@ -2775,6 +2872,8 @@ impl LauncherView {
                         div()
                             .flex_1()
                             .min_w_0()
+                            // Segoe UI Variable has a separate cut for text this size.
+                            .font_family(face.display.clone())
                             .text_size(px(QUERY_SIZE))
                             .text_color(colours.text)
                             .child(Input::new(&self.field)),

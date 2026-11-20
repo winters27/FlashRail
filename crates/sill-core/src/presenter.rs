@@ -81,12 +81,31 @@ pub struct LauncherSize {
     pub height: f64,
 }
 
-/// How Sill's windows look: the backdrop, its tint and the theme.
+/// How Sill's windows look: the backdrop, its tint and the theme, and what the native launcher
+/// draws its surface and words with: how glassy the surface is, how strong a theme's chroma
+/// wash, and the face.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Look {
     pub backdrop: crate::preferences::Backdrop,
     pub tint_alpha: u8,
     pub theme: crate::preferences::Theme,
+    pub glass_strength: f32,
+    pub chroma_strength: f32,
+    pub font: crate::preferences::InterfaceFont,
+}
+
+impl Look {
+    /// The look the appearance preferences give.
+    pub fn of(appearance: &crate::preferences::Appearance) -> Look {
+        Look {
+            backdrop: appearance.backdrop,
+            tint_alpha: appearance.tint_alpha,
+            theme: appearance.theme,
+            glass_strength: appearance.glass_strength,
+            chroma_strength: appearance.chroma_strength,
+            font: appearance.font,
+        }
+    }
 }
 
 /// A message dialog's tone.

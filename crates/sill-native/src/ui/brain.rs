@@ -146,14 +146,7 @@ pub trait Brain: Send + Sync + 'static {
 
 /// The size and look a set of appearance preferences gives the launcher.
 pub fn appearance_of(appearance: &Appearance) -> (LauncherSize, Look) {
-    (
-        sill_core::launcher_size(appearance),
-        Look {
-            backdrop: appearance.backdrop,
-            tint_alpha: appearance.tint_alpha,
-            theme: appearance.theme,
-        },
-    )
+    (sill_core::launcher_size(appearance), Look::of(appearance))
 }
 
 /// Where a summon's update checks ask.

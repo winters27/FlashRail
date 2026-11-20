@@ -6,10 +6,10 @@
 //! shows through the view. Written only through `Theme::update`, which keeps
 //! the theme's copies of each colour in step.
 //!
-//! The colours are the ones v0.4.8's stylesheet gives frost, which every dark
-//! theme shares but for its accent and surface, and frost-light, its one light
-//! theme. The other dark themes' accents and surfaces are not carried yet, so
-//! they draw frost's. The changes from v0.4.8: the field's prompt, raised to
+//! The colours are the ones v0.4.8's stylesheet gives its seven themes: six dark ones that
+//! share everything but their two backgrounds and their accent ([`Palette`]), and
+//! frost-light, the one light theme. The window's surface follows the glass strength. The
+//! changes from v0.4.8: the field's prompt, raised to
 //! about 4.5:1 against the window's surface on both themes; and on the light
 //! theme, the secondary text raised to at least 4.5:1 and the matched letters
 //! drawn in the accent's deepest step, at least 3:1 on a row and a selected row, and the info
@@ -25,6 +25,45 @@ use crate::ui::launcher::RowColours;
 /// Whether `theme` is drawn light.
 pub fn is_light(theme: sill_core::preferences::Theme) -> bool {
     matches!(theme, sill_core::preferences::Theme::FrostLight)
+}
+
+/// What a theme sets of its own (`[data-theme="<name>"]`): its deepest and its secondary
+/// background, its accent and the accent's brightest step. Everything else follows from these
+/// and from whether the theme is light.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Palette {
+    pub light: bool,
+    pub core: u32,
+    pub secondary: u32,
+    pub accent: u32,
+    pub accent_bright: u32,
+}
+
+/// `theme`'s own colours, as v0.4.8's stylesheet sets them.
+pub fn palette(theme: sill_core::preferences::Theme) -> Palette {
+    use sill_core::preferences::Theme::*;
+    let dark = |core, secondary, accent, accent_bright| Palette {
+        light: false,
+        core,
+        secondary,
+        accent,
+        accent_bright,
+    };
+    match theme {
+        Frost => dark(0x0c0c0d, 0x1a1a1b, 0x97b1b9, 0xc8e0e8),
+        FrostLight => Palette {
+            light: true,
+            core: 0xc9cacd,
+            secondary: 0xdadbdf,
+            accent: 0x5d7f8a,
+            accent_bright: 0x395660,
+        },
+        Oilslick => dark(0x0b0a0e, 0x17151c, 0xb9a8e8, 0xded4f8),
+        Graphite => dark(0x0c0c0c, 0x1a1a1a, 0xb4b4b4, 0xe0e0e0),
+        Ember => dark(0x0e0b09, 0x1c1715, 0xd8a171, 0xf2cfae),
+        Moss => dark(0x0a0c0a, 0x161a16, 0x9dbb96, 0xcbe0c5),
+        Aberration => dark(0x0b0b0d, 0x191820, 0x8ec9dd, 0xc4e7f2),
+    }
 }
 
 /// The ink every neutral is drawn in at some opacity: white on the dark themes, black on the light.
@@ -55,11 +94,11 @@ pub fn text_footer(light: bool) -> Hsla {
 
 /// The letters of a title the query matched: the accent, and on the light theme its deepest
 /// step, which reads against a row and a selected row.
-pub fn matched(light: bool) -> Hsla {
-    if light {
-        accent_bright(light)
+pub fn matched(p: Palette) -> Hsla {
+    if p.light {
+        accent_bright(p)
     } else {
-        accent(light, 1.0)
+        accent(p, 1.0)
     }
 }
 
@@ -80,27 +119,27 @@ pub fn tile_fill(light: bool) -> Hsla {
     ink(light, 0.07)
 }
 
-/// The accent at `alpha`: frost's for every dark theme until the others'
-/// accents are carried here, frost-light's for the light one. The accent marks
-/// selection, matches, focus and affirmative state, nothing else.
-pub fn accent(light: bool, alpha: f32) -> Hsla {
-    let mut accent: Hsla = gpui_kit::rgb(if light { 0x5d7f8a } else { 0x97b1b9 }).into();
+/// The theme's accent at `alpha`. The accent marks selection, matches, focus and affirmative
+/// state, nothing else.
+pub fn accent(p: Palette, alpha: f32) -> Hsla {
+    let mut accent: Hsla = gpui_kit::rgb(p.accent).into();
     accent.a = alpha;
     accent
 }
 
 /// The theme's secondary background, opaque: what the window's surface and a popover's base
 /// are made of.
-pub fn secondary(light: bool) -> Hsla {
-    gpui_kit::rgb(if light { 0xdadbdf } else { 0x1a1a1b }).into()
+pub fn secondary(p: Palette) -> Hsla {
+    gpui_kit::rgb(p.secondary).into()
 }
 
-/// The window's surface: the secondary background at 88 %, over the backdrop.
-///
-/// Frost's for every dark theme until the other themes' surfaces are carried
-/// here; frost-light's for the light one.
-pub fn window_fill(light: bool) -> Hsla {
-    secondary(light).opacity(0.88)
+/// The window's surface (`--window-fill`): the secondary background at `--tint-alpha` (88 %)
+/// over the secondary background at `1 - glass` over nothing, so at a glass strength of 1 it is
+/// the tint alone over the backdrop and at 0 it is solid.
+pub fn window_fill(p: Palette, glass: f32) -> Hsla {
+    let solid = (1.0 - glass).clamp(0.0, 1.0);
+    let base = mix(secondary(p), solid, gpui_kit::transparent_black());
+    mix(secondary(p), 0.88, base)
 }
 
 /// `color-mix(in srgb, a share, b)` as CSS Color 5 mixes, `share` from 0 to 1: alpha
@@ -159,22 +198,24 @@ pub fn sheen(light: bool, face: Hsla) -> (Hsla, Hsla) {
 }
 
 /// The popover's base before it is lifted: the secondary background at 92 %.
-pub fn menu_base(light: bool) -> Hsla {
-    secondary(light).opacity(0.92)
+pub fn menu_base(p: Palette) -> Hsla {
+    secondary(p).opacity(0.92)
 }
 
 /// The Sill menu's and the action panel's fill: their base with the lift mixed in, 13 % of the
 /// accent's ink on the dark themes, 55 % white on the light.
-pub fn menu_fill(light: bool) -> Hsla {
-    if light {
-        mix(hsla(0., 0., 1., 1.), 0.55, menu_base(light))
+pub fn menu_fill(p: Palette) -> Hsla {
+    if p.light {
+        mix(hsla(0., 0., 1., 1.), 0.55, menu_base(p))
     } else {
-        mix(accent(light, 1.0), 0.13, menu_base(light))
+        mix(accent(p, 1.0), 0.13, menu_base(p))
     }
 }
 
 /// The glaze's colours, from the stylesheet's `--glaze-*` and `--menu-*` tokens.
-pub fn glaze(light: bool) -> crate::ui::glaze::Glaze {
+pub fn glaze(p: Palette) -> crate::ui::glaze::Glaze {
+    let light = p.light;
+    let accent = |alpha| accent(p, alpha);
     let white = |alpha| hsla(0., 0., 1., alpha);
     let pick = |dark: f32, lit: f32| if light { lit } else { dark };
     // The accent's tint mixed into the base, as the control's `background-color` is: 6 % of the
@@ -183,25 +224,25 @@ pub fn glaze(light: bool) -> crate::ui::glaze::Glaze {
         if light {
             mix(white(1.0), 0.4, base)
         } else {
-            mix(accent(light, 1.0), 0.06, base)
+            mix(accent(1.0), 0.06, base)
         }
     };
     crate::ui::glaze::Glaze {
         control: sheen(light, tinted(ink(light, 0.04))),
-        unset: sheen(light, accent(light, 0.16)),
-        card: sheen(light, tinted(menu_base(light))),
-        menu: sheen(light, menu_fill(light)),
+        unset: sheen(light, accent(0.16)),
+        card: sheen(light, tinted(menu_base(p))),
+        menu: sheen(light, menu_fill(p)),
         edge: hsla(0., 0., 0., pick(0.3, 0.1)),
-        ring: accent(light, pick(0.3, 0.26)),
-        ring_lit: accent(light, pick(0.42, 0.36)),
-        inner: accent(light, pick(0.1, 0.06)),
+        ring: accent(pick(0.3, 0.26)),
+        ring_lit: accent(pick(0.42, 0.36)),
+        inner: accent(pick(0.1, 0.06)),
         bounce: white(pick(0.08, 0.5)),
         lift: ink(light, pick(0.05, 0.03)),
         spec: white(pick(0.3, 0.85)),
         spec_lit: white(pick(0.45, 1.0)),
         spec_soft: white(pick(0.08, 0.35)),
-        menu_rim: accent(light, 0.5),
-        menu_inner: accent(light, 0.16),
+        menu_rim: accent(0.5),
+        menu_inner: accent(0.16),
         menu_spec: white(0.55),
         menu_spec_soft: white(pick(0.1, 0.4)),
         opacity: 0.85,
@@ -215,9 +256,9 @@ pub fn chin(light: bool) -> Hsla {
 
 /// What the list fades into where it meets the footer: the window's surface with the footer's
 /// band laid on it, at the surface's own opacity over the backdrop.
-pub fn fade(light: bool) -> Hsla {
-    let surface = window_fill(light).to_rgb();
-    let shade = 1.0 - chin(light).a;
+pub fn fade(p: Palette, glass: f32) -> Hsla {
+    let surface = window_fill(p, glass).to_rgb();
+    let shade = 1.0 - chin(p.light).a;
     gpui_kit::Rgba {
         r: surface.r * shade,
         g: surface.g * shade,
@@ -227,20 +268,21 @@ pub fn fade(light: bool) -> Hsla {
     .into()
 }
 
-/// The launcher's colours for `theme`.
-pub fn row_colours(theme: sill_core::preferences::Theme) -> RowColours {
-    let light = is_light(theme);
+/// The launcher's colours for `theme` at the glass strength `glass`.
+pub fn row_colours(theme: sill_core::preferences::Theme, glass: f32) -> RowColours {
+    let p = palette(theme);
+    let light = p.light;
     let black = |alpha| hsla(0., 0., 0., alpha);
     let white = |alpha| hsla(0., 0., 1., alpha);
     RowColours {
         light,
-        fill: window_fill(light),
-        fade: fade(light),
+        fill: window_fill(p, glass),
+        fade: fade(p, glass),
         text: text(light),
         lead: text_muted(light),
         hairline: hairline(light),
-        selected: accent(light, 0.16),
-        matched: matched(light),
+        selected: accent(p, 0.16),
+        matched: matched(p),
         meta: text_muted(light),
         footer: text_footer(light),
         // The `--info` family: on dark v0.4.8's, `--accent-blue` (#6b9dff), its face at 13 % and
@@ -264,18 +306,18 @@ pub fn row_colours(theme: sill_core::preferences::Theme) -> RowColours {
         catch: white(0.06),
         bevel_lit: white(if light { 0.8 } else { 0.1 }),
         bevel_shade: black(if light { 0.07 } else { 0.18 }),
-        accent: accent(light, 1.0),
-        accent_bright: accent_bright(light),
+        accent: accent(p, 1.0),
+        accent_bright: accent_bright(p),
         chip: ink(light, 0.07),
-        knob_on: core_background(light),
+        knob_on: core_background(p),
         thumb: ink(light, 0.16),
         chin: chin(light),
         hairline_strong: ink(light, if light { 0.16 } else { 0.12 }),
-        menu_fill: menu_fill(light),
+        menu_fill: menu_fill(p),
         menu_edge: black(if light { 0.12 } else { 0.45 }),
         // `--elevation-menu`, which the light theme does not restate.
         menu_drop: black(0.7),
-        glaze: glaze(light),
+        glaze: glaze(p),
         danger: gpui_kit::rgb(if light { 0xb91c1c } else { 0xef4444 }).into(),
         // v0.4.8's keycap is a radial gradient, lit at its foot; its face is drawn here as the
         // colour the gradient settles on across the cap.
@@ -287,13 +329,13 @@ pub fn row_colours(theme: sill_core::preferences::Theme) -> RowColours {
 }
 
 /// The brightest step of the accent: an alias chip's text.
-pub fn accent_bright(light: bool) -> Hsla {
-    gpui_kit::rgb(if light { 0x395660 } else { 0xc8e0e8 }).into()
+pub fn accent_bright(p: Palette) -> Hsla {
+    gpui_kit::rgb(p.accent_bright).into()
 }
 
 /// The theme's deepest surface: a switch's knob when it is on.
-pub fn core_background(light: bool) -> Hsla {
-    gpui_kit::rgb(if light { 0xc9cacd } else { 0x0c0c0d }).into()
+pub fn core_background(p: Palette) -> Hsla {
+    gpui_kit::rgb(p.core).into()
 }
 
 /// A mark's tile in `hue`: one fixed lightness and a tenth of chroma, a step lighter on the
@@ -319,8 +361,65 @@ pub fn tile_hue(hue: sill_core::launcher::marks::Hue, light: bool) -> Hsla {
     gpui_kit::rgb(if light { lit } else { dark }).into()
 }
 
-/// Writes `theme` into GPUI's theme, Satoshi as the face when it loaded.
-pub fn apply(theme: sill_core::preferences::Theme, satoshi: bool, cx: &mut App) {
+/// The faces Sill carries that loaded.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Loaded {
+    pub satoshi: bool,
+    pub inter: bool,
+}
+
+/// The face a look sets the launcher in (`--font`, `--font-display`, `--font-features`): the
+/// family its words take, the one the search field's larger text takes (only Segoe UI
+/// Variable has a separate display cut), and the face's OpenType features.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Typeface {
+    pub family: gpui_kit::SharedString,
+    pub display: gpui_kit::SharedString,
+    pub features: gpui_kit::FontFeatures,
+}
+
+/// Windows' own text face, and its display cut: the fallback for a face that did not load.
+pub const SEGOE_TEXT: &str = "Segoe UI Variable Text";
+pub const SEGOE_DISPLAY: &str = "Segoe UI Variable Display";
+
+/// The face `font` names, as v0.4.8's `:root[data-font]` blocks set it: Satoshi; Inter with
+/// `cv05` and `cv08` on and `calt` off, so `l` and `1` part in a path or a shortcut; or Segoe
+/// UI Variable, its Text cut for words and its Display cut for the query. A bundled face that
+/// did not load falls through to Segoe UI Variable Text, as the stylesheet's stack does.
+pub fn typeface(font: sill_core::preferences::InterfaceFont, loaded: Loaded) -> Typeface {
+    use sill_core::preferences::InterfaceFont;
+    let same = |family: &'static str, features: Vec<(String, u32)>| Typeface {
+        family: family.into(),
+        display: family.into(),
+        features: gpui_kit::FontFeatures(std::sync::Arc::new(features)),
+    };
+    match font {
+        InterfaceFont::Satoshi if loaded.satoshi => same(crate::fonts::SATOSHI_FAMILY, Vec::new()),
+        InterfaceFont::Inter if loaded.inter => same(
+            crate::fonts::INTER_FAMILY,
+            vec![("cv05".into(), 1), ("cv08".into(), 1), ("calt".into(), 0)],
+        ),
+        InterfaceFont::System => Typeface {
+            display: SEGOE_DISPLAY.into(),
+            ..same(SEGOE_TEXT, Vec::new())
+        },
+        _ => same(SEGOE_TEXT, Vec::new()),
+    }
+}
+
+/// `face`'s features with H5's letter spacing of `em` ems added: what GPUI's text style takes
+/// to track a run tighter (negative) or looser.
+pub fn tracked(face: &Typeface, em: f32) -> gpui_kit::FontFeatures {
+    let mut features = face.features.0.as_ref().clone();
+    features.push(gpui_windows::letter_spacing_feature(em));
+    gpui_kit::FontFeatures(std::sync::Arc::new(features))
+}
+
+/// Writes `look` into GPUI's theme: its mode, its colours, and its face.
+pub fn apply(look: sill_core::presenter::Look, loaded: Loaded, cx: &mut App) {
+    let theme = look.theme;
+    let p = palette(theme);
+    let face = typeface(look.font, loaded);
     let light = is_light(theme);
     let mode = if light {
         ThemeMode::Light
@@ -333,14 +432,12 @@ pub fn apply(theme: sill_core::preferences::Theme, satoshi: bool, cx: &mut App) 
         }
     });
     Theme::update(cx, |current| {
-        if satoshi {
-            current.font_family = crate::fonts::SATOSHI_FAMILY.into();
-        }
+        current.font_family = face.family.clone();
         current.colors.foreground = text(light);
         current.colors.muted_foreground = text_prompt(light);
         current.colors.border = hairline(light);
         // A field draws its selected text in the accent at 40 %.
-        current.colors.accent = accent(light, 1.0);
+        current.colors.accent = accent(p, 1.0);
         current.tokens.background = gpui_kit::transparent_black().into();
     });
 }
@@ -433,17 +530,18 @@ mod tests {
 
     /// The window's surface and a selected row on it, the surface's own colour standing for
     /// the backdrop it is laid over.
-    fn grounds(light: bool) -> ([f32; 3], [f32; 3]) {
-        let mut surface = window_fill(light);
+    fn grounds(theme: Theme) -> ([f32; 3], [f32; 3]) {
+        let p = palette(theme);
+        let mut surface = window_fill(p, 1.0);
         surface.a = 1.0;
         let row = over(surface, [0.0; 3]);
-        (row, over(accent(light, 0.16), row))
+        (row, over(accent(p, 0.16), row))
     }
 
     #[test]
     fn the_light_themes_secondary_text_and_matches_read_on_a_row_and_a_selected_row() {
-        let colours = row_colours(Theme::FrostLight);
-        let (row, selected) = grounds(true);
+        let colours = row_colours(Theme::FrostLight, 1.0);
+        let (row, selected) = grounds(Theme::FrostLight);
         let meta = contrast(over(colours.meta, row), row);
         assert!(meta >= 4.5, "secondary text {meta:.2}:1 on the window");
         for (ground, named) in [(row, "a row"), (selected, "the selected row")] {
@@ -456,10 +554,58 @@ mod tests {
 
     #[test]
     fn the_dark_theme_keeps_v048s_secondary_text_and_match_colour() {
-        let colours = row_colours(Theme::Frost);
+        let colours = row_colours(Theme::Frost, 1.0);
         assert_eq!(colours.meta, ink(false, 0.5));
         assert_eq!(colours.tile_text, ink(false, 0.62));
-        assert_eq!(colours.matched, accent(false, 1.0));
+        assert_eq!(colours.matched, accent(palette(Theme::Frost), 1.0));
+    }
+
+    /// Each face is v0.4.8's: Satoshi plain, Inter with its two alternates on and contextual
+    /// alternates off, Segoe UI Variable with its display cut for the query; a bundled face that
+    /// did not load falls through to Segoe UI Variable Text, and the letter spacing joins the
+    /// face's own features.
+    #[test]
+    fn each_face_is_v048s_with_its_features() {
+        use sill_core::preferences::InterfaceFont;
+        let both = Loaded {
+            satoshi: true,
+            inter: true,
+        };
+        let satoshi = typeface(InterfaceFont::Satoshi, both);
+        assert_eq!(satoshi.family.as_ref(), crate::fonts::SATOSHI_FAMILY);
+        assert!(satoshi.features.tag_value_list().is_empty());
+        let inter = typeface(InterfaceFont::Inter, both);
+        assert_eq!(inter.family.as_ref(), crate::fonts::INTER_FAMILY);
+        assert_eq!(
+            inter.features.tag_value_list(),
+            [("cv05".into(), 1), ("cv08".into(), 1), ("calt".into(), 0)]
+        );
+        let system = typeface(InterfaceFont::System, both);
+        assert_eq!(
+            (system.family.as_ref(), system.display.as_ref()),
+            (SEGOE_TEXT, SEGOE_DISPLAY)
+        );
+        let none = typeface(InterfaceFont::Inter, Loaded::default());
+        assert_eq!(none.family.as_ref(), SEGOE_TEXT);
+        assert!(none.features.tag_value_list().is_empty());
+        let tight = tracked(&inter, -0.01);
+        assert_eq!(tight.tag_value_list().len(), 4);
+        assert_eq!(
+            tight.tag_value_list()[3],
+            gpui_windows::letter_spacing_feature(-0.01)
+        );
+    }
+
+    /// The surface thickens as the glass strength drops: the tint alone at 1, solid at 0.
+    #[test]
+    fn the_surface_follows_the_glass_strength() {
+        let p = palette(Theme::Ember);
+        assert!((window_fill(p, 1.0).a - 0.88).abs() < 1e-4);
+        assert!((window_fill(p, 0.5).a - 0.94).abs() < 1e-4);
+        assert!((window_fill(p, 0.0).a - 1.0).abs() < 1e-4);
+        let solid = window_fill(p, 0.0).to_rgb();
+        let ember = Hsla::from(gpui_kit::rgb(0x1c1715)).to_rgb();
+        assert!((solid.r - ember.r).abs() < 1e-3 && (solid.b - ember.b).abs() < 1e-3);
     }
 
     /// The footer's words read at least as the status line beside them: a heading's ink.
@@ -467,7 +613,7 @@ mod tests {
     fn the_footers_words_are_a_headings_ink_on_both_themes() {
         for (theme, heading, footer) in [(Theme::Frost, 0.5, 0.5), (Theme::FrostLight, 0.62, 0.62)]
         {
-            let colours = row_colours(theme);
+            let colours = row_colours(theme, 1.0);
             let light = theme == Theme::FrostLight;
             assert_eq!(
                 colours.lead,

@@ -43,6 +43,9 @@ sill-supervisor = { path = "../sill-supervisor" }
 async-channel = "2.5.0"
 # The launcher's HWND, read from GPUI's window. The version GPUI itself uses.
 raw-window-handle = "0.6.2"
+# Draws what GPUI cannot (radial gradients) into pictures: the chroma wash, a keycap's face.
+# The version GPUI's resvg already brings, with its PNG encoding.
+tiny-skia = "=0.11.4"
 windows = { version = "0.62.2", features = [
     "Win32_Foundation",
     "Win32_Graphics_DirectWrite",

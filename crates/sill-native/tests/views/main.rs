@@ -15,6 +15,7 @@ mod history;
 mod ime;
 mod journey;
 mod list;
+mod look;
 mod narrow;
 mod not_drawn;
 mod panel;
@@ -48,11 +49,12 @@ pub fn open(cx: &mut TestAppContext, rows: Vec<Row>) -> Launcher<'_> {
 pub fn open_over(cx: &mut TestAppContext, brain: Arc<FakeBrain>) -> Launcher<'_> {
     cx.update(|cx| {
         gpui_kit::init(cx);
-        sill_native::ui::theme::apply(Theme::Frost, false, cx);
+        let look = sill_core::presenter::Look::of(&sill_core::preferences::Appearance::default());
+        sill_native::ui::theme::apply(look, Default::default(), cx);
     });
     let (send, receive) = sill_native::shell::queue();
     let asked: Arc<dyn Brain> = brain.clone();
-    let colours = sill_native::ui::theme::row_colours(Theme::Frost);
+    let colours = sill_native::ui::theme::row_colours(Theme::Frost, 1.0);
     let (view, cx) = cx.add_window_view(|window, cx| {
         let mut view = LauncherView::new(colours, asked, send, window, cx);
         view.read_keys_with(gpui_key_input);

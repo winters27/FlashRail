@@ -207,10 +207,13 @@ pub fn start(parts: Parts, cx: &mut App) {
     // The launcher hides and is never closed, but GPUI's default on Windows ends the loop when
     // the last window closes; Sill quits only when it decides to.
     cx.set_quit_mode(gpui_kit::QuitMode::Explicit);
-    let mut satoshi = false;
+    let mut loaded = ui::theme::Loaded::default();
     for (family, outcome) in fonts::register(cx) {
         match outcome {
-            Ok(()) => satoshi |= family == fonts::SATOSHI_FAMILY,
+            Ok(()) => {
+                loaded.satoshi |= family == fonts::SATOSHI_FAMILY;
+                loaded.inter |= family == fonts::INTER_FAMILY;
+            }
             Err(why) => sill_core::say!("font {family}: {why}"),
         }
     }
@@ -227,8 +230,7 @@ pub fn start(parts: Parts, cx: &mut App) {
         Some((link, from_link)) => (Some(link), Some(from_link)),
         None => (None, None),
     };
-    let mut presenter =
-        ui::drain::Presenter::new(brain.clone(), shell, send.clone(), core, satoshi);
+    let mut presenter = ui::drain::Presenter::new(brain.clone(), shell, send.clone(), core, loaded);
     if let Some(link) = &link {
         let link = link.clone();
         presenter.quitting = Some(Arc::new(move |restart| {
@@ -244,7 +246,7 @@ pub fn start(parts: Parts, cx: &mut App) {
     });
     ui::guard::install(Box::new(caught));
     gpui_windows::set_end_session_fallback(end_session);
-    ui::theme::apply(presenter.look.theme, satoshi, cx);
+    ui::theme::apply(presenter.look, loaded, cx);
     ui::theme::apply_caret(brain.system_settings(), cx);
     let opened = presenter.open(cx);
     match ui::tray_menu::Owner::new(send.clone()) {

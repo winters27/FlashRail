@@ -49,7 +49,7 @@ fn set_preferences() {
         alias: "ed".into(),
         command: "app:editor".into(),
     }];
-    let (tint_alpha, theme) = (next.appearance.tint_alpha, next.appearance.theme);
+    let look = Look::of(&next.appearance);
 
     core.threads
         .handle()
@@ -62,15 +62,49 @@ fn set_preferences() {
         calls.iter().any(|call| matches!(call, Call::ResizeLauncher(_))),
         "the launcher is resized for five rows: {calls:?}"
     );
-    assert!(calls.contains(&Call::Restyle(Look {
-        backdrop: Backdrop::Blur,
-        tint_alpha,
-        theme
-    })));
+    assert_eq!(look.backdrop, Backdrop::Blur);
+    assert!(calls.contains(&Call::Restyle(look)));
     assert!(!core.dismiss_on_blur.wanted(), "clicking away no longer dismisses");
     assert!(!core.expander.wanted(), "with no hotkeys the hook is not wanted");
     assert_eq!(core.registry.index().aliases.for_command("app:editor"), Some("ed"));
     assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(5)), Ok(5), "every window is told");
+}
+
+/// The native launcher draws its palette, its glass and its face from the look: a theme with
+/// the same tint, either strength or the face changing alone restyles; a save that changes
+/// none of them does not.
+#[test]
+fn a_change_to_how_the_launcher_is_drawn_restyles_it() {
+    use sill_core::preferences::{InterfaceFont, Theme};
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let core = built.core;
+    let save = |next: Preferences| {
+        core.threads
+            .handle()
+            .block_on(sill_core::commands::settings::set_preferences(core, next))
+            .expect("the save runs");
+    };
+    let restyled = |built: &Built| {
+        built.shell.calls().iter().filter(|call| matches!(call, Call::Restyle(_))).count()
+    };
+    let mut next = quiet(&built);
+    save(next.clone());
+    let before = restyled(&built);
+    save(next.clone());
+    assert_eq!(restyled(&built), before, "a save that changed nothing drawn restyled");
+    let changes: [fn(&mut Preferences); 4] = [
+        // Frost and Graphite share the backdrop's tint.
+        |p| p.appearance.theme = Theme::Graphite,
+        |p| p.appearance.glass_strength = 0.5,
+        |p| p.appearance.chroma_strength = 1.5,
+        |p| p.appearance.font = InterfaceFont::Inter,
+    ];
+    for (at, change) in changes.iter().enumerate() {
+        change(&mut next);
+        save(next.clone());
+        assert_eq!(restyled(&built), before + at + 1, "change {at} did not restyle");
+    }
 }
 
 /// The four commands that change one thing and save the rest through the same path.

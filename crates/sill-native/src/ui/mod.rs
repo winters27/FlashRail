@@ -10,6 +10,7 @@ pub mod guard;
 pub mod icons;
 pub mod launcher;
 pub mod motion;
+pub mod paint;
 pub mod subclass;
 pub mod theme;
 #[cfg(test)]
@@ -73,14 +74,19 @@ pub fn open_launcher(
     send: &crate::shell::Sender,
     core: Option<&'static sill_core::core::Core>,
     (launcher, look): (LauncherSize, Look),
+    loaded: theme::Loaded,
     cx: &mut App,
 ) -> Result<Opened, String> {
-    let colours = theme::row_colours(look.theme);
+    let colours = theme::row_colours(look.theme, look.glass_strength);
     let mut hwnd = 0isize;
     let (view_brain, view_send) = (brain.clone(), send.clone());
     let (window, view) = gpui_kit::open_window(launcher_options(launcher, cx), cx, |window, cx| {
         hwnd = hwnd_of(window).unwrap_or(0);
-        cx.new(|cx| LauncherView::new(colours, view_brain, view_send, window, cx))
+        cx.new(|cx| {
+            let mut view = LauncherView::new(colours, view_brain, view_send, window, cx);
+            view.set_look(look, theme::typeface(look.font, loaded), cx);
+            view
+        })
     })
     .map_err(|e| e.to_string())?;
     if hwnd == 0 {
