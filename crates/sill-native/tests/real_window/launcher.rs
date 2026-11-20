@@ -1796,6 +1796,8 @@ pub const KEYSTROKES: &[Press] = &[
     key("alt-left", 0x25).alt(),
     key("alt-shift-left", 0x25).shift().alt(),
     key("alt-space", 0x20).alt(),
+    key("alt-shift-comma", 0xBC).shift().alt(),
+    key("alt-shift-period", 0xBE).shift().alt(),
 ];
 
 /// The keys the German fixtures hold, by the German layout's virtual keys: Z and Y swapped, the

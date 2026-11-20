@@ -34,6 +34,10 @@ pub struct RawKey {
     /// AltGr: its count (negative for a dead key) and its text.
     pub unicode_count: i32,
     pub unicode: String,
+    /// The same, with Shift taken out as well: the key's own character, for a navigation chord
+    /// written with it (`Alt+Shift+,`). Empty in a fixture taken before it was read.
+    #[serde(default)]
+    pub base: String,
     /// GPUI's keystroke: its key, its character, whether the key is held down, and whether it
     /// prefers character input (a composition's keys).
     pub gpui_key: String,
@@ -77,8 +81,18 @@ pub fn adapt(raw: &RawKey) -> KeyInput {
     } else {
         None
     };
+    // Shift on one of the layout's punctuation keys (the OEM virtual keys) makes another
+    // character; a navigation chord names the key by its own.
+    let punctuation = matches!(raw.vk, 0xBA..=0xC0 | 0xDB..=0xDF | 0xE2);
+    let base_chord = (raw.shift && punctuation && !dead)
+        .then(|| raw.base.clone())
+        .filter(|base| {
+            base.chars().count() == 1 && !base.chars().any(char::is_control) && *base != raw.unicode
+        })
+        .map(|base| chord(&base.to_uppercase(), raw.ctrl, raw.alt, raw.shift, raw.meta));
     KeyInput {
         chord: chord(&key, raw.ctrl, raw.alt, raw.shift, raw.meta),
+        base_chord,
         key,
         produced,
         ctrl: raw.ctrl,
@@ -126,6 +140,10 @@ pub struct KeyInput {
     /// The key as the DOM named it: the character the layout makes with Shift, Caps Lock and
     /// AltGr, `Dead` for a dead key, or empty for a named key.
     pub dom_key: String,
+    /// With Shift held on a punctuation key, the chord written with the key's own character
+    /// (`Alt+Shift+,` where [`Self::chord`] is `Alt+Shift+<`): what a navigation preset writes.
+    #[serde(default)]
+    pub base_chord: Option<String>,
 }
 
 /// What the launcher looks like to the key handler at this keystroke.
@@ -281,11 +299,19 @@ pub const TABLE: &[Row] = &[
     },
     Row {
         name: "chord map",
-        source: "+page.svelte:4382-4386",
+        // v0.4.8 built the chord from the shifted character only, so a preset's
+        // `Alt+Shift+,` never matched; the key's own character is tried after it.
+        source: "+page.svelte:4382-4386, fixed for Shift with punctuation",
         rule: |input, state, _| {
             state
                 .navigation
                 .get(&input.chord)
+                .or_else(|| {
+                    input
+                        .base_chord
+                        .as_ref()
+                        .and_then(|base| state.navigation.get(base))
+                })
                 .map(|movement| Outcome::Handled(KeyAction::Move(*movement)))
         },
     },
@@ -795,6 +821,45 @@ mod tests {
         );
     }
 
+    /// The Emacs preset's First and Last, `Alt+Shift+,` and `Alt+Shift+.`, reach their moves on
+    /// the US layout, where the key with Shift makes `<` and `>`: the chord as v0.4.8 built it
+    /// stays `Alt+Shift+<` (a hotkey recorded that way still matches), and the key's own
+    /// character is tried after it. A letter or a digit has no second chord.
+    #[test]
+    fn the_emacs_first_and_last_reach_their_moves_with_shift_on_punctuation() {
+        let emacs = crate::navigation::chords(&crate::navigation::Navigation {
+            preset: crate::navigation::Preset::Emacs,
+            ..Default::default()
+        });
+        let s = state(&emacs, &[]);
+        let pressed = |vk: u16, shifted: &str, base: &str| {
+            adapt(&RawKey {
+                vk,
+                shift: true,
+                alt: true,
+                unicode_count: 1,
+                unicode: shifted.to_string(),
+                base: base.to_string(),
+                gpui_key: base.to_string(),
+                ..RawKey::default()
+            })
+        };
+        let first = pressed(0xBC, "<", ",");
+        assert_eq!(first.chord, "Alt+Shift+<");
+        assert_eq!(first.base_chord.as_deref(), Some("Alt+Shift+,"));
+        assert_eq!(
+            route(&first, &s),
+            Outcome::Handled(KeyAction::Move(Move::First))
+        );
+        let last = pressed(0xBE, ">", ".");
+        assert_eq!(
+            route(&last, &s),
+            Outcome::Handled(KeyAction::Move(Move::Last))
+        );
+        assert_eq!(pressed(0x41, "A", "a").base_chord, None, "a letter");
+        assert_eq!(pressed(0x31, "!", "1").base_chord, None, "a digit");
+    }
+
     /// Tab finishes a path, asks the model anything else, and does nothing with nothing typed.
     #[test]
     fn tab_finishes_a_path_or_asks_the_model() {
@@ -848,6 +913,22 @@ mod tests {
             handled(KeyAction::PressHotkey("Shift+!".into()))
         );
         assert_eq!(route(key("down"), &s), handled(KeyAction::Move(Move::Next)));
+        // The Emacs preset's First and Last, as a real US keyboard sends them: Shift makes `<`
+        // and `>`, and the chord written with the key's own character still reaches its move.
+        let emacs = crate::navigation::chords(&crate::navigation::Navigation {
+            preset: crate::navigation::Preset::Emacs,
+            ..Default::default()
+        });
+        let e = state(&emacs, &[]);
+        assert_eq!(key("alt-shift-comma").chord, "Alt+Shift+<");
+        assert_eq!(
+            route(key("alt-shift-comma"), &e),
+            handled(KeyAction::Move(Move::First))
+        );
+        assert_eq!(
+            route(key("alt-shift-period"), &e),
+            handled(KeyAction::Move(Move::Last))
+        );
         assert_eq!(
             route(key("enter"), &s),
             handled(KeyAction::Move(Move::Open))

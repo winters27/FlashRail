@@ -2248,6 +2248,29 @@ pub fn raw_key(event: &KeystrokeEvent) -> keys::RawKey {
     let count = unsafe { ToUnicodeEx(vk as u32, raw.scan, &state, &mut buffer, 0x4, Some(layout)) };
     raw.unicode_count = count;
     raw.unicode = String::from_utf16_lossy(&buffer[..count.unsigned_abs().min(8) as usize]);
+    // The key's own character, Shift taken out too: what a navigation chord names it by.
+    if raw.shift {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{VK_LSHIFT, VK_RSHIFT};
+        let mut unshifted = state;
+        for modifier in [VK_SHIFT, VK_LSHIFT, VK_RSHIFT] {
+            unshifted[modifier.0 as usize] = 0;
+        }
+        let mut base = [0u16; 8];
+        // SAFETY: as above; flags 0x4 leave the dead-key state alone.
+        let made = unsafe {
+            ToUnicodeEx(
+                vk as u32,
+                raw.scan,
+                &unshifted,
+                &mut base,
+                0x4,
+                Some(layout),
+            )
+        };
+        if made > 0 {
+            raw.base = String::from_utf16_lossy(&base[..made.min(8) as usize]);
+        }
+    }
     raw
 }
 

@@ -14,6 +14,7 @@
         "altgr": false,
         "unicode_count": 1,
         "unicode": "z",
+        "base": "",
         "gpui_key": "z",
         "gpui_key_char": "z",
         "held": false,
@@ -30,7 +31,8 @@
         "composing": false,
         "dead": false,
         "repeat": false,
-        "dom_key": "z"
+        "dom_key": "z",
+        "base_chord": null
       },
       "typed": "z"
     },
@@ -47,6 +49,7 @@
         "altgr": false,
         "unicode_count": 1,
         "unicode": "y",
+        "base": "",
         "gpui_key": "y",
         "gpui_key_char": "y",
         "held": false,
@@ -63,7 +66,8 @@
         "composing": false,
         "dead": false,
         "repeat": false,
-        "dom_key": "y"
+        "dom_key": "y",
+        "base_chord": null
       },
       "typed": "y"
     },
@@ -80,6 +84,7 @@
         "altgr": false,
         "unicode_count": 1,
         "unicode": "ü",
+        "base": "",
         "gpui_key": "ü",
         "gpui_key_char": "ü",
         "held": false,
@@ -96,7 +101,8 @@
         "composing": false,
         "dead": false,
         "repeat": false,
-        "dom_key": "ü"
+        "dom_key": "ü",
+        "base_chord": null
       },
       "typed": "ü"
     },
@@ -113,6 +119,7 @@
         "altgr": false,
         "unicode_count": 1,
         "unicode": "Ü",
+        "base": "ü",
         "gpui_key": "Ü",
         "gpui_key_char": "Ü",
         "held": false,
@@ -129,7 +136,8 @@
         "composing": false,
         "dead": false,
         "repeat": false,
-        "dom_key": "Ü"
+        "dom_key": "Ü",
+        "base_chord": "Shift+Ü"
       },
       "typed": "Ü"
     },
@@ -146,6 +154,7 @@
         "altgr": false,
         "unicode_count": 1,
         "unicode": "ß",
+        "base": "",
         "gpui_key": "ß",
         "gpui_key_char": "ß",
         "held": false,
@@ -162,7 +171,8 @@
         "composing": false,
         "dead": false,
         "repeat": false,
-        "dom_key": "ß"
+        "dom_key": "ß",
+        "base_chord": null
       },
       "typed": "ß"
     },
@@ -179,6 +189,7 @@
         "altgr": false,
         "unicode_count": 1,
         "unicode": "?",
+        "base": "ß",
         "gpui_key": "?",
         "gpui_key_char": "?",
         "held": false,
@@ -195,9 +206,10 @@
         "composing": false,
         "dead": false,
         "repeat": false,
-        "dom_key": "?"
+        "dom_key": "?",
+        "base_chord": "Shift+SS"
       },
-      "typed": "?"
+      "typed": ""
     },
     {
       "name": "de-shift-7",
@@ -212,6 +224,7 @@
         "altgr": false,
         "unicode_count": 1,
         "unicode": "/",
+        "base": "7",
         "gpui_key": "/",
         "gpui_key_char": "/",
         "held": false,
@@ -228,7 +241,8 @@
         "composing": false,
         "dead": false,
         "repeat": false,
-        "dom_key": "/"
+        "dom_key": "/",
+        "base_chord": null
       },
       "typed": "/"
     },
@@ -245,6 +259,7 @@
         "altgr": true,
         "unicode_count": 1,
         "unicode": "@",
+        "base": "",
         "gpui_key": "q",
         "gpui_key_char": "@",
         "held": false,
@@ -261,7 +276,8 @@
         "composing": true,
         "dead": false,
         "repeat": false,
-        "dom_key": "@"
+        "dom_key": "@",
+        "base_chord": null
       },
       "typed": "@"
     },
@@ -278,6 +294,7 @@
         "altgr": true,
         "unicode_count": 1,
         "unicode": "€",
+        "base": "",
         "gpui_key": "e",
         "gpui_key_char": "€",
         "held": false,
@@ -294,7 +311,8 @@
         "composing": true,
         "dead": false,
         "repeat": false,
-        "dom_key": "€"
+        "dom_key": "€",
+        "base_chord": null
       },
       "typed": "€"
     },
@@ -311,6 +329,7 @@
         "altgr": true,
         "unicode_count": 1,
         "unicode": "{",
+        "base": "",
         "gpui_key": "7",
         "gpui_key_char": "{",
         "held": false,
@@ -327,7 +346,8 @@
         "composing": true,
         "dead": false,
         "repeat": false,
-        "dom_key": "{"
+        "dom_key": "{",
+        "base_chord": null
       },
       "typed": "{"
     },
@@ -344,6 +364,7 @@
         "altgr": true,
         "unicode_count": 1,
         "unicode": "\\",
+        "base": "",
         "gpui_key": "ß",
         "gpui_key_char": "\\",
         "held": false,
@@ -360,7 +381,8 @@
         "composing": true,
         "dead": false,
         "repeat": false,
-        "dom_key": "\\"
+        "dom_key": "\\",
+        "base_chord": null
       },
       "typed": "\\"
     },
@@ -377,6 +399,7 @@
         "altgr": true,
         "unicode_count": 1,
         "unicode": "~",
+        "base": "",
         "gpui_key": "+",
         "gpui_key_char": "~",
         "held": false,
@@ -393,7 +416,8 @@
         "composing": true,
         "dead": false,
         "repeat": false,
-        "dom_key": "~"
+        "dom_key": "~",
+        "base_chord": null
       },
       "typed": "~"
     },
@@ -410,6 +434,7 @@
         "altgr": true,
         "unicode_count": 1,
         "unicode": "|",
+        "base": "",
         "gpui_key": "<",
         "gpui_key_char": "|",
         "held": false,
@@ -426,7 +451,8 @@
         "composing": true,
         "dead": false,
         "repeat": false,
-        "dom_key": "|"
+        "dom_key": "|",
+        "base_chord": null
       },
       "typed": "|"
     },
@@ -443,6 +469,7 @@
         "altgr": false,
         "unicode_count": -1,
         "unicode": "^",
+        "base": "",
         "gpui_key": "^",
         "gpui_key_char": "^",
         "held": false,
@@ -459,7 +486,8 @@
         "composing": true,
         "dead": true,
         "repeat": false,
-        "dom_key": "Dead"
+        "dom_key": "Dead",
+        "base_chord": null
       },
       "typed": ""
     },
@@ -476,6 +504,7 @@
         "altgr": false,
         "unicode_count": 1,
         "unicode": "ê",
+        "base": "",
         "gpui_key": "e",
         "gpui_key_char": "ê",
         "held": false,
@@ -492,7 +521,8 @@
         "composing": false,
         "dead": false,
         "repeat": false,
-        "dom_key": "ê"
+        "dom_key": "ê",
+        "base_chord": null
       },
       "typed": "ê"
     },
@@ -509,6 +539,7 @@
         "altgr": false,
         "unicode_count": -1,
         "unicode": "´",
+        "base": "",
         "gpui_key": "´",
         "gpui_key_char": "´",
         "held": false,
@@ -525,7 +556,8 @@
         "composing": true,
         "dead": true,
         "repeat": false,
-        "dom_key": "Dead"
+        "dom_key": "Dead",
+        "base_chord": null
       },
       "typed": ""
     },
@@ -542,6 +574,7 @@
         "altgr": false,
         "unicode_count": 1,
         "unicode": "é",
+        "base": "",
         "gpui_key": "e",
         "gpui_key_char": "é",
         "held": false,
@@ -558,7 +591,8 @@
         "composing": false,
         "dead": false,
         "repeat": false,
-        "dom_key": "é"
+        "dom_key": "é",
+        "base_chord": null
       },
       "typed": "é"
     },
@@ -575,6 +609,7 @@
         "altgr": false,
         "unicode_count": 1,
         "unicode": ",",
+        "base": "",
         "gpui_key": ",",
         "gpui_key_char": null,
         "held": false,
@@ -591,7 +626,8 @@
         "composing": false,
         "dead": false,
         "repeat": false,
-        "dom_key": ","
+        "dom_key": ",",
+        "base_chord": null
       },
       "typed": ""
     },
@@ -608,6 +644,7 @@
         "altgr": false,
         "unicode_count": 1,
         "unicode": "/",
+        "base": "7",
         "gpui_key": "/",
         "gpui_key_char": null,
         "held": false,
@@ -624,7 +661,8 @@
         "composing": false,
         "dead": false,
         "repeat": false,
-        "dom_key": "/"
+        "dom_key": "/",
+        "base_chord": null
       },
       "typed": ""
     }
