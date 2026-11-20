@@ -2261,8 +2261,12 @@ impl LauncherView {
             .bg(colours.chin)
             .text_size(px(META_SIZE))
             .text_color(colours.meta)
+            // Three tracks, as v0.4.8's footer grid: the two sides share what the middle leaves
+            // equally, so a long status line gives way at the window's centre, and the keys'
+            // side never shrinks under its keys.
             .child(
                 div()
+                    .debug_selector(|| "footer-side".to_string())
                     .flex_1()
                     .min_w_0()
                     .flex()
@@ -2272,11 +2276,23 @@ impl LauncherView {
                     .children(status)
                     .children(pill),
             )
+            // Whatever is pinned: drawn even with nothing pinned (the default, which draws no
+            // widget), so the middle stays the window's centre.
             .child(
                 div()
+                    .debug_selector(|| "footer-widgets".to_string())
                     .flex_none()
+                    .min_w_0()
+                    .flex()
+                    .justify_center(),
+            )
+            .child(
+                div()
+                    .debug_selector(|| "footer-keys".to_string())
+                    .flex_1()
                     .flex()
                     .items_center()
+                    .justify_end()
                     .gap(px(CHIN_INSET))
                     .child(open_row)
                     .children(split)

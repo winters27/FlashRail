@@ -247,3 +247,57 @@ fn the_updates_row_applies_once_shows_its_batch_and_sends_a_parked_one_to_the_st
     );
     assert_eq!(status(&mut launcher), "");
 }
+
+/// The footer's three tracks with nothing pinned, v0.4.8's default: the middle cell drawn
+/// empty at the window's centre, and the status line's side and the keys' side each half of
+/// what it leaves, so a status line longer than its half gives way there.
+#[gpui::test]
+fn the_footers_middle_cell_is_drawn_empty_at_the_windows_centre(cx: &mut TestAppContext) {
+    let brain = std::sync::Arc::new(FakeBrain::new());
+    brain.set_rows(vec![row("app", "Firefox", "", "Application")]);
+    brain.set_opened(Ok(Opened {
+        message: "a status line that runs on ".repeat(20),
+        follow: Follow::Nothing,
+    }));
+    let mut launcher = open_over(cx, brain);
+    let width = launcher
+        .cx
+        .update(|window, _| f32::from(window.viewport_size().width));
+    let tracks = |launcher: &mut Launcher| {
+        let mut bounds = |name: &'static str| {
+            let found = launcher
+                .cx
+                .debug_bounds(name)
+                .unwrap_or_else(|| panic!("{name} is not drawn"));
+            (f32::from(found.origin.x), f32::from(found.size.width))
+        };
+        (
+            bounds("footer-side"),
+            bounds("footer-widgets"),
+            bounds("footer-keys"),
+        )
+    };
+    for said in ["nothing said", "a long status line"] {
+        let ((side_x, side), (mid_x, mid), (keys_x, keys)) = tracks(&mut launcher);
+        assert_eq!(mid, 0.0, "{said}: the middle cell holds something");
+        assert!(
+            (mid_x - width / 2.0).abs() < 0.5,
+            "{said}: the middle cell at {mid_x}, not the centre {}",
+            width / 2.0
+        );
+        assert!(
+            (side - keys).abs() < 0.5,
+            "{said}: the status side {side} and the keys' side {keys} are not equal halves"
+        );
+        assert!(
+            ((side_x + side + 8.0) - mid_x).abs() < 0.5,
+            "{said}: the gap left of the middle"
+        );
+        assert!(
+            ((mid_x + mid + 8.0) - keys_x).abs() < 0.5,
+            "{said}: the gap right of the middle"
+        );
+        launcher.pressed("enter");
+    }
+    assert!(status(&mut launcher).starts_with("a status line"));
+}
