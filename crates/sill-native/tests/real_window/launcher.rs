@@ -1480,10 +1480,17 @@ async fn a_thousand_dismissals(test: &Case, cx: &mut AsyncApp) {
     for round in 0..1000u64 {
         toggle(test, cx).await;
         until(cx, "the launcher is shown", |_| shown(test)).await;
-        until(cx, "the launcher is in front", |_| {
-            foreground() == launcher(test)
-        })
-        .await;
+        let started = Instant::now();
+        while foreground() != launcher(test) {
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "round {round}: the launcher is not in front after 5 s ({} is; input from the \
+                 keyboard or mouse reached this session during the case: {})",
+                crate::front::holder(),
+                last_input() != test.input_at
+            );
+            pause(cx, 10).await;
+        }
         let before = test.core.launcher.went_away_count();
         let kinds = match round % 3 {
             0 => {
