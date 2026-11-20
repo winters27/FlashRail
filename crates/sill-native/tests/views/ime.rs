@@ -5,42 +5,62 @@
 //!
 //! The field's input handler is driven as GPUI's Windows platform drives it from the IME's
 //! messages: marked text for the composition, then a replacement of it for the commit (an
-//! empty one when the composition is dropped). The message loop's steps are the case's own:
-//! `taking(n)` while the loop takes its `n`th message (where an IME commits from inside the
-//! retrieval of the key that made the commit), `handling(n)` while it handles that message
-//! (where every key reaches the launcher, and where a click on a candidate commits).
+//! empty one when the composition is dropped). The message loop is the case's own, its `n`th
+//! message queued at tick `1000 + 10n`: `waiting_for(n)` while the loop waits for that message
+//! before it is queued (where a commit sent from another process lands), `taking(n)` while the
+//! loop takes it (where an IME commits from inside the retrieval of the key that made the
+//! commit), `handling(n)` while it handles it (where every key reaches the launcher, and where a
+//! click on a candidate commits).
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use gpui::{EntityInputHandler, TestAppContext};
 use sill_native::shell::Command;
 use sill_native::ui::brain::BrainCall;
-use sill_native::ui::launcher::MessageSteps;
+use sill_native::ui::launcher::MessageLoop;
 
 use crate::{open, row, Launcher};
 
-/// The case's message loop.
-struct Steps(Arc<AtomicU64>);
+/// The case's message loop: its step, the time of the message last handed out, and the tick.
+struct Steps(Arc<(AtomicU64, AtomicU32, AtomicU32)>);
 
 impl Steps {
     fn on(launcher: &mut Launcher) -> Steps {
-        let steps = Arc::new(AtomicU64::new(0));
-        let read = steps.clone();
+        let state = Arc::new((AtomicU64::new(0), AtomicU32::new(0), AtomicU32::new(0)));
+        let (step, time, tick) = (state.clone(), state.clone(), state.clone());
         launcher.view.update(launcher.cx, |view, _| {
-            view.count_steps_with(MessageSteps(Box::new(move || read.load(Ordering::SeqCst))))
+            view.read_loop_with(MessageLoop {
+                step: Box::new(move || step.0.load(Ordering::SeqCst)),
+                message_time: Box::new(move || time.1.load(Ordering::SeqCst)),
+                tick: Box::new(move || tick.2.load(Ordering::SeqCst)),
+            })
         });
-        Steps(steps)
+        Steps(state)
+    }
+
+    /// The tick the `message`th message is queued at.
+    fn queued(message: u64) -> u32 {
+        1000 + 10 * message as u32
+    }
+
+    /// The loop waits for its `message`th message, which is not queued yet.
+    fn waiting_for(&self, message: u64) {
+        self.0 .0.store(2 * message, Ordering::SeqCst);
+        self.0 .2.store(Self::queued(message) - 5, Ordering::SeqCst);
     }
 
     /// The loop is taking its `message`th message.
     fn taking(&self, message: u64) {
-        self.0.store(2 * message, Ordering::SeqCst);
+        self.0 .0.store(2 * message, Ordering::SeqCst);
+        self.0 .2.store(Self::queued(message) + 1, Ordering::SeqCst);
     }
 
     /// The loop is handling its `message`th message.
     fn handling(&self, message: u64) {
-        self.0.store(2 * message + 1, Ordering::SeqCst);
+        self.0 .0.store(2 * message + 1, Ordering::SeqCst);
+        self.0 .1.store(Self::queued(message), Ordering::SeqCst);
+        self.0 .2.store(Self::queued(message) + 2, Ordering::SeqCst);
     }
 }
 
@@ -145,8 +165,9 @@ fn the_enter_that_commits_a_composition_opens_nothing_whichever_comes_first(
     );
 }
 
-/// A candidate chosen with the mouse commits the composition while the click is handled; the
-/// next Enter is the person's, even as the very next message and however late the loop runs.
+/// A candidate chosen with the mouse commits the composition while the click is handled, or
+/// from another process while the loop waits; the next Enter is the person's, even as the very
+/// next message and however late the loop runs.
 #[gpui::test]
 fn an_enter_after_a_candidate_chosen_with_the_mouse_opens_the_row(cx: &mut TestAppContext) {
     let mut launcher = seven_zip(cx);
@@ -161,6 +182,21 @@ fn an_enter_after_a_candidate_chosen_with_the_mouse_opens_the_row(cx: &mut TestA
         opens(&launcher),
         1,
         "an ordinary Enter after a mouse commit was eaten"
+    );
+
+    // A candidate window drawn by another process commits through a message sent while the
+    // loop waits for the next message, before the person's Enter is queued: the Enter is
+    // handled one step after the commit, and is still the person's.
+    steps.handling(60);
+    composing(&mut launcher, "\u{306b}\u{307b}\u{3093}");
+    steps.waiting_for(61);
+    committed(&mut launcher, "\u{65e5}\u{672c}");
+    steps.handling(61);
+    launcher.pressed("enter");
+    assert_eq!(
+        opens(&launcher),
+        2,
+        "an Enter queued after a commit made while the loop waited was eaten"
     );
 }
 

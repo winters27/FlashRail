@@ -94,7 +94,10 @@ pub const CHILDREN: &[(&str, u32)] = &[
     ("shots", 0),
     ("shots_light", 0),
     ("shots_oilslick", 0),
-    (crate::ime::CHILD, 0),
+    (crate::ime::JAPANESE.case, 0),
+    (crate::ime::KOREAN.case, 0),
+    (crate::ime::PINYIN.case, 0),
+    (crate::steps::CHILD, 0),
     ("a_screen_narrower_than_the_launcher_holds_it_whole", 0),
 ];
 
@@ -868,7 +871,11 @@ pub fn child(case: &str) {
                 "shots" => shots(&test, cx, "dark").await,
                 "shots_light" => shots(&test, cx, "light").await,
                 "shots_oilslick" => shots(&test, cx, "oilslick").await,
-                crate::ime::CHILD => crate::ime::commit_enter(&test, cx).await,
+                crate::steps::CHILD => crate::steps::steps_twice(&test, cx).await,
+                ime if crate::ime::probe(ime).is_some() => {
+                    let probe = crate::ime::probe(ime).expect("the probe");
+                    crate::ime::commit_enter(probe, &test, cx).await
+                }
                 "a_screen_narrower_than_the_launcher_holds_it_whole" => {
                     a_screen_narrower_than_the_launcher_holds_it_whole(&test, cx).await
                 }

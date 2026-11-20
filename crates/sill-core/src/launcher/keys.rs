@@ -418,15 +418,31 @@ pub fn precedence(
 /// committed on this key and the key reached the launcher only after the commit (an IME's
 /// commit Enter can).
 ///
-/// `ended` and `now` are the UI thread's message loop counted in steps, two per message: even
-/// while the loop waits for or takes a message, odd while it handles one. A key is handled at
-/// an odd step; the retrieval that produced it is the step before. A composition ended while
-/// any message was handled (a candidate clicked with the mouse, the key before) is at an odd
-/// step and never a later key's, and one ended in an earlier retrieval is two or more steps
-/// back, so only the step just before the key's own counts. Nothing here reads a clock, so the
-/// UI thread running late changes nothing.
-pub fn belongs_to_ime(marked: bool, ended: Option<u64>, now: u64) -> bool {
-    marked || ended.is_some_and(|ended| ended + 1 == now)
+/// `ended.step` and `step` count the UI thread's message loop in steps, two per message: a
+/// retrieval is one step before the handling of the message it retrieved, and the end of one
+/// message's handling is two steps before the next message's handling. A composition ended
+/// while any message was handled (a candidate clicked with the mouse, the key before) is never
+/// one step before a later key's handling, and one ended in an earlier retrieval is three or
+/// more steps back, so only the step just before the key's own counts.
+///
+/// A retrieval can also wait: a commit sent from another thread or process (a candidate window
+/// drawn out of process) while the loop waits for a message that does not exist yet is one step
+/// before the next key too. So the commit must also have happened at or after the tick the key
+/// was queued at: `ended.tick` is the tick at the commit and `key_time` the key message's own
+/// `time`, both on the system's tick clock, compared across its wrap. The UI thread running late
+/// changes neither: a key queued after the commit is always later than it.
+pub fn belongs_to_ime(marked: bool, ended: Option<Ended>, step: u64, key_time: u32) -> bool {
+    marked
+        || ended.is_some_and(|ended| {
+            ended.step + 1 == step && ended.tick.wrapping_sub(key_time) as i32 >= 0
+        })
+}
+
+/// When a composition ended: the UI thread's message loop's step, and the system's tick.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ended {
+    pub step: u64,
+    pub tick: u32,
 }
 
 /// Whether the key types a character: one character, and no Ctrl, Alt or
@@ -753,24 +769,46 @@ mod tests {
     /// handled, nor one taken in a later retrieval.
     #[test]
     fn a_key_belongs_to_the_ime_while_marked_or_when_its_own_retrieval_ended_the_composition() {
-        assert!(belongs_to_ime(true, None, 41), "marked text at the key");
-        assert!(!belongs_to_ime(false, None, 41), "nothing composed");
+        // The key was queued at tick 5000.
+        let at = |step: u64, tick: u32| Some(Ended { step, tick });
         assert!(
-            belongs_to_ime(false, Some(40), 41),
+            belongs_to_ime(true, None, 41, 5000),
+            "marked text at the key"
+        );
+        assert!(!belongs_to_ime(false, None, 41, 5000), "nothing composed");
+        assert!(
+            belongs_to_ime(false, at(40, 5016), 41, 5000),
             "ended while this key's message was taken: the commit was handled first"
         );
         assert!(
-            !belongs_to_ime(false, Some(39), 41),
+            belongs_to_ime(false, at(40, 5000), 41, 5000),
+            "ended in the tick the key was queued at, while it was taken"
+        );
+        assert!(
+            !belongs_to_ime(false, at(39, 5016), 41, 5000),
             "ended while the message just before was handled (a candidate clicked with the \
              mouse): the very next key is the person's"
         );
         assert!(
-            !belongs_to_ime(false, Some(38), 41),
+            !belongs_to_ime(false, at(38, 5016), 41, 5000),
             "ended in an earlier retrieval, a message handled since"
         );
         assert!(
-            !belongs_to_ime(false, Some(41), 41),
+            !belongs_to_ime(false, at(41, 5016), 41, 5000),
             "ended as this key was handled: read at the key itself, not a commit before it"
+        );
+        assert!(
+            !belongs_to_ime(false, at(40, 4984), 41, 5000),
+            "ended while the loop waited, before the key existed (a commit sent from another \
+             process): the key is the person's"
+        );
+        assert!(
+            belongs_to_ime(false, at(40, 8), 41, u32::MAX - 8),
+            "across the tick's wrap"
+        );
+        assert!(
+            !belongs_to_ime(false, at(40, u32::MAX - 8), 41, 8),
+            "before the key, across the tick's wrap"
         );
     }
 

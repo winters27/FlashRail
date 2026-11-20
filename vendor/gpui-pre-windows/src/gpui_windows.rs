@@ -40,7 +40,7 @@ pub(crate) use vsync::*;
 pub(crate) use window::*;
 pub(crate) use wrapper::*;
 
-pub use platform::{WindowsPlatform, message_steps, set_end_session_fallback};
+pub use platform::{WindowsPlatform, message_steps, message_time, set_end_session_fallback};
 pub use vsync_park::wake_counts;
 pub use direct_write::{LETTER_SPACING_TAG, letter_spacing_feature};
 

@@ -299,11 +299,11 @@ pub struct LauncherView {
     /// fields on its test platform.
     read_key: fn(&KeystrokeEvent) -> KeyInput,
     /// Whether the field held an IME's marked text when it last changed, and the message
-    /// loop's step when a composition last ended: the key whose message ended it can reach
-    /// this handler after the commit, and is still the IME's.
+    /// loop's step and the tick when a composition last ended: the key whose message ended it
+    /// can reach this handler after the commit, and is still the IME's.
     marked: bool,
-    composition_ended: Option<u64>,
-    steps: MessageSteps,
+    composition_ended: Option<keys::Ended>,
+    message_loop: MessageLoop,
     /// Where each reading of the composition is written, for the real IME's case.
     ime_trace: Option<Box<dyn FnMut(&str)>>,
     /// The rows as the list draws them, under their headings.
@@ -422,17 +422,26 @@ struct Hint {
 /// A tooltip's corners.
 pub const HINT_RADIUS: f32 = 8.0;
 
-/// The UI thread's message loop, counted in steps: two per message, one as it is handed out of
-/// the queue and one when its handling ends, so the count is even while the loop waits for or
-/// takes a message and odd while it handles one.
-pub struct MessageSteps(pub Box<dyn Fn() -> u64>);
+/// The UI thread's message loop as the IME rule reads it: its steps (two per message, one as it
+/// is handed out of the queue and one when its handling ends), the `time` of the message last
+/// handed out, and the system's tick now, the clock that `time` is on.
+pub struct MessageLoop {
+    pub step: Box<dyn Fn() -> u64>,
+    pub message_time: Box<dyn Fn() -> u32>,
+    pub tick: Box<dyn Fn() -> u32>,
+}
 
-impl MessageSteps {
-    /// GPUI's Windows loop's own count. A key reaches the launcher while its message is
-    /// handled; an IME that commits from inside the retrieval of that key's message (a hook,
-    /// or a message sent to the window then) does so one step before it.
-    pub fn windows() -> MessageSteps {
-        MessageSteps(Box::new(gpui_windows::message_steps))
+impl MessageLoop {
+    /// GPUI's Windows loops' own count and message time. A key reaches the launcher while its
+    /// message is handled; an IME that commits from inside the retrieval of that key's message
+    /// (a hook, or a message sent to the window then) does so one step before it.
+    pub fn windows() -> MessageLoop {
+        MessageLoop {
+            step: Box::new(gpui_windows::message_steps),
+            message_time: Box::new(gpui_windows::message_time),
+            // SAFETY: a plain read of the system's tick.
+            tick: Box::new(|| unsafe { windows::Win32::System::SystemInformation::GetTickCount() }),
+        }
     }
 }
 
@@ -499,7 +508,7 @@ impl LauncherView {
             read_key: key_input,
             marked: false,
             composition_ended: None,
-            steps: MessageSteps::windows(),
+            message_loop: MessageLoop::windows(),
             ime_trace: None,
             lines: Vec::new(),
             scroll_top: 0.0,
@@ -1258,9 +1267,9 @@ impl LauncherView {
         self.read_key = reader;
     }
 
-    /// Counts the message loop's steps with `steps` from now on.
-    pub fn count_steps_with(&mut self, steps: MessageSteps) {
-        self.steps = steps;
+    /// Reads the message loop through `message_loop` from now on.
+    pub fn read_loop_with(&mut self, message_loop: MessageLoop) {
+        self.message_loop = message_loop;
     }
 
     /// Writes each reading of the composition to `trace` from now on.
@@ -1269,14 +1278,17 @@ impl LauncherView {
     }
 
     /// Whether the field holds marked text now; marked text gone since it was last read is a
-    /// composition that ended, at this step of the message loop.
+    /// composition that ended, at this step of the message loop and this tick.
     fn read_composition(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let range = self
             .field
             .update(cx, |field, cx| field.marked_text_range(window, cx));
         let marked = range.is_some();
         if self.marked && !marked {
-            self.composition_ended = Some((self.steps.0)());
+            self.composition_ended = Some(keys::Ended {
+                step: (self.message_loop.step)(),
+                tick: (self.message_loop.tick)(),
+            });
         }
         self.marked = marked;
         if let Some(trace) = self.ime_trace.as_mut() {
@@ -1288,17 +1300,19 @@ impl LauncherView {
     }
 
     /// Whether the key being handled is the IME's: marked text in the focused field at the
-    /// key, or a composition that ended while this key's own message was being taken. A
-    /// composition's end answers for one key, the next.
-    fn ime_has_key(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    /// key, or a composition that ended while this key's own message was being taken, after
+    /// the key was queued. A composition's end answers for one key, the next.
+    fn ime_has_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.read_composition(window, cx);
         let ended = self.composition_ended.take();
         let marked = self.marked && self.field_focused(window, cx);
-        let now = (self.steps.0)();
-        let theirs = keys::belongs_to_ime(marked, ended, now);
+        let now = (self.message_loop.step)();
+        let time = (self.message_loop.message_time)();
+        let theirs = keys::belongs_to_ime(marked, ended, now, time);
         if let Some(trace) = self.ime_trace.as_mut() {
             trace(&format!(
-                "key at step {now}: marked {marked}, ended at {ended:?}, the IME's {theirs}"
+                "key {key} at step {now} time {time}: marked {marked}, ended at {ended:?}, the \
+                 IME's {theirs}"
             ));
         }
         theirs
@@ -2070,7 +2084,7 @@ impl LauncherView {
         // The IME's keys are the field's, before the menu's or the panel's: its composition's,
         // and the one that ended it, which can arrive after the commit as a plain Enter or
         // Escape.
-        if self.ime_has_key(window, cx) {
+        if self.ime_has_key(&input.key, window, cx) {
             return false;
         }
         // The Sill menu's keys come before the launcher's, while it is open.

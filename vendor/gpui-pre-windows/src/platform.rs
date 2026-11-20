@@ -1423,6 +1423,7 @@ impl WindowsPlatformInner {
     fn translate_accelerator(&self, msg: &MSG) -> bool {
         // H10: every message either loop takes is handed here first.
         step_message();
+        MESSAGE_TIME.store(msg.time, std::sync::atomic::Ordering::Relaxed);
         if msg.message != WM_KEYDOWN && msg.message != WM_SYSKEYDOWN {
             return false;
         }
@@ -2124,19 +2125,30 @@ pub fn set_end_session_fallback(fallback: fn()) {
     let _ = END_SESSION_FALLBACK.set(fallback);
 }
 
-/// H10: the main thread's message loop steps twice per message, once as the message is handed
-/// out of the queue and once when its handling ends, so the count is even while the loop waits
-/// for or takes a message (hooks and messages sent to a window inside that retrieval run then)
-/// and odd while a message it took is being handled.
+/// H10: the main thread's message loops step twice per message, once as the message is handed
+/// out of the queue and once when its handling ends. Between the end of one message's handling
+/// and the next message's handling the count moves by exactly 2; inside a retrieval (where hooks
+/// and messages sent to a window run) it is one less than at the handling of the message
+/// retrieved. The outer loop takes messages at even counts; the drain inside a long foreground
+/// task, which runs while a message is handled, takes them at odd ones.
 static MESSAGE_STEPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// H10: the `time` of the message last handed out (the tick it was queued at, from the same
+/// clock as `GetTickCount`).
+static MESSAGE_TIME: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 fn step_message() {
     MESSAGE_STEPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// H10: the main thread's message loop's steps so far (see `MESSAGE_STEPS`).
+/// H10: the main thread's message loops' steps so far (see `MESSAGE_STEPS`).
 pub fn message_steps() -> u64 {
     MESSAGE_STEPS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// H10: the `time` of the message the main thread's loops last handed out (see `MESSAGE_TIME`).
+pub fn message_time() -> u32 {
+    MESSAGE_TIME.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 const PLATFORM_WINDOW_CLASS_NAME: PCWSTR = w!("Zed::PlatformWindow");

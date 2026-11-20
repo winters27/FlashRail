@@ -20,6 +20,7 @@ mod launch;
 mod launcher;
 mod layouts;
 mod shot;
+mod steps;
 mod uia;
 
 /// A case that runs the child case of the same name.
@@ -60,6 +61,7 @@ in_child!(
     shots_light,
     shots_oilslick,
     a_screen_narrower_than_the_launcher_holds_it_whole,
+    the_message_loop_steps_twice_for_each_message,
 );
 
 /// Every case: its name as `--list` prints it, and its body, which panics to fail.
@@ -179,6 +181,10 @@ const CASES: &[(&str, fn())] = &[
         "launcher::a_screen_narrower_than_the_launcher_holds_it_whole",
         a_screen_narrower_than_the_launcher_holds_it_whole,
     ),
+    (
+        "steps::the_message_loop_steps_twice_for_each_message",
+        the_message_loop_steps_twice_for_each_message,
+    ),
     ("launcher::shots", shots),
     ("launcher::shots_light", shots_light),
     ("launcher::shots_oilslick", shots_oilslick),
@@ -197,6 +203,14 @@ const CASES: &[(&str, fn())] = &[
     (
         "ime::the_japanese_imes_commit_enter_opens_nothing",
         ime::the_japanese_imes_commit_enter_opens_nothing,
+    ),
+    (
+        "ime::the_korean_imes_commit_enter_opens_the_row",
+        ime::the_korean_imes_commit_enter_opens_the_row,
+    ),
+    (
+        "ime::the_pinyin_imes_commit_enter_opens_nothing",
+        ime::the_pinyin_imes_commit_enter_opens_nothing,
     ),
 ];
 

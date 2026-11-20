@@ -643,14 +643,14 @@
         },
         "src/gpui_windows.rs": {
           "pristine": "75343c98433a942fa1f4a700592e11361edb9a236a5523fd9a6327523b0c9b6a",
-          "patched": "955dccda805af3c738697b4f890b2ae7a9c7b9f2e3dd4e3c218a9136754dc41c"
+          "patched": "8fe4e44ee34f3f542b7baf4f7e7036c0ee9954ff657619aa1aabe9fa21906fbb"
         },
         "src/keyboard.rs": {
           "pristine": "4e373ce1a3f23b6527b1abb3051b59c96d5cc2b0f777d4d4097dd27dd1673516"
         },
         "src/platform.rs": {
           "pristine": "2249e81cbdd101f26cafa43aa03fdaaa5d52dbf819d100f1592c472e5c2f39d0",
-          "patched": "3625427b1b5b7dae47b6e3d341cd84223d2988144d9c9e1ef888225c11360b91"
+          "patched": "be10f01c806fd5d9f07cb6c59416a4a8da7951872b9aee5a7b4c59092a233a98"
         },
         "src/shaders.hlsl": {
           "pristine": "16045fea900725fcd9cc349266207078c7fe774507d38ed0b5832a320c7c55c5"
@@ -1407,7 +1407,7 @@
       "file": "src/gpui_windows.rs",
       "kind": "replace",
       "old": "pub use platform::{WindowsPlatform, set_end_session_fallback};\n",
-      "new": "pub use platform::{WindowsPlatform, message_steps, set_end_session_fallback};\n"
+      "new": "pub use platform::{WindowsPlatform, message_steps, message_time, set_end_session_fallback};\n"
     },
     {
       "id": "H10",
@@ -1423,7 +1423,7 @@
       "file": "src/platform.rs",
       "kind": "replace",
       "old": "    fn translate_accelerator(&self, msg: &MSG) -> bool {\n        if msg.message != WM_KEYDOWN && msg.message != WM_SYSKEYDOWN {\n",
-      "new": "    fn translate_accelerator(&self, msg: &MSG) -> bool {\n        // H10: every message either loop takes is handed here first.\n        step_message();\n        if msg.message != WM_KEYDOWN && msg.message != WM_SYSKEYDOWN {\n"
+      "new": "    fn translate_accelerator(&self, msg: &MSG) -> bool {\n        // H10: every message either loop takes is handed here first.\n        step_message();\n        MESSAGE_TIME.store(msg.time, std::sync::atomic::Ordering::Relaxed);\n        if msg.message != WM_KEYDOWN && msg.message != WM_SYSKEYDOWN {\n"
     },
     {
       "id": "H10",
@@ -1439,7 +1439,7 @@
       "file": "src/platform.rs",
       "kind": "replace",
       "old": "const PLATFORM_WINDOW_CLASS_NAME: PCWSTR = w!(\"Zed::PlatformWindow\");\n",
-      "new": "/// H10: the main thread's message loop steps twice per message, once as the message is handed\n/// out of the queue and once when its handling ends, so the count is even while the loop waits\n/// for or takes a message (hooks and messages sent to a window inside that retrieval run then)\n/// and odd while a message it took is being handled.\nstatic MESSAGE_STEPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);\n\nfn step_message() {\n    MESSAGE_STEPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);\n}\n\n/// H10: the main thread's message loop's steps so far (see `MESSAGE_STEPS`).\npub fn message_steps() -> u64 {\n    MESSAGE_STEPS.load(std::sync::atomic::Ordering::Relaxed)\n}\n\nconst PLATFORM_WINDOW_CLASS_NAME: PCWSTR = w!(\"Zed::PlatformWindow\");\n"
+      "new": "/// H10: the main thread's message loops step twice per message, once as the message is handed\n/// out of the queue and once when its handling ends. Between the end of one message's handling\n/// and the next message's handling the count moves by exactly 2; inside a retrieval (where hooks\n/// and messages sent to a window run) it is one less than at the handling of the message\n/// retrieved. The outer loop takes messages at even counts; the drain inside a long foreground\n/// task, which runs while a message is handled, takes them at odd ones.\nstatic MESSAGE_STEPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);\n\n/// H10: the `time` of the message last handed out (the tick it was queued at, from the same\n/// clock as `GetTickCount`).\nstatic MESSAGE_TIME: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);\n\nfn step_message() {\n    MESSAGE_STEPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);\n}\n\n/// H10: the main thread's message loops' steps so far (see `MESSAGE_STEPS`).\npub fn message_steps() -> u64 {\n    MESSAGE_STEPS.load(std::sync::atomic::Ordering::Relaxed)\n}\n\n/// H10: the `time` of the message the main thread's loops last handed out (see `MESSAGE_TIME`).\npub fn message_time() -> u32 {\n    MESSAGE_TIME.load(std::sync::atomic::Ordering::Relaxed)\n}\n\nconst PLATFORM_WINDOW_CLASS_NAME: PCWSTR = w!(\"Zed::PlatformWindow\");\n"
     }
   ]
 }

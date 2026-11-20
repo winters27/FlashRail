@@ -6449,6 +6449,8 @@
       "run": [
         "front::another_process_taking_the_foreground_is_waited_out_or_named",
         "ime::the_japanese_imes_commit_enter_opens_nothing",
+        "ime::the_korean_imes_commit_enter_opens_the_row",
+        "ime::the_pinyin_imes_commit_enter_opens_nothing",
         "launch::from_pwsh_in_a_pseudoconsole_the_app_starts",
         "launch::the_first_launch_reaches_the_brain_after_its_start",
         "launch::the_stop_notice_stays_until_it_is_dismissed",
@@ -6484,6 +6486,7 @@
         "launcher::typing_into_an_unfocused_field_types_once",
         "launcher::typing_searches_and_enter_opens_the_selected_row",
         "layouts::a_layout_a_killed_run_left_loaded_is_unloaded_by_the_next",
+        "steps::the_message_loop_steps_twice_for_each_message",
         "uia::the_launcher_is_read_and_heard_through_ui_automation"
       ]
     },
