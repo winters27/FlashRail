@@ -354,8 +354,8 @@ impl Brain for Counting {
     fn ready(&self, since_start: Duration) {
         self.inner.ready(since_start);
     }
-    fn start(&self) {
-        self.inner.start();
+    fn start(&self, then: Box<dyn FnOnce() + Send>) {
+        self.inner.start(then);
     }
     fn shutdown(&self) {
         self.inner.shutdown();
@@ -655,6 +655,7 @@ pub fn child(case: &str) {
         receive,
         core: Some(core),
         link,
+        started: None,
     };
     let case_name = case.to_string();
     let test = Case {

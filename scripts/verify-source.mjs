@@ -5690,9 +5690,10 @@ if (tracked.status !== 0) {
     const from = body.indexOf("pub fn run(");
     const to = body.indexOf("\npub fn ", from + 1);
     const run = from >= 0 ? body.slice(from, to > from ? to : undefined) : "";
-    const starts = [...body.matchAll(/\.start\(\)/g)].length;
+    // `.start(` with whatever it is handed: the brain's start takes what runs once it is done.
+    const starts = [...body.matchAll(/\.start\(/g)].length;
     const ready = run.indexOf(".ready(");
-    const start = run.indexOf(".start()");
+    const start = run.indexOf(".start(");
     return starts === 1 && ready >= 0 && start > ready;
   };
 

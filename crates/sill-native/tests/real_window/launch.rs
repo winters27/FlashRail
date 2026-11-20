@@ -56,6 +56,55 @@ pub fn from_pwsh_in_a_pseudoconsole_the_app_starts() {
     pty.close();
 }
 
+/// The real pair's start, in the app's log: the launcher is ready before the brain starts, the
+/// start's reads end after it, and the first launch, which the supervisor writes as soon as the
+/// app says hello, reaches the brain only once its start duties have run.
+pub fn the_first_launch_reaches_the_brain_after_its_start() {
+    let copy = Copy::new("start");
+    let front = crate::front::Front::take();
+    let mut spec = sill_core::helper::Spec::person(copy.supervisor().as_os_str());
+    spec.env("SILL_TEST_INSTANCE", copy.instance());
+    let supervisor = sill_core::helper::spawn_person(&spec).expect("the supervisor starts");
+    front.grant(supervisor.id());
+    let line = copy.wait_log(&["gen=1: ack id=1", "app exited"], CAP);
+    assert!(
+        line.contains("ack id=1"),
+        "the app did not acknowledge the first launch: {line}\n{}",
+        copy.log()
+    );
+    let app_log =
+        || std::fs::read_to_string(copy.dir.join("data").join("sill.log")).unwrap_or_default();
+    let at = |needle: &str| {
+        let started = Instant::now();
+        loop {
+            let text = app_log();
+            if let Some(at) = text.lines().position(|line| line.contains(needle)) {
+                return at;
+            }
+            assert!(
+                started.elapsed() < CAP,
+                "no line in sill.log holds {needle:?}:\n{text}"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let ready = at("ready in ");
+    let duties = at("the start duties ran");
+    let launch = at("launch 1 reaches the brain");
+    let reads = at("the start's reads are done");
+    assert!(
+        ready < duties && duties < launch,
+        "ready at line {ready}, the start duties at {duties}, the first launch at {launch}:\n{}",
+        app_log()
+    );
+    assert!(
+        ready < reads,
+        "the start's reads ended at line {reads}, before the launcher was ready at {ready}"
+    );
+    copy.quit();
+    drop(front);
+}
+
 /// A supervisor whose app cannot start takes its stop path: its notice is on the screen, on top
 /// of every window and naming the log, it stays there with the supervisor waiting on it, and the
 /// supervisor ends with 1 once it is dismissed.

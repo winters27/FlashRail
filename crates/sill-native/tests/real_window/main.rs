@@ -167,6 +167,10 @@ const CASES: &[(&str, fn())] = &[
         "launch::the_stop_notice_stays_until_it_is_dismissed",
         launch::the_stop_notice_stays_until_it_is_dismissed,
     ),
+    (
+        "launch::the_first_launch_reaches_the_brain_after_its_start",
+        launch::the_first_launch_reaches_the_brain_after_its_start,
+    ),
 ];
 
 /// libtest options that take a value, so the value is not read as a filter.

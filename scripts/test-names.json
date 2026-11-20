@@ -6395,6 +6395,7 @@
       "run": [
         "front::another_process_taking_the_foreground_is_waited_out_or_named",
         "launch::from_pwsh_in_a_pseudoconsole_the_app_starts",
+        "launch::the_first_launch_reaches_the_brain_after_its_start",
         "launch::the_stop_notice_stays_until_it_is_dismissed",
         "launcher::a_close_puts_it_away",
         "launcher::a_destroyed_window_is_made_again",

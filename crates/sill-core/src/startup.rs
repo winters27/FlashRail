@@ -310,6 +310,7 @@ fn reads(core: &'static Core, prefs: &Preferences) {
         crate::reload_snippets(core);
         crate::reload_quicklinks(core);
         crate::reload_scripts(core);
+        crate::say!("the start's reads are done");
     });
 }
 

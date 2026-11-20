@@ -357,6 +357,7 @@ impl Core {
         // A refusal on the UI thread describes the run it happened in; a start begins anew.
         crate::status::resolved(self, ON_UI_THREAD);
         crate::startup::run(self);
+        crate::say!("the start duties ran");
         true
     }
 

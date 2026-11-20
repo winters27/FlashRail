@@ -99,6 +99,9 @@ pub struct Parts {
     pub core: Option<&'static sill_core::core::Core>,
     /// The supervisor's link and the launches it brings; `None` where no supervisor runs.
     pub link: Option<(Arc<Link>, async_channel::Receiver<In>)>,
+    /// Closed once the brain has run its start duties: no launch reaches the brain before.
+    /// `None` hands launches on at once.
+    pub started: Option<async_channel::Receiver<()>>,
 }
 
 /// What every end of the app reaches: kept where the end-session fallback,
@@ -165,6 +168,9 @@ pub fn run(args: &[OsString]) -> Result<(), StartError> {
     if core.set_session_job(job).is_err() {
         sill_core::say!("the session job was given twice; the second is let go");
     }
+    // A launch the supervisor forwards waits for the brain's start duties: the task handing
+    // launches on is spawned before the first turn's, and the first launch is already waiting.
+    let (brain_started, launches_wait) = async_channel::bounded::<()>(1);
     let parts = Parts {
         brain: Arc::new(CoreBrain(core)),
         shell,
@@ -172,6 +178,7 @@ pub fn run(args: &[OsString]) -> Result<(), StartError> {
         receive,
         core: Some(core),
         link: Some((Arc::new(link), from_link)),
+        started: Some(launches_wait),
     };
     gpui_kit::application().run(move |cx: &mut App| {
         let brain = parts.brain.clone();
@@ -181,7 +188,9 @@ pub fn run(args: &[OsString]) -> Result<(), StartError> {
         cx.spawn(async move |_| {
             ui::guard::polled("the first turn", async move {
                 brain.ready(started.elapsed());
-                brain.start();
+                brain.start(Box::new(move || {
+                    brain_started.close();
+                }));
             })
             .await
         })
@@ -212,6 +221,7 @@ pub fn start(parts: Parts, cx: &mut App) {
         receive,
         core,
         link,
+        started,
     } = parts;
     let (link, from_link) = match link {
         Some((link, from_link)) => (Some(link), Some(from_link)),
@@ -246,7 +256,7 @@ pub fn start(parts: Parts, cx: &mut App) {
     }
     ui::drain::spawn(presenter, opened, receive, cx).detach();
     if let (Some(link), Some(from_link)) = (link, from_link) {
-        forwards(link, from_link, brain, send, cx);
+        forwards(link, from_link, started, brain, send, cx);
     }
     cx.on_app_quit(|_| ui::guard::guard("the quit", exit_now))
         .detach();
@@ -296,12 +306,17 @@ fn follow(events: Arc<ui::events::Events>, cx: &mut App) {
 fn forwards(
     link: Arc<Link>,
     from_link: async_channel::Receiver<In>,
+    started: Option<async_channel::Receiver<()>>,
     brain: Arc<dyn Brain>,
     send: shell::Sender,
     cx: &mut App,
 ) {
     cx.spawn(async move |_| {
         ui::guard::polled("a forwarded launch", async move {
+            if let Some(started) = started {
+                // Closed by the first turn once the brain has started; nothing is ever sent.
+                let _ = started.recv().await;
+            }
             while let Ok(item) = from_link.recv().await {
                 match item {
                     In::Forward { id, origin, argv } => {
@@ -317,6 +332,7 @@ fn forwards(
                         // `--quit` asks a running Sill to quit: acknowledged, then quit.
                         let quit = link::asks_to_quit(&argv);
                         if !quit {
+                            sill_core::say!("launch {id} reaches the brain");
                             brain.forwarded(origin == Origin::Peer, argv);
                         }
                         link.ack(id);

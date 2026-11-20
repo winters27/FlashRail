@@ -78,8 +78,9 @@ pub trait Brain: Send + Sync + 'static {
     /// The launcher is ready to be summoned, `since_start` after the process started.
     fn ready(&self, since_start: Duration);
     /// Starts the brain's background work, off the UI thread, and returns at once.
-    /// Once; later calls do nothing.
-    fn start(&self);
+    /// Once; later calls do nothing. `then` runs once the start duties have run, on whichever
+    /// thread ran them, or at once when they could not be started.
+    fn start(&self, then: Box<dyn FnOnce() + Send>);
     /// Stops the brain, within its bound. Once; later calls return at once.
     fn shutdown(&self);
     /// The root search's rows for `query`.
@@ -250,17 +251,25 @@ impl Brain for CoreBrain {
         self.0.timings.ready(since_start);
     }
 
-    fn start(&self) {
+    fn start(&self, then: Box<dyn FnOnce() + Send>) {
         // On a thread of the brain's own: whatever the start does, the UI
         // thread neither runs it nor waits for it.
         let core = self.0;
+        let then = std::sync::Arc::new(Mutex::new(Some(then)));
+        let after = then.clone();
         let started = core
             .threads
             .spawn("sill-start", sill_core::threads::Writes::No, move |_| {
                 core.start();
+                if let Some(then) = after.lock().unwrap_or_else(|p| p.into_inner()).take() {
+                    then();
+                }
             });
         if let Err(err) = started {
             sill_core::say!("the brain's background work could not be started: {err}");
+            if let Some(then) = then.lock().unwrap_or_else(|p| p.into_inner()).take() {
+                then();
+            }
         }
     }
 
@@ -765,8 +774,9 @@ impl Brain for FakeBrain {
         self.record(BrainCall::Ready);
     }
 
-    fn start(&self) {
+    fn start(&self, then: Box<dyn FnOnce() + Send>) {
         self.record(BrainCall::Start);
+        then();
     }
 
     fn shutdown(&self) {
