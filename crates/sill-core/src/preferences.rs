@@ -199,7 +199,8 @@ impl Theme {
         match self {
             // Matches `--core-background: #c9cacd`.
             Theme::FrostLight => (201, 202, 205),
-            // Matches `--core-background: #0c0c0d`.
+            // Two levels under `--core-background` (#0c0c0d), as v0.4.8's Rust tinted it: the
+            // backdrop under the window, kept as the shipped app draws it.
             _ => (10, 10, 11),
         }
     }
