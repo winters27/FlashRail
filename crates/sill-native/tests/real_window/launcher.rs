@@ -382,6 +382,8 @@ pub struct Counting {
     pub opened: Mutex<Vec<(String, String)>>,
     /// Whether each summon took the keyboard, in order.
     pub took_focus: Mutex<Vec<bool>>,
+    /// Who answers a question, when a case says so in place of the core's own settings.
+    pub asker: Mutex<Option<sill_core::launcher::chip::Asker>>,
 }
 
 impl Brain for Counting {
@@ -559,6 +561,12 @@ impl Brain for Counting {
     fn history(&self) -> Answer<Vec<String>> {
         self.inner.history()
     }
+    fn ai_ready(&self) -> Answer<Result<sill_core::launcher::chip::Asker, String>> {
+        if let Some(asker) = self.asker.lock().unwrap_or_else(|p| p.into_inner()).clone() {
+            return Box::pin(std::future::ready(Ok(asker)));
+        }
+        self.inner.ai_ready()
+    }
     fn actions(&self, row: Row) -> Answer<Result<Vec<sill_core::action::ActionInfo>, String>> {
         self.inner.actions(row)
     }
@@ -711,6 +719,7 @@ pub fn child(case: &str) {
         reading: std::sync::atomic::AtomicBool::new(false),
         opened: Mutex::new(Vec::new()),
         took_focus: Mutex::new(Vec::new()),
+        asker: Mutex::new(None),
     });
     // The parent's window, which the parent put in front: the keyboard goes back to it at the end.
     let before = foreground();

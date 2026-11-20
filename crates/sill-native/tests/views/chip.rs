@@ -1,0 +1,111 @@
+//! The AI chip at the end of the search row: drawn once the brain says who would answer, the
+//! Tab key once something is typed, its tooltip below it, and a press opening the AI settings.
+
+use gpui::{Modifiers, TestAppContext};
+use sill_core::launcher::chip::Asker;
+use sill_native::ui::brain::{BrainCall, FakeBrain};
+use sill_native::ui::launcher::HintOn;
+
+use crate::hint::{later, tooltip};
+use crate::{open_over, Launcher};
+
+fn openai() -> Asker {
+    Asker {
+        ready: true,
+        id: "openai".into(),
+        name: "OpenAI".into(),
+        model: "gpt-5".into(),
+        kind: "key".into(),
+        why_not: String::new(),
+    }
+}
+
+/// Where `named` was drawn, drawing first.
+fn drawn(launcher: &mut Launcher, named: &'static str) -> Option<gpui::Bounds<gpui::Pixels>> {
+    launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
+    launcher.cx.debug_bounds(named)
+}
+
+/// Ready: the chip is drawn after the field, the Tab key only once something is typed; a rest
+/// on it shows who answers, below it, as the search row leaves no room above.
+#[gpui::test]
+fn the_ai_chip_says_who_answers_and_offers_tab_once_something_is_typed(cx: &mut TestAppContext) {
+    let brain = std::sync::Arc::new(FakeBrain::new());
+    brain.set_ai(Ok(openai()));
+    let mut launcher = open_over(cx, brain);
+    let chip = drawn(&mut launcher, "ai-chip").expect("the chip is drawn");
+    assert!(
+        f32::from(chip.top()) > 0.0 && f32::from(chip.bottom()) < 60.0,
+        "the chip at {chip:?} is not in the search row"
+    );
+    assert_eq!(
+        drawn(&mut launcher, "ai-chip-tab"),
+        None,
+        "Tab offered with nothing typed"
+    );
+    launcher.typed("hi");
+    assert!(
+        drawn(&mut launcher, "ai-chip-tab").is_some(),
+        "no Tab with a question typed"
+    );
+    let chip = drawn(&mut launcher, "ai-chip").expect("the chip is drawn");
+    launcher
+        .cx
+        .simulate_mouse_move(chip.center(), None, Modifiers::none());
+    later(&mut launcher, 220);
+    assert_eq!(
+        tooltip(&mut launcher),
+        Some((
+            HintOn::Chip,
+            "OpenAI answers when you press Tab".to_string()
+        ))
+    );
+    let bubble = launcher.cx.debug_bounds("tooltip").expect("the tooltip");
+    assert!(
+        f32::from(bubble.top()) >= f32::from(chip.bottom()) + 6.0 - 0.5,
+        "the tooltip at {bubble:?} is not below the chip at {chip:?}"
+    );
+}
+
+/// Nobody set up: the chip asks for it; a press opens the AI settings and leaves the field the
+/// keyboard.
+#[gpui::test]
+fn the_unset_chip_asks_for_a_setup_and_a_press_opens_the_ai_settings(cx: &mut TestAppContext) {
+    let brain = std::sync::Arc::new(FakeBrain::new());
+    brain.set_ai(Ok(Asker {
+        why_not: "Nothing is set up to answer yet.".into(),
+        ..Asker::default()
+    }));
+    let mut launcher = open_over(cx, brain);
+    let chip = drawn(&mut launcher, "ai-chip").expect("the chip is drawn");
+    launcher.cx.simulate_click(chip.center(), Modifiers::none());
+    assert!(
+        launcher
+            .calls()
+            .contains(&BrainCall::OpenSettings(Some("ai".to_string()))),
+        "a press did not open the AI settings"
+    );
+    let view = launcher.view.clone();
+    assert!(
+        launcher
+            .cx
+            .update(|window, cx| view.read(cx).field_focused(window, cx)),
+        "a press on the chip took the keyboard from the field"
+    );
+}
+
+/// An answer that failed draws no chip; the preferences changing asks again, and a chip is
+/// drawn once the brain can say.
+#[gpui::test]
+fn a_failed_answer_draws_no_chip_until_it_is_asked_again(cx: &mut TestAppContext) {
+    let brain = std::sync::Arc::new(FakeBrain::new());
+    let mut launcher = open_over(cx, brain.clone());
+    assert_eq!(drawn(&mut launcher, "ai-chip"), None);
+    brain.set_ai(Ok(openai()));
+    let view = launcher.view.clone();
+    launcher
+        .cx
+        .update(|_, cx| view.update(cx, |view, cx| view.read_ai(cx)));
+    launcher.cx.run_until_parked();
+    assert!(drawn(&mut launcher, "ai-chip").is_some());
+}

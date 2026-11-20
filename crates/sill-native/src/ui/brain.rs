@@ -128,6 +128,8 @@ pub trait Brain: Send + Sync + 'static {
     fn summon_checks(&self);
     /// The queries searched before, most recent first.
     fn history(&self) -> Answer<Vec<String>>;
+    /// Who would answer a question asked now, for the AI chip and for Tab.
+    fn ai_ready(&self) -> Answer<Result<sill_core::launcher::chip::Asker, String>>;
     /// What can be done to `row`, in the brain's order, its chords resolved.
     fn actions(&self, row: Row) -> Answer<Result<Vec<ActionInfo>, String>>;
     /// Runs the action `id` on `row`: what it said, and the activity entry that takes it back.
@@ -526,6 +528,18 @@ impl Brain for CoreBrain {
         })
     }
 
+    fn ai_ready(&self) -> Answer<Result<sill_core::launcher::chip::Asker, String>> {
+        let core = self.0;
+        let work = core.run(sill_core::commands::ai::ai_ready(core));
+        Box::pin(async move {
+            match work.await {
+                Ok(Some(Ok(ready))) => Ok(sill_core::launcher::chip::Asker::from(&ready)),
+                Ok(Some(Err(why))) => Err(why),
+                _ => Err(STOPPING.to_string()),
+            }
+        })
+    }
+
     fn actions(&self, row: Row) -> Answer<Result<Vec<ActionInfo>, String>> {
         let core = self.0;
         let work = core.run(sill_core::commands::launch::actions_for(
@@ -620,6 +634,7 @@ pub enum BrainCall {
     Notice,
     SummonChecks,
     History,
+    AiReady,
     Actions(String),
     RunAction(String, String),
     Undo(u64),
@@ -649,6 +664,7 @@ pub struct FakeBrain {
     past: Mutex<Vec<String>>,
     notice: Mutex<Option<String>>,
     settings: Mutex<sill_core::session::SystemSettings>,
+    asker: Mutex<Result<sill_core::launcher::chip::Asker, String>>,
 }
 
 impl Default for FakeBrain {
@@ -674,6 +690,7 @@ impl Default for FakeBrain {
             past: Mutex::new(Vec::new()),
             notice: Mutex::new(None),
             settings: Mutex::new(sill_core::session::SystemSettings::default()),
+            asker: Mutex::new(Err("this brain has no AI".to_string())),
         }
     }
 }
@@ -746,6 +763,11 @@ impl FakeBrain {
     /// The system settings `system_settings` answers from now on.
     pub fn set_system_settings(&self, settings: sill_core::session::SystemSettings) {
         *self.settings.lock().unwrap_or_else(|p| p.into_inner()) = settings;
+    }
+
+    /// Who `ai_ready` says would answer from now on; by default it fails, so no chip is drawn.
+    pub fn set_ai(&self, asker: Result<sill_core::launcher::chip::Asker, String>) {
+        *self.asker.lock().unwrap_or_else(|p| p.into_inner()) = asker;
     }
 
     /// Which way every switch reads from now on.
@@ -980,6 +1002,12 @@ impl Brain for FakeBrain {
         self.record(BrainCall::History);
         let past = self.past.lock().unwrap_or_else(|p| p.into_inner()).clone();
         Box::pin(std::future::ready(past))
+    }
+
+    fn ai_ready(&self) -> Answer<Result<sill_core::launcher::chip::Asker, String>> {
+        self.record(BrainCall::AiReady);
+        let asker = self.asker.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        Box::pin(std::future::ready(asker))
     }
 
     fn actions(&self, row: Row) -> Answer<Result<Vec<ActionInfo>, String>> {

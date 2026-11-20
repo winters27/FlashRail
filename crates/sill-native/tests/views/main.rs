@@ -7,6 +7,7 @@
 //! real-window suite's.
 
 mod announce;
+mod chip;
 mod elsewhere;
 mod footer;
 mod hint;

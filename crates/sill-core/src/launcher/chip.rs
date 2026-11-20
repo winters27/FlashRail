@@ -1,0 +1,129 @@
+//! The AI chip at the end of the search row: who would answer a question typed there, or that
+//! nobody is set up to, as v0.4.8's `SearchRow` drew it.
+//!
+//! Drawn once the brain has said who would answer (`ai_ready`), read as the launcher is made
+//! and again whenever the preferences change; an answer that failed draws no chip.
+
+/// Who would answer, as the brain's `ai_ready` says.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Asker {
+    /// Asking would work.
+    pub ready: bool,
+    /// The provider's id: which mark the chip wears.
+    pub id: String,
+    pub name: String,
+    /// The model, already shortened by the brain.
+    pub model: String,
+    /// `local`, `cli` or `key`.
+    pub kind: String,
+    /// Why not, when not.
+    pub why_not: String,
+}
+
+impl From<&crate::commands::ai::Ready> for Asker {
+    fn from(ready: &crate::commands::ai::Ready) -> Asker {
+        Asker {
+            ready: ready.ready,
+            id: ready.id.clone(),
+            name: ready.name.clone(),
+            model: ready.model.clone(),
+            kind: ready.kind.clone(),
+            why_not: ready.why_not.clone(),
+        }
+    }
+}
+
+/// The words the chip says while nothing is set up to answer.
+pub const UNSET: &str = "Set up AI Chat";
+
+/// The settings section a press on the chip opens.
+pub const SETTINGS_SECTION: &str = "ai";
+
+/// How wide who answers may run, in widths of the face's `0`, before it ellipsises.
+pub const WHO_CH: f32 = 22.0;
+
+/// What the chip draws.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Face {
+    /// Nothing set up: the words that ask for it, in the accent on the accent's fill.
+    Unset,
+    /// The answering service's mark and who answers, then the Tab key once there is something
+    /// typed to ask about.
+    Ready {
+        mark: String,
+        who: String,
+        tab: bool,
+    },
+}
+
+/// What the chip draws for `asker` with `query` in the field.
+pub fn face(asker: &Asker, query: &str) -> Face {
+    if !asker.ready {
+        return Face::Unset;
+    }
+    // The mark already says the service; the model is the half that changes.
+    let who = if asker.model.is_empty() {
+        asker.name.clone()
+    } else {
+        asker.model.clone()
+    };
+    Face::Ready {
+        mark: asker.id.clone(),
+        who,
+        tab: !query.trim().is_empty(),
+    }
+}
+
+/// What a rest on the chip shows.
+pub fn tooltip(asker: &Asker) -> String {
+    crate::launcher::hint::asking_is(asker.ready, &asker.kind, &asker.name, &asker.why_not)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn openai(model: &str) -> Asker {
+        Asker {
+            ready: true,
+            id: "openai".to_string(),
+            name: "OpenAI".to_string(),
+            model: model.to_string(),
+            kind: "key".to_string(),
+            why_not: String::new(),
+        }
+    }
+
+    /// Ready: the mark and the model, else the name; Tab only once something but spaces is
+    /// typed. Not ready: the words asking for a setup, whatever is typed.
+    #[test]
+    fn the_chip_says_who_answers_and_offers_tab_once_something_is_typed() {
+        assert_eq!(
+            face(&openai("gpt-5"), ""),
+            Face::Ready {
+                mark: "openai".into(),
+                who: "gpt-5".into(),
+                tab: false
+            }
+        );
+        assert_eq!(
+            face(&openai(""), "  "),
+            Face::Ready {
+                mark: "openai".into(),
+                who: "OpenAI".into(),
+                tab: false
+            }
+        );
+        assert!(matches!(
+            face(&openai("x"), " hi "),
+            Face::Ready { tab: true, .. }
+        ));
+        let unset = Asker {
+            why_not: "Nothing is set up to answer yet.".into(),
+            ..Asker::default()
+        };
+        assert_eq!(face(&unset, "hi"), Face::Unset);
+        assert_eq!(tooltip(&unset), "Nothing is set up to answer yet.");
+        assert_eq!(tooltip(&openai("x")), "OpenAI answers when you press Tab");
+    }
+}

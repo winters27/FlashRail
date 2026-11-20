@@ -259,6 +259,7 @@ pub fn row_colours(theme: sill_core::preferences::Theme) -> RowColours {
         info_foot: black(if light { 0.1 } else { 0.35 }),
         tile: tile_fill(light),
         tile_text: text_secondary(light),
+        text_2: ink(light, 0.62),
         hover: ink(light, 0.04),
         catch: white(0.06),
         bevel_lit: white(if light { 0.8 } else { 0.1 }),

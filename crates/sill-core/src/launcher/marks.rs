@@ -93,6 +93,88 @@ const SETTINGS_SOURCE: &str = include_str!("../../../../src/lib/components/glyph
 const ACTION_SOURCE: &str = include_str!("../../../../src/lib/components/marks.ts");
 const HUE_SOURCE: &str = include_str!("../../../../src/lib/components/SettingsIcon.svelte");
 
+/// The AI providers' marks (`@lobehub/icons-static-svg`, MIT, vendored into v0.4.8's `AiMark`).
+const AI_SOURCE: &str = include_str!("../../../../src/lib/components/settings/AiMark.svelte");
+
+/// `markup` with its `<!-- -->` comments taken out.
+fn uncommented(markup: &str) -> String {
+    let mut out = String::with_capacity(markup.len());
+    let mut rest = markup;
+    while let Some(open) = rest.find("<!--") {
+        out.push_str(&rest[..open]);
+        match rest[open..].find("-->") {
+            Some(close) => rest = &rest[open + close + 3..],
+            None => return out,
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Each branch of `AiMark`'s `{#if name === "..."}` chain inside its `<svg>`: the provider id
+/// and the markup drawn for it; the `{:else}` branch, drawn for a provider with no mark, is
+/// under the empty id.
+fn ai_branches(source: &str) -> HashMap<String, String> {
+    let mut found = HashMap::new();
+    let Some(open) = source.find("<svg") else {
+        return found;
+    };
+    let body = &source[open..];
+    let (Some(start), Some(end)) = (body.find('>'), body.find("</svg>")) else {
+        return found;
+    };
+    let mut current: Option<String> = None;
+    let mut markup = String::new();
+    for line in body[start + 1..end].lines() {
+        let trimmed = line.trim();
+        let named = trimmed
+            .strip_prefix("{#if name === \"")
+            .or_else(|| trimmed.strip_prefix("{:else if name === \""));
+        let next = match named {
+            Some(rest) => Some(Some(rest.split('"').next().unwrap_or("").to_string())),
+            None if trimmed == "{:else}" => Some(Some(String::new())),
+            None if trimmed == "{/if}" => Some(None),
+            None => None,
+        };
+        match next {
+            Some(name) => {
+                if let Some(done) = current.take() {
+                    found.insert(done, uncommented(&markup).trim().to_string());
+                }
+                markup.clear();
+                current = name;
+            }
+            None if current.is_some() => {
+                markup.push_str(line);
+                markup.push('\n');
+            }
+            None => {}
+        }
+    }
+    found
+}
+
+/// The provider `id`'s mark as an SVG `size` points square, its monochrome parts in `ink`;
+/// a provider with no mark of its own gets the plain one.
+pub fn ai_mark(id: &str, ink: (u8, u8, u8), size: u32) -> String {
+    static MARKS: OnceLock<HashMap<String, String>> = OnceLock::new();
+    let marks = MARKS.get_or_init(|| ai_branches(AI_SOURCE));
+    let inner = marks
+        .get(id)
+        .or_else(|| marks.get(""))
+        .map(String::as_str)
+        .unwrap_or("");
+    let (r, g, b) = ink;
+    // A gradient is named by an id that must be unique in its document; this one is alone.
+    let inner = inner
+        .replace("currentColor", &format!("#{r:02x}{g:02x}{b:02x}"))
+        .replace("{uid}", "mark");
+    format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{size}\" height=\"{size}\" \
+         viewBox=\"0 0 24 24\" fill=\"none\">{inner}</svg>"
+    )
+}
+
 /// The entries of `export const <table>: ... = { ... };` in `source`: `"name": "value"` with
 /// the value on the name's line or the next, or `name: "value"`.
 pub fn entries<'a>(source: &'a str, table: &str) -> Vec<(&'a str, &'a str)> {
@@ -572,5 +654,49 @@ mod tests {
         );
         assert_eq!(png_of("data:image/jpeg;base64,AAAA"), None);
         assert_eq!(png_of("data:image/png;base64,***"), None);
+    }
+
+    /// Every provider `AiMark` knows has its own mark, read from the component: brand colours
+    /// kept, the monochrome marks in the ink asked for, Gemini's gradients named once; a
+    /// provider it does not know gets the plain mark. Nothing of Svelte's is left in any.
+    #[test]
+    fn each_ai_provider_wears_v048s_mark() {
+        let ink = (0x12, 0x34, 0x56);
+        let marks: Vec<(&str, String)> = [
+            "claudeCode",
+            "anthropic",
+            "openai",
+            "google",
+            "xai",
+            "openrouter",
+            "ollama",
+            "someone-else",
+        ]
+        .into_iter()
+        .map(|id| (id, ai_mark(id, ink, 14)))
+        .collect();
+        for (id, svg) in &marks {
+            assert!(svg.starts_with("<svg") && svg.ends_with("</svg>"), "{id}");
+            assert!(svg.contains("width=\"14\""), "{id}");
+            assert!(svg.contains("<path"), "{id}: no drawing");
+            for svelte in ["{", "}", "<!--", "currentColor"] {
+                assert!(!svg.contains(svelte), "{id}: {svelte} left in {svg}");
+            }
+        }
+        let of = |id: &str| {
+            marks
+                .iter()
+                .find(|(named, _)| *named == id)
+                .unwrap()
+                .1
+                .clone()
+        };
+        assert!(of("claudeCode").contains("#D97757"));
+        assert!(of("openrouter").contains("#C8FF00"));
+        assert!(of("anthropic").contains("#123456"));
+        assert!(of("google").contains("url(#mark-0)") && of("google").contains("id=\"mark-2\""));
+        assert!(of("someone-else").contains("M12 2.6 21.4 8v10.8"));
+        let distinct: std::collections::HashSet<&String> = marks.iter().map(|(_, s)| s).collect();
+        assert_eq!(distinct.len(), marks.len(), "two providers share a mark");
     }
 }

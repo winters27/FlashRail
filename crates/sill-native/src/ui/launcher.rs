@@ -16,6 +16,7 @@ use gpui_kit::{
     MouseButton, MouseDownEvent, ObjectFit, Role, ScrollEvent, SharedString, StyledText,
     Subscription, Window,
 };
+use sill_core::launcher::chip;
 use sill_core::launcher::elsewhere;
 use sill_core::launcher::enter::Follow;
 use sill_core::launcher::footer::{self, MenuItem, MenuKey, MENU};
@@ -246,6 +247,8 @@ pub struct RowColours {
     /// A lettered tile, and its letter.
     pub tile: Hsla,
     pub tile_text: Hsla,
+    /// `--text-2` as v0.4.8 drew it on both themes: the AI chip's words at rest.
+    pub text_2: Hsla,
 }
 
 /// The launcher's view now, as the app holds it: replaced when a destroyed window is made again.
@@ -354,6 +357,10 @@ pub struct LauncherView {
     hint: Option<Hint>,
     hint_rests: u64,
     hint_at: std::rc::Rc<std::cell::RefCell<Vec<(HintOn, gpui_kit::Bounds<gpui_kit::Pixels>)>>>,
+    /// Who would answer a question, as the brain last said: no chip until it answers, nor
+    /// after an answer that failed; and whether the pointer is over the chip.
+    asker: Option<chip::Asker>,
+    chip_lit: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -362,7 +369,21 @@ pub struct LauncherView {
 pub enum HintOn {
     /// The extension-updates row's second line, once a batch has ended.
     UpdateOutcome,
+    /// The AI chip.
+    Chip,
 }
+
+/// The AI chip: its text, its inset (top and foot, start, end), the gap between its parts and
+/// within who answers, and its mark.
+pub const ASKER_SIZE: f32 = 12.0;
+pub const ASKER_INSET_Y: f32 = 4.0;
+pub const ASKER_INSET_START: f32 = 8.0;
+pub const ASKER_INSET_END: f32 = 12.0;
+pub const ASKER_GAP: f32 = 8.0;
+pub const ASKER_WHO_GAP: f32 = 4.0;
+pub const ASKER_MARK: f32 = 14.0;
+/// A capsule's corners: GPUI keeps a radius to half the shorter side.
+pub const CAPSULE: f32 = 999.0;
 
 /// The pointer resting on an element with a tooltip.
 #[derive(Clone, Copy, Debug)]
@@ -484,11 +505,14 @@ impl LauncherView {
             hint: None,
             hint_rests: 0,
             hint_at: Default::default(),
+            asker: None,
+            chip_lit: false,
             _subscriptions: vec![changed, composed],
         };
         view.read_keys(cx);
         view.read_building(cx);
         view.read_history(cx);
+        view.read_ai(cx);
         view.search(cx);
         view
     }
@@ -684,12 +708,18 @@ impl LauncherView {
     fn hint_text(&self, on: HintOn) -> String {
         match on {
             HintOn::UpdateOutcome => self.updating.hint().to_string(),
+            HintOn::Chip => self.asker.as_ref().map(chip::tooltip).unwrap_or_default(),
         }
     }
 
     /// The pointer came onto an element with a tooltip, or left it: once it has rested there
     /// for the tooltip's rest, the tooltip shows; leaving hides it.
     fn hint_hovered(&mut self, on: HintOn, over: bool, cx: &mut Context<Self>) {
+        // The chip's glass catches the light while the pointer is over it.
+        if on == HintOn::Chip && self.chip_lit != over {
+            self.chip_lit = over;
+            cx.notify();
+        }
         if !over {
             if self.hint.is_some_and(|hint| hint.on == on) {
                 self.hide_hint(cx);
@@ -1012,6 +1042,7 @@ impl LauncherView {
         self.panel_last = None;
         self.not_drawn = None;
         self.hint = None;
+        self.chip_lit = false;
         // Nothing is said while it is away, and what it says when it is next up is said then.
         self.up = false;
         self.announced = None;
@@ -1197,6 +1228,128 @@ impl LauncherView {
         }
         self.colours = colours;
         cx.notify();
+    }
+
+    /// Asks who would answer a question, for the AI chip: as the view is made and whenever the
+    /// preferences change. Not awaited by anything; an answer that failed hides the chip.
+    pub fn read_ai(&mut self, cx: &mut Context<Self>) {
+        let answer = self.brain.ai_ready();
+        cx.spawn(async move |view, cx| {
+            polled("who answers a question", async move {
+                let asker = answer.await;
+                let _ = view.update(cx, |view, cx| {
+                    view.asker = asker.ok();
+                    cx.notify();
+                });
+            })
+            .await
+        })
+        .detach();
+    }
+
+    /// Who the AI chip says would answer, while it is drawn.
+    pub fn asker(&self) -> Option<&chip::Asker> {
+        self.asker.as_ref()
+    }
+
+    /// A press on the AI chip: the settings' AI section.
+    fn chip_pressed(&mut self, cx: &mut Context<Self>) {
+        self.hide_hint(cx);
+        self.brain
+            .open_settings(Some(chip::SETTINGS_SECTION.to_string()));
+    }
+
+    /// The AI chip at the end of the search row, on a control's glaze: the provider's mark and
+    /// who answers, with the Tab key once something is typed; or, with nobody set up, the words
+    /// asking for that on the accent's fill, without the edge. Lit while the pointer is over it.
+    fn ai_chip(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let asker = self.asker.clone()?;
+        let face = chip::face(&asker, &self.query(cx));
+        let colours = self.colours;
+        let glaze = colours.glaze;
+        let lit = if self.chip_lit { 1.0 } else { 0.0 };
+        // `22ch` and a line box of the face's own height (`line-height: normal`).
+        let run = window.text_style().to_run(1);
+        let zero = window
+            .text_system()
+            .layout_line("0", px(ASKER_SIZE), &[run], None);
+        let ch = f32::from(zero.width);
+        let line = f32::from(zero.ascent + zero.descent).round();
+        let unset = face == chip::Face::Unset;
+        let surface = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(ASKER_GAP))
+            .pl(px(ASKER_INSET_START))
+            .pr(px(ASKER_INSET_END))
+            .py(px(ASKER_INSET_Y))
+            .rounded(px(CAPSULE))
+            .text_size(px(ASKER_SIZE))
+            .line_height(px(line))
+            .whitespace_nowrap()
+            .cursor_pointer()
+            .text_color(if unset {
+                colours.accent
+            } else {
+                glaze::mixed(colours.text_2, colours.text, lit)
+            })
+            .when(!unset, |this| {
+                this.shadow(vec![glaze::shadow(glaze.edge, 0., 0., 0., 1., false)])
+            });
+        let surface = glaze::face(if unset { glaze.unset } else { glaze.control }, surface)
+            .id("ai-chip")
+            .debug_selector(|| "ai-chip".to_string())
+            .child(glaze.control_rim(CAPSULE, lit))
+            .child(glaze.control_spec(CAPSULE, 140.0, lit))
+            .on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
+                guard("a press on the AI chip", || view.chip_pressed(cx))
+            }));
+        let content = match face {
+            chip::Face::Unset => div().relative().child(chip::UNSET),
+            chip::Face::Ready { mark, who, tab } => {
+                let ink = colours.text.to_rgb();
+                let drawn = self.icons.ai_mark(
+                    &mark,
+                    ASKER_MARK as u32,
+                    (
+                        (ink.r * 255.0) as u8,
+                        (ink.g * 255.0) as u8,
+                        (ink.b * 255.0) as u8,
+                    ),
+                );
+                div()
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .gap(px(ASKER_GAP))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(ASKER_WHO_GAP))
+                            .min_w_0()
+                            .child(img(drawn).size(px(ASKER_MARK)).flex_none())
+                            .child(
+                                div()
+                                    .max_w(px(chip::WHO_CH * ch))
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .child(who),
+                            ),
+                    )
+                    .when(tab, |this| {
+                        this.child(
+                            keycap("Tab", colours).debug_selector(|| "ai-chip-tab".to_string()),
+                        )
+                    })
+            }
+        };
+        Some(
+            self.hinted(HintOn::Chip, surface, cx)
+                .child(content)
+                .into_any_element(),
+        )
     }
 
     /// Reads the keys again, after the preferences changed.
@@ -2575,6 +2728,7 @@ impl LauncherView {
         let action_panel = panel_drawn
             .map(|drawn| self.panel_element(height, across, drawn.state, drawn.shown, cx));
         let tooltip = self.tooltip(window);
+        let asker = self.ai_chip(window, cx);
         div()
             .size_full()
             .relative()
@@ -2607,10 +2761,12 @@ impl LauncherView {
                     .child(
                         div()
                             .flex_1()
+                            .min_w_0()
                             .text_size(px(QUERY_SIZE))
                             .text_color(colours.text)
                             .child(Input::new(&self.field)),
-                    ),
+                    )
+                    .children(asker),
             )
             // The window's edge is the one-pixel line Windows draws around the
             // frame; a second line of Sill's inside it would read as a box.

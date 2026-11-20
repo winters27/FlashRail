@@ -672,6 +672,7 @@ fn the_launchers_colours_are_v048s_tokens_on_both_themes() {
         let mut pairs = vec![
             ("the window's surface", c.fill, s.colour("--window-fill")),
             ("text", c.text, s.colour("--text-1")),
+            ("the AI chip's words", c.text_2, s.colour("--text-2")),
             ("the selected row", c.selected, s.colour("--accent-fill")),
             (
                 "the line under the search row",

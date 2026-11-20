@@ -36,6 +36,7 @@ pub struct Icons {
     asking: HashSet<String>,
     failed: HashSet<String>,
     marks: HashMap<(&'static str, u32, [u8; 4]), Arc<Image>>,
+    ai_marks: HashMap<(String, u32, [u8; 3]), Arc<Image>>,
     /// The brain's tables of Sill's marks: their drawings and their tiles' hues.
     pub tables: sill_core::launcher::marks::Marks,
 }
@@ -109,6 +110,17 @@ impl Icons {
     /// Whether no file icon is kept.
     pub fn is_empty(&self) -> bool {
         self.files.is_empty()
+    }
+
+    /// The AI provider `id`'s mark at `size` points, its monochrome parts in `ink`.
+    pub fn ai_mark(&mut self, id: &str, size: u32, ink: (u8, u8, u8)) -> Arc<Image> {
+        self.ai_marks
+            .entry((id.to_string(), size, [ink.0, ink.1, ink.2]))
+            .or_insert_with(|| {
+                let svg = sill_core::launcher::marks::ai_mark(id, ink, size);
+                Arc::new(Image::from_bytes(ImageFormat::Svg, svg.into_bytes()))
+            })
+            .clone()
     }
 
     /// Sill's drawing `path`, a 256-unit Phosphor outline, filled in `rgba` at `size` points.

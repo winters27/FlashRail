@@ -280,6 +280,7 @@ fn follow(events: Arc<ui::events::Events>, cx: &mut App) {
                     view.update(cx, |view, cx| {
                         if changes.preferences.is_some() {
                             view.read_keys(cx);
+                            view.read_ai(cx);
                         }
                         if changes.registry.is_some() {
                             view.index_changed(cx);
