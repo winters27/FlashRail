@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use windows::core::{implement, Interface, Ref, Result, BSTR};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
+    CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
 };
 use windows::Win32::UI::Accessibility::{
     CUIAutomation8, IUIAutomation, IUIAutomation5, IUIAutomationElement,
@@ -154,7 +154,7 @@ fn client(dir: PathBuf) -> (Tree, Vec<Heard>) {
     unsafe {
         CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap();
         let uia: IUIAutomation =
-            CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).unwrap();
+            sill_core::com::create(&CUIAutomation8, CLSCTX_INPROC_SERVER).unwrap();
         let uia5: IUIAutomation5 = uia.cast().unwrap();
         let window = uia.ElementFromHandle(HWND(hwnd as *mut _)).unwrap();
         let tree = read_tree(&uia, &window);
