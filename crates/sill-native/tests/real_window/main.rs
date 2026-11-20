@@ -13,6 +13,7 @@
 //! A case that runs GPUI runs it in a child process of this executable, started with
 //! `--child <name>`, because GPUI's loop runs once per process.
 
+mod crash;
 mod front;
 mod hold;
 mod ime;
@@ -185,6 +186,14 @@ const CASES: &[(&str, fn())] = &[
         "steps::the_message_loop_steps_twice_for_each_message",
         the_message_loop_steps_twice_for_each_message,
     ),
+    (
+        "crash::a_panic_in_a_case_leaves_a_backtrace_and_a_dump",
+        crash::a_panic_in_a_case_leaves_a_backtrace_and_a_dump,
+    ),
+    (
+        "hold::the_banner_is_kept_out_of_every_capture",
+        hold::the_banner_is_kept_out_of_every_capture,
+    ),
     ("launcher::shots", shots),
     ("launcher::shots_light", shots_light),
     ("launcher::shots_oilslick", shots_oilslick),
@@ -273,16 +282,9 @@ fn main() {
     }
     // What a killed run left loaded, unloaded; `native-real` runs this before and after the
     // suite.
-    // The crash-dump key a killed run left set is removed the same way, by `native-real`'s own
-    // restore only: the layout case starts this mode inside a run, whose key must stay set.
     if args.iter().any(|a| a == "--layouts-restore") {
         for (layout, unloaded) in layouts::restore() {
             println!("layouts-restore: {layout:#x} {unloaded:?}");
-        }
-        if std::env::var("SILL_REAL_WINDOW").as_deref() != Ok("1") {
-            for key in hold::disarm_dumps() {
-                println!("layouts-restore: removed the crash-dump key {key}");
-            }
         }
         return;
     }
@@ -304,25 +306,16 @@ fn main() {
         );
         return;
     }
-    // A crash of a case's child leaves a dump, and the person's keyboard and mouse are held
-    // while the cases run; both are undone when the run ends, a failed one included.
-    struct Undo(bool, Option<hold::Hold>);
-    impl Drop for Undo {
-        fn drop(&mut self) {
-            self.1.take();
-            if self.0 {
-                for key in hold::disarm_dumps() {
-                    println!("dumps: removed {key}");
-                }
-            }
-        }
-    }
-    let _undo = Undo(hold::arm_dumps(), Some(hold::take()));
+    // The person's keyboard and mouse are held while the cases run, and given back when the run
+    // ends, a failed one included. Taking them back with Esc fails the run, whenever it happens.
+    let _hold = hold::take();
     let mut not_run = Vec::new();
     for (name, case) in &cases {
         hold::check();
+        hold::keep();
         println!("real_window: {name} ...");
         case();
+        hold::check();
         match NOT_RUN.lock().unwrap_or_else(|p| p.into_inner()).take() {
             Some(why) => {
                 println!("real_window: {name} NOT RUN: {why}");
@@ -331,6 +324,7 @@ fn main() {
             None => println!("real_window: {name} ok"),
         }
     }
+    hold::check();
     if not_run.is_empty() {
         println!("real_window: {} cases passed", cases.len());
     } else {

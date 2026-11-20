@@ -98,12 +98,18 @@ pub const CHILDREN: &[(&str, u32)] = &[
     (crate::ime::KOREAN.case, 0),
     (crate::ime::PINYIN.case, 0),
     (crate::steps::CHILD, 0),
+    (crate::crash::CHILD, 0xc000_0409),
     ("a_screen_narrower_than_the_launcher_holds_it_whole", 0),
 ];
 
 /// Runs `case` in a child process and fails unless it ends with its code. A
 /// child that outlives its bound is ended first, so no window is left running.
 pub fn run_child(case: &str) {
+    run_child_for_pid(case);
+}
+
+/// Runs `case` in a child process as [`run_child`] does, and answers the child's process id.
+pub fn run_child_for_pid(case: &str) -> u32 {
     let (_, code) = CHILDREN
         .iter()
         .find(|(name, _)| *name == case)
@@ -115,7 +121,7 @@ pub fn run_child(case: &str) {
     let front = crate::front::Front::take();
     // The person's streams: the child's lines reach this run's output.
     let mut spec = sill_core::helper::Spec::person(exe.as_os_str());
-    spec.arg("--child").arg(case);
+    spec.arg("--child").arg(case).env("RUST_BACKTRACE", "1");
     let mut child = sill_core::helper::spawn_person(&spec).expect("the child starts");
     front.grant(child.id());
     let bound = if case == "a_thousand_dismissals_each_run_once" {
@@ -146,16 +152,30 @@ pub fn run_child(case: &str) {
     };
     drop(front);
     // A panic in the child, a failed assertion of the case's own included, aborts it (GPUI's
-    // loop cannot unwind) with 0xc0000409 after printing its message above this line.
+    // loop cannot unwind) with 0xc0000409 after printing its message and backtrace above this
+    // line and writing its dump.
     let aborted = status.code() == Some(0xc000_0409_u32 as i32);
+    let left = if aborted {
+        let (dump, _) = crate::crash::left_by(case, child.id());
+        if dump.exists() {
+            format!("; its dump is {}", dump.display())
+        } else {
+            "; it wrote no dump".to_string()
+        }
+    } else {
+        String::new()
+    };
     assert_eq!(
         status.code(),
         Some(*code as i32),
         "{case} exited with {status}{}",
         if aborted {
-            ": the abort after a panic in the child, whose message is printed above"
+            format!(
+                ": the abort after a panic in the child, whose message and backtrace are printed \
+                 above{left}"
+            )
         } else {
-            ""
+            String::new()
         }
     );
     if case == "a_launch_forwarded_while_a_quit_waits_is_left_for_the_next_app" {
@@ -173,6 +193,7 @@ pub fn run_child(case: &str) {
     }
     // The child's core held its data folder open until it ended.
     let _ = std::fs::remove_dir_all(data_dir_of(case, child.id()));
+    child.id()
 }
 
 /// The German keystrokes, recorded in a child that loads the German layout for its own run. The
@@ -675,6 +696,12 @@ fn data_dir_of(case: &str, pid: u32) -> PathBuf {
 
 /// Runs the child case `case` to its end, which ends the process.
 pub fn child(case: &str) {
+    let panics_on_purpose = CHILDREN
+        .iter()
+        .any(|(name, code)| *name == case && *code == sill_supervisor::code::RESTART_AFTER_PANIC);
+    if !panics_on_purpose {
+        crate::crash::install(case);
+    }
     if case == "autohide_off_keeps_it_and_the_key_brings_it_forward" {
         // Read once, by the core's build.
         // SAFETY: nothing else runs in this process yet.
@@ -872,6 +899,7 @@ pub fn child(case: &str) {
                 "shots_light" => shots(&test, cx, "light").await,
                 "shots_oilslick" => shots(&test, cx, "oilslick").await,
                 crate::steps::CHILD => crate::steps::steps_twice(&test, cx).await,
+                crate::crash::CHILD => crate::crash::a_frame_that_panics_on_purpose(),
                 ime if crate::ime::probe(ime).is_some() => {
                     let probe = crate::ime::probe(ime).expect("the probe");
                     crate::ime::commit_enter(probe, &test, cx).await

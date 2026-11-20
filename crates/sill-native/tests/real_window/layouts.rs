@@ -138,7 +138,7 @@ pub fn unload_after_run(layout: isize) -> Result<(), String> {
         .map(|line| format!("{line}\n"))
         .collect();
     if kept.is_empty() {
-        let _ = std::fs::remove_file(&path);
+        forget_marker(&path);
     } else {
         std::fs::write(&path, kept).map_err(|why| format!("the note: {why}"))?;
     }
@@ -163,8 +163,17 @@ pub fn restore() -> Vec<(isize, Result<(), String>)> {
         .filter(|layout| !persons.contains(&(layout & 0xFFFF)))
         .map(|layout| (layout, unload(layout)))
         .collect();
-    let _ = std::fs::remove_file(&path);
+    forget_marker(&path);
     undone
+}
+
+/// Removes the marker, and its folder once nothing else is in it.
+fn forget_marker(path: &std::path::Path) {
+    let _ = std::fs::remove_file(path);
+    if let Some(folder) = path.parent() {
+        // Fails, and keeps the folder, while anything is left in it.
+        let _ = std::fs::remove_dir(folder);
+    }
 }
 
 /// A run killed after loading the German layout leaves it loaded and noted; the next restore

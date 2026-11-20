@@ -6447,7 +6447,9 @@
     "sill-native/test/real_window": {
       "ignored": [],
       "run": [
+        "crash::a_panic_in_a_case_leaves_a_backtrace_and_a_dump",
         "front::another_process_taking_the_foreground_is_waited_out_or_named",
+        "hold::the_banner_is_kept_out_of_every_capture",
         "ime::the_japanese_imes_commit_enter_opens_nothing",
         "ime::the_korean_imes_commit_enter_opens_the_row",
         "ime::the_pinyin_imes_commit_enter_opens_nothing",
