@@ -69,8 +69,10 @@ pub fn adapt(raw: &RawKey) -> KeyInput {
     } else {
         key_name(&raw.gpui_key)
     };
-    let types = key.chars().count() == 1 || raw.gpui_key == "space";
-    let produced = if types && !raw.ctrl && !raw.alt && !raw.meta {
+    // A key that makes one character types it, though its name upper-cases to two (the sharp
+    // s's is "SS", as the DOM's was); a dead key types nothing until the key after it.
+    let types = typed || key.chars().count() == 1 || raw.gpui_key == "space";
+    let produced = if types && !dead && !raw.ctrl && !raw.alt && !raw.meta {
         raw.gpui_key_char.clone()
     } else {
         None
@@ -624,6 +626,98 @@ mod tests {
         assert_eq!(
             route(key("shift-a"), &s),
             handled(KeyAction::Insert("A".into()))
+        );
+    }
+
+    /// The German layout's keys as `record_german_keystrokes` captured them, with what the
+    /// field held after each: AltGr's characters and a dead key's letter pass to the field and
+    /// are typed there, the umlauts and the sharp s type themselves (into an unfocused field
+    /// too), and Sill's chords are reached as a German keyboard reaches them.
+    #[test]
+    fn captured_german_keystrokes_read_as_v048_read_them() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/keystrokes/de-DE.json"))
+                .expect("the German keystroke fixture");
+        assert_eq!(
+            fixture["gpui"].as_str(),
+            Some(fixture_hash(include_bytes!("../../../../vendor/gpui.json")).as_str()),
+            "the fixtures were taken with another GPUI: re-run `npm run fixtures:keystrokes`"
+        );
+        let mut by_name = BTreeMap::new();
+        for entry in fixture["keys"].as_array().expect("the keys") {
+            let raw: RawKey = serde_json::from_value(entry["raw"].clone()).expect("a raw key");
+            let input: KeyInput =
+                serde_json::from_value(entry["input"].clone()).expect("a key input");
+            let name = entry["name"].as_str().expect("a name").to_string();
+            assert_eq!(adapt(&raw), input, "{name}");
+            let typed = entry["typed"].as_str().expect("what was typed").to_string();
+            by_name.insert(name, (raw, input, typed));
+        }
+        let key = |name: &str| {
+            by_name
+                .get(name)
+                .unwrap_or_else(|| panic!("no {name} captured"))
+        };
+        let map = standard();
+        let hotkeys = ["Ctrl+Shift+/".to_string()];
+        let mut s = state(&map, &hotkeys);
+        for (name, typed) in [
+            ("de-z", "z"),
+            ("de-y", "y"),
+            ("de-ue", "ü"),
+            ("de-shift-ue", "Ü"),
+            ("de-ss", "ß"),
+            ("de-shift-ss", "?"),
+            ("de-shift-7", "/"),
+        ] {
+            let (_, input, held) = key(name);
+            assert_eq!(route(input, &s), Outcome::Pass, "{name}");
+            assert_eq!(input.produced.as_deref(), Some(typed), "{name}");
+            assert_eq!(held, typed, "{name}: the field");
+        }
+        for (name, typed) in [
+            ("de-altgr-q", "@"),
+            ("de-altgr-e", "\u{20ac}"),
+            ("de-altgr-7", "{"),
+            ("de-altgr-ss", "\\"),
+            ("de-altgr-plus", "~"),
+            ("de-altgr-less", "|"),
+        ] {
+            let (raw, input, held) = key(name);
+            assert!(raw.altgr, "{name} was not held as AltGr");
+            assert!(input.composing, "{name}: AltGr's character is the field's");
+            assert_eq!(input.dom_key, typed, "{name}: the DOM's key");
+            assert_eq!(route(input, &s), Outcome::Pass, "{name}");
+            assert_eq!(held, typed, "{name}: the field");
+        }
+        for (dead, then, typed) in [
+            ("de-circumflex", "de-circumflex-e", "\u{ea}"),
+            ("de-acute", "de-acute-e", "\u{e9}"),
+        ] {
+            let (_, input, held) = key(dead);
+            assert!(input.dead, "{dead} is not a dead key");
+            assert_eq!(input.dom_key, "Dead");
+            assert_eq!(input.produced, None, "{dead} typed something");
+            assert_eq!(route(input, &s), Outcome::Pass, "{dead}");
+            assert_eq!(held, "", "{dead}: the field");
+            let (_, input, held) = key(then);
+            assert_eq!(route(input, &s), Outcome::Pass, "{then}");
+            assert_eq!(held, typed, "{then}: the field");
+        }
+        assert_eq!(
+            route(&key("de-ctrl-comma").1, &s),
+            Outcome::Handled(KeyAction::OpenSettings)
+        );
+        assert_eq!(
+            route(&key("de-ctrl-shift-7").1, &s),
+            Outcome::Handled(KeyAction::PressHotkey("Ctrl+Shift+/".into())),
+            "a hotkey recorded as the German keyboard spells it"
+        );
+        s.field_focused = false;
+        assert_eq!(
+            route(&key("de-ss").1, &s),
+            Outcome::Handled(KeyAction::Insert("\u{df}".into())),
+            "the sharp s typed into an unfocused field"
         );
     }
 

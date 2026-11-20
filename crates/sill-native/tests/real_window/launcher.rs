@@ -65,6 +65,7 @@ pub const CHILDREN: &[(&str, u32)] = &[
     ),
     ("enter_on_an_answer_copies_it", 0),
     ("record_keystrokes", 0),
+    ("record_german_keystrokes", 0),
     ("a_summon_keeps_the_query_unselected_when_asked", 0),
     (
         "a_panic_in_a_search_answer_ends_with_76",
@@ -152,6 +153,47 @@ pub fn run_child(case: &str) {
     }
     // The child's core held its data folder open until it ended.
     let _ = std::fs::remove_dir_all(data_dir_of(case, child.id()));
+}
+
+/// The German keystrokes, recorded in a child that loads the German layout for its own run. The
+/// session's layouts and this thread's are read before and after: whatever the run left loaded
+/// is unloaded and the layout this thread typed with made active again, even when the child
+/// failed, and the case fails naming what had changed.
+pub fn german_keystrokes() {
+    let before = crate::layouts::list();
+    let typing = crate::layouts::active();
+    let ran = std::panic::catch_unwind(|| run_child("record_german_keystrokes"));
+    let after = crate::layouts::list();
+    let unloaded = crate::layouts::put_back(&before);
+    let moved = crate::layouts::active();
+    if moved != typing {
+        crate::layouts::activate(typing);
+    }
+    let now = crate::layouts::list();
+    println!(
+        "german_keystrokes: layouts before {before:x?}, after the run {after:x?}, put back \
+         {unloaded:x?}, now {now:x?}"
+    );
+    assert_eq!(
+        now, before,
+        "the session's layouts could not be put back (unloads: {unloaded:x?})"
+    );
+    assert_eq!(
+        crate::layouts::active(),
+        typing,
+        "this thread's layout could not be put back"
+    );
+    if let Err(failed) = ran {
+        std::panic::resume_unwind(failed);
+    }
+    assert_eq!(
+        after, before,
+        "the run left the session's layouts changed, and they were put back"
+    );
+    assert_eq!(
+        moved, typing,
+        "the run changed this thread's layout, and it was put back"
+    );
 }
 
 /// A scripted row of mode `mode`, whose target is its title.
@@ -713,6 +755,7 @@ pub fn child(case: &str) {
                 }
                 "enter_on_an_answer_copies_it" => enter_on_an_answer_copies_it(&test, cx).await,
                 "record_keystrokes" => record_keystrokes(&test, cx).await,
+                "record_german_keystrokes" => record_german_keystrokes(&test, cx).await,
                 "a_summon_keeps_the_query_unselected_when_asked" => {
                     a_summon_keeps_the_query_unselected_when_asked(&test, cx).await
                 }
@@ -1501,41 +1544,193 @@ async fn a_summon_keeps_the_query_unselected_when_asked(test: &Case, cx: &mut As
     );
 }
 
-/// The keys the fixtures hold: each name, its virtual key, and Shift, Ctrl and Alt held.
-pub const KEYSTROKES: &[(&str, u16, bool, bool, bool)] = &[
-    ("a", 0x41, false, false, false),
-    ("shift-a", 0x41, true, false, false),
-    ("space", 0x20, false, false, false),
-    ("enter", 0x0D, false, false, false),
-    ("escape", 0x1B, false, false, false),
-    ("down", 0x28, false, false, false),
-    ("home", 0x24, false, false, false),
-    ("f5", 0x74, false, false, false),
-    ("shift-f10", 0x79, true, false, false),
-    ("ctrl-f", 0x46, false, true, false),
-    ("ctrl-shift-i", 0x49, true, true, false),
-    ("ctrl-comma", 0xBC, false, true, false),
-    ("ctrl-3", 0x33, false, true, false),
-    ("ctrl-space", 0x20, false, true, false),
-    ("shift-1", 0x31, true, false, false),
-    ("ctrl-shift-slash", 0xBF, true, true, false),
-    ("alt-left", 0x25, false, false, true),
-    ("alt-shift-left", 0x25, true, false, true),
-    ("alt-space", 0x20, false, false, true),
+/// A key a fixture holds: its name, its virtual key in the layout it is pressed on, the
+/// modifiers held, and whether it follows the key before it with nothing between (the key after
+/// a dead key, which makes one character with it).
+#[derive(Clone, Copy)]
+pub struct Press {
+    pub name: &'static str,
+    pub vk: u16,
+    pub shift: bool,
+    pub ctrl: bool,
+    pub alt: bool,
+    /// The right Alt with the left Ctrl, as Windows gives AltGr.
+    pub altgr: bool,
+    pub follows: bool,
+}
+
+const fn key(name: &'static str, vk: u16) -> Press {
+    Press {
+        name,
+        vk,
+        shift: false,
+        ctrl: false,
+        alt: false,
+        altgr: false,
+        follows: false,
+    }
+}
+
+impl Press {
+    const fn shift(mut self) -> Press {
+        self.shift = true;
+        self
+    }
+    const fn ctrl(mut self) -> Press {
+        self.ctrl = true;
+        self
+    }
+    const fn alt(mut self) -> Press {
+        self.alt = true;
+        self
+    }
+    const fn altgr(mut self) -> Press {
+        self.altgr = true;
+        self
+    }
+    const fn follows(mut self) -> Press {
+        self.follows = true;
+        self
+    }
+}
+
+/// The keys the US fixtures hold.
+pub const KEYSTROKES: &[Press] = &[
+    key("a", 0x41),
+    key("shift-a", 0x41).shift(),
+    key("space", 0x20),
+    key("enter", 0x0D),
+    key("escape", 0x1B),
+    key("down", 0x28),
+    key("home", 0x24),
+    key("f5", 0x74),
+    key("shift-f10", 0x79).shift(),
+    key("ctrl-f", 0x46).ctrl(),
+    key("ctrl-shift-i", 0x49).shift().ctrl(),
+    key("ctrl-comma", 0xBC).ctrl(),
+    key("ctrl-3", 0x33).ctrl(),
+    key("ctrl-space", 0x20).ctrl(),
+    key("shift-1", 0x31).shift(),
+    key("ctrl-shift-slash", 0xBF).shift().ctrl(),
+    key("alt-left", 0x25).alt(),
+    key("alt-shift-left", 0x25).shift().alt(),
+    key("alt-space", 0x20).alt(),
 ];
 
-/// Every keystroke of [`KEYSTROKES`], pressed into the launcher's window with its modifiers set
-/// in this thread's keyboard state, as Windows and GPUI give it to the key table, read by an
-/// interceptor of the case's own. With `SILL_KEYSTROKES_OUT` set, they are written there (the
-/// fixtures, `npm run fixtures:keystrokes`); otherwise each must match the committed fixture.
+/// The keys the German fixtures hold, by the German layout's virtual keys: Z and Y swapped, the
+/// umlauts and sharp s, a shifted digit, AltGr's characters, both dead keys with the letter
+/// after each, and the chords a German keyboard reaches Sill's keys with. None of them puts the
+/// launcher away.
+pub const GERMAN_KEYSTROKES: &[Press] = &[
+    key("de-z", 0x5A),
+    key("de-y", 0x59),
+    key("de-ue", 0xBA),
+    key("de-shift-ue", 0xBA).shift(),
+    key("de-ss", 0xDB),
+    key("de-shift-ss", 0xDB).shift(),
+    key("de-shift-7", 0x37).shift(),
+    key("de-altgr-q", 0x51).altgr(),
+    key("de-altgr-e", 0x45).altgr(),
+    key("de-altgr-7", 0x37).altgr(),
+    key("de-altgr-ss", 0xDB).altgr(),
+    key("de-altgr-plus", 0xBB).altgr(),
+    key("de-altgr-less", 0xE2).altgr(),
+    key("de-circumflex", 0xDC),
+    key("de-circumflex-e", 0x45).follows(),
+    key("de-acute", 0xDD),
+    key("de-acute-e", 0x45).follows(),
+    key("de-ctrl-comma", 0xBC).ctrl(),
+    key("de-ctrl-shift-7", 0x37).shift().ctrl(),
+];
+
+/// Every keystroke of [`KEYSTROKES`], on the US layout, as `record` takes them; written to
+/// `SILL_KEYSTROKES_OUT` when it is set (`npm run fixtures:keystrokes`), otherwise each must
+/// match the committed fixture.
 async fn record_keystrokes(test: &Case, cx: &mut AsyncApp) {
-    use windows::Win32::UI::Input::KeyboardAndMouse::{
-        MapVirtualKeyW, SetKeyboardState, MAPVK_VK_TO_VSC, VK_CONTROL, VK_LCONTROL, VK_LMENU,
-        VK_LSHIFT, VK_MENU, VK_SHIFT,
-    };
-    use windows::Win32::UI::WindowsAndMessaging::{WM_SYSKEYDOWN, WM_SYSKEYUP};
     toggle(test, cx).await;
     summoned(test, cx, 0).await;
+    let entries = record(test, cx, KEYSTROKES, false).await;
+    let committed: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../sill-core/tests/fixtures/keystrokes/en-US.json"
+    ))
+    .expect("the committed fixture");
+    fixture(entries, Some(committed));
+}
+
+/// The German layout's keys, as `record` takes them, with what the field then held. The layout
+/// is loaded for this run, made the one this thread types with, and unloaded after (unless the
+/// session held it already); the session's layouts must then read as they did. The parent puts
+/// them back if this run does not.
+async fn record_german_keystrokes(test: &Case, cx: &mut AsyncApp) {
+    let before = crate::layouts::list();
+    let (german, held) = crate::layouts::load(crate::layouts::GERMAN);
+    println!(
+        "record_german_keystrokes: the session's layouts {before:x?}; German {german:#x}, \
+         held before: {held}"
+    );
+    toggle(test, cx).await;
+    summoned(test, cx, 0).await;
+    let typing = crate::layouts::activate(german);
+    let entries = record(test, cx, GERMAN_KEYSTROKES, true).await;
+    crate::layouts::activate(typing);
+    if !held {
+        crate::layouts::unload(german).expect("the German layout is unloaded");
+    }
+    assert_eq!(
+        crate::layouts::list(),
+        before,
+        "the session's layouts after the run"
+    );
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../sill-core/tests/fixtures/keystrokes/de-DE.json"
+    );
+    let committed = std::fs::read_to_string(path)
+        .ok()
+        .map(|text| serde_json::from_str(&text).expect("the committed fixture"));
+    fixture(entries, committed);
+}
+
+/// Writes the fixture to `SILL_KEYSTROKES_OUT` when it is set; otherwise it must be `committed`.
+fn fixture(entries: Vec<serde_json::Value>, committed: Option<serde_json::Value>) {
+    let count = entries.len();
+    let fixture = serde_json::json!({
+        "gpui": sill_core::launcher::keys::fixture_hash(include_bytes!("../../../../vendor/gpui.json")),
+        "keys": entries,
+    });
+    match std::env::var_os("SILL_KEYSTROKES_OUT") {
+        Some(out) => {
+            let text = serde_json::to_string_pretty(&fixture).expect("the fixture") + "\n";
+            std::fs::write(&out, text).expect("the fixture is written");
+            println!(
+                "keystrokes: wrote {count} keys to {}",
+                out.to_string_lossy()
+            );
+        }
+        None => assert_eq!(
+            committed,
+            Some(fixture),
+            "Windows or GPUI now gives these keys otherwise: re-run `npm run fixtures:keystrokes`"
+        ),
+    }
+}
+
+/// Each of `keys` pressed into the launcher's window with its modifiers set in this thread's
+/// keyboard state, as Windows and GPUI give it to the key table, read by an interceptor of the
+/// case's own. With `typed`, the field is emptied before each key that does not follow the one
+/// before, and what it holds after the key is kept with it; without, the launcher is put away
+/// and summoned again between keys, so whatever a key did is undone.
+async fn record(
+    test: &Case,
+    cx: &mut AsyncApp,
+    keys: &[Press],
+    typed: bool,
+) -> Vec<serde_json::Value> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        MapVirtualKeyW, SetKeyboardState, MAPVK_VK_TO_VSC, VK_CONTROL, VK_LCONTROL, VK_LMENU,
+        VK_LSHIFT, VK_MENU, VK_RMENU, VK_SHIFT,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{WM_SYSKEYDOWN, WM_SYSKEYUP};
     let seen: Arc<Mutex<Vec<sill_core::launcher::keys::RawKey>>> = Arc::default();
     let into = seen.clone();
     let _recorder = cx.update(|cx| {
@@ -1547,25 +1742,33 @@ async fn record_keystrokes(test: &Case, cx: &mut AsyncApp) {
     });
     let raw = launcher(test);
     let mut entries = Vec::new();
-    for (name, vk, shift, ctrl, alt) in KEYSTROKES {
+    for press in keys {
+        let name = press.name;
+        if typed && !press.follows {
+            on_view(cx, |view, window, cx| view.set_query("", window, cx));
+            until(cx, "the field is emptied", |cx| field(cx).0.is_empty()).await;
+        }
         let mut state = [0u8; 256];
-        for (on, keys) in [
-            (*shift, [VK_SHIFT, VK_LSHIFT]),
-            (*ctrl, [VK_CONTROL, VK_LCONTROL]),
-            (*alt, [VK_MENU, VK_LMENU]),
+        for (on, held) in [
+            (press.shift, &[VK_SHIFT, VK_LSHIFT][..]),
+            (press.ctrl, &[VK_CONTROL, VK_LCONTROL]),
+            (press.alt, &[VK_MENU, VK_LMENU]),
+            (press.altgr, &[VK_CONTROL, VK_LCONTROL, VK_MENU, VK_RMENU]),
         ] {
             if on {
-                for key in keys {
-                    state[key.0 as usize] = 0x80;
+                for one in held {
+                    state[one.0 as usize] = 0x80;
                 }
             }
         }
         // SAFETY: this thread's keyboard state, from a buffer this frame owns.
         unsafe { SetKeyboardState(&state) }.expect("the modifiers are set");
-        // SAFETY: a read of the layout's scan code for a key.
-        let scan = unsafe { MapVirtualKeyW(*vk as u32, MAPVK_VK_TO_VSC) };
-        let context: u32 = if *alt { 1 << 29 } else { 0 };
-        let (down, up) = if *alt {
+        // SAFETY: a read of the thread's layout's scan code for a key.
+        let scan = unsafe { MapVirtualKeyW(press.vk as u32, MAPVK_VK_TO_VSC) };
+        // Alt alone makes a system key; with Ctrl (AltGr is both) it is an ordinary one.
+        let system = press.alt && !press.ctrl && !press.altgr;
+        let context: u32 = if system { 1 << 29 } else { 0 };
+        let (down, up) = if system {
             (WM_SYSKEYDOWN, WM_SYSKEYUP)
         } else {
             (WM_KEYDOWN, WM_KEYUP)
@@ -1576,7 +1779,7 @@ async fn record_keystrokes(test: &Case, cx: &mut AsyncApp) {
             PostMessageW(
                 Some(hwnd(raw)),
                 down,
-                WPARAM(*vk as usize),
+                WPARAM(press.vk as usize),
                 LPARAM((1 | (scan << 16) | context) as i32 as isize),
             )
             .expect("the key is posted");
@@ -1590,7 +1793,7 @@ async fn record_keystrokes(test: &Case, cx: &mut AsyncApp) {
             PostMessageW(
                 Some(hwnd(raw)),
                 up,
-                WPARAM(*vk as usize),
+                WPARAM(press.vk as usize),
                 LPARAM((1 | (scan << 16) | context | (3u32 << 30)) as i32 as isize),
             )
             .expect("the key is let go");
@@ -1600,34 +1803,21 @@ async fn record_keystrokes(test: &Case, cx: &mut AsyncApp) {
         unsafe { SetKeyboardState(&[0u8; 256]) }.expect("the modifiers are cleared");
         let key = seen.lock().unwrap()[before].clone();
         let input = sill_core::launcher::keys::adapt(&key);
-        entries.push(serde_json::json!({ "name": name, "raw": key, "input": input }));
-        // Whatever the key did is undone, so the next starts from the same place.
-        drop(sill_core::summon::dismiss(test.core, Dismiss::Restore));
-        put_away(test, cx, "hidden between keys").await;
-        toggle(test, cx).await;
-        summoned(test, cx, test.summons.load(Ordering::SeqCst) - 1).await;
-    }
-    let fixture = serde_json::json!({
-        "gpui": sill_core::launcher::keys::fixture_hash(include_bytes!("../../../../vendor/gpui.json")),
-        "keys": entries,
-    });
-    match std::env::var_os("SILL_KEYSTROKES_OUT") {
-        Some(out) => {
-            let text = serde_json::to_string_pretty(&fixture).expect("the fixture") + "\n";
-            std::fs::write(&out, text).expect("the fixture is written");
-            println!("record_keystrokes: wrote {} keys", KEYSTROKES.len());
-        }
-        None => {
-            let committed: serde_json::Value = serde_json::from_str(include_str!(
-                "../../../sill-core/tests/fixtures/keystrokes/en-US.json"
-            ))
-            .expect("the committed fixture");
-            assert_eq!(
-                committed, fixture,
-                "Windows or GPUI now gives these keys otherwise: re-run `npm run fixtures:keystrokes`"
+        if typed {
+            let held = field(cx).0;
+            entries.push(
+                serde_json::json!({ "name": name, "raw": key, "input": input, "typed": held }),
             );
+        } else {
+            entries.push(serde_json::json!({ "name": name, "raw": key, "input": input }));
+            // Whatever the key did is undone, so the next starts from the same place.
+            drop(sill_core::summon::dismiss(test.core, Dismiss::Restore));
+            put_away(test, cx, "hidden between keys").await;
+            toggle(test, cx).await;
+            summoned(test, cx, test.summons.load(Ordering::SeqCst) - 1).await;
         }
     }
+    entries
 }
 
 /// A panic in an async callback of the launcher's (a search's answer, polled on the UI thread)

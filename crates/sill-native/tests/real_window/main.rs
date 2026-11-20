@@ -16,6 +16,7 @@
 mod front;
 mod launch;
 mod launcher;
+mod layouts;
 mod shot;
 
 /// A case that runs the child case of the same name.
@@ -121,6 +122,10 @@ const CASES: &[(&str, fn())] = &[
         enter_on_an_answer_copies_it,
     ),
     ("launcher::record_keystrokes", record_keystrokes),
+    (
+        "launcher::record_german_keystrokes",
+        launcher::german_keystrokes,
+    ),
     (
         "launcher::a_summon_keeps_the_query_unselected_when_asked",
         a_summon_keeps_the_query_unselected_when_asked,
