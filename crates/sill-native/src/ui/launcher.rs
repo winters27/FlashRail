@@ -269,6 +269,9 @@ pub struct LauncherView {
     answering: Option<u64>,
     /// An Enter pressed while that search ran, opened once it answers.
     open_when_shown: Option<u64>,
+    /// Selection moves pressed while the search for a new query ran, made on its rows once it
+    /// answers: a new query's rows start at the top, which would undo a move made on the old.
+    moves_when_shown: Vec<Move>,
     keys: KeyPrefs,
     /// How a keystroke is read: through Windows' keyboard state in the app, from GPUI's own
     /// fields on its test platform.
@@ -367,6 +370,7 @@ impl LauncherView {
             searched: 0,
             answering: None,
             open_when_shown: None,
+            moves_when_shown: Vec::new(),
             keys: KeyPrefs::default(),
             read_key: key_input,
             lines: Vec::new(),
@@ -837,6 +841,8 @@ impl LauncherView {
         self.searched += 1;
         let id = self.searched;
         self.answering = Some(id);
+        // Moves pressed for the query before this one go with it.
+        self.moves_when_shown.clear();
         let query = self.query(cx);
         if query.is_empty() {
             self.walked = None;
@@ -871,6 +877,8 @@ impl LauncherView {
                 sill_core::say!("the search failed: {why}");
                 self.status = footer::search_failed(&why);
                 self.open_when_shown = None;
+                // The rows there were stay, so the moves are made on them.
+                self.make_held_moves(cx);
                 cx.notify();
                 return;
             }
@@ -890,9 +898,40 @@ impl LauncherView {
         if wanted {
             self.look_elsewhere(id, query, cx);
         }
+        // Before a held Enter, which was pressed after them.
+        self.make_held_moves(cx);
         if self.open_when_shown.take() == Some(id) {
             self.open_selected(cx);
         }
+    }
+
+    /// The selection moves held while the latest search ran, made in the order pressed.
+    fn make_held_moves(&mut self, cx: &mut Context<Self>) {
+        for movement in std::mem::take(&mut self.moves_when_shown) {
+            self.move_selection(movement, cx);
+        }
+    }
+
+    /// The selection moved by a key: a row, a section or a screen.
+    fn move_selection(&mut self, movement: Move, cx: &mut Context<Self>) {
+        self.selected = match movement {
+            Move::SectionNext if !self.rows.is_empty() => {
+                list::section_next(&self.lines, self.selected)
+            }
+            Move::SectionPrevious if !self.rows.is_empty() => {
+                list::section_previous(&self.lines, self.selected)
+            }
+            _ => moved(
+                self.selected,
+                self.rows.len(),
+                self.keys.page.max(1),
+                movement,
+            ),
+        };
+        self.pointer_selected = false;
+        self.reveal();
+        self.fetch_actions(cx);
+        cx.notify();
     }
 
     /// Asks again which row stands in for files that cannot be searched.
@@ -1346,26 +1385,14 @@ impl LauncherView {
             KeyAction::Move(Move::Back) => self.send.send(Command::Hide),
             KeyAction::Move(movement @ (Move::Previous | Move::Next))
                 if self.recalled(movement, window, cx) => {}
-            KeyAction::Move(movement) => {
-                self.selected = match movement {
-                    Move::SectionNext if !self.rows.is_empty() => {
-                        list::section_next(&self.lines, self.selected)
-                    }
-                    Move::SectionPrevious if !self.rows.is_empty() => {
-                        list::section_previous(&self.lines, self.selected)
-                    }
-                    _ => moved(
-                        self.selected,
-                        self.rows.len(),
-                        self.keys.page.max(1),
-                        movement,
-                    ),
-                };
-                self.pointer_selected = false;
-                self.reveal();
-                self.fetch_actions(cx);
-                cx.notify();
+            // The rows on screen answer another query than the field's, whose answer starts at
+            // its top: the move waits for those rows.
+            KeyAction::Move(movement)
+                if self.answering.is_some() && self.query(cx) != self.showing =>
+            {
+                self.moves_when_shown.push(movement);
             }
+            KeyAction::Move(movement) => self.move_selection(movement, cx),
             KeyAction::Jump(at) => {
                 if at < self.rows.len() {
                     self.selected = at;

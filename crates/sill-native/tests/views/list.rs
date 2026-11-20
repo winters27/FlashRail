@@ -91,6 +91,44 @@ fn page_down_scrolls_the_selection_just_into_view(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_move_pressed_before_a_query_set_in_code_is_answered_moves_the_new_rows(
+    cx: &mut TestAppContext,
+) {
+    let mut launcher = open(
+        cx,
+        vec![
+            row("app", "Alpha", "", "Application"),
+            row("app", "Beta", "", "Application"),
+            row("app", "Gamma", "", "Application"),
+        ],
+    );
+    let view = launcher.view.clone();
+    // The query is put in the field and Down pressed in the same turn, before its search
+    // answers.
+    launcher.cx.update(|window, cx| {
+        view.update(cx, |view, cx| view.set_query("a", window, cx));
+    });
+    launcher.pressed("down");
+    assert_eq!(launcher.query(), "a");
+    assert_eq!(
+        launcher.selected(),
+        1,
+        "Down was lost when the answer to the query set in code arrived"
+    );
+    // Typing after the move starts over at the top of what it finds, as a new query does.
+    launcher.cx.update(|window, cx| {
+        view.update(cx, |view, cx| view.set_query("al", window, cx));
+    });
+    launcher.pressed("down down");
+    launcher.typed("p");
+    assert_eq!(
+        launcher.selected(),
+        0,
+        "a new query's rows start at the top"
+    );
+}
+
+#[gpui::test]
 fn a_file_icon_is_asked_for_once_and_kept(cx: &mut TestAppContext) {
     let mut file = row("app", "Notepad", "", "Application");
     file.icon = Icon::File {
