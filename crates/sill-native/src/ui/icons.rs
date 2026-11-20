@@ -114,10 +114,11 @@ impl Icons {
 
     /// The AI provider `id`'s mark at `size` points, its monochrome parts in `ink`.
     pub fn ai_mark(&mut self, id: &str, size: u32, ink: (u8, u8, u8)) -> Arc<Image> {
+        let tables = &self.tables;
         self.ai_marks
             .entry((id.to_string(), size, [ink.0, ink.1, ink.2]))
             .or_insert_with(|| {
-                let svg = sill_core::launcher::marks::ai_mark(id, ink, size);
+                let svg = tables.ai_mark(id, ink, size);
                 Arc::new(Image::from_bytes(ImageFormat::Svg, svg.into_bytes()))
             })
             .clone()

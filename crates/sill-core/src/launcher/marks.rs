@@ -154,11 +154,9 @@ fn ai_branches(source: &str) -> HashMap<String, String> {
     found
 }
 
-/// The provider `id`'s mark as an SVG `size` points square, its monochrome parts in `ink`;
-/// a provider with no mark of its own gets the plain one.
-pub fn ai_mark(id: &str, ink: (u8, u8, u8), size: u32) -> String {
-    static MARKS: OnceLock<HashMap<String, String>> = OnceLock::new();
-    let marks = MARKS.get_or_init(|| ai_branches(AI_SOURCE));
+/// The provider `id`'s mark among `marks` (`AiMark`'s branches) as an SVG `size` points square,
+/// its monochrome parts in `ink`; a provider with no mark of its own gets the plain one.
+fn ai_mark_of(marks: &HashMap<String, String>, id: &str, ink: (u8, u8, u8), size: u32) -> String {
     let inner = marks
         .get(id)
         .or_else(|| marks.get(""))
@@ -241,6 +239,7 @@ pub struct Marks {
     settings: OnceLock<HashMap<&'static str, &'static str>>,
     outlines: OnceLock<HashMap<&'static str, &'static str>>,
     hues: OnceLock<HashMap<&'static str, Hue>>,
+    ai: OnceLock<HashMap<String, String>>,
 }
 
 impl Marks {
@@ -277,6 +276,17 @@ impl Marks {
             hue,
             path: self.settings().get(name).copied().unwrap_or(""),
         }
+    }
+
+    /// The AI provider `id`'s mark as an SVG `size` points square, its monochrome parts in
+    /// `ink`; a provider with no mark of its own gets the plain one.
+    pub fn ai_mark(&self, id: &str, ink: (u8, u8, u8), size: u32) -> String {
+        ai_mark_of(
+            self.ai.get_or_init(|| ai_branches(AI_SOURCE)),
+            id,
+            ink,
+            size,
+        )
     }
 
     /// The outline an action's Raycast icon name is drawn as, when it has one.
@@ -673,7 +683,7 @@ mod tests {
             "someone-else",
         ]
         .into_iter()
-        .map(|id| (id, ai_mark(id, ink, 14)))
+        .map(|id| (id, Marks::default().ai_mark(id, ink, 14)))
         .collect();
         for (id, svg) in &marks {
             assert!(svg.starts_with("<svg") && svg.ends_with("</svg>"), "{id}");
