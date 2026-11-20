@@ -7,7 +7,8 @@
  * executable of `sill-core` carries one manifest declaring Common-Controls 6 (its
  * build.rs); the library's own test binary has none, because `rustc-link-arg-tests` reaches only
  * `tests/` targets. The app and the supervisor carry the icon at 32512 and VERSIONINFO with tauri-build's
- * values for this version, and the supervisor, the program people start, carries the same
+ * values for this version (the supervisor's FileDescription "Sill (background)", the app's
+ * "Sill"), and the supervisor, the program people start, carries the same
  * manifest. No executable of `sill-native` holds Satoshi's raw WOFF2, which its
  * licence forbids offering. The supervisor's other test executables and the fake app carry no
  * requirement.
@@ -398,20 +399,24 @@ function checkManifest(exe, res, expected) {
   ok(`${exe}: sill.manifest`);
 }
 
-function checkVersion(exe, res) {
+/**
+ * Task Manager's Processes tab names a process by its FileDescription: the app is "Sill" and the
+ * supervisor "Sill (background)", so the pair reads as one Sill and its helper.
+ */
+function checkVersion(exe, res, description) {
   if (!res.some((r) => r.type === RT_ICON_GROUP && r.name === 32512)) fail(exe, "no icon group 32512");
   const version = res.find((r) => r.type === RT_VERSION);
   if (!version) return fail(exe, "no VERSIONINFO");
   const { fixed, strings } = versionInfo(version.data);
   const [major, minor, patch] = VERSION.split(/[.+-]/).map(Number);
-  const want = { CompanyName: "winters", FileDescription: "Sill", FileVersion: VERSION, ProductName: "Sill", ProductVersion: VERSION };
+  const want = { CompanyName: "winters", FileDescription: description, FileVersion: VERSION, ProductName: "Sill", ProductVersion: VERSION };
   for (const [key, value] of Object.entries(want)) {
     if (strings[key] !== value) fail(exe, `VERSIONINFO ${key} is ${JSON.stringify(strings[key])}, wanted ${JSON.stringify(value)}`);
   }
   if (!fixed || fixed[0] !== major || fixed[1] !== minor || fixed[2] !== patch) {
     fail(exe, `FILEVERSION is ${fixed?.join(",")}, wanted ${major},${minor},${patch},0`);
   }
-  ok(`${exe}: icon 32512 and VERSIONINFO ${strings.FileVersion}`);
+  ok(`${exe}: icon 32512 and VERSIONINFO ${strings.FileVersion}, described as ${JSON.stringify(strings.FileDescription)}`);
 }
 
 selfTest();
@@ -462,7 +467,7 @@ for (const e of exes) {
 }
 if (app) {
   const pe = readPe(readFileSync(app.exe));
-  checkVersion(app.exe, resources(pe));
+  checkVersion(app.exe, resources(pe), "Sill");
   // The loader takes a DLL from the program's own folder before System32's. A build puts files
   // there (ort's link to its DirectML), and a link a process cannot follow stops the app before
   // any of it runs, so no DLL the app needs at its start may share a name with one.
@@ -483,7 +488,7 @@ if (app) {
 }
 if (supervisor) {
   const pe = readPe(readFileSync(supervisor.exe));
-  checkVersion(supervisor.exe, resources(pe));
+  checkVersion(supervisor.exe, resources(pe), "Sill (background)");
   checkManifest(supervisor.exe, resources(pe), sillManifest);
   const found = imports(pe);
   const names = [...new Set(found.names)];
