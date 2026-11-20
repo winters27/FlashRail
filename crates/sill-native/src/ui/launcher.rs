@@ -993,7 +993,7 @@ impl LauncherView {
             return;
         };
         if let Some(section) = footer::settings_section(entry.item) {
-            self.brain.open_settings(section.map(str::to_string));
+            self.settings(section.map(str::to_string), cx);
             return;
         }
         match entry.item {
@@ -1054,8 +1054,48 @@ impl LauncherView {
         self.not_drawn = None;
         self.read_history(cx);
         self.ask_file_search_gap(cx);
+        // Keys the preferences could not give at the start are asked for again.
+        if self.keys.navigation.is_empty() {
+            self.read_keys(cx);
+        }
         self.brain.summon_checks();
         cx.notify();
+    }
+
+    /// A summon that asked for more than the launcher: what it opens is named in place of the
+    /// list when the native launcher does not draw it yet, and a command run by its id that is
+    /// launched says on the status line what it did, or why it could not.
+    pub fn summoned_for(&mut self, request: &sill_core::presenter::Summon, cx: &mut Context<Self>) {
+        if let Some(headline) = sill_core::launcher::enter::summoned(request) {
+            self.refused(headline, cx);
+            return;
+        }
+        let sill_core::presenter::Summon::Run(id) = request else {
+            return;
+        };
+        let answer = self.brain.launch(id.clone());
+        cx.spawn(async move |view, cx| {
+            polled("a command run by its id", async move {
+                let said = answer.await;
+                let _ = view.update(cx, |view, cx| {
+                    match said {
+                        Ok(message) if !message.is_empty() => view.status = message,
+                        Ok(_) => {}
+                        Err(why) => view.status = why,
+                    }
+                    cx.notify();
+                });
+            })
+            .await
+        })
+        .detach();
+    }
+
+    /// A route to Sill's settings: asked of the brain, and named in place of the list, as the
+    /// native launcher does not draw them yet.
+    fn settings(&mut self, section: Option<String>, cx: &mut Context<Self>) {
+        self.brain.open_settings(section);
+        self.refused(sill_core::launcher::enter::settings_not_drawn(), cx);
     }
 
     /// The field focused, and its text selected so the next key replaces it, unless
@@ -1302,8 +1342,7 @@ impl LauncherView {
     /// A press on the AI chip: the settings' AI section.
     fn chip_pressed(&mut self, cx: &mut Context<Self>) {
         self.hide_hint(cx);
-        self.brain
-            .open_settings(Some(chip::SETTINGS_SECTION.to_string()));
+        self.settings(Some(chip::SETTINGS_SECTION.to_string()), cx);
     }
 
     /// The AI chip at the end of the search row, on a control's glaze: the provider's mark and
@@ -2121,7 +2160,7 @@ impl LauncherView {
                 field.replace_text_in_range(None, &text, window, cx);
                 field.focus(window, cx);
             }),
-            KeyAction::OpenSettings => self.brain.open_settings(None),
+            KeyAction::OpenSettings => self.settings(None, cx),
             KeyAction::Tab => self.tab_pressed(cx),
             KeyAction::KeySheet => {
                 self.refused(

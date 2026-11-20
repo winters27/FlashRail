@@ -186,6 +186,23 @@ pub enum Capture {
     ExtractText,
 }
 
+/// The view the command `id` opens inside the launcher (v0.4.8's `openHere`), by the name the
+/// launcher says it by, when it opens one.
+pub fn view_of_id(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "sill:appVolume" => "App Volume",
+        "sill:processes" => "Processes",
+        "sill:controls" => "Window Controls",
+        "sill:save-workspace" => "naming an arrangement",
+        "sill:widgets" => "Widgets",
+        "sill:emoji" => "the emoji picker",
+        "sill:conversations" => "Conversations",
+        "sill:clipboard" => "the clipboard history",
+        "sill:store" | "sill:store-updates" => "the store",
+        _ => return None,
+    })
+}
+
 /// What Enter does with `row`.
 pub fn enter(row: &Row) -> Enter {
     let action = |action, count, then| Enter::Action {
@@ -210,20 +227,14 @@ pub fn enter(row: &Row) -> Enter {
         "file-setup" => return Enter::SetUpFileSearch,
         _ => {}
     }
+    if let Some(view) = view_of_id(&row.id) {
+        return Enter::View(view);
+    }
     match row.id.as_str() {
-        "sill:appVolume" => return Enter::View("App Volume"),
-        "sill:processes" => return Enter::View("Processes"),
-        "sill:controls" => return Enter::View("Window Controls"),
-        "sill:save-workspace" => return Enter::View("naming an arrangement"),
-        "sill:widgets" => return Enter::View("Widgets"),
-        "sill:emoji" => return Enter::View("the emoji picker"),
         "sill:capture-area" => return Enter::Capture(Capture::Area),
         "sill:capture-screen" => return Enter::Capture(Capture::Screen),
         "sill:mark-up" => return Enter::Capture(Capture::MarkUp),
         "sill:extract-text" => return Enter::Capture(Capture::ExtractText),
-        "sill:conversations" => return Enter::View("Conversations"),
-        "sill:clipboard" => return Enter::View("the clipboard history"),
-        "sill:store" | "sill:store-updates" => return Enter::View("the store"),
         _ => {}
     }
     match row.mode.as_str() {

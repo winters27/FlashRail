@@ -238,13 +238,14 @@ fn apply(driver: &mut Driver, presenter: &mut Presenter, command: Command, cx: &
             }
             let input = match request {
                 Summon::Toggle { .. } => Input::Toggle,
-                Summon::Show { .. } => Input::Show,
-                other => {
-                    sill_core::say!("{other:?} is not drawn natively yet; the launcher is shown");
-                    Input::Show
-                }
+                _ => Input::Show,
             };
             feed(driver, presenter, input, cx);
+            // Shown, then told what more was asked: a view it does not draw yet is named in
+            // place of the list, a command run by its id is launched.
+            if !matches!(request, Summon::Toggle { .. } | Summon::Show { .. }) {
+                with_view(presenter, cx, |view, _, cx| view.summoned_for(&request, cx));
+            }
         }
         Command::Dismiss(how, done) => {
             feed(

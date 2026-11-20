@@ -55,6 +55,28 @@ pub fn not_drawn(view: &str) -> String {
     format!("{view} is not in the native launcher yet")
 }
 
+/// What is drawn in place of the list for a summon that opens something the native launcher
+/// does not draw yet, by its name: the window switcher, acting on a selection, the welcome
+/// page, or the view a command run by its id opens (v0.4.8's `openHere`). `None` for a summon
+/// that only shows the launcher, and for a command that is launched.
+pub fn summoned(summon: &crate::presenter::Summon) -> Option<String> {
+    use crate::presenter::Summon;
+    let view = match summon {
+        Summon::Run(id) => crate::launcher::rows::view_of_id(id)?,
+        Summon::Switcher => "the window switcher",
+        Summon::ActOn(_) => "acting on a selection",
+        Summon::Welcome => "the welcome page",
+        Summon::Toggle { .. } | Summon::Show { .. } => return None,
+    };
+    Some(not_drawn(&capitalised(view)))
+}
+
+/// The words in place of the list when a route opens Sill's settings, which are not drawn by
+/// the native launcher yet.
+pub fn settings_not_drawn() -> String {
+    not_drawn("Settings")
+}
+
 /// The line under that headline.
 pub const NOT_DRAWN_HINT: &str = "Quit this and start Sill (sill.exe) to use it.";
 
@@ -211,5 +233,37 @@ fn capitalised(text: &str) -> String {
     match chars.next() {
         Some(first) => first.to_uppercase().chain(chars).collect(),
         None => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::presenter::Summon;
+
+    /// A summon for something not drawn natively names it; a command run by id that opens a
+    /// view names the view, one that is launched names nothing; a plain summon names nothing.
+    #[test]
+    fn a_summon_names_what_the_native_launcher_does_not_draw() {
+        assert_eq!(
+            summoned(&Summon::Switcher).as_deref(),
+            Some("The window switcher is not in the native launcher yet")
+        );
+        assert_eq!(
+            summoned(&Summon::Welcome).as_deref(),
+            Some("The welcome page is not in the native launcher yet")
+        );
+        assert!(summoned(&Summon::ActOn(Vec::new())).is_some());
+        assert_eq!(
+            summoned(&Summon::Run("sill:clipboard".into())).as_deref(),
+            Some("The clipboard history is not in the native launcher yet")
+        );
+        assert_eq!(summoned(&Summon::Run("app:notepad".into())), None);
+        assert_eq!(
+            summoned(&Summon::Show {
+                pressed_at: std::time::Instant::now()
+            }),
+            None
+        );
     }
 }
