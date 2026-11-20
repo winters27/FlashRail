@@ -14,6 +14,7 @@
 //! `--child <name>`, because GPUI's loop runs once per process.
 
 mod front;
+mod hold;
 mod ime;
 mod launch;
 mod launcher;
@@ -57,6 +58,7 @@ in_child!(
     the_tray_menu_closes_when_the_keyboard_goes_elsewhere,
     shots,
     shots_light,
+    a_screen_narrower_than_the_launcher_holds_it_whole,
 );
 
 /// Every case: its name as `--list` prints it, and its body, which panics to fail.
@@ -172,6 +174,10 @@ const CASES: &[(&str, fn())] = &[
         "launcher::the_tray_menu_closes_when_the_keyboard_goes_elsewhere",
         the_tray_menu_closes_when_the_keyboard_goes_elsewhere,
     ),
+    (
+        "launcher::a_screen_narrower_than_the_launcher_holds_it_whole",
+        a_screen_narrower_than_the_launcher_holds_it_whole,
+    ),
     ("launcher::shots", shots),
     ("launcher::shots_light", shots_light),
     (
@@ -251,13 +257,18 @@ fn main() {
     }
     // What a killed run left loaded, unloaded; `native-real` runs this before and after the
     // suite.
+    // The crash-dump key a killed run left set is removed the same way.
     if args.iter().any(|a| a == "--layouts-restore") {
         for (layout, unloaded) in layouts::restore() {
             println!("layouts-restore: {layout:#x} {unloaded:?}");
         }
+        for key in hold::disarm_dumps() {
+            println!("layouts-restore: removed the crash-dump key {key}");
+        }
         return;
     }
     selection_holds();
+    hold::release_holds();
     let cases = selected(CASES, &args);
     if args.iter().any(|a| a == "--list") {
         let ignored = args.iter().any(|a| a == "--ignored");
@@ -274,8 +285,23 @@ fn main() {
         );
         return;
     }
+    // A crash of a case's child leaves a dump, and the person's keyboard and mouse are held
+    // while the cases run; both are undone when the run ends, a failed one included.
+    struct Undo(bool, Option<hold::Hold>);
+    impl Drop for Undo {
+        fn drop(&mut self) {
+            self.1.take();
+            if self.0 {
+                for key in hold::disarm_dumps() {
+                    println!("dumps: removed {key}");
+                }
+            }
+        }
+    }
+    let _undo = Undo(hold::arm_dumps(), Some(hold::take()));
     let mut not_run = Vec::new();
     for (name, case) in &cases {
+        hold::check();
         println!("real_window: {name} ...");
         case();
         match NOT_RUN.lock().unwrap_or_else(|p| p.into_inner()).take() {

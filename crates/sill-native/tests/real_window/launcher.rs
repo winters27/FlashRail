@@ -94,6 +94,7 @@ pub const CHILDREN: &[(&str, u32)] = &[
     ("shots", 0),
     ("shots_light", 0),
     (crate::ime::CHILD, 0),
+    ("a_screen_narrower_than_the_launcher_holds_it_whole", 0),
 ];
 
 /// Runs `case` in a child process and fails unless it ends with its code. A
@@ -131,14 +132,27 @@ pub fn run_child(case: &str) {
                 bound.as_secs()
             );
         }
+        if crate::hold::given_back() {
+            let _ = child.kill();
+            let _ = child.wait();
+            crate::hold::check();
+        }
         crate::front::pump();
         std::thread::sleep(Duration::from_millis(50));
     };
     drop(front);
+    // A panic in the child, a failed assertion of the case's own included, aborts it (GPUI's
+    // loop cannot unwind) with 0xc0000409 after printing its message above this line.
+    let aborted = status.code() == Some(0xc000_0409_u32 as i32);
     assert_eq!(
         status.code(),
         Some(*code as i32),
-        "{case} exited with {status}"
+        "{case} exited with {status}{}",
+        if aborted {
+            ": the abort after a panic in the child, whose message is printed above"
+        } else {
+            ""
+        }
     );
     if case == "a_launch_forwarded_while_a_quit_waits_is_left_for_the_next_app" {
         let written = std::fs::read_to_string(data_dir_of(case, child.id()).join("acks.log"))
@@ -251,7 +265,8 @@ fn scripted(query: &str) -> Vec<Row> {
             &[],
         );
         behind.update = true;
-        behind.icon = sill_core::launcher::marks::Icon::Tile("store".to_string());
+        // The mark the real row wears (`extensions_behind_record`).
+        behind.icon = sill_core::launcher::marks::Icon::Tile("extensions".to_string());
         let after = scripted_row("app:code", "Notepad", "", "Application", &[]);
         return vec![behind, after];
     }
@@ -449,8 +464,7 @@ impl Brain for Counting {
         }
         if self.scripted && query == "failing" {
             return Box::pin(std::future::ready(Err(
-                "the index of installed programs is being read again after a change to the \
-                 Start menu, and could not be searched until it is"
+                "search is paused while Sill rereads your Start menu. Try again in a moment"
                     .to_string(),
             )));
         }
@@ -833,6 +847,9 @@ pub fn child(case: &str) {
                 "shots" => shots(&test, cx, "dark").await,
                 "shots_light" => shots(&test, cx, "light").await,
                 crate::ime::CHILD => crate::ime::commit_enter(&test, cx).await,
+                "a_screen_narrower_than_the_launcher_holds_it_whole" => {
+                    a_screen_narrower_than_the_launcher_holds_it_whole(&test, cx).await
+                }
                 other => panic!("no child case {other}"),
             }
             restore(before);
@@ -1093,6 +1110,75 @@ fn client_size(raw: isize) -> (i32, i32) {
     unsafe { windows::Win32::UI::WindowsAndMessaging::GetClientRect(hwnd(raw), &mut rect) }
         .expect("the client rectangle");
     (rect.right - rect.left, rect.bottom - rect.top)
+}
+
+/// The launcher placed on a work area cut from its own screen to 600 pixels wide, narrower than
+/// it is: it lands whole inside that area at the area's width, GPUI draws it at that width, and
+/// the next summon on the real screen gives it its full width back.
+async fn a_screen_narrower_than_the_launcher_holds_it_whole(test: &Case, cx: &mut AsyncApp) {
+    use sill_core::launcher::place;
+    until(cx, "the window is made", |_| launcher(test) != 0).await;
+    let raw = launcher(test);
+    let screen = sill_core::placement::own_area(raw).expect("the launcher's work area");
+    let narrow = sill_core::placement::Area {
+        left: screen.left,
+        top: screen.top,
+        right: screen.left + 600,
+        bottom: screen.bottom,
+    };
+    let (size, _) = test.brain.appearance();
+    let window = cx
+        .update(|cx| cx.windows())
+        .into_iter()
+        .find(|window| {
+            window
+                .update(cx, |_, _, cx| current(cx).is_some())
+                .unwrap_or(false)
+        })
+        .expect("the launcher's GPUI window");
+    let mut scale = || window.update(cx, |_, window, _| window.scale_factor()).ok();
+    let placed = place::place(raw, narrow, size, &mut scale);
+    let dpi = place::window_dpi(raw);
+    assert!(placed.is_ok(), "placing on a 600-wide area: {placed:?}");
+    let frame = place::frame(raw).expect("the launcher's rectangles");
+    let seen = frame.visible;
+    println!(
+        "narrow: on a 600-wide area at {dpi} DPI the launcher's visible frame is {seen:?}, its \
+         client {:?}",
+        frame.client
+    );
+    assert!(
+        seen.left >= narrow.left
+            && seen.top >= narrow.top
+            && seen.right <= narrow.right
+            && seen.bottom <= narrow.bottom,
+        "the launcher's visible frame {seen:?} is not inside the 600-wide area {narrow:?} (at {dpi} \
+         DPI)"
+    );
+    let border = frame.visible.width() - frame.client.0;
+    assert_eq!(
+        frame.client.0,
+        600 - border,
+        "the launcher is not drawn at the narrow area's width"
+    );
+    pause(cx, 300).await;
+    let drawn = window
+        .update(cx, |_, window, _| {
+            f32::from(window.viewport_size().width) * window.scale_factor()
+        })
+        .expect("the window's size");
+    assert!(
+        (drawn - frame.client.0 as f32).abs() <= 1.0,
+        "GPUI draws the launcher {drawn} wide, not at its {} client",
+        frame.client.0
+    );
+    toggle(test, cx).await;
+    summoned(test, cx, 0).await;
+    assert_eq!(
+        client_size(raw).0,
+        place::physical(size, place::window_dpi(raw)).0,
+        "the summon on the real screen did not give the launcher its full width back"
+    );
 }
 
 /// Summon, type, dismiss, and summon again: the text is kept and selected.
@@ -2415,13 +2501,11 @@ async fn shots(test: &Case, cx: &mut AsyncApp, theme: &str) {
     press(launcher(test), VK_DOWN.0);
     until(cx, "a key gives the list back", |cx| !named(cx)).await;
     // The states no real-window brain produces on its own, each put in place as its event
-    // would: a search that fails (its long reason giving way at the footer's centre), the
-    // updates row's batch running with its bar and then what it left, and the update pill.
+    // would: a search that fails (its reason drawn in place of the list), the updates row's
+    // batch running with its bar and then what it left, and the update pill.
     on_view(cx, |view, window, cx| view.set_query("failing", window, cx));
     until(cx, "the search failed", |cx| {
-        cx.update(|cx| {
-            current(cx).is_some_and(|view| view.read(cx).status().starts_with("search failed"))
-        })
+        cx.update(|cx| current(cx).is_some_and(|view| view.read(cx).search_failure().is_some()))
     })
     .await;
     pause(cx, 400).await;
