@@ -1,8 +1,10 @@
-// The vendored GPUI crates: generated, pinned by hashes, checked.
+// The vendored crates: generated, pinned by hashes, checked.
 //
-// `vendor/gpui-pre` and `vendor/gpui-pre-windows` are the exact `.crate` files from crates.io
-// plus Sill's hunks in `vendor/hunks/H*.hunks`. Nothing under `vendor/<crate>/` is edited by
-// hand: change a hunk file and run this script, which rewrites the trees and `vendor/gpui.json`.
+// `vendor/gpui-pre` and `vendor/gpui-pre-windows` (recorded in `vendor/gpui.json`, hunks
+// `H*.hunks`) and `vendor/notify` (recorded in `vendor/notify.json`, hunks `N*.hunks`) are the
+// exact `.crate` files from crates.io plus Sill's hunks in `vendor/hunks/`. Nothing under
+// `vendor/<crate>/` is edited by hand: change a hunk file and run this script, which rewrites
+// the trees and their records.
 //
 //   node scripts/vendor-gpui.mjs            download, check each .crate against the sparse
 //                                           index's cksum, extract, apply the hunks, write the
@@ -30,13 +32,25 @@ import zlib from 'node:zlib';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const VENDOR = path.join(ROOT, 'vendor');
-const RECORD = path.join(VENDOR, 'gpui.json');
 const HUNKS = path.join(VENDOR, 'hunks');
-const CRATES = [
-  { name: 'gpui-pre', version: '0.3.12' },
-  { name: 'gpui-pre-windows', version: '0.3.12' },
+// Each set of vendored crates has its own record, so changing one set never moves another's
+// hash (the keystroke fixtures record vendor/gpui.json's).
+const SETS = [
+  {
+    record: 'gpui.json',
+    crates: [
+      { name: 'gpui-pre', version: '0.3.12' },
+      { name: 'gpui-pre-windows', version: '0.3.12' },
+    ],
+    order: ['H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'H8', 'H9', 'H10'],
+  },
+  {
+    record: 'notify.json',
+    crates: [{ name: 'notify', version: '8.2.0' }],
+    order: ['N1'],
+  },
 ];
-const ORDER = ['H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'H8', 'H9', 'H10'];
+const recordOf = (set) => path.join(VENDOR, set.record);
 const GITATTRIBUTES_LINE = 'vendor/** -text';
 const OMIT = ['examples/'];
 const omitted = (file) => OMIT.some((folder) => file.startsWith(folder));
@@ -129,9 +143,9 @@ function untar(gzipped, prefix) {
 // Hunk files: `@@@ crate=<c> file=<f>` then `<<<<<<< old`, the old lines, `=======`, the new
 // lines, `>>>>>>> new`; or `+++ crate=<c> file=<f>`, the whole new file, `>>>>>>> end`.
 // Outside a block, blank lines and lines starting `#` are comments.
-function readHunks() {
+function readHunks(set) {
   const hunks = [];
-  for (const id of ORDER) {
+  for (const id of set.order) {
     const file = path.join(HUNKS, `${id}.hunks`);
     if (!fs.existsSync(file)) fail(`missing ${path.relative(ROOT, file)}`);
     const text = fs.readFileSync(file, 'utf8');
@@ -165,14 +179,14 @@ function readHunks() {
   return hunks;
 }
 
-function header(file, ids) {
+function header(file, ids, set) {
   const comment = file.endsWith('.toml') ? '#' : '//';
-  return `${comment} Modified for Sill: ${ids.join(', ')}. Pristine and patched hashes are in vendor/gpui.json.\n`;
+  return `${comment} Modified for Sill: ${ids.join(', ')}. Pristine and patched hashes are in vendor/${set.record}.\n`;
 }
 
 // Applies the hunks of one crate to its pristine files. Returns the patched texts by file,
 // failing unless each old text occurs exactly once at the moment it is applied.
-function applyHunks(crate, pristine, hunks) {
+function applyHunks(crate, pristine, hunks, set) {
   const texts = new Map();
   const ids = new Map();
   for (const hunk of hunks.filter((h) => h.crate === crate)) {
@@ -190,16 +204,16 @@ function applyHunks(crate, pristine, hunks) {
     if (!ids.has(hunk.file)) ids.set(hunk.file, []);
     if (!ids.get(hunk.file).includes(hunk.id)) ids.get(hunk.file).push(hunk.id);
   }
-  for (const [file, list] of ids) texts.set(file, header(file, list) + texts.get(file));
+  for (const [file, list] of ids) texts.set(file, header(file, list, set) + texts.get(file));
   return { texts, ids };
 }
 
 // Undoes the hunks of one patched file, last first. Fails unless the header is there and each
 // new text occurs exactly once when it is undone.
-function undoHunks(crate, file, patched, hunks) {
+function undoHunks(crate, file, patched, hunks, set) {
   const mine = hunks.filter((h) => h.crate === crate && h.file === file && h.kind === 'replace');
   const ids = [...new Set(mine.map((h) => h.id))];
-  const first = header(file, ids);
+  const first = header(file, ids, set);
   if (!patched.startsWith(first)) fail(`${crate}/${file} does not start with its "Modified for Sill" line`);
   let text = patched.slice(first.length);
   for (const hunk of [...mine].reverse()) {
@@ -229,14 +243,15 @@ function checkGitattributes() {
   if (!lines.includes(GITATTRIBUTES_LINE)) fail(`.gitattributes lacks the line "${GITATTRIBUTES_LINE}"`);
 }
 
-async function generate() {
+async function generate(set) {
   checkGitattributes();
-  const hunks = readHunks();
-  const record = { format: 1, note: 'Written by scripts/vendor-gpui.mjs. Never edit by hand.', order: ORDER, crates: [], hunks };
-  for (const crate of CRATES) {
+  const RECORD = recordOf(set);
+  const hunks = readHunks(set);
+  const record = { format: 1, note: 'Written by scripts/vendor-gpui.mjs. Never edit by hand.', order: set.order, crates: [], hunks };
+  for (const crate of set.crates) {
     const { bytes, digest } = await download(crate);
     const pristine = untar(bytes, `${crate.name}-${crate.version}`);
-    const { texts } = applyHunks(crate.name, pristine, hunks);
+    const { texts } = applyHunks(crate.name, pristine, hunks, set);
     const target = path.join(VENDOR, crate.name);
     fs.rmSync(target, { recursive: true, force: true });
     const files = {};
@@ -266,14 +281,18 @@ async function generate() {
   console.log(`vendor-gpui: wrote ${path.relative(ROOT, RECORD)} with ${hunks.length} hunks`);
 }
 
-function offline() {
+function offline(set) {
   checkGitattributes();
-  if (!fs.existsSync(RECORD)) fail('vendor/gpui.json is missing; run node scripts/vendor-gpui.mjs');
+  const RECORD = recordOf(set);
+  if (!fs.existsSync(RECORD)) fail(`vendor/${set.record} is missing; run node scripts/vendor-gpui.mjs`);
   const record = JSON.parse(fs.readFileSync(RECORD, 'utf8'));
-  const hunks = readHunks();
+  const hunks = readHunks(set);
   if (JSON.stringify(hunks) !== JSON.stringify(record.hunks)) {
-    fail('vendor/hunks/*.hunks differ from vendor/gpui.json; run node scripts/vendor-gpui.mjs');
+    fail(`vendor/hunks/*.hunks differ from vendor/${set.record}; run node scripts/vendor-gpui.mjs`);
   }
+  const named = record.crates.map((one) => `${one.name} ${one.version}`).join(', ');
+  const wanted = set.crates.map((one) => `${one.name} ${one.version}`).join(', ');
+  if (named !== wanted) fail(`vendor/${set.record} records ${named}, the script ${wanted}`);
   let compared = 0;
   for (const crate of record.crates) {
     const target = path.join(VENDOR, crate.name);
@@ -295,7 +314,7 @@ function offline() {
       const want = entry.patched ?? entry.pristine;
       if (sha256(bytes) !== want) fail(`${crate.name}/${file}: sha256 ${sha256(bytes)} is not the recorded ${want}`);
       if (entry.patched && entry.pristine) {
-        const undone = Buffer.from(undoHunks(crate.name, file, bytes.toString('utf8'), hunks), 'utf8');
+        const undone = Buffer.from(undoHunks(crate.name, file, bytes.toString('utf8'), hunks, set), 'utf8');
         if (sha256(undone) !== entry.pristine) fail(`${crate.name}/${file}: undoing its hunks does not give the pristine hash`);
         pristine.set(file, undone);
       } else if (entry.pristine) {
@@ -304,18 +323,18 @@ function offline() {
       compared++;
     }
     // Forward again from the reconstructed pristine files: each old occurs exactly once.
-    const { texts } = applyHunks(crate.name, pristine, hunks);
+    const { texts } = applyHunks(crate.name, pristine, hunks, set);
     for (const [file, text] of texts) {
       if (sha256(Buffer.from(text, 'utf8')) !== crate.files[file].patched) fail(`${crate.name}/${file}: re-applying the hunks does not give the patched hash`);
     }
   }
   if (compared === 0) fail('compared no files');
-  console.log(`vendor-gpui --offline: ${compared} files and ${hunks.length} hunks match vendor/gpui.json`);
+  console.log(`vendor-gpui --offline: ${compared} files and ${hunks.length} hunks match vendor/${set.record}`);
 }
 
-async function check() {
-  offline();
-  const record = JSON.parse(fs.readFileSync(RECORD, 'utf8'));
+async function check(set) {
+  offline(set);
+  const record = JSON.parse(fs.readFileSync(recordOf(set), 'utf8'));
   for (const crate of record.crates) {
     const { bytes, digest } = await download(crate);
     if (digest !== crate.crateSha256) fail(`${crate.name}: the downloaded .crate is ${digest}, the record says ${crate.crateSha256}`);
@@ -326,11 +345,13 @@ async function check() {
     const recordedPristine = Object.entries(crate.files).filter(([, e]) => e.pristine).length;
     if (recordedPristine !== pristine.size) fail(`${crate.name}: the registry copy has ${pristine.size} files, the record ${recordedPristine}`);
   }
-  console.log('vendor-gpui --check: the registry copies match vendor/gpui.json');
+  console.log(`vendor-gpui --check: the registry copies match vendor/${set.record}`);
 }
 
 const mode = process.argv[2];
-if (mode === '--offline') offline();
-else if (mode === '--check') await check();
-else if (mode === undefined) await generate();
-else fail(`unknown argument ${mode}`);
+for (const set of SETS) {
+  if (mode === '--offline') offline(set);
+  else if (mode === '--check') await check(set);
+  else if (mode === undefined) await generate(set);
+  else fail(`unknown argument ${mode}`);
+}

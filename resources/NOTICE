@@ -167,6 +167,19 @@ changed. The changes are under the same Apache License 2.0.
 
 --------------------------------------------------------------------------
 
+notify (notify 8.2.0 in vendor/)
+
+notify, by the notify-rs contributors (https://github.com/notify-rs/notify),
+the file watching the native build's file and install watches use. Released
+under CC0 1.0 Universal; its text is LICENSE-CC0 in vendor/notify.
+
+It is modified for Sill and kept in this repository under vendor/notify.
+vendor/notify.json records, by hash, the published files it was made from and
+the change; the changed file starts with a "Modified for Sill" header saying
+what changed: its Windows loop waits with no timeout.
+
+--------------------------------------------------------------------------
+
 gpui-kit, gpui-base and gpui-component
 
 GPUI Kit and GPUI Component, by Longbridge

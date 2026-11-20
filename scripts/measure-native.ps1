@@ -22,7 +22,8 @@
   apart fails before measuring anything.
 
   The pair runs under its own test instance, with its data folder under target\tmp, seeded with an
-  empty preferences file so no first-run welcome shows the window. Nothing here presses a key or
+  preferences file that names one empty folder as the file index's root (so no first-run welcome
+  shows the window, and no file of the person's wakes a watch at rest). Nothing here presses a key or
   touches another Sill: summons are second launches of sill-native.exe, which the supervisor
   forwards, and a running sill.exe (v0.4.8) is only read, with -Baseline, never driven.
 
@@ -413,7 +414,12 @@ $v048 = @(Get-CimInstance Win32_Process -Property ProcessId, Name | Where-Object
 Write-Output ("measure-native: v0.4.8's sill.exe running: {0}" -f $(if ($v048.Count) { "pid $($v048.ProcessId -join ', ') (read it with -Baseline)" } else { 'none' }))
 if (Test-Path $data) { Remove-Item -Recurse -Force $data }
 $null = New-Item -ItemType Directory -Force $data
-Set-Content -Path (Join-Path $data 'preferences.json') -Value '{}' -NoNewline
+# The file index watches one empty folder of the instance's own, not the home folder: a reading
+# at rest is the pair at rest, not the person's own files changing under a watch.
+$watched = Join-Path $data 'watched'
+$null = New-Item -ItemType Directory -Force $watched
+$prefs = @{ files = @{ roots = @($watched) } } | ConvertTo-Json -Depth 4 -Compress
+Set-Content -Path (Join-Path $data 'preferences.json') -Value $prefs -NoNewline
 
 $result = [ordered]@{ bin = $Bin; coreGcyclesPerSecond = $rate / 1e9 }
 $result.sizes = [ordered]@{ supervisorBytes = (Get-Item $supExe).Length; appBytes = (Get-Item $appExe).Length }
@@ -472,6 +478,21 @@ try {
     $hiddenB = Measure-Idle $pair.Sup.Id $SampleSeconds $rate
     Write-Idle $hiddenB 'hidden, second'
     $result.hidden = @($hiddenA, $hiddenB)
+    # At rest no watcher's loop wakes: notify waits with no timeout (vendor/notify, hunk N1), so a
+    # switch there is a change under a watched folder or a timeout come back. The graphics
+    # driver's own thread, which any live Direct3D 11 device has, is the accepted floor: named
+    # with its figure, not failed.
+    foreach ($reading in $hiddenA, $hiddenB) {
+        $loops = @($reading.Processes | ForEach-Object { $_.Threads } | Where-Object Name -eq 'notify-rs windows loop')
+        if (-not $loops.Count) { throw 'no notify-rs windows loop thread was read, so the watchers at rest went unchecked' }
+        foreach ($t in $loops) {
+            if ($t.Switches -ne 0) { throw ("a notify-rs windows loop switched {0} times in {1:N1} s hidden: its wait has a timeout again, or a watched folder changed during the reading" -f $t.Switches, $reading.Seconds) }
+        }
+        Write-Output ("measure-native: at rest: {0} notify-rs windows loop threads, 0 context switches each" -f $loops.Count)
+        foreach ($t in $reading.Processes | ForEach-Object { $_.Threads } | Where-Object { $_.Name -match 'nvwgf2um|igd|amdx' -and $_.Switches -gt 0 }) {
+            Write-Output ("measure-native: at rest, the accepted floor: the graphics driver's {0}: {1:N0} cycles ({2:P5}), {3} context switches" -f $t.Name, $t.Cycles, $t.Core, $t.Switches)
+        }
+    }
 
     if (-not $Hidden) {
         $appPid = $pair.App.Id

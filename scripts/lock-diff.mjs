@@ -8,7 +8,8 @@
  * `scripts/lock-moves.json` with its reason; Tauri's crates, `wry`, `tao`,
  * `webview2-com*`, `windows` and every `windows-*` crate may not move at all, and a new
  * version of one beside them is allowed only as a listed `additions` entry; an unchanged
- * (name, version) may not change its source or checksum; and a `[patch]` that
+ * (name, version) may not change its source or checksum, but a crate `vendored`
+ * names may move from the registry to its path copy under vendor/; and a `[patch]` that
  * matched nothing, which cargo reports only as a warning while it quietly
  * builds the registry copy, fails here.
  *
@@ -79,9 +80,17 @@ export function compare(before, after, moves) {
   const removals = moves.removals ?? [];
   const found = [];
 
+  const vendoredHere = moves.vendored ?? [];
   for (const [name, one] of was) {
     const still = now.get(name);
     if (still) {
+      // A crate the commit names as vendored moves from the registry to its path copy, the
+      // same version; `vendored` then holds it there.
+      const toVendor =
+        one.source?.startsWith("registry+") &&
+        !still.source &&
+        vendoredHere.some((entry) => entry.name === one.name && entry.version === one.version);
+      if (toVendor) continue;
       if ((one.source ?? "") !== (still.source ?? "")) {
         found.push(`${name} changed its source from ${one.source ?? "a path"} to ${still.source ?? "a path"}`);
       } else if ((one.checksum ?? "") !== (still.checksum ?? "")) {
@@ -147,7 +156,7 @@ export function vendored(after, record) {
       if (one.source) {
         found.push(`${name} ${one.version} comes from ${one.source}, not from vendor/, so the hunks are not in the build`);
       } else if (one.version !== version) {
-        found.push(`${name} is ${one.version} in the lock and ${version} in vendor/gpui.json`);
+        found.push(`${name} is ${one.version} in the lock and ${version} in its vendor/ record`);
       }
     }
   }
@@ -192,6 +201,9 @@ export function selfTests() {
     ["vendored from the registry", vendored(lock([["gpui-pre", "0.3.12", reg, "ee"]]), [{ name: "gpui-pre", version: "0.3.12" }]), true],
     ["vendored at another version", vendored(lock([["gpui-pre", "0.3.13"]]), [{ name: "gpui-pre", version: "0.3.12" }]), true],
     ["vendored as recorded", vendored(lock([["gpui-pre", "0.3.12"]]), [{ name: "gpui-pre", version: "0.3.12" }]), false],
+    ["a registry crate turned into a path copy, unlisted", compare(base, lock([["serde", "1.0.0"], ["windows", "0.62.2", reg, "bb"], ["sill", "0.4.8"]]), none), true],
+    ["a registry crate turned into a listed vendored copy", compare(base, lock([["serde", "1.0.0"], ["windows", "0.62.2", reg, "bb"], ["sill", "0.4.8"]]), { ...none, vendored: [{ name: "serde", version: "1.0.0", reason: "x" }] }), false],
+    ["a listed vendored copy at another version", compare(base, lock([["serde", "1.0.0"], ["windows", "0.62.2", reg, "bb"], ["sill", "0.4.8"]]), { ...none, vendored: [{ name: "serde", version: "1.0.1", reason: "x" }] }), true],
     [
       "an unlisted move in the middle of a history",
       compareChain(
@@ -287,8 +299,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     moves,
   );
 
-  const record = join(root, "vendor", "gpui.json");
-  if (existsSync(record)) problems.push(...vendored(after, vendoredVersions(JSON.parse(readFileSync(record, "utf8")))));
+  for (const name of ["gpui.json", "notify.json"]) {
+    const record = join(root, "vendor", name);
+    if (existsSync(record)) problems.push(...vendored(after, vendoredVersions(JSON.parse(readFileSync(record, "utf8")))));
+  }
 
   const keys = (lock) => new Set(lock.packages.map((one) => `${one.name} ${one.version}`));
   const was = keys(before);

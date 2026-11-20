@@ -1,0 +1,84 @@
+{
+  "format": 1,
+  "note": "Written by scripts/vendor-gpui.mjs. Never edit by hand.",
+  "order": [
+    "N1"
+  ],
+  "crates": [
+    {
+      "name": "notify",
+      "version": "8.2.0",
+      "crateSha256": "4d3d07927151ff8575b7087f245456e549fea62edf0ec4e565a5ee50c8402bc3",
+      "omitted": [
+        "examples/"
+      ],
+      "fileCount": 15,
+      "files": {
+        ".cargo_vcs_info.json": {
+          "pristine": "9f5d760bf5324c7431baaa36a572d8257567a10d288d4fb674140fecff7b3a8c"
+        },
+        ".gitignore": {
+          "pristine": "cb4c4a8b67a87ed4cab64a88ddda2979945458686dd4cd4a513f07f2def2c1dc"
+        },
+        "Cargo.toml": {
+          "pristine": "c387b0552855e5e3d8581b58581f3c3282426b5d9e7d3366bb9cca7ede678a8f"
+        },
+        "Cargo.toml.orig": {
+          "pristine": "03b078ea73664c6cdeab55cd3b9e8e953f5eab14a7399e67b26f0c8f66a56d9d"
+        },
+        "LICENSE-CC0": {
+          "pristine": "e0456cbab4f7b5e7203e678faff37eadbdfef02e822db3b7a52a1dd9d3dc514a"
+        },
+        "README.md": {
+          "pristine": "cf2ca593d96e9f7bcb0461c13bad76a62f0565280288b93c2033c11b04b72b9a"
+        },
+        "src/config.rs": {
+          "pristine": "a1b1cefde56f80aa2853998dd6d8e1ff5d0c072e5e3668226d6992383e072272"
+        },
+        "src/error.rs": {
+          "pristine": "d5ac4ba74604ab3541c9cf73b872097586dcadf500aa12bb0c314de6c71de201"
+        },
+        "src/fsevent.rs": {
+          "pristine": "6b969f5a18454cfa764e7fd797861dc3495abe739db5fe834de6da57a69c7880"
+        },
+        "src/inotify.rs": {
+          "pristine": "41ba905f19f2c9f1ca80ed5f7d481690a07458e2e3e6280516c57e1e5dd7a228"
+        },
+        "src/kqueue.rs": {
+          "pristine": "07844f9220d1c79c768df27b2ce40bbacc8467ffcbafe34683dd07661de3eb6c"
+        },
+        "src/lib.rs": {
+          "pristine": "ce2f43eb5d58780d4f1c0a04a8b12ecc12969cef1b6509cfcd90e4ea66b61d90"
+        },
+        "src/null.rs": {
+          "pristine": "1cfc54cf19b54726de82204a4456a68c1a9b5a4a614350ba2a0870fb43e1d67d"
+        },
+        "src/poll.rs": {
+          "pristine": "20c0e5b65e13f56e843e66d06866ca727330461cd91d0b1104ed870fea5a2d01"
+        },
+        "src/windows.rs": {
+          "pristine": "cf53732c805266977136622371a1273eaa0bf3148f734893f393fe752c37b168",
+          "patched": "62babc7a7efbe8f1de35027884acc7539bf6485468972c1d05acf081d31cdeb4"
+        }
+      }
+    }
+  ],
+  "hunks": [
+    {
+      "id": "N1",
+      "crate": "notify",
+      "file": "src/windows.rs",
+      "kind": "replace",
+      "old": "                // wait with alertable flag so that the completion routine fires\n                let waitres = WaitForSingleObjectEx(self.wakeup_sem, 100, 1);\n",
+      "new": "                // wait with alertable flag so that the completion routine fires\n                //\n                // N1: with no timeout. Every action the watcher sends this loop releases the\n                // semaphore (`wakeup_server`, after each send, `configure`'s included, and on\n                // drop); the unwatch a completion routine sends is sent from this thread inside\n                // the alertable wait, which then returns; and the wait still runs the completion\n                // routines. So the 100 ms timeout this had did nothing but wake the thread ten\n                // times a second at rest.\n                let waitres = WaitForSingleObjectEx(self.wakeup_sem, INFINITE, 1);\n"
+    },
+    {
+      "id": "N1",
+      "crate": "notify",
+      "file": "src/windows.rs",
+      "kind": "replace",
+      "old": "        self.tx.send(Action::Configure(config, tx))?;\n        rx.recv()?\n",
+      "new": "        self.tx.send(Action::Configure(config, tx))?;\n        // N1: the loop waits with no timeout, so it is woken for this as for every action.\n        self.wakeup_server();\n        rx.recv()?\n"
+    }
+  ]
+}

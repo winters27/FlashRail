@@ -1,0 +1,28 @@
+# N1: notify's Windows loop waits for its semaphore with no timeout, so a watcher at rest never wakes. Applied by scripts/vendor-gpui.mjs in the order N1.
+
+@@@ crate=notify file=src/windows.rs
+<<<<<<< old
+                // wait with alertable flag so that the completion routine fires
+                let waitres = WaitForSingleObjectEx(self.wakeup_sem, 100, 1);
+=======
+                // wait with alertable flag so that the completion routine fires
+                //
+                // N1: with no timeout. Every action the watcher sends this loop releases the
+                // semaphore (`wakeup_server`, after each send, `configure`'s included, and on
+                // drop); the unwatch a completion routine sends is sent from this thread inside
+                // the alertable wait, which then returns; and the wait still runs the completion
+                // routines. So the 100 ms timeout this had did nothing but wake the thread ten
+                // times a second at rest.
+                let waitres = WaitForSingleObjectEx(self.wakeup_sem, INFINITE, 1);
+>>>>>>> new
+
+@@@ crate=notify file=src/windows.rs
+<<<<<<< old
+        self.tx.send(Action::Configure(config, tx))?;
+        rx.recv()?
+=======
+        self.tx.send(Action::Configure(config, tx))?;
+        // N1: the loop waits with no timeout, so it is woken for this as for every action.
+        self.wakeup_server();
+        rx.recv()?
+>>>>>>> new

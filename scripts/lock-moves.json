@@ -1,5 +1,12 @@
 {
   "base": "5b7f6fad1862a0970cd008d14893ee3972330729",
+  "vendored": [
+    {
+      "name": "notify",
+      "version": "8.2.0",
+      "reason": "the registry copy plus hunk N1 (its Windows loop waits with no timeout), kept in vendor/notify and recorded in vendor/notify.json; the same version and dependencies"
+    }
+  ],
   "renames": [
     {
       "name": "sill",

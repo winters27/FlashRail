@@ -49,3 +49,6 @@ debug = false
 [patch.crates-io]
 gpui-pre = { path = "vendor/gpui-pre" }
 gpui-pre-windows = { path = "vendor/gpui-pre-windows" }
+# notify, whose Windows loop waits with no timeout (vendor/notify.json, hunk N1), so the file
+# and install watches sleep at rest. lock-diff holds it to the path copy the same way.
+notify = { path = "vendor/notify" }
