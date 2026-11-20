@@ -434,6 +434,23 @@ pub fn pump() {
     }
 }
 
+/// A planted thief's process, ended and waited for when it goes, a failed case's included: a
+/// relentless one left running takes the person's foreground every 30 ms for a minute.
+struct Thief(std::process::Child);
+
+impl Thief {
+    fn id(&self) -> u32 {
+        self.0.id()
+    }
+}
+
+impl Drop for Thief {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 /// A planted thief: another process keeps taking the foreground from the case's window for a
 /// while and then leaves it, and the case takes it back once it is quiet, naming the thief; a
 /// thief that never stops fails the bound with the thief's window named.
@@ -443,7 +460,7 @@ pub fn another_process_taking_the_foreground_is_waited_out_or_named() {
     let start = |mode: &str| {
         let mut spec = sill_core::helper::Spec::person(exe.as_os_str());
         spec.arg("--thief").arg(mode);
-        let child = sill_core::helper::spawn_person(&spec).expect("the thief starts");
+        let child = Thief(sill_core::helper::spawn_person(&spec).expect("the thief starts"));
         front.grant(child.id());
         child
     };
@@ -459,16 +476,16 @@ pub fn another_process_taking_the_foreground_is_waited_out_or_named() {
             std::thread::sleep(Duration::from_millis(10));
         }
     };
-    let mut busy = start("a-while");
+    let busy = start("a-while");
     until_taken(busy.id());
     let waited = front.retake(BOUND);
-    let _ = busy.kill();
-    let _ = busy.wait();
+    let busy_pid = busy.id();
+    drop(busy);
     let waited = waited.unwrap_or_else(|why| panic!("a thief that stopped won: {why}"));
     assert!(
         waited
             .iter()
-            .any(|h| h.pid == busy.id() && h.title == THIEF_TITLE),
+            .any(|h| h.pid == busy_pid && h.title == THIEF_TITLE),
         "the thief was not named as waited out: {waited:?}"
     );
     // SAFETY: a read of the foreground window.
@@ -478,14 +495,14 @@ pub fn another_process_taking_the_foreground_is_waited_out_or_named() {
         "the case's window is not back in front"
     );
 
-    let mut relentless = start("relentless");
+    let relentless = start("relentless");
     until_taken(relentless.id());
     let lost = front.retake(Duration::from_secs(4));
-    let _ = relentless.kill();
-    let _ = relentless.wait();
+    let relentless_pid = relentless.id();
+    drop(relentless);
     let why = lost.expect_err("a thief that keeps taking the foreground was beaten");
     assert!(
-        why.contains(THIEF_TITLE) && why.contains(&relentless.id().to_string()),
+        why.contains(THIEF_TITLE) && why.contains(&relentless_pid.to_string()),
         "the failure does not name the thief's window and process: {why}"
     );
     front
