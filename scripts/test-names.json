@@ -6447,6 +6447,7 @@
         "launcher::toggles_sent_before_the_drain",
         "launcher::typing_into_an_unfocused_field_types_once",
         "launcher::typing_searches_and_enter_opens_the_selected_row",
+        "layouts::a_layout_a_killed_run_left_loaded_is_unloaded_by_the_next",
         "uia::the_launcher_is_read_and_heard_through_ui_automation"
       ]
     },

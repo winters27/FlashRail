@@ -165,7 +165,7 @@ pub fn german_keystrokes() {
     let typing = crate::layouts::active();
     let ran = std::panic::catch_unwind(|| run_child("record_german_keystrokes"));
     let after = crate::layouts::list();
-    let unloaded = crate::layouts::put_back(&before);
+    let unloaded = crate::layouts::restore();
     let moved = crate::layouts::active();
     if moved != typing {
         crate::layouts::activate(typing);
@@ -1698,9 +1698,17 @@ pub const GERMAN_KEYSTROKES: &[Press] = &[
 /// `SILL_KEYSTROKES_OUT` when it is set (`npm run fixtures:keystrokes`), otherwise each must
 /// match the committed fixture.
 async fn record_keystrokes(test: &Case, cx: &mut AsyncApp) {
+    // The US layout for this run, whatever the session's own is: loaded and noted unless the
+    // session holds it, and unloaded after.
+    let (us, held) = crate::layouts::load_for_run(crate::layouts::US);
     toggle(test, cx).await;
     summoned(test, cx, 0).await;
+    let typing = crate::layouts::activate(us);
     let entries = record(test, cx, KEYSTROKES, false).await;
+    crate::layouts::activate(typing);
+    if !held {
+        crate::layouts::unload_after_run(us).expect("the US layout is unloaded");
+    }
     let committed: serde_json::Value = serde_json::from_str(include_str!(
         "../../../sill-core/tests/fixtures/keystrokes/en-US.json"
     ))
@@ -1714,7 +1722,7 @@ async fn record_keystrokes(test: &Case, cx: &mut AsyncApp) {
 /// them back if this run does not.
 async fn record_german_keystrokes(test: &Case, cx: &mut AsyncApp) {
     let before = crate::layouts::list();
-    let (german, held) = crate::layouts::load(crate::layouts::GERMAN);
+    let (german, held) = crate::layouts::load_for_run(crate::layouts::GERMAN);
     println!(
         "record_german_keystrokes: the session's layouts {before:x?}; German {german:#x}, \
          held before: {held}"
@@ -1725,7 +1733,7 @@ async fn record_german_keystrokes(test: &Case, cx: &mut AsyncApp) {
     let entries = record(test, cx, GERMAN_KEYSTROKES, true).await;
     crate::layouts::activate(typing);
     if !held {
-        crate::layouts::unload(german).expect("the German layout is unloaded");
+        crate::layouts::unload_after_run(german).expect("the German layout is unloaded");
     }
     assert_eq!(
         crate::layouts::list(),

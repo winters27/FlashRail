@@ -1,12 +1,11 @@
 /**
  * Records the keystroke fixtures the key table's adapter is tested on: the real-window cases
- * `launcher::record_keystrokes` (the US layout, the session's own) and
- * `launcher::record_german_keystrokes` (the German layout, loaded for its run and unloaded
- * after) press each key into a real launcher and write what Windows and GPUI gave for it to
+ * `launcher::record_keystrokes` (the US layout) and `launcher::record_german_keystrokes` (the
+ * German layout), each loaded for its run unless the session holds it and unloaded after, press
+ * each key into a real launcher and write what Windows and GPUI gave for it to
  * `crates/sill-core/tests/fixtures/keystrokes/en-US.json` and `de-DE.json`, with the hash of
  * `vendor/gpui.json` they were taken with. Run by hand when GPUI or the keys change, never by
- * `verify` (which checks the committed files instead). Needs a desktop session whose own layout
- * is the US one.
+ * `verify` (which checks the committed files instead). Needs a desktop session.
  *
  * Run: npm run fixtures:keystrokes
  */

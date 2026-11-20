@@ -132,6 +132,10 @@ const CASES: &[(&str, fn())] = &[
         launcher::german_keystrokes,
     ),
     (
+        "layouts::a_layout_a_killed_run_left_loaded_is_unloaded_by_the_next",
+        layouts::a_layout_a_killed_run_left_loaded_is_unloaded_by_the_next,
+    ),
+    (
         "launcher::a_summon_keeps_the_query_unselected_when_asked",
         a_summon_keeps_the_query_unselected_when_asked,
     ),
@@ -230,6 +234,14 @@ fn main() {
             front::thief(case);
             return;
         }
+    }
+    // What a killed run left loaded, unloaded; `native-real` runs this before and after the
+    // suite.
+    if args.iter().any(|a| a == "--layouts-restore") {
+        for (layout, unloaded) in layouts::restore() {
+            println!("layouts-restore: {layout:#x} {unloaded:?}");
+        }
+        return;
     }
     selection_holds();
     let cases = selected(CASES, &args);

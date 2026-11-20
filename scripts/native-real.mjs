@@ -25,13 +25,37 @@ if (built.status !== 0) {
   console.error(`native-real: building the supervisor exited ${built.status}`);
   process.exit(built.status ?? 1);
 }
-const r = spawnSync("cargo", ["test", "--workspace", "--locked", "--all-features", "--test", "real_window"], {
-  cwd: root,
-  encoding: "utf8",
-  maxBuffer: 1 << 28,
-  stdio: ["ignore", "pipe", "inherit"],
-  env: { ...process.env, SILL_REAL_WINDOW: "1" },
-});
+// A keyboard layout a killed run loaded for itself stays in the session until it is unloaded:
+// the suite's executable unloads each one its marker notes, before the suite and after it,
+// whatever the suite came to.
+function restoreLayouts(when) {
+  const restored = spawnSync(
+    "cargo",
+    ["test", "--workspace", "--locked", "--all-features", "--test", "real_window", "--", "--layouts-restore"],
+    { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] },
+  );
+  process.stdout.write(restored.stdout ?? "");
+  if (restored.status !== 0) {
+    console.error(`native-real: restoring the keyboard layouts ${when} exited ${restored.status}`);
+  }
+  return restored.status === 0;
+}
+if (!restoreLayouts("before the suite")) {
+  process.exit(1);
+}
+let r;
+let restoredAfter = false;
+try {
+  r = spawnSync("cargo", ["test", "--workspace", "--locked", "--all-features", "--test", "real_window"], {
+    cwd: root,
+    encoding: "utf8",
+    maxBuffer: 1 << 28,
+    stdio: ["ignore", "pipe", "inherit"],
+    env: { ...process.env, SILL_REAL_WINDOW: "1" },
+  });
+} finally {
+  restoredAfter = restoreLayouts("after the suite");
+}
 process.stdout.write(r.stdout ?? "");
 if (r.status !== 0) {
   console.error(`native-real: cargo exited ${r.status}`);
@@ -44,6 +68,9 @@ if (/real_window: skipped/.test(r.stdout) || !ran) {
 }
 if (Number(ran[1]) === 0) {
   console.error("native-real: the suite ran no cases, so it proved nothing");
+  process.exit(1);
+}
+if (!restoredAfter) {
   process.exit(1);
 }
 console.log("native-real: passed");
