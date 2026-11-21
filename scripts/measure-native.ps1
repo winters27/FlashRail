@@ -62,6 +62,10 @@
   for a person, instead of one empty folder. The person's own files can then wake a watch at rest,
   which is reported rather than failed.
 
+.PARAMETER ExcludedFolders
+  With -IndexHome, the file preferences' excluded folders in place of the defaults, written as a
+  person would write them (`%USERPROFILE%\iPhone Backups`).
+
 .PARAMETER SelfCheck
   Runs the meter's own checks and nothing else.
 
@@ -85,6 +89,7 @@ param(
     [int]$HiddenSettleSeconds = 40,
     [switch]$Readout,
     [switch]$IndexHome,
+    [string[]]$ExcludedFolders,
     [switch]$Hidden,
     [switch]$SelfCheck,
     [switch]$Baseline,
@@ -495,7 +500,9 @@ $null = New-Item -ItemType Directory -Force $data
 # at rest is the pair at rest, not the person's own files changing under a watch.
 $watched = Join-Path $data 'watched'
 $null = New-Item -ItemType Directory -Force $watched
-$prefs = if ($IndexHome) { '{}' } else { @{ files = @{ roots = @($watched) } } | ConvertTo-Json -Depth 4 -Compress }
+$prefs = if ($IndexHome -and $ExcludedFolders) {
+    @{ files = @{ excludedFolders = @($ExcludedFolders) } } | ConvertTo-Json -Depth 4 -Compress
+} elseif ($IndexHome) { '{}' } else { @{ files = @{ roots = @($watched) } } | ConvertTo-Json -Depth 4 -Compress }
 Set-Content -Path (Join-Path $data 'preferences.json') -Value $prefs -NoNewline
 
 $result = [ordered]@{ bin = $Bin; coreGcyclesPerSecond = $rate / 1e9 }

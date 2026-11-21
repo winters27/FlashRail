@@ -801,6 +801,12 @@ pub struct FileSearch {
     /// wrong for anybody who moved their profile, and would have to be
     /// migrated rather than simply meaning "wherever home is now".
     pub roots: Vec<String>,
+    /// Folders Flashrail's own index leaves out, each matched as a path prefix without regard
+    /// to case, with `%NAME%` environment variables expanded when the index is built.
+    ///
+    /// A file with no such key gets [`EXCLUDED_BY_DEFAULT`]; an empty list is a choice and
+    /// stays empty, so a default taken off stays off.
+    pub excluded_folders: Vec<String>,
     /// Whether to index anything at all.
     ///
     /// Separate from `enabled` because the two costs are different. Turning
@@ -836,7 +842,35 @@ impl FileSearch {
 
         home().into_iter().collect()
     }
+
+    /// What the index covers: [`Self::indexed_roots`], less the excluded folders, expanded now.
+    /// A folder naming a variable that is not set leaves nothing out.
+    pub fn indexed_scope(&self) -> crate::catalog::Scope {
+        crate::catalog::Scope {
+            roots: self.indexed_roots(),
+            excluded: self
+                .excluded_folders
+                .iter()
+                .map(|folder| folder.trim())
+                .filter(|folder| !folder.is_empty())
+                .filter_map(crate::catalog::expand)
+                .map(std::path::PathBuf::from)
+                .collect(),
+        }
+    }
 }
+
+/// The folders the file index leaves out until a person says otherwise: where a phone's files
+/// land on a PC. A phone backup is hundreds of thousands of files named by their hash, which
+/// nobody searches by name (measured here: one iPhone backup was 269,358 of a home folder's
+/// 358,391 entries). Apple Devices keeps its backups in the first, iTunes in the second, and
+/// Windows shows a linked phone's own storage in the third, each file fetched from the phone as
+/// it is read.
+pub const EXCLUDED_BY_DEFAULT: &[&str] = &[
+    r"%USERPROFILE%\Apple\MobileSync",
+    r"%APPDATA%\Apple Computer\MobileSync",
+    r"%USERPROFILE%\CrossDevice",
+];
 
 /// Where the person using this keeps their own files.
 fn home() -> Option<std::path::PathBuf> {
@@ -1175,6 +1209,10 @@ impl Default for FileSearch {
             regex: false,
             only_in: Vec::new(),
             roots: Vec::new(),
+            excluded_folders: EXCLUDED_BY_DEFAULT
+                .iter()
+                .map(|folder| (*folder).to_string())
+                .collect(),
             index: true,
         }
     }
@@ -1476,16 +1514,16 @@ pub struct Redo {
     pub sources: bool,
     /// Script scanning changed, so the folders are walked again.
     pub scripts: bool,
-    /// The folders the file index covers changed. `Some` carries the new set,
-    /// because the rebuild and the watcher both need it and resolving the
-    /// default twice could disagree.
-    pub file_roots: Option<Vec<std::path::PathBuf>>,
+    /// The folders the file index covers, or the folders it leaves out, changed. `Some`
+    /// carries the new scope, because the rebuild and the watcher both need it and resolving
+    /// the default twice could disagree.
+    pub file_roots: Option<crate::catalog::Scope>,
 }
 
 impl Redo {
     /// What has to happen for the new preferences to be true.
     pub fn between(previous: &Preferences, next: &Preferences) -> Self {
-        let roots = next.files.indexed_roots();
+        let roots = next.files.indexed_scope();
 
         Self {
             sources: previous.sources.scanned() != next.sources.scanned(),
@@ -1493,7 +1531,7 @@ impl Redo {
             // a reason to walk the folders again.
             scripts: previous.scripts.enabled != next.scripts.enabled
                 || previous.scripts.folders != next.scripts.folders,
-            file_roots: (previous.files.indexed_roots() != roots).then_some(roots),
+            file_roots: (previous.files.indexed_scope() != roots).then_some(roots),
         }
     }
 
@@ -1669,7 +1707,10 @@ mod tests {
         let never_chose: Preferences =
             serde_json::from_str(r#"{"screenshot":{"tool":"arrow","weight":9}}"#).expect("parses");
 
-        assert_eq!(never_chose.screenshot.tool, "arrow", "the stated value wins");
+        assert_eq!(
+            never_chose.screenshot.tool, "arrow",
+            "the stated value wins"
+        );
         assert_eq!(never_chose.screenshot.weight, 9);
         assert!(
             !never_chose.screenshot.fill,
@@ -1682,7 +1723,10 @@ mod tests {
 
         let chose_filled: Preferences =
             serde_json::from_str(r#"{"screenshot":{"fill":true}}"#).expect("parses");
-        assert!(chose_filled.screenshot.fill, "a stored choice has to survive");
+        assert!(
+            chose_filled.screenshot.fill,
+            "a stored choice has to survive"
+        );
     }
 
     #[test]
@@ -1707,6 +1751,41 @@ mod tests {
         assert_eq!(back.appearance.backdrop, Backdrop::None);
         assert!(!back.sources.path_executables);
         assert_eq!(back.files.only_in, vec![r"C:\work".to_string()]);
+    }
+
+    /// A file written before the excluded folders existed gets the defaults; an empty list is
+    /// a choice that stays empty; a default taken off and a folder added both survive a write
+    /// and a read.
+    #[test]
+    fn the_excluded_folders_default_only_when_the_file_never_named_them() {
+        let old: Preferences =
+            serde_json::from_str(r#"{"files":{"enabled":true}}"#).expect("parses");
+        assert_eq!(old.files.excluded_folders, EXCLUDED_BY_DEFAULT);
+        let none: Preferences =
+            serde_json::from_str(r#"{"files":{"excludedFolders":[]}}"#).expect("parses");
+        assert!(
+            none.files.excluded_folders.is_empty(),
+            "an empty list became the defaults"
+        );
+        assert!(none.files.indexed_scope().excluded.is_empty());
+
+        let mut chosen = Preferences::default();
+        chosen
+            .files
+            .excluded_folders
+            .retain(|folder| !folder.contains("CrossDevice"));
+        chosen
+            .files
+            .excluded_folders
+            .push(r"D:\Phone dumps".to_string());
+        let text = serde_json::to_string(&chosen).expect("serialises");
+        let back: Preferences = serde_json::from_str(&text).expect("deserialises");
+        assert_eq!(back.files.excluded_folders, chosen.files.excluded_folders);
+        let scope = back.files.indexed_scope();
+        let profile = std::env::var("USERPROFILE").expect("a profile");
+        assert!(!scope.excludes(&std::path::Path::new(&profile).join("CrossDevice")));
+        assert!(scope.excludes(std::path::Path::new(r"d:\phone dumps\2026")));
+        assert!(scope.excludes(&std::path::Path::new(&profile).join(r"Apple\MobileSync\Backup")));
     }
 
     #[test]

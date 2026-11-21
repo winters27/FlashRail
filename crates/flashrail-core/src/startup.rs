@@ -34,10 +34,11 @@ pub trait Startup: Send + Sync {
     fn watch_installs(&self, core: &'static Core, roots: Vec<PathBuf>);
     /// Reads last run's index and ranking, then scans what is installed.
     fn load_index(&self, core: &'static Core);
-    /// Reads last run's file index of `roots`, walks them again and watches them.
+    /// Reads last run's file index of `scope`'s roots, walks them again and watches them, less
+    /// its excluded folders.
     ///
     /// Called on the blocking pool.
-    fn index_files(&self, core: &'static Core, roots: Vec<PathBuf>);
+    fn index_files(&self, core: &'static Core, scope: crate::catalog::Scope);
     /// The command line this process was started with.
     fn args(&self) -> Vec<String>;
 }
@@ -78,14 +79,15 @@ impl Startup for RealStartup {
         crate::load_registry(core);
     }
 
-    fn index_files(&self, core: &'static Core, roots: Vec<PathBuf>) {
+    fn index_files(&self, core: &'static Core, scope: crate::catalog::Scope) {
         // In this order: `warm` puts last run's index up and `rebuild`
         // replaces it, and the other way round would show the stale one after
-        // the fresh one had already arrived.
-        core.catalog.warm(&roots);
-        core.catalog.rebuild(&core.threads, roots.clone());
+        // the fresh one had already arrived. The index read back was walked with the
+        // exclusions of its own run; the rebuild after it walks with these.
+        core.catalog.warm(&scope.roots);
+        core.catalog.rebuild(&core.threads, scope.clone());
         core.watching
-            .re_root(&core.threads, core.catalog.clone(), roots);
+            .re_root(&core.threads, core.catalog.clone(), scope);
     }
 
     fn args(&self) -> Vec<String> {
@@ -174,8 +176,8 @@ impl Startup for FakeStartup {
         self.record(StartupCall::LoadIndex);
     }
 
-    fn index_files(&self, _core: &'static Core, roots: Vec<PathBuf>) {
-        self.record(StartupCall::IndexFiles(roots));
+    fn index_files(&self, _core: &'static Core, scope: crate::catalog::Scope) {
+        self.record(StartupCall::IndexFiles(scope.roots));
     }
 
     fn args(&self) -> Vec<String> {
@@ -305,9 +307,9 @@ fn reads(core: &'static Core, prefs: &Preferences) {
             crate::autostart::Asked::AtStart,
         );
         core.startup.watch_installs(core, install_roots(&prefs));
-        let roots = prefs.files.indexed_roots();
-        if !roots.is_empty() {
-            core.startup.index_files(core, roots);
+        let scope = prefs.files.indexed_scope();
+        if !scope.roots.is_empty() {
+            core.startup.index_files(core, scope);
         }
         core.icons.warm();
         crate::reload_snippets(core);

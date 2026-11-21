@@ -115,9 +115,34 @@ fn a_typed_root_asks_for_a_rebuild_and_says_which_folders() {
         .file_roots
         .expect("the new folders travel with the answer");
 
-    assert_eq!(roots, after.files.indexed_roots());
-    assert_eq!(roots.len(), 2);
+    assert_eq!(roots.roots, after.files.indexed_roots());
+    assert_eq!(roots.roots.len(), 2);
     assert!(!redo.sources);
+}
+
+/// A folder taken off the excluded list, or one added to it, asks for a rebuild carrying the
+/// new list: the index leaves out what the person now leaves out from its next walk.
+#[test]
+fn an_excluded_folder_changed_asks_for_a_rebuild() {
+    let before = Preferences::default();
+    let mut removed = before.clone();
+    removed.files.excluded_folders.remove(0);
+    let mut added = before.clone();
+    added
+        .files
+        .excluded_folders
+        .push(r"C:\Users\me\iPhone Backups".to_string());
+
+    let redo = Redo::between(&before, &removed);
+    let scope = redo.file_roots.expect("a removed exclusion rebuilds");
+    assert_eq!(
+        scope.excluded.len(),
+        before.files.indexed_scope().excluded.len() - 1
+    );
+    let redo = Redo::between(&before, &added);
+    let scope = redo.file_roots.expect("an added exclusion rebuilds");
+    assert!(scope.excludes(std::path::Path::new(r"c:\users\me\iphone backups\x\y")));
+    assert!(Redo::between(&before, &before.clone()).file_roots.is_none());
 }
 
 /// The folders survive being written to disk and read back, and are still seen

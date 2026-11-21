@@ -155,7 +155,7 @@ impl AppWatcher {
             crate::say!("apps: cannot watch {}: {err}", path.display())
         };
         let (mut folders, watching) =
-            crate::catalog::RootWatches::start(&mut watcher, &roots, cannot);
+            crate::catalog::RootWatches::start(&mut watcher, &roots, &[], cannot);
 
         if watching == 0 {
             return None;

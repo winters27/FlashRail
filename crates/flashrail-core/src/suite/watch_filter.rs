@@ -65,7 +65,7 @@ fn a_folder_removed_and_made_again_in_a_root_is_watched_again() {
     .expect("a watcher");
     let roots = vec![root.path().to_path_buf()];
     let (mut folders, watching) =
-        crate::catalog::RootWatches::start(&mut watcher, &roots, |path, err| {
+        crate::catalog::RootWatches::start(&mut watcher, &roots, &[], |path, err| {
             panic!("cannot watch {}: {err}", path.display())
         });
     assert_eq!(watching, 1);
@@ -78,7 +78,10 @@ fn a_folder_removed_and_made_again_in_a_root_is_watched_again() {
         panic!("cannot watch {}: {err}", path.display())
     });
     assert!(folders.covers(&child), "the folder made again is watched");
-    while rx.recv_timeout(std::time::Duration::from_millis(300)).is_ok() {}
+    while rx
+        .recv_timeout(std::time::Duration::from_millis(300))
+        .is_ok()
+    {}
 
     let file = child.join("a.txt");
     std::fs::write(&file, b"x").expect("a file in the folder made again");
@@ -90,7 +93,10 @@ fn a_folder_removed_and_made_again_in_a_root_is_watched_again() {
             _ => {}
         }
     };
-    assert!(seen, "a file written in the folder made again was never reported");
+    assert!(
+        seen,
+        "a file written in the folder made again was never reported"
+    );
 }
 
 // ------------------------------------------------------- where it happened

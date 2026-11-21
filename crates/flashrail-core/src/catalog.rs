@@ -51,6 +51,9 @@ use crate::threads::Stop;
 /// the whole 49,402-entry walk was running every 45 seconds while the launcher
 /// sat hidden, against every 30 to 80 minutes with the assistant closed. None
 /// of it is a file anybody searches for by name.
+///
+/// Folders a person might search but usually does not, such as a phone's backups, are not
+/// here: they are the editable defaults of the file preferences' excluded folders ([`Scope`]).
 pub const NOISE: &[&str] = &[
     "node_modules",
     "target",
@@ -72,6 +75,73 @@ pub const NOISE: &[&str] = &[
     ".pnpm-store",
     ".cache",
 ];
+
+/// What the file index covers: its roots, less the folders a person chose to leave out.
+///
+/// The exclusions are whole folders, matched as path prefixes without regard to case, each
+/// already expanded from the preference's text (`%USERPROFILE%\Apple\MobileSync`). The walk
+/// does not enter one, the watches do not watch one, and a change inside one rebuilds nothing.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Scope {
+    pub roots: Vec<PathBuf>,
+    pub excluded: Vec<PathBuf>,
+}
+
+impl Scope {
+    /// Roots with nothing left out.
+    pub fn roots(roots: Vec<PathBuf>) -> Self {
+        Self {
+            roots,
+            excluded: Vec::new(),
+        }
+    }
+
+    /// Whether `path` is one of the excluded folders or lies inside one.
+    pub fn excludes(&self, path: &Path) -> bool {
+        excluded_by(&self.excluded, path)
+    }
+}
+
+/// Whether `path` is one of `excluded` or below one, compared as Windows compares names: without
+/// regard to case, `/` read as `\`, and only at a whole name (`C:\Foo` does not leave out
+/// `C:\Foobar`).
+pub fn excluded_by(excluded: &[PathBuf], path: &Path) -> bool {
+    if excluded.is_empty() {
+        return false;
+    }
+    let Some(path) = path.to_str() else {
+        return false;
+    };
+    let path = path.replace('/', "\\").to_lowercase();
+    excluded.iter().any(|folder| {
+        let Some(folder) = folder.to_str() else {
+            return false;
+        };
+        let folder = folder.replace('/', "\\").to_lowercase();
+        let folder = folder.trim_end_matches('\\');
+        !folder.is_empty()
+            && path
+                .strip_prefix(folder)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('\\'))
+    })
+}
+
+/// `text` with each `%NAME%` replaced by that environment variable; `None` when one is not set,
+/// so a folder whose variable is missing leaves nothing out rather than the wrong folder.
+pub fn expand(text: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find('%') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        let end = after.find('%')?;
+        let value = std::env::var(&after[..end]).ok()?;
+        out.push_str(&value);
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    Some(out)
+}
 
 /// Directories skipped only where a drive begins.
 ///
@@ -302,14 +372,24 @@ pub fn changes_the_index(kind: &notify::EventKind) -> bool {
 /// The watches that cover `root` as the walk does, each a path and whether everything below it
 /// is watched: the root's own entries, and each folder directly in it with all below, but the
 /// folders the walk skips by name ([`NOISE`]). `folders` are the root's own folders, links left
-/// out, as the walk follows none. A skipped folder can change all day (`AppData` does, under a
-/// home folder) and every change in a watched tree wakes the watcher, wanted or not.
+/// out, as the walk follows none, and those a person excluded. A skipped folder can change all
+/// day (`AppData` does, under a home folder) and every change in a watched tree wakes the
+/// watcher, wanted or not.
 pub fn watches(root: &Path, folders: &[PathBuf]) -> Vec<(PathBuf, bool)> {
+    watches_within(root, folders, &[])
+}
+
+/// [`watches`], less the folders in `excluded`.
+pub fn watches_within(
+    root: &Path,
+    folders: &[PathBuf],
+    excluded: &[PathBuf],
+) -> Vec<(PathBuf, bool)> {
     let mut plan = vec![(root.to_path_buf(), false)];
     plan.extend(
         folders
             .iter()
-            .filter(|folder| !is_noise(folder))
+            .filter(|folder| !is_noise(folder) && !excluded_by(excluded, folder))
             .map(|folder| (folder.clone(), true)),
     );
     plan
@@ -347,22 +427,24 @@ pub fn folders_in(root: &Path) -> Vec<PathBuf> {
 /// again under the same name would otherwise go unwatched until Flashrail restarts.
 pub struct RootWatches {
     roots: Vec<PathBuf>,
+    excluded: Vec<PathBuf>,
     covered: std::collections::HashSet<PathBuf>,
 }
 
 impl RootWatches {
-    /// Watches `roots` with `watcher`, saying each watch that failed through `failed`; answers
-    /// the watches and how many roots got at least one.
+    /// Watches `roots` with `watcher`, less the `excluded` folders, saying each watch that
+    /// failed through `failed`; answers the watches and how many roots got at least one.
     pub fn start(
         watcher: &mut dyn notify::Watcher,
         roots: &[PathBuf],
+        excluded: &[PathBuf],
         mut failed: impl FnMut(&Path, &notify::Error),
     ) -> (RootWatches, usize) {
         let mut covered = std::collections::HashSet::new();
         let mut watching = 0;
         for root in roots {
             let mut watched = false;
-            for (path, below) in watches(root, &folders_in(root)) {
+            for (path, below) in watches_within(root, &folders_in(root), excluded) {
                 let mode = if below {
                     notify::RecursiveMode::Recursive
                 } else {
@@ -382,8 +464,15 @@ impl RootWatches {
                 watching += 1;
             }
         }
-        let roots = roots.to_vec();
-        (RootWatches { roots, covered }, watching)
+        let (roots, excluded) = (roots.to_vec(), excluded.to_vec());
+        (
+            RootWatches {
+                roots,
+                excluded,
+                covered,
+            },
+            watching,
+        )
     }
 
     /// Whether `path` lies directly in one of the roots: only such a path changes the watches.
@@ -417,6 +506,7 @@ impl RootWatches {
             let _ = watcher.unwatch(path);
         }
         let folder = !is_noise(path)
+            && !excluded_by(&self.excluded, path)
             && std::fs::symlink_metadata(path)
                 .is_ok_and(|meta| meta.is_dir() && !meta.file_type().is_symlink());
         if !folder {
@@ -442,6 +532,11 @@ impl RootWatches {
 /// deep inside `node_modules` is not interesting no matter how interesting its
 /// parent folder is.
 pub fn worth_indexing(path: &Path, roots: &[PathBuf]) -> bool {
+    worth_indexing_within(path, roots, &[])
+}
+
+/// [`worth_indexing`], and not in or below one of `excluded` ([`Scope`]).
+pub fn worth_indexing_within(path: &Path, roots: &[PathBuf], excluded: &[PathBuf]) -> bool {
     // Judged from the root down, exactly as the walk judges it.
     //
     // The walk's filter only ever sees entries *below* a root, so a root of
@@ -454,11 +549,12 @@ pub fn worth_indexing(path: &Path, roots: &[PathBuf]) -> bool {
         .find_map(|root| path.strip_prefix(root).ok())
         .unwrap_or(path);
 
-    !below.components().any(|part| {
-        part.as_os_str()
-            .to_str()
-            .is_some_and(|name| NOISE.contains(&name))
-    })
+    !excluded_by(excluded, path)
+        && !below.components().any(|part| {
+            part.as_os_str()
+                .to_str()
+                .is_some_and(|name| NOISE.contains(&name))
+        })
 }
 
 /// Where one file's path sits in the arena, and the two numbers about it that
@@ -661,6 +757,12 @@ impl Catalog {
     /// `stop` is the building thread's: a quit raised while a network root
     /// is being asked about skips it without waiting for SMB.
     pub fn build(roots: &[PathBuf], stop: &Stop) -> Self {
+        Self::build_within(&Scope::roots(roots.to_vec()), stop)
+    }
+
+    /// [`Catalog::build`] over `scope`'s roots, entering none of its excluded folders.
+    pub fn build_within(scope: &Scope, stop: &Stop) -> Self {
+        let roots = &scope.roots;
         let mut paths = String::new();
         let mut entries = Vec::new();
         // The folders listed so far, by path, so what the walk finds inside one
@@ -676,6 +778,7 @@ impl Catalog {
                 continue;
             }
             let quitting = stop.clone();
+            let excluded = scope.excluded.clone();
 
             let mut walker = ignore::WalkBuilder::new(root);
             walker
@@ -697,6 +800,12 @@ impl Catalog {
                     };
 
                     if NOISE.contains(&name) {
+                        return false;
+                    }
+                    // Folders only: leaving one out leaves out all below it.
+                    if entry.file_type().is_some_and(|kind| kind.is_dir())
+                        && excluded_by(&excluded, entry.path())
+                    {
                         return false;
                     }
 
@@ -2698,6 +2807,81 @@ mod tests {
             !worth_indexing(&home.join(".claude/projects/session.jsonl"), &roots),
             "an assistant transcript rebuilds the index on every append"
         );
+    }
+
+    /// The walk enters no excluded folder, matched without regard to case and only at a whole
+    /// name; the watches leave one out when it sits directly in a root, and a change inside one
+    /// rebuilds nothing.
+    #[test]
+    fn the_walk_and_the_watches_leave_out_the_excluded_folders() {
+        let home = tempfile::tempdir().expect("temp dir");
+        let home = home.path();
+        let made = |path: &str| {
+            let path = home.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, b"x").unwrap();
+        };
+        made(r"Apple\MobileSync\Backup\00008120-000234823E04201E\0a\0a9f8e7d6c");
+        made(r"CrossDevice\Pixel\DCIM\photo.jpg");
+        made(r"Documents\report.txt");
+        made(r"Documents\Backups old\notes.txt");
+        made(r"Documents\Backups\phone.db");
+
+        let scope = Scope {
+            roots: vec![home.to_path_buf()],
+            excluded: vec![
+                home.join(r"apple\mobilesync"),
+                home.join("CrossDevice"),
+                home.join("Documents/Backups/"),
+            ],
+        };
+        let walked = Catalog::build_within(&scope, &Stop::default());
+        let mut found: Vec<String> = walked
+            .entries
+            .iter()
+            .map(|slot| walked.path(slot).to_string())
+            .filter_map(|path| Some(path.strip_prefix(home.to_str()?)?.to_string()))
+            .collect();
+        found.sort();
+        assert_eq!(
+            found,
+            [
+                r"\Apple",
+                r"\Documents",
+                r"\Documents\Backups old",
+                r"\Documents\Backups old\notes.txt",
+                r"\Documents\report.txt",
+            ],
+            "the walk entered an excluded folder, or left out one only sharing its start"
+        );
+
+        let roots = &scope.roots;
+        let inside = home.join(r"Apple\MobileSync\Backup\new");
+        assert!(!worth_indexing_within(&inside, roots, &scope.excluded));
+        assert!(
+            worth_indexing(&inside, roots),
+            "nothing excluded, the change counts"
+        );
+        let folders = folders_in(home);
+        let watched: Vec<PathBuf> = watches_within(home, &folders, &scope.excluded)
+            .into_iter()
+            .map(|(path, _)| path)
+            .collect();
+        assert!(!watched.contains(&home.join("CrossDevice")), "{watched:?}");
+        assert!(watched.contains(&home.join("Documents")), "{watched:?}");
+    }
+
+    /// A folder written with an environment variable is the variable's folder; one whose
+    /// variable is not set is no folder at all.
+    #[test]
+    fn an_excluded_folder_expands_its_variables() {
+        let profile = std::env::var("USERPROFILE").expect("a profile");
+        assert_eq!(
+            expand(r"%USERPROFILE%\Apple\MobileSync").as_deref(),
+            Some(format!(r"{profile}\Apple\MobileSync").as_str())
+        );
+        assert_eq!(expand(r"%FLASHRAIL_NO_SUCH_VARIABLE%\x"), None);
+        assert_eq!(expand(r"C:\plain"), Some(r"C:\plain".to_string()));
     }
 
     #[test]

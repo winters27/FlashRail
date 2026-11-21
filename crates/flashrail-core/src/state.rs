@@ -7,12 +7,11 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-
 use crate::core::Core;
 use crate::exthost::ExtHost;
-use crate::threads::{Threads, Writes};
 use crate::preferences;
 use crate::registry::{CommandRecord, Frecency};
+use crate::threads::{Threads, Writes};
 
 /// Holds the extension host, if one is running.
 ///
@@ -56,18 +55,17 @@ pub struct HostState {
 impl HostState {
     /// Opens `LocalStorage` in the data folder and finds the host bundle. Starts nothing.
     pub fn new(paths: &crate::paths::Paths) -> HostState {
-        let storage = match crate::exthost::Storage::open(&crate::exthost::storage::path(
-            paths.data_dir(),
-        )) {
-            Ok(storage) => storage,
-            Err(err) => {
-                // Not fatal. An extension that cannot save is worse than one
-                // that can, and far better than a launcher that refuses to
-                // start because of it.
-                crate::say!("extension storage unavailable, falling back to memory: {err}");
-                crate::exthost::Storage::memory().expect("an in-memory store always opens")
-            }
-        };
+        let storage =
+            match crate::exthost::Storage::open(&crate::exthost::storage::path(paths.data_dir())) {
+                Ok(storage) => storage,
+                Err(err) => {
+                    // Not fatal. An extension that cannot save is worse than one
+                    // that can, and far better than a launcher that refuses to
+                    // start because of it.
+                    crate::say!("extension storage unavailable, falling back to memory: {err}");
+                    crate::exthost::Storage::memory().expect("an in-memory store always opens")
+                }
+            };
         let (events, unforwarded) = tokio::sync::mpsc::unbounded_channel();
 
         HostState {
@@ -237,7 +235,9 @@ impl PrefsState {
     pub(crate) fn read(data_dir: &std::path::Path) -> Self {
         let path = preferences::path(data_dir);
         Self {
-            inner: Arc::new(tokio::sync::Mutex::new(preferences::Preferences::load(&path))),
+            inner: Arc::new(tokio::sync::Mutex::new(preferences::Preferences::load(
+                &path,
+            ))),
             path: Arc::new(path),
         }
     }
@@ -285,7 +285,12 @@ impl CatalogState {
     ///
     /// Falls back to a full rebuild when the catalog says a patch is not the
     /// right answer, which is when enough of it is dead to be worth reclaiming.
-    pub(crate) fn patch(&self, threads: &'static Threads, changed: Vec<PathBuf>, roots: Vec<PathBuf>) {
+    pub(crate) fn patch(
+        &self,
+        threads: &'static Threads,
+        changed: Vec<PathBuf>,
+        scope: crate::catalog::Scope,
+    ) {
         let mut added = Vec::new();
         let mut removed = Vec::new();
 
@@ -295,7 +300,7 @@ impl CatalogState {
                 // one path the index wants and one it does not, and the second
                 // has no business being indexed because the first arrived
                 // beside it.
-                if crate::catalog::worth_indexing(&path, &roots) {
+                if crate::catalog::worth_indexing_within(&path, &scope.roots, &scope.excluded) {
                     added.push(path);
                 }
             } else {
@@ -333,7 +338,7 @@ impl CatalogState {
                 // Either nothing to do, or the index has enough dead slots
                 // that a walk should reclaim them.
                 if !added.is_empty() || !removed.is_empty() {
-                    self.rebuild(threads, roots);
+                    self.rebuild(threads, scope);
                 }
             }
         }
@@ -352,7 +357,7 @@ impl CatalogState {
     /// nothing would ask again until something else changed. Twenty seconds
     /// of a rebuild is a long window to be invisible in on a machine where a
     /// build is writing files.
-    pub(crate) fn rebuild(&self, threads: &'static Threads, roots: Vec<PathBuf>) {
+    pub(crate) fn rebuild(&self, threads: &'static Threads, scope: crate::catalog::Scope) {
         use std::sync::atomic::Ordering;
 
         if self
@@ -375,7 +380,7 @@ impl CatalogState {
 
         let started = threads.spawn("flashrail-file-index", Writes::Yes, move |stop| loop {
             let started = std::time::Instant::now();
-            let catalog = crate::catalog::Catalog::build(&roots, &stop);
+            let catalog = crate::catalog::Catalog::build_within(&scope, &stop);
             // A walk a quit cut short is not the index: nothing is swapped in
             // or saved, and the next start walks again from what it reads.
             if stop.requested() {
@@ -558,7 +563,12 @@ impl Watching {
     ///
     /// The old watcher is dropped before the new one starts, so the two never
     /// both report the same change.
-    pub(crate) fn re_root(&self, threads: &'static Threads, state: CatalogState, roots: Vec<PathBuf>) {
+    pub(crate) fn re_root(
+        &self,
+        threads: &'static Threads,
+        state: CatalogState,
+        scope: crate::catalog::Scope,
+    ) {
         // Recovered rather than propagated: a poisoned lock here would mean
         // never watching anything again for the life of the process, and the
         // worst it can hold is a watcher that is about to be replaced.
@@ -569,12 +579,12 @@ impl Watching {
         // every change.
         *held = None;
 
-        if roots.is_empty() {
+        if scope.roots.is_empty() {
             crate::say!("file index: nothing to watch");
             return;
         }
 
-        *held = CatalogWatcher::start(threads, state, roots);
+        *held = CatalogWatcher::start(threads, state, scope);
     }
 }
 
@@ -596,14 +606,14 @@ impl CatalogWatcher {
     pub(crate) fn start(
         threads: &'static Threads,
         state: CatalogState,
-        roots: Vec<PathBuf>,
+        scope: crate::catalog::Scope,
     ) -> Option<Self> {
-        if roots.is_empty() {
+        if scope.roots.is_empty() {
             return None;
         }
 
         // Cloned for the callback, which outlives this function.
-        let watched = roots.clone();
+        let watched = scope.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         let cost = state.cost.clone();
 
@@ -627,11 +637,9 @@ impl CatalogWatcher {
                 // arrives here is from directories the index deliberately skips.
                 // Left unfiltered this rebuilt eight times in seven minutes on an
                 // idle machine, because `AppData` never stops changing.
-                if !event
-                    .paths
-                    .iter()
-                    .any(|path| crate::catalog::worth_indexing(path, &watched))
-                {
+                if !event.paths.iter().any(|path| {
+                    crate::catalog::worth_indexing_within(path, &watched.roots, &watched.excluded)
+                }) {
                     return;
                 }
 
@@ -647,7 +655,8 @@ impl CatalogWatcher {
         let cannot = |path: &std::path::Path, err: &notify::Error| {
             crate::say!("file index: cannot watch {}: {err}", path.display())
         };
-        let (mut folders, _) = crate::catalog::RootWatches::start(&mut watcher, &roots, cannot);
+        let (mut folders, _) =
+            crate::catalog::RootWatches::start(&mut watcher, &scope.roots, &scope.excluded, cannot);
         let watcher: Arc<std::sync::Mutex<Box<dyn notify::Watcher + Send>>> =
             Arc::new(std::sync::Mutex::new(Box::new(watcher)));
         // The thread keeps the watches as folders in a root come and go, once reported; it
@@ -726,7 +735,7 @@ impl CatalogWatcher {
                 }
 
                 last = std::time::Instant::now();
-                state.patch(threads, changed.into_iter().collect(), roots.clone());
+                state.patch(threads, changed.into_iter().collect(), scope.clone());
             }
         });
 
@@ -1442,7 +1451,7 @@ mod tests {
             panic!("the walk never finished");
         };
 
-        state.rebuild(threads, vec![one.clone()]);
+        state.rebuild(threads, crate::catalog::Scope::roots(vec![one.clone()]));
         settle(&state);
 
         let found = state.inner.load().search("alpha-note", 10, &[]);
@@ -1450,7 +1459,7 @@ mod tests {
         assert!(state.inner.load().search("bravo-note", 10, &[]).is_empty());
 
         // The same state, no restart, a different list of folders.
-        state.rebuild(threads, vec![two.clone()]);
+        state.rebuild(threads, crate::catalog::Scope::roots(vec![two.clone()]));
         settle(&state);
 
         let found = state.inner.load().search("bravo-note", 10, &[]);
@@ -1459,6 +1468,26 @@ mod tests {
             state.inner.load().search("alpha-note", 10, &[]).is_empty(),
             "and the folder that was taken out is not"
         );
+
+        // An excluded folder changed: the next rebuild leaves it out, and the one after it was
+        // taken off the list again holds it.
+        std::fs::create_dir_all(two.join("kept apart")).expect("a folder");
+        std::fs::write(two.join("kept apart").join("charlie-note.txt"), "3").expect("a file");
+        let leaving = crate::catalog::Scope {
+            roots: vec![two.clone()],
+            excluded: vec![two.join("KEPT APART")],
+        };
+        state.rebuild(threads, leaving);
+        settle(&state);
+        assert!(state
+            .inner
+            .load()
+            .search("charlie-note", 10, &[])
+            .is_empty());
+        assert_eq!(state.inner.load().search("bravo-note", 10, &[]).len(), 1);
+        state.rebuild(threads, crate::catalog::Scope::roots(vec![two.clone()]));
+        settle(&state);
+        assert_eq!(state.inner.load().search("charlie-note", 10, &[]).len(), 1);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1484,7 +1513,10 @@ mod tests {
 
         let (held, stale) = fresh.held();
 
-        assert!(stale, "a reading past its window did not ask to be replaced");
+        assert!(
+            stale,
+            "a reading past its window did not ask to be replaced"
+        );
         assert_eq!(
             held.unwrap_or_default(),
             vec!["a window".to_string()],
@@ -1510,7 +1542,10 @@ mod tests {
         let fresh: Fresh<Vec<String>> = Fresh::new(std::time::Duration::from_millis(0));
 
         let first = fresh.claim();
-        assert!(first.is_some(), "nobody held it and the first caller was refused");
+        assert!(
+            first.is_some(),
+            "nobody held it and the first caller was refused"
+        );
         assert!(
             fresh.claim().is_none(),
             "a second caller was let in, so two threads would walk the desktop \

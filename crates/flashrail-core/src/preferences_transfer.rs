@@ -451,8 +451,14 @@ pub fn reset(prefs: &Preferences, panel: &str) -> Result<Preferences, String> {
     };
 
     for (section, key) in found.fields {
-        let fresh_value = fresh_fields.get(*section).and_then(|one| one.get(*key)).cloned();
-        let Some(held) = current_fields.get_mut(*section).and_then(|one| one.as_object_mut()) else {
+        let fresh_value = fresh_fields
+            .get(*section)
+            .and_then(|one| one.get(*key))
+            .cloned();
+        let Some(held) = current_fields
+            .get_mut(*section)
+            .and_then(|one| one.as_object_mut())
+        else {
             continue;
         };
 
@@ -492,7 +498,8 @@ pub fn reset(prefs: &Preferences, panel: &str) -> Result<Preferences, String> {
 fn known_section(name: &str) -> bool {
     NOT_RESET.contains(&name)
         || PANELS.iter().any(|panel| {
-            panel.sections.contains(&name) || panel.fields.iter().any(|(section, _)| *section == name)
+            panel.sections.contains(&name)
+                || panel.fields.iter().any(|(section, _)| *section == name)
         })
 }
 
@@ -849,7 +856,9 @@ pub fn from_power_toys(files: &PowerToys<'_>) -> Result<Value, String> {
     }
 
     if patch.is_empty() {
-        return Err("there was nothing in that PowerToys Run install Flashrail could use".to_string());
+        return Err(
+            "there was nothing in that PowerToys Run install Flashrail could use".to_string(),
+        );
     }
 
     Ok(Value::Object(patch))
@@ -1015,7 +1024,8 @@ pub fn from_rayconfig(archive: &[u8]) -> Result<RayConfig, String> {
 
     if found.snippets.is_empty() && found.quicklinks.is_empty() {
         return Err(
-            "there were no snippets or quicklinks in that file that Flashrail could read".to_string(),
+            "there were no snippets or quicklinks in that file that Flashrail could read"
+                .to_string(),
         );
     }
 
@@ -1056,7 +1066,10 @@ mod tests {
 
     /// One key of one section.
     fn field(prefs: &Preferences, name: &str, key: &str) -> Value {
-        section(prefs, name).get(key).cloned().unwrap_or(Value::Null)
+        section(prefs, name)
+            .get(key)
+            .cloned()
+            .unwrap_or(Value::Null)
     }
 
     /// Private mode survives every reset.
@@ -1102,7 +1115,10 @@ mod tests {
         assert_eq!(after.web_search.engine, "ddg");
 
         let after = reset(&mine, "websearch").expect("web resets");
-        assert_eq!(after.web_search.engine, Preferences::default().web_search.engine);
+        assert_eq!(
+            after.web_search.engine,
+            Preferences::default().web_search.engine
+        );
     }
 
     /// A key in every place `preferences::SEALED` names one.
@@ -1182,6 +1198,7 @@ mod tests {
         prefs.browsers.max_results = 7;
         prefs.web_search.engine = "ddg".into();
         prefs.files.max_results = 42;
+        prefs.files.excluded_folders = vec![r"D:\Phone dumps".into()];
         prefs.store.windows_only = !prefs.store.windows_only;
         prefs.scripts.timeout_seconds = 77;
         prefs.ai.provider = "openai".into();
@@ -1232,7 +1249,9 @@ mod tests {
         let sections = sections_of(&Preferences::default());
 
         for name in &sections {
-            let claimed_whole = PANELS.iter().any(|panel| panel.sections.contains(&name.as_str()));
+            let claimed_whole = PANELS
+                .iter()
+                .any(|panel| panel.sections.contains(&name.as_str()));
 
             // Never reset, so never claimed, by a whole section or a key of one.
             if NOT_RESET.contains(&name.as_str()) {
@@ -1248,13 +1267,19 @@ mod tests {
 
             // Split key by key: every key has exactly one owner.
             if SPLIT.contains(&name.as_str()) {
-                assert!(!claimed_whole, "{name} is split by key, and a panel claims it whole");
+                assert!(
+                    !claimed_whole,
+                    "{name} is split by key, and a panel claims it whole"
+                );
 
                 for key in keys_of(&Preferences::default(), name) {
                     let owners: Vec<&str> = PANELS
                         .iter()
                         .filter(|panel| {
-                            panel.fields.iter().any(|(section, one)| section == name && *one == key)
+                            panel
+                                .fields
+                                .iter()
+                                .any(|(section, one)| section == name && *one == key)
                         })
                         .map(|panel| panel.id)
                         .collect();
@@ -1293,7 +1318,11 @@ mod tests {
             }
 
             for (named, key) in panel.fields {
-                assert!(SPLIT.contains(named), "{} claims a key of {named}, which is not split", panel.id);
+                assert!(
+                    SPLIT.contains(named),
+                    "{} claims a key of {named}, which is not split",
+                    panel.id
+                );
                 assert!(
                     keys_of(&Preferences::default(), named).contains(&(*key).to_string()),
                     "the {} panel claims {named}.{key}, which the preferences do not have",
@@ -1546,6 +1575,20 @@ mod tests {
         assert!(why.contains("newer Flashrail"), "{why}");
     }
 
+    /// An export that leaves nothing out lands as nothing left out, not as the defaults.
+    #[test]
+    fn an_empty_excluded_list_imports_as_empty() {
+        let mut mine = Preferences::default();
+        mine.files.excluded_folders.clear();
+        let patch = from_json(&to_json(&mine).expect("an export")).expect("it reads");
+        let (back, _) = apply(&Preferences::default(), &patch).expect("it applies");
+        assert!(
+            back.files.excluded_folders.is_empty(),
+            "{:?}",
+            back.files.excluded_folders
+        );
+    }
+
     /// An export written to a file imports back from that file.
     ///
     /// Through disk with nothing held in memory in between, because that is
@@ -1579,6 +1622,11 @@ mod tests {
         assert_eq!(landed.appearance.visible_rows, 12);
         assert_eq!(landed.hotkey.summon, "Ctrl+Alt+K");
         assert_eq!(landed.files.max_results, 42);
+        assert_eq!(
+            landed.files.excluded_folders,
+            vec![r"D:\Phone dumps".to_string()],
+            "the defaults taken off came back, or the folder added was lost"
+        );
         assert_eq!(landed.aliases.len(), 1);
         assert_eq!(landed.bindings.len(), 1);
         assert_eq!(landed.scripts.timeout_seconds, 77);
@@ -1656,7 +1704,11 @@ mod tests {
                             field(expected, &name, &key),
                             "resetting {} {} {name}.{key}",
                             panel.id,
-                            if owned { "left at something other than its default" } else { "also reset" },
+                            if owned {
+                                "left at something other than its default"
+                            } else {
+                                "also reset"
+                            },
                         );
                     }
                     continue;

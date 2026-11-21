@@ -373,7 +373,8 @@ pub async fn search_commands(
     }
 
     let past = crate::sums::matched(&query, || {
-        core.sums.recall(&crate::sums::path(&crate::state::data_dir(core)))
+        core.sums
+            .recall(&crate::sums::path(&crate::state::data_dir(core)))
     });
 
     if !past.is_empty() {
@@ -505,16 +506,10 @@ pub async fn search_commands(
             }
         }
 
-        let standing = core
-            .extension_updates
-            .read(&crate::state::data_dir(core));
+        let standing = core.extension_updates.read(&crate::state::data_dir(core));
 
         if !standing.behind.is_empty() {
-            let titles: Vec<String> = standing
-                .behind
-                .iter()
-                .map(|it| it.title.clone())
-                .collect();
+            let titles: Vec<String> = standing.behind.iter().map(|it| it.title.clone()).collect();
 
             results.insert(
                 0,
@@ -658,10 +653,12 @@ pub async fn file_preview(
     path: String,
     asked_at: u64,
 ) -> Result<Option<crate::previews::Look>, String> {
-    Ok(file_preview_with(&core.previews, &core.file_reads, path, asked_at, |path| {
-        crate::previews::look_at(std::path::Path::new(path))
-    })
-    .await)
+    Ok(
+        file_preview_with(&core.previews, &core.file_reads, path, asked_at, |path| {
+            crate::previews::look_at(std::path::Path::new(path))
+        })
+        .await,
+    )
 }
 
 /// [`file_preview`] with the file's read given, so a case can hand it one that never answers.
@@ -772,9 +769,10 @@ pub async fn search_app_volume(
     // Blocking: a COM apartment and an enumeration of the audio engine. The
     // core goes in rather than a borrow, because the reading happens on a
     // thread that outlives this call.
-    let sessions = tokio::task::spawn_blocking(move || crate::app_volume::sessions(&core.fresh_volume))
-    .await
-    .unwrap_or_default();
+    let sessions =
+        tokio::task::spawn_blocking(move || crate::app_volume::sessions(&core.fresh_volume))
+            .await
+            .unwrap_or_default();
 
     let records: Vec<registry::CommandRecord> = sessions
         .into_iter()
@@ -844,9 +842,10 @@ pub async fn search_processes(
     // Blocking: an enumeration of every process on the machine. The core goes
     // in rather than a borrow, because the reading happens on a thread that
     // outlives this call.
-    let running = tokio::task::spawn_blocking(move || crate::processes::listed(&core.fresh_processes))
-    .await
-    .unwrap_or_default();
+    let running =
+        tokio::task::spawn_blocking(move || crate::processes::listed(&core.fresh_processes))
+            .await
+            .unwrap_or_default();
 
     let records: Vec<registry::CommandRecord> = running
         .into_iter()
@@ -1500,7 +1499,16 @@ pub async fn search_elsewhere(
     let (files, pages, tabs) = tokio::join!(
         async {
             let _timing = clock.timing("files");
-            matching_files(core, &query, files_settings, catalog, traces, searching, token).await
+            matching_files(
+                core,
+                &query,
+                files_settings,
+                catalog,
+                traces,
+                searching,
+                token,
+            )
+            .await
         },
         async {
             let _timing = clock.timing("browser pages");
@@ -1915,7 +1923,7 @@ pub async fn start_file_search(core: &'static crate::core::Core) -> Result<Strin
                     .save(&state.path)
                     .map_err(|err| format!("Could not save: {err}"))?;
 
-                prefs.files.indexed_roots()
+                prefs.files.indexed_scope()
             };
 
             catalog.rebuild(&core.threads, roots);
@@ -1929,7 +1937,9 @@ pub async fn start_file_search(core: &'static crate::core::Core) -> Result<Strin
 /// Asked when the settings that show them are opened, never on a timer. A
 /// drive appearing is something a person did, and they are looking at the
 /// list when they do it.
-pub async fn list_drives(core: &'static crate::core::Core) -> Result<Vec<crate::catalog::Drive>, String> {
+pub async fn list_drives(
+    core: &'static crate::core::Core,
+) -> Result<Vec<crate::catalog::Drive>, String> {
     let roots = core.prefs.inner.lock().await.files.indexed_roots();
 
     Ok(crate::catalog::drives(&roots))
@@ -1991,7 +2001,7 @@ pub async fn index_folder(
         prefs.files.clone()
     };
 
-    let indexed = roots.indexed_roots();
+    let indexed = roots.indexed_scope();
 
     // The watcher follows the folders. Without this it kept watching whatever
     // the list held at startup, so a folder added here was walked once and
@@ -2117,7 +2127,9 @@ mod tests {
         /// a blocked worker does not drive the runtime's timers.
         fn worker_wait(runtime: &tokio::runtime::Runtime) -> Duration {
             let asked = Instant::now();
-            runtime.block_on(runtime.spawn(async { 1 })).expect("joined");
+            runtime
+                .block_on(runtime.spawn(async { 1 }))
+                .expect("joined");
             asked.elapsed()
         }
 
@@ -2133,8 +2145,15 @@ mod tests {
             std::thread::sleep(Duration::from_millis(100));
             let_go_after(&go, Duration::from_secs(2));
             let waited = worker_wait(&runtime);
-            assert!(waited < Duration::from_secs(1), "a task waited {waited:?} behind the read");
-            assert_eq!(gate.started(), 1, "a second Tab into the folder read it again");
+            assert!(
+                waited < Duration::from_secs(1),
+                "a task waited {waited:?} behind the read"
+            );
+            assert_eq!(
+                gate.started(),
+                1,
+                "a second Tab into the folder read it again"
+            );
             go.send(()).expect("the read waits");
             let finished = Some("\\\\nas\\share\\Documents\\".to_string());
             assert_eq!(runtime.block_on(first).expect("joined"), finished);
@@ -2165,7 +2184,9 @@ mod tests {
             let threads = crate::threads::Threads::new().expect("the threads");
             let reads = Arc::new(Reads::new(threads.quitting()));
             let (gate, go) = Gate::new();
-            let asked = threads.handle().spawn(tab(&reads, "\\\\nas\\share\\Do", &gate));
+            let asked = threads
+                .handle()
+                .spawn(tab(&reads, "\\\\nas\\share\\Do", &gate));
             std::thread::sleep(Duration::from_millis(100));
             let_go_after(&go, Duration::from_secs(3));
             let started = Instant::now();
@@ -2195,7 +2216,10 @@ mod tests {
             std::thread::sleep(Duration::from_millis(100));
             let_go_after(&go, Duration::from_secs(2));
             let waited = worker_wait(&runtime);
-            assert!(waited < Duration::from_secs(1), "a task waited {waited:?} behind the read");
+            assert!(
+                waited < Duration::from_secs(1),
+                "a task waited {waited:?} behind the read"
+            );
             assert_eq!(gate.started(), 1, "a return to the file read it again");
             go.send(()).expect("the read waits");
             assert_eq!(runtime.block_on(second).expect("joined"), look());
@@ -2237,7 +2261,11 @@ mod tests {
             previews.forget_files();
             go.send(()).expect("the read waits");
             assert_eq!(runtime.block_on(asked).expect("joined"), look());
-            assert_eq!(previews.kept("\\\\nas\\share\\notes.txt"), None, "the look was kept while hidden");
+            assert_eq!(
+                previews.kept("\\\\nas\\share\\notes.txt"),
+                None,
+                "the look was kept while hidden"
+            );
         }
     }
 

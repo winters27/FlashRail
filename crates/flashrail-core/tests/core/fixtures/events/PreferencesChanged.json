@@ -123,6 +123,11 @@
     "regex": false,
     "onlyIn": [],
     "roots": [],
+    "excludedFolders": [
+      "%USERPROFILE%\\Apple\\MobileSync",
+      "%APPDATA%\\Apple Computer\\MobileSync",
+      "%USERPROFILE%\\CrossDevice"
+    ],
     "index": true
   },
   "browsers": {
