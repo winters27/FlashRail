@@ -306,7 +306,10 @@ mod tests {
         };
         assert_eq!(
             seen(&words),
-            Some(Seen::Text(vec!["a       b".into(), "        c".into()]))
+            Some(Seen::Text(vec![
+                format!("a{}b", " ".repeat(7)),
+                format!("{}c", " ".repeat(8)),
+            ]))
         );
         let odd = Look {
             kind: "image",
