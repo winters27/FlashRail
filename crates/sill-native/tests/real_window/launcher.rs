@@ -270,6 +270,16 @@ fn scripted(query: &str) -> Vec<Row> {
     if query == "2+2" {
         return vec![scripted_row("answer:2+2", "4", "2+2", "Copy", &[])];
     }
+    if query == "sphinx" {
+        return ["Georgia", "Consolas"]
+            .into_iter()
+            .map(|face| {
+                let mut font = scripted_row(&format!("font:{face}"), face, "", "Font", &[]);
+                font.mode = "font".into();
+                font
+            })
+            .collect();
+    }
     if query == "clip" {
         let mut clipboard = scripted_row(
             "builtin:clipboard",
@@ -445,13 +455,12 @@ fn found_elsewhere() -> Vec<Row> {
             icon: None,
         })
     };
+    // A real file and folder, so each row asks the shell for its own icon as a found file's
+    // does; removed once the shots are taken.
+    let (report, folder) = shot_files();
     vec![
-        file(
-            "Quarterly report.pdf",
-            r"C:\Users\Sam\Documents\Quarterly report.pdf",
-            false,
-        ),
-        file("Reports", r"C:\Users\Sam\Documents\Reports", true),
+        file("Quarterly report.pdf", &report, false),
+        file("Reports", &folder, true),
         tab_row(
             "tab:firefox:7",
             "Weekly report - Team wiki",
@@ -562,9 +571,8 @@ impl Brain for Counting {
         }
         self.inner.search(query)
     }
-    // Nothing outside the index and no offers: a case's rows are its own, and the person's
-    // files and browser history stay unread.
-    // The shots' scripted queries get files, tabs, pages and offers as the core makes them.
+    // A case's rows are its own and the person's files and browser history stay unread; the
+    // shots' scripted queries get files, tabs, pages and offers as the core makes them.
     fn elsewhere(&self, query: String) -> Answer<Result<Vec<Row>, String>> {
         let rows = if self.scripted && query == ELSEWHERE {
             elsewhere_rows()
@@ -577,7 +585,10 @@ impl Brain for Counting {
     }
     fn offers(&self, typed: String) -> Answer<Vec<Row>> {
         let rows = if self.scripted && OFFERED.contains(&typed.as_str()) {
-            sill_core::launcher::elsewhere::offers(&typed, true, None)
+            // The default browser's own mark on the address and web rows, as the core gives it.
+            let browser = sill_core::browsers::default_browser()
+                .map(|path| path.to_string_lossy().into_owned());
+            sill_core::launcher::elsewhere::offers(&typed, true, browser.as_deref())
         } else {
             Vec::new()
         };
@@ -704,6 +715,31 @@ impl Brain for Counting {
     fn forwarded(&self, from_a_second_launch: bool, argv: Vec<String>) {
         self.inner.forwarded(from_a_second_launch, argv);
     }
+}
+
+/// Where the shots' found file and folder are made: in the build's own scratch folder.
+fn shot_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("shot-files")
+}
+
+/// The shots' found file and folder, made if they are not there yet: their paths.
+fn shot_files() -> (String, String) {
+    let dir = shot_dir();
+    let report = dir.join("Quarterly report.pdf");
+    let folder = dir.join("Reports");
+    let _ = std::fs::create_dir_all(&folder);
+    if !report.exists() {
+        let _ = std::fs::write(&report, b"%PDF-1.4\n");
+    }
+    (
+        report.to_string_lossy().into_owned(),
+        folder.to_string_lossy().into_owned(),
+    )
+}
+
+/// The shots' found file and folder removed.
+fn shot_files_removed() {
+    let _ = std::fs::remove_dir_all(shot_dir());
 }
 
 /// The query the scripted brain finds previewed files for, and those files: a text and a
@@ -2819,6 +2855,32 @@ async fn shots(test: &Case, cx: &mut AsyncApp, theme: &str) {
         pause(cx, 500).await;
         take(rect, name);
     }
+    // The file preview strip over the list: a text file, then a picture.
+    on_view(cx, |view, window, cx| view.set_query(PREVIEWED, window, cx));
+    until(cx, "the previewed files are drawn", |cx| {
+        rows(cx).0.len() == previewed_rows().len()
+    })
+    .await;
+    pause(cx, 600).await;
+    take(rect, "28-preview-text");
+    press(launcher(test), VK_DOWN.0);
+    until(cx, "the picture is selected", |cx| rows(cx).1 == 1).await;
+    pause(cx, 600).await;
+    take(rect, "29-preview-picture");
+    // A font's row with its sample, then the action panel's filter field with a letter typed.
+    on_view(cx, |view, window, cx| view.set_query("sphinx", window, cx));
+    until(cx, "the fonts are drawn", |cx| rows(cx).0.len() == 2).await;
+    pause(cx, 500).await;
+    take(rect, "30-font-rows");
+    on_view(cx, |view, window, cx| view.set_query("fire", window, cx));
+    until(cx, "the rows are drawn", |cx| rows(cx).0.len() == 4).await;
+    pause(cx, 300).await;
+    on_view(cx, |view, _, cx| view.toggle_panel(cx));
+    pause(cx, 300).await;
+    type_into(launcher(test), "o");
+    pause(cx, 500).await;
+    take(rect, "31-panel-filter");
+    on_view(cx, |view, _, cx| view.toggle_panel(cx));
     test.brain.gap.store(true, Ordering::SeqCst);
     on_view(cx, |view, window, cx| view.set_query("", window, cx));
     toggle(test, cx).await;
@@ -2835,6 +2897,7 @@ async fn shots(test: &Case, cx: &mut AsyncApp, theme: &str) {
     take(rect, "26-file-search-off");
     test.brain.gap.store(false, Ordering::SeqCst);
     on_view(cx, |view, window, cx| view.set_query("", window, cx));
+    shot_files_removed();
     test.shell
         .tray_menu((rect.0 + rect.2 / 2, rect.1 + rect.3 + 120));
     until(cx, "the menu is up", |_| tray_menu() != 0).await;
