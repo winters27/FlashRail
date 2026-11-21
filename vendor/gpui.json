@@ -10,7 +10,8 @@
     "H6",
     "H8",
     "H9",
-    "H10"
+    "H10",
+    "H11"
   ],
   "crates": [
     {
@@ -313,7 +314,8 @@
           "pristine": "b911a8e2568554588ddad12ee890a40eb992494826d12a28f2e55ea7e5f264cf"
         },
         "src/app/test_context.rs": {
-          "pristine": "c80518d26716c66724d4f91d2d6b2b7a539d757d07eef1469c27074f8fbcf228"
+          "pristine": "c80518d26716c66724d4f91d2d6b2b7a539d757d07eef1469c27074f8fbcf228",
+          "patched": "1894417c8c5a21004bd26d9bee3d35db210c0f3565419f1e96c4e9b5a419ecab"
         },
         "src/app/visual_test_context.rs": {
           "pristine": "726059d7f5f963210d97ab874f36a3fb273f0b8a05622389bbbc31a65cd64ea2"
@@ -466,7 +468,8 @@
           "pristine": "9094f074fdba411f68ba136a65dadfaa208a0f4cf889a95edf8670c6b6ee010c"
         },
         "src/platform/test/window.rs": {
-          "pristine": "0a9e1c0a0ce8885e64439bfda766a5c39fed5f2fffae3781e56104031ee4012e"
+          "pristine": "0a9e1c0a0ce8885e64439bfda766a5c39fed5f2fffae3781e56104031ee4012e",
+          "patched": "2913d00b2c82f8cd0f68f81122f23191801f113401b60fb093fbdf91e555676f"
         },
         "src/platform/threaded_dispatcher.rs": {
           "pristine": "aff57da6e74ddb0dbdb57f2c58b08236c1b78a4971e0c6d2f095f0746096f09c"
@@ -1440,6 +1443,46 @@
       "kind": "replace",
       "old": "const PLATFORM_WINDOW_CLASS_NAME: PCWSTR = w!(\"Zed::PlatformWindow\");\n",
       "new": "/// H10: the main thread's message loops step twice per message, once as the message is handed\n/// out of the queue and once when its handling ends. Between the end of one message's handling\n/// and the next message's handling the count moves by exactly 2; inside a retrieval (where hooks\n/// and messages sent to a window run) it is one less than at the handling of the message\n/// retrieved. The outer loop takes messages at even counts; the drain inside a long foreground\n/// task, which runs while a message is handled, takes them at odd ones.\nstatic MESSAGE_STEPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);\n\n/// H10: the `time` of the message last handed out (the tick it was queued at, from the same\n/// clock as `GetTickCount`).\nstatic MESSAGE_TIME: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);\n\nfn step_message() {\n    MESSAGE_STEPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);\n}\n\n/// H10: the main thread's message loops' steps so far (see `MESSAGE_STEPS`).\npub fn message_steps() -> u64 {\n    MESSAGE_STEPS.load(std::sync::atomic::Ordering::Relaxed)\n}\n\n/// H10: the `time` of the message the main thread's loops last handed out (see `MESSAGE_TIME`).\npub fn message_time() -> u32 {\n    MESSAGE_TIME.load(std::sync::atomic::Ordering::Relaxed)\n}\n\nconst PLATFORM_WINDOW_CLASS_NAME: PCWSTR = w!(\"Zed::PlatformWindow\");\n"
+    },
+    {
+      "id": "H11",
+      "crate": "gpui-pre",
+      "file": "src/platform/test/window.rs",
+      "kind": "replace",
+      "old": "    hover_status_change_callback: Option<Box<dyn FnMut(bool)>>,\n    resize_callback: Option<Box<dyn FnMut(Size<Pixels>, f32)>>,\n",
+      "new": "    hover_status_change_callback: Option<Box<dyn FnMut(bool)>>,\n    hovered: bool,\n    resize_callback: Option<Box<dyn FnMut(Size<Pixels>, f32)>>,\n"
+    },
+    {
+      "id": "H11",
+      "crate": "gpui-pre",
+      "file": "src/platform/test/window.rs",
+      "kind": "replace",
+      "old": "            hover_status_change_callback: None,\n            resize_callback: None,\n",
+      "new": "            hover_status_change_callback: None,\n            hovered: false,\n            resize_callback: None,\n"
+    },
+    {
+      "id": "H11",
+      "crate": "gpui-pre",
+      "file": "src/platform/test/window.rs",
+      "kind": "replace",
+      "old": "    /// Moves the window to the display with the given ID.\n",
+      "new": "    /// H11: the pointer came onto the window (`true`) or left it, as the platform's hover\n    /// status change says: `Window::is_window_hovered` follows it.\n    pub fn simulate_hover_status_change(&self, hovered: bool) {\n        let callback = {\n            let mut state = self.0.lock();\n            state.hovered = hovered;\n            state.hover_status_change_callback.take()\n        };\n        if let Some(mut callback) = callback {\n            callback(hovered);\n            self.0.lock().hover_status_change_callback = Some(callback);\n        }\n    }\n\n    /// Moves the window to the display with the given ID.\n"
+    },
+    {
+      "id": "H11",
+      "crate": "gpui-pre",
+      "file": "src/platform/test/window.rs",
+      "kind": "replace",
+      "old": "    fn is_hovered(&self) -> bool {\n        false\n    }\n",
+      "new": "    fn is_hovered(&self) -> bool {\n        self.0.lock().hovered\n    }\n"
+    },
+    {
+      "id": "H11",
+      "crate": "gpui-pre",
+      "file": "src/app/test_context.rs",
+      "kind": "replace",
+      "old": "    /// Simulates the user blurring the window.\n",
+      "new": "    /// H11: the pointer came onto the window (`true`) or left it, as the platform says it.\n    pub fn simulate_window_hover(&mut self, hovered: bool) {\n        self.test_window(self.window)\n            .simulate_hover_status_change(hovered);\n        self.background_executor.run_until_parked();\n    }\n\n    /// Simulates the user blurring the window.\n"
     }
   ]
 }

@@ -421,6 +421,12 @@ pub struct LauncherView {
     pointer_row: Option<usize>,
     pointer_on: Option<&'static str>,
     pointer_in_list: bool,
+    /// Whether the pointer has moved in the window since it was summoned, and whether this
+    /// frame takes it as over the window: moved since, and not gone off the window. On Windows
+    /// GPUI sends no exit event as the pointer leaves the window and keeps the last point
+    /// inside as where it is, and a summon finds the point of the last press before the hide.
+    pointer_moved: bool,
+    pointer_here: bool,
     under_pointer: Option<usize>,
     fills: std::collections::HashMap<usize, Hsla>,
     /// Each Sill menu entry's fill as drawn, in order, while the menu is drawn.
@@ -719,6 +725,8 @@ impl LauncherView {
             pointer_row: None,
             pointer_on: None,
             pointer_in_list: false,
+            pointer_moved: false,
+            pointer_here: false,
             under_pointer: None,
             fills: Default::default(),
             menu_fills: Vec::new(),
@@ -1331,6 +1339,10 @@ impl LauncherView {
         }
         self.pointer_row = None;
         self.pointer_on = None;
+        // Where GPUI last saw the pointer is where it pressed before the hide; nothing is under
+        // it until it moves again. `pointer_in_list` stays as GPUI's hover listener left it, or
+        // that listener would never say "over" again for a pointer it already counts as over.
+        self.pointer_moved = false;
         self.thumb_drag = None;
         self.track_held = None;
         // Nothing is said while it is away, and what it says when it is next up is said then.
@@ -1935,9 +1947,11 @@ impl LauncherView {
     /// The row under the pointer, from where the pointer is and the list's fixed geometry,
     /// whatever the last input was: a key leaves the row lit, as a stylesheet's `:hover` stays,
     /// and a keyboard scroll lights the row it brings under a still pointer. None while a
-    /// popover is open over the list (its scrim takes the pointer) or the list is not drawn.
+    /// popover is open over the list (its scrim takes the pointer) or the list is not drawn,
+    /// and while the pointer is off the window or has not moved since the summon.
     fn row_under_pointer(&self, window: &Window) -> Option<usize> {
-        if !self.pointer_in_list
+        if !self.pointer_here
+            || !self.pointer_in_list
             || self.menu.is_some()
             || self.panel.is_some()
             || self.not_drawn.is_some()
@@ -3222,7 +3236,7 @@ impl LauncherView {
                 colours.selected
             } else if self.under_pointer == Some(index) {
                 colours.hover
-            } else if self.pointer_row == Some(index) {
+            } else if self.pointer_here && self.pointer_row == Some(index) {
                 colours.tile
             } else {
                 colours.tile.opacity(0.0)
@@ -3739,6 +3753,7 @@ impl LauncherView {
             self.scroll_top = list::wheeled(&self.lines, self.scroll_top, 0.0, viewport);
             self.reveal();
         }
+        self.pointer_here = self.pointer_moved && window.is_window_hovered();
         self.under_pointer = self.row_under_pointer(window);
         self.fills.clear();
         self.menu_fills.clear();
@@ -3885,6 +3900,15 @@ impl LauncherView {
             // was pressed takes it.
             .capture_any_mouse_down(cx.listener(|view, _: &MouseDownEvent, _, cx| {
                 guard("a press in the launcher", || view.clear_not_drawn(cx))
+            }))
+            // The pointer moved in the window since the summon: what is under it counts again.
+            .on_mouse_move(cx.listener(|view, _: &gpui_kit::MouseMoveEvent, _, cx| {
+                guard("the pointer moving in the launcher", || {
+                    if !view.pointer_moved {
+                        view.pointer_moved = true;
+                        cx.notify();
+                    }
+                })
             }))
             // The theme's chroma wash, over the surface and under everything drawn on it.
             .children(wash.map(|wash| {
@@ -4039,7 +4063,7 @@ impl LauncherView {
     fn lit(&mut self, id: &'static str, held: bool, cx: &mut Context<Self>) -> (Hsla, Hsla) {
         let colours = self.colours;
         let now = cx.background_executor().now();
-        let on = held || self.pointer_on == Some(id);
+        let on = held || (self.pointer_here && self.pointer_on == Some(id));
         let fill = self.tweens.colour(
             &format!("fill:{id}"),
             colours.chip.opacity(if on { 1.0 } else { 0.0 }),

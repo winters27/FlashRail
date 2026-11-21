@@ -1,3 +1,4 @@
+// Modified for Sill: H11. Pristine and patched hashes are in vendor/gpui.json.
 use crate::{
     AnyWindowHandle, Bounds, DevicePixels, DispatchEventResult, DisplayId, GpuSpecs, HeadlessAtlas,
     Pixels, PlatformAtlas, PlatformDisplay, PlatformHeadlessRenderer, PlatformInput,
@@ -37,6 +38,7 @@ pub(crate) struct TestWindowState {
     visibility: WindowVisibility,
     visibility_callback: Option<Box<dyn FnMut(WindowVisibility)>>,
     hover_status_change_callback: Option<Box<dyn FnMut(bool)>>,
+    hovered: bool,
     resize_callback: Option<Box<dyn FnMut(Size<Pixels>, f32)>>,
     visual_viewport: Option<Bounds<Pixels>>,
     visual_viewport_callback: Option<Box<dyn FnMut()>>,
@@ -112,6 +114,7 @@ impl TestWindow {
             visibility: WindowVisibility::Visible,
             visibility_callback: None,
             hover_status_change_callback: None,
+            hovered: false,
             resize_callback: None,
             visual_viewport: None,
             visual_viewport_callback: None,
@@ -176,6 +179,20 @@ impl TestWindow {
         if let Some(mut callback) = callback {
             callback(visibility);
             self.0.lock().visibility_callback = Some(callback);
+        }
+    }
+
+    /// H11: the pointer came onto the window (`true`) or left it, as the platform's hover
+    /// status change says: `Window::is_window_hovered` follows it.
+    pub fn simulate_hover_status_change(&self, hovered: bool) {
+        let callback = {
+            let mut state = self.0.lock();
+            state.hovered = hovered;
+            state.hover_status_change_callback.take()
+        };
+        if let Some(mut callback) = callback {
+            callback(hovered);
+            self.0.lock().hover_status_change_callback = Some(callback);
         }
     }
 
@@ -438,7 +455,7 @@ impl PlatformWindow for TestWindow {
     }
 
     fn is_hovered(&self) -> bool {
-        false
+        self.0.lock().hovered
     }
 
     fn background_appearance(&self) -> WindowBackgroundAppearance {

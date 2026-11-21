@@ -1,0 +1,67 @@
+# H11: the test window can be told the pointer came onto it or left it, as the platform's hover status change does on Windows. Applied by scripts/vendor-gpui.mjs in the order H1, H2, H3, H4, H5, H6, H8, H9, H10, H11.
+
+@@@ crate=gpui-pre file=src/platform/test/window.rs
+<<<<<<< old
+    hover_status_change_callback: Option<Box<dyn FnMut(bool)>>,
+    resize_callback: Option<Box<dyn FnMut(Size<Pixels>, f32)>>,
+=======
+    hover_status_change_callback: Option<Box<dyn FnMut(bool)>>,
+    hovered: bool,
+    resize_callback: Option<Box<dyn FnMut(Size<Pixels>, f32)>>,
+>>>>>>> new
+
+@@@ crate=gpui-pre file=src/platform/test/window.rs
+<<<<<<< old
+            hover_status_change_callback: None,
+            resize_callback: None,
+=======
+            hover_status_change_callback: None,
+            hovered: false,
+            resize_callback: None,
+>>>>>>> new
+
+@@@ crate=gpui-pre file=src/platform/test/window.rs
+<<<<<<< old
+    /// Moves the window to the display with the given ID.
+=======
+    /// H11: the pointer came onto the window (`true`) or left it, as the platform's hover
+    /// status change says: `Window::is_window_hovered` follows it.
+    pub fn simulate_hover_status_change(&self, hovered: bool) {
+        let callback = {
+            let mut state = self.0.lock();
+            state.hovered = hovered;
+            state.hover_status_change_callback.take()
+        };
+        if let Some(mut callback) = callback {
+            callback(hovered);
+            self.0.lock().hover_status_change_callback = Some(callback);
+        }
+    }
+
+    /// Moves the window to the display with the given ID.
+>>>>>>> new
+
+@@@ crate=gpui-pre file=src/platform/test/window.rs
+<<<<<<< old
+    fn is_hovered(&self) -> bool {
+        false
+    }
+=======
+    fn is_hovered(&self) -> bool {
+        self.0.lock().hovered
+    }
+>>>>>>> new
+
+@@@ crate=gpui-pre file=src/app/test_context.rs
+<<<<<<< old
+    /// Simulates the user blurring the window.
+=======
+    /// H11: the pointer came onto the window (`true`) or left it, as the platform says it.
+    pub fn simulate_window_hover(&mut self, hovered: bool) {
+        self.test_window(self.window)
+            .simulate_hover_status_change(hovered);
+        self.background_executor.run_until_parked();
+    }
+
+    /// Simulates the user blurring the window.
+>>>>>>> new

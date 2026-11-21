@@ -6559,6 +6559,7 @@
         "motion::a_rows_fill_eases_as_the_selection_moves",
         "narrow::a_launcher_narrower_than_its_own_width_keeps_its_footer_and_popovers_inside_it",
         "not_drawn::a_view_enter_cannot_open_is_named_in_place_of_the_list_until_the_next_key",
+        "order::a_pointer_off_the_window_lights_nothing",
         "order::the_row_the_pointer_moved_over_is_kept_until_it_leaves_the_list",
         "order::the_row_under_the_pointer_eases_in_and_stays_lit_through_a_key",
         "order::the_selection_steps_down_the_screen",

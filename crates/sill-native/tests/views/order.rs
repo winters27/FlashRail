@@ -128,3 +128,89 @@ fn the_row_under_the_pointer_eases_in_and_stays_lit_through_a_key(cx: &mut TestA
         Some(2)
     );
 }
+
+/// The pointer gone off the window, with no move out of the row or the footer control (GPUI on
+/// Windows sends none and keeps the last point inside as where it is): the row eases out and
+/// the control lets go. Summoned again with the pointer where it pressed before the hide,
+/// nothing is lit until it moves.
+#[gpui::test]
+fn a_pointer_off_the_window_lights_nothing(cx: &mut TestAppContext) {
+    let mut launcher = ranked(cx);
+    let colours = sill_native::ui::theme::row_colours(sill_core::preferences::Theme::Frost, 1.0);
+    let hover = colours.hover.to_rgb();
+    launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
+    let second = launcher.cx.debug_bounds("row-1").expect("the second row");
+    launcher
+        .cx
+        .simulate_mouse_move(second.center(), None, Modifiers::none());
+    let lit = fill_after(&mut launcher, 1, 200);
+    assert!((lit.a - hover.a).abs() < 1e-3, "not lit under the pointer");
+    launcher.cx.simulate_window_hover(false);
+    let gone = fill_after(&mut launcher, 1, 200);
+    assert_eq!(
+        gone.a, 0.0,
+        "the row stayed {gone:?} with the pointer off the window"
+    );
+    assert_eq!(
+        launcher
+            .view
+            .read_with(launcher.cx, |view, _| view.under_pointer()),
+        None
+    );
+    // A footer control left by the window's bottom edge.
+    launcher.cx.simulate_window_hover(true);
+    // The Sill button, first on the footer's side.
+    let side = launcher
+        .cx
+        .debug_bounds("footer-side")
+        .expect("the footer's side");
+    launcher.cx.simulate_mouse_move(
+        side.origin + point(px(8.), side.size.height / 2.),
+        None,
+        Modifiers::none(),
+    );
+    let footer = |launcher: &mut Launcher| {
+        fill_after(launcher, 0, 200);
+        launcher
+            .view
+            .read_with(launcher.cx, |view, _| view.footer_fill("sill-menu"))
+            .expect("the Sill button is drawn")
+            .to_rgb()
+            .a
+    };
+    assert!(footer(&mut launcher) > 0.0, "the Sill button is not lit");
+    launcher.cx.simulate_window_hover(false);
+    assert_eq!(
+        footer(&mut launcher),
+        0.0,
+        "the Sill button stayed lit with the pointer off the window"
+    );
+    // Over the second row again, then put away and summoned with no move since.
+    launcher.cx.simulate_window_hover(true);
+    launcher
+        .cx
+        .simulate_mouse_move(second.center(), None, Modifiers::none());
+    assert!((fill_after(&mut launcher, 1, 200).a - hover.a).abs() < 1e-3);
+    let view = launcher.view.clone();
+    launcher.cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.put_away(window, cx);
+            view.summoned(window, cx);
+        })
+    });
+    launcher.cx.run_until_parked();
+    assert_eq!(
+        fill_after(&mut launcher, 1, 200).a,
+        0.0,
+        "a summon lit the row under where the pointer last was"
+    );
+    launcher.cx.simulate_mouse_move(
+        second.center() + point(px(1.), px(0.)),
+        None,
+        Modifiers::none(),
+    );
+    assert!(
+        (fill_after(&mut launcher, 1, 200).a - hover.a).abs() < 1e-3,
+        "a move after the summon did not light the row"
+    );
+}

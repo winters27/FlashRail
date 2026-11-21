@@ -1,3 +1,4 @@
+// Modified for Sill: H11. Pristine and patched hashes are in vendor/gpui.json.
 use crate::{
     Action, AnyView, AnyWindowHandle, App, AppCell, AppContext, AsyncApp, AvailableSpace,
     BackgroundExecutor, BorrowAppContext, Bounds, Capslock, ClipboardItem, DisplayId, DrawPhase,
@@ -1068,6 +1069,13 @@ impl VisualTestContext {
     pub fn simulate_event<E: InputEvent>(&mut self, event: E) {
         self.test_window(self.window)
             .simulate_input(event.to_platform_input());
+        self.background_executor.run_until_parked();
+    }
+
+    /// H11: the pointer came onto the window (`true`) or left it, as the platform says it.
+    pub fn simulate_window_hover(&mut self, hovered: bool) {
+        self.test_window(self.window)
+            .simulate_hover_status_change(hovered);
         self.background_executor.run_until_parked();
     }
 

@@ -70,6 +70,9 @@ pub fn open_over(cx: &mut TestAppContext, brain: Arc<FakeBrain>) -> Launcher<'_>
         sill_native::ui::intercept_keys(&view, |_| true, cx);
         view.update(cx, |view, cx| view.summoned(window, cx));
     });
+    // The pointer is over the window, as it is for somebody using it: GPUI's test window is
+    // never hovered unless told.
+    cx.simulate_window_hover(true);
     cx.run_until_parked();
     Launcher {
         view,
