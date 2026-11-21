@@ -187,6 +187,18 @@ fn runtime_workers_are_named_counted_and_stopped() {
         });
     assert_eq!(name.as_deref(), Some(WORKER_NAME));
     assert!(threads.workers() > 0, "the runtime's workers were not counted");
+    // Sized to the work, never to the machine's core count: every worker is a thread kept for
+    // the life of the process. Blocking work keeps no thread past its own pool's idle time.
+    let started = Instant::now() + Duration::from_secs(2);
+    while threads.workers() < flashrail_core::threads::RUNTIME_WORKERS && Instant::now() < started {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        threads.workers(),
+        flashrail_core::threads::RUNTIME_WORKERS,
+        "the runtime's workers, on a machine of {:?} cores",
+        std::thread::available_parallelism()
+    );
 
     let report = threads.stop_all(Instant::now() + Duration::from_secs(2));
     let deadline = Instant::now() + Duration::from_secs(2);

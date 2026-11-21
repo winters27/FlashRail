@@ -23,6 +23,11 @@ use std::time::{Duration, Instant};
 
 use tokio::runtime::{Handle, Runtime};
 
+/// The runtime's workers, whatever the machine's core count.
+pub const RUNTIME_WORKERS: usize = 4;
+/// The most threads blocking work runs on at once.
+pub const BLOCKING_THREADS: usize = 64;
+
 /// The name every runtime worker carries, so a thread list says whose it is.
 pub const WORKER_NAME: &str = "flashrail-core-worker";
 
@@ -141,16 +146,22 @@ pub struct Threads {
 }
 
 impl Threads {
-    /// Builds the runtime. Its workers park at once and cost nothing at rest.
+    /// Builds the runtime. Its workers park at once and cost no cycles at rest.
     ///
-    /// Multi-threaded with every driver and the default worker count, the
-    /// runtime the brain's tasks have always run on.
+    /// Multi-threaded with every driver, and sized to the work rather than the
+    /// machine: tokio's default is a worker per core (sixteen here), each a
+    /// thread with its stack for the life of the process, for a launcher whose
+    /// heaviest moment is one search and a few icon reads at once. Blocking
+    /// work has a pool of its own, capped below tokio's 512, whose threads end
+    /// ten seconds after their last job.
     pub fn new() -> std::io::Result<Threads> {
         let workers = Arc::new(AtomicUsize::new(0));
         let started = workers.clone();
         let stopped = workers.clone();
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
+            .worker_threads(RUNTIME_WORKERS)
+            .max_blocking_threads(BLOCKING_THREADS)
             .thread_name(WORKER_NAME)
             .on_thread_start(move || {
                 started.fetch_add(1, Ordering::SeqCst);
@@ -216,9 +227,8 @@ impl Threads {
         std::thread::Builder::new()
             .name(name.to_string())
             .spawn(move || {
-                let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    body(thread_stop)
-                }));
+                let ran =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| body(thread_stop)));
                 if ran.is_err() {
                     crate::say!("the {thread_name} thread panicked and has stopped");
                 }
@@ -321,16 +331,14 @@ where
     }
     let (send, answer) = std::sync::mpsc::channel();
     let thread_name = name.to_string();
-    std::thread::Builder::new()
-        .name(name.to_string())
-        .spawn(move || {
-            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(call)) {
-                Ok(result) => {
-                    let _ = send.send(result);
-                }
-                Err(_) => crate::say!("the {thread_name} call panicked"),
+    std::thread::Builder::new().name(name.to_string()).spawn(
+        move || match std::panic::catch_unwind(std::panic::AssertUnwindSafe(call)) {
+            Ok(result) => {
+                let _ = send.send(result);
             }
-        })?;
+            Err(_) => crate::say!("the {thread_name} call panicked"),
+        },
+    )?;
     Ok(Abandoned { answer })
 }
 
