@@ -50,7 +50,7 @@ fn a_view_enter_cannot_open_is_named_in_place_of_the_list_until_the_next_key(
     );
     assert_eq!(
         NOT_DRAWN_HINT,
-        "Quit this and start Sill (sill.exe) to use it."
+        "It comes to this launcher in a later update."
     );
     brain.set_opened(Ok(Opened {
         message: refused.clone(),

@@ -196,7 +196,7 @@ impl Action for ToggleFavourite {
      * way it went.
      */
     fn title(&self) -> &str {
-        "Toggle Favourite"
+        "Toggle Favorite"
     }
 
     fn icon(&self) -> &'static str {

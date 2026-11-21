@@ -78,7 +78,7 @@ pub fn settings_not_drawn() -> String {
 }
 
 /// The line under that headline.
-pub const NOT_DRAWN_HINT: &str = "Quit this and start Sill (sill.exe) to use it.";
+pub const NOT_DRAWN_HINT: &str = "It comes to this launcher in a later update.";
 
 fn target(row: &Row) -> ObjectRef {
     ObjectRef {

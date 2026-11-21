@@ -197,7 +197,9 @@ pub const MENU: &[MenuEntry] = &[
     },
     MenuEntry {
         item: MenuItem::ReloadIndex,
-        label: "Reload Index",
+        // What it does in the person's words: the apps are read again. v0.4.8 named the
+        // machinery, "Reload Index".
+        label: "Rescan Apps",
         keys: &[],
         after_a_line: true,
         danger: false,
@@ -259,7 +261,7 @@ pub fn settings_section(item: MenuItem) -> Option<Option<&'static str>> {
     }
 }
 
-/// The command the Reload Index entry launches.
+/// The command the Rescan Apps entry launches.
 pub const RELOAD: &str = "sill:reload";
 
 /// v0.4.8's Sill menu, whose drawings the entries use.
@@ -273,6 +275,25 @@ pub fn menu_drawings() -> Vec<&'static str> {
         .skip(1)
         .filter_map(|rest| rest.split('"').next())
         .collect()
+}
+
+/// A hint's sentences, each to start a line of its own, so no line ends on the first word of
+/// the sentence after it.
+pub fn sentences(hint: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = hint.trim();
+    while let Some(end) = rest
+        .match_indices(['.', '?', '!'])
+        .map(|(at, _)| at + 1)
+        .find(|&at| rest[at..].starts_with(' '))
+    {
+        out.push(rest[..end].to_string());
+        rest = rest[end..].trim_start();
+    }
+    if !rest.is_empty() {
+        out.push(rest.to_string());
+    }
+    out
 }
 
 /// What the list's trailing words say when it has no rows: while the first scan of what is
@@ -292,6 +313,33 @@ pub fn standing(query: &str, building: bool) -> (String, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A hint is cut after each sentence, never inside one: a dotted path or a number keeps its
+    /// point, and one sentence stays whole.
+    #[test]
+    fn a_hint_is_cut_into_its_sentences() {
+        assert_eq!(
+            sentences(&standing("", true).1),
+            [
+                "Sill is going through this machine for the first time.",
+                "It happens once, and results appear as they are found."
+            ]
+        );
+        assert_eq!(
+            sentences(
+                "Search is paused while Sill rereads your Start menu. Try again in a moment."
+            ),
+            [
+                "Search is paused while Sill rereads your Start menu.",
+                "Try again in a moment."
+            ]
+        );
+        assert_eq!(
+            sentences("Could not read C:\\a.b at 1.5 MB"),
+            ["Could not read C:\\a.b at 1.5 MB"]
+        );
+        assert_eq!(sentences(""), Vec::<String>::new());
+    }
 
     /// v0.4.8's `Footer.svelte.test.ts` cases for the pill, as words and presses.
     #[test]

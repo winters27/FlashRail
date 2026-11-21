@@ -2489,9 +2489,12 @@ fn keycap_face(light: bool) -> Option<Arc<gpui_kit::Image>> {
 pub fn keycap(text: impl Into<SharedString>, colours: RowColours) -> gpui_kit::Div {
     let text: SharedString = text.into();
     // A lone arrow is drawn from a symbol font whose glyph sits small and low at the cap's
-    // text size, so it is drawn larger, on a line the cap's own height.
-    let symbol =
-        text.chars().count() == 1 && text.chars().all(|c| ('\u{2190}'..='\u{23ff}').contains(&c));
+    // text size, so it is drawn larger, on a line the cap's own height; so is a lone mark of
+    // punctuation (the comma of `Ctrl ,`), which at the cap's size reads as an empty key.
+    let symbol = text.chars().count() == 1
+        && text
+            .chars()
+            .all(|c| ('\u{2190}'..='\u{23ff}').contains(&c) || c.is_ascii_punctuation());
     div()
         .flex_none()
         .min_w(px(CAP_WIDTH))
@@ -3359,7 +3362,13 @@ impl LauncherView {
                                         .text_size(px(META_SIZE))
                                         .line_height(px(EMPTY_HINT_LINE))
                                         .text_color(colours.meta)
-                                        .child(hint),
+                                        // Each sentence starts a line, so none ends on the
+                                        // first word of the next.
+                                        .children(
+                                            footer::sentences(&hint)
+                                                .into_iter()
+                                                .map(|sentence| div().child(sentence)),
+                                        ),
                                 ),
                         )
                     })

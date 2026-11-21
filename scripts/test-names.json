@@ -4264,6 +4264,7 @@
         "launcher::elsewhere::tests::the_offers_come_address_path_then_the_web_search_last",
         "launcher::enter::tests::a_summon_names_what_the_native_launcher_does_not_draw",
         "launcher::footer::tests::a_failed_search_says_so_and_why_in_a_sentence",
+        "launcher::footer::tests::a_hint_is_cut_into_its_sentences",
         "launcher::footer::tests::every_menu_entry_has_its_drawing",
         "launcher::footer::tests::still_reading_does_not_blame_the_word_typed",
         "launcher::footer::tests::the_footer_names_ctrl_k_unless_the_map_moved_the_actions_elsewhere",
