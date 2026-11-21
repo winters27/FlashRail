@@ -5,6 +5,7 @@ pub mod dialog;
 pub mod drain;
 pub mod driver;
 pub mod events;
+pub mod fold;
 pub mod glaze;
 pub mod guard;
 pub mod icons;
@@ -120,6 +121,7 @@ pub fn open_launcher(
         cx.new(|cx| {
             let mut view = LauncherView::new(colours, view_brain, view_send, window, cx);
             view.set_look(look, theme::typeface(look.font, loaded), cx);
+            view.set_size(launcher, cx);
             view
         })
     })

@@ -74,11 +74,21 @@ impl std::fmt::Display for NotNative {
 
 impl std::error::Error for NotNative {}
 
-/// The launcher's size in logical pixels.
+/// The launcher's size in logical pixels, open, and whether it is compact.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LauncherSize {
     pub width: f64,
     pub height: f64,
+    /// Compact mode (`appearance.windowMode`): the window is its bar alone while the field is
+    /// empty, and opens to `height` from the same top edge as the person types.
+    pub compact: Option<Compact>,
+}
+
+/// What a compact launcher's bar draws besides the field.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Compact {
+    /// The favorites as icons while the field is empty (`appearance.compactFavorites`).
+    pub favorites: bool,
 }
 
 /// How Flashrail's windows look: the backdrop, its tint and the theme, and what the native launcher

@@ -155,11 +155,14 @@ pub fn window_dpi(hwnd: isize) -> u32 {
 }
 
 /// Places the hidden window `hwnd` on `area` at `size`, reading the presenter's scale
-/// through `scale` each time it is needed. Answers where it went, or why not.
+/// through `scale` each time it is needed. With a `shown` height (logical; a compact
+/// launcher's bar) the window's client is that tall instead, its top edge where the window
+/// at `size` would have it. Answers where it went, or why not.
 pub fn place(
     hwnd: isize,
     area: Area,
     size: LauncherSize,
+    shown: Option<f64>,
     scale: &mut dyn FnMut() -> Option<f32>,
 ) -> Result<Rect, String> {
     let handle = HWND(hwnd as *mut core::ffi::c_void);
@@ -217,8 +220,13 @@ pub fn place(
         }
         // The rectangles again: the window's own DPI change moves and sizes it.
         let frame = self::frame(hwnd).ok_or("the window's rectangles could not be read")?;
-        let client = fitted(wanted, area, frame);
-        let goal = target(area, client, frame);
+        let mut client = fitted(wanted, area, frame);
+        let mut goal = target(area, client, frame);
+        if let Some(shown) = shown {
+            let tall = ((shown * f64::from(dpi) / 96.0).round() as i32).min(client.1);
+            goal = crate::launcher::fold::folded(goal, frame, tall);
+            client.1 = tall;
+        }
         // SAFETY: places a hidden window of this process.
         unsafe {
             SetWindowPos(
@@ -342,6 +350,7 @@ mod tests {
         let size = LauncherSize {
             width: 750.0,
             height: 475.0,
+            compact: None,
         };
         let wanted = physical(size, 144);
         assert_eq!(wanted, (1125, 713));
@@ -375,6 +384,7 @@ mod tests {
         let size = LauncherSize {
             width: 750.0,
             height: 475.0,
+            compact: None,
         };
         assert_eq!(physical(size, 96), (750, 475));
         assert_eq!(physical(size, 144), (1125, 713));

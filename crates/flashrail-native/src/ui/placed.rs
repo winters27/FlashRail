@@ -112,6 +112,7 @@ impl Element for Placed {
             width,
             height,
             f32::from(window.viewport_size().width),
+            f32::from(window.viewport_size().height),
         );
         let offset = point(px(left), px(top)) - bounds.origin;
         let child = &mut self.child;

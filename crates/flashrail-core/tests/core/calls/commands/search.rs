@@ -22,6 +22,42 @@ fn quiet(built: &Built, change: impl FnOnce(&mut flashrail_core::preferences::Pr
         .expect("saved");
 }
 
+/// The favorites a compact bar draws: the pinned ids the index holds, in the order pinned, an
+/// id the index no longer holds left out.
+#[test]
+fn favorites() {
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let core = built.core;
+    let app = |title: &str| -> flashrail_core::registry::CommandRecord {
+        serde_json::from_value(serde_json::json!({
+            "id": format!("apps:{title}"),
+            "extension": "apps",
+            "extensionTitle": "Applications",
+            "command": title,
+            "title": title,
+            "mode": "app",
+            "entrypoint": format!(r"C:\Programs\{title}.exe"),
+        }))
+        .expect("a command record")
+    };
+    quiet(&built, |prefs| {
+        prefs.sources.pinned = vec![
+            "apps:Notepad".into(),
+            "apps:Gone".into(),
+            "apps:Paint".into(),
+        ];
+    });
+    core.registry.update_index(|index| {
+        index.commands.push(app("Paint"));
+        index.commands.push(app("Notepad"));
+        index.commands.push(app("Calculator"));
+    });
+    let found = core.threads.handle().block_on(search::favorites(core));
+    let ids: Vec<&str> = found.iter().map(|one| one.id.as_str()).collect();
+    assert_eq!(ids, ["apps:Notepad", "apps:Paint"]);
+}
+
 /// No picture for an id that is no window, and none at all in private mode.
 #[test]
 fn window_preview() {

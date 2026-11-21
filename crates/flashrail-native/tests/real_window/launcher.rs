@@ -60,6 +60,7 @@ pub const CHILDREN: &[(&str, u32)] = &[
     ),
     ("a_thousand_dismissals_each_run_once", 0),
     ("twenty_summons_and_hides_come_back_to_where_they_began", 0),
+    ("a_compact_launcher_opens_downward_from_its_top_edge", 0),
     (
         "a_launch_forwarded_while_a_quit_waits_is_left_for_the_next_app",
         flashrail_supervisor::code::QUIT,
@@ -426,6 +427,8 @@ pub struct Counting {
     pub asker: Mutex<Option<flashrail_core::launcher::chip::Asker>>,
     /// Whether file search says it is off, from the next summon.
     pub gap: std::sync::atomic::AtomicBool,
+    /// The favorites a case names in place of the core's pinned ones.
+    pub favorites: Mutex<Option<Vec<Row>>>,
 }
 
 /// The query the scripted brain finds files, tabs and pages for.
@@ -717,6 +720,17 @@ impl Brain for Counting {
     fn forget_file_previews(&self) {
         self.inner.forget_file_previews();
     }
+    fn favorites(&self) -> Answer<Vec<Row>> {
+        let named = self
+            .favorites
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        match named {
+            Some(rows) => Box::pin(std::future::ready(rows)),
+            None => self.inner.favorites(),
+        }
+    }
     fn forwarded(&self, from_a_second_launch: bool, argv: Vec<String>) {
         self.inner.forwarded(from_a_second_launch, argv);
     }
@@ -936,6 +950,7 @@ pub fn child(case: &str) {
         took_focus: Mutex::new(Vec::new()),
         asker: Mutex::new(None),
         gap: std::sync::atomic::AtomicBool::new(false),
+        favorites: Mutex::new(None),
     });
     // The parent's window, which the parent put in front: the keyboard goes back to it at the end.
     let before = foreground();
@@ -1035,6 +1050,9 @@ pub fn child(case: &str) {
                 "a_thousand_dismissals_each_run_once" => a_thousand_dismissals(&test, cx).await,
                 "twenty_summons_and_hides_come_back_to_where_they_began" => {
                     twenty_summons_and_hides(&test, cx).await
+                }
+                "a_compact_launcher_opens_downward_from_its_top_edge" => {
+                    a_compact_launcher_opens_downward(&test, cx).await
                 }
                 "a_launch_forwarded_while_a_quit_waits_is_left_for_the_next_app" => {
                     forwarded_while_a_quit_waits(&test, cx).await
@@ -1371,7 +1389,7 @@ async fn a_screen_narrower_than_the_launcher_holds_it_whole(test: &Case, cx: &mu
         })
         .expect("the launcher's GPUI window");
     let mut scale = || window.update(cx, |_, window, _| window.scale_factor()).ok();
-    let placed = place::place(raw, narrow, size, &mut scale);
+    let placed = place::place(raw, narrow, size, None, &mut scale);
     let dpi = place::window_dpi(raw);
     assert!(placed.is_ok(), "placing on a 600-wide area: {placed:?}");
     let frame = place::frame(raw).expect("the launcher's rectangles");
@@ -1983,6 +2001,93 @@ async fn twenty_summons_and_hides(test: &Case, cx: &mut AsyncApp) {
     );
 }
 
+/// The launcher made compact: its appearance's size with the compact bar's favorites or not.
+fn compact_size(test: &Case, favorites: bool) -> flashrail_core::presenter::LauncherSize {
+    let (size, _) = test.brain.appearance();
+    flashrail_core::presenter::LauncherSize {
+        compact: Some(flashrail_core::presenter::Compact { favorites }),
+        ..size
+    }
+}
+
+/// The window's client height and its top edge, read every few milliseconds until it has held
+/// `end` for 100 ms: each reading as (top, height).
+async fn fold_readings(test: &Case, cx: &mut AsyncApp, end: i32) -> Vec<(i32, i32)> {
+    let started = Instant::now();
+    let mut seen = Vec::new();
+    let mut held_since: Option<Instant> = None;
+    loop {
+        let (_, top, _, _) = crate::shot::window_rect(launcher(test));
+        let height = client_size(launcher(test)).1;
+        seen.push((top, height));
+        if height == end {
+            let since = *held_since.get_or_insert_with(Instant::now);
+            if since.elapsed() > Duration::from_millis(100) {
+                return seen;
+            }
+        } else {
+            held_since = None;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the window never reached {end}: {seen:?}"
+        );
+        pause(cx, 4).await;
+    }
+}
+
+/// A compact launcher comes up as its bar; typing opens the results downward from a fixed top
+/// edge, eased (several heights between the bar's and the open window's, each a step one way)
+/// rather than jumping; emptying the field closes them up to the bar the same way.
+async fn a_compact_launcher_opens_downward(test: &Case, cx: &mut AsyncApp) {
+    use flashrail_core::launcher::{fold, place};
+    until(cx, "the window is made", |_| launcher(test) != 0).await;
+    let (open_size, _) = test.brain.appearance();
+    test.shell.resize_launcher(compact_size(test, false));
+    pause(cx, 100).await;
+    toggle(test, cx).await;
+    summoned(test, cx, 0).await;
+    assert_eq!(field(cx).0, "", "a fresh launcher has text in its field");
+    let dpi = place::window_dpi(launcher(test));
+    let open = place::physical(open_size, dpi).1;
+    let bar = fold::bar_at(dpi, open);
+    assert_eq!(client_size(launcher(test)).1, bar, "it came up as more than its bar");
+    let (_, top, _, _) = crate::shot::window_rect(launcher(test));
+    for (typed, end) in [(true, open), (false, bar)] {
+        if typed {
+            type_into(launcher(test), "fi");
+        } else {
+            press(launcher(test), VK_BACK.0);
+            press(launcher(test), VK_BACK.0);
+        }
+        let seen = fold_readings(test, cx, end).await;
+        println!("compact fold to {end}: {seen:?}");
+        assert!(
+            seen.iter().all(|(at, _)| *at == top),
+            "the top edge moved from {top}: {seen:?}"
+        );
+        let heights: Vec<i32> = seen.iter().map(|(_, height)| *height).collect();
+        assert!(
+            heights
+                .windows(2)
+                .all(|two| (two[1] - two[0]) * (end - heights[0]).signum() >= 0),
+            "the window turned back on its way to {end}: {heights:?}"
+        );
+        let between = heights
+            .iter()
+            .filter(|height| **height != bar && **height != open)
+            .collect::<std::collections::BTreeSet<_>>()
+            .len();
+        assert!(
+            between >= 2,
+            "the window jumped to {end}, {between} heights between: {heights:?}"
+        );
+    }
+    test.shell.resize_launcher(open_size);
+    toggle(test, cx).await;
+    put_away(test, cx, "hidden").await;
+}
+
 /// With `hotkey.selectQueryOnSummon` off, a summon leaves the query as it was, caret at its end.
 async fn a_summon_keeps_the_query_unselected_when_asked(test: &Case, cx: &mut AsyncApp) {
     toggle(test, cx).await;
@@ -2318,6 +2423,7 @@ async fn a_resize_draws_its_first_frame_at_the_new_size(test: &Case, cx: &mut As
     let bigger = flashrail_core::presenter::LauncherSize {
         width: size.width + 40.0,
         height: size.height + 60.0,
+        ..size
     };
     let want = physical(bigger, window_dpi(launcher(test)));
     test.shell.resize_launcher(bigger);
@@ -2979,6 +3085,46 @@ async fn shots(test: &Case, cx: &mut AsyncApp, theme: &str) {
     take(rect, "26-file-search-off");
     test.brain.gap.store(false, Ordering::SeqCst);
     on_view(cx, |view, window, cx| view.set_query("", window, cx));
+    // Compact: the bar alone, the results opened under it, and the bar with its favorites.
+    {
+        use flashrail_core::launcher::{fold, place};
+        let (open_size, _) = test.brain.appearance();
+        let dpi = place::window_dpi(launcher(test));
+        let open = place::physical(open_size, dpi).1;
+        let bar = fold::bar_at(dpi, open);
+        test.shell.resize_launcher(compact_size(test, false));
+        until(cx, "the launcher is its bar", |_| {
+            client_size(launcher(test)).1 == bar
+        })
+        .await;
+        pause(cx, 400).await;
+        take(crate::shot::window_rect(launcher(test)), "40-compact-empty");
+        on_view(cx, |view, window, cx| view.set_query("fire", window, cx));
+        until(cx, "the results are open", |cx| {
+            rows(cx).0.len() >= 4 && client_size(launcher(test)).1 == open
+        })
+        .await;
+        pause(cx, 400).await;
+        take(crate::shot::window_rect(launcher(test)), "41-compact-results");
+        *test.brain.favorites.lock().unwrap() = Some(scripted("fire"));
+        test.shell.resize_launcher(compact_size(test, true));
+        on_view(cx, |view, window, cx| view.set_query("", window, cx));
+        until(cx, "the bar is back with its favorites", |cx| {
+            client_size(launcher(test)).1 == bar
+                && cx.update(|cx| {
+                    current(cx).is_some_and(|view| !view.read(cx).favorites().is_empty())
+                })
+        })
+        .await;
+        pause(cx, 400).await;
+        take(crate::shot::window_rect(launcher(test)), "42-compact-favorites");
+        *test.brain.favorites.lock().unwrap() = None;
+        test.shell.resize_launcher(open_size);
+        until(cx, "the launcher is open again", |_| {
+            client_size(launcher(test)).1 == open
+        })
+        .await;
+    }
     shot_files_removed();
     test.shell
         .tray_menu((rect.0 + rect.2 / 2, rect.1 + rect.3 + 120));

@@ -536,6 +536,11 @@ pub fn launcher_size(appearance: &preferences::Appearance) -> presenter::Launche
     presenter::LauncherSize {
         width: f64::from(appearance.window_width.clamp(560, 1100)),
         height: appearance.window_height(),
+        compact: (appearance.window_mode == preferences::WindowMode::Compact).then_some(
+            presenter::Compact {
+                favorites: appearance.compact_favorites,
+            },
+        ),
     }
 }
 

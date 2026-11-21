@@ -176,10 +176,12 @@ fn the_row_count_resizes_the_launcher() {
             Call::ResizeLauncher(LauncherSize {
                 width: 750.0,
                 height: 475.0,
+                compact: None,
             }),
             Call::ResizeLauncher(LauncherSize {
                 width: 750.0,
                 height: 355.0,
+                compact: None,
             }),
         ]
     );

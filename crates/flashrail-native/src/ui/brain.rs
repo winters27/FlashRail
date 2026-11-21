@@ -146,6 +146,8 @@ pub trait Brain: Send + Sync + 'static {
     fn file_preview(&self, path: String) -> Answer<Result<Option<Seen>, String>>;
     /// Lets go of every look inside a file the brain holds.
     fn forget_file_previews(&self);
+    /// The favorites, in the order pinned, as rows: what a compact bar draws as icons.
+    fn favorites(&self) -> Answer<Vec<Row>>;
     /// A launch the supervisor forwarded, `argv` as it was started. One from
     /// a second launch that asked for nothing brings the launcher up. Returns
     /// once it has been handed on.
@@ -651,6 +653,18 @@ impl Brain for CoreBrain {
         flashrail_core::commands::search::forget_file_previews(self.0);
     }
 
+    fn favorites(&self) -> Answer<Vec<Row>> {
+        let core = self.0;
+        let work = core.run(flashrail_core::commands::search::favorites(core));
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .map(|found| found.iter().map(row).collect())
+                .unwrap_or_default()
+        })
+    }
+
     fn forwarded(&self, from_a_second_launch: bool, argv: Vec<String>) {
         if asks_for_memory(&argv) {
             // Off the UI thread: the readout walks the address space and each heap under its lock.
@@ -716,6 +730,7 @@ pub enum BrainCall {
     Switches(Vec<String>),
     FilePreview(String),
     ForgetFilePreviews,
+    Favorites,
     Forwarded(bool, Vec<String>),
 }
 
@@ -746,6 +761,7 @@ pub struct FakeBrain {
     /// While held, each completion waits here until it is let go.
     held: Mutex<Option<Vec<async_channel::Sender<()>>>>,
     previews: Mutex<std::collections::HashMap<String, Result<Option<Seen>, String>>>,
+    favorites: Mutex<Vec<Row>>,
 }
 
 impl Default for FakeBrain {
@@ -775,6 +791,7 @@ impl Default for FakeBrain {
             completion: Mutex::new(None),
             held: Mutex::new(None),
             previews: Mutex::new(std::collections::HashMap::new()),
+            favorites: Mutex::new(Vec::new()),
         }
     }
 }
@@ -798,6 +815,11 @@ impl FakeBrain {
     /// The appearance the next `appearance` answers from.
     pub fn set_appearance(&self, appearance: Appearance) {
         *self.appearance.lock().unwrap_or_else(|p| p.into_inner()) = appearance;
+    }
+
+    /// The favorites `favorites` answers from now on.
+    pub fn set_favorites(&self, rows: Vec<Row>) {
+        *self.favorites.lock().unwrap_or_else(|p| p.into_inner()) = rows;
     }
 
     /// The rows every search answers.
@@ -1195,6 +1217,16 @@ impl Brain for FakeBrain {
 
     fn forget_file_previews(&self) {
         self.record(BrainCall::ForgetFilePreviews);
+    }
+
+    fn favorites(&self) -> Answer<Vec<Row>> {
+        self.record(BrainCall::Favorites);
+        let favorites = self
+            .favorites
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        Box::pin(std::future::ready(favorites))
     }
 
     fn forwarded(&self, from_a_second_launch: bool, argv: Vec<String>) {

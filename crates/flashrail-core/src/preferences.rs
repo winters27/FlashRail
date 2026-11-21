@@ -296,6 +296,18 @@ pub enum SummonOn {
     Primary,
 }
 
+/// How the launcher's window opens, as Raycast's Settings > General > Appearance > Window Mode.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum WindowMode {
+    /// The search bar and the list under it, whatever the field holds. The default.
+    #[default]
+    Expanded,
+    /// The search bar alone while the field is empty; the list opens downward under it as the
+    /// person types, and closes again when the field empties or the launcher is put away.
+    Compact,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Appearance {
@@ -325,6 +337,12 @@ pub struct Appearance {
     /// Which screen it comes up on.
     #[serde(default, deserialize_with = "crate::json_store::forgiving")]
     pub summon_on: SummonOn,
+    /// Expanded or compact.
+    #[serde(default, deserialize_with = "crate::json_store::forgiving")]
+    pub window_mode: WindowMode,
+    /// In compact mode, the favorites as icons in the bar while the field is empty (Raycast's
+    /// "Show Favorites in Compact Mode"). Off by default.
+    pub compact_favorites: bool,
 }
 
 impl Default for Appearance {
@@ -339,6 +357,8 @@ impl Default for Appearance {
             visible_rows: 9,
             window_width: 750,
             summon_on: SummonOn::Cursor,
+            window_mode: WindowMode::Expanded,
+            compact_favorites: false,
         }
     }
 }
@@ -1570,6 +1590,35 @@ mod tests {
         assert_eq!(appearance.window_height(), 515.0);
         appearance.visible_rows = 6;
         assert_eq!(appearance.window_height(), 355.0);
+    }
+
+    /// The window mode and the compact bar's favorites are written as Raycast names them and
+    /// read back; a file with neither, or with a mode this build does not know, is expanded.
+    #[test]
+    fn the_window_mode_is_written_and_read_back() {
+        let mut prefs = Preferences::default();
+        assert_eq!(prefs.appearance.window_mode, WindowMode::Expanded);
+        assert!(!prefs.appearance.compact_favorites);
+        prefs.appearance.window_mode = WindowMode::Compact;
+        prefs.appearance.compact_favorites = true;
+        let json = serde_json::to_string(&prefs).expect("serialises");
+        assert!(json.contains("\"windowMode\":\"compact\""), "{json}");
+        assert!(json.contains("\"compactFavorites\":true"), "{json}");
+        let back: Preferences = serde_json::from_str(&json).expect("parses");
+        assert_eq!(back.appearance.window_mode, WindowMode::Compact);
+        assert!(back.appearance.compact_favorites);
+
+        let old: Preferences =
+            serde_json::from_str(r#"{"appearance":{"visibleRows":7}}"#).expect("parses");
+        assert_eq!(old.appearance.window_mode, WindowMode::Expanded);
+        let odd: Preferences =
+            serde_json::from_str(r#"{"appearance":{"windowMode":"floating","visibleRows":7}}"#)
+                .expect("parses");
+        assert_eq!(odd.appearance.window_mode, WindowMode::Expanded);
+        assert_eq!(
+            odd.appearance.visible_rows, 7,
+            "the rest of the section is kept"
+        );
     }
 
     /// Both clipboard bounds survive a write and a read.

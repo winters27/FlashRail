@@ -103,7 +103,9 @@
       "tintAlpha": 232,
       "visibleRows": 9,
       "windowWidth": 750,
-      "summonOn": "cursor"
+      "summonOn": "cursor",
+      "windowMode": "expanded",
+      "compactFavorites": false
     },
     "sources": {
       "shortcuts": true,

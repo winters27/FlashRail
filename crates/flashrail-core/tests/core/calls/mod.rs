@@ -77,8 +77,16 @@ fn apply_window_size() {
     assert_eq!(
         built.shell.calls(),
         vec![
-            Call::ResizeLauncher(LauncherSize { width: 1100.0, height }),
-            Call::ResizeLauncher(LauncherSize { width: 640.0, height }),
+            Call::ResizeLauncher(LauncherSize {
+                width: 1100.0,
+                height,
+                compact: None,
+            }),
+            Call::ResizeLauncher(LauncherSize {
+                width: 640.0,
+                height,
+                compact: None,
+            }),
         ]
     );
 }

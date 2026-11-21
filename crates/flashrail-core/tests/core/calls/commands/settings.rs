@@ -70,6 +70,50 @@ fn set_preferences() {
     assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(5)), Ok(5), "every window is told");
 }
 
+/// The window mode and the compact bar's favorites each reach the launcher's size alone: a save
+/// that switches to compact resizes it as compact, one that then shows the favorites resizes it
+/// with them, and one that changes neither does not resize it.
+#[test]
+fn the_window_mode_resizes_the_launcher() {
+    use flashrail_core::preferences::WindowMode;
+    use flashrail_core::presenter::Compact;
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let core = built.core;
+    let save = |next: Preferences| {
+        core.threads
+            .handle()
+            .block_on(flashrail_core::commands::settings::set_preferences(core, next))
+            .expect("the save runs");
+    };
+    let sizes = |built: &Built| {
+        built
+            .shell
+            .calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                Call::ResizeLauncher(size) => Some(size.compact),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut next = quiet(&built);
+    save(next.clone());
+    let before = sizes(&built).len();
+    next.appearance.window_mode = WindowMode::Compact;
+    save(next.clone());
+    next.appearance.compact_favorites = true;
+    save(next.clone());
+    save(next.clone());
+    assert_eq!(
+        sizes(&built)[before..],
+        [
+            Some(Compact { favorites: false }),
+            Some(Compact { favorites: true })
+        ]
+    );
+}
+
 /// The native launcher draws its palette, its glass and its face from the look: a theme with
 /// the same tint, either strength or the face changing alone restyles; a save that changes
 /// none of them does not.

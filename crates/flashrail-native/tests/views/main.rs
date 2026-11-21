@@ -8,6 +8,7 @@
 
 mod announce;
 mod chip;
+mod compact;
 mod elsewhere;
 mod footer;
 mod hint;

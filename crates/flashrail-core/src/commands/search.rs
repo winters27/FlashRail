@@ -33,6 +33,19 @@ fn said_about(offer: &crate::ai::chat::Offer) -> String {
 /// another thing to search through, and the search field is right there.
 const RECENT_ROWS: usize = 5;
 
+/// The favorites, in the order they were pinned: each pinned id the index holds now, as a
+/// result. What a compact launcher's bar draws as icons; read once a summon, and only when
+/// the bar shows them.
+pub async fn favorites(core: &'static crate::core::Core) -> Vec<registry::SearchResult> {
+    let pinned = core.prefs.inner.lock().await.sources.pinned.clone();
+    let index = core.registry.index();
+    pinned
+        .iter()
+        .filter_map(|id| index.everything().find(|record| record.id == *id).cloned())
+        .map(registry::SearchResult::from_record)
+        .collect()
+}
+
 /// The root list, or what matches a query.
 pub async fn search_commands(
     core: &'static crate::core::Core,

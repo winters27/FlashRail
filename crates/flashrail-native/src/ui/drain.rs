@@ -28,6 +28,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::shell::{is_visible, Command, NativeShell, Receiver, Sender};
 use crate::ui::brain::Brain;
 use crate::ui::driver::{Driver, Input, Ops};
+use crate::ui::fold;
 use crate::ui::guard::guard;
 use crate::ui::launcher::LauncherView;
 use crate::ui::{theme, tray_menu};
@@ -66,6 +67,8 @@ pub struct Presenter {
     failure: Option<String>,
     /// Set by a quit: whether Flashrail asked to be started again.
     pub restart: Arc<std::sync::atomic::AtomicBool>,
+    /// A compact launcher's fold, open or closed, and the task that eases it.
+    folding: fold::Shared,
 }
 
 impl Presenter {
@@ -94,6 +97,7 @@ impl Presenter {
             recreated: None,
             failure: None,
             restart: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            folding: fold::at_rest(),
         }
     }
 
@@ -269,6 +273,7 @@ fn apply(driver: &mut Driver, presenter: &mut Presenter, command: Command, cx: &
         }
         Command::Resize(size) => {
             presenter.size = size;
+            with_view(presenter, cx, |view, _, cx| view.set_size(size, cx));
             if presenter.hwnd != 0 && is_visible(presenter.hwnd) {
                 let area = flashrail_core::placement::own_area(presenter.hwnd);
                 if let Some(area) = area {
@@ -294,6 +299,19 @@ fn apply(driver: &mut Driver, presenter: &mut Presenter, command: Command, cx: &
             with_view(presenter, cx, |view, window, cx| {
                 view.trim(level, window, cx)
             });
+        }
+        Command::Fold(open) => {
+            if presenter.size.compact.is_some() {
+                let reduced = presenter.brain.system_settings().reduce_motion;
+                fold::toward(
+                    &presenter.folding,
+                    presenter.hwnd,
+                    presenter.size,
+                    open,
+                    reduced,
+                    cx,
+                );
+            }
         }
         Command::Dialog(request, answer) => {
             crate::ui::dialog::ask(presenter.core, presenter.hwnd, request, answer)
@@ -348,13 +366,27 @@ fn with_view<R>(
 }
 
 /// Places the launcher on `area` at its size, through the brain's placement,
-/// reporting a placement that failed.
+/// reporting a placement that failed. A compact launcher whose field is empty is placed as its
+/// bar, its top edge where the open window's goes, and its view told the open window's height.
 fn place_on(presenter: &Presenter, area: flashrail_core::placement::Area, cx: &mut AsyncApp) {
+    let compact = presenter.size.compact.is_some();
+    let bar = compact && with_view(presenter, cx, |view, _, cx| view.bar_only(cx)).unwrap_or(false);
     let window = presenter.window;
     let mut scale = || window.and_then(|w| w.update(cx, |_, window, _| window.scale_factor()).ok());
-    match place::place(presenter.hwnd, area, presenter.size, &mut scale) {
+    let shown = bar.then_some(flashrail_core::launcher::fold::BAR);
+    match place::place(presenter.hwnd, area, presenter.size, shown, &mut scale) {
         Ok(_) => presenter.brain.placement(None),
         Err(why) => presenter.brain.placement(Some(&why)),
+    }
+    if let Some(frame) = place::frame(presenter.hwnd) {
+        fold::placed(&presenter.folding, frame.client.1);
+    }
+    if compact {
+        if let Some((open, _)) = fold::heights(presenter.hwnd, presenter.size) {
+            with_view(presenter, cx, |view, window, cx| {
+                view.set_open_height(open as f32 / window.scale_factor(), cx)
+            });
+        }
     }
 }
 

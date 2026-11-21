@@ -133,6 +133,8 @@ pub async fn set_preferences(
 
     if previous.appearance.visible_rows != prefs.appearance.visible_rows
         || previous.appearance.window_width != prefs.appearance.window_width
+        || previous.appearance.window_mode != prefs.appearance.window_mode
+        || previous.appearance.compact_favorites != prefs.appearance.compact_favorites
     {
         apply_window_size(core, &prefs.appearance);
     }

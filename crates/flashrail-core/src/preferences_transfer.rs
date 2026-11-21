@@ -1171,6 +1171,8 @@ mod tests {
 
         prefs.general.open_at_login = true;
         prefs.appearance.visible_rows = 12;
+        prefs.appearance.window_mode = crate::preferences::WindowMode::Compact;
+        prefs.appearance.compact_favorites = true;
         prefs.snippets.expand_keywords = !prefs.snippets.expand_keywords;
         prefs.clipboard.retain_days = 99;
         prefs.emoji.primary = crate::emoji::Primary::Copy;
@@ -1412,6 +1414,12 @@ mod tests {
             "an export restored over the same credentials should be the settings it \
              was taken from"
         );
+        // Compact mode and its favorites travel with the window's other appearance.
+        assert_eq!(
+            back.appearance.window_mode,
+            crate::preferences::WindowMode::Compact
+        );
+        assert!(back.appearance.compact_favorites);
 
         assert!(summary.sections.contains(&"appearance".to_string()));
     }

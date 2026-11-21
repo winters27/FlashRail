@@ -407,6 +407,16 @@ pub struct LauncherView {
     pill_drawn: bool,
     /// Windows asks for less motion: the popovers appear and go at once.
     reduce_motion: bool,
+    /// Compact mode, when the preference asks for it: the bar alone while the field is empty.
+    compact: Option<flashrail_core::presenter::Compact>,
+    /// The open window's height in logical pixels, which a compact launcher lays its frame out
+    /// at while its window opens and closes, so nothing in it moves as the window's foot does.
+    open_height: f32,
+    /// Whether the last fold asked of the drain was open.
+    fold_open: bool,
+    /// The favorites a compact bar draws as icons while the field is empty, as the brain last
+    /// named them.
+    favorites: Vec<Row>,
     /// The Flashrail menu's and the action panel's transitions.
     menu_pop: Pop<usize>,
     panel_pop: Pop<Panel>,
@@ -737,6 +747,10 @@ impl LauncherView {
             update,
             pill_drawn: false,
             reduce_motion,
+            compact: None,
+            open_height: 0.0,
+            fold_open: true,
+            favorites: Vec::new(),
             menu_pop: Pop::default(),
             panel_pop: Pop::default(),
             menu_last: None,
@@ -1323,6 +1337,10 @@ impl LauncherView {
         self.not_drawn = None;
         self.read_history(cx);
         self.ask_file_search_gap(cx);
+        // A favorite pinned or unpinned since the last summon is in the bar at this one.
+        if self.compact.is_some_and(|compact| compact.favorites) {
+            self.read_favorites(cx);
+        }
         // Keys the preferences could not give at the start are asked for again.
         if self.keys.navigation.is_empty() {
             self.read_keys(cx);
@@ -2006,6 +2024,71 @@ impl LauncherView {
         )
     }
 
+    /// The launcher's size and mode, from now on: compact or not, and whether its bar draws the
+    /// favorites, which are asked for when it now does.
+    pub fn set_size(
+        &mut self,
+        size: flashrail_core::presenter::LauncherSize,
+        cx: &mut Context<Self>,
+    ) {
+        let favorites_before = self.compact.is_some_and(|compact| compact.favorites);
+        self.compact = size.compact;
+        self.open_height = size.height as f32;
+        self.fold_open = !self.bar_only(cx);
+        if self.compact.is_some_and(|compact| compact.favorites) {
+            if !favorites_before {
+                self.read_favorites(cx);
+            }
+        } else {
+            self.favorites.clear();
+        }
+        cx.notify();
+    }
+
+    /// The open window's height, in logical pixels, as the screen it is placed on lets it be.
+    pub fn set_open_height(&mut self, height: f32, cx: &mut Context<Self>) {
+        if self.open_height != height {
+            self.open_height = height;
+            cx.notify();
+        }
+    }
+
+    /// Whether the launcher shows its bar alone: compact, with nothing in the field.
+    pub fn bar_only(&self, cx: &gpui_kit::App) -> bool {
+        self.compact.is_some() && flashrail_core::launcher::fold::bar_only(&self.query(cx))
+    }
+
+    /// The favorites the compact bar draws, and which is which.
+    pub fn favorites(&self) -> &[Row] {
+        &self.favorites
+    }
+
+    /// Asks the brain for the favorites the bar draws.
+    fn read_favorites(&mut self, cx: &mut Context<Self>) {
+        let answer = self.brain.favorites();
+        cx.spawn(async move |view, cx| {
+            polled("the favorites", async move {
+                let favorites = answer.await;
+                let _ = view.update(cx, |view, cx| {
+                    if view.compact.is_some_and(|compact| compact.favorites) {
+                        view.favorites = favorites;
+                        cx.notify();
+                    }
+                });
+            })
+            .await
+        })
+        .detach();
+    }
+
+    /// The favorite at `index` pressed in the bar: opened as Enter opens a row.
+    pub fn open_favorite(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(row) = self.favorites.get(index).cloned() else {
+            return;
+        };
+        self.open_row(row, cx);
+    }
+
     /// The look the window is drawn in and the face its words take, from now on.
     pub fn set_look(
         &mut self,
@@ -2223,6 +2306,23 @@ impl LauncherView {
         if query.is_empty() {
             self.walked = None;
         }
+        if self.compact.is_some() {
+            // The results open under the bar as the person types and close up to it when the
+            // field empties; the bar alone has nothing to search for.
+            let open = !flashrail_core::launcher::fold::bar_only(&query);
+            if open != self.fold_open {
+                self.fold_open = open;
+                self.send.send(Command::Fold(open));
+            }
+            if !open {
+                self.answering = None;
+                self.menu = None;
+                self.panel = None;
+                self.hint = None;
+                self.show(Vec::new(), query, cx);
+                return;
+            }
+        }
         let answer = self.brain.search(query.clone());
         cx.spawn(async move |view, cx| {
             polled("the search's answer", async move {
@@ -2428,13 +2528,29 @@ impl LauncherView {
                 Press::Apply => cx.notify(),
             }
         }
-        if flashrail_core::launcher::rows::enter(row)
+        let row = row.clone();
+        self.opened(row, applies, cx);
+    }
+
+    /// `row` opened, as Enter opens the selected row: a favorite pressed in the compact bar
+    /// is opened the same way, with nothing in the field.
+    fn open_row(&mut self, row: Row, cx: &mut Context<Self>) {
+        if footer::open_word(Some(&row)).is_none() {
+            return;
+        }
+        self.opened(row, false, cx);
+    }
+
+    /// Asks the brain to open `row`, and follows what it answers; `applies` when the row is the
+    /// extensions' updates and the press started their batch.
+    fn opened(&mut self, row: Row, applies: bool, cx: &mut Context<Self>) {
+        if flashrail_core::launcher::rows::enter(&row)
             == flashrail_core::launcher::rows::Enter::Launch
         {
             self.status = footer::opening(&row.title);
             cx.notify();
         }
-        let answer = self.brain.open(row.clone(), self.showing.clone());
+        let answer = self.brain.open(row, self.showing.clone());
         cx.spawn(async move |view, cx| {
             polled("what Enter opened", async move {
                 let opened = match answer.await {
@@ -3138,6 +3254,15 @@ pub fn keycap_on(
         )
 }
 
+/// An icon's box: a tile's size and corners, its picture clipped to them.
+fn icon_box() -> gpui_kit::Div {
+    div()
+        .size(px(TILE))
+        .flex_none()
+        .rounded(px(TILE_RADIUS))
+        .overflow_hidden()
+}
+
 /// A lettered tile.
 fn lettered(letter: &str, colours: RowColours) -> gpui_kit::Div {
     div()
@@ -3232,16 +3357,20 @@ fn switch(
 impl LauncherView {
     /// The icon slot of the row at `index`, asking for a file's icon the first time it is drawn.
     fn icon_slot(&mut self, index: usize, cx: &mut Context<Self>) -> gpui_kit::Div {
-        let colours = self.colours;
         // Moved down off the row's middle onto the title's cap middle, which sits below it.
-        let slot = div()
-            .size(px(TILE))
-            .flex_none()
-            .relative()
-            .top(px(TILE_DROP))
-            .rounded(px(TILE_RADIUS))
-            .overflow_hidden();
-        match self.rows[index].icon.clone() {
+        let slot = icon_box().relative().top(px(TILE_DROP));
+        self.icon_face(self.rows[index].icon.clone(), slot, cx)
+    }
+
+    /// `icon` drawn in `slot`, asking for a file's icon the first time it is drawn.
+    fn icon_face(
+        &mut self,
+        icon: Icon,
+        slot: gpui_kit::Div,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::Div {
+        let colours = self.colours;
+        match icon {
             Icon::Emoji(text) | Icon::Glyph(text) => slot.child(character(&text, colours)),
             Icon::Swatch { r, g, b, a } => {
                 let mut fill: Hsla =
@@ -3871,7 +4000,74 @@ pub fn list_height(height: f32) -> f32 {
     (height - SEARCH_HEIGHT - 1.0 - CHIN_HEIGHT).max(0.0)
 }
 
+/// A favorite in the compact bar: its icon, drawn a step smaller and quieter than a row's so
+/// the field stays the bar's content, the icon's corners, and the box it is pressed in, one
+/// box after another (a pitch of 28, and with the row's gap 16 before the AI chip).
+pub const FAVORITE_ICON: f32 = 20.0;
+pub const FAVORITE_RADIUS: f32 = 5.0;
+pub const FAVORITE_BOX: f32 = 28.0;
+
 impl LauncherView {
+    /// The height the frame is laid out at: the window's, or, while a compact launcher's
+    /// results show, its open height, so nothing in the frame moves as the window's foot opens
+    /// and closes under it.
+    pub fn frame_height(&self, window: &Window, cx: &gpui_kit::App) -> f32 {
+        let drawn = f32::from(window.viewport_size().height);
+        if self.compact.is_some() && !self.bar_only(cx) && self.open_height > 0.0 {
+            self.open_height
+        } else {
+            drawn
+        }
+    }
+
+    /// The compact bar's favorites, each its icon in a box that opens it when pressed.
+    fn favorite_icons(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        (0..self.favorites.len())
+            .map(|at| {
+                let icon = self.favorites[at].icon.clone();
+                let title = self.favorites[at].title.clone();
+                let slot = div()
+                    .size(px(FAVORITE_ICON))
+                    .flex_none()
+                    .rounded(px(FAVORITE_RADIUS))
+                    .overflow_hidden();
+                // A letter stands in for a missing icon: a face with no rim, its letter in the
+                // prompt's ink, so it does not read as a key to press.
+                let face = match icon {
+                    Icon::Letter(letter) => slot.child(
+                        div()
+                            .size_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(FAVORITE_RADIUS))
+                            .bg(self.colours.tile)
+                            .text_size(px(META_SIZE))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(self.colours.meta)
+                            .child(letter),
+                    ),
+                    icon => self.icon_face(icon, slot, cx),
+                };
+                div()
+                    .id(("favorite", at))
+                    .debug_selector(move || format!("favorite-{at}"))
+                    .role(Role::Button)
+                    .aria_label(title)
+                    .size(px(FAVORITE_BOX))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
+                        guard("a favorite pressed", || view.open_favorite(at, cx))
+                    }))
+                    .child(face)
+                    .into_any_element()
+            })
+            .collect()
+    }
     /// The launcher's frame: the search row, the line under it, and the list or its empty state.
     fn draw(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui_kit::Div {
         self.tweens.begin();
@@ -3921,7 +4117,9 @@ impl LauncherView {
         {
             list::stacked(&mut self.lines, stacked);
         }
-        let viewport = list_height(f32::from(window.viewport_size().height));
+        let bar = self.bar_only(cx);
+        let frame_height = self.frame_height(window, cx);
+        let viewport = list_height(frame_height);
         if viewport != self.viewport {
             self.viewport = viewport;
             self.scroll_top = list::wheeled(&self.lines, self.scroll_top, 0.0, viewport);
@@ -4018,13 +4216,18 @@ impl LauncherView {
         }
         self.menu_last = menu_drawn.as_ref().map(|drawn| drawn.shown);
         self.panel_last = panel_drawn.as_ref().map(|drawn| drawn.shown);
-        let height = f32::from(window.viewport_size().height);
+        let height = frame_height;
         let across = popover_width(f32::from(window.viewport_size().width));
         let menu = menu_drawn.map(|drawn| self.menu_element(drawn.state, drawn.shown, across, cx));
         let action_panel = panel_drawn
             .map(|drawn| self.panel_element(height, across, drawn.state, drawn.shown, cx));
         let tooltip = self.tooltip(window, cx);
         let asker = self.ai_chip(window, cx);
+        let favorites = if bar && self.compact.is_some_and(|compact| compact.favorites) {
+            self.favorite_icons(cx)
+        } else {
+            Vec::new()
+        };
         // While the scrollbar's thumb or track is held, every move and the release anywhere in
         // the window are its.
         let holding = (self.thumb_drag.is_some() || self.track_held.is_some()).then(|| {
@@ -4092,7 +4295,8 @@ impl LauncherView {
         let wash = self.wash(window, cx);
         let face = self.face.clone();
         let root = div()
-            .size_full()
+            .w_full()
+            .h(px(frame_height))
             .relative()
             .flex()
             .flex_col()
@@ -4145,90 +4349,99 @@ impl LauncherView {
                             .child(style_probe("field", &self.styles))
                             .child(Input::new(&self.field)),
                     )
+                    .when(!favorites.is_empty(), |this| {
+                        this.child(div().flex_none().flex().items_center().children(favorites))
+                    })
                     .children(asker),
             )
-            .child(div().h(px(1.)).w_full().flex_none().bg(colours.hairline))
-            .child(
-                div()
-                    .id("results")
-                    .role(Role::ListBox)
-                    .aria_label("Results")
-                    .flex_1()
-                    .min_h_0()
-                    .relative()
-                    .overflow_hidden()
-                    .on_scroll(cx.listener(|view, event: &ScrollEvent, _, cx| {
-                        guard("the list's wheel", || view.wheeled(event, cx))
-                    }))
-                    // Whether the pointer is over the list, kept through keys (GPUI's own hover
-                    // turns off at any key); leaving it forgets the row the pointer last moved
-                    // over.
-                    .hover_listener_mode(gpui_kit::HoverListenerMode::InputModalityIndependent)
-                    .on_hover(cx.listener(|view, over: &bool, _, cx| {
-                        guard("the pointer over the list", || {
-                            view.pointer_in_list = *over;
-                            if !*over {
-                                view.pointer_row = None;
-                            }
-                            cx.notify();
+            // The bar alone ends at the window's inner edge, drawn below; the list and the
+            // footer come with the results.
+            .when(!bar, |this| {
+                this.child(div().h(px(1.)).w_full().flex_none().bg(colours.hairline))
+            })
+            .when(!bar, |this| {
+                this.child(
+                    div()
+                        .id("results")
+                        .role(Role::ListBox)
+                        .aria_label("Results")
+                        .flex_1()
+                        .min_h_0()
+                        .relative()
+                        .overflow_hidden()
+                        .on_scroll(cx.listener(|view, event: &ScrollEvent, _, cx| {
+                            guard("the list's wheel", || view.wheeled(event, cx))
+                        }))
+                        // Whether the pointer is over the list, kept through keys (GPUI's own hover
+                        // turns off at any key); leaving it forgets the row the pointer last moved
+                        // over.
+                        .hover_listener_mode(gpui_kit::HoverListenerMode::InputModalityIndependent)
+                        .on_hover(cx.listener(|view, over: &bool, _, cx| {
+                            guard("the pointer over the list", || {
+                                view.pointer_in_list = *over;
+                                if !*over {
+                                    view.pointer_row = None;
+                                }
+                                cx.notify();
+                            })
+                        }))
+                        .when_some(pane, |this, (named, headline, hint)| {
+                            this.child(
+                                div()
+                                    .debug_selector(|| named.to_string())
+                                    .size_full()
+                                    .flex()
+                                    .flex_col()
+                                    .items_center()
+                                    .justify_center()
+                                    .gap(px(EMPTY_GAP))
+                                    .min_h(px(EMPTY_MIN_HEIGHT))
+                                    .py(px(EMPTY_PADDING_Y))
+                                    .px(px(EMPTY_PADDING_X))
+                                    .child(
+                                        img(empty_mark)
+                                            .debug_selector(|| "empty-mark".to_string())
+                                            .size(px(EMPTY_MARK))
+                                            .mb(px(EMPTY_MARK_ROOM))
+                                            .opacity(empty_mark_opacity(colours.light)),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(EMPTY_GLYPH_GAP))
+                                            .children(warning.map(|glyph| {
+                                                img(glyph).size(px(EMPTY_HEADLINE_SIZE)).flex_none()
+                                            }))
+                                            .child(
+                                                div()
+                                                    .text_size(px(EMPTY_HEADLINE_SIZE))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(colours.tile_text)
+                                                    .child(headline),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .max_w(px(EMPTY_HINT_WIDTH))
+                                            .text_center()
+                                            .text_size(px(META_SIZE))
+                                            .line_height(px(EMPTY_HINT_LINE))
+                                            .text_color(colours.meta)
+                                            // Each sentence starts a line, so none ends on the
+                                            // first word of the next.
+                                            .children(
+                                                footer::sentences(&hint)
+                                                    .into_iter()
+                                                    .map(|sentence| div().child(sentence)),
+                                            ),
+                                    ),
+                            )
                         })
-                    }))
-                    .when_some(pane, |this, (named, headline, hint)| {
-                        this.child(
-                            div()
-                                .debug_selector(|| named.to_string())
-                                .size_full()
-                                .flex()
-                                .flex_col()
-                                .items_center()
-                                .justify_center()
-                                .gap(px(EMPTY_GAP))
-                                .min_h(px(EMPTY_MIN_HEIGHT))
-                                .py(px(EMPTY_PADDING_Y))
-                                .px(px(EMPTY_PADDING_X))
-                                .child(
-                                    img(empty_mark)
-                                        .debug_selector(|| "empty-mark".to_string())
-                                        .size(px(EMPTY_MARK))
-                                        .mb(px(EMPTY_MARK_ROOM))
-                                        .opacity(empty_mark_opacity(colours.light)),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(EMPTY_GLYPH_GAP))
-                                        .children(warning.map(|glyph| {
-                                            img(glyph).size(px(EMPTY_HEADLINE_SIZE)).flex_none()
-                                        }))
-                                        .child(
-                                            div()
-                                                .text_size(px(EMPTY_HEADLINE_SIZE))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(colours.tile_text)
-                                                .child(headline),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .max_w(px(EMPTY_HINT_WIDTH))
-                                        .text_center()
-                                        .text_size(px(META_SIZE))
-                                        .line_height(px(EMPTY_HINT_LINE))
-                                        .text_color(colours.meta)
-                                        // Each sentence starts a line, so none ends on the
-                                        // first word of the next.
-                                        .children(
-                                            footer::sentences(&hint)
-                                                .into_iter()
-                                                .map(|sentence| div().child(sentence)),
-                                        ),
-                                ),
-                        )
-                    })
-                    .when(listed, |this| this.children(lines)),
-            )
-            .child(chin)
+                        .when(listed, |this| this.children(lines)),
+                )
+            })
+            .when(!bar, |this| this.child(chin))
             // The window's inner edge (`--bevel-window`), a hairline all the way round, drawn as a
             // one-pixel border so it snaps at every scale, and taking no room.
             .child(
@@ -4241,8 +4454,7 @@ impl LauncherView {
                     .border_1()
                     .border_color(colours.hairline),
             )
-            .children(menu)
-            .children(action_panel)
+            .when(!bar, |this| this.children(menu).children(action_panel))
             // Over everything, and taking no press.
             .children(tooltip)
             .children(holding);
