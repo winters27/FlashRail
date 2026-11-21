@@ -4423,6 +4423,7 @@
         "launcher::rows::tests::an_extension_command_names_its_extension_and_says_more_only_when_there_is_more",
         "launcher::rows::tests::each_kind_has_a_heading_and_an_unknown_one_files_under_what_made_it",
         "launcher::rows::tests::enter_on_each_kind_of_row_does_what_its_kind_does",
+        "launcher::rows::tests::every_route_to_the_settings_names_the_settings_view",
         "launcher::rows::tests::keeping_the_selection_while_the_list_changes::a_late_page_of_files_does_not_move_the_highlighted_row",
         "launcher::rows::tests::keeping_the_selection_while_the_list_changes::a_new_query_starts_at_the_top",
         "launcher::rows::tests::keeping_the_selection_while_the_list_changes::a_row_pushed_down_by_new_rows_above_it_is_followed",

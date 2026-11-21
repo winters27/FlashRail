@@ -546,10 +546,15 @@ impl Action for RunBuiltin {
 
     async fn run(&self, ctx: &ActionCtx, object: &Object) -> Result<Outcome, String> {
         let core = ctx.core;
-        let panel = |name: &'static str| Some(name);
 
         match object.target.as_str() {
-            "settings" => crate::commands::settings::settings_window(core, None)?,
+            // Settings, snippets, quicklinks, the dictation history and the vocabulary.
+            target if crate::launcher::rows::settings_section_of(target).is_some() => {
+                crate::commands::settings::settings_window(
+                    core,
+                    crate::launcher::rows::settings_section_of(target).flatten(),
+                )?
+            }
             "ask" => crate::commands::ai::ask_window(core)?,
             "reload" => crate::reload_index(ctx.core),
             // The overlay hands back one pixel, read once it is gone, and the
@@ -655,7 +660,6 @@ impl Action for RunBuiltin {
                 crate::dismiss_main(ctx.core);
                 ctx.core.dictation.start(ctx.core).map_err(String::from)?;
             }
-            "snippets" => crate::commands::settings::settings_window(core, panel("snippets"))?,
             // The launcher is dismissed first: this opens a native folder
             // picker, and a dialog behind a launcher that closes on blur is a
             // dialog nobody can answer.
@@ -741,11 +745,6 @@ impl Action for RunBuiltin {
                      are back."
                 }));
             }
-            "quicklinks" => crate::commands::settings::settings_window(core, panel("quicklinks"))?,
-            "dictation-history" => {
-                crate::commands::settings::settings_window(core, panel("history"))?
-            }
-            "vocabulary" => crate::commands::settings::settings_window(core, panel("dictation"))?,
             "last-transcription" => {
                 let Some(entry) = crate::dictation::history::last(core) else {
                     return Err("Nothing has been dictated yet".to_string());

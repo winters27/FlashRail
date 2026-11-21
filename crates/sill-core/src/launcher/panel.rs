@@ -198,6 +198,8 @@ pub fn view_of(action: &str) -> Option<&'static str> {
         "sill.window.layout" => "A window's layout",
         "sill.row.alias" => "Naming a row",
         "sill.file.rename" => "Renaming a file",
+        // Each opens a panel of Sill's settings.
+        "sill.openOwnSetting" | "sill.row.preferences" | "sill.row.shortcut" => "Settings",
         _ => return None,
     })
 }

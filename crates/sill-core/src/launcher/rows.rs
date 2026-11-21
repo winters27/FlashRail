@@ -202,8 +202,34 @@ pub fn view_of_id(id: &str) -> Option<&'static str> {
         "sill:conversations" => "Conversations",
         "sill:clipboard" => "the clipboard history",
         "sill:store" | "sill:store-updates" => "the store",
+        "sill:ask" => "AI Chat",
+        id if id
+            .strip_prefix("sill:")
+            .is_some_and(|target| settings_section_of(target).is_some()) =>
+        {
+            "Settings"
+        }
         _ => return None,
     })
+}
+
+/// The builtins whose command opens Sill's settings window, by target, with the section each
+/// opens (none for the window's first). The builtin action opens what this says, and Enter on
+/// any of them, which the native launcher does not draw yet, names Settings.
+pub const SETTINGS_BUILTINS: &[(&str, Option<&str>)] = &[
+    ("settings", None),
+    ("snippets", Some("snippets")),
+    ("quicklinks", Some("quicklinks")),
+    ("dictation-history", Some("history")),
+    ("vocabulary", Some("dictation")),
+];
+
+/// The section of Sill's settings the builtin `target` opens, when it opens the settings.
+pub fn settings_section_of(target: &str) -> Option<Option<&'static str>> {
+    SETTINGS_BUILTINS
+        .iter()
+        .find(|(one, _)| *one == target)
+        .map(|(_, section)| *section)
 }
 
 /// What Enter does with `row`.
@@ -228,6 +254,8 @@ pub fn enter(row: &Row) -> Enter {
         "note" | "reminder" | "font" | "display-mode" => return Enter::KindPrimary,
         "extensions-behind" => return Enter::ApplyUpdates,
         "file-setup" => return Enter::SetUpFileSearch,
+        // A setting's row opens its panel of Sill's settings.
+        "sill-setting" => return Enter::View("Settings"),
         _ => {}
     }
     if let Some(view) = view_of_id(&row.id) {
@@ -636,15 +664,55 @@ mod tests {
             enter(&of("x", "browser-tab")),
             action("sill.browser.tab.focus", false, Then::Dismiss)
         );
-        for mode in [
-            "app",
-            "builtin",
-            "sill-setting",
-            "system",
-            "quicklink",
-            "view",
-        ] {
+        for mode in ["app", "builtin", "system", "quicklink", "view"] {
             assert_eq!(enter(&of("x", mode)), Enter::Launch, "{mode}");
         }
+    }
+
+    /// Every route to Sill's settings names the Settings view the native launcher does not draw
+    /// yet: Enter on each builtin whose command opens the settings window (the table the builtin
+    /// action opens it from), Enter on a setting's row, a command run by its id, and the action
+    /// panel's entries that open a settings panel.
+    #[test]
+    fn every_route_to_the_settings_names_the_settings_view() {
+        let builtins = crate::registry::builtins();
+        for (target, _) in SETTINGS_BUILTINS {
+            let record = builtins
+                .iter()
+                .find(|record| record.entrypoint == *target)
+                .unwrap_or_else(|| panic!("no builtin opens {target}"));
+            let opened = Row {
+                id: record.id.clone(),
+                mode: record.mode.clone(),
+                target: record.entrypoint.clone(),
+                ..Row::default()
+            };
+            assert_eq!(enter(&opened), Enter::View("Settings"), "{target}");
+            assert_eq!(
+                crate::launcher::enter::summoned(&crate::presenter::Summon::Run(record.id.clone()))
+                    .as_deref(),
+                Some("Settings is not in the native launcher yet"),
+                "a run of {target}"
+            );
+        }
+        let setting = Row {
+            id: "setting:appearance".into(),
+            mode: "sill-setting".into(),
+            target: "appearance".into(),
+            ..Row::default()
+        };
+        assert_eq!(enter(&setting), Enter::View("Settings"));
+        for action in [
+            "sill.openOwnSetting",
+            "sill.row.preferences",
+            "sill.row.shortcut",
+        ] {
+            assert_eq!(
+                crate::launcher::panel::view_of(action),
+                Some("Settings"),
+                "{action}"
+            );
+        }
+        assert_eq!(view_of_id("sill:ask"), Some("AI Chat"));
     }
 }
