@@ -275,7 +275,7 @@ pub fn settings_section(item: MenuItem) -> Option<Option<&'static str>> {
 /// The command the Rescan Apps entry launches.
 pub const RELOAD: &str = "flashrail:reload";
 
-/// v0.4.8's Flashrail menu, whose drawings the entries use.
+/// v0.4.8's Sill menu, whose drawings the entries use.
 const MENU_SOURCE: &str = include_str!("../../../../src/lib/components/LauncherMenu.svelte");
 
 /// Each menu entry's drawing, a Phosphor outline on a 256-unit box, in [`MENU`]'s order: the

@@ -726,7 +726,7 @@ mod tests {
             assert_eq!(
                 crate::launcher::enter::summoned(&crate::presenter::Summon::Run(record.id.clone()))
                     .as_deref(),
-                Some("Settings is not in the native launcher yet"),
+                Some("Settings is not in Flashrail yet"),
                 "a run of {target}"
             );
         }

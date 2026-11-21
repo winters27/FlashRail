@@ -254,7 +254,7 @@ $shots = [ordered]@{
   clipboard = { Seed-Clipboard; Summon; TypeText "clipboard history"; Wait 1400; Key "{ENTER}"; Wait 900; TypeText "ledge"; Wait 900; Capture clipboard; Dismiss; Key "{ESC}" }
   # Tab is read by the field, so it has to arrive after the field has settled:
   # at 400ms it was swallowed and the shot was of an ordinary search.
-  ask = { Summon; TypeText "What is a window flashrail for?"; Wait 1600; Key "{TAB}"; Wait 14000; Capture ask; Dismiss }
+  ask = { Summon; TypeText "What is a window sill for?"; Wait 1600; Key "{TAB}"; Wait 14000; Capture ask; Dismiss }
   chat = { Summon; TypeText "ai chat"; Wait 1400; Key "{ENTER}"; Wait 4000; Raise "AI Chat"; TypeText "In two sentences, what does a launcher do?"; Wait 300; Key "{ENTER}"; Wait 15000; Capture chat "AI Chat" 1500 960; CloseWindow "AI Chat" }
   store = { Summon; TypeText "extension store"; Wait 1400; Key "{ENTER}"; Wait 12000; TypeText "hacker news"; Wait 6000; Capture store; Dismiss; Key "{ESC}"; Wait 500 }
   # Two shots, and they cannot come from one run.

@@ -6,7 +6,7 @@ name: verify
 # On every push again. This ran on tags only for about an hour, because the
 # repo was private and a windows-latest runner bills at twice the Linux rate:
 # 87 runs over four days came to roughly 2,384 billed minutes against a
-# 2,000-minute allowance. Flashrail is public as of 2026-09-04, Actions are free on
+# 2,000-minute allowance. The repo is public as of 2026-09-04, Actions are free on
 # public repos, and the reason to hold back went with it.
 #
 # Branches, not tags. A release tag points at a commit that was pushed to main

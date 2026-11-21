@@ -52,7 +52,7 @@ impl Opened {
 /// The words for a view the launcher does not draw natively yet: the headline drawn in place of
 /// the list.
 pub fn not_drawn(view: &str) -> String {
-    format!("{view} is not in the native launcher yet")
+    format!("{view} is not in Flashrail yet")
 }
 
 /// What is drawn in place of the list for a summon that opens something the native launcher
@@ -257,16 +257,16 @@ mod tests {
     fn a_summon_names_what_the_native_launcher_does_not_draw() {
         assert_eq!(
             summoned(&Summon::Switcher).as_deref(),
-            Some("The window switcher is not in the native launcher yet")
+            Some("The window switcher is not in Flashrail yet")
         );
         assert_eq!(
             summoned(&Summon::Welcome).as_deref(),
-            Some("The welcome page is not in the native launcher yet")
+            Some("The welcome page is not in Flashrail yet")
         );
         assert!(summoned(&Summon::ActOn(Vec::new())).is_some());
         assert_eq!(
             summoned(&Summon::Run("flashrail:clipboard".into())).as_deref(),
-            Some("The clipboard history is not in the native launcher yet")
+            Some("The clipboard history is not in Flashrail yet")
         );
         assert_eq!(summoned(&Summon::Run("app:notepad".into())), None);
         assert_eq!(

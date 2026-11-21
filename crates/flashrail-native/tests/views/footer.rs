@@ -271,7 +271,7 @@ fn the_update_pill_gives_way_to_the_status_line_and_its_press_failing_says_why(
 
 /// The extension-updates row: Enter applies and the row shows the batch's line, Enter again
 /// while it runs does nothing, the store's install fills its bar, and once every one left asks
-/// for more an Enter is refused by name for the store, which is not in the native launcher yet.
+/// for more an Enter is refused by name for the store, which is not in Flashrail yet.
 #[gpui::test]
 fn the_updates_row_applies_once_shows_its_batch_and_sends_a_parked_one_to_the_store(
     cx: &mut TestAppContext,
@@ -344,7 +344,7 @@ fn the_updates_row_applies_once_shows_its_batch_and_sends_a_parked_one_to_the_st
         launcher
             .view
             .read_with(launcher.cx, |view, _| view.not_drawn().map(str::to_string)),
-        Some("The store is not in the native launcher yet".to_string())
+        Some("The store is not in Flashrail yet".to_string())
     );
     assert_eq!(status(&mut launcher), "");
 }

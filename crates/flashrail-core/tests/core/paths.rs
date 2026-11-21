@@ -1,4 +1,4 @@
-//! The data folder is v0.4.8's, and shipped files resolve beside an install or from the repository.
+//! The data folder is Flashrail's own, and shipped files resolve beside an install or from the repository.
 
 use std::path::{Path, PathBuf};
 
@@ -14,9 +14,12 @@ fn frozen_config() -> serde_json::Value {
     serde_json::from_str(&text).expect("it is JSON")
 }
 
+/// Flashrail's own identifier, so nothing of an installed v0.4.8 (its data folder, its
+/// single-instance names) is ever read or taken.
 #[test]
-fn the_identifier_is_v048s() {
-    assert_eq!(frozen_config()["identifier"].as_str(), Some(IDENTIFIER));
+fn the_identifier_is_flashrails_not_v048s() {
+    assert_eq!(IDENTIFIER, "app.winters.flashrail");
+    assert_eq!(frozen_config()["identifier"].as_str(), Some("app.winters.sill"));
 }
 
 #[test]

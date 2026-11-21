@@ -1,5 +1,5 @@
 //! The forward window: hidden and top-level, never message-only, so logoff messages reach it
-//! (a message-only window gets none). Class `{id}-sic`, title `{id}-siw`, the names v0.4.8's peers look for. Its
+//! (a message-only window gets none). Class `{id}-sic`, title `{id}-siw`, the names a second launch looks for (v0.4.8's single-instance plugin's scheme, under Flashrail's own identifier). Its
 //! procedure only queues and marks: it never touches a pipe and never waits.
 //! The body runs inside `catch_unwind`; a caught panic answers 0.
 

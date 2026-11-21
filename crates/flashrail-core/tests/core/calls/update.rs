@@ -153,8 +153,7 @@ fn constants() {
         config["plugins"]["updater"]["endpoints"],
         serde_json::json!(flashrail_core::update::UPDATER_ENDPOINTS)
     );
-    assert_eq!(
-        config["productName"].as_str(),
-        Some(flashrail_core::update::PRODUCT_NAME)
-    );
+    // The channel is shared until the feed moves at ship; the product it names is Flashrail.
+    assert_eq!(config["productName"].as_str(), Some("Sill"));
+    assert_eq!(flashrail_core::update::PRODUCT_NAME, "Flashrail");
 }

@@ -6151,7 +6151,7 @@
         "paths::a_development_build_reads_the_repository",
         "paths::an_installed_program_reads_beside_itself",
         "paths::every_development_source_exists",
-        "paths::the_identifier_is_v048s",
+        "paths::the_identifier_is_flashrails_not_v048s",
         "paths::the_real_data_folder_is_roaming_app_data_and_the_identifier",
         "paths::the_shipped_set_is_v048s",
         "paths::the_workspace_root_holds_the_workspace_manifest",
@@ -6904,6 +6904,11 @@
       "binary": "flashrail-core/lib/flashrail_core",
       "name": "launcher::motion::tests::a_reversal_runs_from_where_the_popover_was_drawn_as_svelte_ran_it",
       "reason": "renamed: v0.4.8 restarted a turned popover, so the case no longer claims its parity"
+    },
+    {
+      "binary": "flashrail-core/test/core",
+      "name": "paths::the_identifier_is_v048s",
+      "reason": "renamed with the product: the identifier is Flashrail own and never v0.4.8"
     }
   ]
 }

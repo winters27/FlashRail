@@ -774,7 +774,7 @@ fn scripted_preview(path: &str) -> Option<flashrail_core::launcher::preview::See
         PLAN_TEXT => Some(Seen::Text(lines(
             "# Kitchen plan\n\nBudget: 4,200\n\n## Order\n\n1. Strip the old units\n\
              2. Move the sink 40 cm left\n3. Tiles: matte, 10 x 20\n\t- grout in warm grey\n\
-             4. Worktop: oak, oiled\n\n## Questions\n\n- Does the window flashrail need replacing?\n\
+             4. Worktop: oak, oiled\n\n## Questions\n\n- Does the window sill need replacing?\n\
              - Socket by the hob, or on the island?\n",
         ))),
         PLAN_PICTURE => Some(Seen::Picture {

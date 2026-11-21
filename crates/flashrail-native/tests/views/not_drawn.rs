@@ -46,7 +46,7 @@ fn a_view_enter_cannot_open_is_named_in_place_of_the_list_until_the_next_key(
     let refused = not_drawn("The clipboard history");
     assert_eq!(
         refused,
-        "The clipboard history is not in the native launcher yet"
+        "The clipboard history is not in Flashrail yet"
     );
     assert_eq!(
         NOT_DRAWN_HINT,

@@ -43,7 +43,7 @@ fn open() {
         .expect("a view not drawn is refused, not failed");
     assert_eq!(
         refused.message,
-        "The clipboard history is not in the native launcher yet"
+        "The clipboard history is not in Flashrail yet"
     );
     assert_eq!(refused.follow, Follow::NotDrawn);
 
@@ -60,7 +60,7 @@ fn open() {
     assert_eq!(
         (asked.message.as_str(), asked.follow),
         (
-            "Conversations is not in the native launcher yet",
+            "Conversations is not in Flashrail yet",
             Follow::NotDrawn
         )
     );
