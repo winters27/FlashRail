@@ -6559,6 +6559,7 @@
         "launcher::the_tray_menu_closes_when_the_keyboard_goes_elsewhere",
         "launcher::the_tray_menu_runs_beside_the_drain_and_a_summon_closes_it",
         "launcher::toggles_sent_before_the_drain",
+        "launcher::twenty_summons_and_hides_come_back_to_where_they_began",
         "launcher::typing_into_an_unfocused_field_types_once",
         "launcher::typing_searches_and_enter_opens_the_selected_row",
         "layouts::a_layout_a_killed_run_left_loaded_is_unloaded_by_the_next",

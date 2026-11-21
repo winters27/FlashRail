@@ -24,6 +24,10 @@ mod shot;
 mod steps;
 mod uia;
 
+/// The app's counting allocator, so a child case can read Rust's live bytes as the app does.
+#[global_allocator]
+static ALLOCATOR: flashrail_core::resources::Counting = flashrail_core::resources::Counting;
+
 /// A case that runs the child case of the same name.
 macro_rules! in_child {
     ($($name:ident),* $(,)?) => {
@@ -46,6 +50,7 @@ in_child!(
     a_quit_ends_the_app_with_0,
     a_restart_ends_the_app_with_75,
     a_thousand_dismissals_each_run_once,
+    twenty_summons_and_hides_come_back_to_where_they_began,
     a_launch_forwarded_while_a_quit_waits_is_left_for_the_next_app,
     enter_on_an_answer_copies_it,
     record_keystrokes,
@@ -120,6 +125,10 @@ const CASES: &[(&str, fn())] = &[
     (
         "launcher::a_thousand_dismissals_each_run_once",
         a_thousand_dismissals_each_run_once,
+    ),
+    (
+        "launcher::twenty_summons_and_hides_come_back_to_where_they_began",
+        twenty_summons_and_hides_come_back_to_where_they_began,
     ),
     (
         "launcher::a_launch_forwarded_while_a_quit_waits_is_left_for_the_next_app",

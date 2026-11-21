@@ -214,9 +214,16 @@ fn core_in(data: &Path) -> &'static flashrail_core::core::Core {
     .expect("a core builds on the fakes")
 }
 
-/// Waits for what a summon or a hide started behind it to finish.
-fn settle() {
-    std::thread::sleep(Duration::from_millis(50));
+/// Waits for the icon cache's write the last hide started. Its views' release timer is left to
+/// the next summon, which disarms it, as a person coming back does; each reading waits out the
+/// last one. (Every release that runs leaves about 160 bytes live: twenty in a row grew 2.9 KB,
+/// not yet told apart from a bounded record.)
+fn settle(core: &'static flashrail_core::core::Core) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while flashrail_core::summon::saving_icons(core) {
+        assert!(Instant::now() < deadline, "what a hide started was not done in 10 s");
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 /// Twenty summons and hides end where the second began: live bytes within 1 %, the same kernel
@@ -226,19 +233,22 @@ fn twenty_summons_and_hides_come_back_to_where_they_began() {
     let _one = one_at_a_time();
     let dir = tempfile::tempdir().expect("a temp folder");
     let core = core_in(dir.path());
+    // The views' release, a deadline each hide arms, runs here 200 ms after the hide.
+    core.launcher.set_release_after(Duration::from_millis(200));
     let cycle = || {
         flashrail_core::summon::show(core);
         assert!(!core.rest.waiting(), "a summon left a rest's trim waiting");
         flashrail_core::summon::put_away(core);
         // No owner of this core lets anything go below Pressure, so a hide schedules nothing.
         assert!(!core.rest.waiting(), "a hide scheduled a rest no owner acts on");
-        settle();
+        settle(core);
     };
-    // Each hide also arms the extension views' release, a deadline that wakes once
-    // (`sleep::SLEEP_AFTER`) and is held as a task until then: both readings wait it out, so
-    // what they compare is what stays.
+    // Each hide's release timer is held as a task until it runs or the next summon disarms it:
+    // each reading waits it out, and the blocking pool's ten-second keep-alive, so the threads
+    // (and their handles) a hide's writes used are gone and what is compared is what stays.
     let after_the_hides = || {
-        std::thread::sleep(flashrail_core::sleep::SLEEP_AFTER + Duration::from_secs(1));
+        std::thread::sleep(Duration::from_secs(11));
+        assert!(core.launcher.behind_the_hide_done(), "the last hide's release is still waiting");
         (live(), resources::process().kernel_handles)
     };
     cycle();

@@ -513,6 +513,11 @@ pub struct Launcher {
     /// The icon cache being written, and whether another write was asked for meanwhile.
     saving: AtomicBool,
     again: AtomicBool,
+    /// How long a dismissal stands before the views are let go, in milliseconds; zero for
+    /// `sleep::SLEEP_AFTER`.
+    release_after_ms: AtomicU64,
+    /// The newest release timer's task.
+    release: Mutex<Option<tokio::task::AbortHandle>>,
     /// The hold a capture overlay takes while it has the keyboard.
     capture: Mutex<Option<Hold<'static>>>,
 }
@@ -552,6 +557,39 @@ impl Launcher {
     /// Disarms any pending sleep: the launcher is coming back.
     fn disarm(&self) {
         self.sleeps.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// How long a dismissal stands before the views are let go: `sleep::SLEEP_AFTER` unless
+    /// a case set its own.
+    pub fn release_after(&self) -> std::time::Duration {
+        match self.release_after_ms.load(Ordering::SeqCst) {
+            0 => crate::sleep::SLEEP_AFTER,
+            ms => std::time::Duration::from_millis(ms),
+        }
+    }
+
+    /// Sets how long a dismissal stands before the views are let go, for a case that cannot
+    /// wait the real twenty seconds.
+    pub fn set_release_after(&self, after: std::time::Duration) {
+        self.release_after_ms
+            .store(after.as_millis().max(1) as u64, Ordering::SeqCst);
+    }
+
+    /// Keeps the newest release timer's task, so a case can wait for it.
+    pub(crate) fn releasing(&self, task: tokio::task::AbortHandle) {
+        *self.release.lock().unwrap_or_else(|p| p.into_inner()) = Some(task);
+    }
+
+    /// Whether what the last hide started behind it is done: the icon cache's write and the
+    /// views' release timer.
+    pub fn behind_the_hide_done(&self) -> bool {
+        !self.saving.load(Ordering::SeqCst)
+            && self
+                .release
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .as_ref()
+                .is_none_or(|task| task.is_finished())
     }
 
     /// Takes the capture's hold, replacing one already taken rather than

@@ -59,6 +59,7 @@ pub const CHILDREN: &[(&str, u32)] = &[
         flashrail_supervisor::code::RESTART,
     ),
     ("a_thousand_dismissals_each_run_once", 0),
+    ("twenty_summons_and_hides_come_back_to_where_they_began", 0),
     (
         "a_launch_forwarded_while_a_quit_waits_is_left_for_the_next_app",
         flashrail_supervisor::code::QUIT,
@@ -126,6 +127,8 @@ pub fn run_child_for_pid(case: &str) -> u32 {
     front.grant(child.id());
     let bound = if case == "a_thousand_dismissals_each_run_once" {
         Duration::from_secs(600)
+    } else if case == "twenty_summons_and_hides_come_back_to_where_they_began" {
+        Duration::from_secs(240)
     } else {
         Duration::from_secs(90)
     };
@@ -1030,6 +1033,9 @@ pub fn child(case: &str) {
                     panic!("the restart did not end the app");
                 }
                 "a_thousand_dismissals_each_run_once" => a_thousand_dismissals(&test, cx).await,
+                "twenty_summons_and_hides_come_back_to_where_they_began" => {
+                    twenty_summons_and_hides(&test, cx).await
+                }
                 "a_launch_forwarded_while_a_quit_waits_is_left_for_the_next_app" => {
                     forwarded_while_a_quit_waits(&test, cx).await
                 }
@@ -1901,6 +1907,71 @@ async fn a_thousand_dismissals(test: &Case, cx: &mut AsyncApp) {
     }
     pause(cx, 200).await;
     assert_eq!(test.core.launcher.went_away_count(), 1000);
+}
+
+/// Rust's live bytes (this executable counts them) and the process's handles once what the
+/// last hide started is done, the blocking pool's threads have timed out, and two readings
+/// half a second apart agree.
+async fn at_rest(test: &Case, cx: &mut AsyncApp) -> (usize, flashrail_core::resources::Process) {
+    until(cx, "what the hide started is done", |_| {
+        test.core.launcher.behind_the_hide_done()
+    })
+    .await;
+    pause(cx, 12_000).await;
+    let handles = |p: &flashrail_core::resources::Process| {
+        (p.kernel_handles, p.gdi_objects, p.user_objects)
+    };
+    let mut last = flashrail_core::resources::process();
+    for _ in 0..10 {
+        pause(cx, 500).await;
+        let now = flashrail_core::resources::process();
+        if handles(&now) == handles(&last) {
+            break;
+        }
+        last = now;
+    }
+    let live = flashrail_core::resources::live()
+        .expect("the real-window suite counts its allocations")
+        .bytes;
+    (live, last)
+}
+
+/// Twenty summons and hides of the real launcher, typed into each time, end where the second
+/// left it: Rust's live bytes within 1 % and the kernel, GDI and USER handles the same, read at
+/// rest after the second and the twentieth.
+async fn twenty_summons_and_hides(test: &Case, cx: &mut AsyncApp) {
+    test.core
+        .launcher
+        .set_release_after(Duration::from_millis(200));
+    until(cx, "the window is made", |_| launcher(test) != 0).await;
+    let mut readings = Vec::new();
+    for round in 1..=20 {
+        let painted = test.brain.painted.load(Ordering::SeqCst);
+        toggle(test, cx).await;
+        summoned(test, cx, painted).await;
+        type_into(launcher(test), "fi");
+        until(cx, "the text reaches the field", |cx| field(cx).0.contains("fi")).await;
+        toggle(test, cx).await;
+        put_away(test, cx, &format!("round {round}: a second press hides it")).await;
+        if round == 2 || round == 20 {
+            readings.push(at_rest(test, cx).await);
+        }
+    }
+    let ((bytes, at_two), (after, at_twenty)) = (readings[0], readings[1]);
+    println!(
+        "twenty summons: live {bytes} then {after} bytes; handles {:?} then {:?}",
+        (at_two.kernel_handles, at_two.gdi_objects, at_two.user_objects),
+        (at_twenty.kernel_handles, at_twenty.gdi_objects, at_twenty.user_objects)
+    );
+    assert!(
+        after.abs_diff(bytes) * 100 <= bytes,
+        "live bytes {bytes} after the second summon, {after} after the twentieth"
+    );
+    assert_eq!(
+        (at_twenty.kernel_handles, at_twenty.gdi_objects, at_twenty.user_objects),
+        (at_two.kernel_handles, at_two.gdi_objects, at_two.user_objects),
+        "kernel, GDI and USER handles after the second and the twentieth summon"
+    );
 }
 
 /// With `hotkey.selectQueryOnSummon` off, a summon leaves the query as it was, caret at its end.

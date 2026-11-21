@@ -587,7 +587,7 @@ try {
         $appPid = $pair.App.Id
         $visible = { [Meter]::VisibleWindows($appPid, 'Flashrail') -gt 0 }
         $seen = (Read-Lines $appLog).Count
-        $external = @(); $memory = @()
+        $external = @(); $memory = @(); $cycle = @()
         for ($i = 1; $i -le $Summons; $i++) {
             $w = [System.Diagnostics.Stopwatch]::StartNew()
             $peer = Start-Exe $supExe
@@ -600,6 +600,14 @@ try {
             $null = $peer.WaitForExit(10000)
             Start-Sleep -Milliseconds 300
             if ($i -eq 1 -or $i -eq $Summons) { $memory += [Meter]::Memory($appPid)[0] / 1MB }
+            # Summon 2 against the last, so the first show's own costs are not counted as growth.
+            if ($i -eq 2 -or $i -eq $Summons) {
+                $cycle += , @(([Meter]::Memory($appPid)[0] / 1MB), [Meter]::Handles($appPid))
+            }
+        }
+        if ($cycle.Count -eq 2) {
+            $result.cycleFrom2 = @{ privateMB = @($cycle[0][0], $cycle[1][0]); handles = @(($cycle[0][1] -join ','), ($cycle[1][1] -join ',')) }
+            Write-Output ("measure-native: summon 2 against summon {0}: private working set {1:N1} then {2:N1} MB; handles (kernel, GDI, USER) {3} then {4}" -f $Summons, $cycle[0][0], $cycle[1][0], ($cycle[0][1] -join ', '), ($cycle[1][1] -join ', '))
         }
         $own = @(Read-Lines $appLog | Select-Object -Skip $seen | ForEach-Object { if ($_ -match 'summon (\d+) ms \((\d+) to show, (\d+) to paint\)') { [int]$Matches[1] } })
         $result.summonOwnMs = & $stat $own
@@ -634,12 +642,16 @@ try {
             Write-Readout $result.shownReadout 'shown'
         }
 
-        # Idle, shown: left alone past the caret's timeout, read once.
+        # Idle, shown: left alone past the caret's timeout, read twice (a working set refills
+        # and trims), as each hidden state is.
         Start-Sleep -Seconds 6
         $shown = Measure-Idle $pair.Sup.Id $SampleSeconds $rate
         $still = & $visible
-        Write-Idle $shown ("shown{0}" -f $(if ($still) { '' } else { ' (PUT AWAY DURING THE READING: not valid)' }))
-        $result.shown = $shown; $result.shownStayed = [bool]$still
+        Write-Idle $shown ("shown, first{0}" -f $(if ($still) { '' } else { ' (PUT AWAY DURING THE READING: not valid)' }))
+        $shownB = Measure-Idle $pair.Sup.Id $SampleSeconds $rate
+        $still = $still -and (& $visible)
+        Write-Idle $shownB ("shown, second{0}" -f $(if ($still) { '' } else { ' (PUT AWAY DURING THE READING: not valid)' }))
+        $result.shown = $shown; $result.shownSecond = $shownB; $result.shownStayed = [bool]$still
         if ($still) {
             $peer = Start-Exe $supExe
             $null = $peer.WaitForExit(10000)

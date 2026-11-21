@@ -34,7 +34,8 @@ pub const SLEEP_AFTER: Duration = Duration::from_secs(20);
 /// before it, so a dismissal followed by a summon inside the grace period lets
 /// go of nothing.
 pub fn sleep_soon(core: &'static Core) {
-    let _ = release_after(core, SLEEP_AFTER);
+    let task = release_after(core, core.launcher.release_after());
+    core.launcher.releasing(task.abort_handle());
 }
 
 /// Arms the release to run after `delay`, and answers whether it let go.
