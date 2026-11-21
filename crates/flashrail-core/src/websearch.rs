@@ -74,6 +74,21 @@ pub fn engine(id: &str) -> &'static Engine {
         .unwrap_or(&ENGINES[0])
 }
 
+/// What a web search row names as where it searches: the engine, or for an address of
+/// somebody's own, its host.
+pub fn label(settings: &crate::preferences::WebSearch) -> String {
+    let custom = settings.custom_url.trim();
+    if custom.is_empty() {
+        return engine(&settings.engine).name.to_string();
+    }
+    let after_scheme = custom.split_once("://").map_or(custom, |(_, rest)| rest);
+    after_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or(after_scheme)
+        .to_string()
+}
+
 /// The address that searches for `query`.
 ///
 /// `custom` wins when it holds anything, so somebody can point this at an

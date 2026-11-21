@@ -283,32 +283,53 @@ pub fn enter(row: &Row) -> Enter {
     }
 }
 
-/// The text after a row's title: an extension's command names the extension,
-/// with its own subtitle when that says something more; an emoji and an
-/// application say nothing; anything else says its subtitle.
+/// The text after a row's title, where it came from: an extension's command names the
+/// extension, a setting where it lives, a control or a player whose it is, each with its own
+/// subtitle when that says something more; an emoji and an application say nothing; anything
+/// else says its subtitle.
 pub fn source(mode: &str, extension_title: &str, subtitle: &str) -> String {
     match mode {
-        "view" | "no-view" if !subtitle.is_empty() && subtitle != extension_title => {
-            format!("{extension_title} \u{b7} {subtitle}")
-        }
-        "view" | "no-view" => extension_title.to_string(),
+        "view" | "no-view" | "setting" | "control" | "media" => joined(extension_title, subtitle),
         "emoji" | "app" => String::new(),
         _ => subtitle.to_string(),
     }
 }
 
-/// The kind a row names on its right: a word for what Flashrail made it from, or,
-/// for the kinds whose source is a program or a place, the name of that.
+/// `from`, then `said` after a middle dot when it says something more.
+pub fn joined(from: &str, said: &str) -> String {
+    if said.is_empty() || said == from {
+        from.to_string()
+    } else if from.is_empty() {
+        said.to_string()
+    } else {
+        format!("{from} \u{b7} {said}")
+    }
+}
+
+/// The kind a row names on its right: what the row is, in the singular, never where it came
+/// from (that is its source, after its title). A kind of row an extension brings names
+/// itself.
 pub fn kind<'a>(mode: &str, extension_title: &'a str) -> &'a str {
     match mode {
         "answer" => "Copy",
         "snippet" => "Snippet",
-        "flashrail-setting" => "Flashrail Setting",
-        "builtin" => "Command",
-        "view" => "Extension",
-        "no-view" => "Action",
-        "websearch" => "Web Search",
-        "window" => "Open Window",
+        "flashrail-setting" | "setting" => "Setting",
+        "builtin" | "view" | "no-view" => "Command",
+        "app" | "exe" => "Application",
+        // A row made by the file search says which it is; a typed path is not sure.
+        "file" | "file-setup" => match extension_title {
+            "Folder" | "Folders" => "Folder",
+            "Path" => "Path",
+            _ => "File",
+        },
+        "folder" => "Folder",
+        "url" if extension_title == "Bookmarks" => "Bookmark",
+        "url" => "Website",
+        "browser-tab" => "Tab",
+        "websearch" => "Search",
+        "control" => "Control",
+        "media" => "Media",
+        "window" => "Window",
         "audio-session" => "App Volume",
         "destination" => "Folder",
         "quicklink" | "quicklink-arg" => "Quicklink",
@@ -324,7 +345,7 @@ pub fn kind<'a>(mode: &str, extension_title: &'a str) -> &'a str {
         "display-mode" => "Display Mode",
         "workspace" => "Arrangement",
         "clipboard" => "Picture",
-        "store-listing" => "In the Store",
+        "store-listing" => "Extension",
         "terminal-profile" => "Terminal",
         "emoji" => "Emoji",
         _ => singular(extension_title),
@@ -525,7 +546,11 @@ mod tests {
             ""
         );
         assert_eq!(source("emoji", "Emoji", "\u{1f525}"), "");
-        assert_eq!(source("setting", "Windows Settings", "Display"), "Display");
+        // Where a setting lives moved here from the kind column, which says "Setting".
+        assert_eq!(
+            source("setting", "Windows Settings", "Display"),
+            "Windows Settings \u{b7} Display"
+        );
     }
 
     #[test]
@@ -542,15 +567,126 @@ mod tests {
     /// Every kind label is singular, whatever its source names it: v0.4.8 drew "Bookmarks",
     /// "Windows Settings" and an emoji's group beside singular kinds.
     #[test]
-    fn every_kind_is_singular() {
+    fn every_kind_names_what_the_row_is_in_the_singular() {
+        // Every word the kind column may say: what a row is, never where it came from.
+        const KINDS: &[&str] = &[
+            "Application",
+            "App Volume",
+            "Arrangement",
+            "Bookmark",
+            "Command",
+            "Control",
+            "Conversation",
+            "Copy",
+            "Display Mode",
+            "Emoji",
+            "Extension",
+            "File",
+            "Folder",
+            "Font",
+            "Media",
+            "Note",
+            "Path",
+            "Picture",
+            "Process",
+            "Quicklink",
+            "Reminder",
+            "Script",
+            "Search",
+            "Setting",
+            "Snippet",
+            "System Control",
+            "Tab",
+            "Terminal",
+            "Text",
+            "Update",
+            "Website",
+            "Window",
+        ];
+        // Each mode the launcher draws, with sources of every sort a row of it carries.
+        const MODES: &[&str] = &[
+            "answer",
+            "app",
+            "audio-session",
+            "browser-tab",
+            "builtin",
+            "clipboard",
+            "control",
+            "conversation",
+            "destination",
+            "display-mode",
+            "emoji",
+            "exe",
+            "extensions-behind",
+            "file",
+            "flashrail-setting",
+            "folder",
+            "font",
+            "media",
+            "no-view",
+            "note",
+            "past-conversation",
+            "process",
+            "quicklink",
+            "quicklink-arg",
+            "reminder",
+            "reminder-shown",
+            "script",
+            "script-arg",
+            "setting",
+            "snippet",
+            "store-listing",
+            "system",
+            "terminal-profile",
+            "text",
+            "url",
+            "view",
+            "websearch",
+            "window",
+            "workspace",
+        ];
+        const SOURCES: &[&str] = &[
+            "Applications",
+            "Bookmarks",
+            "Control Panel",
+            "Edge",
+            "Files",
+            "Firefox",
+            "History",
+            "Spotify",
+            "Smileys & Emotion",
+            "Web Search",
+            "Windows Settings",
+            "Windows Tools",
+            "GitHub",
+        ];
+        for mode in MODES {
+            for source in SOURCES {
+                let said = kind(mode, source);
+                assert!(
+                    KINDS.contains(&said),
+                    "a {mode} row from {source} says {said:?}"
+                );
+            }
+        }
+        for record in crate::registry::builtins() {
+            let said = kind(&record.mode, &record.extension_title);
+            assert!(
+                KINDS.contains(&said),
+                "{} ({}) says {said:?}",
+                record.id,
+                record.mode
+            );
+        }
         assert_eq!(kind("url", "Bookmarks"), "Bookmark");
-        assert_eq!(kind("url", "History"), "History");
-        assert_eq!(kind("file", "Files"), "File");
-        assert_eq!(kind("setting", "Windows Settings"), "Windows Setting");
-        assert_eq!(kind("setting", "Windows Tools"), "Windows Tool");
-        assert_eq!(kind("setting", "Control Panel"), "Control Panel");
-        assert_eq!(kind("emoji", "Smileys & Emotion"), "Emoji");
-        assert_eq!(kind("browser-tab", "Firefox"), "Firefox");
+        assert_eq!(kind("url", "History"), "Website");
+        assert_eq!(kind("file", "Folder"), "Folder");
+        assert_eq!(kind("file", "Path"), "Path");
+        assert_eq!(kind("browser-tab", "Firefox"), "Tab");
+        assert_eq!(
+            source("setting", "Control Panel", "Mouse"),
+            "Control Panel \u{b7} Mouse"
+        );
     }
 
     #[test]

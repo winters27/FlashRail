@@ -2338,8 +2338,8 @@ mod tests {
         assert_eq!(
             said(""),
             [
-                words("Board", "https://board.example/"),
-                words("Inbox", "https://mail.example.com/inbox"),
+                words("Board", "Edge \u{b7} https://board.example/"),
+                words("Inbox", "Edge \u{b7} https://mail.example.com/inbox"),
                 words("Drafts", "Edge"),
             ]
         );

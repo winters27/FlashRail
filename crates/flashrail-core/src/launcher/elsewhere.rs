@@ -210,7 +210,7 @@ pub fn page_row(hit: &Hit) -> Row {
         "browser",
         if hit.bookmark { "Bookmarks" } else { "History" },
         hit.title.clone(),
-        hit.url.clone(),
+        crate::launcher::rows::joined(&hit.browser, &hit.url),
         "url",
         hit.url.clone(),
         hit.icon.clone(),
@@ -219,8 +219,8 @@ pub fn page_row(hit: &Hit) -> Row {
 }
 
 /// A tab a browser has open: `id`, `title`, the browser's name and program, its address when
-/// it is known, and where it is. The address is its subtitle, or, not known, the browser's
-/// name.
+/// it is known, and where it is. Its subtitle is the browser's name, then the address when it
+/// is known.
 pub fn tab_row(
     id: &str,
     title: &str,
@@ -234,7 +234,7 @@ pub fn tab_row(
         "browser-tab",
         browser,
         title.to_string(),
-        address.unwrap_or(browser).to_string(),
+        crate::launcher::rows::joined(browser, address.unwrap_or_default()),
         "browser-tab",
         entrypoint.to_string(),
         program.map(str::to_string),
@@ -243,9 +243,9 @@ pub fn tab_row(
 }
 
 /// The offers for `typed`, in order: open it as an address, open it as a path, search the web
-/// for it (when web search is on). `browser` is the default browser's program, whose mark
-/// the address and web rows wear.
-pub fn offers(typed: &str, web_search: bool, browser: Option<&str>) -> Vec<Row> {
+/// for it with `engine`, the engine's name (when web search is on). `browser` is the default
+/// browser's program, whose mark the address and web rows wear.
+pub fn offers(typed: &str, engine: Option<&str>, browser: Option<&str>) -> Vec<Row> {
     let typed = typed.trim();
     let mark = |fallback: &str| Some(browser.unwrap_or(fallback).to_string());
     let mut offers = Vec::new();
@@ -278,13 +278,13 @@ pub fn offers(typed: &str, web_search: bool, browser: Option<&str>) -> Vec<Row> 
             None,
         ));
     }
-    if web_search {
+    if let Some(engine) = engine {
         offers.push(built(
             "websearch:query".into(),
             "websearch",
             "Web Search",
             format!("Search for {typed}"),
-            String::new(),
+            engine.to_string(),
             "websearch",
             typed.to_string(),
             mark("mark:websearch"),
@@ -420,27 +420,34 @@ mod tests {
     #[test]
     fn the_offers_come_address_path_then_the_web_search_last() {
         let ids = |rows: Vec<Row>| rows.into_iter().map(|r| r.id).collect::<Vec<_>>();
+        let engine = Some("DuckDuckGo");
         assert_eq!(
-            ids(offers(" example.com ", true, None)),
+            ids(offers(" example.com ", engine, None)),
             ["url:typed", "websearch:query"]
         );
         assert_eq!(
-            ids(offers("C:\\Users", true, None)),
+            ids(offers("C:\\Users", engine, None)),
             ["file:typed", "websearch:query"]
         );
-        assert_eq!(ids(offers("notepad", false, None)), Vec::<String>::new());
+        assert_eq!(ids(offers("notepad", None, None)), Vec::<String>::new());
 
-        let [address, web] = <[Row; 2]>::try_from(offers("example.com", true, None)).unwrap();
+        let [address, web] = <[Row; 2]>::try_from(offers("example.com", engine, None)).unwrap();
         assert_eq!(address.title, "Open https://example.com");
         assert_eq!(address.target, "https://example.com");
         assert_eq!(address.mode, "url");
         assert_eq!(address.group, "Browser");
+        assert_eq!(address.kind, "Website");
         assert_eq!(web.title, "Search for example.com");
         assert_eq!(web.target, "example.com");
         assert_eq!(web.mode, "websearch");
         assert_eq!(web.group, "Web Search");
+        // What it is on the right, the engine that answers after its title.
+        assert_eq!(
+            (web.kind.as_str(), web.source.as_str()),
+            ("Search", "DuckDuckGo")
+        );
 
-        let [path, _] = <[Row; 2]>::try_from(offers("D:/Music", true, None)).unwrap();
+        let [path, _] = <[Row; 2]>::try_from(offers("D:/Music", engine, None)).unwrap();
         assert_eq!(path.title, "Open D:/Music");
         assert_eq!(
             (path.mode.as_str(), path.target.as_str()),
@@ -522,8 +529,8 @@ mod tests {
             Some("https://mail.example.com/inbox"),
             "where",
         );
-        assert_eq!(tab.subtitle, "https://mail.example.com/inbox");
-        assert_eq!(tab.kind, "Edge");
+        assert_eq!(tab.subtitle, "Edge \u{b7} https://mail.example.com/inbox");
+        assert_eq!(tab.kind, "Tab");
         assert_eq!(
             (tab.mode.as_str(), tab.target.as_str()),
             ("browser-tab", "where")

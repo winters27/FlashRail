@@ -240,12 +240,14 @@ pub fn german_keystrokes() {
 /// A scripted row of mode `mode`, whose target is its title.
 fn scripted_row(id: &str, title: &str, source: &str, kind: &str, matched: &[usize]) -> Row {
     let mode = id.split(':').next().unwrap_or_default().to_string();
+    // `kind` is where the row came from, as the brain's results carry it; the words drawn are
+    // the core's own for that.
     Row {
         id: id.to_string(),
         title: title.to_string(),
         matched: matched.to_vec(),
-        source: source.to_string(),
-        kind: kind.to_string(),
+        source: flashrail_core::launcher::rows::source(&mode, kind, source),
+        kind: flashrail_core::launcher::rows::kind(&mode, kind).to_string(),
         subtitle: source.to_string(),
         target: title.to_string(),
         group: flashrail_core::launcher::rows::group(None, &mode, kind),
@@ -588,7 +590,7 @@ impl Brain for Counting {
             // The default browser's own mark on the address and web rows, as the core gives it.
             let browser = flashrail_core::browsers::default_browser()
                 .map(|path| path.to_string_lossy().into_owned());
-            flashrail_core::launcher::elsewhere::offers(&typed, true, browser.as_deref())
+            flashrail_core::launcher::elsewhere::offers(&typed, Some("DuckDuckGo"), browser.as_deref())
         } else {
             Vec::new()
         };
@@ -2846,7 +2848,7 @@ async fn shots(test: &Case, cx: &mut AsyncApp, theme: &str) {
         on_view(cx, |view, window, cx| view.set_query(typed, window, cx));
         until(cx, "the offer is drawn", |cx| {
             rows(cx).0.iter().any(|id| {
-                flashrail_core::launcher::elsewhere::offers(typed, true, None)
+                flashrail_core::launcher::elsewhere::offers(typed, Some("DuckDuckGo"), None)
                     .iter()
                     .any(|offer| &offer.id == id)
             })

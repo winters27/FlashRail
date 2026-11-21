@@ -4429,7 +4429,7 @@
         "launcher::rows::tests::an_extension_command_names_its_extension_and_says_more_only_when_there_is_more",
         "launcher::rows::tests::each_kind_has_a_heading_and_an_unknown_one_files_under_what_made_it",
         "launcher::rows::tests::enter_on_each_kind_of_row_does_what_its_kind_does",
-        "launcher::rows::tests::every_kind_is_singular",
+        "launcher::rows::tests::every_kind_names_what_the_row_is_in_the_singular",
         "launcher::rows::tests::every_route_to_the_settings_names_the_settings_view",
         "launcher::rows::tests::keeping_the_selection_while_the_list_changes::a_late_page_of_files_does_not_move_the_highlighted_row",
         "launcher::rows::tests::keeping_the_selection_while_the_list_changes::a_new_query_starts_at_the_top",
@@ -6960,6 +6960,11 @@
       "binary": "flashrail-core/lib/flashrail_core",
       "name": "commands::search::tests::a_tab_says_its_address",
       "reason": "a tab says its address whatever the query found: the case was renamed for what it now holds"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "launcher::rows::tests::every_kind_is_singular",
+      "reason": "the kind column names what a row is: the singular-kinds case now walks every mode and built-in record"
     }
   ]
 }

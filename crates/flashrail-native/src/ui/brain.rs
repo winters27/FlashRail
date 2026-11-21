@@ -344,12 +344,20 @@ impl Brain for CoreBrain {
     fn offers(&self, typed: String) -> Answer<Vec<Row>> {
         let core = self.0;
         let work = core.run(async move {
-            let web_search = core.prefs.inner.lock().await.web_search.enabled;
+            let engine = {
+                let prefs = core.prefs.inner.lock().await;
+                let web = &prefs.web_search;
+                web.enabled.then(|| flashrail_core::websearch::label(web))
+            };
             let browser = flashrail_core::commands::search::default_browser()
                 .await
                 .ok()
                 .flatten();
-            flashrail_core::launcher::elsewhere::offers(&typed, web_search, browser.as_deref())
+            flashrail_core::launcher::elsewhere::offers(
+                &typed,
+                engine.as_deref(),
+                browser.as_deref(),
+            )
         });
         Box::pin(async move { work.await.ok().flatten().unwrap_or_default() })
     }
