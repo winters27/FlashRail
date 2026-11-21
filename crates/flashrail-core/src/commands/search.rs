@@ -677,7 +677,8 @@ pub(crate) async fn file_preview_with(
     if let Some(kept) = previews.kept(&path) {
         return kept;
     }
-    let key = path.to_lowercase();
+    // Keyed as given, as Tab's folders are.
+    let key = path.clone();
     let reading = path.clone();
     let found = reads.of(&key, move || read(&reading)).await?;
     previews.keep(&path, asked_at, &found);
@@ -1787,9 +1788,10 @@ pub(crate) async fn complete_path_with(
 ) -> Option<String> {
     let typing = crate::complete::split(typed.trim())?;
     let folder = typing.folder.to_string();
-    let names = reads
-        .of(&folder.to_lowercase(), move || read(&folder))
-        .await?;
+    // Keyed as typed: two folders can differ only in case (WSL, a case-sensitive NTFS
+    // folder); two spellings of one folder cost two reads.
+    let key = folder.clone();
+    let names = reads.of(&key, move || read(&folder)).await?;
     crate::complete::finish(&typing, &names)
 }
 
@@ -2105,7 +2107,7 @@ mod tests {
             let (gate, go) = Gate::new();
             let runtime = one_worker();
             let first = runtime.spawn(tab(&reads, "\\\\nas\\share\\Do", &gate));
-            let second = runtime.spawn(tab(&reads, "\\\\NAS\\share\\Doc", &gate));
+            let second = runtime.spawn(tab(&reads, "\\\\nas\\share\\Doc", &gate));
             std::thread::sleep(Duration::from_millis(100));
             let_go_after(&go, Duration::from_secs(2));
             let waited = worker_wait(&runtime);
@@ -2123,12 +2125,48 @@ mod tests {
             assert_eq!(runtime.block_on(first).expect("joined"), finished);
             assert_eq!(
                 runtime.block_on(second).expect("joined"),
-                Some("\\\\NAS\\share\\Documents\\".to_string())
+                Some("\\\\nas\\share\\Documents\\".to_string())
             );
         }
 
         /// A folder read that answers after a long wait (a share waking its disks) completes the
         /// path: nothing gives up on it.
+        #[test]
+        fn folders_that_differ_only_in_case_are_read_apart() {
+            // WSL's folders, and an NTFS folder made case sensitive, can hold `Src` beside `src`.
+            let reads = Arc::new(Reads::new(crate::threads::Stop::default()));
+            let (gate, go) = Gate::new();
+            let runtime = one_worker();
+            let stuck = runtime.spawn(tab(&reads, "\\\\wsl.localhost\\u\\src\\Do", &gate));
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            let other = {
+                let reads = Arc::clone(&reads);
+                runtime.spawn(async move {
+                    super::super::complete_path_with(
+                        &reads,
+                        "\\\\wsl.localhost\\u\\Src\\Al".to_string(),
+                        |_| vec!["Alpha\\".to_string()],
+                    )
+                    .await
+                })
+            };
+            let answer = runtime.block_on(async {
+                tokio::time::timeout(std::time::Duration::from_secs(5), other).await
+            });
+            let completed = answer
+                .expect("a folder spelled in another case waited on this one's read")
+                .expect("joined");
+            assert!(
+                completed
+                    .as_deref()
+                    .is_some_and(|text| text.contains("Alpha")),
+                "{completed:?}"
+            );
+            assert_eq!(gate.started(), 1);
+            go.send(()).expect("the read waits");
+            let _ = runtime.block_on(stuck);
+        }
+
         #[test]
         fn a_slow_completion_is_applied() {
             let reads = Arc::new(Reads::new(crate::threads::Stop::default()));

@@ -63,8 +63,8 @@ impl<T: Clone + Send + Sync + 'static> Reads<T> {
     /// What `read` answers for the path `key` names, from the read already in flight for that
     /// key if there is one; `None` once the quit is raised, or if the read panicked.
     ///
-    /// `key` is the path as the file system compares it (lower case on Windows), so two
-    /// spellings of one folder share a read.
+    /// `key` is the path as given: two folders can differ only in case (WSL, a case-sensitive
+    /// NTFS folder), so two spellings of one folder cost two reads.
     pub async fn of(&self, key: &str, read: impl FnOnce() -> T + Send + 'static) -> Option<T> {
         let mut answer = {
             let mut open = self.open.lock().unwrap_or_else(|p| p.into_inner());
@@ -234,11 +234,21 @@ mod tests {
         );
         let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let read = Arc::clone(&ran);
-        assert_eq!(
-            runtime.block_on(reads.of("c:\\other", move || {
+        // Asked on a thread of its own, so a refusal that deadlocks fails here rather than
+        // hanging the suite.
+        let (answered, answer) = std::sync::mpsc::channel();
+        let asking = Arc::clone(&reads);
+        std::thread::spawn(move || {
+            let got = runtime.block_on(asking.of("c:\\other", move || {
                 read.store(true, Ordering::SeqCst);
                 1
-            })),
+            }));
+            let _ = answered.send(got);
+        });
+        assert_eq!(
+            answer
+                .recv_timeout(Duration::from_secs(2))
+                .expect("the refused ask did not return: a guard dropped in the caller under the table's lock"),
             None
         );
         assert!(!ran.load(Ordering::SeqCst), "a read started after the quit");
