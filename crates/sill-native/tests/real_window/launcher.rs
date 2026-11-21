@@ -409,6 +409,64 @@ pub struct Counting {
     pub took_focus: Mutex<Vec<bool>>,
     /// Who answers a question, when a case says so in place of the core's own settings.
     pub asker: Mutex<Option<sill_core::launcher::chip::Asker>>,
+    /// Whether file search says it is off, from the next summon.
+    pub gap: std::sync::atomic::AtomicBool,
+}
+
+/// The query the scripted brain finds files, tabs and pages for.
+const ELSEWHERE: &str = "report";
+/// What the scripted brain offers to open as an address, as a path, or to search the web for.
+const OFFERED: &[&str] = &["github.com/zed-industries", r"C:\Users", "weather tomorrow"];
+
+/// Files, a tab and pages for [`ELSEWHERE`], built as the core builds them.
+fn elsewhere_rows() -> Vec<Row> {
+    use sill_core::browsers::Hit;
+    use sill_core::files::FileHit;
+    use sill_core::launcher::elsewhere::{file_row, page_row, tab_row};
+    let file = |name: &str, path: &str, is_dir: bool| {
+        file_row(&FileHit {
+            name: name.into(),
+            path: path.into(),
+            is_dir,
+            snippet: None,
+        })
+    };
+    let page = |title: &str, url: &str, bookmark: bool| {
+        page_row(&Hit {
+            title: title.into(),
+            url: url.into(),
+            browser: "Firefox".into(),
+            bookmark,
+            visits: 4,
+            icon: None,
+        })
+    };
+    vec![
+        file(
+            "Quarterly report.pdf",
+            r"C:\Users\Sam\Documents\Quarterly report.pdf",
+            false,
+        ),
+        file("Reports", r"C:\Users\Sam\Documents\Reports", true),
+        tab_row(
+            "tab:firefox:7",
+            "Weekly report - Team wiki",
+            "Firefox",
+            None,
+            true,
+            "firefox:7",
+        ),
+        page(
+            "Report a bug - GitHub Docs",
+            "https://docs.github.com/en/report-a-bug",
+            true,
+        ),
+        page(
+            "Annual report 2025",
+            "https://example.com/annual-report-2025",
+            false,
+        ),
+    ]
 }
 
 impl Brain for Counting {
@@ -502,14 +560,29 @@ impl Brain for Counting {
     }
     // Nothing outside the index and no offers: a case's rows are its own, and the person's
     // files and browser history stay unread.
-    fn elsewhere(&self, _query: String) -> Answer<Result<Vec<Row>, String>> {
-        Box::pin(std::future::ready(Ok(Vec::new())))
+    // The shots' scripted queries get files, tabs, pages and offers as the core makes them.
+    fn elsewhere(&self, query: String) -> Answer<Result<Vec<Row>, String>> {
+        let rows = if self.scripted && query == ELSEWHERE {
+            elsewhere_rows()
+        } else {
+            Vec::new()
+        };
+        Box::pin(std::future::ready(Ok(rows)))
     }
-    fn offers(&self, _typed: String) -> Answer<Vec<Row>> {
-        Box::pin(std::future::ready(Vec::new()))
+    fn offers(&self, typed: String) -> Answer<Vec<Row>> {
+        let rows = if self.scripted && OFFERED.contains(&typed.as_str()) {
+            sill_core::launcher::elsewhere::offers(&typed, true, None)
+        } else {
+            Vec::new()
+        };
+        Box::pin(std::future::ready(rows))
     }
     fn file_search_gap(&self) -> Answer<Option<Row>> {
-        Box::pin(std::future::ready(None))
+        let gap = self
+            .gap
+            .load(Ordering::SeqCst)
+            .then(|| sill_core::launcher::elsewhere::gap_row(sill_core::files::Missing::Absent));
+        Box::pin(std::future::ready(gap))
     }
     // No update pill, and nothing a case does reaches the network or restarts.
     fn update_progress(&self) -> sill_core::update::Progress {
@@ -762,6 +835,7 @@ pub fn child(case: &str) {
         opened: Mutex::new(Vec::new()),
         took_focus: Mutex::new(Vec::new()),
         asker: Mutex::new(None),
+        gap: std::sync::atomic::AtomicBool::new(false),
     });
     // The parent's window, which the parent put in front: the keyboard goes back to it at the end.
     let before = foreground();
@@ -2656,6 +2730,48 @@ async fn shots(test: &Case, cx: &mut AsyncApp, theme: &str) {
         view.read_ai(cx);
         view.set_query("", window, cx);
     });
+    // Rows from outside the index: files, a tab and pages; then each offer; then file search
+    // saying it is off, which a summon reads.
+    on_view(cx, |view, window, cx| view.set_query(ELSEWHERE, window, cx));
+    until(cx, "the files, tab and pages are drawn", |cx| {
+        rows(cx).0.len() == elsewhere_rows().len()
+    })
+    .await;
+    pause(cx, 500).await;
+    take(rect, "22-files-tab-pages");
+    for (typed, name) in
+        OFFERED
+            .iter()
+            .zip(["23-offer-address", "24-offer-path", "25-offer-web-search"])
+    {
+        on_view(cx, |view, window, cx| view.set_query(typed, window, cx));
+        until(cx, "the offer is drawn", |cx| {
+            rows(cx).0.iter().any(|id| {
+                sill_core::launcher::elsewhere::offers(typed, true, None)
+                    .iter()
+                    .any(|offer| &offer.id == id)
+            })
+        })
+        .await;
+        pause(cx, 500).await;
+        take(rect, name);
+    }
+    test.brain.gap.store(true, Ordering::SeqCst);
+    on_view(cx, |view, window, cx| view.set_query("", window, cx));
+    toggle(test, cx).await;
+    put_away(test, cx, "hidden").await;
+    let painted = test.brain.painted.load(Ordering::SeqCst);
+    toggle(test, cx).await;
+    summoned(test, cx, painted).await;
+    on_view(cx, |view, window, cx| view.set_query("notes", window, cx));
+    until(cx, "the file search row is drawn", |cx| {
+        rows(cx).0.iter().any(|id| id == "sill:file-search")
+    })
+    .await;
+    pause(cx, 500).await;
+    take(rect, "26-file-search-off");
+    test.brain.gap.store(false, Ordering::SeqCst);
+    on_view(cx, |view, window, cx| view.set_query("", window, cx));
     test.shell
         .tray_menu((rect.0 + rect.2 / 2, rect.1 + rect.3 + 120));
     until(cx, "the menu is up", |_| tray_menu() != 0).await;
