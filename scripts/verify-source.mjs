@@ -5679,7 +5679,7 @@ if (tracked.status !== 0) {
   const BETWEEN_UPDATES = [pin(`${NATIVE_SRC}/ui/drain.rs`), pin(`${NATIVE_SRC}/ui/tray_menu.rs`)];
   const REENTRANT = /\b(ShowWindow|SetWindowPos|SetForegroundWindow|force_foreground|restore_foreground|TrackPopupMenu|WM_DPICHANGED)\b/g;
   const NEVER = /\b(set_background_appearance|sync_system_appearance|activate_window)\b|Theme::change\b|Theme::global_mut\b/g;
-  const HOVER_STYLE = /\.hover\(/g;
+  const HOVER_STYLE = /\.(?:group_)?hover\s*\(|\bInteractiveElement::hover\b|\bhover_style\b/g;
 
   /** The text with every `//` comment blanked, so prose naming a call is not a call. */
   const code = (text) => text.replace(/\r\n/g, "\n").replace(/\/\/[^\n]*/g, "");
@@ -5729,6 +5729,16 @@ if (tracked.status !== 0) {
   }
   if (launcherProblems(`${NATIVE_SRC}/ui/launcher.rs`, "fn f() { div().hover(|s| s.bg(c)); }").length !== 1) {
     fail("scripts/verify-source.mjs", null, "the launcher rule no longer sees a GPUI `.hover` style (self-test)");
+  }
+  for (const spelling of [
+    'div().group("g").child(div().group_hover("g", |s| s.bg(c)))',
+    "InteractiveElement::hover(div(), |s| s.bg(c))",
+    "div().hover (|s| s.bg(c))",
+    "element.hover_style = Some(style)",
+  ]) {
+    if (launcherProblems(`${NATIVE_SRC}/ui/placed.rs`, `fn f() { ${spelling}; }`).length !== 1) {
+      fail("scripts/verify-source.mjs", null, `the launcher rule no longer sees \`${spelling}\` (self-test)`);
+    }
   }
   if (launcherProblems(`${NATIVE_SRC}/ui/launcher.rs`, "// ShowWindow is the drain's\nfn f() {}").length !== 0) {
     fail("scripts/verify-source.mjs", null, "the launcher rule reads a comment as a call (self-test)");
