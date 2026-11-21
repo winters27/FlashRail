@@ -15,7 +15,7 @@ extension host and the checks); `npm run verify` also needs Python with
 npm install
 npm run host:build
 cargo build -p flashrail-supervisor -p flashrail-native
-target\debug\flashrail.exe
+./target/debug/flashrail.exe
 ```
 
 `flashrail.exe` is the background process; it starts `flashrail-app.exe`, the

@@ -194,7 +194,7 @@ pins, Node 20 or newer, and the Visual Studio C++ build tools:
 npm install
 npm run host:build
 cargo build -p flashrail-supervisor -p flashrail-native
-target\debug\flashrail.exe
+./target/debug/flashrail.exe
 ```
 
 `flashrail.exe` is the background process and starts `flashrail-app.exe`, the
