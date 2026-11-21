@@ -1322,13 +1322,20 @@ impl Elsewhere {
 
     fn found_rows(&self) -> Vec<crate::launcher::rows::Row> {
         use crate::launcher::elsewhere::{file_row, page_row};
+        // A tab's address, from the page the browser remembers under the same title among the
+        // pages found: the tab strip names a tab, it does not give its address.
         let tabs = self.tabs.iter().map(|tab| {
+            let address = self
+                .pages
+                .iter()
+                .find(|page| page.title == tab.title)
+                .map(|page| page.url.as_str());
             crate::launcher::elsewhere::tab_row(
                 &tab.id,
                 &tab.title,
                 &tab.browser,
                 tab.program.as_deref(),
-                tab.active,
+                address,
                 &tab.entrypoint,
             )
         });
@@ -2104,6 +2111,48 @@ mod tests {
                 "the row written for {title:?} is not one the action can read"
             );
         }
+    }
+
+    /// An open tab's row says its address, read from the page the browser remembers under
+    /// the same title; a tab whose page was not found says nothing after its title.
+    #[test]
+    fn a_tab_says_its_address() {
+        let tab = |title: &str| {
+            TabRow::from(crate::uia::Tab {
+                browser: "Edge".to_string(),
+                program: None,
+                window: 7,
+                index: 0,
+                title: title.to_string(),
+                active: true,
+                key: String::new(),
+            })
+        };
+        let found = super::Elsewhere {
+            files: Vec::new(),
+            pages: vec![crate::browsers::Hit {
+                title: "Inbox".to_string(),
+                url: "https://mail.example.com/inbox".to_string(),
+                browser: "Edge".to_string(),
+                bookmark: false,
+                visits: 3,
+                icon: None,
+            }],
+            tabs: vec![tab("Inbox"), tab("Drafts")],
+        };
+        let rows = found.rows("");
+        let said: Vec<(&str, &str, &str)> = rows
+            .iter()
+            .filter(|row| row.mode == "browser-tab")
+            .map(|row| (row.title.as_str(), row.subtitle.as_str(), row.kind.as_str()))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                ("Inbox", "https://mail.example.com/inbox", "Edge"),
+                ("Drafts", "", "Edge")
+            ]
+        );
     }
 
     /// A tab with no identifier still produces a readable row.

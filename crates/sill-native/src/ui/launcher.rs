@@ -4212,6 +4212,32 @@ impl LauncherView {
                 cx,
             )
         });
+        // A row with no actions keeps the Actions control's room, drawn as nothing and taking
+        // no press, so Open stays where it is from one row to the next.
+        let actions_room = (actions_segment.is_none() && open_row.is_some()).then(|| {
+            let caps = footer::keycaps(&footer::actions_chord(&self.keys.navigation));
+            div()
+                .debug_selector(|| "footer-actions-room".to_string())
+                .invisible()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(CHIN_INSET))
+                .child(div().w(px(1.)).h(px(SPLIT_HEIGHT)).flex_none())
+                .child(
+                    div()
+                        .flex_none()
+                        .h(px(CONTROL_HEIGHT))
+                        .px(px(CONTROL_INSET))
+                        .pr(px(CONTROL_INSET + ACTIONS_REACH))
+                        .mr(px(-ACTIONS_REACH))
+                        .flex()
+                        .items_center()
+                        .gap(px(CHIN_INSET))
+                        .child("Actions")
+                        .child(keycap(caps.join(" "), colours)),
+                )
+        });
         let split = actions_segment.is_some().then(|| {
             div()
                 .w(px(1.))
@@ -4264,7 +4290,8 @@ impl LauncherView {
                     .gap(px(CHIN_INSET))
                     .children(open_row)
                     .children(split)
-                    .children(actions_segment),
+                    .children(actions_segment)
+                    .children(actions_room),
             )
     }
 

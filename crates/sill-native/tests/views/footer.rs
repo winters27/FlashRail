@@ -561,3 +561,46 @@ fn the_footers_middle_cell_is_drawn_empty_at_the_windows_centre(cx: &mut TestApp
     }
     assert!(status(&mut launcher).starts_with("a status line"));
 }
+
+/// Open stays where it is whether the selected row has actions or not: a row with none keeps
+/// the Actions control's room, drawn as nothing and taking no press.
+#[gpui::test]
+fn open_keeps_its_place_with_or_without_actions(cx: &mut TestAppContext) {
+    let brain = std::sync::Arc::new(FakeBrain::new());
+    brain.set_rows(vec![
+        row("app", "Firefox", "", "Application"),
+        row("app", "Files", "", "Application"),
+    ]);
+    let mut launcher = open_over(cx, brain.clone());
+    let open_at = |launcher: &mut Launcher| {
+        launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
+        launcher
+            .cx
+            .debug_bounds("footer-open")
+            .expect("Open is offered")
+    };
+    let bare = open_at(&mut launcher);
+    assert!(launcher.cx.debug_bounds("footer-actions").is_none());
+    brain.set_actions(
+        vec![sill_core::action::ActionInfo {
+            id: "sill.open".into(),
+            title: "Open".into(),
+            icon: "Gear",
+            primary: true,
+            shortcut: None,
+        }],
+        (String::new(), None),
+    );
+    launcher.pressed("down");
+    let with = open_at(&mut launcher);
+    assert!(launcher.cx.debug_bounds("footer-actions").is_some());
+    assert_eq!(
+        bare.origin.x, with.origin.x,
+        "Open moved as the Actions control came"
+    );
+    let room = launcher.cx.debug_bounds("footer-actions-room");
+    assert!(
+        room.is_none(),
+        "the room is kept beside a drawn Actions control"
+    );
+}

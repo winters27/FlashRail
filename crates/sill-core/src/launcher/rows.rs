@@ -326,7 +326,28 @@ pub fn kind<'a>(mode: &str, extension_title: &'a str) -> &'a str {
         "clipboard" => "Picture",
         "store-listing" => "In the Store",
         "terminal-profile" => "Terminal",
-        _ => extension_title,
+        "emoji" => "Emoji",
+        _ => singular(extension_title),
+    }
+}
+
+/// A kind named in the plural where it comes from, in the singular every other kind takes;
+/// any other name (a program's, an extension's) as it is.
+fn singular(kind: &str) -> &str {
+    match kind {
+        "Applications" => "Application",
+        "Bookmarks" => "Bookmark",
+        "Displays" => "Display",
+        "Extensions" => "Extension",
+        "Files" => "File",
+        "Folders" => "Folder",
+        "Fonts" => "Font",
+        "Notes" => "Note",
+        "Processes" => "Process",
+        "Windows Settings" => "Windows Setting",
+        "Windows Tools" => "Windows Tool",
+        "Workspaces" => "Workspace",
+        _ => kind,
     }
 }
 
@@ -516,6 +537,20 @@ mod tests {
             kind("a-mode-nobody-knew", "Whatever made it"),
             "Whatever made it"
         );
+    }
+
+    /// Every kind label is singular, whatever its source names it: v0.4.8 drew "Bookmarks",
+    /// "Windows Settings" and an emoji's group beside singular kinds.
+    #[test]
+    fn every_kind_is_singular() {
+        assert_eq!(kind("url", "Bookmarks"), "Bookmark");
+        assert_eq!(kind("url", "History"), "History");
+        assert_eq!(kind("file", "Files"), "File");
+        assert_eq!(kind("setting", "Windows Settings"), "Windows Setting");
+        assert_eq!(kind("setting", "Windows Tools"), "Windows Tool");
+        assert_eq!(kind("setting", "Control Panel"), "Control Panel");
+        assert_eq!(kind("emoji", "Smileys & Emotion"), "Emoji");
+        assert_eq!(kind("browser-tab", "Firefox"), "Firefox");
     }
 
     #[test]

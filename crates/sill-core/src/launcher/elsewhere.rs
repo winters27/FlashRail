@@ -218,15 +218,15 @@ pub fn page_row(hit: &Hit) -> Row {
     )
 }
 
-/// A tab a browser has open: `id`, `title`, the browser's name and program, whether it is the
-/// tab in front of its window, and where it is.
-#[allow(clippy::too_many_arguments)]
+/// A tab a browser has open: `id`, `title`, the browser's name and program, its address when
+/// it is known, and where it is. The address is its subtitle; the browser's name is its kind
+/// already, so a tab whose address is not known says nothing after its title.
 pub fn tab_row(
     id: &str,
     title: &str,
     browser: &str,
     program: Option<&str>,
-    active: bool,
+    address: Option<&str>,
     entrypoint: &str,
 ) -> Row {
     built(
@@ -234,11 +234,7 @@ pub fn tab_row(
         "browser-tab",
         browser,
         title.to_string(),
-        if active {
-            format!("{browser}, in front")
-        } else {
-            browser.to_string()
-        },
+        address.unwrap_or_default().to_string(),
         "browser-tab",
         entrypoint.to_string(),
         program.map(str::to_string),
@@ -515,16 +511,21 @@ mod tests {
         });
         assert_eq!(found.subtitle, "the line");
 
-        let tab = tab_row("browser-tab:1:k", "Inbox", "Edge", None, true, "where");
-        assert_eq!(tab.subtitle, "Edge, in front");
+        let tab = tab_row(
+            "browser-tab:1:k",
+            "Inbox",
+            "Edge",
+            None,
+            Some("https://mail.example.com/inbox"),
+            "where",
+        );
+        assert_eq!(tab.subtitle, "https://mail.example.com/inbox");
+        assert_eq!(tab.kind, "Edge");
         assert_eq!(
             (tab.mode.as_str(), tab.target.as_str()),
             ("browser-tab", "where")
         );
         assert_eq!(tab.group, "Open Tabs");
-        assert_eq!(
-            tab_row("t", "Inbox", "Edge", None, false, "w").subtitle,
-            "Edge"
-        );
+        assert_eq!(tab_row("t", "Inbox", "Edge", None, None, "w").subtitle, "");
     }
 }

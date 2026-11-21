@@ -466,7 +466,7 @@ fn found_elsewhere() -> Vec<Row> {
             "Weekly report - Team wiki",
             "Firefox",
             None,
-            true,
+            Some("https://wiki.example.com/team/weekly-report"),
             "firefox:7",
         ),
         page(
