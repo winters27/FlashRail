@@ -81,6 +81,14 @@ pub mod flags {
     pub const QUIT: &str = "--quit";
     /// Not a lifecycle flag: a running Flashrail writes its memory readout to its log.
     pub const MEMORY: &str = "--memory";
+
+    /// The flag a command line is answered for before the claim, so it never starts a
+    /// Flashrail: `--quit` first, then `--memory`.
+    pub fn before_the_claim(args: &[String]) -> Option<&'static str> {
+        [QUIT, MEMORY]
+            .into_iter()
+            .find(|flag| args.iter().skip(1).any(|a| a == flag))
+    }
 }
 
 /// The app's exit codes. Every code but `QUIT` and `RESTART` is abnormal.

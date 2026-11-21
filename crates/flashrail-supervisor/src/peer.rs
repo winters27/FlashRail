@@ -264,6 +264,38 @@ fn peer_loop(ident: &Identity, th: &Thresholds, args: &[String], mutex: H) -> H 
     }
 }
 
+/// `--memory`: checked before the claim and never claims, so it never starts a Flashrail. No
+/// Flashrail: exit 1, saying so in `peer.log`. Otherwise the request is forwarded as a launch
+/// is (a closing supervisor or a dead window means next turn) and the peer exits 0 once it is
+/// queued; the app writes the readout to its own log. It is never handed the foreground.
+pub fn memory(ident: &Identity, args: &[String]) -> ! {
+    let access = SYNCHRONIZATION_ACCESS_RIGHTS(SYNCHRONIZATION_SYNCHRONIZE.0);
+    let Ok(m) = (unsafe { OpenMutexW(access, false, &HSTRING::from(ident.mutex_name())) }) else {
+        record(ident, "--memory: Flashrail is not running");
+        self_exit(1)
+    };
+    let _held = H::of(m);
+    let bytes = this_payload(args);
+    let started = Instant::now();
+    loop {
+        if let Some(hwnd) = find(ident) {
+            match on_send(send(ident, hwnd, &bytes)) {
+                PeerStep::Done => self_exit(0),
+                PeerStep::NextTurn => {}
+                PeerStep::Fail(why) => {
+                    record(ident, &format!("--memory: {why}"));
+                    self_exit(1)
+                }
+            }
+        }
+        if started.elapsed() >= PEER_BUDGET {
+            record(ident, "--memory: no window of Flashrail's answered");
+            self_exit(1)
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// `--quit`: checked before the claim and never claims. No Flashrail: exit 0. Otherwise
 /// forward the quit (2 or a dead window means next turn), then wait for the mutex to be released
 /// for the quit bound plus `CLOSING_GRACE`: exit 0 when it is, 1 when it is not. While it forwards,

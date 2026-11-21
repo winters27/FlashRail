@@ -40,8 +40,10 @@ fn main() {
     // Step 1.
     let ident = identity();
     let th = Thresholds::resolve(ident.install, &|k| std::env::var(k).ok());
-    if args.iter().skip(1).any(|a| a == flags::QUIT) {
-        peer::quit(&ident, &th, &args);
+    match flags::before_the_claim(&args) {
+        Some(flags::QUIT) => peer::quit(&ident, &th, &args),
+        Some(flags::MEMORY) => peer::memory(&ident, &args),
+        _ => {}
     }
     // Step 2: told about end-session before the app, then the claim.
     unsafe {

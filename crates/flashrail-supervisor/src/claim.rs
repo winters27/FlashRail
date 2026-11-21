@@ -145,7 +145,11 @@ pub fn only_lifecycle(payload: &str) -> bool {
 /// Whether a forward hands the right to take the foreground on to the app: a launch the person
 /// started does; one that carries only lifecycle flags (dropped) or asks Flashrail to quit shows nothing.
 pub fn hands_the_foreground(payload: &str) -> bool {
-    !only_lifecycle(payload) && !payload.split('|').skip(2).any(|a| a == crate::flags::QUIT)
+    !only_lifecycle(payload)
+        && !payload
+            .split('|')
+            .skip(2)
+            .any(|a| a == crate::flags::QUIT || a == crate::flags::MEMORY)
 }
 
 #[cfg(test)]
@@ -158,6 +162,26 @@ mod tests {
         assert!(hands_the_foreground("C:\\|flashrail.exe|flashrail://open"));
         assert!(!hands_the_foreground("C:\\|flashrail.exe|--quit"));
         assert!(!hands_the_foreground("C:\\|flashrail.exe|--restarted"));
+        assert!(!hands_the_foreground("C:\\|flashrail.exe|--memory"));
+    }
+
+    /// `--quit` and `--memory` are answered before the claim, so neither starts a Flashrail;
+    /// anything else goes to the claim.
+    #[test]
+    fn quit_and_memory_never_claim() {
+        let args = |rest: &[&str]| -> Vec<String> {
+            std::iter::once("flashrail.exe")
+                .chain(rest.iter().copied())
+                .map(str::to_string)
+                .collect()
+        };
+        use crate::flags::{before_the_claim, MEMORY, QUIT};
+        assert_eq!(before_the_claim(&args(&["--memory"])), Some(MEMORY));
+        assert_eq!(before_the_claim(&args(&["--quit"])), Some(QUIT));
+        assert_eq!(before_the_claim(&args(&["--memory", "--quit"])), Some(QUIT));
+        assert_eq!(before_the_claim(&args(&[])), None);
+        assert_eq!(before_the_claim(&args(&["flashrail://open"])), None);
+        assert_eq!(before_the_claim(&["--memory".to_string()]), None, "argv0 is not a flag");
     }
 
     #[test]
