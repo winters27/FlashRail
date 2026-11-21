@@ -45,17 +45,47 @@ pub fn tray_resource(light_taskbar: bool) -> u16 {
     }
 }
 
-/// The tray's mark for the taskbar as it is now, at the notification area's own size
-/// (`SM_CXSMICON` at the system's scale), so the size drawn for it is the one shown rather than
-/// the 32 px default scaled down. The program's own icon when an executable carries no tray
-/// mark (a test's).
-fn tray_mark() -> Result<tray_icon::Icon, tray_icon::BadIcon> {
-    use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetSystemMetricsForDpi};
+/// The tray mark asked for: its resource and the size it is loaded at.
+pub type TrayRequest = (u16, Option<(u32, u32)>);
+
+/// The tray's mark for a taskbar that is light or not, at the notification area's own size at
+/// `dpi` (`SM_CXSMICON`), so the size fitted for it is the one shown rather than the 32 px
+/// default scaled down.
+pub fn tray_request(light_taskbar: bool, dpi: u32) -> TrayRequest {
+    use windows::Win32::UI::HiDpi::GetSystemMetricsForDpi;
     use windows::Win32::UI::WindowsAndMessaging::SM_CXSMICON;
-    // SAFETY: plain reads of the system's scale and metrics.
-    let side = unsafe { GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForSystem()) };
+    // SAFETY: a plain read of a metric at a scale.
+    let side = unsafe { GetSystemMetricsForDpi(SM_CXSMICON, dpi) };
     let size = (side > 0).then_some((side as u32, side as u32));
-    tray_icon::Icon::from_resource(tray_resource(crate::system::taskbar_light()), size)
+    (tray_resource(light_taskbar), size)
+}
+
+/// The scale the taskbar is drawn at now: its own window's, which follows a scale change made
+/// in the session, else the system's, which is the scale at sign-in.
+fn taskbar_dpi() -> u32 {
+    use windows::core::w;
+    use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow};
+    use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
+    // SAFETY: a lookup by class name and plain reads of a scale.
+    unsafe {
+        FindWindowW(w!("Shell_TrayWnd"), None)
+            .ok()
+            .map(|taskbar| GetDpiForWindow(taskbar))
+            .filter(|dpi| *dpi > 0)
+            .unwrap_or_else(|| GetDpiForSystem())
+    }
+}
+
+/// The tray mark the taskbar wants now.
+fn tray_wanted() -> TrayRequest {
+    tray_request(crate::system::taskbar_light(), taskbar_dpi())
+}
+
+/// The tray's mark as `request` names it, or the program's own icon at that size when an
+/// executable carries no tray mark (a test's).
+fn tray_mark(request: TrayRequest) -> Result<tray_icon::Icon, tray_icon::BadIcon> {
+    let (resource, size) = request;
+    tray_icon::Icon::from_resource(resource, size)
         .or_else(|_| tray_icon::Icon::from_resource(ICON_RESOURCE, size))
 }
 
@@ -102,6 +132,9 @@ pub struct RealPlatform {
     events: Mutex<Option<Receiver<PlatformEvent>>>,
     hotkeys: OnMain<RefCell<Hotkeys>>,
     tray: OnMain<RefCell<Option<TrayIcon>>>,
+    /// The tray mark last set, so a broadcast that changes neither the taskbar's theme nor its
+    /// scale changes nothing.
+    tray_drawn: Mutex<Option<TrayRequest>>,
 }
 
 impl RealPlatform {
@@ -137,6 +170,7 @@ impl RealPlatform {
             events: Mutex::new(Some(events)),
             hotkeys: OnMain::new(RefCell::new(Hotkeys::default())),
             tray: OnMain::new(RefCell::new(None)),
+            tray_drawn: Mutex::new(None),
         })
     }
 
@@ -196,9 +230,11 @@ impl Platform for RealPlatform {
         if tray.borrow().is_some() {
             return Ok(());
         }
-        let icon = tray_mark().map_err(|err| {
+        let wanted = tray_wanted();
+        let icon = tray_mark(wanted).map_err(|err| {
             PlatformError(format!("the program carries no icon to show: {err}"))
         })?;
+        *self.tray_drawn.lock().unwrap_or_else(|p| p.into_inner()) = Some(wanted);
         let made = TrayIconBuilder::new()
             .with_icon(icon)
             .with_tooltip(tooltip)
@@ -229,12 +265,16 @@ impl Platform for RealPlatform {
             return;
         };
         if let Some(icon) = held.as_ref() {
-            match tray_mark() {
-                Ok(mark) => {
-                    if let Err(err) = icon.set_icon(Some(mark)) {
-                        crate::say!("could not change the tray's icon: {err}");
-                    }
-                }
+            let wanted = tray_wanted();
+            let mut drawn = self.tray_drawn.lock().unwrap_or_else(|p| p.into_inner());
+            if *drawn == Some(wanted) {
+                return;
+            }
+            match tray_mark(wanted) {
+                Ok(mark) => match icon.set_icon(Some(mark)) {
+                    Ok(()) => *drawn = Some(wanted),
+                    Err(err) => crate::say!("could not change the tray's icon: {err}"),
+                },
                 Err(err) => crate::say!("could not load the tray's icon: {err}"),
             }
         }
@@ -403,5 +443,33 @@ mod tests {
         assert_eq!(tray_resource(false), TRAY_ON_DARK);
         assert_ne!(TRAY_ON_LIGHT, TRAY_ON_DARK);
         assert!(![TRAY_ON_LIGHT, TRAY_ON_DARK].contains(&ICON_RESOURCE));
+    }
+
+    /// The tray's mark is asked for at the notification area's own size at the taskbar's
+    /// scale, and every size Windows asks for from 100 to 400 % is one both tray icon files
+    /// hold, so none is a neighbor scaled.
+    #[test]
+    fn the_tray_mark_is_asked_at_a_size_its_files_hold() {
+        fn sides(ico: &[u8]) -> Vec<u32> {
+            let count = u16::from_le_bytes([ico[4], ico[5]]) as usize;
+            (0..count)
+                .map(|i| match ico[6 + i * 16] {
+                    0 => 256,
+                    side => u32::from(side),
+                })
+                .collect()
+        }
+        let dark = sides(include_bytes!("../../flashrail-native/res/icons/tray-dark.ico"));
+        let light = sides(include_bytes!("../../flashrail-native/res/icons/tray-light.ico"));
+        assert_eq!(tray_request(false, 96), (TRAY_ON_DARK, Some((16, 16))));
+        assert_eq!(tray_request(true, 144), (TRAY_ON_LIGHT, Some((24, 24))));
+        for dpi in [96, 120, 144, 168, 192, 216, 240, 288, 384] {
+            let (_, size) = tray_request(false, dpi);
+            let (side, _) = size.expect("the notification area's size");
+            assert!(
+                dark.contains(&side) && light.contains(&side),
+                "at {dpi} dpi the tray asks for {side} px, which the files lack: {dark:?}"
+            );
+        }
     }
 }

@@ -5752,6 +5752,45 @@ if (tracked.status !== 0) {
 }
 
 /*
+ * The tray's mark follows the taskbar: the session's settings-broadcast arm and its
+ * display-change arm each ask the platform to follow it, and the platform loads the mark at the
+ * size it asked for, never `None` (which loads the 32 px default for Windows to scale down).
+ */
+{
+  const SESSION = pin("crates/flashrail-core/src/session.rs");
+  const PLATFORM = pin("crates/flashrail-core/src/real_platform.rs");
+  const bare = (text) => text.replace(/\r\n/g, "\n").replace(/\/\/[^\n]*/g, "");
+
+  /** Whether the message arm starting at `arm` calls `follow_taskbar()` before it returns. */
+  const armFollows = (text, arm) => {
+    const body = bare(text);
+    const at = body.indexOf(arm);
+    const end = at < 0 ? -1 : body.indexOf("return next();", at);
+    return end > at && body.slice(at, end).includes(".follow_taskbar()");
+  };
+  /** Whether an icon is loaded from a resource with no size. */
+  const sizeless = (text) => /from_resource\([^;]*?,\s*None\s*\)/.test(bare(text));
+
+  if (
+    !armFollows("WM_SETTINGCHANGE => {\n core.platform.follow_taskbar();\n return next();", "WM_SETTINGCHANGE =>") ||
+    armFollows("WM_SETTINGCHANGE => {\n // core.platform.follow_taskbar();\n return next();", "WM_SETTINGCHANGE =>") ||
+    !sizeless("tray_icon::Icon::from_resource(id, None)") ||
+    sizeless("tray_icon::Icon::from_resource(resource, size)")
+  ) {
+    fail("scripts/verify-source.mjs", null, "the tray rule no longer tells a followed taskbar or a sized mark apart (self-test)");
+  }
+  if (PINNED.has(SESSION)) {
+    const session = readFileSync(SESSION, "utf8");
+    for (const arm of ["WM_SETTINGCHANGE =>", "WM_DISPLAYCHANGE | WM_DPICHANGED =>"]) {
+      if (!armFollows(session, arm)) fail(SESSION, null, `the ${arm.replace(" =>", "")} arm does not ask the tray's mark to follow the taskbar`);
+    }
+  }
+  if (PINNED.has(PLATFORM) && sizeless(readFileSync(PLATFORM, "utf8"))) {
+    fail(PLATFORM, null, "loads an icon from a resource with no size, so Windows scales the 32 px default");
+  }
+}
+
+/*
  * The pins that ran, and the helpers refusing what they exist to refuse.
  *
  * A rule that stops reading its file checks nothing and stays green, so the
@@ -5761,7 +5800,7 @@ if (tracked.status !== 0) {
  * went.
  */
 {
-  const PINS_EXPECTED = 44;
+  const PINS_EXPECTED = 45;
   const RETIRED = [
     "the renderer-exemption rule (`suspend` asks `may_suspend`): the renderer timer it guarded " +
       "left sleep.rs with the webview, and whatever draws the dictation panel keeps it painted",

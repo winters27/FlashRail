@@ -26,7 +26,9 @@
 //! case it covers, a display change while the launcher is on screen: where the
 //! launcher belongs depends on where the cursor was **when it was summoned**,
 //! so re-centring on a display change would move it, under the user's hands
-//! mid-keyword, to a place they never asked for.
+//! mid-keyword, to a place they never asked for. It is heard for one thing only:
+//! the tray's mark is asked for again, since the notification area's size can
+//! change with it.
 //!
 //! **`WM_DPICHANGED`.** The window layer already handles it, and correctly: the
 //! launcher is sized in logical pixels, so Windows resizes it to keep that size
@@ -131,7 +133,8 @@ mod windows_impl {
     use windows::Win32::UI::WindowsAndMessaging::{
         GetCaretBlinkTime, SystemParametersInfoW, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND,
         SPI_GETCARETTIMEOUT, SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
-        WM_POWERBROADCAST, WM_SETTINGCHANGE, WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK,
+        WM_DISPLAYCHANGE, WM_DPICHANGED, WM_POWERBROADCAST, WM_SETTINGCHANGE,
+        WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK,
     };
 
     use super::{SystemSettingChanged, SystemSettings};
@@ -249,6 +252,14 @@ mod windows_impl {
                 }
                 // The taskbar's theme is one of the settings a broadcast announces; the tray's
                 // mark follows it here, on the thread that owns the icon.
+                core.platform.follow_taskbar();
+                return next();
+            }
+            WM_DISPLAYCHANGE | WM_DPICHANGED => {
+                // SAFETY: as above.
+                let core: &'static Core = unsafe { &*(data as *const Core) };
+                // A display or scale change can change the notification area's size; the tray's
+                // mark is asked for again at it. Nothing else moves here (see the module note).
                 core.platform.follow_taskbar();
                 return next();
             }

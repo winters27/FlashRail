@@ -4705,6 +4705,7 @@
         "reads::tests::asks_for_a_path_in_flight_share_its_read",
         "reads::tests::the_quit_ends_the_wait_and_refuses_reads",
         "real_platform::tests::the_tray_mark_follows_the_taskbar",
+        "real_platform::tests::the_tray_mark_is_asked_at_a_size_its_files_hold",
         "recycle_bin::tests::a_size_is_said_in_the_unit_somebody_would_use",
         "recycle_bin::tests::an_empty_bin_says_so_rather_than_reporting_nothing",
         "recycle_bin::tests::one_item_is_not_one_items",
@@ -6922,7 +6923,7 @@
     {
       "binary": "flashrail-core/test/core",
       "name": "paths::the_identifier_is_v048s",
-      "reason": "renamed with the product: the identifier is Flashrail own and never v0.4.8"
+      "reason": "renamed with the product: the identifier is Flashrail's own and never v0.4.8"
     },
     {
       "binary": "flashrail-core/lib/flashrail_core",

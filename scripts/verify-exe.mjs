@@ -40,8 +40,10 @@ const SATOSHI = join(root, "src", "lib", "theme", "fonts", "Satoshi-Variable.wof
 const FLASHRAIL_MANIFEST = join(root, "crates", "flashrail-native", "res", "flashrail.manifest");
 const VERSION = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version;
 
+const RT_ICON = 3;
 const RT_ICON_GROUP = 14;
 const RT_VERSION = 16;
+const ICONS = join(root, "crates", "flashrail-native", "res", "icons");
 const RT_MANIFEST = 24;
 
 /** DLLs the supervisor may import. Matched lowercased. */
@@ -176,6 +178,39 @@ function resources(pe) {
     }
   }
   return out;
+}
+
+/** Each image of an .ico file, in its order: `{ side, data }` (a side of 0 is 256). */
+function icoImages(buf) {
+  const count = buf.readUInt16LE(4);
+  const out = [];
+  for (let i = 0; i < count; i++) {
+    const e = 6 + i * 16;
+    const size = buf.readUInt32LE(e + 8);
+    const at = buf.readUInt32LE(e + 12);
+    out.push({ side: buf[e], data: buf.subarray(at, at + size) });
+  }
+  return out;
+}
+
+/**
+ * Why icon group `id` in `res` is not the .ico file `ico`, or null: each of its images is read
+ * back through the group's entries and compared with the file's, size by size, byte for byte.
+ */
+function iconProblem(res, id, ico) {
+  const group = res.find((r) => r.type === RT_ICON_GROUP && r.name === id);
+  if (!group) return `no icon group ${id}`;
+  const want = icoImages(ico);
+  const count = group.data.readUInt16LE(4);
+  if (count !== want.length) return `icon group ${id} holds ${count} images, the file ${want.length}`;
+  for (let i = 0; i < count; i++) {
+    const e = 6 + i * 14;
+    const side = group.data[e];
+    const image = res.find((r) => r.type === RT_ICON && r.name === group.data.readUInt16LE(e + 12));
+    if (side !== want[i].side) return `icon group ${id}'s image ${i} is ${side || 256} px, the file's ${want[i].side || 256}`;
+    if (!image || !image.data.equals(want[i].data)) return `icon group ${id}'s ${side || 256} px image is not the file's`;
+  }
+  return null;
 }
 
 /** VS_VERSIONINFO: the fixed file version and every string of every StringFileInfo table. */
@@ -404,7 +439,8 @@ function checkManifest(exe, res, expected) {
  * supervisor "Flashrail (background)", so the pair reads as one Flashrail and its helper.
  */
 function checkVersion(exe, res, description) {
-  if (!res.some((r) => r.type === RT_ICON_GROUP && r.name === 32512)) fail(exe, "no icon group 32512");
+  const icon = iconProblem(res, 32512, readFileSync(join(ICONS, "icon.ico")));
+  if (icon) fail(exe, `${icon} (crates/flashrail-native/res/icons/icon.ico)`);
   const version = res.find((r) => r.type === RT_VERSION);
   if (!version) return fail(exe, "no VERSIONINFO");
   const { fixed, strings } = versionInfo(version.data);
@@ -469,9 +505,10 @@ if (app) {
   const pe = readPe(readFileSync(app.exe));
   checkVersion(app.exe, resources(pe), "Flashrail");
   // The tray's mark for a dark taskbar and for a light one (crates/flashrail-native/build.rs).
-  for (const id of [32513, 32514]) {
-    if (!resources(pe).some((r) => r.type === RT_ICON_GROUP && r.name === id)) fail(app.exe, `no icon group ${id}, the tray's mark`);
-    else ok(`${app.exe}: tray mark ${id}`);
+  for (const [id, file] of [[32513, "tray-dark.ico"], [32514, "tray-light.ico"]]) {
+    const problem = iconProblem(resources(pe), id, readFileSync(join(ICONS, file)));
+    if (problem) fail(app.exe, `${problem}, the tray's mark (crates/flashrail-native/res/icons/${file})`);
+    else ok(`${app.exe}: tray mark ${id} is ${file}, every size`);
   }
   // The loader takes a DLL from the program's own folder before System32's. A build puts files
   // there (ort's link to its DirectML), and a link a process cannot follow stops the app before
