@@ -1807,7 +1807,16 @@ mod tests {
         #[test]
         fn the_address_comes_from_the_field_its_class_names() {
             let (window, thread) = shown(1);
-            let tabs = read_window(&open(window, false));
+            // A read that found nothing ran out of its 500 ms transaction under a loaded
+            // machine (seen twice beside other builds): what this case judges is the choice,
+            // so it reads again, at most three times.
+            let mut tabs = read_window(&open(window, false));
+            for _ in 0..2 {
+                if !tabs.is_empty() {
+                    break;
+                }
+                tabs = read_window(&open(window, false));
+            }
             let said: Vec<(String, bool, Option<String>)> = tabs
                 .iter()
                 .map(|tab| (tab.title.clone(), tab.active, tab.address.clone()))
