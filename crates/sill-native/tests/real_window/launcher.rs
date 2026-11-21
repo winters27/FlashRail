@@ -2729,6 +2729,10 @@ async fn shots(test: &Case, cx: &mut AsyncApp, theme: &str) {
     });
     pause(cx, 500).await;
     take(rect, "21-ai-chip-ready");
+    // The same chip with the field empty: no Tab key, the same height.
+    on_view(cx, |view, window, cx| view.set_query("", window, cx));
+    pause(cx, 500).await;
+    take(rect, "27-ai-chip-ready-empty");
     *test.brain.asker.lock().unwrap_or_else(|p| p.into_inner()) = None;
     on_view(cx, |view, window, cx| {
         view.read_ai(cx);
