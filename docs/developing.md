@@ -118,8 +118,10 @@ python scripts/shoot-compose.py
 ```
 
 The first drives a running Flashrail over a generated backdrop and writes raw
-captures to `docs/media/raw/`. The second crops them, makes the logo and the
-social preview, and writes `docs/media/`. Both refuse to run against a Flashrail
+captures to `docs/media/raw/`. The second crops them, lays out the social
+preview around the logo, and writes `docs/media/`. The logo itself is
+`scripts/make-brand.py`'s, made from the mark's vector with every other brand
+file. Both refuse to run against a Flashrail
 they did not start, and the raw captures are meant to be looked at before
 they are committed: the shoot runs against a real install, and a real install
 has real windows and a real clipboard.

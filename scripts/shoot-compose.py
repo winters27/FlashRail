@@ -7,7 +7,7 @@ The backdrop is a near-black canvas with two soft, desaturated washes of
 colour, so the launcher's glass has something to blur without anything behind
 it competing for attention. Composing crops nothing: the shoot already saved
 each window with the backdrop around it. It scales the feature pictures to one
-width, cuts the logo out of the icon master, and lays out the social preview.
+width and lays out the social preview around the logo `make-brand.py` writes.
 """
 
 import sys
@@ -18,7 +18,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 ROOT = Path(__file__).resolve().parent.parent
 RAW = ROOT / "docs" / "media" / "raw"
 OUT = ROOT / "docs" / "media"
-MASTER = ROOT / "src-tauri" / "icons" / "master.png"
+LOGO = OUT / "logo.png"
 FACE = ROOT / "src" / "lib" / "theme" / "fonts" / "Satoshi-Variable.woff2"
 
 # The primary display the shoot runs on.
@@ -118,12 +118,8 @@ def backdrop(size=SCREEN, palette="graphite") -> Image.Image:
 
 
 def logo() -> Image.Image:
-    art = Image.open(MASTER).convert("RGBA")
-    art = art.crop(art.getbbox())
-    side = max(art.size)
-    square = Image.new("RGBA", (side, side), (0, 0, 0, 0))
-    square.paste(art, ((side - art.width) // 2, (side - art.height) // 2))
-    return square.resize((512, 512), Image.LANCZOS)
+    """The mark as `scripts/make-brand.py` writes it, the one writer of `docs/media/logo.png`."""
+    return Image.open(LOGO).convert("RGBA")
 
 
 def wordmark(size: int) -> ImageFont.FreeTypeFont:
@@ -241,7 +237,6 @@ def social(mark: Image.Image) -> Image.Image:
 def compose() -> None:
     OUT.mkdir(parents=True, exist_ok=True)
     mark = logo()
-    mark.save(OUT / "logo.png", optimize=True)
 
     for raw in sorted(RAW.glob("*.png")):
         if raw.stem == "backdrop":

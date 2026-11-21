@@ -47,6 +47,13 @@ jobs:
             package-lock.json
             host/package-lock.json
 
+      # `verify:brand` renders the mark with the resvg the requirements file pins and compares
+      # every committed size with it.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r scripts/requirements-brand.txt
+
       # The compiler rust-toolchain.toml pins, installed before the cache step so
       # the cache is keyed on it and every cargo call below uses it rather than
       # the image's stable. With no name, rustup installs the toolchain the file

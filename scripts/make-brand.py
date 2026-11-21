@@ -4,15 +4,18 @@
     python scripts/make-brand.py --check   fail if any written file differs from what it would write
 
 The source is `crates/flashrail-native/res/brand/flashrail-mark.svg`: three paths in the brand
-render's pixel coordinates. Rendered with resvg (`pip install resvg_py`), whose output is the
-same on every machine.
+render's pixel coordinates. Rendered with resvg at the version
+`scripts/requirements-brand.txt` pins (`pip install -r scripts/requirements-brand.txt`); the
+script refuses any other, which would render other bytes. `npm run verify:brand` runs `--check`.
 
 What it writes, under `crates/flashrail-native/res/`:
 
 - `icons/icon.ico`, both exes' icon (resource 32512): the mark on a black rounded plate, flat
-  silver at 16 to 32 px, the metal gradient from 40 px up. Sizes 16, 20, 24, 32, 40, 48, 64, 256.
+  silver up to 36 px (so the taskbar's 24, 30 and 36 wear one face), the metal gradient from
+  40 px up. Sizes 16, 20, 24, 28, 30, 32, 36, 40, 48, 60, 64, 72, 96, 256.
 - `icons/tray-dark.ico` and `icons/tray-light.ico`: the tray's mark with no plate, flat white for
-  a dark taskbar and flat near-black for a light one. Sizes 16, 20, 24, 32, 40, 48, 64.
+  a dark taskbar and flat near-black for a light one. Sizes 16, 20, 24, 28, 30, 32, 36, 40, 48,
+  64.
 - `brand/mark.path` and `brand/mark-32.path`: the launcher's flat mark as one path on a 256-unit
   box, the `icons.mark` shape, inked by the theme where it is drawn: the footer's at 20 px, the
   empty list's at 32.
@@ -21,21 +24,42 @@ What it writes, under `crates/flashrail-native/res/`:
 and `docs/media/logo.png` (512 px, the metal mark on its plate) for the README.
 
 **The small sizes are fitted to the pixel grid.** At 16 px the strokes are about two pixels and
-the gaps under one, which antialiasing smears into one grey block. So below 64 px each stroke's
+the gaps under one, which antialiasing smears into one gray block. So below 64 px each stroke's
 top and foot are moved to whole pixels, every stroke at least two pixels and every gap two, and
 the shapes between are stretched to meet them. Each launcher path carries the fitting for the
 size it is drawn at, so it lands on whole pixels at 100 % and 200 %.
 """
 
+import importlib.metadata
 import io
 import re
 import struct
 import sys
 from pathlib import Path
 
-import resvg_py
-
 ROOT = Path(__file__).resolve().parent.parent
+# The renderer that wrote the committed bytes: another version renders other bytes.
+REQUIREMENTS = ROOT / "scripts" / "requirements-brand.txt"
+
+
+def pinned_renderer():
+    """resvg_py at the version the requirements file pins, or a message naming that file."""
+    want = re.search(r"^resvg_py==(\S+)$", REQUIREMENTS.read_text(encoding="utf-8"), re.M).group(1)
+    try:
+        have = importlib.metadata.version("resvg_py")
+    except importlib.metadata.PackageNotFoundError:
+        have = None
+    if have != want:
+        sys.exit(
+            f"make-brand: needs resvg_py {want} (found {have or 'none'}): "
+            f"pip install -r {REQUIREMENTS.relative_to(ROOT).as_posix()}"
+        )
+    import resvg_py
+
+    return resvg_py
+
+
+resvg_py = pinned_renderer()
 RES = ROOT / "crates" / "flashrail-native" / "res"
 SOURCE = RES / "brand" / "flashrail-mark.svg"
 
@@ -50,8 +74,11 @@ INK = "#1c1c1e"
 PLATE = "#050506"
 PLATE_RIM = "#2a2b2f"
 
-ICON_SIZES = [16, 20, 24, 32, 40, 48, 64, 256]
-TRAY_SIZES = [16, 20, 24, 32, 40, 48, 64]
+# Every size Windows asks for from 100 to 400 %: the taskbar's 24, 30, 36, 48, 60, 72 and 96,
+# the notification area's 16, 20, 24, 28, 32, 36, 40, 48 and 64, and the shell's others. With
+# no exact match it scales the next size above down, which undoes the fitting.
+ICON_SIZES = [16, 20, 24, 28, 30, 32, 36, 40, 48, 60, 64, 72, 96, 256]
+TRAY_SIZES = [16, 20, 24, 28, 30, 32, 36, 40, 48, 64]
 FLAT_BELOW = 40
 SNAP_BELOW = 64
 
@@ -115,7 +142,7 @@ def mark_svg(size, strokes, stops, gradient, fill, plate, snap):
     if plate:
         # Fitting makes the small marks taller than drawn, so they start narrower to keep a pixel
         # of plate under the tips; the mark's weight sits in its bars, high in its box, so it is
-        # lowered by a twentieth of the plate to look centred.
+        # lowered by a twentieth of the plate to look centered.
         box = size * {16: 0.72, 20: 0.74}.get(size, 0.78 if size < FLAT_BELOW else 0.70)
         left = (size - box) / 2
         height = HEIGHT * box / WIDTH
@@ -183,8 +210,8 @@ def outputs():
         icon.append((size, png))
         files[f"crates/flashrail-native/res/brand/png/icon-{size}.png"] = png
     for size in TRAY_SIZES:
-        for name, colour, into in (("tray-dark", WHITE, tray_dark), ("tray-light", INK, tray_light)):
-            png = render(mark_svg(size, strokes, stops, gradient, colour, False, True))
+        for name, color, into in (("tray-dark", WHITE, tray_dark), ("tray-light", INK, tray_light)):
+            png = render(mark_svg(size, strokes, stops, gradient, color, False, True))
             into.append((size, png))
             files[f"crates/flashrail-native/res/brand/png/{name}-{size}.png"] = png
     files["crates/flashrail-native/res/icons/icon.ico"] = ico(icon)
