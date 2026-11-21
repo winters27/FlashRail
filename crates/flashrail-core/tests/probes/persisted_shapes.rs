@@ -149,28 +149,37 @@ fn describe_index(path: &Path, root: &Path) -> String {
 
     let text = reader.text();
 
+    // Each slot: where its own text starts, its length and where its name starts in it, the
+    // folder's slot it is written after (none: its text is the whole path), size, write time,
+    // and its flags (is a folder, is alive).
+    let mut paths: Vec<String> = Vec::new();
     let mut slots: Vec<(String, Value)> = (0..reader.u32())
         .map(|_| {
             let at = reader.u32() as usize;
-            let end = reader.u32() as usize;
-            let name_at = reader.u32() as usize;
+            let lengths = reader.u32() as usize;
+            let (len, name_from) = (lengths & 0xffff, lengths >> 16);
+            let parent = reader.u32();
             let kib = reader.u32();
             let _modified = reader.u32();
-            let is_dir = reader.u32();
+            let is_dir = reader.u32() & 1;
+            let end = at + len;
             let outside = |from: usize| -> ! {
                 panic!(
                     "file-index.bin slot offsets {from}..{end} are outside its text of {} bytes: the layout changed",
                     text.len()
                 )
             };
-            let path = text
-                .get(at..end)
-                .unwrap_or_else(|| outside(at))
-                .replace(&root_text, "<root>");
+            let own = text.get(at..end).unwrap_or_else(|| outside(at));
             let name = text
-                .get(name_at..end)
-                .unwrap_or_else(|| outside(name_at))
+                .get(at + name_from..end)
+                .unwrap_or_else(|| outside(at + name_from))
                 .to_string();
+            let full = match parent {
+                u32::MAX => own.to_string(),
+                parent => format!("{}\\{own}", paths[parent as usize]),
+            };
+            paths.push(full.clone());
+            let path = full.replace(&root_text, "<root>");
             (
                 path.clone(),
                 json!({ "path": path, "name": name, "kib": kib, "isDir": is_dir }),

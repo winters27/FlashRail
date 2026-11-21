@@ -470,8 +470,21 @@ pub fn worth_indexing(path: &Path, roots: &[PathBuf]) -> bool {
 /// thousand separate allocations, each with a header, for five megabytes of
 /// actual text.
 ///
-/// The name is not stored at all. A file name is always the tail of its own
+/// The name is not stored twice. A file name is always the tail of its own
 /// path, so it is an offset rather than a second copy of the same bytes.
+///
+/// # Each folder's path is held once
+///
+/// An entry the walk found inside a folder it had already listed holds only
+/// its name, and the index of that folder's entry: its path is the folder's
+/// path, a separator and the name. Only what sits directly in a root, and what
+/// a patch adds, holds its whole path. Full paths measured **57.6 MB for the
+/// 358,391 entries of this machine's home folder** (2026-11-21, 269,358 of them
+/// one phone backup's hashed file names, each about 120 bytes of path for a
+/// 40-byte name), where the folder's path is the same for every entry in it.
+///
+/// The text an entry holds is at most 65,535 bytes, so its length and where its
+/// name starts in it fit in two `u16`s; that pays for the parent's `u32`.
 ///
 /// # Why size and time are here rather than read when asked
 ///
@@ -495,12 +508,16 @@ pub fn worth_indexing(path: &Path, roots: &[PathBuf]) -> bool {
 /// followed is a clone of a struct already in hand rather than a system call.
 #[derive(Debug, Clone, Copy)]
 struct Slot {
-    /// Where the path starts in the arena.
+    /// Where the entry's own text starts in the arena: its name, or its whole
+    /// path when it has no parent.
     at: u32,
-    /// Where it ends.
-    end: u32,
-    /// Where the name starts, which is somewhere between the two.
-    name_at: u32,
+    /// How many bytes that text is.
+    len: u16,
+    /// Where the name starts inside that text: zero when the text is the name.
+    name_from: u16,
+    /// The folder's entry this one sits in, whose path its own is written
+    /// after; [`NO_PARENT`] when the text is the whole path.
+    parent: u32,
     /// How big it is, in kibibytes rounded up. Zero for a directory.
     kib: u32,
     /// When it was last written, in seconds since the epoch.
@@ -518,6 +535,9 @@ struct Slot {
     live: bool,
 }
 
+/// The parent of an entry whose text is its whole path.
+const NO_PARENT: u32 = u32::MAX;
+
 /// Everything Flashrail knows about the files under its roots.
 ///
 /// Immutable once built. Rebuilding produces a new one and swaps it in, so a
@@ -528,8 +548,10 @@ pub struct Catalog {
     ///
     /// See [`Slot`] for why. Behind an `Arc` because a patch produces a whole
     /// new catalog and this is the large part of it: sharing it is what makes
-    /// patching cost the changed files rather than the whole index.
-    base: Arc<str>,
+    /// patching cost the changed files rather than the whole index. An
+    /// `Arc<String>` rather than an `Arc<str>`, which would copy the text it
+    /// is made from: for a moment the arena would be held twice.
+    base: Arc<String>,
     /// What has been added since that walk.
     ///
     /// Offsets are into the two arenas end to end, so anything at or past
@@ -571,7 +593,9 @@ fn is_a_share(root: &Path) -> bool {
 /// nothing, once per root, every time anything changes.
 fn reachable(root: &Path, stop: &Stop) -> bool {
     let asking = root.to_path_buf();
-    answers_within(is_a_share(root), REACHABLE_WITHIN, stop, move || asking.is_dir())
+    answers_within(is_a_share(root), REACHABLE_WITHIN, stop, move || {
+        asking.is_dir()
+    })
 }
 
 /// Asks, and gives up waiting.
@@ -639,6 +663,9 @@ impl Catalog {
     pub fn build(roots: &[PathBuf], stop: &Stop) -> Self {
         let mut paths = String::new();
         let mut entries = Vec::new();
+        // The folders listed so far, by path, so what the walk finds inside one
+        // holds only its name. Only for the walk: it goes when the walk ends.
+        let mut folders: HashMap<PathBuf, u32> = HashMap::new();
 
         for root in roots {
             // A quit ends the walk: what it found so far is not an index.
@@ -692,11 +719,22 @@ impl Catalog {
                 // asking the disk a second time. See [`Slot`].
                 let facts = found.metadata().as_ref().map(facts).unwrap_or_default();
 
-                if let Some(slot) = push(&mut paths, found.path(), is_dir, facts) {
+                // The walk lists a folder before what is in it, so its entry
+                // is already there.
+                let parent = found
+                    .path()
+                    .parent()
+                    .and_then(|folder| folders.get(folder).copied());
+                if let Some(slot) = push(&mut paths, found.path(), parent, is_dir, facts) {
+                    if is_dir {
+                        folders.insert(found.path().to_path_buf(), entries.len() as u32);
+                    }
                     entries.push(slot);
                 }
             }
         }
+
+        drop(folders);
 
         // The arena grew by doubling and is now permanent. Handing back what
         // that overshot by is the difference between an index that costs what
@@ -707,7 +745,7 @@ impl Catalog {
         let buckets = index(&paths, &entries);
 
         Self {
-            base: paths.into(),
+            base: Arc::new(paths),
             added: String::new(),
             entries,
             buckets,
@@ -778,25 +816,40 @@ impl Catalog {
                 continue;
             };
 
-            for slot in entries.iter_mut() {
-                if !slot.live {
-                    continue;
-                }
-
-                let held = span(&self.base, &arena, split, slot.at, slot.end);
-
-                if same_path(held, text) {
-                    slot.live = false;
-                    dead += 1;
-                    // A path is in the index at most once, because `holds`
-                    // refuses a second one. So there is nothing further to
-                    // find, and on a bulk delete this is the difference
-                    // between scanning the index once per file and scanning
-                    // half of it.
-                    break;
-                }
+            // A path is in the index at most once, because `known` below
+            // refuses a second one. So the first found is the only one, and on
+            // a bulk delete this is the difference between scanning the index
+            // once per file and scanning half of it.
+            let found = entries
+                .iter()
+                .position(|slot| slot.live && self.is_at(slot, text));
+            if let Some(found) = found {
+                entries[found].live = false;
+                dead += 1;
             }
         }
+
+        // Whether the entry at `at` is the file at `text`: one the walk found
+        // is asked of this catalog, one this batch added of the new arena,
+        // where it holds its whole path.
+        let walked = self.entries.len();
+        let is_at = |entries: &[Slot], arena: &str, at: usize, text: &str| {
+            let slot = &entries[at];
+            if at < walked {
+                self.is_at(slot, text)
+            } else {
+                same_path(
+                    span(
+                        &self.base,
+                        arena,
+                        split,
+                        slot.at,
+                        slot.at + u32::from(slot.len),
+                    ),
+                    text,
+                )
+            }
+        };
 
         for path in added {
             let Some(text) = path.to_str() else {
@@ -810,10 +863,8 @@ impl Catalog {
             // the original meant a file removed and added in the same batch
             // was refused as a duplicate of the slot the removal had just
             // struck out, so it left the index while sitting on disk.
-            let known = entries
-                .iter()
-                .filter(|slot| slot.live)
-                .any(|slot| same_path(span(&self.base, &arena, split, slot.at, slot.end), text));
+            let known =
+                (0..entries.len()).any(|at| entries[at].live && is_at(&entries, &arena, at, text));
 
             if known {
                 continue;
@@ -835,7 +886,14 @@ impl Catalog {
 
             // Taken from the arena rather than the path, so the bucket is
             // keyed on exactly the bytes a search will compare against.
-            let name = span(&self.base, &arena, split, slot.name_at, slot.end).to_string();
+            let name = span(
+                &self.base,
+                &arena,
+                split,
+                slot.at + u32::from(slot.name_from),
+                slot.at + u32::from(slot.len),
+            )
+            .to_string();
 
             for letter in word_starts(&name) {
                 buckets.entry(letter).or_default().push(at);
@@ -889,12 +947,61 @@ impl Catalog {
         self.base.len() + self.added.len()
     }
 
-    fn path(&self, slot: &Slot) -> &str {
-        self.text(slot.at, slot.end)
+    /// What the index holds in memory: both arenas, the slots and the letter buckets.
+    pub fn bytes(&self) -> usize {
+        let buckets = self.buckets.capacity() * std::mem::size_of::<(char, Vec<u32>)>()
+            + self
+                .buckets
+                .values()
+                .map(|at| at.capacity() * std::mem::size_of::<u32>())
+                .sum::<usize>();
+        self.base.len()
+            + self.added.capacity()
+            + self.entries.capacity() * std::mem::size_of::<Slot>()
+            + buckets
+    }
+
+    /// The text the entry holds itself: its name, or its whole path.
+    fn own(&self, slot: &Slot) -> &str {
+        self.text(slot.at, slot.at + u32::from(slot.len))
+    }
+
+    /// The entry's whole path: its folders' texts, outermost first, each
+    /// followed by a separator, then its own.
+    fn path(&self, slot: &Slot) -> String {
+        let mut chain = vec![*slot];
+        let mut at = slot.parent;
+        // A parent always comes before its child, so the walk up ends; the
+        // bound is for a file on disk that says otherwise.
+        while at != NO_PARENT && chain.len() <= self.entries.len() {
+            let Some(parent) = self.entries.get(at as usize) else {
+                break;
+            };
+            chain.push(*parent);
+            at = parent.parent;
+        }
+        let mut out = String::new();
+        for (n, part) in chain.iter().rev().enumerate() {
+            if n > 0 {
+                out.push('\\');
+            }
+            out.push_str(self.own(part));
+        }
+        out
     }
 
     fn name(&self, slot: &Slot) -> &str {
-        self.text(slot.name_at, slot.end)
+        self.text(
+            slot.at + u32::from(slot.name_from),
+            slot.at + u32::from(slot.len),
+        )
+    }
+
+    /// Whether the entry is the file at `path`, written however: its name is
+    /// asked first, so the path is only put together for an entry of that name.
+    fn is_at(&self, slot: &Slot, path: &str) -> bool {
+        let name = path.rsplit(['\\', '/']).next().unwrap_or(path);
+        same_path(self.name(slot), name) && same_path(&self.path(slot), path)
     }
 
     /// The files a query matches, best first.
@@ -972,7 +1079,7 @@ impl Catalog {
                 continue;
             }
 
-            if !inside.is_empty() && !under(self.path(&slot), &inside) {
+            if !inside.is_empty() && !under(&self.path(&slot), &inside) {
                 continue;
             }
 
@@ -1003,21 +1110,33 @@ impl Catalog {
         // The same order the rest of the launcher uses: the kind of match
         // first, then the shorter name, then something stable so two equally
         // good answers do not swap places between keystrokes.
-        scored.sort_unstable_by(|a, b| {
-            a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)).then_with(|| {
-                self.path(&self.entries[a.2 as usize])
-                    .cmp(self.path(&self.entries[b.2 as usize]))
-            })
-        });
-        scored.truncate(limit);
-
-        scored
+        //
+        // A path is put together from its folders, so it is asked only of the
+        // answers that can still make the cut: everything that ranks above
+        // the `limit`-th, and everything tied with it.
+        if limit == 0 {
+            return Vec::new();
+        }
+        let rank = |s: &(Option<crate::registry::MatchClass>, usize, u32)| (s.0, s.1);
+        if scored.len() > limit {
+            scored.select_nth_unstable_by(limit - 1, |a, b| rank(a).cmp(&rank(b)));
+            let cutoff = rank(&scored[limit - 1]);
+            scored.retain(|s| rank(s) <= cutoff);
+        }
+        let mut placed: Vec<_> = scored
             .into_iter()
-            .map(|(_, _, at)| {
+            .map(|s| (rank(&s), self.path(&self.entries[s.2 as usize]), s.2))
+            .collect();
+        placed.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        placed.truncate(limit);
+
+        placed
+            .into_iter()
+            .map(|(_, path, at)| {
                 let slot = self.entries[at as usize];
                 FileHit {
                     name: self.name(&slot).to_string(),
-                    path: self.path(&slot).to_string(),
+                    path,
                     is_dir: slot.is_dir,
                     snippet: None,
                 }
@@ -1126,7 +1245,8 @@ fn index(paths: &str, entries: &[Slot]) -> HashMap<char, Vec<u32>> {
     let mut buckets: HashMap<char, Vec<u32>> = HashMap::new();
 
     for (at, slot) in entries.iter().enumerate() {
-        let name = &paths[slot.name_at as usize..slot.end as usize];
+        let from = slot.at as usize;
+        let name = &paths[from + usize::from(slot.name_from)..from + usize::from(slot.len)];
 
         for letter in word_starts(name) {
             buckets.entry(letter).or_default().push(at as u32);
@@ -1227,16 +1347,18 @@ fn push_after(
 ) -> Option<Slot> {
     let name = path.file_name()?.to_str()?;
     let full = path.to_str()?;
-    let name_from = full.len().checked_sub(name.len())?;
+    let name_from = u16::try_from(full.len().checked_sub(name.len())?).ok()?;
+    let len = u16::try_from(full.len()).ok()?;
 
     let at = u32::try_from(split + arena.len()).ok()?;
-    let end = u32::try_from(split + arena.len() + full.len()).ok()?;
+    u32::try_from(split + arena.len() + full.len()).ok()?;
     arena.push_str(full);
 
     Some(Slot {
         at,
-        end,
-        name_at: at + name_from as u32,
+        len,
+        name_from,
+        parent: NO_PARENT,
         kib: facts.kib,
         modified: facts.modified,
         is_dir,
@@ -1244,26 +1366,39 @@ fn push_after(
     })
 }
 
-/// Appends a walked path to the arena and returns where it landed.
+/// Appends a walked entry to the arena and returns where it landed: its name
+/// alone when `parent` is the folder's entry it sits in, else its whole path.
 ///
 /// Nothing if the path has no name or is not valid text. A path Windows cannot
 /// render as UTF-8 is one nobody is going to type either.
-fn push(paths: &mut String, path: &Path, is_dir: bool, facts: Facts) -> Option<Slot> {
+fn push(
+    paths: &mut String,
+    path: &Path,
+    parent: Option<u32>,
+    is_dir: bool,
+    facts: Facts,
+) -> Option<Slot> {
     let name = path.file_name()?.to_str()?;
     let full = path.to_str()?;
 
     // The name is the tail of the path, so its start is the path's length
     // minus its own. Bytes rather than characters, because it indexes a `str`.
-    let name_from = full.len().checked_sub(name.len())?;
+    let (own, name_from) = match parent {
+        Some(_) => (name, 0),
+        None => (full, full.len().checked_sub(name.len())?),
+    };
+    let name_from = u16::try_from(name_from).ok()?;
+    let len = u16::try_from(own.len()).ok()?;
 
     let at = u32::try_from(paths.len()).ok()?;
-    let end = u32::try_from(paths.len() + full.len()).ok()?;
-    paths.push_str(full);
+    u32::try_from(paths.len() + own.len()).ok()?;
+    paths.push_str(own);
 
     Some(Slot {
         at,
-        end,
-        name_at: at + name_from as u32,
+        len,
+        name_from,
+        parent: parent.unwrap_or(NO_PARENT),
         kib: facts.kib,
         modified: facts.modified,
         is_dir,
@@ -1665,7 +1800,7 @@ fn read_date(value: &str, now: u32) -> Option<Between> {
 /// different version is not migrated, it is ignored and rebuilt: it is a copy
 /// of something that can be regenerated in seconds, and migration code for a
 /// throwaway file is code that can be wrong.
-const MAGIC: &[u8; 8] = b"FLRLIDX2";
+const MAGIC: &[u8; 8] = b"FLRLIDX3";
 
 impl Catalog {
     /// Writes the index where the next start can find it.
@@ -1679,13 +1814,15 @@ impl Catalog {
     /// reads either the old file or the new one and never half of either.
     /// Saving is also how the index is compacted.
     ///
-    /// Only living slots are written, and their text is copied out in order,
-    /// so the offsets on disk are already closed up. What comes back on the
-    /// next start has one arena and nothing dead in it, which is why the file
-    /// format did not have to learn about either.
+    /// Only living slots are written, with the folders their paths are written
+    /// after (a folder removed with a file still in it is kept, dead), and
+    /// their text is copied out in order, so the offsets on disk are already
+    /// closed up. What comes back on the next start has one arena.
     pub fn save(&self, to: &Path) -> std::io::Result<()> {
-        let mut out =
-            Vec::with_capacity(self.base.len() + self.added.len() + self.entries.len() * 24 + 64);
+        use std::io::Write;
+        // The header is gathered here; the text and the slots are written as
+        // they are read out, so a save holds no second copy of the index.
+        let mut out = Vec::new();
 
         out.extend_from_slice(MAGIC);
 
@@ -1699,43 +1836,75 @@ impl Catalog {
             out.extend_from_slice(text.as_bytes());
         }
 
-        // Built first, because the arena's length has to be written before
-        // the arena and neither is known until the dead have been dropped.
-        let mut text = String::with_capacity(self.base.len() + self.added.len());
-        let mut kept: Vec<Slot> = Vec::with_capacity(self.entries.len() - self.dead as usize);
-
-        for slot in self.entries.iter().filter(|slot| slot.live) {
-            let at = text.len() as u32;
-            let name_from = slot.name_at - slot.at;
-
-            text.push_str(self.path(slot));
-
-            kept.push(Slot {
-                at,
-                end: at + (slot.end - slot.at),
-                name_at: at + name_from,
-                kib: slot.kib,
-                modified: slot.modified,
-                is_dir: slot.is_dir,
-                live: true,
-            });
+        // What is kept: every living entry, and every folder one of them is
+        // written after, living or not, so no kept path loses its start. A
+        // dead folder kept that way is written dead and answers nothing.
+        let mut needed = vec![false; self.entries.len()];
+        for (at, slot) in self.entries.iter().enumerate() {
+            if !slot.live || needed[at] {
+                continue;
+            }
+            needed[at] = true;
+            let mut up = slot.parent;
+            while let Some(parent) = self.entries.get(up as usize) {
+                if needed[up as usize] {
+                    break;
+                }
+                needed[up as usize] = true;
+                up = parent.parent;
+            }
+        }
+        // Where each kept entry lands in the file, for the parents written there.
+        let mut moved = vec![NO_PARENT; self.entries.len()];
+        let mut count = 0u32;
+        for (at, keep) in needed.iter().enumerate() {
+            if *keep {
+                moved[at] = count;
+                count += 1;
+            }
         }
 
-        put_u32(&mut out, text.len() as u32);
-        out.extend_from_slice(text.as_bytes());
-
-        put_u32(&mut out, kept.len() as u32);
-        for slot in &kept {
-            put_u32(&mut out, slot.at);
-            put_u32(&mut out, slot.end);
-            put_u32(&mut out, slot.name_at);
-            put_u32(&mut out, slot.kib);
-            put_u32(&mut out, slot.modified);
-            put_u32(&mut out, u32::from(slot.is_dir));
-        }
+        let kept = || {
+            self.entries
+                .iter()
+                .zip(&needed)
+                .filter(|(_, keep)| **keep)
+                .map(|(slot, _)| slot)
+        };
+        let text: usize = kept().map(|slot| usize::from(slot.len)).sum();
+        put_u32(
+            &mut out,
+            u32::try_from(text).map_err(std::io::Error::other)?,
+        );
 
         let beside = to.with_extension("writing");
-        std::fs::write(&beside, &out)?;
+        let mut file = std::io::BufWriter::new(std::fs::File::create(&beside)?);
+        file.write_all(&out)?;
+        for slot in kept() {
+            file.write_all(self.own(slot).as_bytes())?;
+        }
+
+        file.write_all(&count.to_le_bytes())?;
+        let mut at = 0u32;
+        for slot in kept() {
+            let parent = match slot.parent {
+                NO_PARENT => NO_PARENT,
+                parent => moved[parent as usize],
+            };
+            for value in [
+                at,
+                u32::from(slot.len) | u32::from(slot.name_from) << 16,
+                parent,
+                slot.kib,
+                slot.modified,
+                u32::from(slot.is_dir) | u32::from(slot.live) << 1,
+            ] {
+                file.write_all(&value.to_le_bytes())?;
+            }
+            at += u32::from(slot.len);
+        }
+        file.flush()?;
+        drop(file);
         std::fs::rename(&beside, to)
     }
 
@@ -1745,20 +1914,34 @@ impl Catalog {
     /// is an optimisation: every reason it might not load ends the same way,
     /// with a walk that would have happened anyway.
     pub fn load(from: &Path, roots: &[PathBuf]) -> Option<Self> {
-        let raw = std::fs::read(from).ok()?;
-        let mut at = 0usize;
+        use std::io::Read;
+        // Read in its parts, each into what keeps it: reading the file whole
+        // first held it twice while it was taken apart.
+        let file = std::fs::File::open(from).ok()?;
+        let size = file.metadata().ok()?.len();
+        let mut raw = std::io::BufReader::new(file);
+        let mut bytes = |n: usize| -> Option<Vec<u8>> {
+            // A length past the end of the file is a damaged file, not an
+            // allocation to make.
+            if n as u64 > size {
+                return None;
+            }
+            let mut out = vec![0; n];
+            raw.read_exact(&mut out).ok()?;
+            Some(out)
+        };
 
-        if raw.len() < MAGIC.len() || &raw[..MAGIC.len()] != MAGIC {
+        if bytes(MAGIC.len())? != MAGIC {
             return None;
         }
-        at += MAGIC.len();
 
-        let saved_roots = take_u32(&raw, &mut at)? as usize;
+        let number =
+            |raw: Vec<u8>| -> Option<u32> { Some(u32::from_le_bytes(raw.try_into().ok()?)) };
+        let saved_roots = number(bytes(4)?)? as usize;
         let mut had: Vec<PathBuf> = Vec::with_capacity(saved_roots.min(64));
         for _ in 0..saved_roots {
-            let len = take_u32(&raw, &mut at)? as usize;
-            let text = std::str::from_utf8(raw.get(at..at + len)?).ok()?;
-            at += len;
+            let len = number(bytes(4)?)? as usize;
+            let text = String::from_utf8(bytes(len)?).ok()?;
             had.push(PathBuf::from(text));
         }
 
@@ -1784,41 +1967,54 @@ impl Catalog {
             return None;
         }
 
-        let arena = take_u32(&raw, &mut at)? as usize;
-        let paths = std::str::from_utf8(raw.get(at..at + arena)?)
-            .ok()?
-            .to_string();
-        at += arena;
+        let arena = number(bytes(4)?)? as usize;
+        let paths = String::from_utf8(bytes(arena)?).ok()?;
 
-        let count = take_u32(&raw, &mut at)? as usize;
+        let count = number(bytes(4)?)? as usize;
+        // Six numbers a slot: a count past what the file holds is damage.
+        if count as u64 * 24 > size {
+            return None;
+        }
         let mut entries = Vec::with_capacity(count);
-        for _ in 0..count {
+        let mut dead = 0u32;
+        for at in 0..count {
+            let raw = bytes(24)?;
+            let field = |n: usize| {
+                u32::from_le_bytes([raw[n * 4], raw[n * 4 + 1], raw[n * 4 + 2], raw[n * 4 + 3]])
+            };
             let slot = Slot {
-                at: take_u32(&raw, &mut at)?,
-                end: take_u32(&raw, &mut at)?,
-                name_at: take_u32(&raw, &mut at)?,
-                kib: take_u32(&raw, &mut at)?,
-                modified: take_u32(&raw, &mut at)?,
-                is_dir: take_u32(&raw, &mut at)? != 0,
-                // Nothing dead is ever written, so everything read is alive.
-                live: true,
+                at: field(0),
+                len: (field(1) & 0xffff) as u16,
+                name_from: (field(1) >> 16) as u16,
+                parent: field(2),
+                kib: field(3),
+                modified: field(4),
+                is_dir: field(5) & 1 != 0,
+                live: field(5) & 2 != 0,
             };
 
             // The file is on disk and anything may have happened to it. Every
             // offset is checked against the arena rather than trusted, because
             // a wrong one would slice a string out of bounds and take the
-            // process with it.
-            let sane = slot.at <= slot.name_at
-                && slot.name_at <= slot.end
-                && slot.end as usize <= paths.len()
-                && paths.is_char_boundary(slot.at as usize)
-                && paths.is_char_boundary(slot.name_at as usize)
-                && paths.is_char_boundary(slot.end as usize);
+            // process with it; and a parent comes before its child, so no
+            // walk up from a slot can loop.
+            let (from, name, end) = (
+                slot.at as usize,
+                slot.at as usize + usize::from(slot.name_from),
+                slot.at as usize + usize::from(slot.len),
+            );
+            let sane = name <= end
+                && end <= paths.len()
+                && paths.is_char_boundary(from)
+                && paths.is_char_boundary(name)
+                && paths.is_char_boundary(end)
+                && (slot.parent == NO_PARENT || (slot.parent as usize) < at);
 
             if !sane {
                 return None;
             }
 
+            dead += u32::from(!slot.live);
             entries.push(slot);
         }
 
@@ -1828,24 +2024,18 @@ impl Catalog {
         let buckets = index(&paths, &entries);
 
         Some(Self {
-            base: paths.into(),
+            base: Arc::new(paths),
             added: String::new(),
             entries,
             buckets,
             roots: roots.to_vec(),
-            dead: 0,
+            dead,
         })
     }
 }
 
 fn put_u32(out: &mut Vec<u8>, value: u32) {
     out.extend_from_slice(&value.to_le_bytes());
-}
-
-fn take_u32(raw: &[u8], at: &mut usize) -> Option<u32> {
-    let bytes = raw.get(*at..*at + 4)?;
-    *at += 4;
-    Some(u32::from_le_bytes(bytes.try_into().ok()?))
 }
 
 #[cfg(test)]
@@ -1898,10 +2088,15 @@ mod tests {
     #[test]
     fn a_share_that_does_not_answer_is_given_up_on() {
         let began = std::time::Instant::now();
-        let there = answers_within(true, std::time::Duration::from_millis(120), &Stop::default(), || {
-            std::thread::sleep(std::time::Duration::from_secs(30));
-            true
-        });
+        let there = answers_within(
+            true,
+            std::time::Duration::from_millis(120),
+            &Stop::default(),
+            || {
+                std::thread::sleep(std::time::Duration::from_secs(30));
+                true
+            },
+        );
         let waited = began.elapsed();
 
         assert!(!there, "an answer that never came should read as absent");
@@ -1919,7 +2114,10 @@ mod tests {
         std::fs::write(dir.path().join("inner").join("alpha-note.txt"), "x").expect("a file");
         let roots = vec![dir.path().to_path_buf()];
 
-        assert!(Catalog::build(&roots, &Stop::default()).len() >= 2, "the folder's own files");
+        assert!(
+            Catalog::build(&roots, &Stop::default()).len() >= 2,
+            "the folder's own files"
+        );
 
         let threads = crate::threads::Threads::new().expect("a runtime");
         threads.stop_all(std::time::Instant::now() + std::time::Duration::from_secs(1));
@@ -1929,8 +2127,18 @@ mod tests {
     /// And a share that does answer is believed.
     #[test]
     fn a_share_that_answers_in_time_is_believed() {
-        assert!(answers_within(true, REACHABLE_WITHIN, &Stop::default(), || true));
-        assert!(!answers_within(true, REACHABLE_WITHIN, &Stop::default(), || false));
+        assert!(answers_within(
+            true,
+            REACHABLE_WITHIN,
+            &Stop::default(),
+            || true
+        ));
+        assert!(!answers_within(
+            true,
+            REACHABLE_WITHIN,
+            &Stop::default(),
+            || false
+        ));
     }
 
     /// A local disk is asked straight out, with no thread and no waiting.
@@ -2005,13 +2213,13 @@ mod tests {
         let entries: Vec<Slot> = names
             .iter()
             .filter_map(|(path, is_dir)| {
-                push(&mut paths, Path::new(path), *is_dir, Facts::default())
+                push(&mut paths, Path::new(path), None, *is_dir, Facts::default())
             })
             .collect();
 
         Catalog {
             buckets: index(&paths, &entries),
-            base: paths.into(),
+            base: Arc::new(paths),
             added: String::new(),
             entries,
             roots: Vec::new(),
@@ -2132,6 +2340,66 @@ mod tests {
         // a third field cannot be added to a slot without somebody deciding
         // whether fifty thousand copies of it are worth the answer it buys.
         assert_eq!(std::mem::size_of::<Slot>(), 24);
+    }
+
+    /// A walked folder's path is held once, by its own entry, and what is in it
+    /// holds only its name; every path still comes back whole, from a search
+    /// and from the saved index, and a folder gone with a file left in it
+    /// keeps that file's path.
+    #[test]
+    fn a_walked_folder_holds_its_path_once_and_what_is_in_it_only_its_name() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let deep = dir
+            .path()
+            .join("a-folder-with-a-long-name")
+            .join("and-another-one-inside-it");
+        std::fs::create_dir_all(&deep).expect("folders");
+        let names: Vec<String> = (0..50).map(|n| format!("note-{n:02}.txt")).collect();
+        for name in &names {
+            std::fs::write(deep.join(name), "x").expect("a file");
+        }
+
+        let walked = Catalog::build(&[dir.path().to_path_buf()], &Stop::default());
+        assert_eq!(walked.len(), 52, "two folders and fifty files");
+        let whole: usize = names
+            .iter()
+            .map(|n| deep.join(n).to_string_lossy().len())
+            .sum();
+        let own: usize = names.iter().map(String::len).sum();
+        assert!(
+            walked.held() < own + 2 * deep.to_string_lossy().len(),
+            "the arena holds {} bytes for {own} bytes of names (whole paths would be {whole})",
+            walked.held()
+        );
+
+        let hit = walked.search("note-07", 5, &[]);
+        assert_eq!(hit[0].path, deep.join("note-07.txt").to_string_lossy());
+        let inside = deep.to_string_lossy().to_string();
+        assert_eq!(
+            walked.search("note", 100, &[inside]).len(),
+            50,
+            "found inside its folder"
+        );
+
+        // The inner folder goes while a file in it stays: the file's path still
+        // starts with the folder's, saved and read back.
+        let gone = walked
+            .apply(&[], &[deep.clone()])
+            .expect("the folder was removed");
+        let file = dir.path().join("index.bin");
+        gone.save(&file).expect("saves");
+        let back = Catalog::load(&file, &[dir.path().to_path_buf()]).expect("reads back");
+        assert_eq!(back.len(), 51);
+        assert_eq!(
+            back.dead, 1,
+            "the folder is kept, dead, for the paths written after it"
+        );
+        let hit = back.search("note-49", 5, &[]);
+        assert_eq!(hit[0].path, deep.join("note-49.txt").to_string_lossy());
+        assert!(
+            back.search("and-another", 5, &[]).is_empty(),
+            "a dead folder answers nothing"
+        );
     }
 
     /// A patch shares the walked text instead of copying it.
