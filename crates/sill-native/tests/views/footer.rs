@@ -119,14 +119,20 @@ fn the_sill_menu_takes_its_keys_and_runs_its_entry(cx: &mut TestAppContext) {
         0,
         "the menu's arrows do not move the list"
     );
+    let before = launcher.calls().len();
     launcher.pressed("enter");
     assert_eq!(menu(&mut launcher), None);
-    assert!(
+    // The extensions' settings are not drawn natively: named, and nothing asked of the brain.
+    assert_eq!(
         launcher
-            .calls()
-            .contains(&BrainCall::OpenSettings(Some("extensions".to_string()))),
-        "{:?}",
-        launcher.calls()
+            .view
+            .read_with(launcher.cx, |v, _| v.not_drawn().map(str::to_string)),
+        Some(sill_core::launcher::enter::settings_not_drawn())
+    );
+    assert_eq!(
+        launcher.calls()[before..],
+        [],
+        "the menu's settings entry asked the brain for something"
     );
     assert!(
         !launcher

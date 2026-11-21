@@ -6500,7 +6500,7 @@
         "announce::each_new_thing_the_window_says_is_announced_once",
         "chip::a_failed_answer_draws_no_chip_until_it_is_asked_again",
         "chip::the_ai_chip_says_who_answers_and_offers_tab_once_something_is_typed",
-        "chip::the_unset_chip_asks_for_a_setup_and_a_press_opens_the_ai_settings",
+        "chip::the_unset_chip_asks_for_a_setup_and_a_press_names_the_ai_settings",
         "elsewhere::a_blank_query_gets_only_its_commands",
         "elsewhere::a_failed_search_elsewhere_says_so_and_the_offers_still_come",
         "elsewhere::a_query_replaced_within_120_ms_is_never_looked_for_elsewhere",
@@ -6856,6 +6856,11 @@
       "binary": "sill-core/lib/sill_core",
       "name": "launcher::motion::tests::a_reversal_starts_where_the_popover_was_drawn",
       "reason": "replaced by the Svelte-run reversal case"
+    },
+    {
+      "binary": "sill-native/test/views",
+      "name": "chip::the_unset_chip_asks_for_a_setup_and_a_press_opens_the_ai_settings",
+      "reason": "renamed: a press on the unset chip names the AI settings and calls nothing"
     }
   ]
 }

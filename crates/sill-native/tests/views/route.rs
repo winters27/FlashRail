@@ -42,11 +42,16 @@ fn a_summon_names_what_is_not_drawn_and_launches_the_rest(cx: &mut TestAppContex
         .contains(&BrainCall::Launch("app:notepad".into())));
 }
 
-/// Ctrl and comma asks the brain for the settings and names them in place of the list.
+/// Ctrl and comma names the settings in place of the list and asks the brain for nothing.
 #[gpui::test]
 fn the_settings_chord_names_the_settings(cx: &mut TestAppContext) {
     let mut launcher = open_over(cx, std::sync::Arc::new(FakeBrain::new()));
+    let before = launcher.calls().len();
     launcher.pressed("ctrl-,");
-    assert!(launcher.calls().contains(&BrainCall::OpenSettings(None)));
     assert_eq!(named(&mut launcher), Some(settings_not_drawn()));
+    assert_eq!(
+        launcher.calls()[before..],
+        [],
+        "the settings chord asked the brain for something"
+    );
 }

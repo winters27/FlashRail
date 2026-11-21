@@ -1,9 +1,10 @@
 //! The AI chip at the end of the search row: drawn once the brain says who would answer, the
-//! Tab key once something is typed, its tooltip below it, and a press opening the AI settings.
+//! Tab key once something is typed, its tooltip below it, and a press naming the AI settings,
+//! which are not drawn natively yet.
 
 use gpui::{Modifiers, TestAppContext};
 use sill_core::launcher::chip::Asker;
-use sill_native::ui::brain::{BrainCall, FakeBrain};
+use sill_native::ui::brain::FakeBrain;
 use sill_native::ui::launcher::HintOn;
 
 use crate::hint::{later, tooltip};
@@ -67,10 +68,10 @@ fn the_ai_chip_says_who_answers_and_offers_tab_once_something_is_typed(cx: &mut 
     );
 }
 
-/// Nobody set up: the chip asks for it; a press opens the AI settings and leaves the field the
-/// keyboard.
+/// Nobody set up: the chip asks for it; a press names the settings in place of the list, asks
+/// the brain for nothing, and leaves the field the keyboard.
 #[gpui::test]
-fn the_unset_chip_asks_for_a_setup_and_a_press_opens_the_ai_settings(cx: &mut TestAppContext) {
+fn the_unset_chip_asks_for_a_setup_and_a_press_names_the_ai_settings(cx: &mut TestAppContext) {
     let brain = std::sync::Arc::new(FakeBrain::new());
     brain.set_ai(Ok(Asker {
         why_not: "Nothing is set up to answer yet.".into(),
@@ -78,12 +79,19 @@ fn the_unset_chip_asks_for_a_setup_and_a_press_opens_the_ai_settings(cx: &mut Te
     }));
     let mut launcher = open_over(cx, brain);
     let chip = drawn(&mut launcher, "ai-chip").expect("the chip is drawn");
+    let before = launcher.calls().len();
     launcher.cx.simulate_click(chip.center(), Modifiers::none());
-    assert!(
+    assert_eq!(
         launcher
-            .calls()
-            .contains(&BrainCall::OpenSettings(Some("ai".to_string()))),
-        "a press did not open the AI settings"
+            .view
+            .read_with(launcher.cx, |view, _| view.not_drawn().map(str::to_string)),
+        Some(sill_core::launcher::enter::settings_not_drawn()),
+        "a press did not name the settings"
+    );
+    assert_eq!(
+        launcher.calls()[before..],
+        [],
+        "a press on the chip asked the brain for something"
     );
     let view = launcher.view.clone();
     assert!(

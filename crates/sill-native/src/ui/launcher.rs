@@ -1148,10 +1148,11 @@ impl LauncherView {
         .detach();
     }
 
-    /// A route to Sill's settings: asked of the brain, and named in place of the list, as the
-    /// native launcher does not draw them yet.
+    /// A route to Sill's settings (Ctrl and comma, the Sill menu's entries, the unset chip's
+    /// press): named in place of the list, and nothing asked of the brain, as for every view
+    /// the native launcher does not draw yet. `section` is where the route would land.
     fn settings(&mut self, section: Option<String>, cx: &mut Context<Self>) {
-        self.brain.open_settings(section);
+        let _ = section;
         self.refused(sill_core::launcher::enter::settings_not_drawn(), cx);
     }
 
