@@ -129,6 +129,9 @@ pub struct Previews {
     /// Arrowing down a list and back up is the case this whole cache exists
     /// for, and it is the case where the answer is most often nothing.
     files: Mutex<HashMap<String, Option<Look>>>,
+    /// Moved on by every forget, so a read still running at a forget keeps nothing: the
+    /// launcher it was for has hidden or left the files.
+    forgets: std::sync::atomic::AtomicU64,
 }
 
 impl Previews {
@@ -143,15 +146,27 @@ impl Previews {
     /// or a file whose bytes are still in somebody's cloud. None of those are
     /// errors and none of them deserve a message.
     pub fn of_file(&self, path: &str) -> Option<Look> {
+        self.of_file_with(path, |path| look_at(std::path::Path::new(path)))
+    }
+
+    /// [`Self::of_file`] with the read given, so a case can hold a read while a forget comes.
+    fn of_file_with(&self, path: &str, read: impl FnOnce(&str) -> Option<Look>) -> Option<Look> {
+        use std::sync::atomic::Ordering;
         if let Ok(kept) = self.files.lock() {
             if let Some(already) = kept.get(path) {
                 return already.clone();
             }
         }
 
-        let found = look_at(std::path::Path::new(path));
+        let before = self.forgets.load(Ordering::SeqCst);
+        let found = read(path);
 
         if let Ok(mut kept) = self.files.lock() {
+            // A forget came while the file was read: whoever asked has gone, and keeping the
+            // look would hold somebody's file in a hidden launcher.
+            if self.forgets.load(Ordering::SeqCst) != before {
+                return found;
+            }
             // Bounded the same crude way, and for the same reason: the list
             // closes in seconds and takes the whole lot with it, so an eviction
             // policy would be machinery for a case that does not arise.
@@ -173,6 +188,8 @@ impl Previews {
     /// finding `P2-06` closed arriving again by another door.
     pub fn forget_files(&self) {
         if let Ok(mut kept) = self.files.lock() {
+            self.forgets
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             kept.clear();
         }
     }
@@ -396,6 +413,29 @@ fn base64_of(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A read still running when the files are forgotten (a hide) keeps nothing: the next
+    /// look at the file reads it again rather than finding the old one held while hidden.
+    #[test]
+    fn a_read_finished_after_a_forget_keeps_nothing() {
+        let previews = Previews::new();
+        let look = Look {
+            kind: "text",
+            body: "a line".into(),
+            more: false,
+        };
+        let found = previews.of_file_with("C:\\a.txt", |_| {
+            previews.forget_files();
+            Some(look.clone())
+        });
+        assert_eq!(found, Some(look.clone()), "the asker got nothing");
+        let mut read_again = false;
+        previews.of_file_with("C:\\a.txt", |_| {
+            read_again = true;
+            None
+        });
+        assert!(read_again, "the look read before the forget was kept");
+    }
 
     /// The eight bytes that make a file a PNG, and a little after them.
     fn a_png() -> Vec<u8> {

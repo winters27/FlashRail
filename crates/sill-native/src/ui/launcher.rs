@@ -2513,7 +2513,14 @@ impl LauncherView {
     /// the keyboard (the caret, the selection, an IME's composition). Answers whether it was
     /// taken here; one that was not goes on to the filter field.
     fn panel_key(&mut self, input: &KeyInput, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let typing = self.filter_focused(window, cx);
+        // The field types only while it is drawn: one that kept the keyboard after it stopped
+        // being drawn (emptied, with five actions or fewer) has no input handler in the frame,
+        // so its letter takes the first-letter path again.
+        let typing = self.filter_focused(window, cx)
+            && self
+                .panel
+                .as_ref()
+                .is_some_and(|open| panel::has_filter(self.actions.len(), &open.filter));
         let Some(open) = self.panel.as_mut() else {
             return true;
         };

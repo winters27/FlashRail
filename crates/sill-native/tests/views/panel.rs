@@ -114,6 +114,32 @@ fn the_filter_takes_the_keys_and_escape_clears_it_then_closes(cx: &mut TestAppCo
     );
 }
 
+/// With five actions or fewer, a filter emptied (Escape, or Backspace to nothing) and so no
+/// longer drawn still filters the next letter typed.
+#[gpui::test]
+fn an_emptied_filter_takes_the_next_letter(cx: &mut TestAppContext) {
+    let mut launcher = open_over(cx, brain());
+    launcher.pressed("ctrl-k");
+    launcher.typed("pa");
+    launcher.pressed("escape");
+    assert_eq!(panel(&mut launcher), Some((0, String::new())));
+    launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
+    launcher.typed("c");
+    assert_eq!(
+        panel(&mut launcher),
+        Some((0, "c".to_string())),
+        "a letter after Escape went nowhere"
+    );
+    launcher.pressed("backspace");
+    launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
+    launcher.typed("m");
+    assert_eq!(
+        panel(&mut launcher),
+        Some((0, "m".to_string())),
+        "a letter after Backspace to nothing went nowhere"
+    );
+}
+
 /// With more than five actions the filter is a field with the keyboard: its caret moves and its
 /// selection is typed over, as in the search field; Escape empties it, and closing the panel
 /// hands the keyboard back to the search field.
