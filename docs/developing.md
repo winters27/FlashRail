@@ -6,20 +6,23 @@ How the repository is built, checked and released. Using Flashrail is in
 
 ## Building
 
-Needs the [Tauri 2 prerequisites](https://v2.tauri.app/start/prerequisites/)
-for Windows, Rust stable, and Node 20 or newer.
+Flashrail, the native app, needs the Rust toolchain `rust-toolchain.toml`
+pins, the Visual Studio C++ build tools, and Node 20 or newer (for the
+extension host and the checks); `npm run verify` also needs Python with
+`pip install -r scripts/requirements-brand.txt`.
 
 ```bash
 npm install
 npm run host:build
-npm run tauri dev
+cargo build -p flashrail-supervisor -p flashrail-native
+target\debug\flashrail.exe
 ```
 
-For a release build:
-
-```bash
-npm run tauri build
-```
+`flashrail.exe` is the background process; it starts `flashrail-app.exe`, the
+launcher. Flashrail has no installer or release yet. The frozen Sill v0.4.8,
+the latest release, builds with the
+[Tauri 2 prerequisites](https://v2.tauri.app/start/prerequisites/):
+`npm run tauri dev`, and `npm run tauri build` for its installer.
 
 `npm install` also fetches the interface font. Satoshi is not open source, and
 its licence does not allow the file to be redistributed through a repository,
@@ -131,7 +134,9 @@ has real windows and a real clipboard.
 | Path | What is there |
 | --- | --- |
 | `crates/flashrail-core/src` | Rust. Search, actions, clipboard, snippets, dictation, AI, system control |
-| `src` | Svelte. The launcher, settings, chat, and the preview routes |
+| `crates/flashrail-native/src` | Rust on GPUI. Flashrail's launcher window, its tray and its presenter |
+| `crates/flashrail-supervisor/src` | Rust. `flashrail.exe`, the background process that starts and watches the launcher |
+| `src`, `src-tauri` | Sill v0.4.8, frozen: the Svelte interface and the Tauri shell Flashrail replaces |
 | `host` | The Node process that runs Raycast-compatible extensions ([README](../host/README.md)) |
 | `scripts` | Build, verify, measurement and screenshot scripts |
 | `docs` | The user guide, the extension guide and the performance budgets |

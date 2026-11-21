@@ -64,7 +64,8 @@ Flashrail is the native rewrite of the launcher released as Sill. The frozen
 v0.4.8 Tauri app in `src-tauri/` and `src/` is Sill, and keeps that name; the
 screenshots on this page are of it.
 
-The core is written in Rust and the interface in Svelte. App search, clipboard
+The core is written in Rust and Flashrail's interface in Rust on GPUI (Sill's
+was Svelte in a WebView). App search, clipboard
 history, screenshots, OCR, system controls, and offline dictation run locally.
 AI providers are configurable, and actions that change the system require
 explicit approval.
@@ -180,23 +181,27 @@ and command behind each result.
 
 ## Download and install
 
-**[Download the latest release][latest-release]**
-for Windows 11. Run the installer, press **Alt+Space**, and start typing.
-[Everything](https://www.voidtools.com/) is optional and improves full-disk
-file search; Flashrail can install it when needed.
+Flashrail has no release yet: it is under development. The
+**[latest release][latest-release]** is Sill v0.4.8, the Tauri app Flashrail
+replaces, for Windows 11. Run its installer, press **Alt+Space**, and start
+typing. [Everything](https://www.voidtools.com/) is optional and improves
+full-disk file search.
 
-To build it yourself, with the
-[Tauri 2 prerequisites](https://v2.tauri.app/start/prerequisites/), Rust
-stable and Node 20 or newer:
+To build Flashrail yourself, with the Rust toolchain `rust-toolchain.toml`
+pins, Node 20 or newer, and the Visual Studio C++ build tools:
 
 ```bash
 npm install
 npm run host:build
-npm run tauri dev
+cargo build -p flashrail-supervisor -p flashrail-native
+target\debug\flashrail.exe
 ```
 
-`npm install` also fetches the interface font, which is not distributed in
-the repository. See [Developing Flashrail](docs/developing.md) for verification,
+`flashrail.exe` is the background process and starts `flashrail-app.exe`, the
+launcher. `npm install` also fetches the interface font, which is not
+distributed in the repository. The frozen Sill v0.4.8 still builds with the
+[Tauri 2 prerequisites](https://v2.tauri.app/start/prerequisites/) and
+`npm run tauri dev`. See [Developing Flashrail](docs/developing.md) for verification,
 release, signing, and screenshot instructions.
 
 ## Extensions and automation
