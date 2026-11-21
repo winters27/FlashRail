@@ -1042,15 +1042,12 @@ impl LauncherView {
 
     /// The tooltip, when the pointer has rested on an element long enough: the glaze at a
     /// card's corner over the popover's base, above the element when there is room and below it
-    /// when not, its words wrapping past the tooltip's widest.
-    fn tooltip(&self, window: &mut Window) -> Option<AnyElement> {
+    /// when not, its words wrapping past the tooltip's widest. Placed, and drawn at all, from
+    /// where this frame draws its element ([`crate::ui::placed`]): an element no longer drawn
+    /// takes its tooltip with it in the same frame.
+    fn tooltip(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         use sill_core::launcher::hint;
         let (on, text) = self.hint_shown()?;
-        let around = self
-            .hint_drawn
-            .iter()
-            .find(|(drawn, _)| *drawn == on)
-            .map(|(_, bounds)| *bounds)?;
         let run = window.text_style().to_run(text.len());
         let lines = window
             .text_system()
@@ -1070,41 +1067,39 @@ impl LauncherView {
         }
         let width = (wide.ceil() + 2.0 * hint::INSET_X).min(hint::MAX_WIDTH);
         let height = tall + 2.0 * hint::INSET_Y;
-        let (left, top) = hint::place(
-            hint::Rect {
-                left: around.origin.x.into(),
-                top: around.origin.y.into(),
-                width: around.size.width.into(),
-                height: around.size.height.into(),
-            },
-            width,
-            height,
-            f32::from(window.viewport_size().width),
-        );
         let glaze = self.colours.glaze;
+        let view = cx.entity().downgrade();
+        let gone = move |_: &mut Window, cx: &mut gpui_kit::App| {
+            let _ = view.update(cx, |view, _| {
+                if view.hint.is_some_and(|hint| hint.on == on) {
+                    view.hint = None;
+                }
+            });
+        };
+        let face = glaze::face(
+            glaze.card,
+            HINT_RADIUS,
+            div()
+                .absolute()
+                .left_0()
+                .top_0()
+                .w(px(width))
+                .px(px(hint::INSET_X))
+                .py(px(hint::INSET_Y))
+                .rounded(px(HINT_RADIUS))
+                .shadow(self.popover_shadow())
+                .text_size(px(META_SIZE))
+                .line_height(px(META_LINE))
+                .text_color(self.colours.text),
+        )
+        .debug_selector(|| "tooltip".to_string())
+        // The rim and the highlight behind the words, as on every glazed thing but a popover.
+        .child(glaze.menu_rim(HINT_RADIUS, height))
+        .child(glaze.menu_spec(HINT_RADIUS, width))
+        .child(div().relative().child(text));
         Some(
-            glaze::face(
-                glaze.card,
-                HINT_RADIUS,
-                div()
-                    .absolute()
-                    .left(px(left))
-                    .top(px(top))
-                    .w(px(width))
-                    .px(px(hint::INSET_X))
-                    .py(px(hint::INSET_Y))
-                    .rounded(px(HINT_RADIUS))
-                    .shadow(self.popover_shadow())
-                    .text_size(px(META_SIZE))
-                    .line_height(px(META_LINE))
-                    .text_color(self.colours.text),
-            )
-            .debug_selector(|| "tooltip".to_string())
-            // The rim and the highlight behind the words, as on every glazed thing but a popover.
-            .child(glaze.menu_rim(HINT_RADIUS, height))
-            .child(glaze.menu_spec(HINT_RADIUS, width))
-            .child(div().relative().child(text))
-            .into_any_element(),
+            crate::ui::placed::Placed::new(face, on, self.hint_at.clone(), (width, height), gone)
+                .into_any_element(),
         )
     }
 
@@ -3845,7 +3840,7 @@ impl LauncherView {
         let menu = menu_drawn.map(|drawn| self.menu_element(drawn.state, drawn.shown, across, cx));
         let action_panel = panel_drawn
             .map(|drawn| self.panel_element(height, across, drawn.state, drawn.shown, cx));
-        let tooltip = self.tooltip(window);
+        let tooltip = self.tooltip(window, cx);
         let asker = self.ai_chip(window, cx);
         // While the scrollbar's thumb or track is held, every move and the release anywhere in
         // the window are its.

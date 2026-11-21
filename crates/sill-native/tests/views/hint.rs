@@ -137,14 +137,28 @@ fn the_tooltip_goes_when_its_line_is_no_longer_drawn(cx: &mut TestAppContext) {
         ["app:Notepad"],
         "the updates row is still drawn"
     );
-    // One frame drawn without the line, then the next sees it gone.
-    tooltip(&mut launcher);
+    // The very frame drawn without the line (the test window draws it as the rows change)
+    // draws no tooltip and lets it go: no later frame is needed, and none may come.
+    assert!(
+        launcher.cx.debug_bounds("tooltip").is_none(),
+        "the first frame without the line drew the tooltip"
+    );
+    assert_eq!(
+        launcher
+            .view
+            .read_with(launcher.cx, |view, _| view.hint_shown()),
+        None,
+        "the first frame without the line kept the tooltip"
+    );
     assert_eq!(
         tooltip(&mut launcher),
         None,
-        "the tooltip stayed over rows it does not describe"
+        "the tooltip outlived the frame that stopped drawing its line"
     );
-    assert!(launcher.cx.debug_bounds("tooltip").is_none());
+    assert!(
+        launcher.cx.debug_bounds("tooltip").is_none(),
+        "the tooltip was drawn over rows it does not describe"
+    );
 }
 
 /// A rest the pointer leaves before its time shows nothing, even once its time has passed; a
@@ -188,4 +202,95 @@ fn a_rest_cut_short_shows_no_tooltip(cx: &mut TestAppContext) {
         tooltip(&mut launcher).is_some(),
         "the second rest never showed it"
     );
+}
+
+/// A host for one tooltip and the element it describes, drawn or not.
+struct Host {
+    line_at: Option<f32>,
+    noted: sill_native::ui::placed::Noted,
+    gone: std::rc::Rc<std::cell::Cell<usize>>,
+}
+
+impl gpui::Render for Host {
+    fn render(
+        &mut self,
+        _: &mut gpui::Window,
+        _: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        use gpui::{div, prelude::*};
+        self.noted.borrow_mut().clear();
+        let noted = self.noted.clone();
+        let gone = self.gone.clone();
+        let line = self.line_at.map(|top| {
+            let noted = noted.clone();
+            gpui::canvas(
+                move |bounds, _, _| noted.borrow_mut().push((HintOn::UpdateOutcome, bounds)),
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .left(px(40.))
+            .top(px(top))
+            .w(px(100.))
+            .h(px(20.))
+        });
+        div()
+            .size_full()
+            .relative()
+            .children(line)
+            .child(sill_native::ui::placed::Placed::new(
+                div()
+                    .debug_selector(|| "placed".to_string())
+                    .absolute()
+                    .left_0()
+                    .top_0()
+                    .w(px(50.))
+                    .h(px(20.)),
+                HintOn::UpdateOutcome,
+                noted,
+                (50., 20.),
+                move |_, _| gone.set(gone.get() + 1),
+            ))
+    }
+}
+
+/// The tooltip is placed from where its element is drawn in the same frame, and in the frame
+/// that no longer draws its element it draws nothing and lets go: no second frame is needed.
+#[gpui::test]
+fn the_tooltip_follows_its_element_within_the_frame(cx: &mut TestAppContext) {
+    use sill_core::launcher::hint::GAP;
+    let gone = std::rc::Rc::new(std::cell::Cell::new(0));
+    let host = Host {
+        line_at: Some(200.),
+        noted: Default::default(),
+        gone: gone.clone(),
+    };
+    let (view, cx) = cx.add_window_view(|_, _| host);
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let drawn = cx.debug_bounds("placed").expect("the tooltip is drawn");
+    assert_eq!(
+        f32::from(drawn.origin.y),
+        200. - 20. - GAP,
+        "not above its line"
+    );
+    // The line moves down; the very frame that moves it places the tooltip over it.
+    cx.update(|window, cx| {
+        view.update(cx, |host, _| host.line_at = Some(300.));
+        window.draw(cx).clear(cx)
+    });
+    let drawn = cx.debug_bounds("placed").expect("the tooltip is drawn");
+    assert_eq!(
+        f32::from(drawn.origin.y),
+        300. - 20. - GAP,
+        "placed from the frame before"
+    );
+    // The line goes; the very frame without it draws no tooltip and lets it go.
+    cx.update(|window, cx| {
+        view.update(cx, |host, _| host.line_at = None);
+        window.draw(cx).clear(cx)
+    });
+    assert!(
+        cx.debug_bounds("placed").is_none(),
+        "drawn in the frame that no longer draws its element"
+    );
+    assert_eq!(gone.get(), 1, "the tooltip was not let go");
 }

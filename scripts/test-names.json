@@ -6533,6 +6533,7 @@
         "footer::what_enter_came_to_stays_on_the_status_line_until_the_next_summon",
         "footer::with_less_motion_a_batch_with_no_figure_fills_its_whole_bar",
         "hint::a_rest_cut_short_shows_no_tooltip",
+        "hint::the_tooltip_follows_its_element_within_the_frame",
         "hint::the_tooltip_goes_when_its_line_is_no_longer_drawn",
         "hint::the_updates_lines_tooltip_shows_after_a_rest_and_goes_on_leaving_or_pressing",
         "history::up_at_the_top_walks_back_through_what_was_searched_and_down_walks_forward",

@@ -11,6 +11,7 @@ pub mod icons;
 pub mod launcher;
 pub mod motion;
 pub mod paint;
+pub mod placed;
 pub mod subclass;
 pub mod theme;
 #[cfg(test)]
