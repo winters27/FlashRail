@@ -222,6 +222,9 @@ pub struct RowColours {
     pub keycap_lit: Hsla,
     pub keycap_shade: Hsla,
     pub keycap_drop: Hsla,
+    /// A keycap's shadow on a raised surface (the chip, a popover), where the light theme's
+    /// lighter face needs a firmer edge.
+    pub keycap_drop_raised: Hsla,
     /// The window's surface, laid over the backdrop.
     pub fill: Hsla,
     /// What the list fades into above the footer: the surface under the footer's band.
@@ -388,6 +391,8 @@ pub struct LauncherView {
     menu_fills: Vec<Hsla>,
     /// Whether a path's completion is still being worked out.
     completing: bool,
+    /// Each footer control's fill as last drawn, by its id.
+    footer_fills: std::collections::HashMap<&'static str, Hsla>,
     /// The face and features a few runs of words were painted in last: the field's, an
     /// answer's title, an alias chip's, keyed by name.
     styles: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<&'static str, Painted>>>,
@@ -600,6 +605,7 @@ impl LauncherView {
             fills: Default::default(),
             menu_fills: Vec::new(),
             completing: false,
+            footer_fills: Default::default(),
             styles: Default::default(),
             _subscriptions: vec![changed, composed],
         };
@@ -946,6 +952,7 @@ impl LauncherView {
         Some(
             glaze::face(
                 glaze.card,
+                HINT_RADIUS,
                 div()
                     .absolute()
                     .left(px(left))
@@ -1444,27 +1451,36 @@ impl LauncherView {
             .pl(px(ASKER_INSET_START))
             .pr(px(ASKER_INSET_END))
             .py(px(ASKER_INSET_Y))
+            // One height in every face, the Tab key's or not.
+            .min_h(px(CAP_HEIGHT + 2.0 * ASKER_INSET_Y))
             .rounded(px(CAPSULE))
             .text_size(px(ASKER_SIZE))
             .line_height(px(line))
             .whitespace_nowrap()
             .cursor_pointer()
+            // Unset, the words are the accent's matched-letter ink: the accent itself on the
+            // dark themes, its brightest step on the light one, where the plain accent reads at
+            // 3:1 on the chip's face.
             .text_color(if unset {
-                colours.accent
+                colours.matched
             } else {
                 glaze::mixed(colours.text_2, colours.text, lit)
             })
             .when(!unset, |this| {
                 this.shadow(vec![glaze::shadow(glaze.edge, 0., 0., 0., 1., false)])
             });
-        let surface = glaze::face(if unset { glaze.unset } else { glaze.control }, surface)
-            .id("ai-chip")
-            .debug_selector(|| "ai-chip".to_string())
-            .child(glaze.control_rim(CAPSULE, lit))
-            .child(glaze.control_spec(CAPSULE, 140.0, lit))
-            .on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
-                guard("a press on the AI chip", || view.chip_pressed(cx))
-            }));
+        let surface = glaze::face(
+            if unset { glaze.unset } else { glaze.control },
+            CAPSULE,
+            surface,
+        )
+        .id("ai-chip")
+        .debug_selector(|| "ai-chip".to_string())
+        .child(glaze.control_rim(CAPSULE, lit))
+        .child(glaze.control_spec(CAPSULE, 140.0, lit))
+        .on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
+            guard("a press on the AI chip", || view.chip_pressed(cx))
+        }));
         let content = match face {
             chip::Face::Unset => div().relative().child(chip::UNSET),
             chip::Face::Ready { mark, who, tab } => {
@@ -1478,11 +1494,30 @@ impl LauncherView {
                         (ink.b * 255.0) as u8,
                     ),
                 );
+                // The Tab key comes and goes over the 120 ms state curve: the room it takes
+                // opens with it and it fades in, so the chip widens rather than jumping.
+                let shown = self
+                    .tweens
+                    .number(
+                        "chip-tab",
+                        if tab { 1.0 } else { 0.0 },
+                        cx.background_executor().now(),
+                        self.reduce_motion,
+                    )
+                    .clamp(0.0, 1.0);
+                let mut style = window.text_style();
+                style.font_weight = FontWeight::MEDIUM;
+                let tab_width = f32::from(
+                    window
+                        .text_system()
+                        .layout_line("Tab", px(CAP_SIZE), &[style.to_run(3)], None)
+                        .width,
+                );
+                let room = ASKER_GAP + (tab_width + 2.0 * CAP_INSET).max(CAP_WIDTH).ceil();
                 div()
                     .relative()
                     .flex()
                     .items_center()
-                    .gap(px(ASKER_GAP))
                     .child(
                         div()
                             .flex()
@@ -1498,9 +1533,19 @@ impl LauncherView {
                                     .child(who),
                             ),
                     )
-                    .when(tab, |this| {
+                    .when(tab || shown > 0.0, |this| {
                         this.child(
-                            keycap("Tab", colours).debug_selector(|| "ai-chip-tab".to_string()),
+                            div()
+                                .flex_none()
+                                .w(px(room * shown))
+                                .overflow_x_hidden()
+                                .opacity(shown)
+                                .child(
+                                    div().w(px(room)).pl(px(ASKER_GAP)).child(
+                                        keycap_on("Tab", colours, true)
+                                            .debug_selector(|| "ai-chip-tab".to_string()),
+                                    ),
+                                ),
                         )
                     })
             }
@@ -1583,6 +1628,11 @@ impl LauncherView {
     /// `alias-chip`.
     pub fn painted_in(&self, name: &str) -> Option<Painted> {
         self.styles.borrow().get(name).cloned()
+    }
+
+    /// The fill the footer control `id` (`footer-actions`, `sill-menu`, ...) was drawn in last.
+    pub fn footer_fill(&self, id: &str) -> Option<Hsla> {
+        self.footer_fills.get(id).copied()
     }
 
     /// The fill the Sill menu's entry `at` was drawn in last, if the menu was drawn.
@@ -2467,26 +2517,42 @@ fn bevel(colours: RowColours) -> Vec<BoxShadow> {
     ]
 }
 
-/// A keycap's face for the light theme or the dark ones, drawn once.
-fn keycap_face(light: bool) -> Option<Arc<gpui_kit::Image>> {
-    static FACES: std::sync::OnceLock<[Option<Arc<gpui_kit::Image>>; 2]> =
+/// A keycap's face for the dark themes or the light one, on the footer's band or on a raised
+/// surface, each drawn once.
+fn keycap_face(light: bool, raised: bool) -> Option<Arc<gpui_kit::Image>> {
+    static FACES: std::sync::OnceLock<[Option<Arc<gpui_kit::Image>>; 4]> =
         std::sync::OnceLock::new();
     FACES.get_or_init(|| {
-        [false, true].map(|light| {
+        [(false, false), (true, false), (false, true), (true, true)].map(|(light, raised)| {
+            let layer = if raised {
+                crate::ui::paint::keycap_raised(light)
+            } else {
+                crate::ui::paint::keycap(light)
+            };
             crate::ui::paint::wash_png(
-                &[crate::ui::paint::keycap(light)],
+                &[layer],
                 1.0,
                 crate::ui::paint::KEYCAP_FACE,
                 crate::ui::paint::KEYCAP_FACE,
             )
             .map(|png| Arc::new(gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Png, png)))
         })
-    })[usize::from(light)]
+    })[usize::from(light) + 2 * usize::from(raised)]
     .clone()
 }
 
-/// A keycap reading `text`.
+/// A keycap reading `text`, on the footer's band.
 pub fn keycap(text: impl Into<SharedString>, colours: RowColours) -> gpui_kit::Div {
+    keycap_on(text, colours, false)
+}
+
+/// A keycap reading `text`, on the footer's band or on a `raised` surface (the AI chip, a
+/// popover), whose face on the light theme is lighter so the key reads raised there too.
+pub fn keycap_on(
+    text: impl Into<SharedString>,
+    colours: RowColours,
+    raised: bool,
+) -> gpui_kit::Div {
     let text: SharedString = text.into();
     // A lone arrow is drawn from a symbol font whose glyph sits small and low at the cap's
     // text size, so it is drawn larger, on a line the cap's own height; so is a lone mark of
@@ -2506,7 +2572,11 @@ pub fn keycap(text: impl Into<SharedString>, colours: RowColours) -> gpui_kit::D
         .relative()
         .rounded(px(TILE_RADIUS))
         .shadow(vec![glaze::shadow(
-            colours.keycap_drop,
+            if raised {
+                colours.keycap_drop_raised
+            } else {
+                colours.keycap_drop
+            },
             0.,
             1.,
             2.,
@@ -2515,7 +2585,7 @@ pub fn keycap(text: impl Into<SharedString>, colours: RowColours) -> gpui_kit::D
         )])
         // The face, lit at its foot, then the bevel over it: an element's inset shadows are
         // drawn under its children, so the bevel is a layer of its own above the face.
-        .children(keycap_face(colours.light).map(|face| {
+        .children(keycap_face(colours.light, raised).map(|face| {
             img(face)
                 .absolute()
                 .top_0()
@@ -3419,6 +3489,7 @@ impl LauncherView {
             now,
             self.reduce_motion,
         );
+        self.footer_fills.insert(id, fill);
         (fill, words)
     }
 
@@ -3453,7 +3524,10 @@ impl LauncherView {
         cx: &mut Context<Self>,
     ) -> gpui_kit::Stateful<gpui_kit::Div> {
         let colours = self.colours;
-        let (fill, ink) = self.lit(id, false, cx);
+        // The Actions trigger stays lit while its panel is open, as the Sill button does while
+        // its menu is: one way of showing "open" for both triggers in the footer.
+        let held = id == "footer-actions" && self.panel.is_some();
+        let (fill, ink) = self.lit(id, held, cx);
         let element = div()
             .id(id)
             .debug_selector(move || id.to_string())
@@ -3591,6 +3665,7 @@ impl LauncherView {
     fn popover(&self, id: &'static str, across: f32) -> gpui_kit::Stateful<gpui_kit::Div> {
         glaze::face(
             self.colours.glaze.menu,
+            MENU_RADIUS,
             div()
                 .absolute()
                 .bottom(px(MENU_ABOVE))
@@ -3777,7 +3852,7 @@ impl LauncherView {
                             .flex_none()
                             .flex()
                             .gap(px(MENU_CAP_GAP))
-                            .children(caps.into_iter().map(|cap| keycap(cap, colours))),
+                            .children(caps.into_iter().map(|cap| keycap_on(cap, colours, true))),
                     )
                     .into_any_element(),
             );
@@ -3969,7 +4044,7 @@ impl LauncherView {
                             .flex_none()
                             .flex()
                             .gap(px(MENU_CAP_GAP))
-                            .children(entry.keys.iter().map(|key| keycap(*key, colours))),
+                            .children(entry.keys.iter().map(|key| keycap_on(*key, colours, true))),
                     )
                     .into_any_element(),
             );
@@ -3993,6 +4068,7 @@ impl LauncherView {
             .child(Scaled::new(
                 glaze::face(
                     colours.glaze.menu,
+                    MENU_RADIUS,
                     div()
                         .absolute()
                         .left(px(MENU_EDGE))

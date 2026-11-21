@@ -22,6 +22,57 @@ fn summoned_again(launcher: &mut Launcher) {
     launcher.cx.run_until_parked();
 }
 
+/// The Actions trigger wears its lit fill while its panel is open, as the Sill button does while
+/// its menu is, and lets it go as the panel closes.
+#[gpui::test]
+fn the_actions_trigger_stays_lit_while_its_panel_is_open(cx: &mut TestAppContext) {
+    let brain = std::sync::Arc::new(FakeBrain::new());
+    brain.set_rows(vec![row("app", "Firefox", "", "Application")]);
+    brain.set_actions(
+        vec![sill_core::action::ActionInfo {
+            id: "sill.open".into(),
+            title: "Open".into(),
+            icon: "Gear",
+            primary: true,
+            shortcut: None,
+        }],
+        (String::new(), None),
+    );
+    let mut launcher = open_over(cx, brain);
+    let lit = sill_native::ui::theme::row_colours(sill_core::preferences::Theme::Frost, 1.0)
+        .chip
+        .to_rgb()
+        .a;
+    let fill = |launcher: &mut Launcher| {
+        launcher
+            .cx
+            .executor()
+            .advance_clock(std::time::Duration::from_millis(200));
+        launcher.cx.run_until_parked();
+        launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
+        launcher
+            .view
+            .read_with(launcher.cx, |view, _| view.footer_fill("footer-actions"))
+            .expect("the Actions trigger is drawn")
+            .to_rgb()
+            .a
+    };
+    assert_eq!(fill(&mut launcher), 0.0, "lit with nothing open");
+    launcher.pressed("ctrl-k");
+    assert!(
+        launcher
+            .view
+            .read_with(launcher.cx, |view, _| view.panel().1.is_some()),
+        "Ctrl K did not open the panel"
+    );
+    assert!(
+        (fill(&mut launcher) - lit).abs() < 1e-3,
+        "not lit while its panel is open"
+    );
+    launcher.pressed("escape");
+    assert_eq!(fill(&mut launcher), 0.0, "still lit with the panel closed");
+}
+
 /// How many times the brain saw `call`.
 fn count(brain: &FakeBrain, call: &BrainCall) -> usize {
     brain.calls().iter().filter(|seen| *seen == call).count()

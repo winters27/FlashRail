@@ -254,7 +254,9 @@ pub fn glaze(p: Palette) -> crate::ui::glaze::Glaze {
         spec: white(pick(0.3, 0.85)),
         spec_lit: white(pick(0.45, 1.0)),
         spec_soft: white(pick(0.08, 0.35)),
-        menu_rim: accent(0.5),
+        // On the light theme the rim is softer, so it reads as an edge and not a rule over a
+        // face already near white (the stylesheet's is 0.5 on every theme).
+        menu_rim: accent(pick(0.5, 0.3)),
         menu_inner: accent(0.16),
         menu_spec: white(0.55),
         menu_spec_soft: white(pick(0.1, 0.4)),
@@ -334,6 +336,7 @@ pub fn row_colours(theme: sill_core::preferences::Theme, glass: f32) -> RowColou
         keycap_lit: white(if light { 0.9 } else { 0.12 }),
         keycap_shade: black(if light { 0.12 } else { 0.35 }),
         keycap_drop: black(if light { 0.12 } else { 0.45 }),
+        keycap_drop_raised: black(if light { 0.16 } else { 0.45 }),
     }
 }
 

@@ -898,6 +898,28 @@ fn the_colours_drawn_otherwise_are_the_ones_chosen() {
             [0.0, 0.0, 0.0, if light { 0.16 } else { 0.6 }],
         );
         assert_eq!(crate::ui::theme::POPOVER_DROP, (4.0, 12.0, -2.0));
+        // On the light theme a popover's rim is the accent at 0.3 (the stylesheet's 0.5), and a
+        // keycap on a raised surface has a face lighter than it, white to #eceef1, with a firmer
+        // shadow; on the dark themes a raised keycap is the footer's.
+        let raised = crate::ui::paint::keycap_raised(light);
+        if light {
+            let mut rim = s.colour("--accent");
+            rim[3] = 0.5;
+            same("v0.4.8's popover rim", s.colour("--menu-rim"), rim);
+            let crate::ui::paint::Layer::Radial { stops, .. } = raised else {
+                panic!("{name}: a raised keycap's face is not radial");
+            };
+            let rgb: Vec<[u8; 3]> = stops.iter().map(|one| one.rgb).collect();
+            assert_eq!(rgb, [[0xff, 0xff, 0xff], [0xec, 0xee, 0xf1]], "{name}");
+            same(
+                "a raised keycap's shadow",
+                drawn(c.keycap_drop_raised),
+                [0.0, 0.0, 0.0, 0.16],
+            );
+        } else {
+            assert_eq!(raised, crate::ui::paint::keycap(false), "{name}");
+            assert_eq!(c.keycap_drop_raised, c.keycap_drop, "{name}");
+        }
         // The surface with the footer's band laid on it, at the surface's opacity.
         let fill = s.colour("--window-fill");
         let shade = 1.0 - s.colour("--chin")[3];
@@ -1050,7 +1072,17 @@ fn the_glaze_is_v048s_on_every_theme() {
                 g.spec_soft,
                 s.colour("--glaze-spec-soft"),
             ),
-            ("a popover's rim", g.menu_rim, s.colour("--menu-rim")),
+            // The light theme's rim is the accent at 0.3, where the stylesheet's is 0.5.
+            (
+                "a popover's rim",
+                g.menu_rim,
+                if is_light(theme) {
+                    s.with("--menu-rim", "rgba(var(--accent-rgb), 0.30)")
+                        .colour("--menu-rim")
+                } else {
+                    s.colour("--menu-rim")
+                },
+            ),
             ("its fall inward", g.menu_inner, s.colour("--menu-inner")),
             ("its highlight", g.menu_spec, s.colour("--menu-spec")),
             (

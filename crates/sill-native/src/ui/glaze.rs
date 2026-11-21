@@ -83,17 +83,60 @@ pub struct Glaze {
     pub opacity: f32,
 }
 
-/// A face, its top and its foot, as a fill: flat when they are one colour.
-pub fn face(colours: (Hsla, Hsla), element: Div) -> Div {
+/// A face, its top and its foot, as a fill whose corners are `radius`: flat when they are one
+/// colour; otherwise flat bands down it, cut on whole device pixels, one a level of eight bits
+/// from the next. GPUI's gradient dithers, which on a face this close to white reads as grain.
+pub fn face(colours: (Hsla, Hsla), radius: f32, element: Div) -> Div {
     if colours.0 == colours.1 {
-        element.bg(colours.0)
-    } else {
-        element.bg(gpui_kit::linear_gradient(
-            180.,
-            gpui_kit::linear_color_stop(colours.0, 0.),
-            gpui_kit::linear_color_stop(colours.1, 1.),
-        ))
+        return element.bg(colours.0);
     }
+    element.child(
+        gpui_kit::canvas(
+            |_, _, _| (),
+            move |bounds, _, window, _| {
+                let scale = window.scale_factor();
+                let radii =
+                    gpui_kit::Corners::all(px(radius)).clamp_radii_for_quad_size(bounds.size);
+                let (top, bottom) = (f32::from(bounds.top()), f32::from(bounds.bottom()));
+                for (near, far, colour) in bands(colours, top, bottom, scale) {
+                    let clip = gpui_kit::Bounds::from_corners(
+                        gpui_kit::point(bounds.left(), px((near as f32 + 0.01) / scale)),
+                        gpui_kit::point(bounds.right(), px((far as f32 - 0.01) / scale)),
+                    );
+                    window.with_content_mask(
+                        Some(gpui_kit::ContentMask { bounds: clip }),
+                        |window| {
+                            window.paint_quad(gpui_kit::fill(bounds, colour).corner_radii(radii))
+                        },
+                    );
+                }
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full(),
+    )
+}
+
+/// The flat bands a face from `colours.0` at `from` to `colours.1` at `to` (logical pixels) is
+/// drawn in at `scale`: each band's first and last device pixel and its colour, enough of them
+/// that no channel steps more than one level from one band to the next.
+pub fn bands(colours: (Hsla, Hsla), from: f32, to: f32, scale: f32) -> Vec<(i64, i64, Hsla)> {
+    let (a, b) = (colours.0.to_rgb(), colours.1.to_rgb());
+    let levels = [a.r - b.r, a.g - b.g, a.b - b.b, a.a - b.a]
+        .iter()
+        .map(|d| (d.abs() * 255.0).ceil() as usize)
+        .max()
+        .unwrap_or(0);
+    let cut = cuts(from, to, scale, levels + 1);
+    let span = (cut[cut.len() - 1] - cut[0]).max(1) as f32;
+    cut.windows(2)
+        .map(|pair| {
+            let middle = ((pair[0] + pair[1]) as f32 / 2.0 - cut[0] as f32) / span;
+            (pair[0], pair[1], mixed(colours.0, colours.1, middle))
+        })
+        .collect()
 }
 
 /// How many bands a masked layer is drawn in: the specular's tent runs the mask twice over, so
@@ -312,6 +355,45 @@ mod tests {
         assert_eq!(band_count(Mask::Across, 400.0), 96);
         assert_eq!(band_count(Mask::Down, 250.0), 48);
         assert_eq!(band_count(Mask::Across, 60.0), 30);
+    }
+
+    /// A face's light falling down it is cut in flat bands on whole device pixels, end to end,
+    /// none more than a level of eight bits from the next, starting and ending near its two
+    /// colours.
+    #[test]
+    fn a_faces_light_is_drawn_in_flat_bands_a_level_apart() {
+        let top = gpui_kit::Hsla::from(gpui_kit::rgb(0xfbfbfc));
+        let foot = gpui_kit::Hsla::from(gpui_kit::rgb(0xf2f3f4));
+        for scale in [1.0, 1.25, 1.5, 1.75] {
+            let drawn = bands((top, foot), 10.0, 230.0, scale);
+            assert!(drawn.len() >= 9, "{scale}: {} bands", drawn.len());
+            assert_eq!(drawn[0].0, (10.0 * scale).floor() as i64);
+            assert_eq!(drawn.last().unwrap().1, (230.0 * scale).ceil() as i64);
+            assert!(
+                drawn.windows(2).all(|p| p[0].1 == p[1].0),
+                "{scale}: a gap or an overlap"
+            );
+            let level = |c: gpui_kit::Hsla| {
+                let c = c.to_rgb();
+                [c.r, c.g, c.b].map(|v| v * 255.0)
+            };
+            for pair in drawn.windows(2) {
+                let (x, y) = (level(pair[0].2), level(pair[1].2));
+                let step = x
+                    .iter()
+                    .zip(y)
+                    .map(|(a, b)| (a - b).abs())
+                    .fold(0.0, f32::max);
+                assert!(step <= 1.0 + 1e-3, "{scale}: a step of {step} levels");
+            }
+            let end = |c: gpui_kit::Hsla, to: gpui_kit::Hsla| {
+                level(c)
+                    .iter()
+                    .zip(level(to))
+                    .all(|(a, b)| (a - b).abs() <= 1.0)
+            };
+            assert!(end(drawn[0].2, top) && end(drawn.last().unwrap().2, foot));
+        }
     }
 
     /// The stylesheet's blur is twice GPUI's sigma.

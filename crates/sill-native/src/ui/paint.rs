@@ -186,6 +186,24 @@ pub fn keycap(light: bool) -> Layer {
     }
 }
 
+/// A keycap's face on a raised surface (the AI chip, a popover): the same ellipse; on the light
+/// theme white at the foot to #eceef1 at the edge, lighter than the surfaces it sits on, where
+/// `--keycap`'s face is darker than them and reads as pressed in. The dark themes' face is
+/// already lighter than its grounds and stays.
+pub fn keycap_raised(light: bool) -> Layer {
+    if !light {
+        return keycap(false);
+    }
+    Layer::Radial {
+        radii: (0.75, 0.75),
+        centre: (0.5, 0.92),
+        stops: vec![
+            stop(0.0, [0xff, 0xff, 0xff], 1.0),
+            stop(1.0, [0xec, 0xee, 0xf1], 1.0),
+        ],
+    }
+}
+
 /// The size a keycap's face is drawn at, stretched to each cap: a gradient given in shares of
 /// its box is the same gradient at any size.
 pub const KEYCAP_FACE: u32 = 64;

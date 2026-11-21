@@ -68,6 +68,46 @@ fn the_ai_chip_says_who_answers_and_offers_tab_once_something_is_typed(cx: &mut 
     );
 }
 
+/// The chip keeps one height with and without its Tab key, and widens to take the key over the
+/// 120 ms state curve rather than at once.
+#[gpui::test]
+fn the_chip_keeps_its_height_and_widens_for_tab_over_its_curve(cx: &mut TestAppContext) {
+    let brain = std::sync::Arc::new(FakeBrain::new());
+    brain.set_ai(Ok(openai()));
+    let mut launcher = open_over(cx, brain);
+    let bare = drawn(&mut launcher, "ai-chip").expect("the chip is drawn");
+    launcher.typed("hi");
+    let at_once = drawn(&mut launcher, "ai-chip").expect("the chip is drawn");
+    later(&mut launcher, 15);
+    let midway = drawn(&mut launcher, "ai-chip").expect("the chip is drawn");
+    later(&mut launcher, 200);
+    let whole = drawn(&mut launcher, "ai-chip").expect("the chip is drawn");
+    let width = |b: gpui::Bounds<gpui::Pixels>| f32::from(b.size.width);
+    let height = |b: gpui::Bounds<gpui::Pixels>| f32::from(b.size.height);
+    assert_eq!(
+        height(bare),
+        height(whole),
+        "the chip changed height for its Tab key"
+    );
+    assert_eq!(height(bare), 26.0);
+    assert!(
+        width(whole) > width(bare) + 20.0,
+        "no room taken for the key"
+    );
+    assert!(
+        (width(at_once) - width(bare)).abs() < 0.5,
+        "the chip jumped {} px wider at once",
+        width(at_once) - width(bare)
+    );
+    assert!(
+        width(midway) > width(bare) + 0.5 && width(midway) < width(whole) - 0.5,
+        "15 ms in the chip is {} wide, not between {} and {}",
+        width(midway),
+        width(bare),
+        width(whole)
+    );
+}
+
 /// Nobody set up: the chip asks for it; a press names the settings in place of the list, asks
 /// the brain for nothing, and leaves the field the keyboard.
 #[gpui::test]
