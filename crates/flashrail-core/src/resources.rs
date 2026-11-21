@@ -11,7 +11,7 @@
 //! start `memory:`, and the last says `memory: end`.
 
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// How hard a trim asks an owner to let go, lightest first.
@@ -65,9 +65,16 @@ struct Held {
 }
 
 /// Every owner, in the order registered.
+///
+/// No owner is ever called under the registry's lock: the owners are taken under it, the lock
+/// is let go, each is called, and what each answered is written back under it again. An owner's
+/// slowest call (a file write) then never holds a thread that registers or reads the registry,
+/// the UI thread among them, and an owner may itself read or register.
 #[derive(Default)]
 pub struct Registry {
     held: Mutex<Vec<Held>>,
+    /// Whether a retry of busy owners is waiting, so a second trim does not start another.
+    retrying: AtomicBool,
 }
 
 impl Registry {
@@ -86,35 +93,70 @@ impl Registry {
         self.held.lock().unwrap_or_else(|p| p.into_inner())
     }
 
+    /// Every owner now, taken under the lock and handed back after it is let go.
+    fn every(&self) -> Vec<Arc<dyn Resource>> {
+        self.lock()
+            .iter()
+            .map(|held| held.resource.clone())
+            .collect()
+    }
+
+    /// Writes back what `resource` answered to a trim at `level`, if it is still the owner
+    /// registered under its name, and gives what it freed.
+    fn note(
+        &self,
+        level: Trim,
+        resource: &Arc<dyn Resource>,
+        answer: Trimmed,
+    ) -> Option<(&'static str, usize)> {
+        let mut held = self.lock();
+        let now = held
+            .iter_mut()
+            .find(|held| Arc::ptr_eq(&held.resource, resource));
+        match answer {
+            Trimmed::Freed(bytes) => {
+                if let Some(now) = now {
+                    if now.pending.is_some_and(|missed| missed <= level) {
+                        now.pending = None;
+                    }
+                }
+                Some((resource.name(), bytes))
+            }
+            Trimmed::Busy => {
+                if let Some(now) = now {
+                    now.pending = now.pending.max(Some(level));
+                }
+                None
+            }
+        }
+    }
+
     /// Trims every owner at `level`. Gives what each freed; an owner that was busy is remembered
     /// at the highest level it missed and left out.
     pub fn trim(&self, level: Trim) -> Vec<(&'static str, usize)> {
-        let mut freed = Vec::new();
-        for held in self.lock().iter_mut() {
-            match held.resource.trim(level) {
-                Trimmed::Freed(bytes) => {
-                    if held.pending.is_some_and(|missed| missed <= level) {
-                        held.pending = None;
-                    }
-                    freed.push((held.resource.name(), bytes));
-                }
-                Trimmed::Busy => held.pending = held.pending.max(Some(level)),
-            }
-        }
-        freed
+        self.every()
+            .into_iter()
+            .filter_map(|resource| {
+                let answer = resource.trim(level);
+                self.note(level, &resource, answer)
+            })
+            .collect()
     }
 
     /// Asks every owner that was busy again, at the level it missed.
     pub fn retry(&self) -> Vec<(&'static str, usize)> {
-        let mut freed = Vec::new();
-        for held in self.lock().iter_mut() {
-            let Some(level) = held.pending else { continue };
-            if let Trimmed::Freed(bytes) = held.resource.trim(level) {
-                held.pending = None;
-                freed.push((held.resource.name(), bytes));
-            }
-        }
-        freed
+        let waiting: Vec<(Arc<dyn Resource>, Trim)> = self
+            .lock()
+            .iter()
+            .filter_map(|held| held.pending.map(|level| (held.resource.clone(), level)))
+            .collect();
+        waiting
+            .into_iter()
+            .filter_map(|(resource, level)| {
+                let answer = resource.trim(level);
+                self.note(level, &resource, answer)
+            })
+            .collect()
     }
 
     /// How many owners still wait for a trim they were busy for.
@@ -125,12 +167,29 @@ impl Registry {
             .count()
     }
 
+    /// Forgets every trim below `level` an owner was busy for: the launcher came up, so what a
+    /// rest asked for is not wanted now, while a trim for low memory still is.
+    pub fn forget_pending_below(&self, level: Trim) {
+        for held in self.lock().iter_mut() {
+            if held.pending.is_some_and(|missed| missed < level) {
+                held.pending = None;
+            }
+        }
+    }
+
+    /// Forgets every trim an owner was busy for: memory is no longer low.
+    pub fn forget_pending(&self) {
+        for held in self.lock().iter_mut() {
+            held.pending = None;
+        }
+    }
+
     /// Every owner and what it holds, the largest first.
     pub fn owners(&self) -> Vec<(&'static str, usize)> {
         let mut owners: Vec<_> = self
-            .lock()
+            .every()
             .iter()
-            .map(|held| (held.resource.name(), held.resource.bytes()))
+            .map(|resource| (resource.name(), resource.bytes()))
             .collect();
         owners.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
         owners
@@ -138,7 +197,7 @@ impl Registry {
 
     /// What every owner holds together.
     pub fn total(&self) -> usize {
-        self.lock().iter().map(|held| held.resource.bytes()).sum()
+        self.every().iter().map(|resource| resource.bytes()).sum()
     }
 
     /// One line naming the largest owners, for the log.
@@ -207,8 +266,54 @@ pub(crate) fn register_core(core: &'static crate::core::Core) {
 pub const HIDDEN_AFTER: std::time::Duration = std::time::Duration::from_secs(30);
 /// How long the launcher stays hidden before Flashrail counts as living in the tray.
 pub const BACKGROUND_AFTER: std::time::Duration = std::time::Duration::from_secs(10 * 60);
-/// How soon an owner that was busy at a trim is asked again.
-pub const RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(2);
+/// How long a busy owner is left before each ask again: five asks over about a minute.
+pub const RETRIES: [std::time::Duration; 5] = [
+    std::time::Duration::from_secs(2),
+    std::time::Duration::from_secs(4),
+    std::time::Duration::from_secs(8),
+    std::time::Duration::from_secs(16),
+    std::time::Duration::from_secs(32),
+];
+
+/// Asks the owners that were busy again, after each wait of [`RETRIES`], until none is: each
+/// ask on the blocking pool, since an owner's trim may write a file. Ends early when nothing is
+/// pending any more (an owner answered, or the reason passed: [`Registry::forget_pending`]).
+/// Gives how many asks it made.
+pub async fn retry_busy(registry: &'static Registry) -> usize {
+    let mut asks = 0;
+    for wait in RETRIES {
+        if registry.pending() == 0 {
+            break;
+        }
+        tokio::time::sleep(wait).await;
+        if registry.pending() == 0 {
+            break;
+        }
+        asks += 1;
+        let freed = tokio::task::spawn_blocking(move || registry.retry())
+            .await
+            .unwrap_or_default();
+        crate::say!(
+            "memory: busy owners asked again ({asks} of {}): {} let go, {} still busy",
+            RETRIES.len(),
+            mb(freed.iter().map(|f| f.1).sum()),
+            registry.pending()
+        );
+    }
+    asks
+}
+
+/// Starts [`retry_busy`] when an owner is busy and no retry waits already.
+fn retry_soon(core: &'static crate::core::Core) {
+    let registry = &core.resources;
+    if registry.pending() == 0 || registry.retrying.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    core.threads.handle().spawn(async move {
+        retry_busy(registry).await;
+        registry.retrying.store(false, Ordering::SeqCst);
+    });
+}
 
 /// The trims a hide schedules, each at its time after the hide: one deadline each, and nothing
 /// after the last.
@@ -267,9 +372,11 @@ pub fn hidden(core: &'static crate::core::Core) {
     core.rest.replace(Some(task.abort_handle()));
 }
 
-/// The launcher is coming up: the rest ends, and nothing it scheduled runs.
+/// The launcher is coming up: the rest ends, nothing it scheduled runs, and a rest's trim an
+/// owner was busy for is not asked again.
 pub fn shown(core: &'static crate::core::Core) {
     core.rest.replace(None);
+    core.resources.forget_pending_below(Trim::Pressure);
 }
 
 /// Trims every owner at `level`, asks a busy one again shortly, and logs what went.
@@ -295,15 +402,7 @@ pub fn trim(core: &'static crate::core::Core, level: Trim) {
         mb(before),
         core.resources.line(5)
     );
-    if core.resources.pending() > 0 {
-        core.threads.handle().spawn(async move {
-            tokio::time::sleep(RETRY_AFTER).await;
-            let again = core.resources.retry();
-            if !again.is_empty() {
-                crate::say!("memory: a busy owner let go at the retry: {again:?}");
-            }
-        });
-    }
+    retry_soon(core);
 }
 
 /// Watches Windows' memory notifications on a thread of its own: Low trims at Pressure (at
@@ -367,6 +466,9 @@ pub fn watch_pressure(core: &'static crate::core::Core) -> std::io::Result<()> {
             low_now = !low_now;
             if low_now {
                 trim(core, pressure_level());
+            } else {
+                // Memory is high again: what a busy owner missed is no longer wanted.
+                core.resources.forget_pending();
             }
         }
     }
@@ -878,6 +980,123 @@ mod tests {
             *owner.asked.lock().unwrap(),
             vec![Trim::Pressure, Trim::Hidden, Trim::Pressure]
         );
+    }
+
+    /// An owner busy for its first three asks is asked again after 2, 4 and 8 s of a paused
+    /// clock and lets go at the fourth ask, and the retry then ends.
+    #[test]
+    fn a_busy_owner_is_asked_again_until_it_answers() {
+        struct Stubborn {
+            asked: AtomicUsize,
+        }
+        impl Resource for Stubborn {
+            fn name(&self) -> &'static str {
+                "stubborn"
+            }
+            fn bytes(&self) -> usize {
+                0
+            }
+            fn trim(&self, _level: Trim) -> Trimmed {
+                if self.asked.fetch_add(1, Ordering::SeqCst) < 3 {
+                    Trimmed::Busy
+                } else {
+                    Trimmed::Freed(70)
+                }
+            }
+        }
+        let registry: &'static Registry = Box::leak(Box::default());
+        let owner = Arc::new(Stubborn {
+            asked: AtomicUsize::new(0),
+        });
+        registry.register(owner.clone());
+        assert!(registry.trim(Trim::Pressure).is_empty());
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .expect("a runtime");
+        let (asks, took) = runtime.block_on(async {
+            let began = tokio::time::Instant::now();
+            let asks = retry_busy(registry).await;
+            (asks, began.elapsed())
+        });
+        assert_eq!(owner.asked.load(Ordering::SeqCst), 4, "asked in all");
+        assert_eq!(asks, 3, "asks again before it answered");
+        assert_eq!(registry.pending(), 0);
+        assert_eq!(took, std::time::Duration::from_secs(2 + 4 + 8));
+    }
+
+    /// A summon forgets the rest's trims a busy owner missed and keeps one for low memory; memory
+    /// high again forgets that one too.
+    #[test]
+    fn a_summon_and_the_end_of_low_memory_forget_what_a_busy_owner_missed() {
+        let registry = Registry::default();
+        let owner = Owner::new("busy", 50);
+        registry.register(owner.clone());
+        owner.busy.store(true, Ordering::SeqCst);
+        registry.trim(Trim::Background);
+        registry.forget_pending_below(Trim::Pressure);
+        assert_eq!(registry.pending(), 0, "a summon kept a rest's trim");
+        registry.trim(Trim::Pressure);
+        registry.forget_pending_below(Trim::Pressure);
+        assert_eq!(
+            registry.pending(),
+            1,
+            "a summon forgot a trim for low memory"
+        );
+        registry.forget_pending();
+        assert_eq!(registry.pending(), 0);
+    }
+
+    /// An owner's trim runs with the registry's lock let go: while one is held inside it, another
+    /// thread registers and reads the owners at once.
+    #[test]
+    fn no_owner_is_trimmed_under_the_registrys_lock() {
+        struct Held {
+            inside: std::sync::mpsc::Sender<()>,
+            go: Mutex<std::sync::mpsc::Receiver<()>>,
+        }
+        impl Resource for Held {
+            fn name(&self) -> &'static str {
+                "held"
+            }
+            fn bytes(&self) -> usize {
+                1
+            }
+            fn trim(&self, _level: Trim) -> Trimmed {
+                let _ = self.inside.send(());
+                let _ = self
+                    .go
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(std::time::Duration::from_secs(10));
+                Trimmed::Freed(1)
+            }
+        }
+        let registry: &'static Registry = Box::leak(Box::default());
+        let (inside, entered) = std::sync::mpsc::channel();
+        let (release, go) = std::sync::mpsc::channel();
+        registry.register(Arc::new(Held {
+            inside,
+            go: Mutex::new(go),
+        }));
+        let trimming = std::thread::spawn(move || registry.trim(Trim::Pressure));
+        entered
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("the trim reached the owner");
+        let (done, answered) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            registry.register(Owner::new("another", 5));
+            let _ = done.send(registry.owners().len());
+        });
+        let owners = answered.recv_timeout(std::time::Duration::from_secs(2));
+        let _ = release.send(());
+        assert_eq!(
+            owners,
+            Ok(2),
+            "registering waited on an owner's trim: the lock is held across it"
+        );
+        assert_eq!(trimming.join().expect("the trim"), vec![("held", 1)]);
     }
 
     /// The private pages split by holder add up to the private pages Windows lists, and the
