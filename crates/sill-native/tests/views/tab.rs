@@ -82,6 +82,41 @@ fn a_completion_still_running_takes_no_second_tab(cx: &mut TestAppContext) {
     );
 }
 
+/// A completion stuck on one text holds no Tab for another: a share that does not answer
+/// leaves Tab working on the next path typed, and the stuck one's late answer is dropped.
+#[gpui::test]
+fn a_stuck_completion_holds_no_tab_for_other_text(cx: &mut TestAppContext) {
+    let brain = std::sync::Arc::new(FakeBrain::new());
+    brain.set_completion(Some("\\\\nas\\share\\Documents\\"));
+    brain.hold_completions();
+    let mut launcher = open_over(cx, brain.clone());
+    launcher.typed("\\\\nas\\share\\Doc");
+    launcher.pressed("tab");
+    for _ in 0.."\\\\nas\\share\\Doc".len() {
+        launcher.pressed("backspace");
+    }
+    assert_eq!(launcher.query(), "");
+    brain.set_completion(Some("C:\\Users\\"));
+    launcher.typed("C:\\Us");
+    launcher.pressed("tab");
+    let asked: Vec<String> = launcher
+        .calls()
+        .iter()
+        .filter_map(|call| match call {
+            BrainCall::CompletePath(typed) => Some(typed.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        asked,
+        ["\\\\nas\\share\\Doc", "C:\\Us"],
+        "a Tab on other text asked nothing while the first read was stuck"
+    );
+    brain.let_completions_go();
+    launcher.cx.run_until_parked();
+    assert_eq!(launcher.query(), "C:\\Users\\");
+}
+
 /// Words and Tab: nobody set up says why on the status line and stays; somebody set up would
 /// open the AI chat, which is named as not drawn natively; the brain failing says why.
 #[gpui::test]

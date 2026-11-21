@@ -431,8 +431,8 @@ pub struct LauncherView {
     fills: std::collections::HashMap<usize, Hsla>,
     /// Each Sill menu entry's fill as drawn, in order, while the menu is drawn.
     menu_fills: Vec<Hsla>,
-    /// Whether a path's completion is still being worked out.
-    completing: bool,
+    /// The text whose path completion is still being worked out, if any.
+    completing: Option<String>,
     /// Each footer control's fill as last drawn, by its id.
     footer_fills: std::collections::HashMap<&'static str, Hsla>,
     /// The face and features a few runs of words were painted in last: the field's, an
@@ -730,7 +730,7 @@ impl LauncherView {
             under_pointer: None,
             fills: Default::default(),
             menu_fills: Vec::new(),
-            completing: false,
+            completing: None,
             footer_fills: Default::default(),
             styles: Default::default(),
             strip: Default::default(),
@@ -1986,17 +1986,20 @@ impl LauncherView {
     fn tab_pressed(&mut self, cx: &mut Context<Self>) {
         match keys::tab_does(&self.query(cx)) {
             keys::TabDoes::Nothing => {}
-            // One completion at a time: a folder on a share that does not answer can take the
-            // network's whole timeout, and a Tab pressed meanwhile asks nothing more.
-            keys::TabDoes::Complete(_) if self.completing => {}
+            // One completion per text: a Tab for the text being completed asks nothing more
+            // while the folder is read (a share can take up to the read's bound); a Tab for
+            // other text asks at once, and only the answer for what the field holds applies.
+            keys::TabDoes::Complete(typed) if self.completing.as_ref() == Some(&typed) => {}
             keys::TabDoes::Complete(typed) => {
-                self.completing = true;
+                self.completing = Some(typed.clone());
                 let answer = self.brain.complete_path(typed.clone());
                 cx.spawn(async move |view, cx| {
                     polled("a path's completion", async move {
                         let done = answer.await;
                         let _ = view.update_in(cx, |view, window, cx| {
-                            view.completing = false;
+                            if view.completing.as_ref() == Some(&typed) {
+                                view.completing = None;
+                            }
                             if let Some(done) = done.filter(|_| view.query(cx).trim() == typed) {
                                 view.set_query(&done, window, cx);
                             }

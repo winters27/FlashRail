@@ -3573,6 +3573,8 @@
         "commands::extensions::what_they_cost::a_reading_goes_to_the_extension_it_came_from",
         "commands::extensions::what_they_cost::every_running_command_of_one_extension_is_kept",
         "commands::extensions::what_they_cost::the_window_is_handed_milliseconds",
+        "commands::search::tests::a_quit_does_not_wait_on_a_stuck_read",
+        "commands::search::tests::a_read_that_never_answers_gives_up_at_its_bound",
         "commands::search::tests::a_tab_row_carries_something_the_action_can_read_back",
         "commands::search::tests::a_tab_the_browser_would_not_name_still_writes_a_row",
         "commands::search::tests::an_empty_list_is_just_the_suggestions",
@@ -6586,6 +6588,7 @@
         "scrollbar::the_thumb_drags_the_list",
         "tab::a_completion_still_running_takes_no_second_tab",
         "tab::a_question_mark_on_an_empty_field_is_the_keyboard_reference",
+        "tab::a_stuck_completion_holds_no_tab_for_other_text",
         "tab::tab_asks_the_model_or_says_why_it_cannot",
         "tab::tab_finishes_a_path_typed"
       ]

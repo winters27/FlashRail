@@ -546,9 +546,11 @@ impl Brain for CoreBrain {
 
     fn complete_path(&self, typed: String) -> Answer<Option<String>> {
         let core = self.0;
-        // It reads the folder named: off the UI thread, and off the runtime's workers.
+        // It reads the folder named: off the UI thread, off the runtime's workers, and on a
+        // thread a quit does not wait for.
         let work = core.run(sill_core::commands::search::complete_path_off_the_workers(
             typed,
+            core.threads.quitting(),
         ));
         Box::pin(async move { work.await.ok().flatten().flatten() })
     }

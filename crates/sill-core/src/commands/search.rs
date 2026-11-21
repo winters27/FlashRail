@@ -655,17 +655,23 @@ pub async fn file_preview(
     path: String,
 ) -> Result<Option<crate::previews::Look>, String> {
     /*
-     * On a blocking task, because this opens somebody's file. Eight kilobytes
-     * for anything that is not a picture, and up to two megabytes and a base64
-     * for one that is, neither of which belongs on an async worker.
+     * Off the workers, because this opens somebody's file: eight kilobytes for
+     * anything that is not a picture, and up to two megabytes and a base64 for
+     * one that is. Bounded, because the file can be on a share that does not
+     * answer: past the bound, or once the quit is raised, there is nothing to
+     * show.
      *
      * The state is fetched inside rather than borrowed from a `State`
      * parameter, for the reason `window_preview` gives: a borrow cannot cross
      * onto another thread and a handle can.
      */
-    tokio::task::spawn_blocking(move || core.previews.of_file(&path))
+    Ok(
+        bounded_read(core.threads.quitting(), READ_WITHIN, move || {
+            core.previews.of_file(&path)
+        })
         .await
-        .map_err(|err| format!("could not look inside that file: {err}"))
+        .flatten(),
+    )
 }
 
 /// Drops every look inside a file.
@@ -1740,11 +1746,39 @@ pub fn complete_path(typed: String) -> Option<String> {
     crate::complete::complete(&typed)
 }
 
-/// [`complete_path`] on the runtime's blocking pool. The folder read can wait on an offline
-/// network share for the whole network timeout; on a runtime worker that would hold up every
-/// other task the brain runs, searches included.
-pub async fn complete_path_off_the_workers(typed: String) -> Option<String> {
-    off_the_workers(move || complete_path(typed))
+/// How long a read of somebody's folder or file is waited for before it answers nothing: a
+/// share that does not answer (a mapped drive letter is one too) holds the read for SMB's
+/// whole timeout, tens of seconds, and nothing can wake it.
+pub const READ_WITHIN: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// [`complete_path`], read through [`bounded_read`]: nothing past [`READ_WITHIN`] or once
+/// `quitting` is raised.
+pub async fn complete_path_off_the_workers(
+    typed: String,
+    quitting: crate::threads::Stop,
+) -> Option<String> {
+    complete_path_through(quitting, move || complete_path(typed)).await
+}
+
+/// The completion with its folder read given, so a case can hand it one that never answers.
+async fn complete_path_through(
+    quitting: crate::threads::Stop,
+    read: impl FnOnce() -> Option<String> + Send + 'static,
+) -> Option<String> {
+    bounded_read(quitting, READ_WITHIN, read).await.flatten()
+}
+
+/// `read`, which may wait in the kernel for as long as a share takes, on a thread a quit does
+/// not wait for; its answer waited for on the blocking pool, so no runtime worker waits, until
+/// `within` has passed or `quitting` is raised. Every path is read this way, local ones too:
+/// a drive letter can be a share, and one thread per read costs nothing next to the read.
+pub async fn bounded_read<T: Send + 'static>(
+    quitting: crate::threads::Stop,
+    within: std::time::Duration,
+    read: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let asked = crate::threads::abandonable(&quitting, "sill-read", read).ok()?;
+    off_the_workers(move || asked.wait(&quitting, Some(within)))
         .await
         .flatten()
 }
@@ -1977,6 +2011,62 @@ mod tests {
             release.send(()).expect("still waiting");
             assert_eq!(blocked.await.expect("joined"), Some(7));
         });
+    }
+
+    /// A read that never answers (a share gone quiet), on a runtime of one worker: the worker
+    /// stays free, and the read answers nothing once its bound has passed.
+    #[test]
+    fn a_read_that_never_answers_gives_up_at_its_bound() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .build()
+            .expect("a runtime");
+        let (_keep, wait) = std::sync::mpsc::channel::<()>();
+        runtime.block_on(async move {
+            let started = std::time::Instant::now();
+            let read = tokio::spawn(super::bounded_read(
+                crate::threads::Stop::default(),
+                std::time::Duration::from_millis(200),
+                move || wait.recv().ok(),
+            ));
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            let asked = std::time::Instant::now();
+            assert_eq!(tokio::spawn(async { 1 }).await.expect("joined"), 1);
+            assert!(
+                asked.elapsed() < std::time::Duration::from_secs(1),
+                "a task waited {:?} behind the read",
+                asked.elapsed()
+            );
+            assert_eq!(read.await.expect("joined"), None);
+            let took = started.elapsed();
+            assert!(
+                took >= std::time::Duration::from_millis(200)
+                    && took < std::time::Duration::from_secs(2),
+                "the read gave up after {took:?}"
+            );
+        });
+    }
+
+    /// A quit while a read is stuck in the kernel returns at once and leaves no runtime worker
+    /// behind: the read's thread is not the runtime's, and its wait ends as the quit is raised.
+    #[test]
+    fn a_quit_does_not_wait_on_a_stuck_read() {
+        let threads = crate::threads::Threads::new().expect("the threads");
+        let (_keep, wait) = std::sync::mpsc::channel::<()>();
+        let read = threads.handle().spawn(super::complete_path_through(
+            threads.quitting(),
+            move || wait.recv().ok().map(|()| String::new()),
+        ));
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let started = std::time::Instant::now();
+        let report = threads.stop_all(started + std::time::Duration::from_secs(2));
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(1),
+            "the quit waited {:?} on the read",
+            started.elapsed()
+        );
+        assert_eq!(report.workers_left, 0, "a worker was left behind");
+        drop(read);
     }
 
     /// A row's entrypoint is read back by the action that runs it.
