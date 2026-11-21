@@ -426,6 +426,11 @@ pub struct LauncherView {
     strip: preview::Strip<Shown>,
     strip_last: Option<Option<Shown>>,
     strip_shown: Option<f32>,
+    /// The scrollbar: the thumb taken (where down the window the pointer took it, and the
+    /// scroll then), and the track held (each press's number, and where down the track).
+    thumb_drag: Option<(f32, f32)>,
+    track_held: Option<(u64, f32)>,
+    track_presses: u64,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -710,6 +715,9 @@ impl LauncherView {
             strip: Default::default(),
             strip_last: None,
             strip_shown: None,
+            thumb_drag: None,
+            track_held: None,
+            track_presses: 0,
             _subscriptions: vec![changed, composed, filtered],
         };
         view.read_keys(cx);
@@ -1309,6 +1317,8 @@ impl LauncherView {
         }
         self.pointer_row = None;
         self.pointer_on = None;
+        self.thumb_drag = None;
+        self.track_held = None;
         // Nothing is said while it is away, and what it says when it is next up is said then.
         self.up = false;
         self.announced = None;
@@ -3459,23 +3469,125 @@ impl LauncherView {
         }
         // Over the rows and their fades, so nothing of the list reflows for it.
         drawn.extend(strip);
-        if content > self.viewport && self.viewport > 0.0 {
-            let tall = (self.viewport * self.viewport / content).max(CAP_HEIGHT);
-            let travel = self.viewport - tall;
-            let at = travel * self.scroll_top / (content - self.viewport);
+        // The scrollbar, over the rows' right padding: a press on its track pages toward the
+        // press, and the thumb drags.
+        if let Some((at, tall)) = list::thumb(self.scroll_top, self.viewport, content, CAP_HEIGHT) {
             drawn.push(
                 div()
+                    .id("scroll-track")
+                    .debug_selector(|| "scroll-track".to_string())
                     .absolute()
-                    .top(px(at))
-                    .right(px((SCROLLBAR - THUMB) / 2.0))
-                    .w(px(THUMB))
-                    .h(px(tall))
-                    .rounded_full()
-                    .bg(self.colours.thumb)
+                    .top_0()
+                    .right_0()
+                    .w(px(SCROLLBAR))
+                    .h(px(self.viewport))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|view, event: &MouseDownEvent, _, cx| {
+                            guard("a press on the scrollbar's track", || {
+                                cx.stop_propagation();
+                                view.track_pressed(f32::from(event.position.y), cx)
+                            })
+                        }),
+                    )
+                    .child(
+                        div()
+                            .id("scroll-thumb")
+                            .debug_selector(|| "scroll-thumb".to_string())
+                            .absolute()
+                            .top(px(at))
+                            .right(px((SCROLLBAR - THUMB) / 2.0))
+                            .w(px(THUMB))
+                            .h(px(tall))
+                            .rounded_full()
+                            .bg(self.colours.thumb)
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|view, event: &MouseDownEvent, _, cx| {
+                                    guard("a press on the scrollbar's thumb", || {
+                                        cx.stop_propagation();
+                                        view.thumb_drag =
+                                            Some((f32::from(event.position.y), view.scroll_top));
+                                        cx.notify();
+                                    })
+                                }),
+                            ),
+                    )
                     .into_any_element(),
             );
         }
         drawn
+    }
+
+    /// The pointer moved with the thumb taken (`y` down the window), or let go of it.
+    fn thumb_moved(&mut self, y: f32, held: bool, cx: &mut Context<Self>) {
+        let Some((from_y, from)) = self.thumb_drag else {
+            return;
+        };
+        if !held {
+            self.thumb_drag = None;
+            return;
+        }
+        let (_, content) = list::tops(&self.lines);
+        let to = list::thumb_dragged(from, y - from_y, self.viewport, content, CAP_HEIGHT);
+        if to != self.scroll_top {
+            self.scroll_top = to;
+            cx.notify();
+        }
+    }
+
+    /// A press on the scrollbar's track, `y` down the window: a page toward it at once, then
+    /// another while it is held, as a scrollbar's track repeats.
+    fn track_pressed(&mut self, y: f32, cx: &mut Context<Self>) {
+        self.track_presses += 1;
+        let press = self.track_presses;
+        let at = y - SEARCH_HEIGHT - 1.0;
+        self.track_held = Some((press, at));
+        if !self.track_paged() {
+            return;
+        }
+        cx.spawn(async move |view, cx| {
+            polled("a held press on the scrollbar's track", async move {
+                let mut wait = list::TRACK_FIRST_REPEAT;
+                loop {
+                    cx.background_executor().timer(wait).await;
+                    wait = list::TRACK_REPEAT;
+                    let going = view
+                        .update(cx, |view, cx| {
+                            let held = view.track_held.is_some_and(|(n, _)| n == press);
+                            let moved = held && view.track_paged();
+                            if moved {
+                                cx.notify();
+                            }
+                            moved
+                        })
+                        .unwrap_or(false);
+                    if !going {
+                        break;
+                    }
+                }
+            })
+            .await
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// One page toward where the track is held; whether the list moved.
+    fn track_paged(&mut self) -> bool {
+        let Some((_, at)) = self.track_held else {
+            return false;
+        };
+        let (_, content) = list::tops(&self.lines);
+        let to = list::track_paged(self.scroll_top, at, self.viewport, content, CAP_HEIGHT);
+        let moved = to != self.scroll_top;
+        self.scroll_top = to;
+        moved
+    }
+
+    /// Whether the scrollbar's thumb is being dragged.
+    pub fn thumb_dragged(&self) -> bool {
+        self.thumb_drag.is_some()
     }
 }
 
@@ -3647,6 +3759,44 @@ impl LauncherView {
             .map(|drawn| self.panel_element(height, across, drawn.state, drawn.shown, cx));
         let tooltip = self.tooltip(window);
         let asker = self.ai_chip(window, cx);
+        // While the scrollbar's thumb or track is held, every move and the release anywhere in
+        // the window are its.
+        let holding = (self.thumb_drag.is_some() || self.track_held.is_some()).then(|| {
+            let view = cx.entity().downgrade();
+            gpui_kit::canvas(
+                |_, _, _| (),
+                move |_, _, window, _| {
+                    let moved = view.clone();
+                    window.on_mouse_event(move |event: &gpui_kit::MouseMoveEvent, phase, _, cx| {
+                        if phase != gpui_kit::DispatchPhase::Bubble {
+                            return;
+                        }
+                        let held = event.pressed_button == Some(MouseButton::Left);
+                        let y = f32::from(event.position.y);
+                        let _ = moved.update(cx, |view, cx| {
+                            guard("the scrollbar's thumb dragged", || {
+                                view.thumb_moved(y, held, cx)
+                            })
+                        });
+                    });
+                    let up = view.clone();
+                    window.on_mouse_event(move |event: &gpui_kit::MouseUpEvent, phase, _, cx| {
+                        if phase != gpui_kit::DispatchPhase::Bubble
+                            || event.button != MouseButton::Left
+                        {
+                            return;
+                        }
+                        let _ = up.update(cx, |view, cx| {
+                            view.thumb_drag = None;
+                            view.track_held = None;
+                            cx.notify();
+                        });
+                    });
+                },
+            )
+            .absolute()
+            .size_0()
+        });
         let wash = self.wash(window, cx);
         let face = self.face.clone();
         let root = div()
@@ -3799,7 +3949,8 @@ impl LauncherView {
             .children(menu)
             .children(action_panel)
             // Over everything, and taking no press.
-            .children(tooltip);
+            .children(tooltip)
+            .children(holding);
         // What moved this frame asks for the next while the launcher is up, in front or not: a
         // change started in a window left on screen behind another runs to its end.
         self.tweens.end();

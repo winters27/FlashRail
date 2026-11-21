@@ -235,6 +235,66 @@ pub fn wheeled(lines: &[Line], scroll_top: f32, delta: f32, viewport: f32) -> f3
     (scroll_top + delta).clamp(0.0, (content - viewport).max(0.0))
 }
 
+/// How much of the list a press on the scrollbar's track moves it by, as a share of what is in
+/// view (Chromium's page step).
+pub const PAGE: f32 = 0.875;
+
+/// A track held down pages again after the first wait, then at each repeat, as Chromium's
+/// scrollbar does.
+pub const TRACK_FIRST_REPEAT: std::time::Duration = std::time::Duration::from_millis(250);
+pub const TRACK_REPEAT: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// The scrollbar's thumb for `viewport` of `content` scrolled to `scroll_top`: its top and its
+/// height in the track, never shorter than `least`; none while the whole list is in view.
+pub fn thumb(scroll_top: f32, viewport: f32, content: f32, least: f32) -> Option<(f32, f32)> {
+    if content <= viewport || viewport <= 0.0 {
+        return None;
+    }
+    let tall = (viewport * viewport / content).max(least).min(viewport);
+    let travel = viewport - tall;
+    let top = travel * (scroll_top / (content - viewport)).clamp(0.0, 1.0);
+    Some((top, tall))
+}
+
+/// The scroll after the thumb, taken at the scroll `from`, was dragged `moved` down the track:
+/// the thumb follows the pointer, kept within the content.
+pub fn thumb_dragged(from: f32, moved: f32, viewport: f32, content: f32, least: f32) -> f32 {
+    let Some((_, tall)) = thumb(from, viewport, content, least) else {
+        return 0.0;
+    };
+    let travel = viewport - tall;
+    let end = content - viewport;
+    if travel <= 0.0 {
+        return from.clamp(0.0, end);
+    }
+    (from + moved * end / travel).clamp(0.0, end)
+}
+
+/// The scroll after a press on the track `at` (down the track, the scroll included in neither):
+/// a page toward the press, never past the point where the thumb reaches it; where it was when
+/// the press is on the thumb.
+pub fn track_paged(scroll_top: f32, at: f32, viewport: f32, content: f32, least: f32) -> f32 {
+    let Some((top, tall)) = thumb(scroll_top, viewport, content, least) else {
+        return scroll_top;
+    };
+    let end = content - viewport;
+    let page = viewport * PAGE;
+    let travel = viewport - tall;
+    // The scroll at which the thumb's middle would sit at the press.
+    let reaching = if travel > 0.0 {
+        ((at - tall / 2.0) / travel * end).clamp(0.0, end)
+    } else {
+        scroll_top
+    };
+    if at < top {
+        (scroll_top - page).max(reaching).max(0.0)
+    } else if at >= top + tall {
+        (scroll_top + page).min(reaching).min(end)
+    } else {
+        scroll_top
+    }
+}
+
 /// Whether some of the list runs on below what is in view at `scroll_top`, under the footer:
 /// the list then fades into it.
 pub fn runs_under(lines: &[Line], scroll_top: f32, viewport: f32) -> bool {
@@ -480,5 +540,41 @@ mod tests {
         assert_eq!(visible(&flat(30), 0.0, 408.0), 0..11);
         assert_eq!(visible(&flat(30), 128.0, 408.0), 3..14);
         assert_eq!(visible(&flat(0), 0.0, 408.0), 0..0);
+    }
+
+    /// The thumb is the share of the list in view, at least its least height; a drag moves the
+    /// list by the thumb's travel scaled to the content, kept inside it.
+    #[test]
+    fn the_thumb_follows_a_drag_down_its_track() {
+        // 400 in view of 1600: a thumb 100 tall with 300 to travel over 1200 of scroll.
+        assert_eq!(thumb(0.0, 400.0, 1600.0, 18.0), Some((0.0, 100.0)));
+        assert_eq!(thumb(600.0, 400.0, 1600.0, 18.0), Some((150.0, 100.0)));
+        assert_eq!(
+            thumb(0.0, 400.0, 400.0, 18.0),
+            None,
+            "a list that fits has no thumb"
+        );
+        assert_eq!(thumb(0.0, 400.0, 40000.0, 18.0).map(|t| t.1), Some(18.0));
+        assert_eq!(thumb_dragged(0.0, 30.0, 400.0, 1600.0, 18.0), 120.0);
+        assert_eq!(thumb_dragged(600.0, -30.0, 400.0, 1600.0, 18.0), 480.0);
+        assert_eq!(thumb_dragged(600.0, 9000.0, 400.0, 1600.0, 18.0), 1200.0);
+        assert_eq!(thumb_dragged(600.0, -9000.0, 400.0, 1600.0, 18.0), 0.0);
+    }
+
+    /// A press on the track below the thumb pages down, above it pages up, never past where the
+    /// thumb reaches the press; a press on the thumb itself moves nothing.
+    #[test]
+    fn a_press_on_the_track_pages_toward_it() {
+        // A page is 350; the thumb is 100 tall.
+        assert_eq!(track_paged(0.0, 390.0, 400.0, 1600.0, 18.0), 350.0);
+        assert_eq!(track_paged(1200.0, 10.0, 400.0, 1600.0, 18.0), 850.0);
+        // The thumb at 0 to 100; a press at 160 wants its middle there: scroll 440, but a page
+        // is less.
+        assert_eq!(track_paged(0.0, 160.0, 400.0, 1600.0, 18.0), 350.0);
+        // From 350 (thumb 87.5 to 187.5) a press at 200 stops where the thumb's middle reaches
+        // it: (200 - 50) / 300 * 1200 = 600.
+        assert_eq!(track_paged(350.0, 200.0, 400.0, 1600.0, 18.0), 600.0);
+        assert_eq!(track_paged(350.0, 120.0, 400.0, 1600.0, 18.0), 350.0);
+        assert_eq!(track_paged(0.0, 300.0, 400.0, 400.0, 18.0), 0.0);
     }
 }

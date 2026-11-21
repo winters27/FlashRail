@@ -24,6 +24,7 @@ mod panel;
 mod pointer;
 mod preview;
 mod route;
+mod scrollbar;
 mod tab;
 
 use std::sync::Arc;
