@@ -87,7 +87,7 @@ fn status(launcher: &mut Launcher) -> String {
 #[gpui::test]
 fn what_enter_came_to_stays_on_the_status_line_until_the_next_summon(cx: &mut TestAppContext) {
     let brain = std::sync::Arc::new(FakeBrain::new());
-    brain.set_rows(vec![row("answer", "4", "2+2", "Copy")]);
+    brain.set_rows(vec![row("answer", "4", "2+2", "Answer")]);
     brain.set_opened(Ok(Opened {
         message: "Copied 4".to_string(),
         follow: Follow::Nothing,

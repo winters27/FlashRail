@@ -270,7 +270,7 @@ fn system_program(name: &str) -> String {
 /// anything else.
 fn scripted(query: &str) -> Vec<Row> {
     if query == "2+2" {
-        return vec![scripted_row("answer:2+2", "4", "2+2", "Copy", &[])];
+        return vec![scripted_row("answer:2+2", "4", "2+2", "Answer", &[])];
     }
     if query == "sphinx" {
         return ["Georgia", "Consolas"]

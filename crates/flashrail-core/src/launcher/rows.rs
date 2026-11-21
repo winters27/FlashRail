@@ -312,7 +312,7 @@ pub fn joined(from: &str, said: &str) -> String {
 /// itself.
 pub fn kind<'a>(mode: &str, extension_title: &'a str) -> &'a str {
     match mode {
-        "answer" => "Copy",
+        "answer" => "Answer",
         "snippet" => "Snippet",
         "flashrail-setting" | "setting" => "Setting",
         "builtin" | "view" | "no-view" => "Command",
@@ -559,6 +559,7 @@ mod tests {
     #[test]
     fn a_kind_is_a_word_or_the_name_of_what_it_comes_from() {
         assert_eq!(kind("builtin", "Flashrail"), "Command");
+        assert_eq!(kind("answer", "Calculator"), "Answer");
         assert_eq!(kind("quicklink-arg", "Quicklinks"), "Quicklink");
         assert_eq!(kind("app", "Application"), "Application");
         assert_eq!(
@@ -573,6 +574,7 @@ mod tests {
     fn every_kind_names_what_the_row_is_in_the_singular() {
         // Every word the kind column may say: what a row is, never where it came from.
         const KINDS: &[&str] = &[
+            "Answer",
             "Application",
             "App Volume",
             "Arrangement",
@@ -580,7 +582,6 @@ mod tests {
             "Command",
             "Control",
             "Conversation",
-            "Copy",
             "Display Mode",
             "Emoji",
             "Extension",
