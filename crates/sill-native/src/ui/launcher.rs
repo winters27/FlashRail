@@ -25,6 +25,7 @@ use sill_core::launcher::keys::{self, KeyAction, KeyInput, KeyState, Outcome, Ro
 use sill_core::launcher::list::{self, Line};
 use sill_core::launcher::marks::Icon;
 use sill_core::launcher::panel::{self, PanelKey};
+use sill_core::launcher::preview;
 use sill_core::launcher::rows::{moved, selection_after, Row};
 use sill_core::navigation::Move;
 
@@ -184,6 +185,22 @@ pub const EMPTY_PADDING_Y: f32 = 24.0;
 
 /// The window's corner radius, matching the one DWM rounds the window to.
 pub const WINDOW_RADIUS: f32 = 8.0;
+
+/// The face a file preview's text is set in (`--font-mono`'s first choice, which Windows 11
+/// carries), and a preview picture's corners (`--radius-sm`).
+pub const MONO: &str = "Cascadia Mono";
+pub const PREVIEW_PICTURE_RADIUS: f32 = 5.0;
+
+/// A picture the file preview strip drew is let go from GPUI's image cache and every window's
+/// texture atlas.
+fn let_go(shown: Shown, window: &mut Window, cx: &mut Context<LauncherView>) {
+    if let Some(image) = shown.picture().cloned() {
+        if let Some(render) = image.clone().get_render_image(window, cx) {
+            cx.drop_image(render, Some(window));
+        }
+        image.remove_asset(cx);
+    }
+}
 
 /// The colours the launcher draws in, from the theme.
 #[derive(Clone, Copy, Debug)]
@@ -396,7 +413,58 @@ pub struct LauncherView {
     /// The face and features a few runs of words were painted in last: the field's, an
     /// answer's title, an alias chip's, keyed by name.
     styles: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<&'static str, Painted>>>,
+    /// The file preview strip: the selected file, the wait for it to settle and what it shows;
+    /// what the strip last drew, kept while it goes; and how far shown it was drawn.
+    strip: preview::Strip<Shown>,
+    strip_last: Option<Option<Shown>>,
+    strip_shown: Option<f32>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// What the file preview strip draws: a text's lines, or a picture made once for GPUI.
+#[derive(Clone, Debug)]
+pub enum Shown {
+    Text(Arc<Vec<SharedString>>),
+    Picture(Arc<gpui_kit::Image>),
+}
+
+impl PartialEq for Shown {
+    fn eq(&self, other: &Shown) -> bool {
+        match (self, other) {
+            (Shown::Text(a), Shown::Text(b)) => Arc::ptr_eq(a, b),
+            (Shown::Picture(a), Shown::Picture(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+}
+
+impl Shown {
+    fn of(seen: preview::Seen) -> Shown {
+        use preview::Format;
+        match seen {
+            preview::Seen::Text(lines) => Shown::Text(Arc::new(
+                lines.into_iter().map(SharedString::from).collect(),
+            )),
+            preview::Seen::Picture { format, bytes } => {
+                let format = match format {
+                    Format::Png => gpui_kit::ImageFormat::Png,
+                    Format::Jpeg => gpui_kit::ImageFormat::Jpeg,
+                    Format::Gif => gpui_kit::ImageFormat::Gif,
+                    Format::Webp => gpui_kit::ImageFormat::Webp,
+                    Format::Bmp => gpui_kit::ImageFormat::Bmp,
+                };
+                Shown::Picture(Arc::new(gpui_kit::Image::from_bytes(format, bytes)))
+            }
+        }
+    }
+
+    /// The picture, for letting go of it.
+    fn picture(&self) -> Option<&Arc<gpui_kit::Image>> {
+        match self {
+            Shown::Picture(image) => Some(image),
+            Shown::Text(_) => None,
+        }
+    }
 }
 
 /// The face a run of words was painted in: its family and its OpenType features, the letter
@@ -607,6 +675,9 @@ impl LauncherView {
             completing: false,
             footer_fills: Default::default(),
             styles: Default::default(),
+            strip: Default::default(),
+            strip_last: None,
+            strip_shown: None,
             _subscriptions: vec![changed, composed],
         };
         view.read_keys(cx);
@@ -1196,6 +1267,14 @@ impl LauncherView {
         self.chip_lit = false;
         // Nothing moves while it is away; the next summon draws every state where it is.
         self.tweens.clear();
+        // A hidden launcher holds no look inside anybody's file; the next summon looks again.
+        if self.strip.hidden() == preview::Step::Forget {
+            self.brain.forget_file_previews();
+        }
+        self.strip_shown = None;
+        if let Some(drawn) = self.strip_last.take().flatten() {
+            let_go(drawn, window, cx);
+        }
         self.pointer_row = None;
         self.pointer_on = None;
         // Nothing is said while it is away, and what it says when it is next up is said then.
@@ -1319,6 +1398,155 @@ impl LauncherView {
             image.remove_asset(cx);
         }
         cx.notify();
+    }
+
+    /// The file preview strip follows the selection: a file row selected in the list is looked
+    /// inside once the selection rests on it; leaving the files lets go of every look.
+    fn look_at_selected(&mut self, cx: &mut Context<Self>) {
+        let path = if self.not_drawn.is_some() || !self.up {
+            None
+        } else {
+            preview::path_of(self.rows.get(self.selected)).map(str::to_string)
+        };
+        match self.strip.select(path.as_deref()) {
+            preview::Step::Stay => {}
+            preview::Step::Forget => self.brain.forget_file_previews(),
+            preview::Step::Wait(wait) => {
+                cx.spawn(async move |view, cx| {
+                    polled("a file preview's wait", async move {
+                        cx.background_executor().timer(preview::SETTLE).await;
+                        let _ = view.update(cx, |view, cx| view.preview_settled(wait, cx));
+                    })
+                    .await
+                })
+                .detach();
+            }
+        }
+    }
+
+    /// The selection rested on a file: it is asked for, and the strip shows what it answers.
+    fn preview_settled(&mut self, wait: u64, cx: &mut Context<Self>) {
+        let Some(path) = self.strip.settled(wait) else {
+            return;
+        };
+        let answer = self.brain.file_preview(path.clone());
+        cx.spawn(async move |view, cx| {
+            polled("a file preview's answer", async move {
+                let found = answer.await;
+                let _ = view.update(cx, |view, cx| {
+                    if view
+                        .strip
+                        .answered(&path, found.map(|seen| seen.map(Shown::of)))
+                    {
+                        cx.notify();
+                    }
+                });
+            })
+            .await
+        })
+        .detach();
+    }
+
+    /// The file preview strip, over the list's right-hand columns: what it shows easing in and
+    /// out on the 120 ms curve, and drawn on as it goes. Asked for in every frame, so its first
+    /// showing eases from nothing.
+    fn strip_element(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let now = cx.background_executor().now();
+        let wanted = self.strip.drawn().map(|look| look.cloned());
+        let shown = self
+            .tweens
+            .number(
+                "preview",
+                if wanted.is_some() { 1.0 } else { 0.0 },
+                now,
+                self.reduce_motion,
+            )
+            .clamp(0.0, 1.0);
+        match wanted {
+            Some(look) => {
+                if let Some(before) = self.strip_last.replace(look.clone()).flatten() {
+                    if look.as_ref() != Some(&before) {
+                        let_go(before, window, cx);
+                    }
+                }
+            }
+            None if shown <= 0.0 => {
+                if let Some(before) = self.strip_last.take().flatten() {
+                    let_go(before, window, cx);
+                }
+                self.strip_shown = None;
+                return None;
+            }
+            None => {}
+        }
+        self.strip_shown = Some(shown);
+        let look = self.strip_last.clone()?;
+        let colours = self.colours;
+        let inside = match look {
+            Some(Shown::Text(lines)) => {
+                // As many lines as the strip is tall, cut off at its edge: a glance, not a reader.
+                let fit = ((self.viewport / preview::TEXT_LINE).ceil() as usize).max(1);
+                div()
+                    .size_full()
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .font_family(MONO)
+                    .font_features(gpui_kit::FontFeatures::default())
+                    .text_size(px(preview::TEXT_SIZE))
+                    .line_height(px(preview::TEXT_LINE))
+                    .text_color(colours.meta)
+                    .children(lines.iter().take(fit).map(|line| {
+                        div()
+                            .flex_none()
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .child(line.clone())
+                    }))
+            }
+            Some(Shown::Picture(image)) => div()
+                .size_full()
+                .flex()
+                .items_start()
+                .justify_center()
+                .child(
+                    img(image)
+                        .max_w_full()
+                        .max_h_full()
+                        .object_fit(ObjectFit::Contain)
+                        .rounded(px(PREVIEW_PICTURE_RADIUS))
+                        .shadow(vec![glaze::shadow(colours.hairline, 0., 0., 0., 1., false)]),
+                ),
+            None => div(),
+        };
+        Some(
+            glaze::face(
+                colours.glaze.card,
+                ROW_RADIUS,
+                div()
+                    .absolute()
+                    .top(px(preview::EDGE))
+                    .bottom(px(preview::EDGE))
+                    .right(px(preview::EDGE))
+                    .w(px(preview::WIDTH))
+                    .rounded(px(ROW_RADIUS))
+                    .shadow(self.popover_shadow()),
+            )
+            .id("preview-strip")
+            .debug_selector(|| "preview-strip".to_string())
+            // It takes the pointer, as an opaque face over the rows: no row under it lights, and
+            // a press on it selects nothing. The wheel still scrolls the list.
+            .block_mouse_except_scroll()
+            .opacity(shown)
+            .p(px(preview::INSET))
+            .child(inside)
+            .into_any_element(),
+        )
+    }
+
+    /// How far shown the file preview strip was drawn in the last frame, while it is drawn.
+    pub fn preview_drawn(&self) -> Option<f32> {
+        self.strip_shown
     }
 
     /// Reads keystrokes with `reader` from now on.
@@ -1661,6 +1889,10 @@ impl LauncherView {
         let (x, y) = (f32::from(at.x), f32::from(at.y) - SEARCH_HEIGHT - 1.0);
         let width = f32::from(window.viewport_size().width);
         if x < LIST_INSET || x >= width - LIST_INSET || y < 0.0 || y >= self.viewport {
+            return None;
+        }
+        // The file preview strip covers the rows' right-hand columns.
+        if self.strip_shown.is_some() && x >= width - preview::EDGE - preview::WIDTH {
             return None;
         }
         list::row_at(&self.lines, y + self.scroll_top)
@@ -3074,8 +3306,9 @@ impl LauncherView {
         }
     }
 
-    /// The list's lines in view, each where the scroll puts it, and the scrollbar's thumb.
-    fn list(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    /// The list's lines in view, each where the scroll puts it, the file preview `strip` over
+    /// them, and the scrollbar's thumb.
+    fn list(&mut self, strip: Option<AnyElement>, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let (tops, content) = list::tops(&self.lines);
         let range = list::visible(&self.lines, self.scroll_top, self.viewport);
         let mut drawn = Vec::with_capacity(range.len() + 1);
@@ -3140,6 +3373,8 @@ impl LauncherView {
                     .into_any_element(),
             );
         }
+        // Over the rows and their fades, so nothing of the list reflows for it.
+        drawn.extend(strip);
         if content > self.viewport && self.viewport > 0.0 {
             let tall = (self.viewport * self.viewport / content).max(CAP_HEIGHT);
             let travel = self.viewport - tall;
@@ -3228,7 +3463,9 @@ impl LauncherView {
         self.under_pointer = self.row_under_pointer(window);
         self.fills.clear();
         self.menu_fills.clear();
-        let lines = self.list(cx);
+        self.look_at_selected(cx);
+        let strip = self.strip_element(window, cx);
+        let lines = self.list(strip, cx);
         let colours = self.colours;
         let nothing = self.rows.is_empty() && self.answering.is_none();
         // A view Enter could not open is named in place of the list, in the empty list's style.

@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 use sill_core::action::ActionInfo;
 use sill_core::core::Core;
 use sill_core::launcher::enter::{Follow, Opened};
+use sill_core::launcher::preview::Seen;
 use sill_core::launcher::rows::{row, Row};
 use sill_core::navigation::Move;
 use sill_core::preferences::{Appearance, SummonOn};
@@ -140,6 +141,11 @@ pub trait Brain: Send + Sync + 'static {
     fn undo(&self, id: u64) -> Answer<Result<String, String>>;
     /// Which way each switch of `ids` is set now, or none where it cannot be read.
     fn switches(&self, ids: Vec<String>) -> Answer<Result<Vec<Option<bool>>, String>>;
+    /// What the file at `path` shows in the preview strip, read off the runtime's workers;
+    /// `None` for most files.
+    fn file_preview(&self, path: String) -> Answer<Result<Option<Seen>, String>>;
+    /// Lets go of every look inside a file the brain holds.
+    fn forget_file_previews(&self);
     /// A launch the supervisor forwarded, `argv` as it was started. One from
     /// a second launch that asked for nothing brings the launcher up. Returns
     /// once it has been handed on.
@@ -599,6 +605,25 @@ impl Brain for CoreBrain {
         })
     }
 
+    fn file_preview(&self, path: String) -> Answer<Result<Option<Seen>, String>> {
+        let core = self.0;
+        let work = core.run(async move {
+            sill_core::commands::search::file_preview(core, path)
+                .await
+                .map(|look| look.as_ref().and_then(sill_core::launcher::preview::seen))
+        });
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or(Err(STOPPING.to_string()))
+        })
+    }
+
+    fn forget_file_previews(&self) {
+        sill_core::commands::search::forget_file_previews(self.0);
+    }
+
     fn forwarded(&self, from_a_second_launch: bool, argv: Vec<String>) {
         let asked = sill_core::outside::arrived(self.0, &argv);
         if from_a_second_launch && !asked {
@@ -647,6 +672,8 @@ pub enum BrainCall {
     RunAction(String, String),
     Undo(u64),
     Switches(Vec<String>),
+    FilePreview(String),
+    ForgetFilePreviews,
     Forwarded(bool, Vec<String>),
 }
 
@@ -676,6 +703,7 @@ pub struct FakeBrain {
     completion: Mutex<Option<String>>,
     /// While held, each completion waits here until it is let go.
     held: Mutex<Option<Vec<async_channel::Sender<()>>>>,
+    previews: Mutex<std::collections::HashMap<String, Result<Option<Seen>, String>>>,
 }
 
 impl Default for FakeBrain {
@@ -704,6 +732,7 @@ impl Default for FakeBrain {
             asker: Mutex::new(Err("this brain has no AI".to_string())),
             completion: Mutex::new(None),
             held: Mutex::new(None),
+            previews: Mutex::new(std::collections::HashMap::new()),
         }
     }
 }
@@ -820,6 +849,15 @@ impl FakeBrain {
     /// What an icon ask for `path` answers from now on; a path never set answers none.
     pub fn set_icon(&self, path: &str, answer: Result<Option<Vec<u8>>, String>) {
         self.icons
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(path.to_string(), answer);
+    }
+
+    /// What the preview of the file at `path` answers from now on; a path never set shows
+    /// nothing.
+    pub fn set_preview(&self, path: &str, answer: Result<Option<Seen>, String>) {
+        self.previews
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .insert(path.to_string(), answer);
@@ -1091,6 +1129,22 @@ impl Brain for FakeBrain {
             .iter()
             .map(|_| Some(on))
             .collect())))
+    }
+
+    fn file_preview(&self, path: String) -> Answer<Result<Option<Seen>, String>> {
+        self.record(BrainCall::FilePreview(path.clone()));
+        let found = self
+            .previews
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&path)
+            .cloned()
+            .unwrap_or(Ok(None));
+        Box::pin(std::future::ready(found))
+    }
+
+    fn forget_file_previews(&self) {
+        self.record(BrainCall::ForgetFilePreviews);
     }
 
     fn forwarded(&self, from_a_second_launch: bool, argv: Vec<String>) {

@@ -568,6 +568,8 @@ impl Brain for Counting {
     fn elsewhere(&self, query: String) -> Answer<Result<Vec<Row>, String>> {
         let rows = if self.scripted && query == ELSEWHERE {
             elsewhere_rows()
+        } else if self.scripted && query == PREVIEWED {
+            previewed_rows()
         } else {
             Vec::new()
         };
@@ -689,8 +691,61 @@ impl Brain for Counting {
     fn switches(&self, ids: Vec<String>) -> Answer<Result<Vec<Option<bool>>, String>> {
         self.inner.switches(ids)
     }
+    // The shots' files show what the script says they hold; nothing reads a real file.
+    fn file_preview(
+        &self,
+        path: String,
+    ) -> Answer<Result<Option<sill_core::launcher::preview::Seen>, String>> {
+        Box::pin(std::future::ready(Ok(scripted_preview(&path))))
+    }
+    fn forget_file_previews(&self) {
+        self.inner.forget_file_previews();
+    }
     fn forwarded(&self, from_a_second_launch: bool, argv: Vec<String>) {
         self.inner.forwarded(from_a_second_launch, argv);
+    }
+}
+
+/// The query the scripted brain finds previewed files for, and those files: a text and a
+/// picture.
+const PREVIEWED: &str = "plan";
+const PLAN_TEXT: &str = r"C:\Users\Sam\Documents\Kitchen plan.md";
+const PLAN_PICTURE: &str = r"C:\Users\Sam\Pictures\Kitchen plan.png";
+
+fn previewed_rows() -> Vec<Row> {
+    use sill_core::files::FileHit;
+    let file = |name: &str, path: &str| {
+        sill_core::launcher::elsewhere::file_row(&FileHit {
+            name: name.into(),
+            path: path.into(),
+            is_dir: false,
+            snippet: None,
+        })
+    };
+    sill_core::launcher::elsewhere::matched(
+        vec![
+            file("Kitchen plan.md", PLAN_TEXT),
+            file("Kitchen plan.png", PLAN_PICTURE),
+        ],
+        PREVIEWED,
+    )
+}
+
+/// What a scripted file holds: the plan's first lines, and Sill's own mark as the picture.
+fn scripted_preview(path: &str) -> Option<sill_core::launcher::preview::Seen> {
+    use sill_core::launcher::preview::{lines, Format, Seen};
+    match path {
+        PLAN_TEXT => Some(Seen::Text(lines(
+            "# Kitchen plan\n\nBudget: 4,200\n\n## Order\n\n1. Strip the old units\n\
+             2. Move the sink 40 cm left\n3. Tiles: matte, 10 x 20\n\t- grout in warm grey\n\
+             4. Worktop: oak, oiled\n\n## Questions\n\n- Does the window sill need replacing?\n\
+             - Socket by the hob, or on the island?\n",
+        ))),
+        PLAN_PICTURE => Some(Seen::Picture {
+            format: Format::Png,
+            bytes: include_bytes!("../../../../static/sill.png").to_vec(),
+        }),
+        _ => None,
     }
 }
 
