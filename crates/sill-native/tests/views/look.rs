@@ -140,3 +140,52 @@ fn the_answer_takes_the_querys_display_face_and_each_run_its_tracking(cx: &mut T
         chip.features
     );
 }
+
+/// A font's row shows a line set in the face its title names, centred on the row whatever the
+/// face's metrics, after the title; no other row shows one.
+#[gpui::test]
+fn a_fonts_row_shows_a_line_in_its_own_face(cx: &mut TestAppContext) {
+    let font = crate::row("font", "Consolas", "Installed font", "Font");
+    let app = crate::row("app", "Firefox", "", "Application");
+    let mut launcher = open(cx, vec![font, app]);
+    launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
+    let painted = launcher
+        .view
+        .read_with(launcher.cx, |view, _| view.painted_in("font-sample"))
+        .expect("the font's row drew no sample");
+    assert_eq!(painted.family.as_ref(), "Consolas");
+    let ids = launcher.ids();
+    let at = ids
+        .iter()
+        .position(|id| id == "font:Consolas")
+        .expect("the font's row is not listed");
+    let other = 1 - at;
+    let bounds = |launcher: &mut Launcher, name: String| {
+        let name: &'static str = Box::leak(name.into_boxed_str());
+        launcher.cx.debug_bounds(name)
+    };
+    let row = bounds(&mut launcher, format!("row-{at}")).expect("the font's row is not drawn");
+    let sample = bounds(&mut launcher, format!("sample-{at}")).expect("the sample is not drawn");
+    let source_starts = bounds(&mut launcher, format!("source-{at}"))
+        .expect("the font's source is not drawn")
+        .origin
+        .x;
+    assert!(
+        sample.origin.x < source_starts,
+        "the sample is not between the title and the source"
+    );
+    let middle =
+        |b: gpui::Bounds<gpui::Pixels>| f32::from(b.origin.y) + f32::from(b.size.height) / 2.0;
+    assert!(
+        (middle(sample) - middle(row)).abs() <= 0.5,
+        "the sample is off the row's middle: {} against {}",
+        middle(sample),
+        middle(row)
+    );
+    assert_eq!(
+        f32::from(row.size.height),
+        40.0,
+        "the sample changed the row's height"
+    );
+    assert!(bounds(&mut launcher, format!("sample-{other}")).is_none());
+}

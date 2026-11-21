@@ -189,6 +189,13 @@ pub const WINDOW_RADIUS: f32 = 8.0;
 /// The face a file preview's text is set in (`--font-mono`'s first choice, which Windows 11
 /// carries), and a preview picture's corners (`--radius-sm`).
 pub const MONO: &str = "Cascadia Mono";
+
+/// The line a font's row is shown in, at `--text-body` on `--line-body`, set apart from the
+/// title by `--space-2` beyond the row's own gap.
+pub const FONT_SAMPLE: &str = "Sphinx of black quartz, judge my vow";
+pub const FONT_SAMPLE_SIZE: f32 = 13.0;
+pub const FONT_SAMPLE_LINE: f32 = 17.0;
+pub const FONT_SAMPLE_GAP: f32 = 8.0;
 pub const PREVIEW_PICTURE_RADIUS: f32 = 5.0;
 
 /// A picture the file preview strip drew is let go from GPUI's image cache and every window's
@@ -3144,6 +3151,26 @@ impl LauncherView {
                 .child(style_probe("alias-chip", &self.styles))
                 .child(alias)
         });
+        // A font's row shows a line set in the face it names: centred rather than on the title's
+        // baseline, so a face with unusual metrics is cut by the row instead of sizing it.
+        let sample = (row.mode == "font").then(|| {
+            div()
+                .debug_selector(move || format!("sample-{index}"))
+                .self_center()
+                .flex_shrink(1.)
+                .min_w_0()
+                .ml(px(FONT_SAMPLE_GAP))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .font_family(row.title.clone())
+                .font_features(gpui_kit::FontFeatures::default())
+                .text_size(px(FONT_SAMPLE_SIZE))
+                .line_height(px(FONT_SAMPLE_LINE))
+                .text_color(colours.meta)
+                .child(style_probe("font-sample", &self.styles))
+                .child(FONT_SAMPLE)
+        });
         let source = (!row.source.is_empty()).then(|| {
             // It gives up its room six times faster than the title, on a 14 px line as v0.4.8's
             // `.source` set it.
@@ -3273,6 +3300,7 @@ impl LauncherView {
                     .overflow_hidden()
                     .child(title)
                     .children(alias)
+                    .children(sample)
                     .children(source)
             })
             .child(
