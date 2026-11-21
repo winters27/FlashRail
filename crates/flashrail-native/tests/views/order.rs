@@ -214,3 +214,112 @@ fn a_pointer_off_the_window_lights_nothing(cx: &mut TestAppContext) {
         "a move after the summon did not light the row"
     );
 }
+
+/// Put away and summoned again, the person opens the action panel by key and moves over it:
+/// that is a move in the window, though the panel's scrim takes the pointer from the root, so
+/// once the panel closes the row under the pointer is lit.
+#[gpui::test]
+fn a_move_over_an_open_panel_counts_as_a_move(cx: &mut TestAppContext) {
+    let brain = std::sync::Arc::new(FakeBrain::new());
+    brain.set_rows(vec![
+        row("app", "Firefox", "", "Application"),
+        row("app", "Files", "", "Application"),
+        row("app", "Notepad", "", "Application"),
+    ]);
+    brain.set_actions(
+        vec![flashrail_core::action::ActionInfo {
+            id: "flashrail.open".into(),
+            title: "Open".into(),
+            icon: "Gear",
+            primary: true,
+            shortcut: None,
+        }],
+        (String::new(), None),
+    );
+    let mut launcher = open_over(cx, brain);
+    let colours =
+        flashrail_native::ui::theme::row_colours(flashrail_core::preferences::Theme::Frost, 1.0);
+    let hover = colours.hover.to_rgb();
+    launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
+    let second = launcher.cx.debug_bounds("row-1").expect("the second row");
+    launcher
+        .cx
+        .simulate_mouse_move(second.center(), None, Modifiers::none());
+    fill_after(&mut launcher, 1, 200);
+    let view = launcher.view.clone();
+    launcher.cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.put_away(window, cx);
+            view.summoned(window, cx);
+        })
+    });
+    launcher.cx.run_until_parked();
+    launcher.pressed("ctrl-k");
+    assert!(
+        launcher
+            .view
+            .read_with(launcher.cx, |view, _| view.panel().1.is_some()),
+        "the action panel did not open"
+    );
+    launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
+    launcher.cx.simulate_mouse_move(
+        second.center() + point(px(1.), px(0.)),
+        None,
+        Modifiers::none(),
+    );
+    launcher.pressed("escape");
+    assert!(
+        (fill_after(&mut launcher, 1, 200).a - hover.a).abs() < 1e-3,
+        "the row under the pointer is not lit after a move over the panel"
+    );
+}
+
+/// A footer control the pointer was over at the hide lights at the next summon once the pointer
+/// moves within it: no hover change comes for a pointer GPUI already counts as over it.
+#[gpui::test]
+fn a_footer_control_under_the_pointer_at_a_hide_lights_after_a_move(cx: &mut TestAppContext) {
+    let mut launcher = ranked(cx);
+    launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
+    let open = launcher
+        .cx
+        .debug_bounds("footer-open")
+        .expect("the footer's Open");
+    launcher
+        .cx
+        .simulate_mouse_move(open.center(), None, Modifiers::none());
+    let lit = |launcher: &mut Launcher| {
+        fill_after(launcher, 0, 200);
+        launcher
+            .view
+            .read_with(launcher.cx, |view, _| view.footer_fill("footer-open"))
+            .expect("Open is drawn")
+            .to_rgb()
+            .a
+    };
+    assert!(
+        lit(&mut launcher) > 0.0,
+        "Open is not lit under the pointer"
+    );
+    let view = launcher.view.clone();
+    launcher.cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.put_away(window, cx);
+            view.summoned(window, cx);
+        })
+    });
+    launcher.cx.run_until_parked();
+    assert_eq!(
+        lit(&mut launcher),
+        0.0,
+        "Open lit at the summon before any move"
+    );
+    launcher.cx.simulate_mouse_move(
+        open.center() + point(px(1.), px(0.)),
+        None,
+        Modifiers::none(),
+    );
+    assert!(
+        lit(&mut launcher) > 0.0,
+        "Open is not lit after a move within it"
+    );
+}

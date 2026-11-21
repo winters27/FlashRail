@@ -944,8 +944,12 @@ impl LauncherView {
         (self.menu_last, self.panel_last)
     }
 
-    /// The tooltip on screen: what it describes and what it says.
+    /// The tooltip on screen: what it describes and what it says. Nothing while the pointer is
+    /// off the window.
     pub fn hint_shown(&self) -> Option<(HintOn, String)> {
+        if !self.pointer_here {
+            return None;
+        }
         let shown = self.hint.filter(|hint| hint.shown)?;
         let text = self.hint_text(shown.on);
         (!text.is_empty()).then_some((shown.on, text))
@@ -986,6 +990,14 @@ impl LauncherView {
                     .timer(flashrail_core::launcher::hint::REST)
                     .await;
                 let _ = view.update(cx, |view, cx| {
+                    // A rest ended with the pointer gone from the window shows nothing: no
+                    // leave comes for an element the pointer left by the window's edge.
+                    if !view.pointer_here {
+                        if view.hint.is_some_and(|hint| hint.rest == rest) {
+                            view.hint = None;
+                        }
+                        return;
+                    }
                     if let Some(hint) = view.hint.as_mut().filter(|hint| hint.rest == rest) {
                         hint.shown = true;
                         cx.notify();
@@ -1128,12 +1140,35 @@ impl LauncherView {
     }
 
     /// The update pill: lit glass in the info colour, pressable only when it offers something.
+    /// Lit while the pointer is over it, as the footer's other controls are, easing there.
     fn update_pill(
-        &self,
+        &mut self,
         pill: footer::UpdatePill,
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
         let colours = self.colours;
+        let pressable = pill.press.is_some();
+        let on = pressable && self.pointer_over("update-pill");
+        let now = cx.background_executor().now();
+        let fill = self.tweens.colour(
+            "fill:update-pill",
+            if on {
+                colours.info_fill_strong
+            } else {
+                colours.info_fill
+            },
+            now,
+            self.reduce_motion,
+        );
+        let words = self.tweens.colour(
+            "words:update-pill",
+            if on { colours.text } else { colours.info },
+            now,
+            self.reduce_motion,
+        );
+        if pressable {
+            self.footer_fills.insert("update-pill", fill);
+        }
         let face = div()
             .flex_none()
             .h(px(CONTROL_HEIGHT))
@@ -1141,7 +1176,7 @@ impl LauncherView {
             .flex()
             .items_center()
             .rounded(px(PILL_RADIUS))
-            .bg(colours.info_fill)
+            .bg(fill)
             .shadow(vec![
                 edge(colours.info_top, 0., 1.),
                 edge(colours.info_foot, 0., -1.),
@@ -1153,21 +1188,22 @@ impl LauncherView {
                     inset: true,
                 },
             ])
-            .text_color(colours.info)
+            .text_color(words)
             .whitespace_nowrap()
             .child(pill.words);
-        if pill.press.is_none() {
+        if !pressable {
             return face.into_any_element();
         }
-        face.id("update-pill")
+        let face = face
+            .id("update-pill")
+            .debug_selector(|| "update-pill".to_string())
             .cursor_pointer()
-            .hover(|style| style.bg(colours.info_fill_strong).text_color(colours.text))
             // A press and its release on the pill, as v0.4.8's `onclick`: a press dragged off
             // does nothing.
             .on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
                 guard("a press on the update pill", || view.press_update(cx))
-            }))
-            .into_any_element()
+            }));
+        self.pointed_at("update-pill", face, cx).into_any_element()
     }
 
     /// The Flashrail menu's selected entry, while it is open.
@@ -1337,10 +1373,10 @@ impl LauncherView {
             let_go(drawn, window, cx);
         }
         self.pointer_row = None;
-        self.pointer_on = None;
         // Where GPUI last saw the pointer is where it pressed before the hide; nothing is under
-        // it until it moves again. `pointer_in_list` stays as GPUI's hover listener left it, or
-        // that listener would never say "over" again for a pointer it already counts as over.
+        // it until it moves again. `pointer_in_list` and `pointer_on` stay as GPUI's hover
+        // listeners left them, or those listeners would never say "over" again for a pointer
+        // they already count as over.
         self.pointer_moved = false;
         self.thumb_drag = None;
         self.track_held = None;
@@ -1707,6 +1743,11 @@ impl LauncherView {
         self.asker.as_ref()
     }
 
+    /// Whether the AI chip's glass is lit: the pointer over it and over the window.
+    pub fn chip_lit(&self) -> bool {
+        self.chip_lit && self.pointer_here
+    }
+
     /// A press on the AI chip: the settings' AI section.
     fn chip_pressed(&mut self, cx: &mut Context<Self>) {
         self.hide_hint(cx);
@@ -1725,7 +1766,7 @@ impl LauncherView {
             .tweens
             .number(
                 "chip",
-                if self.chip_lit { 1.0 } else { 0.0 },
+                if self.chip_lit() { 1.0 } else { 0.0 },
                 cx.background_executor().now(),
                 self.reduce_motion,
             )
@@ -3910,6 +3951,32 @@ impl LauncherView {
             .absolute()
             .size_0()
         });
+        // The pointer moved in the window since the summon: what is under it counts again. Heard
+        // by the window, whatever surface the move is over (a popover's scrim and the preview
+        // strip take the pointer from the root), and only until the first move.
+        let moved = (!self.pointer_moved).then(|| {
+            let view = cx.entity().downgrade();
+            gpui_kit::canvas(
+                |_, _, _| (),
+                move |_, _, window, _| {
+                    window.on_mouse_event(move |_: &gpui_kit::MouseMoveEvent, phase, _, cx| {
+                        if phase != gpui_kit::DispatchPhase::Capture {
+                            return;
+                        }
+                        let _ = view.update(cx, |view, cx| {
+                            guard("the pointer moving in the launcher", || {
+                                if !view.pointer_moved {
+                                    view.pointer_moved = true;
+                                    cx.notify();
+                                }
+                            })
+                        });
+                    });
+                },
+            )
+            .absolute()
+            .size_0()
+        });
         let wash = self.wash(window, cx);
         let face = self.face.clone();
         let root = div()
@@ -3926,15 +3993,7 @@ impl LauncherView {
             .capture_any_mouse_down(cx.listener(|view, _: &MouseDownEvent, _, cx| {
                 guard("a press in the launcher", || view.clear_not_drawn(cx))
             }))
-            // The pointer moved in the window since the summon: what is under it counts again.
-            .on_mouse_move(cx.listener(|view, _: &gpui_kit::MouseMoveEvent, _, cx| {
-                guard("the pointer moving in the launcher", || {
-                    if !view.pointer_moved {
-                        view.pointer_moved = true;
-                        cx.notify();
-                    }
-                })
-            }))
+            .children(moved)
             // The theme's chroma wash, over the surface and under everything drawn on it.
             .children(wash.map(|wash| {
                 img(wash)
@@ -4088,7 +4147,7 @@ impl LauncherView {
     fn lit(&mut self, id: &'static str, held: bool, cx: &mut Context<Self>) -> (Hsla, Hsla) {
         let colours = self.colours;
         let now = cx.background_executor().now();
-        let on = held || (self.pointer_here && self.pointer_on == Some(id));
+        let on = held || self.pointer_over(id);
         let fill = self.tweens.colour(
             &format!("fill:{id}"),
             colours.chip.opacity(if on { 1.0 } else { 0.0 }),
@@ -4103,6 +4162,11 @@ impl LauncherView {
         );
         self.footer_fills.insert(id, fill);
         (fill, words)
+    }
+
+    /// Whether the pointer is over the footer control `id` and over the window.
+    fn pointer_over(&self, id: &'static str) -> bool {
+        self.pointer_here && self.pointer_on == Some(id)
     }
 
     /// `element`, the footer control `id`, telling the view while the pointer is over it.

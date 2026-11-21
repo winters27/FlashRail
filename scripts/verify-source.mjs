@@ -5674,6 +5674,7 @@ if (tracked.status !== 0) {
   const BETWEEN_UPDATES = [pin(`${NATIVE_SRC}/ui/drain.rs`), pin(`${NATIVE_SRC}/ui/tray_menu.rs`)];
   const REENTRANT = /\b(ShowWindow|SetWindowPos|SetForegroundWindow|force_foreground|restore_foreground|TrackPopupMenu|WM_DPICHANGED)\b/g;
   const NEVER = /\b(set_background_appearance|sync_system_appearance|activate_window)\b|Theme::change\b|Theme::global_mut\b/g;
+  const HOVER_STYLE = /\.hover\(/g;
 
   /** The text with every `//` comment blanked, so prose naming a call is not a call. */
   const code = (text) => text.replace(/\r\n/g, "\n").replace(/\/\/[^\n]*/g, "");
@@ -5688,6 +5689,9 @@ if (tracked.status !== 0) {
     }
     for (const m of body.matchAll(NEVER)) {
       out.push([lineOf(body, m.index), `uses ${m[0]}, which paints over the backdrop or shows the launcher by GPUI's rules`]);
+    }
+    for (const m of body.matchAll(HOVER_STYLE)) {
+      out.push([lineOf(body, m.index), "uses GPUI's `.hover` style, which stays lit with the pointer gone off the window; light it from the view's `pointer_here`"]);
     }
     return out;
   };
@@ -5717,6 +5721,9 @@ if (tracked.status !== 0) {
   }
   if (launcherProblems(`${NATIVE_SRC}/ui/drain.rs`, "fn f(w: &mut Window) { w.activate_window(); }").length !== 1) {
     fail("scripts/verify-source.mjs", null, "the launcher rule no longer sees activate_window (self-test)");
+  }
+  if (launcherProblems(`${NATIVE_SRC}/ui/launcher.rs`, "fn f() { div().hover(|s| s.bg(c)); }").length !== 1) {
+    fail("scripts/verify-source.mjs", null, "the launcher rule no longer sees a GPUI `.hover` style (self-test)");
   }
   if (launcherProblems(`${NATIVE_SRC}/ui/launcher.rs`, "// ShowWindow is the drain's\nfn f() {}").length !== 0) {
     fail("scripts/verify-source.mjs", null, "the launcher rule reads a comment as a call (self-test)");

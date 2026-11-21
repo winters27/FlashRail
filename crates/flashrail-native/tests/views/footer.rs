@@ -604,3 +604,50 @@ fn open_keeps_its_place_with_or_without_actions(cx: &mut TestAppContext) {
         "the room is kept beside a drawn Actions control"
     );
 }
+
+/// The update pill lights under the pointer, easing there as the footer's other controls do,
+/// and lets go once the pointer has left the window by its bottom edge with no move off it.
+#[gpui::test]
+fn the_update_pill_lights_under_the_pointer_and_not_off_the_window(cx: &mut TestAppContext) {
+    use flashrail_core::update::Progress;
+    let brain = std::sync::Arc::new(FakeBrain::new());
+    brain.set_update(Progress::Available {
+        version: "0.5.0".into(),
+        notes: None,
+    });
+    brain.set_rows(vec![row("app", "Firefox", "", "Application")]);
+    let mut launcher = open_over(cx, brain);
+    let view = launcher.view.clone();
+    launcher
+        .cx
+        .update(|_, cx| view.update(cx, |view, cx| view.draw_update_pill(true, cx)));
+    let fill = |launcher: &mut Launcher| {
+        launcher
+            .cx
+            .executor()
+            .advance_clock(std::time::Duration::from_millis(200));
+        launcher.cx.run_until_parked();
+        launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
+        launcher
+            .view
+            .read_with(launcher.cx, |view, _| view.footer_fill("update-pill"))
+            .expect("the pill is drawn")
+            .to_rgb()
+    };
+    let resting = fill(&mut launcher);
+    let pill = launcher
+        .cx
+        .debug_bounds("update-pill")
+        .expect("the pill is drawn");
+    launcher
+        .cx
+        .simulate_mouse_move(pill.center(), None, gpui::Modifiers::none());
+    let lit = fill(&mut launcher);
+    assert_ne!(lit, resting, "the pill is not lit under the pointer");
+    launcher.cx.simulate_window_hover(false);
+    assert_eq!(
+        fill(&mut launcher),
+        resting,
+        "the pill stayed lit with the pointer off the window"
+    );
+}

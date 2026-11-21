@@ -184,3 +184,62 @@ fn a_failed_answer_draws_no_chip_until_it_is_asked_again(cx: &mut TestAppContext
     launcher.cx.run_until_parked();
     assert!(drawn(&mut launcher, "ai-chip").is_some());
 }
+
+/// The pointer resting on the chip, then gone off the window by its top edge with no move out
+/// of the chip (GPUI on Windows sends none): the chip's glass goes dark and its tooltip goes.
+/// A rest begun on the chip and ended with the pointer gone shows nothing.
+#[gpui::test]
+fn the_chip_and_its_tooltip_go_with_the_pointer(cx: &mut TestAppContext) {
+    let brain = std::sync::Arc::new(FakeBrain::new());
+    brain.set_ai(Ok(openai()));
+    let mut launcher = open_over(cx, brain);
+    let chip = drawn(&mut launcher, "ai-chip").expect("the chip is drawn");
+    let lit = |launcher: &mut Launcher| {
+        launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
+        launcher
+            .view
+            .read_with(launcher.cx, |view, _| view.chip_lit())
+    };
+    launcher
+        .cx
+        .simulate_mouse_move(chip.center(), None, Modifiers::none());
+    later(&mut launcher, 400);
+    assert!(lit(&mut launcher), "the chip is not lit under the pointer");
+    assert_eq!(
+        tooltip(&mut launcher).map(|(on, _)| on),
+        Some(HintOn::Chip),
+        "no tooltip after a rest"
+    );
+    launcher.cx.simulate_window_hover(false);
+    assert!(
+        !lit(&mut launcher),
+        "the chip stayed lit with the pointer off the window"
+    );
+    assert_eq!(
+        tooltip(&mut launcher),
+        None,
+        "the tooltip stayed with the pointer off the window"
+    );
+    // Back, a move off the chip and onto it again starts a new rest; the pointer leaves before
+    // it ends.
+    launcher.cx.simulate_window_hover(true);
+    launcher.cx.simulate_mouse_move(
+        gpui::point(gpui::px(40.), gpui::px(400.)),
+        None,
+        Modifiers::none(),
+    );
+    launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
+    launcher
+        .cx
+        .simulate_mouse_move(chip.center(), None, Modifiers::none());
+    launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
+    launcher.cx.simulate_window_hover(false);
+    launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
+    later(&mut launcher, 400);
+    launcher.cx.simulate_window_hover(true);
+    assert_eq!(
+        tooltip(&mut launcher),
+        None,
+        "a rest that ended with the pointer gone showed its tooltip"
+    );
+}
