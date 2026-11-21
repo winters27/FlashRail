@@ -190,3 +190,25 @@ fn a_fonts_row_shows_a_line_in_its_own_face(cx: &mut TestAppContext) {
     );
     assert!(bounds(&mut launcher, format!("sample-{other}")).is_none());
 }
+
+/// The footer's mark is Flashrail's vector, flat in the theme's own footer ink: white at the
+/// words' level on a dark theme, black at it on the light one.
+#[gpui::test]
+fn the_footer_mark_is_the_vector_in_the_themes_ink(cx: &mut TestAppContext) {
+    use flashrail_native::ui::launcher::{MARK, MENU_MARK};
+    let mut launcher = open(cx, Vec::new());
+    let inks = |launcher: &mut Launcher| {
+        launcher
+            .view
+            .read_with(launcher.cx, |view, _| view.icons().inks_of(MARK, MENU_MARK as u32))
+    };
+    assert!(MARK.starts_with('M') && MARK.matches('M').count() == 3, "three strokes");
+    restyled(&mut launcher, Appearance { theme: Theme::Frost, ..Appearance::default() });
+    assert_eq!(inks(&mut launcher), vec![[255, 255, 255, 158]], "dark: white at 62 %");
+    restyled(&mut launcher, Appearance { theme: Theme::FrostLight, ..Appearance::default() });
+    assert_eq!(
+        inks(&mut launcher),
+        vec![[0, 0, 0, 158], [255, 255, 255, 158]],
+        "light: black at 62 %, beside the dark ink drawn before"
+    );
+}

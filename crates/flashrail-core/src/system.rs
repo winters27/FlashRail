@@ -81,6 +81,18 @@ pub fn dark() -> Option<bool> {
     None
 }
 
+/// Whether the taskbar is light (`SystemUsesLightTheme`), which picks the tray's mark. Nothing
+/// set reads as dark, Windows 10's default taskbar.
+#[cfg(windows)]
+pub fn taskbar_light() -> bool {
+    read_theme("SystemUsesLightTheme").is_some_and(|light| light != 0)
+}
+
+#[cfg(not(windows))]
+pub fn taskbar_light() -> bool {
+    false
+}
+
 /// Everything at once, for building the rows.
 pub fn state() -> State {
     State {

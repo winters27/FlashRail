@@ -158,32 +158,27 @@ pub const EMPTY_PADDING_X: f32 = 16.0;
 pub const EMPTY_HINT_LINE: f32 = 19.2;
 pub const EMPTY_HINT_WIDTH: f32 = 300.0;
 
-/// Flashrail's mark, as the menu button and the empty list draw it.
-const FLASHRAIL_MARK: &[u8] = include_bytes!("../../../../static/sill.png");
+/// Flashrail's mark, as the menu button and the empty list draw it: one flat path on the 256-unit
+/// box [`Icons::mark`] fills, in the theme's ink. `scripts/make-brand.py` writes it from the
+/// mark's vector, each stroke's top and foot on whole pixels at [`MENU_MARK`]'s 20 px.
+pub const MARK: &str = include_str!("../../res/brand/mark.path");
 /// How far the list fades into the footer while rows run on under it: the room the list keeps
 /// below a row brought into view, so the selected row is never faded.
 pub const FADE: f32 = list::EDGE_GAP + list::INSET;
 /// The fade's last pixels, drawn in full.
 pub const FADE_HELD: f32 = 3.0;
 
-/// How much of the light theme's ink the mark carries: `--text-2`'s 62 %, the footer's words'
-/// level, flat across the S and its frame.
-pub const LIGHT_MARK_STRENGTH: f32 = 0.62;
-
-/// Flashrail's mark on the light theme: `marks::flat_mark` of [`FLASHRAIL_MARK`] in black at
-/// [`LIGHT_MARK_STRENGTH`], inked once and kept here, not on the UI thread at each view and
-/// theme change (68 ms in a debug build). A views case holds it to that inking.
-pub const FLASHRAIL_MARK_LIGHT: &[u8] = include_bytes!("flashrail-light.png");
-
-/// Flashrail's mark for the theme: as made on a dark one, a flat silhouette in the light theme's own
-/// ink on the light (shaded by its metal's lightness, the S's lower bowl went nearly clear).
-fn mark_for(light: bool) -> Arc<gpui_kit::Image> {
-    let bytes = if light { FLASHRAIL_MARK_LIGHT } else { FLASHRAIL_MARK };
-    Arc::new(gpui_kit::Image::from_bytes(
-        gpui_kit::ImageFormat::Png,
-        bytes.to_vec(),
-    ))
+/// `colour` as the `(r, g, b, alpha)` [`Icons::mark`] fills a drawing with.
+pub fn fill_of(colour: Hsla) -> (u8, u8, u8, f32) {
+    let rgba = colour.to_rgb();
+    (
+        (rgba.r * 255.0).round() as u8,
+        (rgba.g * 255.0).round() as u8,
+        (rgba.b * 255.0).round() as u8,
+        rgba.a,
+    )
 }
+
 /// The words when nothing was found.
 pub const EMPTY_HEADLINE_SIZE: f32 = 13.0;
 /// The room between a failed search's warning glyph and its headline.
@@ -364,8 +359,7 @@ pub struct LauncherView {
     menu: Option<usize>,
     /// The first scan of what is installed is still running.
     building: bool,
-    /// Flashrail's mark, and the menu entries' drawings.
-    mark: Arc<gpui_kit::Image>,
+    /// The menu entries' drawings.
     menu_drawings: Vec<&'static str>,
     /// What can be done to the selected row, and which row it was asked for.
     actions: Vec<panel::Entry>,
@@ -698,7 +692,6 @@ impl LauncherView {
             not_drawn: None,
             menu: None,
             building: false,
-            mark: mark_for(colours.light),
             menu_drawings: footer::menu_drawings(),
             actions: Vec::new(),
             asked: String::new(),
@@ -1683,9 +1676,6 @@ impl LauncherView {
     }
 
     pub fn set_colours(&mut self, colours: RowColours, cx: &mut Context<Self>) {
-        if colours.light != self.colours.light {
-            self.mark = mark_for(colours.light);
-        }
         self.colours = colours;
         cx.notify();
     }
@@ -3834,6 +3824,8 @@ impl LauncherView {
                     ),
                 )
             });
+        // The mark over an empty list, in the text's ink and drawn faint.
+        let empty_mark = self.icons.mark(MARK, EMPTY_MARK as u32, fill_of(colours.text));
         let chin = self.chin(cx);
         // A popover that opened or closed since the last frame starts its transition here,
         // and asks for frames until it is done.
@@ -4018,7 +4010,7 @@ impl LauncherView {
                                 .py(px(EMPTY_PADDING_Y))
                                 .px(px(EMPTY_PADDING_X))
                                 .child(
-                                    img(self.mark.clone())
+                                    img(empty_mark)
                                         .size(px(EMPTY_MARK))
                                         .opacity(EMPTY_MARK_OPACITY),
                                 )
@@ -4175,6 +4167,10 @@ impl LauncherView {
         let colours = self.colours;
         let open = self.menu.is_some();
         let (fill, _) = self.lit("flashrail-menu", open, cx);
+        // The mark at the footer's words' level, flat in the theme's ink.
+        let mark = self
+            .icons
+            .mark(MARK, MENU_MARK as u32, fill_of(colours.text_2));
         let button = div()
             .id("flashrail-menu")
             .flex_none()
@@ -4189,7 +4185,7 @@ impl LauncherView {
             .on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
                 guard("a press on the Flashrail menu", || view.toggle_menu(cx))
             }))
-            .child(img(self.mark.clone()).size(px(MENU_MARK)));
+            .child(img(mark).size(px(MENU_MARK)));
         let status = (!self.status.is_empty()).then(|| {
             div()
                 .flex_shrink(1.)

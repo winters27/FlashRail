@@ -196,14 +196,11 @@ fn a_forgotten_file_icon_leaves_gpuis_image_cache_and_texture_atlas(cx: &mut Tes
         path: "C:\\notepad.exe".into(),
         letter: "N".into(),
     };
-    // Real PNGs, each its own bytes: Flashrail's mark inked in a colour of its own.
+    // Real PNGs, each its own bytes: a small square in a colour of its own.
     let png = |n: u32| {
-        flashrail_core::launcher::marks::inked_mark(
-            include_bytes!("../../../../static/sill.png"),
-            [n as u8, (n >> 8) as u8, 7],
-            0.85,
-        )
-        .expect("a PNG")
+        let mut square = tiny_skia::Pixmap::new(16, 16).expect("a pixmap");
+        square.fill(tiny_skia::Color::from_rgba8(n as u8, (n >> 8) as u8, 7, 255));
+        square.encode_png().expect("a PNG")
     };
     let brain = std::sync::Arc::new(flashrail_native::ui::brain::FakeBrain::new());
     brain.set_rows(vec![file]);

@@ -779,7 +779,7 @@ fn scripted_preview(path: &str) -> Option<flashrail_core::launcher::preview::See
         ))),
         PLAN_PICTURE => Some(Seen::Picture {
             format: Format::Png,
-            bytes: include_bytes!("../../../../static/sill.png").to_vec(),
+            bytes: include_bytes!("../../res/brand/png/icon-256.png").to_vec(),
         }),
         _ => None,
     }

@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Flashrail's mark: three strokes of an "F", each a sharp tip at the lower left, a sweep up into
+  a flat top, a chamfered right end and a flat foot. Traced from the brand render (potrace over
+  the 1254 px source, then edges set level and the chamfers set parallel by hand), in the
+  render's own pixel coordinates. scripts/make-brand.py makes every size from this file.
+-->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="327 386 660 526" width="660" height="526">
+  <defs>
+    <linearGradient id="metal" gradientUnits="userSpaceOnUse" x1="380" y1="386" x2="990" y2="735">
+      <stop offset="0" stop-color="#f4f5f8"/>
+      <stop offset="0.45" stop-color="#e1e3e8"/>
+      <stop offset="1" stop-color="#b9bcc3"/>
+    </linearGradient>
+  </defs>
+  <g fill="url(#metal)">
+    <path id="top" d="M376.0,625.6 L472.4,538.6 C504.2,510.3 524.9,499.7 555.5,496.0 C561.4,495.3 621.3,494.0 729.7,494.0 L893.6,494.0 C895.6,494.0 897.1,493.1 898.4,491.6 L987.0,386.0 L735.5,386.0 C574.0,386.0 576.9,386.8 556.0,393.1 C536.3,398.9 518.2,409.0 500.2,424.2 C470.4,449.5 439.9,496.3 395.9,584.4 C385.0,606.4 376.0,624.8 376.0,625.6 Z"/>
+    <path id="middle" d="M399.0,729.4 L422.6,704.0 C448.5,675.9 470.9,653.8 481.8,645.6 C492.3,637.6 507.8,629.7 518.0,627.1 C533.5,623.2 539.8,623.0 664.0,623.0 L786.0,623.0 C788.4,623.0 790.6,622.0 792.2,620.1 L864.0,534.5 L708.5,534.5 C542.1,534.5 545.1,535.0 529.0,540.1 C520.4,542.8 508.4,548.9 501.3,554.1 C492.8,560.3 478.3,575.3 472.1,584.3 C464.0,596.2 455.1,612.0 442.0,638.0 C427.7,666.5 399.0,727.6 399.0,729.4 Z"/>
+    <path id="bottom" d="M327.0,912.0 L526.8,735.0 Q529.6,732.0 533.0,732.0 L629.0,732.0 C631.6,732.0 633.6,731.0 635.0,729.2 L691.0,662.5 L540.0,662.5 C528.0,662.5 518.6,663.4 511.8,665.2 C499.5,668.6 484.8,676.1 474.5,684.4 C461.7,694.6 452.1,707.0 430.0,741.5 C421.1,755.4 420.0,757.2 397.9,793.0 C373.0,833.3 327.0,910.3 327.0,912.0 Z"/>
+  </g>
+</svg>

@@ -31,6 +31,33 @@ use crate::platform::{
 
 /// The program's own icon, the one its executable carries.
 pub const ICON_RESOURCE: u16 = 32512;
+/// The tray's flat mark for a dark taskbar (white) and for a light one (near-black), which the
+/// app's executable carries beside [`ICON_RESOURCE`].
+pub const TRAY_ON_DARK: u16 = 32513;
+pub const TRAY_ON_LIGHT: u16 = 32514;
+
+/// The tray mark's resource for a taskbar that is light or not.
+pub fn tray_resource(light_taskbar: bool) -> u16 {
+    if light_taskbar {
+        TRAY_ON_LIGHT
+    } else {
+        TRAY_ON_DARK
+    }
+}
+
+/// The tray's mark for the taskbar as it is now, at the notification area's own size
+/// (`SM_CXSMICON` at the system's scale), so the size drawn for it is the one shown rather than
+/// the 32 px default scaled down. The program's own icon when an executable carries no tray
+/// mark (a test's).
+fn tray_mark() -> Result<tray_icon::Icon, tray_icon::BadIcon> {
+    use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetSystemMetricsForDpi};
+    use windows::Win32::UI::WindowsAndMessaging::SM_CXSMICON;
+    // SAFETY: plain reads of the system's scale and metrics.
+    let side = unsafe { GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForSystem()) };
+    let size = (side > 0).then_some((side as u32, side as u32));
+    tray_icon::Icon::from_resource(tray_resource(crate::system::taskbar_light()), size)
+        .or_else(|_| tray_icon::Icon::from_resource(ICON_RESOURCE, size))
+}
 
 /// What the brain hears of a tray event: a click, once its button is up.
 ///
@@ -169,7 +196,7 @@ impl Platform for RealPlatform {
         if tray.borrow().is_some() {
             return Ok(());
         }
-        let icon = tray_icon::Icon::from_resource(ICON_RESOURCE, None).map_err(|err| {
+        let icon = tray_mark().map_err(|err| {
             PlatformError(format!("the program carries no icon to show: {err}"))
         })?;
         let made = TrayIconBuilder::new()
@@ -190,6 +217,27 @@ impl Platform for RealPlatform {
 
     fn tray_exists(&self) -> bool {
         self.tray().is_some_and(|tray| tray.borrow().is_some())
+    }
+
+    fn follow_taskbar(&self) {
+        let Some(tray) = self.tray() else {
+            return;
+        };
+        // Asked from inside a window procedure, so a borrow already taken is a skip, never a
+        // panic (an unwind there aborts the process).
+        let Ok(held) = tray.try_borrow() else {
+            return;
+        };
+        if let Some(icon) = held.as_ref() {
+            match tray_mark() {
+                Ok(mark) => {
+                    if let Err(err) = icon.set_icon(Some(mark)) {
+                        crate::say!("could not change the tray's icon: {err}");
+                    }
+                }
+                Err(err) => crate::say!("could not load the tray's icon: {err}"),
+            }
+        }
     }
 
     fn set_tray_tooltip(&self, tooltip: &str) {
@@ -340,5 +388,20 @@ impl Platform for RealPlatform {
             app: about.app,
             app_path: about.app_path,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A light taskbar gets the near-black mark and a dark one the white, each its own resource
+    /// beside the program's icon.
+    #[test]
+    fn the_tray_mark_follows_the_taskbar() {
+        assert_eq!(tray_resource(true), TRAY_ON_LIGHT);
+        assert_eq!(tray_resource(false), TRAY_ON_DARK);
+        assert_ne!(TRAY_ON_LIGHT, TRAY_ON_DARK);
+        assert!(![TRAY_ON_LIGHT, TRAY_ON_DARK].contains(&ICON_RESOURCE));
     }
 }

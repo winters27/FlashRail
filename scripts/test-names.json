@@ -4395,10 +4395,7 @@
         "launcher::marks::tests::an_action_icon_name_is_drawn_as_its_outline",
         "launcher::marks::tests::each_ai_provider_wears_v048s_mark",
         "launcher::marks::tests::every_mark_with_a_hue_has_a_drawing_and_every_hue_is_one_of_the_fourteen",
-        "launcher::marks::tests::the_flat_mark_inks_its_mid_tones_as_fully_as_its_metal",
         "launcher::marks::tests::the_icon_slot_takes_the_first_choice_that_fits",
-        "launcher::marks::tests::the_inked_mark_is_all_ink_with_its_dark_box_gone_and_its_metal_kept",
-        "launcher::marks::tests::the_light_mark_the_launcher_keeps_is_its_flat_inking",
         "launcher::motion::tests::a_popover_moves_as_v048s_did",
         "launcher::motion::tests::a_reversal_runs_from_where_the_popover_was_drawn",
         "launcher::motion::tests::a_state_change_eases_as_v048s_did",
@@ -4699,6 +4696,7 @@
         "reach::tests::files::something_that_is_not_there_says_so",
         "reach::tests::files::the_answer_is_where_the_path_lands_not_how_it_was_written",
         "reach::tests::files::walking_out_with_dot_dot_lands_outside_and_has_to_ask",
+        "real_platform::tests::the_tray_mark_follows_the_taskbar",
         "recycle_bin::tests::a_size_is_said_in_the_unit_somebody_would_use",
         "recycle_bin::tests::an_empty_bin_says_so_rather_than_reporting_nothing",
         "recycle_bin::tests::one_item_is_not_one_items",
@@ -6564,6 +6562,7 @@
         "look::a_fonts_row_shows_a_line_in_its_own_face",
         "look::a_themes_wash_and_the_face_follow_the_look",
         "look::the_answer_takes_the_querys_display_face_and_each_run_its_tracking",
+        "look::the_footer_mark_is_the_vector_in_the_themes_ink",
         "motion::a_change_in_a_launcher_behind_another_window_runs_to_its_end",
         "motion::a_menu_entrys_fill_eases_as_the_choice_moves",
         "motion::a_rows_fill_eases_as_the_selection_moves",
@@ -6909,6 +6908,21 @@
       "binary": "flashrail-core/test/core",
       "name": "paths::the_identifier_is_v048s",
       "reason": "renamed with the product: the identifier is Flashrail own and never v0.4.8"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "launcher::marks::tests::the_flat_mark_inks_its_mid_tones_as_fully_as_its_metal",
+      "reason": "the old mark was a PNG inked per theme; the mark is now one vector path inked by the theme where it is drawn"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "launcher::marks::tests::the_inked_mark_is_all_ink_with_its_dark_box_gone_and_its_metal_kept",
+      "reason": "the old mark was a PNG inked per theme; the mark is now one vector path inked by the theme where it is drawn"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "launcher::marks::tests::the_light_mark_the_launcher_keeps_is_its_flat_inking",
+      "reason": "the old mark was a PNG inked per theme; the mark is now one vector path inked by the theme where it is drawn"
     }
   ]
 }

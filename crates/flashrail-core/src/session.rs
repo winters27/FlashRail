@@ -247,6 +247,9 @@ mod windows_impl {
                 if core.system_settings.changed(now) {
                     core.bus.publish::<SystemSettingChanged>(now);
                 }
+                // The taskbar's theme is one of the settings a broadcast announces; the tray's
+                // mark follows it here, on the thread that owns the icon.
+                core.platform.follow_taskbar();
                 return next();
             }
             WM_POWERBROADCAST => {

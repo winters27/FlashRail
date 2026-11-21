@@ -3,8 +3,9 @@
 //!
 //! **Resources.** One resource script, written into `OUT_DIR` because its version numbers come
 //! from the workspace version, holds the application manifest (`res/flashrail.manifest`, RT_MANIFEST
-//! #1), the icon at 32512 (`res/icons/icon.ico`, the id the tray and the window class load it by)
-//! and VERSIONINFO with the values `tauri-build` wrote for v0.4.8. `compile_for_everything`
+//! #1), the icon at 32512 (`res/icons/icon.ico`, the id the window class loads it by), the tray's
+//! mark for a dark taskbar at 32513 and for a light one at 32514 (`res/icons/tray-*.ico`; all
+//! three written by `scripts/make-brand.py`), and VERSIONINFO with the values `tauri-build` wrote for v0.4.8. `compile_for_everything`
 //! links it into every target this package links, the app, the library's unit-test exe and each
 //! integration-test exe, so a test runs with the manifest the shipped exe has. That is required:
 //! the vendored `gpui-pre` embeds no manifest (hunk H1), and a GPUI exe without one fails at start
@@ -52,7 +53,9 @@ fn delay_directml() {
 fn resources(manifest_dir: &Path, out_dir: &Path) {
     let manifest = manifest_dir.join("res").join("flashrail.manifest");
     let icon = manifest_dir.join("res").join("icons").join("icon.ico");
-    for file in [&manifest, &icon] {
+    let tray_dark = manifest_dir.join("res").join("icons").join("tray-dark.ico");
+    let tray_light = manifest_dir.join("res").join("icons").join("tray-light.ico");
+    for file in [&manifest, &icon, &tray_dark, &tray_light] {
         assert!(file.is_file(), "{} is missing", file.display());
         println!("cargo:rerun-if-changed={}", file.display());
     }
@@ -85,6 +88,8 @@ fn resources(manifest_dir: &Path, out_dir: &Path) {
         "#pragma code_page(65001)\r\n\
          1 24 \"{manifest}\"\r\n\
          32512 ICON \"{icon}\"\r\n\
+         32513 ICON \"{tray_dark}\"\r\n\
+         32514 ICON \"{tray_light}\"\r\n\
          1 VERSIONINFO\r\n\
          FILEVERSION {four}\r\n\
          PRODUCTVERSION {four}\r\n\
@@ -113,6 +118,8 @@ fn resources(manifest_dir: &Path, out_dir: &Path) {
          END\r\n",
         manifest = quoted(&manifest),
         icon = quoted(&icon),
+        tray_dark = quoted(&tray_dark),
+        tray_light = quoted(&tray_light),
     );
     let rc = out_dir.join("flashrail.rc");
     fs::write(&rc, script).expect("OUT_DIR is writable");

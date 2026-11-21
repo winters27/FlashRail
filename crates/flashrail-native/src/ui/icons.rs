@@ -112,6 +112,19 @@ impl Icons {
         self.files.is_empty()
     }
 
+    /// The inks drawing `path` has been filled with at `size` points, each `(r, g, b, alpha)`
+    /// with alpha out of 255.
+    pub fn inks_of(&self, path: &str, size: u32) -> Vec<[u8; 4]> {
+        let mut inks: Vec<[u8; 4]> = self
+            .marks
+            .keys()
+            .filter(|(drawn, at, _, _)| *drawn == path && *at == size)
+            .map(|(_, _, ink, _)| *ink)
+            .collect();
+        inks.sort_unstable();
+        inks
+    }
+
     /// The AI provider `id`'s mark at `size` points, its monochrome parts in `ink`.
     pub fn ai_mark(&mut self, id: &str, size: u32, ink: (u8, u8, u8)) -> Arc<Image> {
         let tables = &self.tables;

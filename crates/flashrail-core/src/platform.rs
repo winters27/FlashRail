@@ -85,10 +85,14 @@ pub trait Platform: Send + Sync {
         self.release_hotkey(previous)?;
         self.register_hotkey(chord)
     }
-    /// Puts Flashrail's icon, the program's own, in the notification area.
+    /// Puts Flashrail's mark in the notification area, the one drawn for the taskbar's theme.
     fn create_tray(&self, tooltip: &str) -> Result<(), PlatformError>;
     fn destroy_tray(&self);
     fn tray_exists(&self) -> bool;
+    /// The icon, if there is one, takes the mark for the taskbar's theme as it reads now: asked
+    /// on each system settings broadcast, on the UI thread. Nothing for a platform with no
+    /// taskbar.
+    fn follow_taskbar(&self) {}
     fn set_tray_tooltip(&self, tooltip: &str);
     fn read_run_entry(&self) -> Result<RunEntry, PlatformError>;
     /// Writes the `Run` value, or removes it with `None`.

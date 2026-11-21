@@ -468,6 +468,11 @@ for (const e of exes) {
 if (app) {
   const pe = readPe(readFileSync(app.exe));
   checkVersion(app.exe, resources(pe), "Flashrail");
+  // The tray's mark for a dark taskbar and for a light one (crates/flashrail-native/build.rs).
+  for (const id of [32513, 32514]) {
+    if (!resources(pe).some((r) => r.type === RT_ICON_GROUP && r.name === id)) fail(app.exe, `no icon group ${id}, the tray's mark`);
+    else ok(`${app.exe}: tray mark ${id}`);
+  }
   // The loader takes a DLL from the program's own folder before System32's. A build puts files
   // there (ort's link to its DirectML), and a link a process cannot follow stops the app before
   // any of it runs, so no DLL the app needs at its start may share a name with one.
