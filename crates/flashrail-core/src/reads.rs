@@ -7,6 +7,9 @@
 //! more. Nothing gives up on a read that is slow but alive: its answer is used whenever it
 //! comes, as long as somebody is still waiting for it. The wait is a future, not a thread, and
 //! it ends with nothing once the quit is raised.
+//!
+//! The same table holds the reads of a browser window's tabs over UI Automation, keyed by the
+//! window (`uia::OpenTabs`): a browser that has stopped answering is the same hazard as a share.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};

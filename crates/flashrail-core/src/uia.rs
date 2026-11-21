@@ -67,6 +67,8 @@
 //! `suite::real_tabs` is where all of that is measured, and it is the only
 //! place it can be: none of it is a fact about this code.
 
+use std::sync::Arc;
+
 use crate::browsers::Family;
 
 /// A running browser window, and what it takes to read it.
@@ -82,6 +84,51 @@ pub struct Open {
     pub family: Family,
     /// The browser's own program, for the row's icon.
     pub program: Option<String>,
+    /// A private (InPrivate, Incognito) window, told by its title: no address is read from it.
+    pub private: bool,
+}
+
+/// Whether a browser window's title says it is private. Edge ends its titles with
+/// "[InPrivate] - Microsoft Edge" (read on Edge, 2026-11-21); Chrome says "(Incognito)", Brave
+/// "(Private)", Firefox and its kin "Private Browsing". Read anywhere in the title, so a page
+/// whose own title carries one of the words loses its address too: a lost address is the safe
+/// way to be wrong.
+pub fn is_private_title(title: &str) -> bool {
+    ["InPrivate", "Incognito", "Private Browsing", "(Private)"]
+        .iter()
+        .any(|mark| title.contains(mark))
+}
+
+/// Whether an edit field is its browser's address field, by the identity the browser gives
+/// it rather than by where it sits: Chromium's omnibox by its class (`OmniboxViewViews`, read
+/// with UI Automation on Edge, 2026-11-21, beside a find field of class `Textfield` two levels
+/// down), Firefox's by its id (`urlbar-input`, the element's id in Firefox's own interface).
+pub(crate) fn is_address_field(family: Family, class_name: &str, automation_id: &str) -> bool {
+    match family {
+        Family::Chromium => class_name == "OmniboxViewViews",
+        Family::Firefox => automation_id == "urlbar-input",
+    }
+}
+
+/// A window's address field, as its walk found it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Field {
+    pub value: String,
+    /// It has the keyboard: what it holds is what somebody is typing, not the page's address.
+    pub focused: bool,
+}
+
+/// The address the tab in front of a window is given: the field's text, only when the window
+/// is not private, exactly one of its tabs is selected (two selected, as in a split view or a
+/// multi-selection, would give one address to both) and the field is not being typed in.
+pub(crate) fn front_address(
+    field: Option<&Field>,
+    selected: usize,
+    private: bool,
+) -> Option<String> {
+    let field = field.filter(|field| !private && selected == 1 && !field.focused)?;
+    let value = field.value.trim();
+    (!value.is_empty()).then(|| value.to_string())
 }
 
 /// Which of the open windows belong to a browser Flashrail knows.
@@ -104,6 +151,7 @@ pub fn browser_windows(windows: &[crate::windowing::Window], families: &[Family]
                 browser: browser.to_string(),
                 family,
                 program: (!window.app_path.is_empty()).then(|| window.app_path.clone()),
+                private: is_private_title(&window.title),
             })
         })
         .collect()
@@ -127,8 +175,8 @@ pub struct Tab {
     pub title: String,
     /// Already the tab in front in its own window.
     pub active: bool,
-    /// Its address, read from the window's address field for the tab in front; `None` for
-    /// every other tab, whose address the strip does not give.
+    /// Its address, read from the window's address field for the tab in front ([`front_address`]);
+    /// `None` for every other tab, whose address the strip does not give.
     pub address: Option<String>,
     /// What the browser calls this element, for finding it again.
     ///
@@ -340,8 +388,119 @@ const ELEMENT_BUDGET: usize = 2000;
 /// unbounded read.
 const TABS_PER_WINDOW: usize = 300;
 
+/// How long UI Automation waits for a browser to answer a connection (the first message to a
+/// window) and one call, in milliseconds, against its own 2 s and 20 s. Reading Zen's tabs
+/// the first time, which wakes Firefox's accessibility engine, took 374 ms in all; a Chromium
+/// strip, 35 to 43 ms. A browser that does not answer within these is treated as having no
+/// tabs for this summon.
+const CONNECTION_TIMEOUT_MS: u32 = 1000;
+const TRANSACTION_TIMEOUT_MS: u32 = 500;
+
+/// The longest a search waits for one window's tabs: both timeouts and room for the calls
+/// between. A read that outlives it goes on, on its own thread, and what it finds is kept for
+/// the rest of the summon.
+const TABS_WAIT: std::time::Duration = std::time::Duration::from_millis(2000);
+
+/// The open tabs of the browser windows, read once per summon and kept for it.
+///
+/// Each window is read on a thread of its own that a quit does not wait for, one read in
+/// flight per window however many keystrokes ask ([`crate::reads::Reads`], keyed by the
+/// window), so a browser that has stopped answering holds at most one thread, stalls no search
+/// past [`TABS_WAIT`] and no quit at all. What a read finds is kept until the summon ends: the
+/// next keystroke ranks the same tabs without crossing into the browser again. A hide forgets
+/// everything, so nothing is held at rest.
+pub struct OpenTabs {
+    reads: crate::reads::Reads<Arc<Vec<Tab>>>,
+    held: Arc<std::sync::Mutex<Held>>,
+    reader: Reader,
+}
+
+/// What reads one window's tabs.
+pub type Reader = Arc<dyn Fn(&Open) -> Vec<Tab> + Send + Sync>;
+
+/// What this summon has read, by window, and which summon it is.
+#[derive(Default)]
+struct Held {
+    summon: u64,
+    tabs: std::collections::HashMap<isize, Arc<Vec<Tab>>>,
+}
+
+impl OpenTabs {
+    /// Reads with [`read_window`], every wait ending once `quitting` is raised.
+    pub fn new(quitting: crate::threads::Stop) -> Self {
+        Self::reading_with(quitting, Arc::new(read_window))
+    }
+
+    /// Reads with `reader`, for a case that stands in for a browser.
+    pub fn reading_with(quitting: crate::threads::Stop, reader: Reader) -> Self {
+        Self {
+            reads: crate::reads::Reads::new(quitting),
+            held: Arc::default(),
+            reader,
+        }
+    }
+
+    /// A summon began or ended: what was read is let go, and the next ask reads again.
+    pub fn forget(&self) {
+        let mut held = self.held.lock().unwrap_or_else(|p| p.into_inner());
+        held.summon += 1;
+        held.tabs = std::collections::HashMap::new();
+    }
+
+    /// How many windows are being read now.
+    pub fn in_flight(&self) -> usize {
+        self.reads.in_flight()
+    }
+
+    /// How many windows' tabs this summon holds.
+    pub fn held(&self) -> usize {
+        self.held
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .tabs
+            .len()
+    }
+
+    /// The tabs of `windows`, in their order, each window from what this summon already read
+    /// or from one read of it; a window that does not answer within [`TABS_WAIT`] gives none.
+    pub async fn of(&self, windows: &[Open]) -> Vec<Tab> {
+        let asks = windows.iter().map(|open| self.of_window(open));
+        futures_util::future::join_all(asks)
+            .await
+            .iter()
+            .flat_map(|tabs| tabs.iter().cloned())
+            .collect()
+    }
+
+    async fn of_window(&self, open: &Open) -> Arc<Vec<Tab>> {
+        let summon = {
+            let held = self.held.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(tabs) = held.tabs.get(&open.window) {
+                return Arc::clone(tabs);
+            }
+            held.summon
+        };
+        let (reader, one) = (Arc::clone(&self.reader), open.clone());
+        let held = Arc::clone(&self.held);
+        let key = open.window.to_string();
+        let read = self.reads.of(&key, move || {
+            let tabs = Arc::new(reader(&one));
+            // Kept by the read itself, so a search that stopped waiting still finds it.
+            let mut held = held.lock().unwrap_or_else(|p| p.into_inner());
+            if held.summon == summon {
+                held.tabs.insert(one.window, Arc::clone(&tabs));
+            }
+            tabs
+        });
+        match tokio::time::timeout(TABS_WAIT, read).await {
+            Ok(Some(tabs)) => tabs,
+            _ => Arc::default(),
+        }
+    }
+}
+
 #[cfg(windows)]
-pub use windows_impl::{activate, read};
+pub use windows_impl::{activate, read, read_window};
 
 /// The plumbing, for the other thing in this codebase that talks to UI
 /// Automation.
@@ -357,11 +516,15 @@ pub use windows_impl::{activate, read};
 pub(crate) use windows_impl::{control_type, name_of, runtime_id, with_com};
 
 #[cfg(all(windows, test))]
-pub(crate) use windows_impl::{cost, dump};
+pub(crate) use windows_impl::{client, cost, dump};
 
 #[cfg(windows)]
 mod windows_impl {
-    use super::{Tab, Where, ELEMENT_BUDGET, TABS_PER_WINDOW, TAB_STRIP_DEPTH};
+    use super::{
+        Tab, Where, CONNECTION_TIMEOUT_MS, ELEMENT_BUDGET, TABS_PER_WINDOW, TAB_STRIP_DEPTH,
+        TRANSACTION_TIMEOUT_MS,
+    };
+    use crate::browsers::Family;
 
     use windows::core::Interface;
     use windows::Win32::Foundation::HWND;
@@ -372,11 +535,12 @@ mod windows_impl {
         SafeArrayDestroy, SafeArrayGetElement, SafeArrayGetLBound, SafeArrayGetUBound,
     };
     use windows::Win32::UI::Accessibility::{
-        CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationElement,
-        IUIAutomationSelectionItemPattern, IUIAutomationValuePattern, TreeScope_Children,
+        CUIAutomation, CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationCacheRequest,
+        IUIAutomationElement, IUIAutomationSelectionItemPattern, IUIAutomationValuePattern,
+        TreeScope_Children, UIA_AutomationIdPropertyId, UIA_ClassNamePropertyId,
         UIA_ControlTypePropertyId, UIA_DocumentControlTypeId, UIA_EditControlTypeId,
-        UIA_NamePropertyId, UIA_SelectionItemPatternId, UIA_TabItemControlTypeId,
-        UIA_ValuePatternId,
+        UIA_HasKeyboardFocusPropertyId, UIA_NamePropertyId, UIA_SelectionItemPatternId,
+        UIA_TabItemControlTypeId, UIA_ValuePatternId, UIA_E_TIMEOUT,
     };
 
     /// What every element in a walk is asked for, in one go.
@@ -397,6 +561,11 @@ mod windows_impl {
             let request = automation.CreateCacheRequest()?;
             request.AddProperty(UIA_ControlTypePropertyId)?;
             request.AddProperty(UIA_NamePropertyId)?;
+            // Which edit field is the address field, and whether it has the keyboard, at no
+            // crossing of their own.
+            request.AddProperty(UIA_ClassNamePropertyId)?;
+            request.AddProperty(UIA_AutomationIdPropertyId)?;
+            request.AddProperty(UIA_HasKeyboardFocusPropertyId)?;
             Ok(request)
         }
     }
@@ -518,19 +687,40 @@ mod windows_impl {
         asking: &IUIAutomationCacheRequest,
         root: &IUIAutomationElement,
     ) -> Vec<IUIAutomationElement> {
+        walk(automation, asking, root, None).0
+    }
+
+    /// The tab items under a window as [`tab_items`] finds them, and, when `address` names the
+    /// window's family, its address field ([`super::is_address_field`]) met on the way.
+    ///
+    /// The field is looked for at the levels the strip walk passes anyway (Edge has both at
+    /// the eighth level), from the properties each element already came with, so finding it
+    /// costs no crossing; the walk goes on below the strip's level only while the field is
+    /// still unfound, never through a page and never past the budget. A call that times out
+    /// ends the walk: the browser is not answering, and every further call would wait as long.
+    fn walk(
+        automation: &IUIAutomation,
+        asking: &IUIAutomationCacheRequest,
+        root: &IUIAutomationElement,
+        address: Option<Family>,
+    ) -> (Vec<IUIAutomationElement>, Option<IUIAutomationElement>) {
+        let mut field = None;
         // SAFETY: everything below comes from the automation object passed in
         // and releases on Drop.
         unsafe {
             let Ok(anything) = automation.CreateTrueCondition() else {
-                return Vec::new();
+                return (Vec::new(), None);
             };
 
             let mut found = Vec::new();
             let mut level = vec![root.clone()];
             let mut seen = 0usize;
+            let timed_out = windows::core::HRESULT(UIA_E_TIMEOUT as i32);
 
             for _ in 0..TAB_STRIP_DEPTH {
                 let mut next = Vec::new();
+                // Tabs come from one level only: a level below the strip is somebody else's.
+                let strip_found = !found.is_empty();
 
                 for parent in &level {
                     /*
@@ -545,11 +735,12 @@ mod windows_impl {
                      * makes a level cost one crossing instead of one per
                      * element.
                      */
-                    let Ok(children) =
-                        parent.FindAllBuildCache(TreeScope_Children, &anything, asking)
-                    else {
-                        continue;
-                    };
+                    let children =
+                        match parent.FindAllBuildCache(TreeScope_Children, &anything, asking) {
+                            Ok(children) => children,
+                            Err(err) if err.code() == timed_out => return (found, field),
+                            Err(_) => continue,
+                        };
 
                     let count = children.Length().unwrap_or(0);
 
@@ -563,12 +754,22 @@ mod windows_impl {
                         let kind = control_type(&one);
 
                         if kind == UIA_TabItemControlTypeId.0 {
-                            found.push(one);
-
-                            if found.len() >= TABS_PER_WINDOW {
-                                return found;
+                            if !strip_found && found.len() < TABS_PER_WINDOW {
+                                found.push(one);
                             }
                         } else if kind != UIA_DocumentControlTypeId.0 {
+                            if kind == UIA_EditControlTypeId.0
+                                && field.is_none()
+                                && address.is_some_and(|family| {
+                                    super::is_address_field(
+                                        family,
+                                        &cached_text(one.CachedClassName()),
+                                        &cached_text(one.CachedAutomationId()),
+                                    )
+                                })
+                            {
+                                field = Some(one.clone());
+                            }
                             // A document is a page. Everything else is
                             // furniture, and furniture is what a strip is
                             // made of.
@@ -576,80 +777,43 @@ mod windows_impl {
                         }
 
                         if seen >= ELEMENT_BUDGET {
-                            return found;
+                            return (found, field);
                         }
                     }
                 }
 
-                if !found.is_empty() || next.is_empty() {
+                let done = !found.is_empty() && (address.is_none() || field.is_some());
+                if done || next.is_empty() {
                     break;
                 }
 
                 level = next;
             }
 
-            found
+            (found, field)
         }
     }
 
-    /// What the address field of a browser window holds: the address of the tab in front.
-    ///
-    /// The first edit field above the page, breadth first, bounded as [`tab_items`] is. A
-    /// browser's address field is the one edit in its toolbar; a page's own fields are under
-    /// its document, which is never walked. Read on every window, because the tab strip
-    /// names a tab and does not give its address. `None` when there is no such field or it
-    /// is empty.
-    fn address_of(
-        automation: &IUIAutomation,
-        asking: &IUIAutomationCacheRequest,
-        root: &IUIAutomationElement,
-    ) -> Option<String> {
-        // SAFETY: as `tab_items`; the value pattern is queried from a live element and
-        // released by Drop.
+    fn cached_text(text: windows::core::Result<windows::core::BSTR>) -> String {
+        text.map(|text| text.to_string()).unwrap_or_default()
+    }
+
+    /// What a window's address field holds and whether it has the keyboard; `None` when the
+    /// value cannot be read.
+    fn field_of(element: &IUIAutomationElement) -> Option<super::Field> {
+        // SAFETY: the value pattern is queried from a live element and released by Drop.
         unsafe {
-            let anything = automation.CreateTrueCondition().ok()?;
-            let mut level = vec![root.clone()];
-            let mut seen = 0usize;
-            for _ in 0..TAB_STRIP_DEPTH {
-                let mut next = Vec::new();
-                for parent in &level {
-                    let Ok(children) =
-                        parent.FindAllBuildCache(TreeScope_Children, &anything, asking)
-                    else {
-                        continue;
-                    };
-                    for at in 0..children.Length().unwrap_or(0) {
-                        let Ok(one) = children.GetElement(at) else {
-                            continue;
-                        };
-                        seen += 1;
-                        let kind = control_type(&one);
-                        if kind == UIA_EditControlTypeId.0 {
-                            let value = one
-                                .GetCurrentPatternAs::<IUIAutomationValuePattern>(
-                                    UIA_ValuePatternId,
-                                )
-                                .ok()?
-                                .CurrentValue()
-                                .ok()?
-                                .to_string();
-                            let value = value.trim();
-                            return (!value.is_empty()).then(|| value.to_string());
-                        }
-                        if kind != UIA_DocumentControlTypeId.0 {
-                            next.push(one);
-                        }
-                        if seen >= ELEMENT_BUDGET {
-                            return None;
-                        }
-                    }
-                }
-                if next.is_empty() {
-                    return None;
-                }
-                level = next;
-            }
-            None
+            let value = element
+                .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+                .ok()?
+                .CurrentValue()
+                .ok()?
+                .to_string();
+            let focused = element
+                .CachedHasKeyboardFocus()
+                .or_else(|_| element.CurrentHasKeyboardFocus())
+                .is_ok_and(|it| it.as_bool());
+            Some(super::Field { value, focused })
         }
     }
 
@@ -668,59 +832,74 @@ mod windows_impl {
         }
     }
 
-    /// The open tabs of the given browser windows.
+    /// The open tabs of the given browser windows, one [`read_window`] each, for the probes.
     ///
-    /// One automation object for the whole call and none afterwards. Called
-    /// with an empty list it does not create one at all, which is what makes a
-    /// machine with no browser running cost nothing: the caller filters the
-    /// window list first and this never runs.
+    /// Called with an empty list it creates no automation object at all, which is what makes
+    /// a machine with no browser running cost nothing: the caller filters the window list
+    /// first and this never runs.
     pub fn read(windows: &[super::Open]) -> Vec<Tab> {
-        if windows.is_empty() {
-            return Vec::new();
-        }
+        windows.iter().flat_map(read_window).collect()
+    }
 
+    /// The client a window's read uses, with its short timeouts set. Called with COM up.
+    pub(crate) fn client() -> windows::core::Result<IUIAutomation2> {
+        // SAFETY: made and configured on the calling thread, released by Drop.
+        unsafe {
+            let client: IUIAutomation2 = crate::com::create(&CUIAutomation8, CLSCTX_ALL)?;
+            client.SetConnectionTimeout(CONNECTION_TIMEOUT_MS)?;
+            client.SetTransactionTimeout(TRANSACTION_TIMEOUT_MS)?;
+            Ok(client)
+        }
+    }
+
+    /// The open tabs of one browser window, the tab in front with its address
+    /// ([`super::front_address`]).
+    ///
+    /// The client is `CUIAutomation8`, whose connection and transaction timeouts are set
+    /// short ([`CONNECTION_TIMEOUT_MS`], [`TRANSACTION_TIMEOUT_MS`]), so a browser that has
+    /// stopped answering costs about a second, not UI Automation's own 20 s per call.
+    pub fn read_window(open: &super::Open) -> Vec<Tab> {
         with_com(|| {
             // SAFETY: every interface below comes from the call above it and
             // releases on Drop before COM is torn down.
             unsafe {
-                let automation: IUIAutomation = crate::com::create(&CUIAutomation, CLSCTX_ALL)?;
+                let automation: IUIAutomation = client()?.cast()?;
                 let asking = asking_for(&automation)?;
                 let mut out = Vec::new();
 
-                for open in windows {
-                    let root = match automation.ElementFromHandle(HWND(open.window as *mut _)) {
-                        Ok(root) => root,
-                        // A window that closed between being listed and being
-                        // read. The rest of the browsers still answer.
-                        Err(_) => continue,
-                    };
+                // A window that closed between being listed and being read has no tabs.
+                let Ok(root) = automation.ElementFromHandle(HWND(open.window as *mut _)) else {
+                    return Ok(out);
+                };
 
-                    let items = tab_items(&automation, &asking, &root);
-                    let front = if items.is_empty() {
-                        None
-                    } else {
-                        address_of(&automation, &asking, &root)
-                    };
+                // A private window's field is never looked for, so its text is never read.
+                let wanted = (!open.private).then_some(open.family);
+                let (items, field) = walk(&automation, &asking, &root, wanted);
+                let selected: Vec<bool> = items.iter().map(is_selected).collect();
+                let field = field.as_ref().and_then(field_of);
+                let front = super::front_address(
+                    field.as_ref(),
+                    selected.iter().filter(|it| **it).count(),
+                    open.private,
+                );
 
-                    for (index, item) in items.into_iter().enumerate() {
-                        let title = name_of(&item);
+                for (index, (item, active)) in items.into_iter().zip(selected).enumerate() {
+                    let title = name_of(&item);
 
-                        if title.is_empty() {
-                            continue;
-                        }
-
-                        let active = is_selected(&item);
-                        out.push(Tab {
-                            address: front.clone().filter(|_| active),
-                            browser: open.browser.clone(),
-                            program: open.program.clone(),
-                            window: open.window,
-                            index,
-                            title,
-                            active,
-                            key: runtime_id(&item).unwrap_or_default(),
-                        });
+                    if title.is_empty() {
+                        continue;
                     }
+
+                    out.push(Tab {
+                        address: front.clone().filter(|_| active),
+                        browser: open.browser.clone(),
+                        program: open.program.clone(),
+                        window: open.window,
+                        index,
+                        title,
+                        active,
+                        key: runtime_id(&item).unwrap_or_default(),
+                    });
                 }
 
                 Ok(out)
@@ -929,6 +1108,11 @@ mod windows_impl {
 
 #[cfg(not(windows))]
 pub fn read(_windows: &[Open]) -> Vec<Tab> {
+    Vec::new()
+}
+
+#[cfg(not(windows))]
+pub fn read_window(_open: &Open) -> Vec<Tab> {
     Vec::new()
 }
 
@@ -1259,5 +1443,438 @@ mod tests {
         );
 
         assert!(browser_windows(&windows, &[]).is_empty());
+    }
+
+    /// The tab in front gets the field's text only when nothing makes it doubtful: one tab
+    /// selected, the field not being typed in, the window not private.
+    #[test]
+    fn the_front_tab_gets_the_field_only_when_nothing_makes_it_doubtful() {
+        let field = |value: &str, focused| Field {
+            value: value.to_string(),
+            focused,
+        };
+        let page = field("https://a.example/", false);
+        assert_eq!(
+            front_address(Some(&page), 1, false).as_deref(),
+            Some("https://a.example/")
+        );
+        assert_eq!(
+            front_address(Some(&page), 2, false),
+            None,
+            "two selected tabs shared one"
+        );
+        assert_eq!(front_address(Some(&page), 0, false), None);
+        assert_eq!(
+            front_address(Some(&field("half typ", true)), 1, false),
+            None,
+            "the words being typed were given as the address"
+        );
+        assert_eq!(
+            front_address(Some(&page), 1, true),
+            None,
+            "a private window's address"
+        );
+        assert_eq!(front_address(Some(&field("  ", false)), 1, false), None);
+        assert_eq!(front_address(None, 1, false), None);
+    }
+
+    #[test]
+    fn the_address_field_is_known_by_its_identity_not_its_place() {
+        assert!(is_address_field(
+            Family::Chromium,
+            "OmniboxViewViews",
+            "view_1017"
+        ));
+        assert!(
+            !is_address_field(Family::Chromium, "Textfield", ""),
+            "Edge's find field"
+        );
+        assert!(!is_address_field(Family::Chromium, "Edit", "urlbar-input"));
+        assert!(is_address_field(Family::Firefox, "", "urlbar-input"));
+        assert!(!is_address_field(
+            Family::Firefox,
+            "OmniboxViewViews",
+            "searchbar-input"
+        ));
+    }
+
+    #[test]
+    fn a_private_window_is_told_by_its_title() {
+        assert!(is_private_title(
+            "about:blank - [InPrivate] - Microsoft\u{200b} Edge"
+        ));
+        assert!(is_private_title("New Tab - Google Chrome (Incognito)"));
+        assert!(is_private_title("Mozilla Firefox Private Browsing"));
+        assert!(!is_private_title(
+            "about:blank - Profile 1 - Microsoft\u{200b} Edge"
+        ));
+        let mut private = window(
+            3,
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        );
+        private.title = "x - [InPrivate] - Microsoft Edge".to_string();
+        let mut regular = private.clone();
+        regular.title = "x - Microsoft Edge".to_string();
+        let open = browser_windows(&[private, regular], &[Family::Chromium]);
+        assert_eq!(
+            open.iter().map(|one| one.private).collect::<Vec<_>>(),
+            [true, false]
+        );
+    }
+
+    /// Each window is read once a summon however many searches ask, a summon's end lets go of
+    /// what was read, a browser that does not answer holds a search no longer than the wait
+    /// and starts no second read, and a quit ends every wait at once.
+    #[test]
+    fn tabs_are_read_once_a_summon_and_a_stuck_browser_holds_nothing_up() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::time::{Duration, Instant};
+        let (quick_reads, stuck_reads) =
+            (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let let_stuck_go = Arc::new(AtomicBool::new(false));
+        // Window 1 answers at once; window 2 is a browser that has stopped answering.
+        let standing_in: Reader = {
+            let (quick, stuck, go) = (
+                Arc::clone(&quick_reads),
+                Arc::clone(&stuck_reads),
+                Arc::clone(&let_stuck_go),
+            );
+            Arc::new(move |open: &Open| {
+                if open.window == 2 {
+                    stuck.fetch_add(1, Ordering::SeqCst);
+                    while !go.load(Ordering::SeqCst) {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                } else {
+                    quick.fetch_add(1, Ordering::SeqCst);
+                }
+                vec![tab(open.window as usize, "a tab")]
+            })
+        };
+        let threads = crate::threads::Threads::new().expect("the threads");
+        let tabs = Arc::new(OpenTabs::reading_with(threads.quitting(), standing_in));
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        let open = |window: isize| Open {
+            window,
+            browser: "Edge".to_string(),
+            family: Family::Chromium,
+            program: None,
+            private: false,
+        };
+        let both = [open(1), open(2)];
+
+        let asked = Instant::now();
+        let first = runtime.block_on(tabs.of(&both));
+        assert_eq!(
+            first.len(),
+            1,
+            "the quick window's tab, and none from the stuck one"
+        );
+        assert!(
+            asked.elapsed() < TABS_WAIT + Duration::from_secs(1),
+            "a search waited {:?} on a browser that does not answer",
+            asked.elapsed()
+        );
+        let second = runtime.block_on(tabs.of(&both));
+        assert_eq!(second.len(), 1);
+        assert_eq!(
+            quick_reads.load(Ordering::SeqCst),
+            1,
+            "a second search read again"
+        );
+        assert_eq!(
+            stuck_reads.load(Ordering::SeqCst),
+            1,
+            "a second read of the stuck one"
+        );
+        assert_eq!(tabs.in_flight(), 1);
+
+        tabs.forget();
+        assert_eq!(tabs.held(), 0, "a summon's end kept its tabs");
+        runtime.block_on(tabs.of(&both[..1]));
+        assert_eq!(
+            quick_reads.load(Ordering::SeqCst),
+            2,
+            "the next summon did not read again"
+        );
+
+        let waiting = {
+            let tabs = Arc::clone(&tabs);
+            let stuck = [open(2)];
+            runtime.spawn(async move { tabs.of(&stuck).await })
+        };
+        std::thread::sleep(Duration::from_millis(50));
+        let raised = Instant::now();
+        threads.stop_all(raised + Duration::from_secs(2));
+        assert!(runtime.block_on(waiting).expect("joined").is_empty());
+        assert!(
+            raised.elapsed() < Duration::from_secs(1),
+            "the quit waited {:?} on a browser",
+            raised.elapsed()
+        );
+        let_stuck_go.store(true, Ordering::SeqCst);
+    }
+
+    /// A window of the case's own: a tab control, a decoy edit field before the address
+    /// field, and the address field under Chromium's class name.
+    #[cfg(windows)]
+    mod a_window_of_tabs {
+        use super::super::{read_window, Open};
+        use crate::browsers::Family;
+        use windows::core::{w, PCWSTR, PWSTR};
+        use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+        use windows::Win32::System::LibraryLoader::{
+            GetModuleHandleW, GetProcAddress, LoadLibraryW,
+        };
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClassInfoW, GetMessageW,
+            GetWindowLongPtrW, PostMessageW, PostQuitMessage, RegisterClassW, SendMessageW,
+            SetWindowLongPtrW, GWLP_USERDATA, MSG, WINDOW_EX_STYLE, WM_CLOSE, WM_DESTROY,
+            WNDCLASSW, WS_CHILD, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
+        };
+
+        const WM_GETOBJECT: u32 = 0x003D;
+        const TCM_SETCURSEL: u32 = 0x1300 + 12;
+        const TCM_INSERTITEMW: u32 = 0x1300 + 62;
+        const TCIF_TEXT: u32 = 1;
+
+        #[repr(C)]
+        struct TabItem {
+            mask: u32,
+            state: u32,
+            state_mask: u32,
+            text: PWSTR,
+            text_max: i32,
+            image: i32,
+            param: isize,
+        }
+
+        extern "system" fn frame(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+            // A browser whose interface thread is stuck: it never answers UI Automation. The
+            // window's own user data says so, set by the case that wants it.
+            // SAFETY: a read of this window's own user data.
+            let hung = unsafe { GetWindowLongPtrW(window, GWLP_USERDATA) } != 0;
+            if message == WM_GETOBJECT && hung {
+                std::thread::sleep(std::time::Duration::from_secs(4));
+            }
+            if message == WM_DESTROY {
+                // SAFETY: called on the thread whose loop it ends.
+                unsafe { PostQuitMessage(0) };
+                return LRESULT(0);
+            }
+            // SAFETY: the window procedure's own arguments, handed on.
+            unsafe { DefWindowProcW(window, message, w, l) }
+        }
+
+        /// The classes, once: the frame, and `OmniboxViewViews` as a copy of the system's edit
+        /// field, which UI Automation then reads as an edit field of that class.
+        fn classes() {
+            static ONCE: std::sync::Once = std::sync::Once::new();
+            ONCE.call_once(|| {
+                // SAFETY: every pointer is to a value alive for the call; the copied class
+                // keeps the system edit field's own procedure and sizes.
+                unsafe {
+                    let controls = LoadLibraryW(w!("comctl32.dll")).expect("the common controls");
+                    if let Some(init) =
+                        GetProcAddress(controls, windows::core::s!("InitCommonControlsEx"))
+                    {
+                        let init: extern "system" fn(*const [u32; 2]) -> i32 =
+                            std::mem::transmute(init);
+                        init(&[8, 0x0000_0008]);
+                    }
+                    let module = GetModuleHandleW(None).expect("this module");
+                    let mut edit = WNDCLASSW::default();
+                    GetClassInfoW(None, w!("EDIT"), &mut edit).expect("the edit field's class");
+                    edit.hInstance = module.into();
+                    edit.lpszClassName = w!("OmniboxViewViews");
+                    RegisterClassW(&edit);
+                    let frame_class = WNDCLASSW {
+                        lpfnWndProc: Some(frame),
+                        hInstance: module.into(),
+                        lpszClassName: w!("FlashrailTabsCase"),
+                        ..Default::default()
+                    };
+                    RegisterClassW(&frame_class);
+                }
+            });
+        }
+
+        /// Makes the window off screen, on a thread of its own that answers its messages, with
+        /// `strips` tab controls of three tabs each, the second selected; answers its handle.
+        fn shown(strips: usize) -> (isize, std::thread::JoinHandle<()>) {
+            classes();
+            let (send, made) = std::sync::mpsc::channel();
+            let thread = std::thread::spawn(move || {
+                // SAFETY: every window is made, used and ended on this thread; each string
+                // outlives the call it is passed to.
+                unsafe {
+                    let child = |class: PCWSTR, text: PCWSTR, parent: HWND, y: i32| {
+                        CreateWindowExW(
+                            WINDOW_EX_STYLE(0),
+                            class,
+                            text,
+                            WS_CHILD | WS_VISIBLE,
+                            0,
+                            y,
+                            400,
+                            24,
+                            Some(parent),
+                            None,
+                            None,
+                            None,
+                        )
+                        .expect("a child window")
+                    };
+                    let parent = CreateWindowExW(
+                        WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+                        w!("FlashrailTabsCase"),
+                        w!("a case's tabs - Microsoft Edge"),
+                        WS_POPUP | WS_VISIBLE,
+                        -4000,
+                        -4000,
+                        420,
+                        200,
+                        None,
+                        None,
+                        None,
+                        None,
+                    )
+                    .expect("the frame");
+                    for strip in 0..strips {
+                        let tabs = child(w!("SysTabControl32"), w!(""), parent, 30 * strip as i32);
+                        for (at, name) in ["one", "two", "three"].iter().enumerate() {
+                            let mut text: Vec<u16> = name.encode_utf16().chain([0]).collect();
+                            let item = TabItem {
+                                mask: TCIF_TEXT,
+                                state: 0,
+                                state_mask: 0,
+                                text: PWSTR(text.as_mut_ptr()),
+                                text_max: 0,
+                                image: 0,
+                                param: 0,
+                            };
+                            SendMessageW(
+                                tabs,
+                                TCM_INSERTITEMW,
+                                Some(WPARAM(at)),
+                                Some(LPARAM(&item as *const TabItem as isize)),
+                            );
+                        }
+                        SendMessageW(tabs, TCM_SETCURSEL, Some(WPARAM(1)), None);
+                    }
+                    child(w!("EDIT"), w!("a decoy field"), parent, 100);
+                    child(
+                        w!("OmniboxViewViews"),
+                        w!("https://example.test/page"),
+                        parent,
+                        130,
+                    );
+                    send.send(parent.0 as isize).expect("the case waits");
+                    let mut message = MSG::default();
+                    while GetMessageW(&mut message, None, 0, 0).as_bool() {
+                        DispatchMessageW(&message);
+                    }
+                }
+            });
+            (made.recv().expect("the window"), thread)
+        }
+
+        fn closed(window: isize, thread: std::thread::JoinHandle<()>) {
+            // SAFETY: a message posted to a window this case made.
+            unsafe {
+                let _ = PostMessageW(Some(HWND(window as *mut _)), WM_CLOSE, WPARAM(0), LPARAM(0));
+            }
+            thread.join().expect("the window's thread ends");
+        }
+
+        fn open(window: isize, private: bool) -> Open {
+            Open {
+                window,
+                browser: "Edge".to_string(),
+                family: Family::Chromium,
+                program: None,
+                private,
+            }
+        }
+
+        /// The selected tab gets the address field's text, found by its class past a decoy
+        /// edit field that comes first; no other tab gets it, nor any tab of a private window,
+        /// nor any tab when two are selected.
+        #[test]
+        fn the_address_comes_from_the_field_its_class_names() {
+            let (window, thread) = shown(1);
+            let tabs = read_window(&open(window, false));
+            let said: Vec<(String, bool, Option<String>)> = tabs
+                .iter()
+                .map(|tab| (tab.title.clone(), tab.active, tab.address.clone()))
+                .collect();
+            assert_eq!(
+                said,
+                [
+                    ("one".to_string(), false, None),
+                    (
+                        "two".to_string(),
+                        true,
+                        Some("https://example.test/page".to_string())
+                    ),
+                    ("three".to_string(), false, None),
+                ]
+            );
+            assert!(
+                read_window(&open(window, true))
+                    .iter()
+                    .all(|tab| tab.address.is_none()),
+                "a private window's tab was given its address"
+            );
+            closed(window, thread);
+
+            let (window, thread) = shown(2);
+            let tabs = read_window(&open(window, false));
+            assert_eq!(tabs.iter().filter(|tab| tab.active).count(), 2);
+            assert!(
+                tabs.iter().all(|tab| tab.address.is_none()),
+                "two selected tabs were given one address"
+            );
+            closed(window, thread);
+        }
+
+        /// The read's client waits 1 s for a connection and 500 ms for a call, not UI
+        /// Automation's own 2 s and 20 s.
+        #[test]
+        fn the_reads_client_waits_briefly() {
+            let (connection, transaction) = crate::uia::with_com(|| {
+                let client = crate::uia::client()?;
+                // SAFETY: two reads from a live client.
+                unsafe { Ok((client.ConnectionTimeout()?, client.TransactionTimeout()?)) }
+            })
+            .expect("a client");
+            assert_eq!((connection, transaction), (1000, 500));
+        }
+
+        /// A window that never answers UI Automation is given up, and its read returns no
+        /// tabs rather than waiting on it.
+        #[test]
+        fn a_window_that_does_not_answer_is_given_up_quickly() {
+            let (window, thread) = shown(1);
+            let hang = |on: bool| {
+                // SAFETY: the user data of a window this case made, read by its procedure.
+                unsafe { SetWindowLongPtrW(HWND(window as *mut _), GWLP_USERDATA, on as isize) };
+            };
+            hang(true);
+            let asked = std::time::Instant::now();
+            let tabs = read_window(&open(window, false));
+            let took = asked.elapsed();
+            hang(false);
+            assert!(tabs.is_empty());
+            assert!(
+                took < std::time::Duration::from_secs(5),
+                "the read took {took:?}"
+            );
+            closed(window, thread);
+        }
     }
 }

@@ -721,86 +721,6 @@ fn from_profile(profile: &Profile, query: &str, want: Want, scratch: &Path) -> V
     out
 }
 
-/// The most titles looked up in one profile's history at once, and the most pages read back.
-const TITLES_ASKED: usize = 32;
-const TITLED_PAGES: i64 = 256;
-
-/// The address each `(browser, title)` of `asked` has in that browser's history, when the
-/// history remembers exactly one address under exactly that title: a title two pages share
-/// ("Inbox", "Home") or no page carries has none. Bookmarks are not read, since a bookmark's
-/// title is whatever the person renamed it to.
-pub fn addresses_by_title(
-    asked: &[(String, String)],
-    scratch: &Path,
-) -> std::collections::HashMap<(String, String), String> {
-    let mut seen = Vec::new();
-    for profile in profiles() {
-        let titles: Vec<&str> = asked
-            .iter()
-            .filter(|(browser, _)| *browser == profile.browser)
-            .map(|(_, title)| title.as_str())
-            .take(TITLES_ASKED)
-            .collect();
-        if titles.is_empty() {
-            continue;
-        }
-        let Some(db) = profile
-            .history
-            .as_ref()
-            .and_then(|p| readable_copy(p, scratch, STALE_AFTER))
-            .and_then(|copy| open(&copy))
-        else {
-            continue;
-        };
-        let marks = vec!["?"; titles.len()].join(", ");
-        let sql = match profile.family {
-            Family::Chromium => {
-                format!("SELECT title, url FROM urls WHERE title IN ({marks}) LIMIT {TITLED_PAGES}")
-            }
-            Family::Firefox => format!(
-                "SELECT title, url FROM moz_places WHERE hidden = 0 AND title IN ({marks}) LIMIT {TITLED_PAGES}"
-            ),
-        };
-        let Ok(mut statement) = db.prepare(&sql) else {
-            continue;
-        };
-        let Ok(found) = statement.query_map(rusqlite::params_from_iter(titles.iter()), |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        }) else {
-            continue;
-        };
-        seen.extend(
-            found
-                .flatten()
-                .map(|(title, url)| (profile.browser.clone(), title, url)),
-        );
-    }
-    unique_by_title(seen)
-}
-
-/// Each `(browser, title)` with the one address it was seen with; none for one seen with two.
-fn unique_by_title(
-    seen: impl IntoIterator<Item = (String, String, String)>,
-) -> std::collections::HashMap<(String, String), String> {
-    let mut by: std::collections::HashMap<(String, String), Option<String>> =
-        std::collections::HashMap::new();
-    for (browser, title, url) in seen {
-        match by.entry((browser, title)) {
-            std::collections::hash_map::Entry::Occupied(mut kept) => {
-                if kept.get().as_deref() != Some(url.as_str()) {
-                    kept.insert(None);
-                }
-            }
-            std::collections::hash_map::Entry::Vacant(empty) => {
-                empty.insert(Some(url));
-            }
-        }
-    }
-    by.into_iter()
-        .filter_map(|(key, url)| url.map(|url| (key, url)))
-        .collect()
-}
-
 /// Merges duplicates and puts the best first.
 ///
 /// The same page is commonly in history several times over and bookmarked as
@@ -1233,46 +1153,6 @@ fn read_string(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A title gets an address only from its own browser, and only when that browser
-    /// remembers one address under it: a title two pages share, or one only another browser
-    /// has, gets none.
-    #[test]
-    fn a_title_gets_the_one_address_its_own_browser_remembers() {
-        let seen = |browser: &str, title: &str, url: &str| {
-            (browser.to_string(), title.to_string(), url.to_string())
-        };
-        let found = unique_by_title([
-            seen("Edge", "Inbox", "https://mail.one.example/inbox"),
-            seen("Firefox", "Inbox", "https://mail.two.example/"),
-            seen("Edge", "Home", "https://a.example/"),
-            seen("Edge", "Home", "https://b.example/"),
-            seen("Edge", "Docs", "https://docs.example/"),
-            seen("Edge", "Docs", "https://docs.example/"),
-        ]);
-        let of = |browser: &str, title: &str| {
-            found
-                .get(&(browser.to_string(), title.to_string()))
-                .map(String::as_str)
-        };
-        assert_eq!(of("Edge", "Inbox"), Some("https://mail.one.example/inbox"));
-        assert_eq!(of("Firefox", "Inbox"), Some("https://mail.two.example/"));
-        assert_eq!(
-            of("Edge", "Home"),
-            None,
-            "a title two pages share was given one"
-        );
-        assert_eq!(
-            of("Edge", "Docs"),
-            Some("https://docs.example/"),
-            "one page seen twice"
-        );
-        assert_eq!(
-            of("Chrome", "Inbox"),
-            None,
-            "another browser's page was used"
-        );
-    }
 
     /// A directory of this test's own, named after the test using it.
     ///

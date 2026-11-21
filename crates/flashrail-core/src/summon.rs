@@ -688,6 +688,8 @@ pub fn show(core: &'static Core) {
 
     // The rest a hide began is over: none of its trims runs while the launcher is up.
     crate::resources::shown(core);
+    // Browser tabs are read once a summon, so a summon starts with none held.
+    core.open_tabs.forget();
 
     // Before the window is placed, because placing by the active window needs
     // the window that was active a moment ago.
@@ -856,6 +858,8 @@ pub fn went_away(core: &'static Core) {
      * them back.
      */
     core.fresh_jumplists.forget();
+    // The tabs this summon read are its own: the next summon reads them again.
+    core.open_tabs.forget();
 
     // Arms a timer rather than letting go now: coming straight back is the
     // ordinary way this is used, and that path must stay free.

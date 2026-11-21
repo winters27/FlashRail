@@ -91,6 +91,8 @@ pub struct Core {
     pub folder_reads: crate::reads::Reads<Vec<String>>,
     /// The file reads the preview strip has in flight, one per file.
     pub file_reads: crate::reads::Reads<Option<crate::previews::Look>>,
+    /// The browser tabs this summon has read, one read in flight per window.
+    pub open_tabs: crate::uia::OpenTabs,
     /// The emoji corpus, built the first time a search reaches for it.
     pub emoji: crate::emoji::Emoji,
     /// Which search is the newest, so an overtaken one stops before its slow sources.
@@ -282,6 +284,7 @@ impl Core {
             platform,
             folder_reads: crate::reads::Reads::new(threads.quitting()),
             file_reads: crate::reads::Reads::new(threads.quitting()),
+            open_tabs: crate::uia::OpenTabs::new(threads.quitting()),
             threads,
             prefs,
             fresh_records: crate::state::Fresh::new(crate::windowing::FRESH_FOR),
