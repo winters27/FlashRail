@@ -4976,6 +4976,7 @@
         "state::searching::starting_another_search_supersedes_the_one_before_it",
         "state::tests::a_change_during_a_walk_makes_the_walker_go_again",
         "state::tests::a_reading_past_its_window_is_still_handed_back",
+        "state::tests::a_rebuild_asked_during_a_walk_walks_the_scope_wanted_last",
         "state::tests::a_snapshot_does_not_change_under_the_reader",
         "state::tests::a_walk_someone_else_already_claimed_is_left_to_them",
         "state::tests::a_walk_that_nothing_interrupted_stops",

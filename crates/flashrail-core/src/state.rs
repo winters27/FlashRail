@@ -272,10 +272,20 @@ pub struct CatalogState {
     pub(crate) again: Arc<std::sync::atomic::AtomicBool>,
     /// Where the index is kept between runs.
     pub(crate) cache: Arc<Option<PathBuf>>,
+    /// The roots and excluded folders the index is wanted for now, stored by whoever changes
+    /// them before anything is walked or watched: every walk, the one a change during a walk
+    /// asks for included, and every patch read it, so none uses a request's old copy.
+    pub(crate) wanted: Arc<arc_swap::ArcSwap<crate::catalog::Scope>>,
 }
 
 impl CatalogState {
-    /// Applies a set of changed paths without walking anything.
+    /// Records the roots and excluded folders the index is wanted for from now on.
+    pub(crate) fn want(&self, scope: crate::catalog::Scope) {
+        self.wanted.store(Arc::new(scope));
+    }
+
+    /// Applies a set of changed paths without walking anything, judged by the scope wanted now
+    /// (a watcher's batch can arrive after the list it was started with changed).
     ///
     /// The watcher says what changed but not reliably whether each path was
     /// created or removed: a rename arrives as one kind on one filesystem and
@@ -285,12 +295,8 @@ impl CatalogState {
     ///
     /// Falls back to a full rebuild when the catalog says a patch is not the
     /// right answer, which is when enough of it is dead to be worth reclaiming.
-    pub(crate) fn patch(
-        &self,
-        threads: &'static Threads,
-        changed: Vec<PathBuf>,
-        scope: crate::catalog::Scope,
-    ) {
+    pub(crate) fn patch(&self, threads: &'static Threads, changed: Vec<PathBuf>) {
+        let scope = (*self.wanted.load_full()).clone();
         let mut added = Vec::new();
         let mut removed = Vec::new();
 
@@ -357,9 +363,13 @@ impl CatalogState {
     /// nothing would ask again until something else changed. Twenty seconds
     /// of a rebuild is a long window to be invisible in on a machine where a
     /// build is writing files.
+    ///
+    /// `scope` becomes the wanted one, and every pass of the walk, a repeat included, walks
+    /// whatever is wanted when it begins.
     pub(crate) fn rebuild(&self, threads: &'static Threads, scope: crate::catalog::Scope) {
         use std::sync::atomic::Ordering;
 
+        self.want(scope);
         if self
             .building
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
@@ -377,9 +387,11 @@ impl CatalogState {
         let again = self.again.clone();
         let cache = self.cache.clone();
         let cost = self.cost.clone();
+        let wanted = self.wanted.clone();
 
         let started = threads.spawn("flashrail-file-index", Writes::Yes, move |stop| loop {
             let started = std::time::Instant::now();
+            let scope = wanted.load_full();
             let catalog = crate::catalog::Catalog::build_within(&scope, &stop);
             // A walk a quit cut short is not the index: nothing is swapped in
             // or saved, and the next start walks again from what it reads.
@@ -608,6 +620,8 @@ impl CatalogWatcher {
         state: CatalogState,
         scope: crate::catalog::Scope,
     ) -> Option<Self> {
+        // What the patches judge by: the scope wanted now, not this watcher's copy.
+        state.want(scope.clone());
         if scope.roots.is_empty() {
             return None;
         }
@@ -735,7 +749,7 @@ impl CatalogWatcher {
                 }
 
                 last = std::time::Instant::now();
-                state.patch(threads, changed.into_iter().collect(), scope.clone());
+                state.patch(threads, changed.into_iter().collect());
             }
         });
 
@@ -1151,6 +1165,50 @@ mod tests {
     use super::*;
     use crate::registry::CommandRecord;
     use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// A rebuild asked for while a walk runs walks the scope wanted then, not the first asker's:
+    /// the index ends up holding the second scope's roots. And a patch judges by the scope wanted
+    /// now, so a file in a folder excluded since is not added.
+    #[test]
+    fn a_rebuild_asked_during_a_walk_walks_the_scope_wanted_last() {
+        use crate::catalog::Scope;
+        let threads: &'static Threads = Box::leak(Box::new(Threads::new().expect("threads")));
+        let dir = tempfile::tempdir().expect("a temp folder");
+        let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+        std::fs::create_dir_all(&a).expect("a");
+        std::fs::create_dir_all(&b).expect("b");
+        for n in 0..3000 {
+            std::fs::write(a.join(format!("in-a-{n}.txt")), "").expect("a file");
+        }
+        std::fs::write(b.join("only-in-b.txt"), "").expect("a file");
+        let state = CatalogState::default();
+        state.rebuild(threads, Scope::roots(vec![a.clone()]));
+        state.rebuild(threads, Scope::roots(vec![b.clone()]));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while state.building.load(Ordering::Acquire) || state.inner.load().len() != 1 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the index holds {} entries, not the second scope's one",
+                state.inner.load().len()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(state.inner.load().search("only-in-b", 5, &[]).len(), 1);
+
+        let excluded = b.join("left-out");
+        std::fs::create_dir_all(&excluded).expect("a folder");
+        let inside = excluded.join("note.txt");
+        std::fs::write(&inside, "").expect("a file");
+        state.want(Scope {
+            roots: vec![b.clone()],
+            excluded: vec![excluded.clone()],
+        });
+        state.patch(threads, vec![inside]);
+        assert!(
+            state.inner.load().search("note", 5, &[]).is_empty(),
+            "a patch added a file in a folder excluded since its watcher began"
+        );
+    }
 
     /// A change during a walk is remembered, not dropped.
     ///
