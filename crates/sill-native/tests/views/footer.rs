@@ -358,6 +358,7 @@ fn with_less_motion_a_batch_with_no_figure_fills_its_whole_bar(cx: &mut TestAppC
     behind.update = true;
     brain.set_rows(vec![behind, row("app", "Notepad", "", "Application")]);
     let mut launcher = open_over(cx, brain);
+    in_front(&mut launcher);
     let bounds = |launcher: &mut Launcher, named: &'static str| {
         launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
         launcher.cx.debug_bounds(named)
@@ -378,6 +379,64 @@ fn with_less_motion_a_batch_with_no_figure_fills_its_whole_bar(cx: &mut TestAppC
     let piece = bounds(&mut launcher, "update-bar-piece").expect("the still fill");
     assert_eq!(piece.size.width, bar.size.width, "the fill spans the track");
     assert_eq!(piece.left(), bar.left());
+}
+
+/// The test window brought in front, as a summoned launcher is.
+fn in_front(launcher: &mut Launcher) {
+    launcher.cx.update(|window, _| window.activate_window());
+    launcher.cx.run_until_parked();
+    assert!(
+        launcher.cx.update(|window, _| window.is_window_active()),
+        "the test window did not come in front"
+    );
+}
+
+/// Behind another window a batch with no figure draws its bar still, across the whole track, and
+/// asks for no frame: the sweep is a loop with no end, run only in front.
+#[gpui::test]
+fn behind_another_window_the_sweep_stands_still(cx: &mut TestAppContext) {
+    let brain = std::sync::Arc::new(FakeBrain::new());
+    let mut behind = row("extensions-behind", "2 extensions", "", "Updates");
+    behind.update = true;
+    brain.set_rows(vec![behind, row("app", "Notepad", "", "Application")]);
+    let mut launcher = open_over(cx, brain);
+    in_front(&mut launcher);
+    launcher.pressed("enter");
+    launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
+    let swept = launcher
+        .cx
+        .debug_bounds("update-bar-piece")
+        .expect("the sweep");
+    let bar = launcher.cx.debug_bounds("update-bar").expect("the bar");
+    assert!(
+        swept.size.width < bar.size.width,
+        "the bar in front does not sweep"
+    );
+    let asked = launcher
+        .cx
+        .update(|window, cx| window.simulate_next_frame(cx));
+    assert!(asked > 0, "the sweep in front asked for no frame");
+    launcher.cx.deactivate_window();
+    launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
+    // What the frame before asked for is delivered; the still bar asks for nothing more.
+    launcher
+        .cx
+        .update(|window, cx| window.simulate_next_frame(cx));
+    launcher
+        .cx
+        .executor()
+        .advance_clock(std::time::Duration::from_millis(200));
+    launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
+    let asked = launcher
+        .cx
+        .update(|window, cx| window.simulate_next_frame(cx));
+    assert_eq!(asked, 0, "the sweep behind another window asked for frames");
+    let bar = launcher.cx.debug_bounds("update-bar").expect("the bar");
+    let piece = launcher
+        .cx
+        .debug_bounds("update-bar-piece")
+        .expect("the still fill");
+    assert_eq!(piece.size.width, bar.size.width, "the bar is not still");
 }
 
 /// The updates row is 48 tall while it stacks its batch's line under its title, and its bar sits

@@ -439,6 +439,8 @@ pub struct LauncherView {
     thumb_drag: Option<(f32, f32)>,
     track_held: Option<(u64, f32)>,
     track_presses: u64,
+    /// The window is not in front: the updates bar's sweep is drawn still.
+    sweep_still: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -726,6 +728,7 @@ impl LauncherView {
             thumb_drag: None,
             track_held: None,
             track_presses: 0,
+            sweep_still: false,
             _subscriptions: vec![changed, composed, filtered],
         };
         view.read_keys(cx);
@@ -3153,7 +3156,9 @@ impl LauncherView {
                 .bg(fill),
             // With less motion asked for, the whole track at 0.4, still (v0.4.8's
             // `prefers-reduced-motion` rule).
-            None if self.reduce_motion => div()
+            // Behind another window too: the sweep is a loop with no end, so it runs only in
+            // front.
+            None if self.reduce_motion || self.sweep_still => div()
                 .debug_selector(|| "update-bar-piece".to_string())
                 .absolute()
                 .top_0()
@@ -3673,6 +3678,7 @@ impl LauncherView {
     /// The launcher's frame: the search row, the line under it, and the list or its empty state.
     fn draw(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui_kit::Div {
         self.tweens.begin();
+        self.sweep_still = !window.is_window_active();
         // The panel's filter field: emptied with a panel that opens empty, the keyboard's while
         // the panel draws it, and the search field's again once the panel has gone.
         match &self.panel {
@@ -3798,8 +3804,14 @@ impl LauncherView {
         } else if self.updating_since.is_none() {
             self.updating_since = Some(now);
         }
-        // Only while the launcher is up, in front or not: a hidden launcher asks for no frames.
-        if self.updating.running && self.updating.far.is_none() && !self.reduce_motion && self.up {
+        // Only while the launcher is up and in front: a hidden launcher asks for no frames, and
+        // one behind another window draws the bar still (the 120 ms changes still finish there).
+        if self.updating.running
+            && self.updating.far.is_none()
+            && !self.reduce_motion
+            && self.up
+            && !self.sweep_still
+        {
             window.request_animation_frame();
         }
         self.menu_last = menu_drawn.as_ref().map(|drawn| drawn.shown);
@@ -4136,17 +4148,15 @@ impl LauncherView {
         // row, or on the notice that the files are being read. Its word is the selected row's
         // own where "Open" would not say what Enter does.
         let verb = footer::open_word(self.rows.get(self.selected));
-        let open_row = verb
-            .filter(|_| self.search_failed.is_none())
-            .map(|verb| {
-                self.segment(
-                    "footer-open",
-                    verb,
-                    vec!["\u{21b5}".to_string()],
-                    |view, cx| view.open_selected(cx),
-                    cx,
-                )
-            });
+        let open_row = verb.filter(|_| self.search_failed.is_none()).map(|verb| {
+            self.segment(
+                "footer-open",
+                verb,
+                vec!["\u{21b5}".to_string()],
+                |view, cx| view.open_selected(cx),
+                cx,
+            )
+        });
         let actions_segment = (!self.actions.is_empty()).then(|| {
             let caps = footer::keycaps(&footer::actions_chord(&self.keys.navigation));
             self.segment(
