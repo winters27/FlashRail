@@ -719,21 +719,33 @@ pub struct Resident {
     /// Windows for memory directly. The largest few by address.
     pub other: usize,
     pub others: Vec<(usize, usize)>,
-    /// Each heap: committed bytes and the bytes its busy blocks hold.
-    pub heaps: Vec<(usize, usize)>,
+    /// The process heap, the one every Rust allocation and `System` use: committed bytes and the
+    /// bytes its busy blocks hold.
+    pub process_heap: (usize, usize),
+    /// The other heaps (the graphics driver's, DirectWrite's, COM's): how many, never walked.
+    /// Their first segment's pages are counted as heap; any further segment's fall in `other`.
+    pub other_heaps: usize,
+    /// How many heaps were locked and walked: one.
+    pub walked: usize,
     /// Every private page, by `QueryWorkingSet`: equal to the sum above.
     pub total: usize,
 }
 
 const PAGE: usize = 4096;
 
-/// Walks the working set and the address space. Takes every heap's lock in turn while it reads
-/// that heap, so it runs off the UI thread, and only when asked.
+/// Walks the working set and the address space, and the process heap's blocks.
+///
+/// Only the process heap is locked and walked: `HeapLock` is undefined on a heap made with
+/// `HEAP_NO_SERIALIZE`, and the other heaps are other libraries', whose flags cannot be asked.
+/// Each of those is found by its handle (its first segment's base) and counted by its pages
+/// alone, unlocked. While the process heap is locked every thread's next allocation waits, so
+/// this runs off the UI thread, and only when asked.
 pub fn resident() -> Resident {
     use std::collections::{BTreeMap, HashSet};
     use windows::Win32::System::Memory::{
-        GetProcessHeaps, HeapLock, HeapUnlock, HeapWalk, VirtualQuery, MEMORY_BASIC_INFORMATION,
-        MEM_COMMIT, MEM_IMAGE, MEM_MAPPED, MEM_PRIVATE, PAGE_GUARD, PROCESS_HEAP_ENTRY,
+        GetProcessHeap, GetProcessHeaps, HeapLock, HeapUnlock, HeapWalk, VirtualQuery,
+        MEMORY_BASIC_INFORMATION, MEM_COMMIT, MEM_IMAGE, MEM_MAPPED, MEM_PRIVATE, PAGE_GUARD,
+        PROCESS_HEAP_ENTRY,
     };
     use windows::Win32::System::ProcessStatus::QueryWorkingSet;
     use windows::Win32::System::Threading::GetCurrentProcess;
@@ -784,18 +796,28 @@ pub fn resident() -> Resident {
         (b - a) * PAGE
     };
 
-    // Each heap's allocations: its regions, and the separate allocation a large block gets.
+    // The process heap's allocations: its regions, and the separate allocation a large block
+    // gets. The other heaps: the allocation each handle lies in.
     let mut heap_bases: HashSet<usize> = HashSet::new();
-    let mut heaps = Vec::new();
     let mut handles = vec![windows::Win32::Foundation::HANDLE::default(); 64];
     // SAFETY: the slice is owned; the count says how many it filled.
     let n = unsafe { GetProcessHeaps(&mut handles) } as usize;
     handles.truncate(n.min(64));
-    // Nothing is allocated while a heap's lock is held: another thread holding the process
-    // heap's lock while it waits on that heap would never be answered. So the list of region
-    // starts has its room made first, and a walk that fills it stops listing.
+    // SAFETY: no arguments; the process's own heap, never closed.
+    let process_heap = unsafe { GetProcessHeap() }.unwrap_or_default();
+    let mut other_heaps = 0usize;
+    for heap in handles.iter().filter(|heap| **heap != process_heap) {
+        other_heaps += 1;
+        if let Some(info) = query(heap.0 as usize) {
+            heap_bases.insert(info.AllocationBase as usize);
+        }
+    }
+    let (mut walked, mut walked_heap) = (0usize, (0usize, 0usize));
+    // Nothing is allocated while the heap's lock is held: another thread holding it while it
+    // waits on this one would never be answered. So the list of region starts has its room
+    // made first, and a walk that fills it stops listing.
     let mut big: Vec<usize> = Vec::with_capacity(1 << 16);
-    for heap in handles {
+    for heap in [process_heap].into_iter().filter(|heap| !heap.is_invalid()) {
         let (mut committed, mut busy) = (0usize, 0usize);
         // SAFETY: a heap this process owns; the walk's entry is owned and zeroed to start, and
         // the lock is released on every path below.
@@ -823,7 +845,8 @@ pub fn resident() -> Resident {
             }
             let _ = HeapUnlock(heap);
         }
-        heaps.push((committed, busy));
+        walked += 1;
+        walked_heap = (committed, busy);
     }
     for at in big {
         if let Some(info) = query(at) {
@@ -860,7 +883,9 @@ pub fn resident() -> Resident {
     }
 
     let mut out = Resident {
-        heaps,
+        process_heap: walked_heap,
+        other_heaps,
+        walked,
         total: pages.len() * PAGE,
         ..Default::default()
     };
@@ -926,12 +951,13 @@ pub fn readout(registry: &Registry) -> Vec<String> {
         ),
         None => "rust heap not counted (the counting allocator is not installed)".to_string(),
     });
-    let heaps: Vec<String> = r
-        .heaps
-        .iter()
-        .map(|(committed, busy)| format!("{} committed, {} busy", mb(*committed), mb(*busy)))
-        .collect();
-    lines.push(format!("heaps {}: {}", r.heaps.len(), heaps.join("; ")));
+    lines.push(format!(
+        "process heap {} committed, {} busy; {} other heaps, not walked, their first segments \
+         counted as heap",
+        mb(r.process_heap.0),
+        mb(r.process_heap.1),
+        r.other_heaps
+    ));
     lines.push(format!(
         "private pages {}: heap {}, stacks {} ({}), modules {}, mapped {}, other {}",
         mb(r.total),
@@ -1302,7 +1328,27 @@ mod tests {
         );
         assert!(r.stack_count >= 1 && r.stacks > 0, "{r:?}");
         assert!(r.heap > 0, "no heap page was found: {r:?}");
-        assert!(!r.heaps.is_empty());
+        assert!(
+            r.process_heap.1 > 0,
+            "the process heap's busy blocks: {r:?}"
+        );
+    }
+
+    /// The readout locks and walks the process heap alone: a heap made with
+    /// `HEAP_NO_SERIALIZE`, which `HeapLock` is undefined on, is counted, never walked.
+    #[test]
+    fn the_readout_walks_only_the_process_heap() {
+        use windows::Win32::System::Memory::{HeapCreate, HeapDestroy, HEAP_NO_SERIALIZE};
+        // SAFETY: a heap of this case's own, destroyed below and used by nothing else.
+        let unserialized = unsafe { HeapCreate(HEAP_NO_SERIALIZE, 0, 0) }.expect("a heap");
+        let r = resident();
+        // SAFETY: the heap made above, destroyed once.
+        let _ = unsafe { HeapDestroy(unserialized) };
+        assert_eq!(r.walked, 1, "walked heaps: {r:?}");
+        assert!(
+            r.other_heaps >= 1,
+            "the case's own heap was not counted: {r:?}"
+        );
     }
 
     /// The process's own figures read something, so a budget over them cannot pass on zero.
