@@ -24,7 +24,7 @@ x11 = ["scap?/x11"]
 fn embed_resource() {
 =======
 
-    // Patched for Sill: the application embeds its own manifest (`sill.manifest`, which carries
+    // Patched for Flashrail: the application embeds its own manifest (`flashrail.manifest`, which carries
     // GPUI's DPI settings), and a second one from here fails the link with LNK1123.
     let _ = target_os;
 }

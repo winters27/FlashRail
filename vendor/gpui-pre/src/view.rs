@@ -1,4 +1,4 @@
-// Modified for Sill: H6. Pristine and patched hashes are in vendor/gpui.json.
+// Modified for Flashrail: H6. Pristine and patched hashes are in vendor/gpui.json.
 use crate::{
     AnyElement, AnyEntity, AnyWeakEntity, App, AvailableSpace, Bounds, ContentMask, Context,
     Element, ElementId, Entity, EntityId, GlobalElementId, InspectorElementId, IntoElement,
@@ -335,7 +335,7 @@ struct ViewElementCacheKey {
     content_mask: ContentMask<Pixels>,
     text_style: TextStyle,
     opacity: f32,
-    /// H6 (Modified for Sill): the paint scale the output was made under; replayed only under
+    /// H6 (Modified for Flashrail): the paint scale the output was made under; replayed only under
     /// the same one.
     paint_scale: Option<crate::window::PaintScale>,
 }

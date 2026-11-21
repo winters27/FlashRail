@@ -1,4 +1,4 @@
-// Modified for Sill: N1. Pristine and patched hashes are in vendor/notify.json.
+// Modified for Flashrail: N1. Pristine and patched hashes are in vendor/notify.json.
 #![allow(missing_docs)]
 //! Watcher implementation for Windows' directory management APIs
 //!

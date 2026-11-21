@@ -1,4 +1,4 @@
-// Modified for Sill: H4, H5. Pristine and patched hashes are in vendor/gpui.json.
+// Modified for Flashrail: H4, H5. Pristine and patched hashes are in vendor/gpui.json.
 use std::{
     borrow::Cow,
     ffi::{c_uint, c_void},
@@ -37,7 +37,7 @@ struct FontInfo {
     letter_spacing_milli_em: i32,
 }
 
-/// H5 (Modified for Sill): the feature tag that carries CSS `letter-spacing` to DirectWrite's
+/// H5 (Modified for Flashrail): the feature tag that carries CSS `letter-spacing` to DirectWrite's
 /// character spacing. All capitals, so no registered OpenType feature can collide with it, and
 /// it never reaches the shaper (`apply_font_features` skips it).
 pub const LETTER_SPACING_TAG: &str = "SLSP";
@@ -1656,7 +1656,7 @@ fn get_font_names_from_collection(
     }
 }
 
-/// H4 (Modified for Sill): the names, stretch and style of a font file's first face, read from
+/// H4 (Modified for Flashrail): the names, stretch and style of a font file's first face, read from
 /// a font set holding only that file.
 unsafe fn first_face_property(
     set: &IDWriteFontSet,

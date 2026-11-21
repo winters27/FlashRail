@@ -1,4 +1,4 @@
-// Modified for Sill: H8. Pristine and patched hashes are in vendor/gpui.json.
+// Modified for Flashrail: H8. Pristine and patched hashes are in vendor/gpui.json.
 use scheduler::Instant;
 use std::{
     any::{TypeId, type_name},

@@ -1,4 +1,4 @@
-// Modified for Sill: H2, H9, H10. Pristine and patched hashes are in vendor/gpui.json.
+// Modified for Flashrail: H2, H9, H10. Pristine and patched hashes are in vendor/gpui.json.
 #![cfg(target_os = "windows")]
 
 mod clipboard;

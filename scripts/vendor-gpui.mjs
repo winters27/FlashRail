@@ -181,7 +181,7 @@ function readHunks(set) {
 
 function header(file, ids, set) {
   const comment = file.endsWith('.toml') ? '#' : '//';
-  return `${comment} Modified for Sill: ${ids.join(', ')}. Pristine and patched hashes are in vendor/${set.record}.\n`;
+  return `${comment} Modified for Flashrail: ${ids.join(', ')}. Pristine and patched hashes are in vendor/${set.record}.\n`;
 }
 
 // Applies the hunks of one crate to its pristine files. Returns the patched texts by file,
@@ -214,7 +214,7 @@ function undoHunks(crate, file, patched, hunks, set) {
   const mine = hunks.filter((h) => h.crate === crate && h.file === file && h.kind === 'replace');
   const ids = [...new Set(mine.map((h) => h.id))];
   const first = header(file, ids, set);
-  if (!patched.startsWith(first)) fail(`${crate}/${file} does not start with its "Modified for Sill" line`);
+  if (!patched.startsWith(first)) fail(`${crate}/${file} does not start with its "Modified for Flashrail" line`);
   let text = patched.slice(first.length);
   for (const hunk of [...mine].reverse()) {
     const found = occurrences(text, hunk.new);

@@ -58,7 +58,7 @@
         },
         "src/windows.rs": {
           "pristine": "cf53732c805266977136622371a1273eaa0bf3148f734893f393fe752c37b168",
-          "patched": "62babc7a7efbe8f1de35027884acc7539bf6485468972c1d05acf081d31cdeb4"
+          "patched": "186c1f38ec179220623e6280abb4356afe0ba4dd4dbfe4b80671ccfc035772d2"
         }
       }
     }

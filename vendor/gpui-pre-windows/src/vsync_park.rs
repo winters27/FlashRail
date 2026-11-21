@@ -1,6 +1,6 @@
-// Modified for Sill (H2): new file. The `VSyncProvider` park decision, the messages that ask for
-// a frame, and the always-compiled wake counters. Standard library only, so Sill's test
-// `crates/sill-native/tests/vsync_park.rs` includes this file by `#[path]` and runs it without
+// Modified for Flashrail (H2): new file. The `VSyncProvider` park decision, the messages that
+// ask for a frame, and the always-compiled wake counters. Standard library only, so Flashrail's
+// test `crates/flashrail-native/tests/vsync_park.rs` includes this file by `#[path]` and runs it without
 // GPUI. Pristine and patched hashes are in vendor/gpui.json.
 #![allow(dead_code)]
 
@@ -12,7 +12,7 @@ use std::time::Duration;
 /// interval (9 ms key to frame instead of 3.6 ms when measured).
 pub(crate) const IMMEDIATE_AFTER_REST: Duration = Duration::from_millis(25);
 
-/// Win32 message and flag numbers, written out so this file needs no `windows` crate. Sill's
+/// Win32 message and flag numbers, written out so this file needs no `windows` crate. Flashrail's
 /// test compares each one with the `windows` crate's constant.
 pub(crate) mod msg {
     pub const WM_SIZE: u32 = 0x0005;
@@ -115,7 +115,7 @@ pub(crate) fn note(event: Event) {
     EVENT_COUNTS[event as usize].fetch_add(1, Ordering::Relaxed);
 }
 
-/// Every counter by name, requests first, in a fixed order. Sill's idle-cost check takes two
+/// Every counter by name, requests first, in a fixed order. Flashrail's idle-cost check takes two
 /// readings and compares them; nothing here resets.
 pub fn wake_counts() -> Vec<(&'static str, u64)> {
     let requests = CAUSE_NAMES

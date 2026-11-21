@@ -11,7 +11,7 @@
     letter_spacing_milli_em: i32,
 }
 
-/// H5 (Modified for Sill): the feature tag that carries CSS `letter-spacing` to DirectWrite's
+/// H5 (Modified for Flashrail): the feature tag that carries CSS `letter-spacing` to DirectWrite's
 /// character spacing. All capitals, so no registered OpenType feature can collide with it, and
 /// it never reaches the shaper (`apply_font_features` skips it).
 pub const LETTER_SPACING_TAG: &str = "SLSP";

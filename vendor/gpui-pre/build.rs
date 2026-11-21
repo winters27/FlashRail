@@ -1,4 +1,4 @@
-// Modified for Sill: H1. Pristine and patched hashes are in vendor/gpui.json.
+// Modified for Flashrail: H1. Pristine and patched hashes are in vendor/gpui.json.
 #![allow(clippy::disallowed_methods, reason = "build scripts are exempt")]
 
 fn main() {
@@ -29,7 +29,7 @@ fn main() {
         println!("cargo::rustc-cfg=gpui_hot_reload");
     }
 
-    // Patched for Sill: the application embeds its own manifest (`sill.manifest`, which carries
+    // Patched for Flashrail: the application embeds its own manifest (`flashrail.manifest`, which carries
     // GPUI's DPI settings), and a second one from here fails the link with LNK1123.
     let _ = target_os;
 }

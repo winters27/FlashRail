@@ -1,4 +1,4 @@
-// Modified for Sill: H6, H8. Pristine and patched hashes are in vendor/gpui.json.
+// Modified for Flashrail: H6, H8. Pristine and patched hashes are in vendor/gpui.json.
 #[cfg(feature = "profiler")]
 use crate::DebugFrameOverlayMode;
 #[cfg(any(feature = "inspector", debug_assertions))]
@@ -1217,7 +1217,7 @@ enum InputModality {
     Touch,
 }
 
-/// H6 (Modified for Sill): the transform `Window::with_paint_scale` applies to painted
+/// H6 (Modified for Flashrail): the transform `Window::with_paint_scale` applies to painted
 /// primitives, in device pixels: a point `p` paints at `p * scale + offset`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct PaintScale {
@@ -4579,7 +4579,7 @@ impl Window {
         result
     }
 
-    /// H6 (Modified for Sill): paints everything `f` paints scaled by `scale` about `origin`, in
+    /// H6 (Modified for Flashrail): paints everything `f` paints scaled by `scale` about `origin`, in
     /// window coordinates: bounds, corner radii, border widths, shadow blur and the content
     /// mask. Glyph, SVG and image sprites keep their atlas tiles rasterised at scale 1 and only
     /// their bounds scale, as Chromium scales a composited layer during a transform animation,

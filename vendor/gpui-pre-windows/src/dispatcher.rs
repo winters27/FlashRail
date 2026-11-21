@@ -1,4 +1,4 @@
-// Modified for Sill: H2. Pristine and patched hashes are in vendor/gpui.json.
+// Modified for Flashrail: H2. Pristine and patched hashes are in vendor/gpui.json.
 use std::{
     ffi::c_void,
     ptr::NonNull,

@@ -34,7 +34,7 @@
 fn font_face_to_font(font_face: &IDWriteFontFace3, locale: &HSTRING) -> Option<Font> {
 =======
 
-/// H4 (Modified for Sill): the names, stretch and style of a font file's first face, read from
+/// H4 (Modified for Flashrail): the names, stretch and style of a font file's first face, read from
 /// a font set holding only that file.
 unsafe fn first_face_property(
     set: &IDWriteFontSet,

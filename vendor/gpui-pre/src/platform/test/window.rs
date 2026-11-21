@@ -1,4 +1,4 @@
-// Modified for Sill: H11. Pristine and patched hashes are in vendor/gpui.json.
+// Modified for Flashrail: H11. Pristine and patched hashes are in vendor/gpui.json.
 use crate::{
     AnyWindowHandle, Bounds, DevicePixels, DispatchEventResult, DisplayId, GpuSpecs, HeadlessAtlas,
     Pixels, PlatformAtlas, PlatformDisplay, PlatformHeadlessRenderer, PlatformInput,
