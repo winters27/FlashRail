@@ -235,7 +235,16 @@ def outputs():
 def main():
     check = "--check" in sys.argv
     stale = []
-    for relative, data in outputs().items():
+    written = outputs()
+    if check:
+        # A size dropped from the lists leaves its picture behind, out of step with the icons.
+        pictures = ROOT / "crates/flashrail-native/res/brand/png"
+        for path in sorted(pictures.glob("*")):
+            relative = path.relative_to(ROOT).as_posix()
+            if relative not in written:
+                print(f"make-brand: {relative} is not one this script writes", file=sys.stderr)
+                stale.append(relative)
+    for relative, data in written.items():
         path = ROOT / relative
         if check:
             if not path.exists() or path.read_bytes() != data:
@@ -247,7 +256,8 @@ def main():
             print(f"wrote {relative} ({len(data)} bytes)")
     if stale:
         for one in stale:
-            print(f"make-brand: {one} is not what the vector makes", file=sys.stderr)
+            if one in written:
+                print(f"make-brand: {one} is not what the vector makes", file=sys.stderr)
         sys.exit(1)
     if check:
         print("make-brand: every file is what the vector makes")
