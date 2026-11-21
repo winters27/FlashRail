@@ -284,11 +284,12 @@ pub fn enter(row: &Row) -> Enter {
 }
 
 /// The text after a row's title, where it came from: an extension's command names the
-/// extension, a setting where it lives, a control or a player whose it is, each with its own
-/// subtitle when that says something more; an emoji and an application say nothing; anything
-/// else says its subtitle.
+/// extension, a setting where it lives (unless that is the heading it is filed under already), a
+/// control or a player whose it is, each with its own subtitle when that says something more;
+/// an emoji and an application say nothing; anything else says its subtitle.
 pub fn source(mode: &str, extension_title: &str, subtitle: &str) -> String {
     match mode {
+        "setting" if heading_of(mode) == Some(extension_title) => subtitle.to_string(),
         "view" | "no-view" | "setting" | "control" | "media" => joined(extension_title, subtitle),
         "emoji" | "app" => String::new(),
         _ => subtitle.to_string(),
@@ -546,10 +547,12 @@ mod tests {
             ""
         );
         assert_eq!(source("emoji", "Emoji", "\u{1f525}"), "");
-        // Where a setting lives moved here from the kind column, which says "Setting".
+        // Where a setting lives moved here from the kind column, which says "Setting", unless
+        // the heading it is filed under says it already.
+        assert_eq!(source("setting", "Windows Settings", "Display"), "Display");
         assert_eq!(
-            source("setting", "Windows Settings", "Display"),
-            "Windows Settings \u{b7} Display"
+            source("setting", "Control Panel", "Mouse"),
+            "Control Panel \u{b7} Mouse"
         );
     }
 

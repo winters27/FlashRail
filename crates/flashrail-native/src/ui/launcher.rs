@@ -159,9 +159,9 @@ pub const EMPTY_MARK_OPACITY: f32 = 0.25;
 /// The light theme's, stronger: dark ink at a quarter on a light face reads at about 1.7:1,
 /// where the dark themes' mark reads at about 2.3:1.
 pub const EMPTY_MARK_OPACITY_LIGHT: f32 = 0.37;
-/// Taken from the gap under the mark: its 32 px box holds the mark's plate, and the space left
-/// inside it makes the mark sit as far from the headline as the headline from the hint.
-pub const EMPTY_MARK_TUCK: f32 = 5.0;
+/// Added to the gap under the mark, so the mark's ink sits as far above the headline's caps as
+/// the headline's baseline sits above the hint's (19 px clear each at 100 %).
+pub const EMPTY_MARK_ROOM: f32 = 1.0;
 
 /// How faint the empty list's mark is drawn on a theme that is light or not.
 pub fn empty_mark_opacity(light: bool) -> f32 {
@@ -4109,7 +4109,7 @@ impl LauncherView {
                                     img(empty_mark)
                                         .debug_selector(|| "empty-mark".to_string())
                                         .size(px(EMPTY_MARK))
-                                        .mb(px(-EMPTY_MARK_TUCK))
+                                        .mb(px(EMPTY_MARK_ROOM))
                                         .opacity(empty_mark_opacity(colours.light)),
                                 )
                                 .child(
