@@ -44,26 +44,36 @@ fn hashed_tree(root: &Path, folders: usize, each: usize) {
 }
 
 /// The file index holds a folder's path once, so each entry costs its name, its slot and its
-/// letters: under 90 bytes each on the phone backup's shape, where whole paths took about 160.
-/// And the registry's count of it is the allocator's, within a tenth.
+/// letters: under 90 bytes each on the phone backup's shape, by the allocator's count and by the
+/// index's own, where whole paths took about 168. And the registry's count of it is the
+/// allocator's within 2 %, beside what a walk of an empty folder leaves held, measured first.
 #[test]
 fn the_file_index_costs_its_names_not_its_paths() {
     let _one = one_at_a_time();
+    // What a walk itself leaves behind, whatever it found: the slack the comparison allows.
+    let empty = tempfile::tempdir().expect("a temp folder");
+    let before = live();
+    let nothing = Catalog::build(&[empty.path().to_path_buf()], &Stop::default());
+    let residue = live().saturating_sub(before).saturating_sub(nothing.bytes());
+    drop(nothing);
+
     let dir = tempfile::tempdir().expect("a temp folder");
-    hashed_tree(dir.path(), 32, 200);
+    hashed_tree(dir.path(), 64, 1000);
 
     let before = live();
     let index = Catalog::build(&[dir.path().to_path_buf()], &Stop::default());
     let grew = live().saturating_sub(before);
     let entries = index.len();
-    assert!(entries >= 32 * 200, "{entries} entries");
+    assert!(entries >= 64 * 1000, "{entries} entries");
+    let said = index.bytes();
+    assert!(residue * 20 < said, "the walk's own residue {residue} is not small beside {said}");
 
-    let per = index.bytes() / entries;
-    assert!(per <= 90, "{per} bytes an entry ({} for {entries})", index.bytes());
+    assert!(said / entries <= 90, "{} bytes an entry by the index ({said} for {entries})", said / entries);
+    assert!(grew / entries <= 90, "{} bytes an entry by the allocator ({grew} for {entries})", grew / entries);
     assert!(
-        grew * 10 >= index.bytes() * 9 && grew * 10 <= index.bytes() * 11 + 640 * 1024,
-        "the index says it holds {} bytes; the allocator saw {grew} more held after the build",
-        index.bytes()
+        grew + said / 50 >= said && grew <= said + said / 50 + residue,
+        "the index says it holds {said} bytes; the allocator saw {grew} more held after the build \
+         (a walk of nothing leaves {residue})"
     );
 }
 
@@ -86,6 +96,23 @@ fn reading_the_saved_index_holds_it_once() {
     assert!(
         peak <= held + held / 4 + 64 * 1024,
         "reading the index peaked {peak} bytes above where it began, for an index of {held}"
+    );
+}
+
+/// A block grown by `realloc` counts at the peak once, at its new size, not beside its old one.
+#[test]
+fn a_grown_block_counts_once_at_the_peak() {
+    let _one = one_at_a_time();
+    const MB4: usize = 4 << 20;
+    let mut block: Vec<u8> = Vec::with_capacity(MB4);
+    let before = live();
+    resources::reset_peak();
+    block.reserve_exact(2 * MB4);
+    let peak = resources::peak().saturating_sub(before);
+    assert!(block.capacity() >= 2 * MB4);
+    assert!(
+        peak <= MB4 + MB4 / 8,
+        "growing 4 MB to 8 MB moved the peak {peak} bytes past where it began"
     );
 }
 

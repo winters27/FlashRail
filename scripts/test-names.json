@@ -6331,6 +6331,7 @@
     "flashrail-core/test/memory": {
       "ignored": [],
       "run": [
+        "a_grown_block_counts_once_at_the_peak",
         "a_rest_schedules_nothing_after_its_last_trim",
         "a_trim_comes_off_the_registrys_count",
         "reading_the_saved_index_holds_it_once",

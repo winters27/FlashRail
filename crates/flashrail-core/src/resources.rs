@@ -574,7 +574,8 @@ static MADE: AtomicUsize = AtomicUsize::new(0);
 static PEAK: AtomicUsize = AtomicUsize::new(0);
 
 /// The system allocator, counting what is live. The app and the memory tests install it with
-/// `#[global_allocator]`; it costs two relaxed atomic adds per allocation.
+/// `#[global_allocator]`. Each allocation costs three relaxed read-modify-writes and a load on
+/// four statics every thread shares, and a `fetch_max` when it sets a new peak.
 pub struct Counting;
 
 // SAFETY: every call is passed to `System` unchanged; the counters only observe it.
@@ -610,8 +611,15 @@ unsafe impl GlobalAlloc for Counting {
         // SAFETY: the caller's contract, passed on.
         let p = unsafe { System.realloc(ptr, layout, new_size) };
         if !p.is_null() {
-            grew(new_size);
-            LIVE.fetch_sub(layout.size(), Ordering::Relaxed);
+            // Only the difference: the old block is gone once this returns, so the peak never
+            // counts both.
+            let old = layout.size();
+            if new_size >= old {
+                grew(new_size - old);
+            } else {
+                LIVE.fetch_sub(old - new_size, Ordering::Relaxed);
+                MADE.fetch_add(1, Ordering::Relaxed);
+            }
         }
         p
     }
