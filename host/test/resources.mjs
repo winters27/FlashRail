@@ -33,7 +33,7 @@ function assert(cond, msg) {
 
 const child = spawn(process.execPath, [resolve(root, "dist/host.js")], {
   stdio: ["pipe", "pipe", "pipe"],
-  env: { ...process.env, SILL_WORKER_HEAP_MB: String(CAP_MB) },
+  env: { ...process.env, FLASHRAIL_WORKER_HEAP_MB: String(CAP_MB) },
 });
 
 let saidOnStderr = "";

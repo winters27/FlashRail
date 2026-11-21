@@ -1,0 +1,1063 @@
+//! Showing and hiding the launcher, and giving focus back when it goes away.
+//!
+//! A launcher is judged on this more than on anything else it does. It has to
+//! appear instantly, take the keyboard, and on dismissal leave the focus
+//! exactly where it was, so using it never costs the user their place.
+//!
+//! The brain's half is here: what a summon asks the presenter for, what has
+//! to happen however the launcher goes away, and whether clicking away
+//! dismisses it. Drawing, hiding and handing the focus back are the
+//! presenter's, reached only through [`crate::presenter::Shell`].
+
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Mutex;
+use std::time::Instant;
+
+use crate::core::Core;
+use crate::preferences::Backdrop;
+use crate::presenter::{Dismiss, Summon};
+
+#[cfg(windows)]
+use windows::Win32::{
+    Foundation::HWND,
+    // AttachThreadInput lives under System::Threading in the windows crate,
+    // not under UI::Input where the Win32 docs group it.
+    System::Threading::{AttachThreadInput, GetCurrentProcessId, GetCurrentThreadId},
+    UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId, SetForegroundWindow},
+};
+
+/// The window that had focus before we took it.
+///
+/// Stored as a raw handle rather than anything richer because it is only ever
+/// handed straight back to Win32, and the window may well be gone by then,
+/// which `SetForegroundWindow` reports rather than crashing on.
+#[cfg(windows)]
+static PREVIOUS_FOREGROUND: Mutex<Option<isize>> = Mutex::new(None);
+
+#[cfg(not(windows))]
+static PREVIOUS_FOREGROUND: Mutex<Option<isize>> = Mutex::new(None);
+
+/// Puts real desktop blur behind the launcher.
+///
+/// This has to be the OS compositor. Nothing inside the page can blur what is
+/// behind the window, because the page cannot see it: `backdrop-filter` only
+/// reaches other page content, and WebGPU glass libraries only composite their
+/// own scene. Acrylic asks Windows to sample the desktop itself.
+///
+/// Acrylic rather than Mica: Mica tints from the wallpaper and is meant for
+/// long-lived app windows, while acrylic blurs whatever is actually behind it,
+/// which is the point for something that appears over your work.
+///
+/// Failure is not fatal. On a machine or build without it, the window simply
+/// renders on its solid background.
+///
+/// `hwnd` is the window's handle, a window of this process.
+pub fn apply_backdrop(
+    hwnd: isize,
+    backdrop: Backdrop,
+    tint_alpha: u8,
+    theme: crate::preferences::Theme,
+) {
+    #[cfg(windows)]
+    {
+        // Rounding comes first. The backdrop sheet and the drop shadow are
+        // drawn by DWM on the window, and a window is a rectangle: without
+        // this they render square corners behind the page's rounded card,
+        // which reads as a hazy box sticking out past the radius.
+        round_corners(hwnd);
+
+        let window = Handle(hwnd);
+
+        // Clear whatever was applied before, so switching modes at runtime
+        // does not stack two materials on one window.
+        let _ = window_vibrancy::clear_acrylic(window);
+        let _ = window_vibrancy::clear_blur(window);
+
+        // The canvas colour belongs to the theme, and the sheet is the only
+        // part of it the page cannot paint. See `Theme::tint`.
+        let (r, g, b) = theme.tint();
+        // Both halves come from the theme. The alpha is not the preference
+        // straight through: a pale tint hides the blur at an opacity a dark
+        // one still shows it at. See `Theme::tint_alpha`.
+        let alpha = theme.tint_alpha(tint_alpha);
+        let tint = (r, g, b, alpha);
+
+        let result = match backdrop {
+            Backdrop::Acrylic => window_vibrancy::apply_acrylic(window, Some(tint)),
+            Backdrop::Blur => window_vibrancy::apply_blur(window, Some(tint)),
+            Backdrop::None => {
+                println!("[flashrail] no backdrop: the page paints its own surface");
+                return;
+            }
+        };
+
+        match result {
+            Ok(()) => println!("[flashrail] {backdrop:?} backdrop applied, tint alpha {alpha}"),
+            Err(err) => crate::say!("no {backdrop:?} backdrop: {err}"),
+        }
+    }
+
+    #[cfg(not(windows))]
+    let _ = (hwnd, backdrop, tint_alpha, theme);
+}
+
+/// A window's handle in the shape `window-vibrancy` asks for.
+///
+/// Its functions take anything that can lend a window handle, and a bare
+/// `HWND` is the one thing every presenter can hand over.
+#[derive(Clone, Copy, Debug)]
+pub struct Handle(pub isize);
+
+impl raw_window_handle::HasWindowHandle for Handle {
+    fn window_handle(
+        &self,
+    ) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError> {
+        let hwnd = std::num::NonZeroIsize::new(self.0)
+            .ok_or(raw_window_handle::HandleError::Unavailable)?;
+        let raw = raw_window_handle::RawWindowHandle::Win32(
+            raw_window_handle::Win32WindowHandle::new(hwnd),
+        );
+
+        // SAFETY: the handle names a window of this process that outlives the
+        // one call it is lent to.
+        Ok(unsafe { raw_window_handle::WindowHandle::borrow_raw(raw) })
+    }
+}
+
+/// Asks DWM to clip the window to rounded corners.
+///
+/// Everything the OS draws for a window (the backdrop sheet, the shadow) is
+/// clipped to this shape, so it is what makes those agree with the page's own
+/// border radius instead of squaring off behind it.
+///
+/// `DWMWCP_ROUND` is the system radius, which the page matches rather than
+/// picking its own. Two different radii is the very mismatch being fixed.
+#[cfg(windows)]
+fn round_corners(hwnd: isize) {
+    use windows::Win32::Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE,
+        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+    };
+
+    let hwnd = HWND(hwnd as *mut core::ffi::c_void);
+    let preference = DWMWCP_ROUND;
+
+    /*
+     * The frame line Windows draws, off.
+     *
+     * A window with no decorations still gets a one-pixel border from DWM in
+     * the system's frame colour, a flat grey that follows the rounded corner
+     * around a pane that is otherwise dark glass. Stacked on the page's own
+     * edge it was two lines of two colours at the same place, and the
+     * launcher read as boxed. The page draws the edge (`--bevel-window`), a
+     * hairline in the theme's own ink, and Windows draws none.
+     */
+    let none = DWMWA_COLOR_NONE;
+    // SAFETY: the same contract as the corner preference below.
+    let _ = unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR,
+            &none as *const _ as *const core::ffi::c_void,
+            std::mem::size_of_val(&none) as u32,
+        )
+    };
+
+    // SAFETY: the attribute id and the size match the DWM contract, and the
+    // value outlives the call. Older Windows returns an error rather than
+    // faulting, which is why the result is only logged.
+    let result = unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            &preference as *const _ as *const core::ffi::c_void,
+            std::mem::size_of_val(&preference) as u32,
+        )
+    };
+
+    match result {
+        Ok(()) => println!("[flashrail] window corners rounded by DWM"),
+        Err(err) => crate::say!("could not round window corners: {err}"),
+    }
+}
+
+/// Whether a window is worth handing focus back to on dismissal.
+///
+/// One of Flashrail's own never is. Windows that spend their lives hidden still hold
+/// the foreground if they are ever given it, and handing focus to a window
+/// nobody can see is a dead end: the application the user actually came from
+/// never gets it back, and their next keystroke goes nowhere.
+///
+/// That is not hypothetical. The tray menu is created hidden, and until its
+/// config said otherwise it took the foreground at startup and kept it. So
+/// every dismissal handed focus to an invisible window, and the launcher had to
+/// be clicked before it would take a keystroke or a scroll.
+///
+/// The config change stops that one window. This stops all of them, including
+/// whichever hidden window gets added next.
+#[cfg(windows)]
+fn worth_returning_to(window_pid: u32, our_pid: u32) -> bool {
+    window_pid != 0 && window_pid != our_pid
+}
+
+/// Records whatever currently has focus, so it can be restored on dismissal.
+/// The window that had focus before the launcher took it.
+///
+/// Read by placement, which needs the screen that window was on. Only ever
+/// handed straight back to Win32, so a handle that has since closed is the
+/// caller's problem to survive rather than something to check here.
+#[cfg(windows)]
+pub(crate) fn previous_foreground() -> Option<isize> {
+    *PREVIOUS_FOREGROUND
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
+pub fn remember_foreground() {
+    #[cfg(windows)]
+    {
+        // SAFETY: GetForegroundWindow takes nothing and returns a handle or
+        // null. Nothing is dereferenced.
+        let hwnd = unsafe { GetForegroundWindow() };
+
+        let worth_keeping = if hwnd.0.is_null() {
+            None
+        } else {
+            let mut pid = 0u32;
+            // SAFETY: the handle came from GetForegroundWindow, and `pid` is a
+            // local the call only writes into.
+            unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+            // SAFETY: takes nothing, returns this process's id.
+            let ours = unsafe { GetCurrentProcessId() };
+
+            worth_returning_to(pid, ours).then_some(hwnd.0 as isize)
+        };
+
+        let mut slot = PREVIOUS_FOREGROUND
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *slot = worth_keeping;
+    }
+}
+
+/// Drops the remembered window, so dismissal leaves focus where it is.
+///
+/// **Required after anything that deliberately focuses another window.**
+/// Dismissal restores whatever was in front before the launcher appeared, so
+/// without this, switching to a window works and is then immediately undone by
+/// the launcher getting out of the way. Measured: the switcher restored a
+/// minimized window, focused it, and control landed back on the window the
+/// user had summoned Flashrail from.
+///
+/// Launching an application usually survives this by accident, because the new
+/// process takes the foreground after the restore has already run. Focusing a
+/// window that already exists loses that race every time.
+pub fn forget_foreground() {
+    #[cfg(windows)]
+    {
+        let mut slot = PREVIOUS_FOREGROUND
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *slot = None;
+    }
+}
+
+/// Hands focus back to whatever had it before the launcher appeared.
+pub fn restore_foreground() {
+    #[cfg(windows)]
+    {
+        let previous = PREVIOUS_FOREGROUND
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+
+        if let Some(raw) = previous {
+            let hwnd = HWND(raw as *mut core::ffi::c_void);
+            // SAFETY: the handle came from GetForegroundWindow. If the window
+            // has since closed, SetForegroundWindow returns false rather than
+            // faulting, which is why the result is ignored.
+            unsafe {
+                let _ = SetForegroundWindow(hwnd);
+            }
+        }
+    }
+}
+
+/// Brings a window to the front, working around Windows' focus-stealing rules.
+///
+/// `SetForegroundWindow` is refused for a process that does not own the
+/// current foreground window. Attaching to that window's input queue for the
+/// duration of the call makes Windows treat the change as user-driven, which
+/// is the standard approach and what every launcher on this platform does.
+///
+/// Says whether the window really ended up in front. It used to throw that
+/// answer away, and a launcher that is up but has not got the keyboard looks
+/// exactly like a launcher that is broken: the user types and the characters go
+/// to whatever they were doing before.
+#[cfg(windows)]
+pub fn force_foreground(hwnd: HWND) -> bool {
+    // SAFETY: all handles and thread ids come from Win32 itself, and the
+    // attach is unwound before returning in every path.
+    unsafe {
+        let foreground = GetForegroundWindow();
+        let foreground_thread = GetWindowThreadProcessId(foreground, None);
+        let this_thread = GetCurrentThreadId();
+
+        let taken = if foreground_thread != 0 && foreground_thread != this_thread {
+            let _ = AttachThreadInput(foreground_thread, this_thread, true);
+            let taken = SetForegroundWindow(hwnd).as_bool();
+            let _ = AttachThreadInput(foreground_thread, this_thread, false);
+            taken
+        } else {
+            SetForegroundWindow(hwnd).as_bool()
+        };
+
+        // Asked again rather than trusted, because the call returns false in
+        // cases where the change went through anyway. Reporting a problem the
+        // user does not have is worse than reporting nothing.
+        taken || GetForegroundWindow() == hwnd
+    }
+}
+
+/// Why the launcher is on screen without the keyboard.
+///
+/// Only reasons Flashrail can name. There is no `Unknown`, deliberately: a trouble
+/// the reader cannot act on teaches them the surface is noise, and a failed
+/// `SetForegroundWindow` on its own is not evidence of anything they could do
+/// something about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Blocked {
+    /// The window in front belongs to a program running with more privilege
+    /// than Flashrail, and Windows will not let a lower one take the keyboard from
+    /// it. This is also why the summon key itself does nothing while such a
+    /// window has focus.
+    Elevated,
+    /// Something is running full screen or presenting, so it owns the display
+    /// and the launcher is behind it.
+    FullScreen,
+}
+
+/// What to tell the user about a summon that did not get the keyboard.
+///
+/// Its own function so the rule can be read and tested without a screen, a
+/// keyboard or an administrator. The order matters: an elevated window in front
+/// is the case the user can do something about, and a full-screen game running
+/// as administrator is both.
+///
+/// **The two readings are asked for rather than handed over.** Each is a call
+/// into Windows, and this runs between a key being pressed and the launcher
+/// being on screen, which is the one path in this application that may not
+/// spend anything it does not have to. On the summon that worked, which is
+/// every summon, neither is asked.
+pub fn blocked_by(
+    took_focus: bool,
+    elevated: impl FnOnce() -> bool,
+    full_screen: impl FnOnce() -> bool,
+) -> Option<Blocked> {
+    if took_focus {
+        return None;
+    }
+
+    if elevated() {
+        return Some(Blocked::Elevated);
+    }
+
+    if full_screen() {
+        return Some(Blocked::FullScreen);
+    }
+
+    None
+}
+
+/// The one focus trouble, named once so the report and the withdrawal cannot
+/// disagree about which failure they mean.
+const FOREGROUND_TROUBLE: &str = "summon-foreground";
+
+/// The same failure met while taking a picture rather than while summoning.
+///
+/// Its own name, because a screenshot key that could not take the keyboard must
+/// not have its report withdrawn by the next summon that could. They are two
+/// keys and they fail independently.
+const CAPTURE_FOREGROUND_TROUBLE: &str = "capture-foreground";
+
+/// Says out loud that the launcher is up but has not got the keyboard.
+#[cfg(windows)]
+fn report_focus(core: &'static Core, took_focus: bool) {
+    match focus_message(took_focus, "the launcher") {
+        Some(message) => crate::status::report(core, FOREGROUND_TROUBLE, message, None),
+        None => crate::status::resolved(core, FOREGROUND_TROUBLE),
+    }
+}
+
+#[cfg(not(windows))]
+fn report_focus(_core: &'static Core, _took_focus: bool) {}
+
+/// The same, for the window a screenshot key puts up.
+///
+/// The screenshot key is blocked by exactly the rule the summon key is, and
+/// until now it was the one of the two that failed without a word.
+#[cfg(windows)]
+pub(crate) fn report_capture_focus(core: &'static Core, took_focus: bool) {
+    match focus_message(took_focus, "the capture overlay") {
+        Some(message) => crate::status::report(core, CAPTURE_FOREGROUND_TROUBLE, message, None),
+        None => crate::status::resolved(core, CAPTURE_FOREGROUND_TROUBLE),
+    }
+}
+
+/// What to say about a window that is up without the keyboard, if anything.
+///
+/// The message and not the reporting, so each caller hands `status::report` its
+/// own named constant. A trouble id that arrives as a parameter cannot be
+/// checked against the place that withdraws it, and `verify:source` refuses one.
+///
+/// `what` names the window in the reader's terms rather than Flashrail's: the window
+/// label is an implementation detail and "capture" is not a noun anybody typed.
+#[cfg(windows)]
+fn focus_message(took_focus: bool, what: &str) -> Option<String> {
+    // Cheap, and it is the whole happy path: nothing was wrong, so nothing is
+    // said, and anything said last time stops being said.
+    let Some(blocked) = blocked_by(took_focus, foreground_is_elevated, presenting) else {
+        // A refusal with no cause to name still belongs in the log, which is
+        // the only place with a timestamp and an ordering and is what a bug
+        // report needs. It does not belong on the surface, which is for things
+        // the reader can act on.
+        if !took_focus {
+            crate::say!("{what} did not get the foreground, and nothing says why");
+        }
+
+        return None;
+    };
+
+    Some(match blocked {
+        Blocked::Elevated => "The window in front is running as administrator, so Windows will \
+                              not let Flashrail take the keyboard from it. Flashrail has to be started as \
+                              administrator too to work over that program."
+            .to_string(),
+        Blocked::FullScreen => {
+            format!("A program is running full screen, so {what} opened behind it and did not get the keyboard.")
+        }
+    })
+}
+
+/// Whether the window in front belongs to a process this one may not touch.
+///
+/// Asked by trying to open it for the least a process can be opened for. A
+/// refusal is what a higher integrity level looks like from below, and it is
+/// the same refusal that stops the summon key reaching Flashrail at all while such a
+/// window has focus.
+#[cfg(windows)]
+fn foreground_is_elevated() -> bool {
+    use windows::Win32::Foundation::{CloseHandle, E_ACCESSDENIED};
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+
+    // SAFETY: the window handle comes from Windows and the process id is a
+    // local the call only writes into.
+    unsafe {
+        let foreground = GetForegroundWindow();
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(foreground, Some(&mut pid));
+
+        if pid == 0 || pid == GetCurrentProcessId() {
+            return false;
+        }
+
+        match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+            Ok(handle) => {
+                let _ = CloseHandle(handle);
+                false
+            }
+            // Only a refusal. A process that has since exited fails differently
+            // and is not something to tell anybody about.
+            Err(err) => err.code() == E_ACCESSDENIED,
+        }
+    }
+}
+
+/// Whether something owns the display.
+///
+/// The shell's own answer, which is what decides whether Windows itself will
+/// show a notification, so it already covers exclusive full-screen Direct3D,
+/// a full-screen store app and presentation mode.
+#[cfg(windows)]
+fn presenting() -> bool {
+    use windows::Win32::UI::Shell::{
+        SHQueryUserNotificationState, QUNS_BUSY, QUNS_PRESENTATION_MODE,
+        QUNS_RUNNING_D3D_FULL_SCREEN,
+    };
+
+    // SAFETY: takes nothing and returns a value.
+    let state = unsafe { SHQueryUserNotificationState() };
+
+    let Ok(state) = state else {
+        return false;
+    };
+
+    state == QUNS_BUSY || state == QUNS_RUNNING_D3D_FULL_SCREEN || state == QUNS_PRESENTATION_MODE
+}
+
+/// The launcher's comings and goings, as the brain keeps them.
+///
+/// Two counts, because they answer two different questions. The dismissal
+/// count says whether a loss of focus is still news: every dismissal advances
+/// it before anything that could take the focus away, so a deactivation
+/// stamped before a dismissal is recognised as that dismissal's own and does
+/// nothing, and one dismissal runs [`went_away`] once. The sleep count says
+/// whether a pending release of the extension views still stands: arming it
+/// and every summon advance it, so only the newest timer acts.
+#[derive(Default)]
+pub struct Launcher {
+    dismissals: AtomicU64,
+    sleeps: AtomicU64,
+    went: AtomicU64,
+    /// The icon cache being written, and whether another write was asked for meanwhile.
+    saving: AtomicBool,
+    again: AtomicBool,
+    /// The hold a capture overlay takes while it has the keyboard.
+    capture: Mutex<Option<Hold<'static>>>,
+}
+
+impl Launcher {
+    pub fn new() -> Launcher {
+        Launcher::default()
+    }
+
+    /// The dismissal count now, stamped by the presenter when the launcher
+    /// loses the focus and handed back to [`blurred`].
+    pub fn stamp(&self) -> u64 {
+        self.dismissals.load(Ordering::SeqCst)
+    }
+
+    /// Counts a dismissal. Called first by every dismissal, before anything
+    /// that can deactivate the window.
+    pub fn advance(&self) -> u64 {
+        self.dismissals.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    /// How many times [`went_away`] has run in this process.
+    pub fn went_away_count(&self) -> u64 {
+        self.went.load(Ordering::SeqCst)
+    }
+
+    /// Claims the next sleep: the timer that holds the returned number is the newest.
+    pub(crate) fn arm(&self) -> u64 {
+        self.sleeps.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    /// Whether the sleep armed as `armed` is still the newest.
+    pub(crate) fn still_armed(&self, armed: u64) -> bool {
+        self.sleeps.load(Ordering::SeqCst) == armed
+    }
+
+    /// Disarms any pending sleep: the launcher is coming back.
+    fn disarm(&self) {
+        self.sleeps.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Takes the capture's hold, replacing one already taken rather than
+    /// adding to it, so one [`Launcher::release_capture`] always lets go.
+    pub(crate) fn hold_for_capture(&self, blur: &'static DismissOnBlur) {
+        let previous = self
+            .capture
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .replace(blur.hold(Holder::Capture));
+        drop(previous);
+    }
+
+    /// Lets go of the capture's hold, if one is taken.
+    pub(crate) fn release_capture(&self) {
+        let hold = self.capture.lock().unwrap_or_else(|p| p.into_inner()).take();
+        drop(hold);
+    }
+}
+
+/// Who is holding the launcher on screen through a loss of focus.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Holder {
+    /// A capture overlay has the keyboard; a screenshot of Flashrail is a screenshot like any other.
+    Capture,
+    /// An extension's file picker, for the session that opened it.
+    Picker(String),
+}
+
+/// Whether clicking away dismisses the launcher, asked at the moment it does.
+///
+/// Its own value rather than a read of the preferences, because the answer is
+/// needed by the blur guard, which runs on the UI thread and must not wait on
+/// the preferences' async lock. Three things decide it: what the setting says,
+/// whether the environment turned it off for this run (`FLASHRAIL_NO_AUTOHIDE`, so
+/// devtools can take the focus without the launcher vanishing), and whether
+/// anything is holding the launcher on screen.
+///
+/// ## The holds
+///
+/// Taking a screenshot used to dismiss the launcher first, "or it is in the
+/// picture". That was the wrong way round: a picture with Flashrail in it is a
+/// picture somebody chose to take with Flashrail open, and the one screenshot it
+/// made impossible was a screenshot of Flashrail itself. The overlay takes the
+/// keyboard, which reads as clicking away, so the capture holds the launcher
+/// for as long as the overlay is up and lets go when it hides. An extension's
+/// file picker does the same while its dialog is up.
+///
+/// A hold is a guard, keyed by its holder, and dropping it lets go. Nothing
+/// but the settings save writes the setting: a holder that switched the
+/// setting off and on again would switch dismissal on for somebody who had
+/// turned it off.
+pub struct DismissOnBlur {
+    wanted: AtomicBool,
+    forced_off: bool,
+    holds: Mutex<BTreeMap<Holder, usize>>,
+}
+
+impl DismissOnBlur {
+    /// `wanted` from the preferences; `forced_off` from the environment, for the whole run.
+    pub fn new(wanted: bool, forced_off: bool) -> DismissOnBlur {
+        DismissOnBlur {
+            wanted: AtomicBool::new(wanted),
+            forced_off,
+            holds: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    /// The preference changed. Its only writer is the settings save.
+    pub fn set(&self, yes: bool) {
+        self.wanted.store(yes, Ordering::SeqCst);
+    }
+
+    /// What the preference says, whatever holds it.
+    pub fn wanted(&self) -> bool {
+        self.wanted.load(Ordering::SeqCst)
+    }
+
+    /// Holds the launcher on screen through losses of focus until the guard is dropped.
+    pub fn hold(&self, holder: Holder) -> Hold<'_> {
+        let mut holds = self.holds.lock().unwrap_or_else(|p| p.into_inner());
+        *holds.entry(holder.clone()).or_insert(0) += 1;
+        Hold { blur: self, holder }
+    }
+
+    /// Whether anything holds the launcher on screen.
+    pub fn held(&self) -> bool {
+        !self.holds.lock().unwrap_or_else(|p| p.into_inner()).is_empty()
+    }
+
+    /// Whether losing focus right now should dismiss the launcher.
+    pub fn dismisses(&self) -> bool {
+        !self.forced_off && self.wanted() && !self.held()
+    }
+}
+
+/// One hold on the launcher; dropping it lets go.
+pub struct Hold<'a> {
+    blur: &'a DismissOnBlur,
+    holder: Holder,
+}
+
+impl Drop for Hold<'_> {
+    fn drop(&mut self) {
+        let mut holds = self.blur.holds.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(count) = holds.get_mut(&self.holder) {
+            *count -= 1;
+            if *count == 0 {
+                holds.remove(&self.holder);
+            }
+        }
+    }
+}
+
+/// What the brain does as the launcher is about to be shown.
+///
+/// Called by the presenter before it places and shows the window, then
+/// [`shown`] once it is up. In this order: the summon's timer starts, the
+/// window in front is remembered for the dismissal to hand back, any pending
+/// release of the extension views is disarmed, and the window list is read
+/// behind.
+pub fn show(core: &'static Core) {
+    // Before anything, so what is measured is what somebody waited for rather
+    // than what was left after the parts that were easy to instrument.
+    core.timings.summon_began();
+
+    // Before the window is placed, because placing by the active window needs
+    // the window that was active a moment ago.
+    remember_foreground();
+
+    core.launcher.disarm();
+
+    /*
+     * The window list, read while somebody is deciding what to type.
+     *
+     * The search path will not enumerate the desktop itself, so without this
+     * the first search of a session would be answered from the list as it was
+     * when the launcher was last closed. Started here, it has the time it
+     * takes to read the screen and press a key to land, which is longer than
+     * it needs.
+     *
+     * Off this thread: it is the one about to paint.
+     */
+    crate::windowing::refresh_behind(core);
+}
+
+/// The launcher is up, and `took_focus` says whether it got the keyboard.
+pub fn shown(core: &'static Core, took_focus: bool) {
+    // A launcher that is on screen without the keyboard is the failure this
+    // whole file exists to prevent, and until now it happened in silence.
+    report_focus(core, took_focus);
+
+    // The other half of the number comes back from the view, because only it
+    // knows when it painted.
+    core.timings.summon_shown();
+}
+
+/// Shows the launcher already in the window switcher.
+///
+/// Always shows rather than toggling. A switcher key is pressed to get
+/// somewhere, and a second press meaning "put it away" would make holding the
+/// key to look through the list impossible.
+///
+/// The presenter decides what the switcher looks like. The brain knows which
+/// windows exist; it has no business knowing which screen the launcher is
+/// showing.
+pub fn show_switcher(core: &'static Core) {
+    core.shell.summon(Summon::Switcher);
+}
+
+/// Shows the launcher with the action panel open on what was selected.
+///
+/// The same shape as `show_switcher`: the brain decides what is there, the
+/// presenter decides what that looks like. Explorer has already been read or
+/// Ctrl+C pressed by the time this is called, which is the part that had to
+/// happen while something else was in front.
+///
+/// Nothing is shown for an empty list. A launcher that appears to say "there
+/// was nothing selected" has taken the screen away from whatever the person
+/// was doing to tell them their key did nothing, and the log already says so.
+pub fn show_actions(core: &'static Core, objects: &[crate::object::Object]) {
+    if objects.is_empty() {
+        return;
+    }
+
+    core.shell.summon(Summon::ActOn(objects.to_vec()));
+}
+
+/// Shows the launcher, optionally asking it to run something on arrival.
+///
+/// The same shape as `show_switcher`: the brain asks for the window and says
+/// what was asked for, and the presenter decides what that looks like. A tray
+/// entry that summoned the launcher and then left the user to type the
+/// command name again would not be worth having.
+///
+/// Always shows rather than toggling. Choosing "Clipboard History" from a menu
+/// means "put that on screen", never "put the launcher away".
+pub fn show_with(core: &'static Core, command: Option<String>) {
+    core.shell.summon(match command {
+        Some(id) => Summon::Run(id),
+        None => Summon::Show {
+            pressed_at: Instant::now(),
+        },
+    });
+}
+
+/// Shows the launcher on the welcome, the first time Flashrail runs here.
+///
+/// The request is not the only way the view finds out, and it must not be.
+/// The view may still be loading when this is asked. It asks on its own as
+/// well, and `FirstRun` hands the welcome to whichever of the two arrives
+/// after the summon key has been registered.
+pub fn show_welcome(core: &'static Core) {
+    core.shell.summon(Summon::Welcome);
+}
+
+/// Puts the launcher away from the brain's side, and returns the focus.
+///
+/// In this order, and from any thread: the dismissal is counted first, so a
+/// loss of focus the hide causes is recognised as this dismissal's own; then
+/// what has to happen however the launcher went away, its file writes behind;
+/// then one request to the presenter, which hides the window and, unless the
+/// focus already went somewhere the person chose, hands it back to the window
+/// that had it. Nothing here waits for the presenter; the answer arrives once
+/// it has done both, for a caller about to type into that window. Dropping the
+/// answer does not stop the dismissal.
+pub fn dismiss(core: &'static Core, how: Dismiss) -> crate::presenter::PutAway {
+    put_away(core);
+    core.shell.dismiss(how)
+}
+
+/// A dismissal the presenter started itself (Escape, a close, the summon key
+/// on a launcher that has the keyboard): counted first, then everything every
+/// dismissal runs. The presenter hides the window and hands the keyboard back
+/// after this returns.
+pub fn put_away(core: &'static Core) {
+    core.launcher.advance();
+    went_away(core);
+}
+
+/// The launcher lost the focus; whether that dismisses it.
+///
+/// `stamped` is the dismissal count the presenter read at the loss of focus.
+/// A dismissal since then makes it stale, so the hide that dismissal sent is
+/// never answered with a second dismissal. Otherwise, when clicking away
+/// dismisses, this one is counted and the launcher has gone away, and the
+/// answer is true: the presenter hides it and hands nothing back, because the
+/// focus is already where the person put it.
+pub fn blurred(core: &'static Core, stamped: u64) -> bool {
+    if core.launcher.stamp() != stamped || !core.dismiss_on_blur.dismisses() {
+        return false;
+    }
+
+    core.launcher.advance();
+    went_away(core);
+    true
+}
+
+/// Everything that has to happen however the launcher went away.
+///
+/// Every route reaches it: a dismissal the brain starts, and one the view
+/// starts (Escape, a launch, the summon key, clicking away). Handing the focus
+/// back is not here, because it is the presenter's, after the hide, and only
+/// when the focus did not already go somewhere the person picked. What the
+/// routes have in common is here, so another route cannot quietly do half of
+/// it. Its writes run behind, so a caller on the UI thread never waits on the
+/// disk.
+pub fn went_away(core: &'static Core) {
+    core.launcher.went.fetch_add(1, Ordering::SeqCst);
+
+    // A question the launcher asked belongs to whoever was looking at the row.
+    // The window has gone, so nobody is answering it: leaving it open would
+    // mean coming back and pressing Enter once was enough to restart a machine.
+    core.asked.forget();
+
+    /*
+     * The documents read out of every jump list on the machine.
+     *
+     * Up to three hundred paths, held so that the words typed after "recent"
+     * narrow the list without reading two hundred files per letter. That
+     * reason ends when the window does, and a launcher sitting hidden with a
+     * list of what somebody has been working on is holding it for nobody:
+     * about forty kilobytes, and the more interesting half of the objection is
+     * that it is forty kilobytes of their documents.
+     *
+     * Dropped rather than left to expire, because `Fresh` keeps its last
+     * reading past its window and only replaces it when something asks again.
+     *
+     * The terminal profiles beside it are deliberately left: eight short
+     * strings, against a settings file that has to be read and parsed to get
+     * them back.
+     */
+    core.fresh_jumplists.forget();
+
+    // Arms a timer rather than letting go now: coming straight back is the
+    // ordinary way this is used, and that path must stay free.
+    crate::sleep::sleep_soon(core);
+
+    save_icons(core);
+}
+
+/// Writes the icons extracted since the last time, behind the caller.
+///
+/// This is the moment nobody is waiting for anything: the launcher has just
+/// gone away. Writing on every insert instead would mean a megabyte of base64
+/// written while somebody scrolls a list. One write at a time: a write asked
+/// for while one runs is done once more after it, so two writers never share
+/// the staging file.
+fn save_icons(core: &'static Core) {
+    let launcher = &core.launcher;
+    launcher.again.store(true, Ordering::SeqCst);
+    if launcher.saving.swap(true, Ordering::SeqCst) {
+        return;
+    }
+
+    core.threads.handle().spawn_blocking(move || loop {
+        launcher.again.store(false, Ordering::SeqCst);
+        core.icons.save();
+        launcher.saving.store(false, Ordering::SeqCst);
+
+        // Asked again while that one ran, and nobody else has taken it up.
+        if !launcher.again.load(Ordering::SeqCst) || launcher.saving.swap(true, Ordering::SeqCst) {
+            break;
+        }
+    });
+}
+
+/// Whether the icon cache is being written now.
+pub fn saving_icons(core: &Core) -> bool {
+    core.launcher.saving.load(Ordering::SeqCst)
+}
+
+/// Whether any of Flashrail's windows is on screen.
+///
+/// Asked by the weather reading a widget polls for, so a poll that outlives
+/// the window it was drawn in costs a visibility check rather than a network
+/// call. The window layer already stops polling when it is told it was
+/// hidden; this is the same rule stated where it cannot be forgotten by a
+/// second caller.
+///
+/// Every window rather than the launcher alone: a widget can be pinned in
+/// the launcher's chin and shown on the board, and a reading is worth taking
+/// if anything is showing it.
+pub fn anything_visible(core: &'static Core) -> bool {
+    core.shell.anything_visible()
+}
+
+/// The summon key or the tray: show, or put away if shown and focused.
+///
+/// The presenter decides which, from what the window is doing when the
+/// request arrives: visibility alone is not enough, because the window can be
+/// visible but behind something else, and then the key means "bring it
+/// here". `pressed_at` is stamped by whoever saw the key or the click.
+pub fn toggle_main(core: &'static Core, pressed_at: Instant) {
+    core.shell.summon(Summon::Toggle { pressed_at });
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::worth_returning_to;
+
+    /// The backdrop's handle lends the HWND it was given as a Win32 handle, and
+    /// refuses a null one rather than lending a window that is not there.
+    #[test]
+    fn a_handle_lends_its_hwnd_and_refuses_none() {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+        let lent = super::Handle(0x1234).window_handle().expect("a handle").as_raw();
+        let RawWindowHandle::Win32(win32) = lent else {
+            panic!("not a Win32 handle: {lent:?}");
+        };
+        assert_eq!(win32.hwnd.get(), 0x1234);
+
+        assert!(super::Handle(0).window_handle().is_err());
+    }
+
+    /// Dismissing the launcher has to give focus back to the application the
+    /// user came from, and one of Flashrail's own windows is never that.
+    #[test]
+    fn flashrails_own_windows_are_not_somewhere_to_return_to() {
+        assert!(!worth_returning_to(4321, 4321));
+    }
+
+    #[test]
+    fn another_application_is() {
+        assert!(worth_returning_to(1234, 4321));
+    }
+
+    /// A window that reports no owning process is gone or going.
+    #[test]
+    fn a_window_with_no_process_is_not() {
+        assert!(!worth_returning_to(0, 4321));
+    }
+
+    use super::{blocked_by, Blocked};
+    use std::cell::Cell;
+
+    /// A summon that got the keyboard says nothing, whatever else is true.
+    ///
+    /// A full-screen video plays while somebody uses the launcher over it every
+    /// day of the week. Reporting that as a problem, on the summon that plainly
+    /// worked, is how a status surface becomes something people stop reading.
+    #[test]
+    fn a_summon_that_worked_is_never_reported() {
+        assert_eq!(blocked_by(true, || true, || true), None);
+    }
+
+    /// The summon that worked asks Windows nothing.
+    ///
+    /// Both readings are calls into the operating system, and this runs between
+    /// a key being pressed and the launcher being on screen, which is the path
+    /// this whole application is judged on. Every summon takes it, and the one
+    /// that has something to report is the rare one.
+    #[test]
+    fn a_summon_that_worked_costs_no_calls_into_windows() {
+        let asked = Cell::new(0);
+        let count = || {
+            asked.set(asked.get() + 1);
+            true
+        };
+
+        blocked_by(true, count, count);
+
+        assert_eq!(asked.get(), 0, "the summon path asked Windows something");
+    }
+
+    /// The reason the user can act on is the one they are told.
+    ///
+    /// A game running as administrator is both, and "start Flashrail as
+    /// administrator" is a thing somebody can go and do. "Something is full
+    /// screen" is not. Nothing is asked about the display once the answer is
+    /// settled, which is the same rule as above rather than a second one.
+    #[test]
+    fn an_elevated_window_is_named_ahead_of_a_full_screen_one() {
+        let looked_at_the_display = Cell::new(false);
+
+        let blocked = blocked_by(
+            false,
+            || true,
+            || {
+                looked_at_the_display.set(true);
+                true
+            },
+        );
+
+        assert_eq!(blocked, Some(Blocked::Elevated));
+        assert!(
+            !looked_at_the_display.get(),
+            "the display was asked about after the answer was already known"
+        );
+
+        assert_eq!(
+            blocked_by(false, || true, || false),
+            Some(Blocked::Elevated)
+        );
+    }
+
+    #[test]
+    fn a_full_screen_program_is_named_when_nothing_is_elevated() {
+        assert_eq!(
+            blocked_by(false, || false, || true),
+            Some(Blocked::FullScreen)
+        );
+    }
+
+    /// A failure with no cause Flashrail can name is not reported at all.
+    ///
+    /// `SetForegroundWindow` is refused for reasons that are none of the
+    /// user's business and several that are transient. A trouble saying only
+    /// that something went wrong is one nobody can act on, and the surface is
+    /// worth having exactly because it is empty almost always.
+    #[test]
+    fn a_failure_with_no_nameable_cause_stays_out_of_the_surface() {
+        assert_eq!(blocked_by(false, || false, || false), None);
+    }
+}
+
+#[cfg(test)]
+mod dismissal {
+    use super::{DismissOnBlur, Holder};
+
+    #[test]
+    fn a_hold_outranks_the_setting_until_it_is_released() {
+        let blur = DismissOnBlur::new(true, false);
+        assert!(blur.dismisses());
+        let hold = blur.hold(Holder::Capture);
+        assert!(!blur.dismisses(), "the overlay taking focus is not clicking away");
+        drop(hold);
+        assert!(blur.dismisses());
+    }
+
+    #[test]
+    fn releasing_does_not_switch_the_setting_on() {
+        let blur = DismissOnBlur::new(false, false);
+        drop(blur.hold(Holder::Picker("session".to_string())));
+        assert!(!blur.dismisses());
+        assert!(!blur.wanted());
+    }
+
+    /// Whether clicking away dismisses is answered now, not at startup.
+    #[test]
+    fn the_dismissal_setting_is_read_after_it_changes() {
+        let blur = DismissOnBlur::new(true, false);
+        assert!(blur.dismisses());
+
+        blur.set(false);
+        assert!(!blur.dismisses(), "turning it off still needs a restart");
+    }
+}

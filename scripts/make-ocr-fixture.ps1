@@ -9,7 +9,7 @@ $font = New-Object System.Drawing.Font "Segoe UI", 32
 $g.DrawString($text, $font, [System.Drawing.Brushes]::Black, 20, 50)
 $g.Dispose()
 
-$out = Join-Path $env:TEMP "sill-ocr-fixture.png"
+$out = Join-Path $env:TEMP "flashrail-ocr-fixture.png"
 $bmp.Save($out, [System.Drawing.Imaging.ImageFormat]::Png)
 $bmp.Dispose()
 

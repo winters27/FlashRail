@@ -51,7 +51,7 @@ await writeFile(resolve(root, "dist/package.json"), '{ "type": "commonjs" }');
 if (watch) {
   const ctx = await context(options);
   await ctx.watch();
-  console.log("[sill-host] watching");
+  console.log("[flashrail-host] watching");
 } else {
   await build(options);
 }

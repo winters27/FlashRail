@@ -4,7 +4,7 @@
 
 .DESCRIPTION
   The number this product lives or dies by. Everything ever claimed about how
-  fast Sill answers a letter was the ranking cost, which is measured in a test
+  fast Flashrail answers a letter was the ranking cost, which is measured in a test
   and is three milliseconds. Ranking in three and drawing in ninety is a
   launcher that feels slow, and until now nothing measured the ninety.
 
@@ -25,7 +25,7 @@
   log. This reads that log. It is also the better sample: real queries, a real
   index, a real display, and no synthetic timing of a synthetic word.
 
-  Use Sill for a minute, put it away, then run this.
+  Use Flashrail for a minute, put it away, then run this.
 
   ## Where the clock starts and where it stops
 
@@ -34,17 +34,17 @@
 
     answered   the rows for that keystroke are in the document and the frame
                that draws them has begun. This is the number the budget is
-               about: it is the part Sill does and the part that has to fit
+               about: it is the part Flashrail does and the part that has to fit
                inside a frame.
 
     presented  the frame after that one has begun, which is the first moment
                the pixels are certainly out. Longer by however long the display
-               takes to refresh, which is the monitor waiting rather than Sill
+               takes to refresh, which is the monitor waiting rather than Flashrail
                working.
 
   Both, because either alone misleads. Reporting only `answered` would be a
   keystroke-to-paint number with the paint left out. Reporting only `presented`
-  charges Sill for the display's refresh rate and makes an instant answer look
+  charges Flashrail for the display's refresh rate and makes an instant answer look
   like a sixteen millisecond one.
 
   ## What it excludes, and cannot include
@@ -89,7 +89,7 @@ param(
     # code cannot be quietly raised the first time it fails.
     #
     # Zero switches the check off, for a debug build, where the figure means
-    # nothing: Sill's pixel work measures 125 to 414 ms in debug against 3 to 7
+    # nothing: Flashrail's pixel work measures 125 to 414 ms in debug against 3 to 7
     # in release, and no budget survives that.
     [int]$BudgetMs = 16
 )
@@ -107,10 +107,10 @@ if ($Record -and -not $Build) {
 
 if ($Record) { . (Join-Path $PSScriptRoot 'record-measurement.ps1') }
 
-$log = Join-Path $env:APPDATA 'app.winters.sill\sill.log'
+$log = Join-Path $env:APPDATA 'app.winters.flashrail\flashrail.log'
 if (-not (Test-Path $log)) { throw "no log at $log, so nothing has been measured" }
 
-# Opened sharing write, because Sill may still have it open.
+# Opened sharing write, because Flashrail may still have it open.
 $stream = [System.IO.File]::Open($log, 'Open', 'Read', 'ReadWrite')
 $reader = New-Object System.IO.StreamReader($stream)
 $all = $reader.ReadToEnd()
@@ -162,7 +162,7 @@ Write-Host ''
 Write-Host "--- keystroke to paint, last $Since min ---"
 
 if (-not $answered) {
-    Write-Host "nothing measured. Use Sill, put it away, then run this again." -ForegroundColor Yellow
+    Write-Host "nothing measured. Use Flashrail, put it away, then run this again." -ForegroundColor Yellow
     exit 1
 }
 

@@ -3,7 +3,7 @@
  *
  * `console.log` is the first thing anybody writing one of these reaches for,
  * and until the host read the worker's streams it was the one thing that went
- * nowhere at all: not to a terminal, not to Sill's log, not anywhere the
+ * nowhere at all: not to a terminal, not to Flashrail's log, not anywhere the
  * person who wrote it could look.
  */
 const React = require("react");

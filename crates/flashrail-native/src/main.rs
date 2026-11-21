@@ -1,0 +1,46 @@
+// No console window: this is a GUI program. Its stderr reaches whoever redirected it (the tests).
+#![windows_subsystem = "windows"]
+//! Flashrail's app executable. The supervisor starts it with `--app` and its handles, and with `--mcp`
+//! for an MCP client; started any other way it hands the launch to the supervisor beside it and
+//! exits. Every exit is `flashrail_supervisor::self_exit`.
+
+use std::ffi::OsString;
+
+use flashrail_supervisor::{code, flags, program, self_exit};
+
+fn main() {
+    let args: Vec<OsString> = std::env::args_os().collect();
+    if args.iter().skip(1).any(|a| a == flags::MCP) {
+        // The MCP bridge: copies the client's pipes to the running Flashrail and back, and ends
+        // with its own code. Nothing else of the app runs.
+        let answer = flashrail_core::ai::mcp::link::bridge();
+        self_exit(u32::try_from(answer).unwrap_or(code::REFUSED));
+    }
+    if args.get(1).map(OsString::as_os_str) == Some(std::ffi::OsStr::new(flags::APP)) {
+        match flashrail_native::run(&args) {
+            Ok(()) => self_exit(code::QUIT),
+            Err(e) => {
+                eprintln!("Flashrail: refused to start: {e}");
+                self_exit(code::REFUSED);
+            }
+        }
+    }
+    let supervisor = program();
+    if !supervisor.is_file() {
+        flashrail_native::launch::say_incomplete(&format!(
+            "Flashrail is incomplete: {} is missing. Reinstall Flashrail.",
+            supervisor.display()
+        ));
+        self_exit(code::REFUSED);
+    }
+    match flashrail_native::launch::start_with_my_arguments(&supervisor) {
+        Ok(()) => self_exit(code::QUIT),
+        Err(e) => {
+            flashrail_native::launch::say_incomplete(&format!(
+                "Flashrail could not start {}: {e}",
+                supervisor.display()
+            ));
+            self_exit(code::REFUSED);
+        }
+    }
+}

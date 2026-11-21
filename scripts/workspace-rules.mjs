@@ -39,7 +39,7 @@ const root = resolve(import.meta.dirname, "..");
 const TAURI = "src-" + "tauri";
 
 /** The app exe's name, built the same way for the same reason. */
-const APP = "sill-" + "app";
+const APP = "flashrail-" + "app";
 
 const THIS = "scripts/workspace-rules.mjs";
 const RELEASE_YML = ".github/workflows/release.yml";
@@ -159,7 +159,7 @@ export function oldLayout(files) {
  * nothing but a warning, and a member feature that enables a dependency makes
  * `cargo test --workspace` and a narrower run build different graphs.
  */
-export const MEMBERS = ["crates/sill-core", "crates/sill-native", "crates/sill-supervisor"];
+export const MEMBERS = ["crates/flashrail-core", "crates/flashrail-native", "crates/flashrail-supervisor"];
 
 export function manifests({ rootToml, members, cargoConfig }) {
   const found = [];
@@ -237,10 +237,10 @@ export function manifests({ rootToml, members, cargoConfig }) {
     });
   }
 
-  const core = members.find((one) => one.path === "crates/sill-core/Cargo.toml");
+  const core = members.find((one) => one.path === "crates/flashrail-core/Cargo.toml");
   for (const one of core ? table(core.text, "lib") ?? [] : []) {
     if (/^\s*crate-type\s*=/.test(one.text)) {
-      found.push(problem(core.path, one.line, "gives sill-core a crate-type; the brain is a plain rlib"));
+      found.push(problem(core.path, one.line, "gives flashrail-core a crate-type; the brain is a plain rlib"));
     }
   }
 
@@ -267,7 +267,7 @@ function metadata(cwd, extra) {
   });
 }
 
-/** No two workspace binaries share a name, and none is called `sill` before the release rename. */
+/** No two workspace binaries share a name, and none is called `sill`, v0.4.8's program. */
 export function binaries(meta) {
   const found = [];
   const seen = new Map();
@@ -277,7 +277,7 @@ export function binaries(meta) {
     for (const target of pkg.targets) {
       if (!target.kind.includes("bin")) continue;
       if (target.name === "sill") {
-        found.push(problem(where, null, "builds a binary named sill, v0.4.8's name, which the supervisor takes only when the native app is renamed for release"));
+        found.push(problem(where, null, "builds a binary named sill, v0.4.8's name; Flashrail's programs are flashrail and flashrail-app"));
       }
       if (seen.has(target.name)) {
         found.push(
@@ -403,19 +403,19 @@ export function packageFlag(files) {
  * Exits and the own-program rule over the native crates.
  *
  * Every exit is `self_exit`, after the log is closed, so no DLL detach can
- * hang it; and only the supervisor knows where Sill's program is, so nothing
+ * hang it; and only the supervisor knows where Flashrail's program is, so nothing
  * else can name the app exe in an autostart entry or a task.
  */
 export const NATIVE_MIN_FILES = {
-  "crates/sill-core/src": 1,
-  "crates/sill-native/src": 1,
-  "crates/sill-supervisor/src": 1,
+  "crates/flashrail-core/src": 1,
+  "crates/flashrail-native/src": 1,
+  "crates/flashrail-supervisor/src": 1,
 };
 /** Test-only source that lives under `src/`. */
 const TEST_ONLY = new Set([
-  "crates/sill-supervisor/src/bin/sill-fake-app.rs",
+  "crates/flashrail-supervisor/src/bin/flashrail-fake-app.rs",
   // Under `src/` and compiled only for tests: `lib.rs` declares `#[cfg(test)] mod suite;`.
-  "crates/sill-core/src/suite/real_tasks.rs",
+  "crates/flashrail-core/src/suite/real_tasks.rs",
 ]);
 /**
  * Sites still to be converted, each `{ file, rule, until }` with `rule` "exit"
@@ -436,24 +436,24 @@ export function nativeSource(files) {
       for (const hit of body.matchAll(/\bstd::process::exit\b|\bprocess::exit\s*\(|\bExitProcess\b/g)) {
         if (pending(path, "exit")) continue;
         found.push(
-          problem(path, lineOf(text, hit.index), `\`${hit[0]}\` exits without closing the log and can hang in a DLL detach; use sill_supervisor::self_exit`),
+          problem(path, lineOf(text, hit.index), `\`${hit[0]}\` exits without closing the log and can hang in a DLL detach; use flashrail_supervisor::self_exit`),
         );
       }
-      if (!path.startsWith("crates/sill-supervisor/src/")) {
+      if (!path.startsWith("crates/flashrail-supervisor/src/")) {
         for (const hit of body.matchAll(/\bcurrent_exe\s*\(/g)) {
           if (pending(path, "current_exe")) continue;
           found.push(
-            problem(path, lineOf(text, hit.index), "asks for its own exe; outside the supervisor Sill's program is sill_supervisor::program()"),
+            problem(path, lineOf(text, hit.index), "asks for its own exe; outside the supervisor Flashrail's program is flashrail_supervisor::program()"),
           );
         }
       }
     }
 
-    if (!isTest && !path.startsWith("crates/sill-supervisor/") && path !== "crates/sill-native/Cargo.toml") {
+    if (!isTest && !path.startsWith("crates/flashrail-supervisor/") && path !== "crates/flashrail-native/Cargo.toml") {
       const at = text.indexOf(APP);
       if (at !== -1) {
         found.push(
-          problem(path, lineOf(text, at), `names ${APP}; only the supervisor names the app exe, through app_program(), and sill-native's Cargo.toml declares it`),
+          problem(path, lineOf(text, at), `names ${APP}; only the supervisor names the app exe, through app_program(), and flashrail-native's Cargo.toml declares it`),
         );
       }
     }
@@ -531,7 +531,7 @@ export function trackedState() {
     node: node ?? [],
     configTracked: git(["ls-files", "--error-unmatch", "--", ".claude/build-slot.json"]).status === 0,
     localIgnored: ignored(".claude/settings.local.json"),
-    nestedIgnored: ignored("crates/sill-core/.claude/settings.local.json"),
+    nestedIgnored: ignored("crates/flashrail-core/.claude/settings.local.json"),
   };
 }
 
@@ -548,7 +548,7 @@ export function trackedProblems(state) {
     found.push(problem(".claude/settings.local.json", null, "is not ignored; the .gitignore exception names build-slot.json alone"));
   }
   if (!state.nestedIgnored) {
-    found.push(problem(".gitignore", null, "no longer ignores a nested .claude folder such as crates/sill-core/.claude/"));
+    found.push(problem(".gitignore", null, "no longer ignores a nested .claude folder such as crates/flashrail-core/.claude/"));
   }
   return found;
 }
@@ -635,22 +635,22 @@ export function selfTests() {
     oldLayout([{ path: "scripts/x.mjs", text: `const MANIFEST = ["--manifest-path", join("${TAURI}", "Cargo.toml")];` }]),
     true,
   );
-  expect("old layout: clean", oldLayout([{ path: "scripts/x.ps1", text: "$Exe = 'target/release/sill-native.exe'" }]), false);
+  expect("old layout: clean", oldLayout([{ path: "scripts/x.ps1", text: "$Exe = 'target/release/flashrail.exe'" }]), false);
 
   // The manifest rules over planted manifests.
-  const cleanRoot = '[workspace]\nresolver = "3"\nmembers = ["crates/sill-core", "crates/sill-native", "crates/sill-supervisor"]\n\n[workspace.package]\nversion = "1.0.0"\n';
+  const cleanRoot = '[workspace]\nresolver = "3"\nmembers = ["crates/flashrail-core", "crates/flashrail-native", "crates/flashrail-supervisor"]\n\n[workspace.package]\nversion = "1.0.0"\n';
   const member = (name, extra = "") => ({
     path: `crates/${name}/Cargo.toml`,
     text: `[package]\nname = "${name}"\nversion.workspace = true\nedition = "2021"\n\n[lib]\ndoctest = false\n${extra}`,
   });
-  const clean = () => [member("sill-core"), member("sill-native"), member("sill-supervisor")];
-  const plant = (extra, name = "sill-native") => clean().map((one) => (one.path === `crates/${name}/Cargo.toml` ? member(name, extra) : one));
+  const clean = () => [member("flashrail-core"), member("flashrail-native"), member("flashrail-supervisor")];
+  const plant = (extra, name = "flashrail-native") => clean().map((one) => (one.path === `crates/${name}/Cargo.toml` ? member(name, extra) : one));
   expect("manifests: clean", manifests({ rootToml: cleanRoot, members: clean(), cargoConfig: null }), false);
   expect("manifests: no resolver", manifests({ rootToml: cleanRoot.replace('resolver = "3"\n', ""), members: clean(), cargoConfig: null }), true);
   expect("manifests: member profile", manifests({ rootToml: cleanRoot, members: plant("\n[profile.dev]\nincremental = false\n"), cargoConfig: null }), true);
   expect(
     "manifests: member version",
-    manifests({ rootToml: cleanRoot, members: [{ path: "crates/sill-native/Cargo.toml", text: '[package]\nname = "sill-native"\nversion = "0.1.0"\n' }, member("sill-core"), member("sill-supervisor")], cargoConfig: null }),
+    manifests({ rootToml: cleanRoot, members: [{ path: "crates/flashrail-native/Cargo.toml", text: '[package]\nname = "flashrail-native"\nversion = "0.1.0"\n' }, member("flashrail-core"), member("flashrail-supervisor")], cargoConfig: null }),
     true,
   );
   expect("manifests: feature names dep:", manifests({ rootToml: cleanRoot, members: plant('\n[features]\nx = ["dep:serde"]\n'), cargoConfig: null }), true);
@@ -659,10 +659,10 @@ export function selfTests() {
   expect("manifests: feature names a feature", manifests({ rootToml: cleanRoot, members: plant('\n[features]\nx = []\ny = ["x"]\n'), cargoConfig: null }), false);
   expect("manifests: optional dependency", manifests({ rootToml: cleanRoot, members: plant('\n[dependencies]\nserde = { version = "1", optional = true }\n'), cargoConfig: null }), true);
   expect("manifests: panic abort", manifests({ rootToml: `${cleanRoot}\n[profile.release]\npanic = "abort"\n`, members: clean(), cargoConfig: null }), true);
-  expect("manifests: sill-core crate-type", manifests({ rootToml: cleanRoot, members: plant('crate-type = ["rlib"]\n', "sill-core"), cargoConfig: null }), true);
+  expect("manifests: flashrail-core crate-type", manifests({ rootToml: cleanRoot, members: plant('crate-type = ["rlib"]\n', "flashrail-core"), cargoConfig: null }), true);
 
   // Cargo's own warnings, read from a real cargo run on a planted workspace.
-  const scratch = mkdtempSync(join(tmpdir(), "sill-rules-"));
+  const scratch = mkdtempSync(join(tmpdir(), "flashrail-rules-"));
   try {
     mkdirSync(join(scratch, "a", "src"), { recursive: true });
     writeFileSync(join(scratch, "Cargo.toml"), '[workspace]\nmembers = ["a"]\n');
@@ -680,9 +680,9 @@ export function selfTests() {
   // The binary names over planted metadata.
   const pkg = (name, bins) => ({ id: name, name, manifest_path: join(root, "crates", name, "Cargo.toml"), targets: bins.map((one) => ({ name: one, kind: ["bin"] })) });
   const meta = (packages) => ({ packages, workspace_members: packages.map((one) => one.id) });
-  expect("binaries: clean", binaries(meta([pkg("sill-supervisor", ["sill-native", "sill-fake-app"]), pkg("sill-native", [APP])])), false);
-  expect("binaries: two of one name", binaries(meta([pkg("sill-supervisor", ["sill-native"]), pkg("sill-native", ["sill-native"])])), true);
-  expect("binaries: one named sill", binaries(meta([pkg("sill-supervisor", ["sill"])])), true);
+  expect("binaries: clean", binaries(meta([pkg("flashrail-supervisor", ["flashrail", "flashrail-fake-app"]), pkg("flashrail-native", [APP])])), false);
+  expect("binaries: two of one name", binaries(meta([pkg("flashrail-supervisor", ["flashrail"]), pkg("flashrail-native", ["flashrail"])])), true);
+  expect("binaries: one named sill", binaries(meta([pkg("flashrail-supervisor", ["sill"])])), true);
 
   // The release guard over a planted workflow and release script.
   const guard = `      - name: ${GUARD_NAME}\n        shell: bash\n        run: exit 1\n`;
@@ -694,26 +694,26 @@ export function selfTests() {
   expect("release guard: script refuses too late", releaseGuard(yml(guard, ""), 'execFileSync("git", []);\nconsole.error("no release until the native app ships: x");\nprocess.exit(1);\n'), true);
 
   // The -p rule.
-  expect("-p: package.json", packageFlag([{ path: "package.json", text: '{"scripts":{"a":"cargo test -p sill-core"}}' }]), true);
-  expect("-p: --package=", packageFlag([{ path: "package.json", text: '{"scripts":{"a":"node x && cargo check --package=sill-core"}}' }]), true);
-  expect("-p: workflow", packageFlag([{ path: ".github/workflows/x.yml", text: "        run: cargo test -p sill-core --lib" }]), true);
+  expect("-p: package.json", packageFlag([{ path: "package.json", text: '{"scripts":{"a":"cargo test -p flashrail-core"}}' }]), true);
+  expect("-p: --package=", packageFlag([{ path: "package.json", text: '{"scripts":{"a":"node x && cargo check --package=flashrail-core"}}' }]), true);
+  expect("-p: workflow", packageFlag([{ path: ".github/workflows/x.yml", text: "        run: cargo test -p flashrail-core --lib" }]), true);
   expect("-p: node -p passes", packageFlag([{ path: ".github/workflows/x.yml", text: "          version=$(node -p \"require('./package.json').version\")" }]), false);
 
   // Exits and the own-program rule over planted source.
   const rs = (path, text) => nativeSource([{ path, text }]);
-  expect("exits: std::process::exit", rs("crates/sill-native/src/lib.rs", "fn f() { std::process::exit(1) }"), true);
-  expect("exits: ExitProcess", rs("crates/sill-supervisor/src/main.rs", "unsafe { ExitProcess(0) }"), true);
-  expect("exits: after a // inside a string", rs("crates/sill-native/src/lib.rs", 'fn f() { let u = "https://x"; std::process::exit(1) }'), true);
-  expect("exits: a comment is prose",rs("crates/sill-native/src/lib.rs", "// not std::process::exit, see self_exit\nfn f() {}"), false);
-  expect("exits: unit tests may", rs("crates/sill-native/src/lib.rs", "fn f() {}\n#[cfg(test)]\nmod tests { fn t() { std::process::exit(0) } }"), false);
-  expect("exits: after an early #[cfg(test)] mod;", rs("crates/sill-core/src/lib.rs", "pub mod a;\n#[cfg(test)]\nmod suite;\npub fn quit() { std::process::exit(1) }"), true);
-  expect("exits: after a test module", rs("crates/sill-core/src/lib.rs", "#[cfg(test)]\nmod tests { fn t() {} }\npub fn quit() { std::process::exit(1) }"), true);
-  expect("exits: after a test module with a brace in a string", rs("crates/sill-core/src/lib.rs", '#[cfg(test)]\nmod tests { fn t() { let s = "{"; } }\npub fn quit() { std::process::exit(1) }'), true);
-  expect("own program: current_exe outside the supervisor", rs("crates/sill-native/src/main.rs", "let me = std::env::current_exe();"), true);
-  expect("own program: current_exe in the supervisor", rs("crates/sill-supervisor/src/lib.rs", "let me = std::env::current_exe();"), false);
-  expect(`own program: ${APP} in sill-native's source`, rs("crates/sill-native/src/main.rs", `// starts ${APP}.exe`), true);
-  expect(`own program: ${APP} in sill-native's manifest`, rs("crates/sill-native/Cargo.toml", `[[bin]]\nname = "${APP}"`), false);
-  expect(`own program: ${APP} in a test`, rs("crates/sill-native/tests/real_window/main.rs", `env!("CARGO_BIN_EXE_${APP}")`), false);
+  expect("exits: std::process::exit", rs("crates/flashrail-native/src/lib.rs", "fn f() { std::process::exit(1) }"), true);
+  expect("exits: ExitProcess", rs("crates/flashrail-supervisor/src/main.rs", "unsafe { ExitProcess(0) }"), true);
+  expect("exits: after a // inside a string", rs("crates/flashrail-native/src/lib.rs", 'fn f() { let u = "https://x"; std::process::exit(1) }'), true);
+  expect("exits: a comment is prose",rs("crates/flashrail-native/src/lib.rs", "// not std::process::exit, see self_exit\nfn f() {}"), false);
+  expect("exits: unit tests may", rs("crates/flashrail-native/src/lib.rs", "fn f() {}\n#[cfg(test)]\nmod tests { fn t() { std::process::exit(0) } }"), false);
+  expect("exits: after an early #[cfg(test)] mod;", rs("crates/flashrail-core/src/lib.rs", "pub mod a;\n#[cfg(test)]\nmod suite;\npub fn quit() { std::process::exit(1) }"), true);
+  expect("exits: after a test module", rs("crates/flashrail-core/src/lib.rs", "#[cfg(test)]\nmod tests { fn t() {} }\npub fn quit() { std::process::exit(1) }"), true);
+  expect("exits: after a test module with a brace in a string", rs("crates/flashrail-core/src/lib.rs", '#[cfg(test)]\nmod tests { fn t() { let s = "{"; } }\npub fn quit() { std::process::exit(1) }'), true);
+  expect("own program: current_exe outside the supervisor", rs("crates/flashrail-native/src/main.rs", "let me = std::env::current_exe();"), true);
+  expect("own program: current_exe in the supervisor", rs("crates/flashrail-supervisor/src/lib.rs", "let me = std::env::current_exe();"), false);
+  expect(`own program: ${APP} in flashrail-native's source`, rs("crates/flashrail-native/src/main.rs", `// starts ${APP}.exe`), true);
+  expect(`own program: ${APP} in flashrail-native's manifest`, rs("crates/flashrail-native/Cargo.toml", `[[bin]]\nname = "${APP}"`), false);
+  expect(`own program: ${APP} in a test`, rs("crates/flashrail-native/tests/real_window/main.rs", `env!("CARGO_BIN_EXE_${APP}")`), false);
 
   // The walk minimum.
   expect("walk minimum", minimums({ "crates/x/src": 0 }, { "crates/x/src": 1 }), true);

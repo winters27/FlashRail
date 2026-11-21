@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Measures the native pair (sill-native.exe, the supervisor, and the sill-app.exe it starts):
+  Measures the native pair (flashrail.exe, the supervisor, and the flashrail-app.exe it starts):
   exe sizes, cold start, the quit body, idle cycles hidden and shown, private memory, summons.
 
 .DESCRIPTION
@@ -24,7 +24,7 @@
   The pair runs under its own test instance, with its data folder under target\tmp, seeded with an
   preferences file that names one empty folder as the file index's root (so no first-run welcome
   shows the window, and no file of the person's wakes a watch at rest). Nothing here presses a key or
-  touches another Sill: summons are second launches of sill-native.exe, which the supervisor
+  touches another Flashrail: summons are second launches of flashrail.exe, which the supervisor
   forwards, and a running sill.exe (v0.4.8) is only read, with -Baseline, never driven.
 
   The quit loop starts the pair hidden each time and ends it two ways in turn: `--quit` (the body
@@ -37,7 +37,7 @@
   -Hidden.
 
 .PARAMETER Bin
-  The folder holding sill-native.exe and sill-app.exe. Defaults to target\release.
+  The folder holding flashrail.exe and flashrail-app.exe. Defaults to target\release.
 
 .PARAMETER SelfCheck
   Runs the meter's own checks and nothing else.
@@ -286,7 +286,7 @@ function Start-Exe([string]$Exe, [string[]]$Arguments = @()) {
     foreach ($a in $Arguments) { $info.ArgumentList.Add($a) }
     $info.UseShellExecute = $false
     $info.WorkingDirectory = $root
-    $info.Environment['SILL_TEST_INSTANCE'] = "$Instance;$data"
+    $info.Environment['FLASHRAIL_TEST_INSTANCE'] = "$Instance;$data"
     return [System.Diagnostics.Process]::Start($info)
 }
 
@@ -306,9 +306,9 @@ function Read-Lines([string]$Path) {
     try { return @(([System.IO.StreamReader]::new($stream)).ReadToEnd() -split "`r?`n") } finally { $stream.Dispose() }
 }
 
-# The app this supervisor started: its child named sill-app.exe, from $Bin.
+# The app this supervisor started: its child named flashrail-app.exe, from $Bin.
 function Get-App([int]$Supervisor) {
-    $app = @(Get-Tree $Supervisor | Where-Object { $_.Name -eq 'sill-app.exe' })
+    $app = @(Get-Tree $Supervisor | Where-Object { $_.Name -eq 'flashrail-app.exe' })
     if ($app.Count -ne 1) { return $null }
     if ($app[0].ExecutablePath -ne $appExe) { Fail "the app is $($app[0].ExecutablePath), not $appExe" }
     return $app[0].ProcessId
@@ -379,7 +379,7 @@ function Write-Idle($Reading, [string]$When) {
     Write-Output ("measure-native: idle, {0}, over {1:N1} s:" -f $When, $Reading.Seconds)
     foreach ($p in $Reading.Processes) {
         Write-Output ("  {0} pid {1}: {2:N0} cycles, {3:P4} of a core, private {4:N1} MB, commit {5:N1} MB" -f $p.Name, $p.Pid, $p.Cycles, $p.Core, $p.PrivateMB, $p.CommitMB)
-        foreach ($t in $p.Threads | Where-Object { $_.Cycles -gt 0 -or $_.Name -in 'main', 'VSyncProvider', 'relay', 'acks', 'sill-link-in', 'sill-link-out' }) {
+        foreach ($t in $p.Threads | Where-Object { $_.Cycles -gt 0 -or $_.Name -in 'main', 'VSyncProvider', 'relay', 'acks', 'flashrail-link-in', 'flashrail-link-out' }) {
             Write-Output ("    {0}: {1:N0} cycles ({2:P5}), {3} context switches" -f $t.Name, $t.Cycles, $t.Core, $t.Switches)
         }
     }
@@ -399,13 +399,13 @@ if ($Baseline) {
     exit 0
 }
 
-$supExe = Join-Path $Bin 'sill-native.exe'
-$appExe = Join-Path $Bin 'sill-app.exe'
+$supExe = Join-Path $Bin 'flashrail.exe'
+$appExe = Join-Path $Bin 'flashrail-app.exe'
 foreach ($e in $supExe, $appExe) { if (-not (Test-Path $e)) { Fail "no $e" } }
 $supExe = (Resolve-Path $supExe).Path
 $appExe = (Resolve-Path $appExe).Path
 $data = Join-Path $root "target\tmp\$Instance-data"
-$appLog = Join-Path $data 'sill.log'
+$appLog = Join-Path $data 'flashrail.log'
 $supLog = Join-Path $data 'supervisor.log'
 
 $mine = @(Get-CimInstance Win32_Process -Property ProcessId, ExecutablePath | Where-Object { $_.ExecutablePath -in $supExe, $appExe })
@@ -423,7 +423,7 @@ Set-Content -Path (Join-Path $data 'preferences.json') -Value $prefs -NoNewline
 
 $result = [ordered]@{ bin = $Bin; coreGcyclesPerSecond = $rate / 1e9 }
 $result.sizes = [ordered]@{ supervisorBytes = (Get-Item $supExe).Length; appBytes = (Get-Item $appExe).Length }
-Write-Output ("measure-native: sizes: sill-native.exe {0:N0} bytes ({1:N2} MB), sill-app.exe {2:N0} bytes ({3:N2} MB)" -f $result.sizes.supervisorBytes, ($result.sizes.supervisorBytes / 1MB), $result.sizes.appBytes, ($result.sizes.appBytes / 1MB))
+Write-Output ("measure-native: sizes: flashrail.exe {0:N0} bytes ({1:N2} MB), flashrail-app.exe {2:N0} bytes ({3:N2} MB)" -f $result.sizes.supervisorBytes, ($result.sizes.supervisorBytes / 1MB), $result.sizes.appBytes, ($result.sizes.appBytes / 1MB))
 $refresh = @(Get-CimInstance Win32_VideoController | ForEach-Object CurrentRefreshRate | Where-Object { $_ })
 $result.refreshHz = $refresh
 Write-Output "measure-native: refresh rate(s) $($refresh -join ', ') Hz"
@@ -496,7 +496,7 @@ try {
 
     if (-not $Hidden) {
         $appPid = $pair.App.Id
-        $visible = { [Meter]::VisibleWindows($appPid, 'Sill') -gt 0 }
+        $visible = { [Meter]::VisibleWindows($appPid, 'Flashrail') -gt 0 }
         $seen = (Read-Lines $appLog).Count
         $external = @(); $memory = @()
         for ($i = 1; $i -le $Summons; $i++) {

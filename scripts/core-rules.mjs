@@ -4,8 +4,8 @@
  * A helper's pipe ends are inheritable for the moment its process is created.
  * A second process created in that moment without a handle list would
  * inherit them, and the helper's output would never reach its end while that
- * program ran. So every start in `sill-core` and `sill-native` goes through
- * the two functions in `crates/sill-core/src/helper.rs`, which share one
+ * program ran. So every start in `flashrail-core` and `flashrail-native` goes through
+ * the two functions in `crates/flashrail-core/src/helper.rs`, which share one
  * lock: `spawn_helper` (the only `CreateProcessW`) and `spawn_person` (the
  * only `Command::new`, tests included). The supervisor cannot depend on the
  * brain, so its own process starts are listed by file in
@@ -13,7 +13,7 @@
  *
  * Every thread the brain starts goes through its thread register, so a quit
  * can say what was still running: no `std::thread::spawn` or
- * `thread::Builder` in `crates/sill-core/src` outside `threads.rs`.
+ * `thread::Builder` in `crates/flashrail-core/src` outside `threads.rs`.
  *
  * Sites that move to these functions with their own module are listed in
  * `PENDING` with their exact count, so a new site in a listed file fails as
@@ -32,8 +32,8 @@ const THIS = "scripts/core-rules.mjs";
 export const LAUNCHES = "scripts/launches.json";
 export const CRATE_SPAWNS = "scripts/crate-spawns.json";
 export const EVENTS = "scripts/events.json";
-const HELPER = "crates/sill-core/src/helper.rs";
-const THREADS = "crates/sill-core/src/threads.rs";
+const HELPER = "crates/flashrail-core/src/helper.rs";
+const THREADS = "crates/flashrail-core/src/threads.rs";
 
 const lineOf = (text, at) => text.slice(0, at).split("\n").length;
 const problem = (file, line, what) => ({ file, line, what });
@@ -180,8 +180,8 @@ export function fnBody(text, name) {
 
 /** The scans' minimum file counts, so a walk pointed at the wrong folder fails. */
 export const MIN_FILES = {
-  "crates/sill-core/src": 200,
-  "crates/sill-core/tests": 10,
+  "crates/flashrail-core/src": 200,
+  "crates/flashrail-core/tests": 10,
 };
 
 /**
@@ -197,12 +197,12 @@ export const PENDING = [];
  * wake belongs here: anything a stop can reach runs on a registered thread.
  */
 export const ABANDONABLE = [
-  { file: "crates/sill-core/src/ai/mcp/link.rs", count: 1, call: "the MCP bridge's read of its standard input, which returns only when the client writes or closes it; the bridge is a process of its own with no core" },
-  { file: "crates/sill-core/src/catalog.rs", count: 1, call: "is_dir on a network root, which waits for SMB to give up" },
-  { file: "crates/sill-core/src/commands/search.rs", count: 1, call: "a read of somebody's folder or file (Tab's completion, the preview strip), which waits for SMB to give up on a share that does not answer" },
-  { file: "crates/sill-core/src/explorer.rs", count: 1, call: "a COM read of the Explorer window in front, which waits on Explorer while it is stuck" },
-  { file: "crates/sill-core/src/system.rs", count: 1, call: "SetSuspendState, which returns when the machine wakes" },
-  { file: "crates/sill-native/src/ui/dialog.rs", count: 1, call: "a modal dialog, which returns when the person answers it" },
+  { file: "crates/flashrail-core/src/ai/mcp/link.rs", count: 1, call: "the MCP bridge's read of its standard input, which returns only when the client writes or closes it; the bridge is a process of its own with no core" },
+  { file: "crates/flashrail-core/src/catalog.rs", count: 1, call: "is_dir on a network root, which waits for SMB to give up" },
+  { file: "crates/flashrail-core/src/commands/search.rs", count: 1, call: "a read of somebody's folder or file (Tab's completion, the preview strip), which waits for SMB to give up on a share that does not answer" },
+  { file: "crates/flashrail-core/src/explorer.rs", count: 1, call: "a COM read of the Explorer window in front, which waits on Explorer while it is stuck" },
+  { file: "crates/flashrail-core/src/system.rs", count: 1, call: "SetSuspendState, which returns when the machine wakes" },
+  { file: "crates/flashrail-native/src/ui/dialog.rs", count: 1, call: "a modal dialog, which returns when the person answers it" },
 ];
 
 const ABANDON = /\babandonable\s*\(/g;
@@ -212,7 +212,7 @@ export function abandonRules(files, allowed = ABANDONABLE) {
   const found = [];
   const listed = new Map(allowed.map((one) => [one.file, one.count]));
   for (const { path, text } of files) {
-    if (path === THREADS || !/^crates\/sill-(core|native)\/src\//.test(path)) continue;
+    if (path === THREADS || !/^crates\/flashrail-(core|native)\/src\//.test(path)) continue;
     const lexed = code(withoutTestItems(text));
     for (const hit of lexed.matchAll(/\babandonable\s+as\b/g)) {
       found.push(problem(path, lineOf(text, hit.index), "renames abandonable on import, which hides its calls from this rule"));
@@ -237,7 +237,7 @@ export function abandonRules(files, allowed = ABANDONABLE) {
   return found;
 }
 
-const COM = "crates/sill-core/src/com.rs";
+const COM = "crates/flashrail-core/src/com.rs";
 const MAKES_COM = /\b(?:CoCreateInstance|CoCreateInstanceEx|CoCreateInstanceFromApp|CoGetClassObject)\b/g;
 
 /**
@@ -249,7 +249,7 @@ const MAKES_COM = /\b(?:CoCreateInstance|CoCreateInstanceEx|CoCreateInstanceFrom
 export function comRules(files) {
   const found = [];
   for (const { path, text } of files) {
-    if (path === COM || !/^crates\/sill-(core|native)\//.test(path)) continue;
+    if (path === COM || !/^crates\/flashrail-(core|native)\//.test(path)) continue;
     for (const hit of code(text).matchAll(MAKES_COM)) {
       found.push(
         problem(
@@ -268,15 +268,15 @@ export function comRules(files) {
  * WinRT object, and starts with `crate::com::winrt`'s refusal.
  */
 export const WINRT_ENTRIES = [
-  { file: "crates/sill-core/src/hello.rs", fn: "available" },
-  { file: "crates/sill-core/src/hello.rs", fn: "verify" },
-  { file: "crates/sill-core/src/images.rs", fn: "convert" },
-  { file: "crates/sill-core/src/media.rs", fn: "now_playing" },
-  { file: "crates/sill-core/src/media.rs", fn: "play_pause" },
-  { file: "crates/sill-core/src/media.rs", fn: "next" },
-  { file: "crates/sill-core/src/ocr.rs", fn: "read_bgra" },
-  { file: "crates/sill-core/src/radios.rs", fn: "radios" },
-  { file: "crates/sill-core/src/radios.rs", fn: "set_radio" },
+  { file: "crates/flashrail-core/src/hello.rs", fn: "available" },
+  { file: "crates/flashrail-core/src/hello.rs", fn: "verify" },
+  { file: "crates/flashrail-core/src/images.rs", fn: "convert" },
+  { file: "crates/flashrail-core/src/media.rs", fn: "now_playing" },
+  { file: "crates/flashrail-core/src/media.rs", fn: "play_pause" },
+  { file: "crates/flashrail-core/src/media.rs", fn: "next" },
+  { file: "crates/flashrail-core/src/ocr.rs", fn: "read_bgra" },
+  { file: "crates/flashrail-core/src/radios.rs", fn: "radios" },
+  { file: "crates/flashrail-core/src/radios.rs", fn: "set_radio" },
 ];
 
 const WINRT_PATH = /\bwindows::(?!Win32\b|core\b)([A-Z][A-Za-z0-9_]*)/g;
@@ -323,7 +323,7 @@ export function winrtRules(files, entries = WINRT_ENTRIES) {
   const found = [];
   const holders = new Set(entries.map((one) => one.file));
   for (const { path, text } of files) {
-    if (path === COM || !/^crates\/sill-(core|native)\/src\//.test(path)) continue;
+    if (path === COM || !/^crates\/flashrail-(core|native)\/src\//.test(path)) continue;
     const lexed = code(withoutTestItems(text));
     if (!holders.has(path)) {
       for (const hit of lexed.matchAll(WINRT_PATH)) {
@@ -412,7 +412,7 @@ export function startRules(files, launches, pending = PENDING) {
       }
     } else {
       for (const hit of starts) {
-        found.push(problem(path, lineOf(text, hit.index), "starts a process with Command::new; use helper::spawn_helper for Sill's own helpers or helper::spawn_person for a launch, which share the spawn lock"));
+        found.push(problem(path, lineOf(text, hit.index), "starts a process with Command::new; use helper::spawn_helper for Flashrail's own helpers or helper::spawn_person for a launch, which share the spawn lock"));
       }
     }
     for (const hit of body.matchAll(RENAMED)) {
@@ -434,7 +434,7 @@ export function startRules(files, launches, pending = PENDING) {
       found.push(problem(path, shells[0] ? lineOf(text, shells[0].index) : null, `names ShellExecute ${shells.length} time(s) where ${LAUNCHES} allows ${allowedShells}`));
     }
 
-    if (path.startsWith("crates/sill-core/src/") && path !== THREADS && !path.startsWith("crates/sill-core/src/suite/")) {
+    if (path.startsWith("crates/flashrail-core/src/") && path !== THREADS && !path.startsWith("crates/flashrail-core/src/suite/")) {
       for (const hit of code(withoutTestItems(text)).matchAll(THREAD_RENAMED)) {
         found.push(problem(path, lineOf(text, hit.index), "renames the thread functions on import, which hides a thread start from this rule"));
       }
@@ -487,7 +487,7 @@ export function eventRules(files, list) {
     listed.set(key, { ...one, seen: false });
   }
   for (const { path, text } of files) {
-    if (!/^crates\/sill-(core|native)\/src\//.test(path)) continue;
+    if (!/^crates\/flashrail-(core|native)\/src\//.test(path)) continue;
     const kept = withoutTestItems(text);
     const body = code(kept);
     for (const hit of body.matchAll(IMPL_EVENT)) {
@@ -621,7 +621,7 @@ const REAL_START = /\bRealStartup\b/;
 export function appRules(files) {
   const found = [];
   for (const { path, text } of files) {
-    if (!path.startsWith("crates/sill-native/src/")) continue;
+    if (!path.startsWith("crates/flashrail-native/src/")) continue;
     const lexed = code(withoutTestItems(text));
     for (const hit of lexed.matchAll(FAKES)) {
       found.push(problem(path, lineOf(text, hit.index), `names ${hit[0]}, a test stand-in, in the app's own code`));
@@ -634,7 +634,7 @@ export function appRules(files) {
 }
 
 /** A call to the UI thread's panic guard, by any path to it: the sync form or the polled one. */
-const GUARD_CALL = /^\s*(?:\{\s*)?(?:(?:crate|sill_native)\s*::\s*)?(?:ui\s*::\s*)?(?:guard\s*::\s*)?(guard|polled)\s*\(/;
+const GUARD_CALL = /^\s*(?:\{\s*)?(?:(?:crate|flashrail_native)\s*::\s*)?(?:ui\s*::\s*)?(?:guard\s*::\s*)?(guard|polled)\s*\(/;
 /** The callbacks GPUI or Windows runs on the UI thread, each found by the call that hands one over. */
 const CALLBACKS = /\b(?:cx|window)\s*\.\s*(subscribe|subscribe_in|observe|observe_in|spawn|spawn_in|on_next_frame|intercept_keystrokes|on_window_should_close|on_app_quit|processor|listener)\s*\(/g;
 const RENDER = /\bimpl\s+Render\s+for\s+[A-Za-z_]\w*\s*\{\s*fn\s+render\s*\(/g;
@@ -678,7 +678,7 @@ function fnBodyStart(lexed, open) {
 export function guardRules(files) {
   const found = [];
   for (const { path, text } of files) {
-    if (!path.startsWith("crates/sill-native/src/") || path === "crates/sill-native/src/ui/guard.rs") continue;
+    if (!path.startsWith("crates/flashrail-native/src/") || path === "crates/flashrail-native/src/ui/guard.rs") continue;
     const lexed = code(withoutTestItems(text));
     for (const hit of lexed.matchAll(CALLBACKS)) {
       const closure = closureBody(lexed, hit.index + hit[0].length);
@@ -694,7 +694,7 @@ export function guardRules(files) {
       for (const hit of lexed.matchAll(pattern)) {
         const start = fnBodyStart(lexed, hit.index + hit[0].length - 1);
         if (start === null) continue;
-        if (!/^\{\s*(?:unsafe\s*\{\s*)?(?:(?:crate|sill_native)\s*::\s*)?(?:ui\s*::\s*)?(?:guard\s*::\s*)?guard\s*\(/.test(lexed.slice(start))) {
+        if (!/^\{\s*(?:unsafe\s*\{\s*)?(?:(?:crate|flashrail_native)\s*::\s*)?(?:ui\s*::\s*)?(?:guard\s*::\s*)?guard\s*\(/.test(lexed.slice(start))) {
           found.push(problem(path, lineOf(text, hit.index), `${pattern === RENDER ? "a render" : "a window procedure"} does not begin with the UI thread's guard`));
         }
       }
@@ -704,7 +704,7 @@ export function guardRules(files) {
 }
 
 const ASYNC_FN = /\bpub\s+async\s+fn\s+([A-Za-z_]\w*)/g;
-const USE_CORE = /\buse\s+sill_core\s*::([^;]*);/g;
+const USE_CORE = /\buse\s+flashrail_core\s*::([^;]*);/g;
 
 /**
  * The names of the brain's public async functions, from its sources' code outside tests. The set
@@ -715,9 +715,9 @@ export function brainAsyncNames(files) {
   const names = new Set();
   names.modules = new Map();
   for (const { path, text } of files) {
-    if (!path.startsWith("crates/sill-core/src/")) continue;
+    if (!path.startsWith("crates/flashrail-core/src/")) continue;
     const module = path
-      .slice("crates/sill-core/src/".length)
+      .slice("crates/flashrail-core/src/".length)
       .replace(/\.rs$/, "")
       .replace(/\/(mod|lib)$/, "")
       .replace(/^(lib|main)$/, "")
@@ -754,14 +754,14 @@ function enclosingParens(text) {
  * The brain's async functions need the core's runtime: its timers, its
  * blocking pool and its pipes exist only on its own threads, so one awaited on
  * GPUI's executor panics there. Every call in the app's code of a
- * `sill_core` async function, named by its path, imported by name, imported
+ * `flashrail_core` async function, named by its path, imported by name, imported
  * under another name, or reached through an imported module, sits inside the
  * argument of a `.run(` or `.wait(` call.
  */
 export function brainFutureRules(files, asyncNames) {
   const found = [];
   for (const { path, text } of files) {
-    if (!path.startsWith("crates/sill-native/src/")) continue;
+    if (!path.startsWith("crates/flashrail-native/src/")) continue;
     const lexed = code(withoutTestItems(text));
     // Names this file can call a brain function by, and modules it reached the brain through.
     const local = new Map();
@@ -782,7 +782,7 @@ export function brainFutureRules(files, asyncNames) {
       // By its whole path: the module it names has an async function of that name.
       const module = segments.slice(1).join("::");
       const viaPath =
-        segments[0] === "sill_core" &&
+        segments[0] === "flashrail_core" &&
         asyncNames.has(name) &&
         (!asyncNames.modules || asyncNames.modules.get(name)?.has(module));
       const viaModule = segments.length > 0 && modules.has(segments[0]) && asyncNames.has(name);
@@ -807,12 +807,12 @@ export function brainFutureRules(files, asyncNames) {
 export function coreProblems() {
   const found = [];
   const launches = JSON.parse(readText(LAUNCHES));
-  const brain = [...walk("crates/sill-core/src"), ...walk("crates/sill-core/tests")];
-  const app = [...walk("crates/sill-native/src"), ...walk("crates/sill-native/tests")];
-  const supervisor = [...walk("crates/sill-supervisor/src"), ...walk("crates/sill-supervisor/tests")];
+  const brain = [...walk("crates/flashrail-core/src"), ...walk("crates/flashrail-core/tests")];
+  const app = [...walk("crates/flashrail-native/src"), ...walk("crates/flashrail-native/tests")];
+  const supervisor = [...walk("crates/flashrail-supervisor/src"), ...walk("crates/flashrail-supervisor/tests")];
   const counts = {
-    "crates/sill-core/src": brain.filter((p) => p.startsWith("crates/sill-core/src/")).length,
-    "crates/sill-core/tests": brain.filter((p) => p.startsWith("crates/sill-core/tests/")).length,
+    "crates/flashrail-core/src": brain.filter((p) => p.startsWith("crates/flashrail-core/src/")).length,
+    "crates/flashrail-core/tests": brain.filter((p) => p.startsWith("crates/flashrail-core/tests/")).length,
   };
   for (const [dir, min] of Object.entries(MIN_FILES)) {
     if (counts[dir] < min) found.push(problem(dir, null, `the walk read ${counts[dir]} files here, fewer than its committed ${min}`));
@@ -833,8 +833,8 @@ export function coreProblems() {
   found.push(...brainFutureRules(app.map((path) => ({ path, text: readText(path) })), asyncNames));
   found.push(...listedFiles(launches, (path) => existsSync(join(root, path))));
   found.push(...crateSpawnsCurrent(readText("Cargo.lock"), JSON.parse(readText(CRATE_SPAWNS))));
-  counts["crates/sill-native"] = app.length;
-  counts["crates/sill-supervisor"] = supervisor.length;
+  counts["crates/flashrail-native"] = app.length;
+  counts["crates/flashrail-supervisor"] = supervisor.length;
   return { problems: found, counts };
 }
 
@@ -849,8 +849,8 @@ export function selfTests() {
   };
   const launches = {
     createProcess: [{ file: HELPER, reason: "x" }],
-    shellExecute: [{ file: "crates/sill-core/src/shell.rs", count: 1, reason: "x" }],
-    supervisor: [{ file: "crates/sill-supervisor/src/spawn.rs", reason: "x" }],
+    shellExecute: [{ file: "crates/flashrail-core/src/shell.rs", count: 1, reason: "x" }],
+    supervisor: [{ file: "crates/flashrail-supervisor/src/spawn.rs", reason: "x" }],
   };
   const person = "pub fn spawn_person() { let c = std::process::Command::new(p); }\n";
   const rs = (path, text) => [{ path, text }];
@@ -864,13 +864,13 @@ export function selfTests() {
   expect("crate spawns with no lock stamp", crateSpawnsCurrent(lockA, { read: {} }), true);
 
   expect("CoCreateInstance in com.rs", comRules(rs(COM, "unsafe { CoCreateInstance(class, None, context) }")), false);
-  expect("CoCreateInstance elsewhere", comRules(rs("crates/sill-core/src/x.rs", "let a: IA = CoCreateInstance(&A, None, CLSCTX_ALL)?;")), true);
-  expect("CoCreateInstanceEx elsewhere", comRules(rs("crates/sill-core/src/x.rs", "CoCreateInstanceEx(&A, None, CLSCTX_ALL, None, &mut r)?;")), true);
-  expect("CoGetClassObject elsewhere", comRules(rs("crates/sill-native/src/x.rs", "CoGetClassObject(&A, CLSCTX_ALL, None)?;")), true);
-  expect("CoCreateInstance imported elsewhere", comRules(rs("crates/sill-core/src/x.rs", "use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};")), true);
-  expect("CoCreateInstance in a test", comRules(rs("crates/sill-core/tests/x.rs", "CoCreateInstance(&A, None, CLSCTX_ALL)")), true);
-  expect("CoCreateInstance in a comment", comRules(rs("crates/sill-core/src/x.rs", "// made through CoCreateInstance\nfn f() {}")), false);
-  const media = "crates/sill-core/src/media.rs";
+  expect("CoCreateInstance elsewhere", comRules(rs("crates/flashrail-core/src/x.rs", "let a: IA = CoCreateInstance(&A, None, CLSCTX_ALL)?;")), true);
+  expect("CoCreateInstanceEx elsewhere", comRules(rs("crates/flashrail-core/src/x.rs", "CoCreateInstanceEx(&A, None, CLSCTX_ALL, None, &mut r)?;")), true);
+  expect("CoGetClassObject elsewhere", comRules(rs("crates/flashrail-native/src/x.rs", "CoGetClassObject(&A, CLSCTX_ALL, None)?;")), true);
+  expect("CoCreateInstance imported elsewhere", comRules(rs("crates/flashrail-core/src/x.rs", "use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};")), true);
+  expect("CoCreateInstance in a test", comRules(rs("crates/flashrail-core/tests/x.rs", "CoCreateInstance(&A, None, CLSCTX_ALL)")), true);
+  expect("CoCreateInstance in a comment", comRules(rs("crates/flashrail-core/src/x.rs", "// made through CoCreateInstance\nfn f() {}")), false);
+  const media = "crates/flashrail-core/src/media.rs";
   const entry = [{ file: media, fn: "now_playing" }];
   const guarded = "use windows::Media::Control::X;\npub fn now_playing() -> Option<u8> {\n    if crate::com::winrt(\"m\").is_err() { return None; }\n    None\n}\n";
   expect("a guarded WinRT entry point", winrtRules(rs(media, guarded), entry), false);
@@ -878,72 +878,72 @@ export function selfTests() {
   expect("a WinRT entry point without the guard", winrtRules(rs(media, "use windows::Media::Control::X;\npub fn now_playing() -> Option<u8> {\n    let s = current()?;\n    None\n}\n"), entry), true);
   expect("a guard that is not first", winrtRules(rs(media, "pub fn now_playing() -> Option<u8> {\n    let s = current()?;\n    crate::com::winrt(\"m\").ok()?;\n    None\n}\n"), entry), true);
   expect("a listed entry point that is gone", winrtRules(rs(media, "pub fn other() {}\n"), entry), true);
-  expect("WinRT in a sixth file", winrtRules(rs("crates/sill-core/src/x.rs", "use windows::Media::Ocr::OcrEngine;\n"), entry), true);
-  expect("Win32 in any file", winrtRules(rs("crates/sill-core/src/x.rs", "use windows::Win32::Foundation::HWND;\nuse windows::core::GUID;\n"), entry), false);
+  expect("WinRT in a sixth file", winrtRules(rs("crates/flashrail-core/src/x.rs", "use windows::Media::Ocr::OcrEngine;\n"), entry), true);
+  expect("Win32 in any file", winrtRules(rs("crates/flashrail-core/src/x.rs", "use windows::Win32::Foundation::HWND;\nuse windows::core::GUID;\n"), entry), false);
   expect("WinRT in com.rs", winrtRules(rs(COM, "use windows::Foundation::IAsyncAction;\n"), entry), false);
   expect("a WinRT entry file that moved", winrtListed(() => false, entry), true);
   expect("WinRT entry files all there", winrtListed(() => true, entry), false);
   expect("Command::new inside spawn_person", startRules(rs(HELPER, person), launches, []), false);
-  expect("std Command::new elsewhere", startRules(rs("crates/sill-core/src/x.rs", "fn f() { std::process::Command::new(\"a\"); }"), launches, []), true);
-  expect("tokio Command::new elsewhere", startRules(rs("crates/sill-core/src/x.rs", "fn f() { tokio::process::Command::new(\"a\"); }"), launches, []), true);
-  expect("Command::new in a test", startRules(rs("crates/sill-core/tests/x.rs", "#[test] fn t() { Command::new(\"a\"); }"), launches, []), true);
-  expect("Command::new in a cfg(test) module", startRules(rs("crates/sill-core/src/x.rs", "#[cfg(test)]\nmod tests { fn t() { Command::new(\"a\"); } }"), launches, []), true);
-  expect("Command::new in sill-native", startRules(rs("crates/sill-native/src/x.rs", "fn f() { Command::new(\"a\"); }"), launches, []), true);
-  expect("Command::new in a comment", startRules(rs("crates/sill-core/src/x.rs", "// Command::new(\"a\") was here\n"), launches, []), false);
-  expect("Command::new in a string", startRules(rs("crates/sill-core/src/x.rs", 'const S: &str = "Command::new(a)";\n'), launches, []), false);
-  expect("Command::new after a /* inside a line comment", startRules(rs("crates/sill-core/src/x.rs", "/// names `@esbuild/*` binaries\nfn f() { Command::new(a); }\n"), launches, []), true);
-  expect("Command::new after a quote character", startRules(rs("crates/sill-core/src/x.rs", "fn f() { let q = '\"'; Command::new(a); }\n"), launches, []), true);
-  expect("Command::new after a raw string", startRules(rs("crates/sill-core/src/x.rs", 'fn f() { let s = r#"a "quoted" b"#; Command::new(a); }\n'), launches, []), true);
-  expect("Command renamed on import", startRules(rs("crates/sill-core/src/x.rs", "use std::process::Command as Run;\n"), launches, []), true);
-  expect("Command renamed in a group", startRules(rs("crates/sill-core/src/x.rs", "use tokio::process::{Child, Command as Run};\n"), launches, []), true);
-  expect("CreateProcessW outside helper.rs", startRules(rs("crates/sill-core/src/x.rs", "unsafe { CreateProcessW(a) }"), launches, []), true);
+  expect("std Command::new elsewhere", startRules(rs("crates/flashrail-core/src/x.rs", "fn f() { std::process::Command::new(\"a\"); }"), launches, []), true);
+  expect("tokio Command::new elsewhere", startRules(rs("crates/flashrail-core/src/x.rs", "fn f() { tokio::process::Command::new(\"a\"); }"), launches, []), true);
+  expect("Command::new in a test", startRules(rs("crates/flashrail-core/tests/x.rs", "#[test] fn t() { Command::new(\"a\"); }"), launches, []), true);
+  expect("Command::new in a cfg(test) module", startRules(rs("crates/flashrail-core/src/x.rs", "#[cfg(test)]\nmod tests { fn t() { Command::new(\"a\"); } }"), launches, []), true);
+  expect("Command::new in flashrail-native", startRules(rs("crates/flashrail-native/src/x.rs", "fn f() { Command::new(\"a\"); }"), launches, []), true);
+  expect("Command::new in a comment", startRules(rs("crates/flashrail-core/src/x.rs", "// Command::new(\"a\") was here\n"), launches, []), false);
+  expect("Command::new in a string", startRules(rs("crates/flashrail-core/src/x.rs", 'const S: &str = "Command::new(a)";\n'), launches, []), false);
+  expect("Command::new after a /* inside a line comment", startRules(rs("crates/flashrail-core/src/x.rs", "/// names `@esbuild/*` binaries\nfn f() { Command::new(a); }\n"), launches, []), true);
+  expect("Command::new after a quote character", startRules(rs("crates/flashrail-core/src/x.rs", "fn f() { let q = '\"'; Command::new(a); }\n"), launches, []), true);
+  expect("Command::new after a raw string", startRules(rs("crates/flashrail-core/src/x.rs", 'fn f() { let s = r#"a "quoted" b"#; Command::new(a); }\n'), launches, []), true);
+  expect("Command renamed on import", startRules(rs("crates/flashrail-core/src/x.rs", "use std::process::Command as Run;\n"), launches, []), true);
+  expect("Command renamed in a group", startRules(rs("crates/flashrail-core/src/x.rs", "use tokio::process::{Child, Command as Run};\n"), launches, []), true);
+  expect("CreateProcessW outside helper.rs", startRules(rs("crates/flashrail-core/src/x.rs", "unsafe { CreateProcessW(a) }"), launches, []), true);
   expect("CreateProcessW in helper.rs", startRules(rs(HELPER, "unsafe { CreateProcessW(a) }"), launches, []), false);
-  expect("ShellExecuteExW one past the count", startRules(rs("crates/sill-core/src/shell.rs", "ShellExecuteExW(a); ShellExecuteExW(b);"), launches, []), true);
-  expect("ShellExecuteW in an unlisted file", startRules(rs("crates/sill-core/src/x.rs", "ShellExecuteW(a);"), launches, []), true);
-  expect("pending count kept", startRules(rs("crates/sill-core/src/x.rs", "Command::new(a); Command::new(b);"), launches, [{ file: "crates/sill-core/src/x.rs", rule: "command", count: 2 }]), false);
-  expect("pending count exceeded", startRules(rs("crates/sill-core/src/x.rs", "Command::new(a); Command::new(b);"), launches, [{ file: "crates/sill-core/src/x.rs", rule: "command", count: 1 }]), true);
-  expect("pending file gone", startRules([], launches, [{ file: "crates/sill-core/src/x.rs", rule: "command", count: 1 }]), true);
-  expect("thread::spawn outside the register", startRules(rs("crates/sill-core/src/x.rs", "fn f() { std::thread::spawn(|| {}); }"), launches, []), true);
-  expect("thread::Builder outside the register", startRules(rs("crates/sill-core/src/x.rs", "fn f() { std::thread::Builder::new(); }"), launches, []), true);
+  expect("ShellExecuteExW one past the count", startRules(rs("crates/flashrail-core/src/shell.rs", "ShellExecuteExW(a); ShellExecuteExW(b);"), launches, []), true);
+  expect("ShellExecuteW in an unlisted file", startRules(rs("crates/flashrail-core/src/x.rs", "ShellExecuteW(a);"), launches, []), true);
+  expect("pending count kept", startRules(rs("crates/flashrail-core/src/x.rs", "Command::new(a); Command::new(b);"), launches, [{ file: "crates/flashrail-core/src/x.rs", rule: "command", count: 2 }]), false);
+  expect("pending count exceeded", startRules(rs("crates/flashrail-core/src/x.rs", "Command::new(a); Command::new(b);"), launches, [{ file: "crates/flashrail-core/src/x.rs", rule: "command", count: 1 }]), true);
+  expect("pending file gone", startRules([], launches, [{ file: "crates/flashrail-core/src/x.rs", rule: "command", count: 1 }]), true);
+  expect("thread::spawn outside the register", startRules(rs("crates/flashrail-core/src/x.rs", "fn f() { std::thread::spawn(|| {}); }"), launches, []), true);
+  expect("thread::Builder outside the register", startRules(rs("crates/flashrail-core/src/x.rs", "fn f() { std::thread::Builder::new(); }"), launches, []), true);
   expect("thread::Builder in threads.rs", startRules(rs(THREADS, "fn f() { std::thread::Builder::new(); }"), launches, []), false);
-  expect("thread::spawn in a unit test", startRules(rs("crates/sill-core/src/x.rs", "fn f() {}\n#[cfg(test)]\nmod tests { fn t() { std::thread::spawn(|| {}); } }"), launches, []), false);
-  expect("thread::Builder after a test-only item", startRules(rs("crates/sill-core/src/x.rs", "#[cfg(test)]\npub fn for_test() {}\nfn f() { std::thread::Builder::new(); }\n"), launches, []), true);
-  expect("thread::spawn after an early #[cfg(test)] mod;", startRules(rs("crates/sill-core/src/x.rs", "#[cfg(test)]\nmod suite;\nfn f() { std::thread::spawn(|| {}); }\n"), launches, []), true);
-  expect("thread::spawn in a cfg(all(test, ...)) module", startRules(rs("crates/sill-core/src/x.rs", "fn f() {}\n#[cfg(all(test, windows))]\nmod tests { fn t() { std::thread::spawn(|| {}); } }"), launches, []), false);
-  expect("thread::scope outside the register", startRules(rs("crates/sill-core/src/x.rs", "fn f() { std::thread::scope(|s| {}); }"), launches, []), true);
-  expect("thread::spawn imported by name", startRules(rs("crates/sill-core/src/x.rs", "use std::thread::{sleep, spawn};\n"), launches, []), true);
-  expect("supervisor start in an unlisted file", supervisorRules(rs("crates/sill-supervisor/src/x.rs", "CreateProcessW(a)"), launches), true);
-  expect("supervisor start in its listed file", supervisorRules(rs("crates/sill-supervisor/src/spawn.rs", "CreateProcessW(a)"), launches), false);
-  expect("a Tauri path", webviewCrates(rs("crates/sill-core/src/x.rs", "fn f(w: &tauri::WebviewWindow) {}")), true);
-  expect("a Tauri command attribute", webviewCrates(rs("crates/sill-core/src/x.rs", "#[tauri::command]\nfn f() {}")), true);
-  expect("a Tauri plugin behind a cfg", webviewCrates(rs("crates/sill-core/src/x.rs", "#[cfg(any())]\nuse tauri_plugin_opener::OpenerExt;\n")), true);
-  expect("a WebView2 interface", webviewCrates(rs("crates/sill-core/tests/x.rs", "use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2;")), true);
-  expect("the WebView2 windows-core", webviewCrates(rs("crates/sill-core/src/x.rs", "let b = webview2_core::BOOL(1);")), true);
-  expect("a crate used whole", webviewCrates(rs("crates/sill-core/src/x.rs", "extern crate wry;\n")), true);
-  expect("tao", webviewCrates(rs("crates/sill-core/src/x.rs", "let e = tao::event::Event::Resumed;")), true);
-  expect("Tauri in a comment and a path string", webviewCrates(rs("crates/sill-core/src/x.rs", "// was tauri::AppHandle\nlet p = \"tauri::AppHandle\";")), false);
-  expect("a name that only contains tauri", webviewCrates(rs("crates/sill-core/src/x.rs", "let n = no_tauri::x(); let t = tao_like::y();")), false);
-  const probe = [{ file: "crates/sill-core/src/x.rs", count: 1, call: "a probe" }];
+  expect("thread::spawn in a unit test", startRules(rs("crates/flashrail-core/src/x.rs", "fn f() {}\n#[cfg(test)]\nmod tests { fn t() { std::thread::spawn(|| {}); } }"), launches, []), false);
+  expect("thread::Builder after a test-only item", startRules(rs("crates/flashrail-core/src/x.rs", "#[cfg(test)]\npub fn for_test() {}\nfn f() { std::thread::Builder::new(); }\n"), launches, []), true);
+  expect("thread::spawn after an early #[cfg(test)] mod;", startRules(rs("crates/flashrail-core/src/x.rs", "#[cfg(test)]\nmod suite;\nfn f() { std::thread::spawn(|| {}); }\n"), launches, []), true);
+  expect("thread::spawn in a cfg(all(test, ...)) module", startRules(rs("crates/flashrail-core/src/x.rs", "fn f() {}\n#[cfg(all(test, windows))]\nmod tests { fn t() { std::thread::spawn(|| {}); } }"), launches, []), false);
+  expect("thread::scope outside the register", startRules(rs("crates/flashrail-core/src/x.rs", "fn f() { std::thread::scope(|s| {}); }"), launches, []), true);
+  expect("thread::spawn imported by name", startRules(rs("crates/flashrail-core/src/x.rs", "use std::thread::{sleep, spawn};\n"), launches, []), true);
+  expect("supervisor start in an unlisted file", supervisorRules(rs("crates/flashrail-supervisor/src/x.rs", "CreateProcessW(a)"), launches), true);
+  expect("supervisor start in its listed file", supervisorRules(rs("crates/flashrail-supervisor/src/spawn.rs", "CreateProcessW(a)"), launches), false);
+  expect("a Tauri path", webviewCrates(rs("crates/flashrail-core/src/x.rs", "fn f(w: &tauri::WebviewWindow) {}")), true);
+  expect("a Tauri command attribute", webviewCrates(rs("crates/flashrail-core/src/x.rs", "#[tauri::command]\nfn f() {}")), true);
+  expect("a Tauri plugin behind a cfg", webviewCrates(rs("crates/flashrail-core/src/x.rs", "#[cfg(any())]\nuse tauri_plugin_opener::OpenerExt;\n")), true);
+  expect("a WebView2 interface", webviewCrates(rs("crates/flashrail-core/tests/x.rs", "use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2;")), true);
+  expect("the WebView2 windows-core", webviewCrates(rs("crates/flashrail-core/src/x.rs", "let b = webview2_core::BOOL(1);")), true);
+  expect("a crate used whole", webviewCrates(rs("crates/flashrail-core/src/x.rs", "extern crate wry;\n")), true);
+  expect("tao", webviewCrates(rs("crates/flashrail-core/src/x.rs", "let e = tao::event::Event::Resumed;")), true);
+  expect("Tauri in a comment and a path string", webviewCrates(rs("crates/flashrail-core/src/x.rs", "// was tauri::AppHandle\nlet p = \"tauri::AppHandle\";")), false);
+  expect("a name that only contains tauri", webviewCrates(rs("crates/flashrail-core/src/x.rs", "let n = no_tauri::x(); let t = tao_like::y();")), false);
+  const probe = [{ file: "crates/flashrail-core/src/x.rs", count: 1, call: "a probe" }];
   const abandons = "fn f() { let a = crate::threads::abandonable(\"n\", || 1); }\n";
-  expect("an abandonable call at its listed place", abandonRules(rs("crates/sill-core/src/x.rs", abandons), probe), false);
-  expect("an abandonable call at an unlisted place", abandonRules(rs("crates/sill-core/src/y.rs", abandons), []), true);
-  expect("one abandonable call past the count", abandonRules(rs("crates/sill-core/src/x.rs", abandons + abandons), probe), true);
-  expect("an abandonable call in sill-native", abandonRules(rs("crates/sill-native/src/x.rs", abandons), []), true);
+  expect("an abandonable call at its listed place", abandonRules(rs("crates/flashrail-core/src/x.rs", abandons), probe), false);
+  expect("an abandonable call at an unlisted place", abandonRules(rs("crates/flashrail-core/src/y.rs", abandons), []), true);
+  expect("one abandonable call past the count", abandonRules(rs("crates/flashrail-core/src/x.rs", abandons + abandons), probe), true);
+  expect("an abandonable call in flashrail-native", abandonRules(rs("crates/flashrail-native/src/x.rs", abandons), []), true);
   expect("abandonable in threads.rs", abandonRules(rs(THREADS, "pub fn abandonable() {}\n"), []), false);
   expect("an abandonable place that is gone", abandonRules([], probe), true);
   const events = (over = {}) => ({
-    events: [{ name: "x:changed", type: "Changed", file: "crates/sill-core/src/x.rs", class: "change", ...over }],
-    intents: [{ name: "sill://run", becomes: "Summon::Run" }],
+    events: [{ name: "x:changed", type: "Changed", file: "crates/flashrail-core/src/x.rs", class: "change", ...over }],
+    intents: [{ name: "flashrail://run", becomes: "Summon::Run" }],
   });
   const declared = (name = "x:changed", type = "Changed") =>
     `pub struct ${type};\nimpl crate::bus::Event for ${type} {\n    const NAME: &'static str = "${name}";\n    type Payload = ();\n}\n`;
-  const x = "crates/sill-core/src/x.rs";
+  const x = "crates/flashrail-core/src/x.rs";
   expect("a listed event", eventRules(rs(x, declared()), events()), false);
   expect("an event nobody listed", eventRules(rs(x, declared() + declared("y:changed", "Other")), events()), true);
   expect("an event listed as an intent", eventRules(rs(x, declared()), events({ class: "intent" })), true);
   expect("an event under another name than listed", eventRules(rs(x, declared("x:renamed")), events()), true);
-  expect("an event taking an intent's name", eventRules(rs(x, declared("sill://run")), events({ name: "sill://run" })), true);
-  expect("an event listed in another file", eventRules(rs("crates/sill-core/src/y.rs", declared()), events()), true);
+  expect("an event taking an intent's name", eventRules(rs(x, declared("flashrail://run")), events({ name: "flashrail://run" })), true);
+  expect("an event listed in another file", eventRules(rs("crates/flashrail-core/src/y.rs", declared()), events()), true);
   expect("a listed event that is gone", eventRules(rs(x, "fn f() {}\n"), events()), true);
   expect("two events under one name", eventRules(rs(x, declared() + declared("x:changed", "Again")), {
     ...events(),
@@ -951,8 +951,8 @@ export function selfTests() {
   }), true);
   expect("an event in a test module is not the brain's", eventRules(rs(x, declared() + "#[cfg(test)]\nmod tests {\n" + declared("t:x", "Probe") + "}\n"), events()), false);
   expect("an event in a comment is not declared", eventRules(rs(x, declared() + "// impl Event for Gone {}\n"), events()), false);
-  expect("an event in sill-native is held to the list", eventRules(rs("crates/sill-native/src/x.rs", declared()), events()), true);
-  const x2 = "crates/sill-core/src/x.rs";
+  expect("an event in flashrail-native is held to the list", eventRules(rs("crates/flashrail-native/src/x.rs", declared()), events()), true);
+  const x2 = "crates/flashrail-core/src/x.rs";
   expect("WinRT in a grouped import", winrtRules(rs(x2, "use windows::{Media::Ocr::OcrEngine};\n"), entry), true);
   expect("WinRT beside Win32 in a grouped import", winrtRules(rs(x2, "use windows::{Win32::Foundation::HWND, Foundation::Uri};\n"), entry), true);
   expect("Win32 and core in a grouped import", winrtRules(rs(x2, "use windows::{core::GUID, Win32::{Foundation::HWND, UI::Shell}};\n"), entry), false);
@@ -963,35 +963,35 @@ export function selfTests() {
   expect("std::thread imported plainly", startRules(rs(x2, "use std::thread::{self, sleep};\nfn f() { thread::sleep(d); }\n"), launches, []), false);
   expect("Command behind a type alias", startRules(rs(x2, "type C = std::process::Command;\nfn f() { C::new(\"a\"); }\n"), launches, []), true);
   expect("CoCreateInstanceFromApp elsewhere", comRules(rs(x2, "CoCreateInstanceFromApp(&A, None, CLSCTX_ALL, None, &mut r)?;")), true);
-  const native = "crates/sill-native/src/lib.rs";
+  const native = "crates/flashrail-native/src/lib.rs";
   const real = "let core = Core::build(Config { paths, startup: Arc::new(RealStartup) }, shell, platform);\n";
   expect("the app builds the core on the real start", appRules(rs(native, real)), false);
   expect("the app builds the core on a fake start", appRules(rs(native, real.replace("RealStartup", "FakeStartup::new()"))), true);
   expect("the app builds the core naming no start", appRules(rs(native, "let core = Core::build(config, shell, platform);\n")), true);
-  expect("the app names a fake shell", appRules(rs(native, "let shell = sill_core::presenter::FakeShell::new();\n")), true);
+  expect("the app names a fake shell", appRules(rs(native, "let shell = flashrail_core::presenter::FakeShell::new();\n")), true);
   expect("the app's tests use the fakes", appRules(rs(native, "#[cfg(test)]\nmod tests { fn t() { let p = FakePlatform::new(); } }\n")), false);
-  expect("a fake in a brain file is not the app's", appRules(rs("crates/sill-core/src/x.rs", "let s = FakeStartup::new();\n")), false);
+  expect("a fake in a brain file is not the app's", appRules(rs("crates/flashrail-core/src/x.rs", "let s = FakeStartup::new();\n")), false);
   const asyncs = new Set(["set_preferences", "search"]);
-  const app = (text) => rs("crates/sill-native/src/ui.rs", text);
-  expect("a brain future inside Core::run", brainFutureRules(app("fn f(core: &'static Core) { core.run(async move { sill_core::commands::settings::set_preferences(core, p).await }); }\n"), asyncs), false);
-  expect("a brain future inside Core::wait", brainFutureRules(app("fn f() { let a = core.wait(sill_core::commands::search::search(core, q)); }\n"), asyncs), false);
-  expect("a brain future by its path, awaited on the executor", brainFutureRules(app("async fn f() { sill_core::commands::settings::set_preferences(core, p).await; }\n"), asyncs), true);
-  expect("a brain future imported by name", brainFutureRules(app("use sill_core::commands::settings::set_preferences;\nasync fn f() { set_preferences(core, p).await; }\n"), asyncs), true);
-  expect("a brain future imported in a group", brainFutureRules(app("use sill_core::commands::{search::search, settings};\nasync fn f() { search(core, q).await; }\n"), asyncs), true);
-  expect("a brain future imported under another name", brainFutureRules(app("use sill_core::commands::settings::set_preferences as save;\nasync fn f() { save(core, p).await; }\n"), asyncs), true);
-  expect("a brain future through an imported module", brainFutureRules(app("use sill_core::commands::settings;\nasync fn f() { settings::set_preferences(core, p).await; }\n"), asyncs), true);
-  expect("a brain future through an imported module, inside run", brainFutureRules(app("use sill_core::commands::settings;\nfn f() { core.run(async move { settings::set_preferences(core, p).await }); }\n"), asyncs), false);
-  expect("a method of the app's own with a brain function's name", brainFutureRules(app("use sill_core::commands::search::search;\nfn f(v: &View) { v.search(q); }\n"), asyncs), false);
-  expect("a brain future in the app's tests", brainFutureRules(app("#[cfg(test)]\nmod tests { async fn t() { sill_core::commands::search::search(core, q).await; } }\n"), asyncs), false);
+  const app = (text) => rs("crates/flashrail-native/src/ui.rs", text);
+  expect("a brain future inside Core::run", brainFutureRules(app("fn f(core: &'static Core) { core.run(async move { flashrail_core::commands::settings::set_preferences(core, p).await }); }\n"), asyncs), false);
+  expect("a brain future inside Core::wait", brainFutureRules(app("fn f() { let a = core.wait(flashrail_core::commands::search::search(core, q)); }\n"), asyncs), false);
+  expect("a brain future by its path, awaited on the executor", brainFutureRules(app("async fn f() { flashrail_core::commands::settings::set_preferences(core, p).await; }\n"), asyncs), true);
+  expect("a brain future imported by name", brainFutureRules(app("use flashrail_core::commands::settings::set_preferences;\nasync fn f() { set_preferences(core, p).await; }\n"), asyncs), true);
+  expect("a brain future imported in a group", brainFutureRules(app("use flashrail_core::commands::{search::search, settings};\nasync fn f() { search(core, q).await; }\n"), asyncs), true);
+  expect("a brain future imported under another name", brainFutureRules(app("use flashrail_core::commands::settings::set_preferences as save;\nasync fn f() { save(core, p).await; }\n"), asyncs), true);
+  expect("a brain future through an imported module", brainFutureRules(app("use flashrail_core::commands::settings;\nasync fn f() { settings::set_preferences(core, p).await; }\n"), asyncs), true);
+  expect("a brain future through an imported module, inside run", brainFutureRules(app("use flashrail_core::commands::settings;\nfn f() { core.run(async move { settings::set_preferences(core, p).await }); }\n"), asyncs), false);
+  expect("a method of the app's own with a brain function's name", brainFutureRules(app("use flashrail_core::commands::search::search;\nfn f(v: &View) { v.search(q); }\n"), asyncs), false);
+  expect("a brain future in the app's tests", brainFutureRules(app("#[cfg(test)]\nmod tests { async fn t() { flashrail_core::commands::search::search(core, q).await; } }\n"), asyncs), false);
   const shared = Object.assign(new Set(["apply"]), { modules: new Map([["apply", new Set(["look"])]]) });
-  expect("a plain function by its path, sharing an async one's name", brainFutureRules(app("fn f() { sill_core::tray::apply(core, true); }\n"), shared), false);
-  expect("the async one by its path", brainFutureRules(app("fn f() { sill_core::look::apply(core, true); }\n"), shared), true);
-  expect("a brain future in a brain file is not the app's", brainFutureRules(rs("crates/sill-core/src/x.rs", "async fn f() { crate::search(core, q).await; }\n"), asyncs), false);
-  expect("the brain's async names are read", brainAsyncNames(rs("crates/sill-core/src/x.rs", "pub async fn alpha() {}\npub fn beta() {}\n#[cfg(test)]\nmod tests { pub async fn gamma() {} }\n")).size === 1 ? [] : [1], false);
+  expect("a plain function by its path, sharing an async one's name", brainFutureRules(app("fn f() { flashrail_core::tray::apply(core, true); }\n"), shared), false);
+  expect("the async one by its path", brainFutureRules(app("fn f() { flashrail_core::look::apply(core, true); }\n"), shared), true);
+  expect("a brain future in a brain file is not the app's", brainFutureRules(rs("crates/flashrail-core/src/x.rs", "async fn f() { crate::search(core, q).await; }\n"), asyncs), false);
+  expect("the brain's async names are read", brainAsyncNames(rs("crates/flashrail-core/src/x.rs", "pub async fn alpha() {}\npub fn beta() {}\n#[cfg(test)]\nmod tests { pub async fn gamma() {} }\n")).size === 1 ? [] : [1], false);
   expect("a listed file that is gone", listedFiles(launches, () => false), true);
   expect("a listed file with no reason", listedFiles({ ...launches, supervisor: [{ file: "a" }] }, () => true), true);
 
-  const ui = (text) => rs("crates/sill-native/src/ui/x.rs", text);
+  const ui = (text) => rs("crates/flashrail-native/src/ui/x.rs", text);
   expect("a guarded subscription", guardRules(ui("let s = cx.subscribe(&f, |v, _, e, cx| {\n    guard::guard(\"x\", || v.go(cx))\n});\n")), false);
   expect("an unguarded subscription", guardRules(ui("let s = cx.subscribe(&f, |v, _, e, cx| {\n    v.go(cx);\n});\n")), true);
   expect("a polled spawn", guardRules(ui("cx.spawn(async move |v, cx| {\n    guard::polled(\"x\", async move { a.await; }).await\n}).detach();\n")), false);

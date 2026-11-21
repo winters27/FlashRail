@@ -1,25 +1,25 @@
 /**
  * What the executables carry, read from the files themselves.
  *
- * Resources: every executable of `sill-native` (the app and each of its test executables) carries exactly
- * one application manifest, byte for byte `crates/sill-native/res/sill.manifest`, because the
+ * Resources: every executable of `flashrail-native` (the app and each of its test executables) carries exactly
+ * one application manifest, byte for byte `crates/flashrail-native/res/flashrail.manifest`, because the
  * vendored GPUI embeds none and a GPUI exe without one fails at start. Every `tests/`
- * executable of `sill-core` carries one manifest declaring Common-Controls 6 (its
+ * executable of `flashrail-core` carries one manifest declaring Common-Controls 6 (its
  * build.rs); the library's own test binary has none, because `rustc-link-arg-tests` reaches only
  * `tests/` targets. The app and the supervisor carry the icon at 32512 and VERSIONINFO with tauri-build's
- * values for this version (the supervisor's FileDescription "Sill (background)", the app's
- * "Sill"), and the supervisor, the program people start, carries the same
- * manifest. No executable of `sill-native` holds Satoshi's raw WOFF2, which its
+ * values for this version (the supervisor's FileDescription "Flashrail (background)", the app's
+ * "Flashrail"), and the supervisor, the program people start, carries the same
+ * manifest. No executable of `flashrail-native` holds Satoshi's raw WOFF2, which its
  * licence forbids offering. The supervisor's other test executables and the fake app carry no
  * requirement.
  *
- * Imports: the supervisor (`sill-native.exe`, from `crates/sill-supervisor`) imports, at load time or
+ * Imports: the supervisor (`flashrail.exe`, from `crates/flashrail-supervisor`) imports, at load time or
  * delayed, only kernel32, ntdll, user32, advapi32, bcryptprimitives, the C runtime, its
  * `api-ms-win-crt-*` sets and the core sets named in `SUPERVISOR_CORE_SETS`, so it never maps what
- * GPUI maps and stays about 1 MB at rest. No DLL the app (`sill-app.exe`) imports at load time has
+ * GPUI maps and stays about 1 MB at rest. No DLL the app (`flashrail-app.exe`) imports at load time has
  * a file of its name in the app's own folder, which the loader would take before System32's.
  *
- * Licences: every package the workspace build compiles and links into `sill-app.exe` or the
+ * Licences: every package the workspace build compiles and links into `flashrail-app.exe` or the
  * supervisor (cargo's unit graph of the same build; not a build script, a proc-macro or what only
  * they use, not a member) is named by version in `resources/THIRD-PARTY.txt`, which
  * `third-party.mjs` makes from the dependency tree; the tree is an approximation of the build.
@@ -37,7 +37,7 @@ import { dirname, join, resolve } from "node:path";
 
 const root = resolve(import.meta.dirname, "..");
 const SATOSHI = join(root, "src", "lib", "theme", "fonts", "Satoshi-Variable.woff2");
-const SILL_MANIFEST = join(root, "crates", "sill-native", "res", "sill.manifest");
+const FLASHRAIL_MANIFEST = join(root, "crates", "flashrail-native", "res", "flashrail.manifest");
 const VERSION = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version;
 
 const RT_ICON_GROUP = 14;
@@ -297,8 +297,8 @@ function packageOf(id) {
 }
 
 /**
- * The packages linked into the two programs that ship, `sill-app.exe` and the supervisor's
- * `sill-native.exe`: from cargo's own unit graph for the same build, every unit those
+ * The packages linked into the two programs that ship, `flashrail-app.exe` and the supervisor's
+ * `flashrail.exe`: from cargo's own unit graph for the same build, every unit those
  * programs' units reach, never through a build script's run or into a proc-macro. A build
  * script's own dependencies (cc, embed-resource, ort's downloader) are compiled by the same
  * build and run on this machine only, and `cargo metadata` cannot tell them apart (its resolve
@@ -321,10 +321,10 @@ function linked(args) {
   const shipped = (u) =>
     u.mode === "build" &&
     u.target.kind.includes("bin") &&
-    ((packageOf(u.pkg_id).startsWith("sill-native ") && u.target.name === "sill-app") ||
-      (packageOf(u.pkg_id).startsWith("sill-supervisor ") && u.target.name === "sill-native"));
+    ((packageOf(u.pkg_id).startsWith("flashrail-native ") && u.target.name === "flashrail-app") ||
+      (packageOf(u.pkg_id).startsWith("flashrail-supervisor ") && u.target.name === "flashrail"));
   const queue = units.map((u, at) => [u, at]).filter(([u]) => shipped(u)).map(([, at]) => at);
-  if (queue.length !== 2) fail("the unit graph", `holds ${queue.length} shipped programs, wanted sill-app and sill-native`);
+  if (queue.length !== 2) fail("the unit graph", `holds ${queue.length} shipped programs, wanted flashrail-app and flashrail`);
   const reached = new Set();
   while (queue.length) {
     const at = queue.pop();
@@ -395,13 +395,13 @@ function checkManifest(exe, res, expected) {
   const manifests = res.filter((r) => r.type === RT_MANIFEST);
   if (manifests.length !== 1) return fail(exe, `${manifests.length} application manifests, wanted exactly one`);
   if (manifests[0].name !== 1) return fail(exe, `the manifest is resource ${manifests[0].name}, not 1`);
-  if (!manifests[0].data.equals(expected)) return fail(exe, "the embedded manifest is not crates/sill-native/res/sill.manifest");
-  ok(`${exe}: sill.manifest`);
+  if (!manifests[0].data.equals(expected)) return fail(exe, "the embedded manifest is not crates/flashrail-native/res/flashrail.manifest");
+  ok(`${exe}: flashrail.manifest`);
 }
 
 /**
- * Task Manager's Processes tab names a process by its FileDescription: the app is "Sill" and the
- * supervisor "Sill (background)", so the pair reads as one Sill and its helper.
+ * Task Manager's Processes tab names a process by its FileDescription: the app is "Flashrail" and the
+ * supervisor "Flashrail (background)", so the pair reads as one Flashrail and its helper.
  */
 function checkVersion(exe, res, description) {
   if (!res.some((r) => r.type === RT_ICON_GROUP && r.name === 32512)) fail(exe, "no icon group 32512");
@@ -409,7 +409,7 @@ function checkVersion(exe, res, description) {
   if (!version) return fail(exe, "no VERSIONINFO");
   const { fixed, strings } = versionInfo(version.data);
   const [major, minor, patch] = VERSION.split(/[.+-]/).map(Number);
-  const want = { CompanyName: "winters", FileDescription: description, FileVersion: VERSION, ProductName: "Sill", ProductVersion: VERSION };
+  const want = { CompanyName: "winters", FileDescription: description, FileVersion: VERSION, ProductName: "Flashrail", ProductVersion: VERSION };
   for (const [key, value] of Object.entries(want)) {
     if (strings[key] !== value) fail(exe, `VERSIONINFO ${key} is ${JSON.stringify(strings[key])}, wanted ${JSON.stringify(value)}`);
   }
@@ -425,9 +425,9 @@ if (!existsSync(SATOSHI)) {
   fail(SATOSHI, "missing, so the raw-font audit cannot run: run `npm run fonts`");
 }
 const satoshiHead = existsSync(SATOSHI) ? readFileSync(SATOSHI).subarray(0, 64) : null;
-const sillManifest = readFileSync(SILL_MANIFEST);
+const flashrailManifest = readFileSync(FLASHRAIL_MANIFEST);
 for (const marker of ["<longPathAware", ">true</longPathAware>", ">PerMonitorV2<", ">true/pm<", 'version="6.0.0.0"', "{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"]) {
-  if (!sillManifest.includes(marker)) fail(SILL_MANIFEST, `does not contain ${marker}`);
+  if (!flashrailManifest.includes(marker)) fail(FLASHRAIL_MANIFEST, `does not contain ${marker}`);
 }
 
 const all = [
@@ -438,28 +438,28 @@ const seen = new Map();
 for (const e of all) seen.set(e.exe, e);
 const exes = [...seen.values()];
 
-const app = exes.find((e) => e.pkg === "sill-native" && e.kind === "bin" && !e.test);
-const supervisor = exes.find((e) => e.pkg === "sill-supervisor" && e.kind === "bin" && e.name === "sill-native" && !e.test);
-const nativeExes = exes.filter((e) => e.pkg === "sill-native");
-if (!app) fail("sill-native", "cargo reported no app binary");
-if (!supervisor) fail("sill-supervisor", "cargo reported no supervisor binary named sill-native");
-if (!nativeExes.some((e) => e.test)) fail("sill-native", "cargo reported no test executable");
-const coreTests = exes.filter((e) => e.pkg === "sill-core" && e.test && e.kind === "test");
-if (coreTests.length === 0) fail("sill-core", "cargo reported no tests/ executable");
+const app = exes.find((e) => e.pkg === "flashrail-native" && e.kind === "bin" && !e.test);
+const supervisor = exes.find((e) => e.pkg === "flashrail-supervisor" && e.kind === "bin" && e.name === "flashrail" && !e.test);
+const nativeExes = exes.filter((e) => e.pkg === "flashrail-native");
+if (!app) fail("flashrail-native", "cargo reported no app binary");
+if (!supervisor) fail("flashrail-supervisor", "cargo reported no supervisor binary named flashrail");
+if (!nativeExes.some((e) => e.test)) fail("flashrail-native", "cargo reported no test executable");
+const coreTests = exes.filter((e) => e.pkg === "flashrail-core" && e.test && e.kind === "test");
+if (coreTests.length === 0) fail("flashrail-core", "cargo reported no tests/ executable");
 
 for (const e of exes) {
   const buf = readFileSync(e.exe);
   const pe = readPe(buf);
   const res = resources(pe);
-  if (e.pkg === "sill-native") {
-    checkManifest(e.exe, res, sillManifest);
-    if (satoshiHead && buf.indexOf(satoshiHead) !== -1) fail(e.exe, "holds Satoshi's raw WOFF2 (embed it masked, see crates/sill-native/src/fonts.rs)");
+  if (e.pkg === "flashrail-native") {
+    checkManifest(e.exe, res, flashrailManifest);
+    if (satoshiHead && buf.indexOf(satoshiHead) !== -1) fail(e.exe, "holds Satoshi's raw WOFF2 (embed it masked, see crates/flashrail-native/src/fonts.rs)");
   }
-  if (e.pkg === "sill-core" && e.test && e.kind === "test") {
+  if (e.pkg === "flashrail-core" && e.test && e.kind === "test") {
     const manifests = res.filter((r) => r.type === RT_MANIFEST);
     const text = manifests[0]?.data.toString("utf8") ?? "";
     if (manifests.length !== 1 || !/Microsoft\.Windows\.Common-Controls/.test(text) || !/version=['"]6\.0\.0\.0['"]/.test(text)) {
-      fail(e.exe, "does not carry exactly one manifest declaring Common-Controls 6 (crates/sill-core/build.rs)");
+      fail(e.exe, "does not carry exactly one manifest declaring Common-Controls 6 (crates/flashrail-core/build.rs)");
     } else {
       ok(`${e.exe}: Common-Controls 6`);
     }
@@ -467,7 +467,7 @@ for (const e of exes) {
 }
 if (app) {
   const pe = readPe(readFileSync(app.exe));
-  checkVersion(app.exe, resources(pe), "Sill");
+  checkVersion(app.exe, resources(pe), "Flashrail");
   // The loader takes a DLL from the program's own folder before System32's. A build puts files
   // there (ort's link to its DirectML), and a link a process cannot follow stops the app before
   // any of it runs, so no DLL the app needs at its start may share a name with one.
@@ -483,13 +483,13 @@ if (app) {
   });
   if (names.length === 0) fail(app.exe, "no imports read at all");
   else if (beside.length) {
-    fail(app.exe, `imports ${beside.join(", ")} at load time, and a file of that name is beside it, which the loader would take before System32's (load it on first use, as crates/sill-native/build.rs does for DirectML)`);
+    fail(app.exe, `imports ${beside.join(", ")} at load time, and a file of that name is beside it, which the loader would take before System32's (load it on first use, as crates/flashrail-native/build.rs does for DirectML)`);
   } else ok(`${app.exe}: no import at load time is a file of its own folder`);
 }
 if (supervisor) {
   const pe = readPe(readFileSync(supervisor.exe));
-  checkVersion(supervisor.exe, resources(pe), "Sill (background)");
-  checkManifest(supervisor.exe, resources(pe), sillManifest);
+  checkVersion(supervisor.exe, resources(pe), "Flashrail (background)");
+  checkManifest(supervisor.exe, resources(pe), flashrailManifest);
   const found = imports(pe);
   const names = [...new Set(found.names)];
   const delayed = [...new Set(found.delayed)];

@@ -2,7 +2,7 @@
 //
 // `vendor/gpui-pre` and `vendor/gpui-pre-windows` (recorded in `vendor/gpui.json`, hunks
 // `H*.hunks`) and `vendor/notify` (recorded in `vendor/notify.json`, hunks `N*.hunks`) are the
-// exact `.crate` files from crates.io plus Sill's hunks in `vendor/hunks/`. Nothing under
+// exact `.crate` files from crates.io plus Flashrail's hunks in `vendor/hunks/`. Nothing under
 // `vendor/<crate>/` is edited by hand: change a hunk file and run this script, which rewrites
 // the trees and their records.
 //

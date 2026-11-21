@@ -2,7 +2,7 @@
  * Every command body and service the brain still reaches through Tauri, and
  * proof that each one converted since then is run by a test that passed.
  *
- * The brain arrived in `crates/sill-core` with its `#[tauri::command]` bodies
+ * The brain arrived in `crates/flashrail-core` with its `#[tauri::command]` bodies
  * unchanged. Each becomes a core service function the native presenter calls,
  * and a body that is converted but never run answers "not ready" until the
  * window that uses it is drawn natively, long after anybody remembers
@@ -30,7 +30,7 @@ import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "
 import { join, relative, sep } from "node:path";
 import { spawnSync } from "node:child_process";
 
-const ROOT = "crates/sill-core/src";
+const ROOT = "crates/flashrail-core/src";
 const LIST = "scripts/command-bodies.json";
 
 /** Fewer than this many commands read means the reader is broken, not the code. */
@@ -49,7 +49,7 @@ function* rust(dir) {
 }
 
 /**
- * `crates/sill-core/src/commands/ai.rs` is `commands::ai`; a `mod.rs` names
+ * `crates/flashrail-core/src/commands/ai.rs` is `commands::ai`; a `mod.rs` names
  * its folder; the crate root (`lib.rs`) and `bin/` have no module prefix.
  */
 function moduleOf(file) {

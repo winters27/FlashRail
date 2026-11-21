@@ -1,11 +1,12 @@
 /**
- * Every test v0.4.8 ran still runs, after the brain moved into `sill-core`.
+ * Every test v0.4.8 ran still runs, after the brain moved into `flashrail-core`.
  *
  * `scripts/test-names.mjs` compares the names cargo lists now with the names
  * recorded in `binaries`. This compares `binaries` with what v0.4.8 itself
- * ran, recorded in `baseline` before anything moved, through the one rename
- * the move made: the library `sill_lib` became `sill_core`, and every
- * `tests/` binary kept its name. A v0.4.8 test may be absent only when
+ * ran, recorded in `baseline` before anything moved, through the renames since:
+ * the library `sill_lib` became `flashrail_core`, every `tests/` binary kept its
+ * name under `flashrail-core`, and a test whose name said Sill says Flashrail
+ * (`renamed`). A v0.4.8 test may be absent only when
  * `retired` names it with a reason. So a test lost in the move, or moved from
  * run to ignored, fails here by name, which a count would not show.
  *
@@ -19,15 +20,15 @@ const exact = process.argv.includes("--exact");
 
 /**
  * Where each v0.4.8 binary is now. Every `sill/test/<name>` is
- * `sill-core/test/<name>`; the two below are the exceptions.
+ * `flashrail-core/test/<name>`; the two below are the exceptions.
  */
 const MOVED = {
-  "sill/lib/sill_lib": { to: "sill-core/lib/sill_core", why: "the library is named sill_core since the move" },
+  "sill/lib/sill_lib": { to: "flashrail-core/lib/flashrail_core", why: "the library is named flashrail_core since the move" },
   "sill/bin/sill": {
     to: null,
     why:
-      "the Tauri app's binary; `src-tauri/src/main.rs` stays in the frozen tree, and sill-core's " +
-      "only binary, sill-mcp-bridge, is `test = false`",
+      "the Tauri app's binary; `src-tauri/src/main.rs` stays in the frozen tree, and flashrail-core's " +
+      "only binary, flashrail-mcp-bridge, is `test = false`",
   },
 };
 
@@ -45,8 +46,17 @@ const RETIRED_BY_THE_MOVE = [
 function movedTo(key) {
   if (key in MOVED) return MOVED[key].to;
   const [pkg, kind, target] = key.split("/");
-  if (pkg === "sill" && kind === "test") return `sill-core/test/${target}`;
+  if (pkg === "sill" && kind === "test") return `flashrail-core/test/${target}`;
   return undefined;
+}
+
+/** A v0.4.8 test's name now: Sill's name in it is Flashrail's, as a word or a camel-case part. */
+export function renamed(name) {
+  const cases = { sill: "flashrail", Sill: "Flashrail", SILL: "FLASHRAIL" };
+  return name.replace(
+    /(?<![A-Za-z])(sill|Sill|SILL)(?![a-rt-z])(?!s[a-z])|(?<=[a-z])(Sill)(?![a-rt-z])(?!s[a-z])/g,
+    (_, word, camel) => cases[word ?? camel],
+  );
 }
 
 /** The problems with a record, as a function of it alone, so it can be tested without a file. */
@@ -105,22 +115,24 @@ export function judge(record, { exact }) {
 
     for (const [list, wanted] of [["run", lists.run], ["ignored", lists.ignored]]) {
       for (const name of wanted) {
-        want.add(name);
+        const as = renamed(name);
+        want.add(as);
         if (isRetired(from, to, name)) continue;
-        if (now[list].includes(name)) continue;
+        if (now[list].includes(as)) continue;
         const other = list === "run" ? "ignored" : "run";
         problems.push(
-          now[other].includes(name)
-            ? `${to} ${name} moved from ${list} to ${other}`
-            : `${to} ${name} ran on v0.4.8 and is gone, with no line in retired saying why`,
+          now[other].includes(as)
+            ? `${to} ${as} moved from ${list} to ${other}`
+            : `${to} ${as} ran on v0.4.8 (as ${name}) and is gone, with no line in retired saying why`,
         );
       }
     }
 
     for (const name of extra.get(from) ?? []) {
-      want.add(name);
+      const as = renamed(name);
+      want.add(as);
       if (isRetired(from, to, name)) continue;
-      if (!now.run.includes(name) && !now.ignored.includes(name)) {
+      if (!now.run.includes(as) && !now.ignored.includes(as)) {
         problems.push(`${to} ${name} was added outside the baseline and is gone, with no line in retired saying why`);
       }
     }
@@ -135,7 +147,7 @@ export function judge(record, { exact }) {
     }
 
     for (const key of Object.keys(record.binaries ?? {})) {
-      if (key.startsWith("sill-core/") && !owed.has(key)) problems.push(`${key} is a sill-core binary v0.4.8 did not have`);
+      if (key.startsWith("flashrail-core/") && !owed.has(key)) problems.push(`${key} is a flashrail-core binary v0.4.8 did not have`);
     }
 
     const at = (record.retired ?? []).filter((entry) => entry.binary === "sill/lib/sill_lib").map((entry) => entry.name).sort();
@@ -151,19 +163,26 @@ export function judge(record, { exact }) {
 function selfTest() {
   const record = {
     baseline: { from: "self-test", binaries: { "sill/test/a": { run: ["one", "two"], ignored: ["three"] } } },
-    binaries: { "sill-core/test/a": { run: ["one"], ignored: ["two", "three"] } },
+    binaries: { "flashrail-core/test/a": { run: ["one"], ignored: ["two", "three"] } },
     outsideBaseline: [],
     retired: [],
   };
   const said = judge(record, { exact: false });
   if (said.length !== 1 || !said[0].includes("moved from run to ignored")) return "a test moved to ignored was not refused";
 
-  record.binaries["sill-core/test/a"] = { run: ["one", "two"], ignored: [] };
+  record.binaries["flashrail-core/test/a"] = { run: ["one", "two"], ignored: [] };
   if (judge(record, { exact: false }).length !== 1) return "a lost ignored test was not refused";
 
-  record.binaries["sill-core/test/a"] = { run: ["one", "two", "four"], ignored: ["three"] };
+  record.binaries["flashrail-core/test/a"] = { run: ["one", "two", "four"], ignored: ["three"] };
   if (judge(record, { exact: false }).length !== 0) return "an added test was refused outside --exact";
   if (judge(record, { exact: true }).filter((p) => p.includes("is new")).length !== 1) return "--exact let a new test through";
+
+  record.baseline.binaries["sill/test/a"] = { run: ["sills_own_window", "a_sill_tool"], ignored: ["silly"] };
+  record.binaries["flashrail-core/test/a"] = { run: ["a_flashrail_tool", "flashrails_own_window"], ignored: ["silly"] };
+  if (judge(record, { exact: false }).length !== 0) return "a test renamed with the product was refused";
+  if (judge(record, { exact: true }).some((p) => p.includes("is new"))) return "--exact took a renamed test for a new one";
+  record.binaries["flashrail-core/test/a"] = { run: ["a_sill_tool", "flashrails_own_window"], ignored: ["silly"] };
+  if (judge(record, { exact: false }).length !== 1) return "a test still named for Sill passed as renamed";
   return null;
 }
 

@@ -2182,6 +2182,78 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5905ec755cc8386d7928353e4d356d2be3e89e81e5ca01fe630a1ca4d08dc175"
 
 [[package]]
+name = "flashrail-core"
+version = "0.4.8"
+dependencies = [
+ "arboard",
+ "arc-swap",
+ "async-trait",
+ "audioadapter-buffers",
+ "base64 0.23.1",
+ "clipboard-master",
+ "cpal",
+ "emojis",
+ "fend-core",
+ "flashrail-supervisor",
+ "flate2",
+ "futures-util",
+ "global-hotkey",
+ "ignore",
+ "notify",
+ "png 0.18.1",
+ "raw-window-handle",
+ "reqwest",
+ "rqrr",
+ "rubato",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha1",
+ "sha2 0.10.9",
+ "tar",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "transcribe-rs",
+ "tray-icon",
+ "uuid",
+ "window-vibrancy",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
+ "windows-future 0.3.2",
+ "zip",
+]
+
+[[package]]
+name = "flashrail-native"
+version = "0.4.8"
+dependencies = [
+ "async-channel",
+ "embed-resource",
+ "flashrail-core",
+ "flashrail-supervisor",
+ "gpui-base",
+ "gpui-component",
+ "gpui-kit",
+ "gpui-kit-assets",
+ "gpui-pre",
+ "gpui-pre-windows",
+ "raw-window-handle",
+ "serde_json",
+ "tiny-skia",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
+]
+
+[[package]]
+name = "flashrail-supervisor"
+version = "0.4.8"
+dependencies = [
+ "embed-resource",
+ "windows 0.62.2",
+]
+
+[[package]]
 name = "flate2"
 version = "1.1.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7228,78 +7300,6 @@ checksum = "c4db69cba1110affc0e9f7bcd48bbf87b3f4fc7c61fc9155afd4c469eb3d6c1b"
 dependencies = [
  "errno",
  "libc",
-]
-
-[[package]]
-name = "sill-core"
-version = "0.4.8"
-dependencies = [
- "arboard",
- "arc-swap",
- "async-trait",
- "audioadapter-buffers",
- "base64 0.23.1",
- "clipboard-master",
- "cpal",
- "emojis",
- "fend-core",
- "flate2",
- "futures-util",
- "global-hotkey",
- "ignore",
- "notify",
- "png 0.18.1",
- "raw-window-handle",
- "reqwest",
- "rqrr",
- "rubato",
- "rusqlite",
- "serde",
- "serde_json",
- "sha1",
- "sha2 0.10.9",
- "sill-supervisor",
- "tar",
- "tempfile",
- "tokio",
- "tokio-util",
- "transcribe-rs",
- "tray-icon",
- "uuid",
- "window-vibrancy",
- "windows 0.62.2",
- "windows-core 0.62.2",
- "windows-future 0.3.2",
- "zip",
-]
-
-[[package]]
-name = "sill-native"
-version = "0.4.8"
-dependencies = [
- "async-channel",
- "embed-resource",
- "gpui-base",
- "gpui-component",
- "gpui-kit",
- "gpui-kit-assets",
- "gpui-pre",
- "gpui-pre-windows",
- "raw-window-handle",
- "serde_json",
- "sill-core",
- "sill-supervisor",
- "tiny-skia",
- "windows 0.62.2",
- "windows-core 0.62.2",
-]
-
-[[package]]
-name = "sill-supervisor"
-version = "0.4.8"
-dependencies = [
- "embed-resource",
- "windows 0.62.2",
 ]
 
 [[package]]

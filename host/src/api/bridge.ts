@@ -51,12 +51,12 @@ export interface Bridge {
   /**
    * The thing this command was run on, when it was run as an action.
    *
-   * Absent for an ordinary launch. `@sill/api`'s `actionTarget` is the only
+   * Absent for an ordinary launch. `@flashrail/api`'s `actionTarget` is the only
    * reader; it is here rather than on `environment` because `environment` is
    * Raycast's shape and an extension written for Raycast should not find an
    * extra field in it.
    */
-  on?: SillObject;
+  on?: FlashrailObject;
   /**
    * What this extension has been allowed to reach, live.
    *
@@ -67,8 +67,8 @@ export interface Bridge {
   capabilities: readonly string[];
 }
 
-/** One thing in Sill. Mirrors Rust's `Object`; see `../sill/index.ts`. */
-export interface SillObject {
+/** One thing in Flashrail. Mirrors Rust's `Object`; see `../flashrail/index.ts`. */
+export interface FlashrailObject {
   kind: string;
   id: string;
   target: string;
@@ -86,7 +86,7 @@ export function getBridge(): Bridge {
   if (!current) {
     // Reaching here means API code ran outside a worker, which is a wiring
     // bug rather than anything an extension author can cause.
-    throw new Error("sill: extension API used before the host bridge was installed");
+    throw new Error("flashrail: extension API used before the host bridge was installed");
   }
   return current;
 }

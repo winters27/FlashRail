@@ -22,7 +22,7 @@ function assert(cond, msg) {
 
 const child = spawn(process.execPath, [resolve(root, "dist/host.js")], {
   stdio: ["pipe", "pipe", "pipe"],
-  env: { ...process.env, SILL_RUNAWAY_MS: "1500", SILL_RUNAWAY_CHECK_MS: "250" },
+  env: { ...process.env, FLASHRAIL_RUNAWAY_MS: "1500", FLASHRAIL_RUNAWAY_CHECK_MS: "250" },
 });
 
 child.stderr.on("data", (d) => process.stderr.write(`[host stderr] ${d}`));

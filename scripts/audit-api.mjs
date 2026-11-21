@@ -1,5 +1,5 @@
 /**
- * What Raycast declares, against what Sill draws and answers.
+ * What Raycast declares, against what Flashrail draws and answers.
  *
  * The other audits ask about extensions. `audit-extensions.mjs` runs real
  * commands and ranks what they needed and did not get; this asks the question
@@ -160,7 +160,7 @@ for (const statement of source.statements) {
   enums.set(statement.name.text, statement.members.map((member) => member.name.getText()));
 }
 
-// ------------------------------------------------------- what Sill does with it
+// ------------------------------------------------------- what Flashrail does with it
 
 /**
  * Everywhere a prop or a name could be read.
@@ -198,7 +198,7 @@ function walk(dir) {
   });
 }
 
-const sill = readable();
+const flashrail = readable();
 
 /**
  * Whether a name is read anywhere, as a word rather than as a substring.
@@ -207,7 +207,7 @@ const sill = readable();
  * the boundaries matter more here than the search does.
  */
 function reads(name) {
-  return new RegExp(`\\b${name.replace(/[^\w]/g, "")}\\b`).test(sill);
+  return new RegExp(`\\b${name.replace(/[^\w]/g, "")}\\b`).test(flashrail);
 }
 
 // ------------------------------------------------------------------- the report
@@ -220,7 +220,7 @@ for (const [name, props] of [...components].sort()) {
   // A component is drawn if the window mentions its tag at all. The renderer
   // matches tags by their last segment, so that is what is asked for.
   const tag = name.split(".").pop();
-  const known = new RegExp(`["'\`]${name}["'\`]|["'\`]${tag}["'\`]`).test(sill);
+  const known = new RegExp(`["'\`]${name}["'\`]|["'\`]${tag}["'\`]`).test(flashrail);
 
   const unread = props.filter((prop) => !reads(prop));
 

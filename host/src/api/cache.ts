@@ -6,7 +6,7 @@
  * `Cache` is a class an extension constructs and then reads from **inside a
  * render**: `cache.get(key)` returns a string or `undefined`, right now, with
  * no promise. Raycast can do that because its cache is a file read on the same
- * thread. Sill's storage lives in Rust behind an RPC, and nothing can await
+ * thread. Flashrail's storage lives in Rust behind an RPC, and nothing can await
  * inside a render.
  *
  * So the same bargain `utils/cache.ts` already makes for `useCachedState`: a
@@ -35,7 +35,7 @@
 import { LocalStorage } from "./runtime";
 
 /** Keeps cache entries out of the namespace an extension's own keys live in. */
-const PREFIX = "sill.Cache:";
+const PREFIX = "flashrail.Cache:";
 
 
 /** Every entry, by its fully qualified key. Shared across instances. */
@@ -91,7 +91,7 @@ export interface CacheOptions {
   /**
    * Accepted and not enforced.
    *
-   * Raycast evicts by least-recent use past a byte budget. Sill's storage is a
+   * Raycast evicts by least-recent use past a byte budget. Flashrail's storage is a
    * database rather than a file it rewrites, so there is no size to defend
    * against here, and silently dropping entries an extension believes it wrote
    * would be a worse failure than holding a few more of them.
@@ -194,7 +194,7 @@ export class Cache {
    * function without the object it came from, so React calls it with no `this`
    * and a method reads `this.namespace` of undefined. Every extension using
    * `useCachedState` died on its first render because of it, and the error
-   * arrived from inside React with nothing in the stack naming Sill.
+   * arrived from inside React with nothing in the stack naming Flashrail.
    */
   subscribe = (subscriber: (key: string, value?: string) => void): (() => void) => {
     const set = listeners.get(this.namespace) ?? new Set();

@@ -5,4 +5,4 @@
 # directory, not from the manifest, so every cargo command and every script
 # that runs cargo does so from inside the repository.
 [env]
-SILL_WORKSPACE_ROOT = { value = ".", relative = true, force = true }
+FLASHRAIL_WORKSPACE_ROOT = { value = ".", relative = true, force = true }

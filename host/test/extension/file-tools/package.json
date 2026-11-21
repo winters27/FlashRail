@@ -2,9 +2,9 @@
   "$schema": "https://www.raycast.com/schemas/extension.json",
   "name": "file-tools",
   "title": "File Tools",
-  "description": "Small things to do to a file, contributed to Sill's own action panel.",
+  "description": "Small things to do to a file, contributed to Flashrail's own action panel.",
   "icon": "command-icon.png",
-  "author": "sill",
+  "author": "flashrail",
   "license": "MIT",
   "commands": [
     {
@@ -12,7 +12,7 @@
       "title": "Copy What It Is",
       "description": "Puts the kind and the path of the selected thing on the clipboard.",
       "mode": "no-view",
-      "sill": {
+      "flashrail": {
         "actionOn": ["file", "folder"]
       }
     }

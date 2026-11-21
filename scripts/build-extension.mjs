@@ -1,5 +1,5 @@
 /**
- * Builds one Raycast extension command into something Sill can load.
+ * Builds one Raycast extension command into something Flashrail can load.
  *
  * This is what `ray build` does, minus everything tied to Raycast's own
  * toolchain: bundle the command's entrypoint to CommonJS with `@raycast/api`
@@ -112,7 +112,7 @@ const entry = entrypointFor(command.name);
 const outfile = join(root, "extensions", "build", manifest.name, `${command.name}.js`);
 mkdirSync(dirname(outfile), { recursive: true });
 
-// Sill's own package.json declares "type": "module", and that scope reaches
+// Flashrail's own package.json declares "type": "module", and that scope reaches
 // down into the build directory, so Node would load these CommonJS bundles as
 // ES modules and fail on `module`. A scope marker beside the output pins them
 // back to CommonJS, which is what every Raycast extension bundle is.
@@ -132,7 +132,7 @@ const options = {
   jsxImportSource: "react",
   // Supplied by the host. Bundling either would give the worker a second copy
   // of React, and hooks would fail in ways that look like extension bugs.
-  external: ["@raycast/api", "@sill/api", "react", "react/jsx-runtime", "react/jsx-dev-runtime"],
+  external: ["@raycast/api", "@flashrail/api", "react", "react/jsx-runtime", "react/jsx-dev-runtime"],
   alias: aliasesFromTsconfig(),
   logLevel: "warning",
   sourcemap: false,
@@ -186,7 +186,7 @@ function defaultPreferences(manifest, command) {
  * every extension built from the tree landed in the index with no icon and
  * `dress_old_index` then stamped the Extensions panel's puzzle piece on it.
  * Four installed extensions drew their own pictures and eleven built ones
- * drew the same generic mark, which reads as Sill being unable to find an
+ * drew the same generic mark, which reads as Flashrail being unable to find an
  * icon rather than as this script never having looked for one.
  *
  * Pointed at the source tree, not at `extensions/build`: the bundles are
@@ -221,14 +221,14 @@ const record = {
   keywords: command.keywords ?? [],
   preferences: defaultPreferences(manifest, command),
   /*
-   * What the command contributes, carried into the index Sill reads.
+   * What the command contributes, carried into the index Flashrail reads.
    *
    * Without this an extension built here draws its action nowhere, and the
    * only way to see one work would be to install the extension properly. That
    * is exactly the loop this script exists to shorten: `Declared` takes
    * defaults for every field it does not get, so one key is the whole of it.
    */
-  manifest: { actsOn: command.sill?.actionOn ?? [] },
+  manifest: { actsOn: command.flashrail?.actionOn ?? [] },
 };
 
 // The registry Rust reads at startup. Rewritten rather than appended so a

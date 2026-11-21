@@ -11,7 +11,7 @@
  * Anything this cannot do throws saying which function and why, rather than
  * being absent. A missing export otherwise reads as `undefined is not a
  * function` from inside a bundle, which looks like the extension being broken
- * rather than like Sill not covering something.
+ * rather than like Flashrail not covering something.
  *
  * ## The permission gate does its own work here
  *
@@ -598,7 +598,7 @@ export async function runPowerShellScript(
 }
 
 function notHere(name: string, why: string): never {
-  throw new Error(`sill: "${name}" is not available. ${why}`);
+  throw new Error(`flashrail: "${name}" is not available. ${why}`);
 }
 
 export function runAppleScript(): never {
@@ -616,11 +616,11 @@ export function useExec(): never {
 }
 
 export function useSQL(): never {
-  notHere("useSQL", "Sill does not open SQLite databases on an extension's behalf.");
+  notHere("useSQL", "Flashrail does not open SQLite databases on an extension's behalf.");
 }
 
 export function executeSQL(): never {
-  notHere("executeSQL", "Sill does not open SQLite databases on an extension's behalf.");
+  notHere("executeSQL", "Flashrail does not open SQLite databases on an extension's behalf.");
 }
 
 export function useStreamJSON(): never {
@@ -628,5 +628,5 @@ export function useStreamJSON(): never {
 }
 
 export function useAI(): never {
-  notHere("useAI", "Sill's AI is reached through its own commands, not from inside an extension.");
+  notHere("useAI", "Flashrail's AI is reached through its own commands, not from inside an extension.");
 }

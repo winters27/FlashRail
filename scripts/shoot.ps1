@@ -1,25 +1,25 @@
 <#
-Takes the README's screenshots from a running Sill, over a generated backdrop.
+Takes the README's screenshots from a running Flashrail, over a generated backdrop.
 
     pwsh -File scripts/shoot.ps1              # every shot
     pwsh -File scripts/shoot.ps1 -Only hero   # one of them
 
 Requires `docs/media/raw/backdrop.png`, which `python scripts/shoot-compose.py
-backdrop` writes, and a built `target/debug/sill-native.exe` (or pass -Exe).
+backdrop` writes, and a built `target/debug/flashrail.exe` (or pass -Exe).
 The primary display must be at 100 percent scale, or the captured pixels are
 not the pixels on screen.
 
-Refuses to run while a Sill it did not start is running: it types into the
+Refuses to run while a Flashrail it did not start is running: it types into the
 launcher and reads the screen around it, and both belong to whoever started
-the program. Starting `sill.exe` a second time while one runs asks the running
+the program. Starting `flashrail.exe` a second time while one runs asks the running
 one to show its window, which is how each shot is summoned without a hotkey.
-`SILL_NO_AUTOHIDE` keeps the window up while the capture reads the screen.
+`FLASHRAIL_NO_AUTOHIDE` keeps the window up while the capture reads the screen.
 
 Raw captures land in `docs/media/raw/` and are meant to be looked at before
 they are committed. The shoot runs against a real install.
 #>
 param(
-  [string]$Exe = (Join-Path $PSScriptRoot "..\target\debug\sill-native.exe"),
+  [string]$Exe = (Join-Path $PSScriptRoot "..\target\debug\flashrail.exe"),
   [string]$Out = (Join-Path $PSScriptRoot "..\docs\media\raw"),
   [string[]]$Only = @(),
   # Whose remembered permissions to set aside for the run, and put back after.
@@ -70,8 +70,8 @@ $Out = (Resolve-Path $Out).Path
 $backdropPng = Join-Path $Out "backdrop.png"
 if (-not (Test-Path $backdropPng)) { throw "No backdrop at $backdropPng. Run: python scripts/shoot-compose.py backdrop" }
 
-$already = Get-Process sill -ErrorAction SilentlyContinue
-if ($already) { throw "Sill is already running (pid $($already.Id -join ', ')). Quit it first; this script only drives a Sill it started." }
+$already = Get-Process flashrail -ErrorAction SilentlyContinue
+if ($already) { throw "Flashrail is already running (pid $($already.Id -join ', ')). Quit it first; this script only drives a Flashrail it started." }
 
 # The desktop for the duration: one borderless window full of backdrop, in
 # its own process so it has a message loop of its own. Topmost, so a debug
@@ -85,7 +85,7 @@ Add-Type -AssemblyName System.Drawing
 `$f.Bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
 `$f.BackgroundImage = [System.Drawing.Image]::FromFile('$backdropPng')
 `$f.BackgroundImageLayout = 'Stretch'
-`$f.Text = 'Sill shoot backdrop'
+`$f.Text = 'Flashrail shoot backdrop'
 `$f.ShowInTaskbar = `$false
 `$f.TopMost = `$true
 [System.Windows.Forms.Application]::Run(`$f)
@@ -94,8 +94,8 @@ $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($backdrop
 $backdrop = Start-Process pwsh -ArgumentList "-NoProfile", "-WindowStyle", "Hidden", "-EncodedCommand", $encoded -PassThru
 Start-Sleep -Milliseconds 1500
 
-# Set aside before Sill starts, because the grants are read at load.
-$grantsPath = Join-Path $env:APPDATA "app.winters.sill" | Join-Path -ChildPath "extension-grants.json"
+# Set aside before Flashrail starts, because the grants are read at load.
+$grantsPath = Join-Path $env:APPDATA "app.winters.flashrail" | Join-Path -ChildPath "extension-grants.json"
 $grantsKept = $null
 if ($Forget -and (Test-Path $grantsPath)) {
   $grantsKept = Get-Content $grantsPath -Raw
@@ -109,18 +109,18 @@ if ($Forget -and (Test-Path $grantsPath)) {
   }
 }
 
-$env:SILL_NO_AUTOHIDE = "1"
+$env:FLASHRAIL_NO_AUTOHIDE = "1"
 # A build run from the repository rather than installed has no bundled host;
 # point it at the one `npm run host:build` wrote so extensions can run.
 $hostJs = Join-Path $PSScriptRoot "..\host\dist\host.js"
-if (Test-Path $hostJs) { $env:SILL_HOST_JS = (Resolve-Path $hostJs).Path }
-$sill = Start-Process $Exe -PassThru
-Write-Host "started sill.exe as pid $($sill.Id)"
+if (Test-Path $hostJs) { $env:FLASHRAIL_HOST_JS = (Resolve-Path $hostJs).Path }
+$flashrail = Start-Process $Exe -PassThru
+Write-Host "started flashrail.exe as pid $($flashrail.Id)"
 
 # A second launch that arrives before the first has finished starting is
-# dropped, so wait for Sill to say it is ready, then a little more for the
+# dropped, so wait for Flashrail to say it is ready, then a little more for the
 # index it reads from last run.
-$log = Join-Path $env:APPDATA "app.winters.sill" | Join-Path -ChildPath "sill.log"
+$log = Join-Path $env:APPDATA "app.winters.flashrail" | Join-Path -ChildPath "flashrail.log"
 $started = [DateTime]::Now
 $ready = $false
 for ($i = 0; $i -lt 100 -and -not $ready; $i++) {
@@ -129,10 +129,10 @@ for ($i = 0; $i -lt 100 -and -not $ready; $i++) {
     $ready = (Get-Content $log -Tail 30) -match "ready in "
   }
 }
-if (-not $ready) { throw "Sill did not report ready" }
+if (-not $ready) { throw "Flashrail did not report ready" }
 Start-Sleep -Milliseconds 2500
 
-function Find-SillWindow([string]$Title, [int]$WaitMs = 8000) {
+function Find-FlashrailWindow([string]$Title, [int]$WaitMs = 8000) {
   $deadline = [DateTime]::Now.AddMilliseconds($WaitMs)
   do {
     $script:found = [IntPtr]::Zero
@@ -141,7 +141,7 @@ function Find-SillWindow([string]$Title, [int]$WaitMs = 8000) {
       if (-not [Shoot]::IsWindowVisible($hwnd)) { return $true }
       $owner = 0
       [void][Shoot]::GetWindowThreadProcessId($hwnd, [ref]$owner)
-      if ($owner -ne $script:sill.Id) { return $true }
+      if ($owner -ne $script:flashrail.Id) { return $true }
       $sb = New-Object System.Text.StringBuilder 256
       [void][Shoot]::GetWindowText($hwnd, $sb, 256)
       if ($sb.ToString() -eq $Title) { $script:found = $hwnd; return $false }
@@ -156,23 +156,23 @@ function Find-SillWindow([string]$Title, [int]$WaitMs = 8000) {
 
 function Summon {
   # Every window this reads is matched by the pid this script started, so a
-  # Sill that went away takes the rest of the run with it and says so once
+  # Flashrail that went away takes the rest of the run with it and says so once
   # rather than warning nine times. It went away once because somebody
   # restarted their own copy while the shoot was running, which looks from
   # here exactly like the launcher refusing to open.
-  if ($sill.HasExited) {
-    throw "the Sill this started (pid $($sill.Id)) is gone; nothing after this can be captured"
+  if ($flashrail.HasExited) {
+    throw "the Flashrail this started (pid $($flashrail.Id)) is gone; nothing after this can be captured"
   }
 
-  # A second launch asks the running Sill to show the launcher. It toggles,
+  # A second launch asks the running Flashrail to show the launcher. It toggles,
   # so a launcher that was somehow still up goes away instead; check, and ask
   # once more if so.
   for ($try = 0; $try -lt 2; $try++) {
     Start-Process $Exe -Wait -WindowStyle Hidden
     Start-Sleep -Milliseconds 700
-    if ((Find-SillWindow "Sill" 1500) -ne [IntPtr]::Zero) { break }
+    if ((Find-FlashrailWindow "Flashrail" 1500) -ne [IntPtr]::Zero) { break }
   }
-  Raise "Sill"
+  Raise "Flashrail"
 }
 
 function CloseWindow([string]$Title) {
@@ -180,12 +180,12 @@ function CloseWindow([string]$Title) {
   Raise $Title
   Key "%{F4}"
   Wait 600
-  if ((Find-SillWindow $Title 500) -ne [IntPtr]::Zero) { Write-Warning "$Title did not close" }
+  if ((Find-FlashrailWindow $Title 500) -ne [IntPtr]::Zero) { Write-Warning "$Title did not close" }
 }
 
 function Raise([string]$Title) {
   # Above the backdrop and holding the keyboard, whatever was in front before.
-  $hwnd = Find-SillWindow $Title
+  $hwnd = Find-FlashrailWindow $Title
   if ($hwnd -eq [IntPtr]::Zero) { return }
   [void][Shoot]::SetWindowPos($hwnd, [IntPtr](-1), 0, 0, 0, 0, 0x0013)
   [void][Shoot]::SetForegroundWindow($hwnd)
@@ -204,14 +204,14 @@ function Wait([int]$Ms) { Start-Sleep -Milliseconds $Ms }
 function Dismiss {
   # Escape clears the field, then Escape hides the window. A third if the
   # launcher is somehow still up, so the next summon shows rather than hides.
-  Raise "Sill"
+  Raise "Flashrail"
   Key "{ESC}"; Wait 250; Key "{ESC}"; Wait 400
-  if ((Find-SillWindow "Sill" 300) -ne [IntPtr]::Zero) { Key "{ESC}"; Wait 400 }
+  if ((Find-FlashrailWindow "Flashrail" 300) -ne [IntPtr]::Zero) { Key "{ESC}"; Wait 400 }
 }
 
-function Capture([string]$Name, [string]$Title = "Sill", [int]$Width = 1400, [int]$Height = 800) {
+function Capture([string]$Name, [string]$Title = "Flashrail", [int]$Width = 1400, [int]$Height = 800) {
   Raise $Title
-  $hwnd = Find-SillWindow $Title
+  $hwnd = Find-FlashrailWindow $Title
   if ($hwnd -eq [IntPtr]::Zero) { Write-Warning "no visible window titled '$Title' for $Name"; return }
   $r = New-Object Shoot+RECT
   [void][Shoot]::GetWindowRect($hwnd, [ref]$r)
@@ -238,9 +238,9 @@ function Release([byte]$Vk) { [Shoot]::keybd_event($Vk, 0, 2, [UIntPtr]::Zero) }
 
 function Seed-Clipboard {
   foreach ($line in @(
-    "A sill is the ledge at the bottom of a window.",
+    "A flashrail is the ledge at the bottom of a window.",
     "The launcher sits on the ledge of every window you open.",
-    "Ledge, sill, shelf: three words for the same idea."
+    "Ledge, flashrail, shelf: three words for the same idea."
   )) { Set-Clipboard -Value $line; Wait 600 }
 }
 
@@ -254,7 +254,7 @@ $shots = [ordered]@{
   clipboard = { Seed-Clipboard; Summon; TypeText "clipboard history"; Wait 1400; Key "{ENTER}"; Wait 900; TypeText "ledge"; Wait 900; Capture clipboard; Dismiss; Key "{ESC}" }
   # Tab is read by the field, so it has to arrive after the field has settled:
   # at 400ms it was swallowed and the shot was of an ordinary search.
-  ask = { Summon; TypeText "What is a window sill for?"; Wait 1600; Key "{TAB}"; Wait 14000; Capture ask; Dismiss }
+  ask = { Summon; TypeText "What is a window flashrail for?"; Wait 1600; Key "{TAB}"; Wait 14000; Capture ask; Dismiss }
   chat = { Summon; TypeText "ai chat"; Wait 1400; Key "{ENTER}"; Wait 4000; Raise "AI Chat"; TypeText "In two sentences, what does a launcher do?"; Wait 300; Key "{ENTER}"; Wait 15000; Capture chat "AI Chat" 1500 960; CloseWindow "AI Chat" }
   store = { Summon; TypeText "extension store"; Wait 1400; Key "{ENTER}"; Wait 12000; TypeText "hacker news"; Wait 6000; Capture store; Dismiss; Key "{ESC}"; Wait 500 }
   # Two shots, and they cannot come from one run.
@@ -307,13 +307,13 @@ try {
   }
 } finally {
   if (-not $KeepRunning) {
-    Stop-Process -Id $sill.Id -ErrorAction SilentlyContinue
-    Write-Host "stopped sill.exe"
+    Stop-Process -Id $flashrail.Id -ErrorAction SilentlyContinue
+    Write-Host "stopped flashrail.exe"
   }
   Stop-Process -Id $backdrop.Id -ErrorAction SilentlyContinue
-  Remove-Item Env:SILL_NO_AUTOHIDE -ErrorAction SilentlyContinue
+  Remove-Item Env:FLASHRAIL_NO_AUTOHIDE -ErrorAction SilentlyContinue
   if ($grantsKept) {
-    # After Sill has stopped, or it writes its own copy over this on the way out.
+    # After Flashrail has stopped, or it writes its own copy over this on the way out.
     Start-Sleep -Milliseconds 800
     Set-Content $grantsPath $grantsKept -Encoding utf8 -NoNewline
     Write-Host "put back what $Forget had been allowed"

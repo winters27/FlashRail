@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "items": [
+    {
+      "name": "Desk",
+      "windows": [
+        {
+          "app": "Code",
+          "title": "flashrail",
+          "rect": {
+            "x": 0,
+            "y": 0,
+            "width": 960,
+            "height": 1040
+          },
+          "work": {
+            "x": 0,
+            "y": 0,
+            "width": 1920,
+            "height": 1040
+          },
+          "maximized": false,
+          "path": "C:\\Program Files\\Microsoft VS Code\\Code.exe",
+          "slot": null,
+          "display": null
+        }
+      ]
+    }
+  ]
+}

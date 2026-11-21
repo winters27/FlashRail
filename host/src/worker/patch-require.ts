@@ -14,13 +14,13 @@ import * as jsxDevRuntime from "react/jsx-dev-runtime";
 import ReactReconciler from "react-reconciler";
 import * as api from "../api";
 import * as utils from "../utils";
-import * as sill from "../sill";
+import * as flashrail from "../flashrail";
 
 /** Keys a bundler probes for module interop. They must stay undefined. */
 const INTEROP_KEYS = new Set(["__esModule", "default", "then", "module.exports"]);
 
 /**
- * Parts of the surface Sill is not going to cover, and why.
+ * Parts of the surface Flashrail is not going to cover, and why.
  *
  * Separate from the rest, which is "not yet". An extension reaching one of
  * these has met a decision rather than a gap, and asking somebody to report it
@@ -37,7 +37,7 @@ const DECLINED: Record<string, string> = {
   OAuth:
     "Extensions that use it authorise through Raycast's own servers, which " +
     "issue tokens to Raycast and to nothing else, so there is no version of " +
-    "this Sill can implement on its own. Extensions that take a key you paste " +
+    "this Flashrail can implement on its own. Extensions that take a key you paste " +
     "in are unaffected.",
 };
 
@@ -48,7 +48,7 @@ const DECLINED: Record<string, string> = {
  * later; a throw names the missing symbol at the moment it is touched.
  *
  * **The first line is the whole message the launcher shows.** `headline` in
- * `crates/sill-core/src/exthost/mod.rs` takes the first non-empty line of a crash and
+ * `crates/flashrail-core/src/exthost/mod.rs` takes the first non-empty line of a crash and
  * draws that in the chin, so the sentence somebody reads has to fit on one
  * line and mean something alone. Everything after it is for the log, which is
  * where there is room for a reason.
@@ -58,11 +58,11 @@ function unsupported(name: string): never {
 
   throw new Error(
     decided
-      ? `sill: "${name}" is not supported.
+      ? `flashrail: "${name}" is not supported.
 ${decided}`
-      : `sill: "${name}" is not implemented yet.
+      : `flashrail: "${name}" is not implemented yet.
 ` +
-          `It is part of the Raycast API surface Sill has not covered. ` +
+          `It is part of the Raycast API surface Flashrail has not covered. ` +
           `Please report which extension needed it.`,
   );
 }
@@ -95,14 +95,14 @@ const raycastApi = throwingProxy(api as Record<string, unknown>);
 const raycastUtils = throwingProxy(utils as unknown as Record<string, unknown>);
 
 /**
- * Sill's own module, given the same treatment for the same reason.
+ * Flashrail's own module, given the same treatment for the same reason.
  *
- * An extension written against a newer Sill and run on an older one asks for
+ * An extension written against a newer Flashrail and run on an older one asks for
  * something that is not here, and the throw names it rather than letting an
  * `undefined` surface three frames later as though the extension were broken.
  * `apiVersion` is the number to branch on before it comes to that.
  */
-const sillApi = throwingProxy(sill as unknown as Record<string, unknown>);
+const flashrailApi = throwingProxy(flashrail as unknown as Record<string, unknown>);
 
 /**
  * Node built-ins that hand an extension something outside its own process.
@@ -242,7 +242,7 @@ export class Held {
    * How to ask for what is not held, when there is somebody to ask.
    *
    * Absent for a worker driven by a script or a test, which has nobody to
-   * put a card in front of, and present for one started by Sill. Absent
+   * put a card in front of, and present for one started by Flashrail. Absent
    * means a gate refuses at once, which is what every gate did before asking
    * existed.
    */
@@ -304,7 +304,7 @@ export class Held {
 
 
   /**
-   * Everything it holds, for `@sill/api` to report back to the extension.
+   * Everything it holds, for `@flashrail/api` to report back to the extension.
    *
    * A new array each time rather than the set itself, so nothing an extension
    * does to what it is handed can change what the gate reads. Asked at the
@@ -324,7 +324,7 @@ export class Held {
 /** The refusal every gate in this file raises, so all of them read alike. */
 function refusal(plainly: string, what: string): Error {
   return new Error(
-    `sill: this extension is not allowed to ${plainly}, so ${what} is unavailable. ` +
+    `flashrail: this extension is not allowed to ${plainly}, so ${what} is unavailable. ` +
       `Grant it in Settings, under Extensions, then run the command again.`,
   );
 }
@@ -372,7 +372,7 @@ function decide(id: string): Verdict {
  * refusal names the permission so it can be granted.
  *
  * It is **not** a sandbox in the sense of containing hostile code. Saying so
- * plainly matters more than the feature does: the honest claim is that Sill
+ * plainly matters more than the feature does: the honest claim is that Flashrail
  * shows you what extensions reach and refuses what you have not allowed, not
  * that a malicious extension is powerless.
  *
@@ -392,7 +392,7 @@ function decide(id: string): Verdict {
  *
  * ## Why this is stubs and not Node's permission model
  *
- * `node --permission` is a **process** flag. Sill runs one Node process for
+ * `node --permission` is a **process** flag. Flashrail runs one Node process for
  * every extension at once, one worker thread per command, plus a warm spare
  * waiting for a command nobody has chosen yet, so a process-wide allowlist
  * would have to be the union of what every installed extension might ever be
@@ -413,7 +413,7 @@ function decide(id: string): Verdict {
  * open, not the extension's own. A dependency does whatever the extension
  * does, since they share a worker. `processLaunch` is the end of the
  * conversation, because the program it starts is outside all of this.
- * `process.env` is readable, and Sill's own environment is in it.
+ * `process.env` is readable, and Flashrail's own environment is in it.
  *
  * `eval`, `new Function` and `WebAssembly` are **not** on that list any more,
  * and it is worth saying why, because they were. None of them reaches a
@@ -432,12 +432,12 @@ export function patchRequire(held: Held): void {
     "react-reconciler": () => ReactReconciler,
     "@raycast/api": () => raycastApi,
     "@raycast/utils": () => raycastUtils,
-    // Sill's own, and the one specifier here that is not somebody else's
+    // Flashrail's own, and the one specifier here that is not somebody else's
     // package. Deliberately a separate module rather than extra exports on
     // `@raycast/api`: an extension importing it is saying out loud that it
     // will not run anywhere but here, and an extension that never imports it
     // stays portable.
-    "@sill/api": () => sillApi,
+    "@flashrail/api": () => flashrailApi,
   };
 
   /**
@@ -457,9 +457,9 @@ export function patchRequire(held: Held): void {
 
     if (verdict.kind === "unlisted") {
       throw new Error(
-        `sill: "${id}" is one of Node's own modules and Sill does not hand it to ` +
+        `flashrail: "${id}" is one of Node's own modules and Flashrail does not hand it to ` +
           `extensions. No permission turns it on. If an extension genuinely needs ` +
-          `it, that is a gap in Sill rather than a setting.`,
+          `it, that is a gap in Flashrail rather than a setting.`,
       );
     }
 
@@ -542,8 +542,8 @@ export function patchRequire(held: Held): void {
       const module = BINDINGS[binding];
       if (!module) {
         throw new Error(
-          `sill: "process.${name}(${JSON.stringify(binding)})" reaches inside Node ` +
-            `itself, and Sill does not hand that to extensions. No permission turns ` +
+          `flashrail: "process.${name}(${JSON.stringify(binding)})" reaches inside Node ` +
+            `itself, and Flashrail does not hand that to extensions. No permission turns ` +
             `it on.`,
         );
       }
@@ -565,8 +565,8 @@ export function patchRequire(held: Held): void {
   if (process_.dlopen) {
     process_.dlopen = () => {
       throw new Error(
-        "sill: this extension tried to load a native addon, which Sill does not " +
-          "allow. Native code runs outside every permission Sill can offer, so " +
+        "flashrail: this extension tried to load a native addon, which Flashrail does not " +
+          "allow. Native code runs outside every permission Flashrail can offer, so " +
           "there is nothing to grant.",
       );
     };
@@ -601,7 +601,7 @@ function gateEsmImports(refuseUnlessAllowed: (id: string) => void): void {
 
   if (typeof loader.registerHooks !== "function") {
     throw new Error(
-      "sill: this Node is too old to run extensions safely. Sill needs Node 22.15 " +
+      "flashrail: this Node is too old to run extensions safely. Flashrail needs Node 22.15 " +
         "or newer, which is where module.registerHooks arrived; without it a " +
         "dynamic import() would walk straight past the permission gate. Update " +
         "Node from nodejs.org.",
@@ -621,7 +621,7 @@ function gateEsmImports(refuseUnlessAllowed: (id: string) => void): void {
 
   const shut = () => {
     throw new Error(
-      "sill: an extension may not install module loader hooks. They would run " +
+      "flashrail: an extension may not install module loader hooks. They would run " +
         "ahead of the ones enforcing its permissions.",
     );
   };
@@ -702,7 +702,7 @@ export function gateGlobals(held: Held): void {
    * Two more on `process`, which is a global like the ones above and was
    * treated as though it were only a source of `env` and `platform`.
    *
-   * `process.kill(pid)` signals any process the person running Sill could
+   * `process.kill(pid)` signals any process the person running Flashrail could
    * signal, which is what an extension granted "start other programs" is being
    * trusted with anyway and is not something to hand an extension that was
    * granted nothing. `process.report.writeReport(path)` writes a diagnostic

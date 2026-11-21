@@ -1,13 +1,13 @@
 {
-  "roots": ["sill-core", "sill-native", "sill-supervisor"],
+  "roots": ["flashrail-core", "flashrail-native", "flashrail-supervisor"],
   "minimums": {
-    "sill-core": 279,
-    "sill-native": 502,
-    "sill-supervisor": 33
+    "flashrail-core": 279,
+    "flashrail-native": 502,
+    "flashrail-supervisor": 33
   },
   "pending": {},
   "alsoForbidden": {
-    "sill-core": ["gpui", "gpui-*"]
+    "flashrail-core": ["gpui", "gpui-*"]
   },
   "allow": []
 }

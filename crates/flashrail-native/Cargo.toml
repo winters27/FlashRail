@@ -1,0 +1,87 @@
+[package]
+name = "flashrail-native"
+version.workspace = true
+edition = "2021"
+license = "AGPL-3.0-only"
+description = "Flashrail's native front end, the GPUI program the supervisor starts"
+publish = false
+
+[lib]
+doctest = false
+
+# The app. The supervisor (crates/flashrail-supervisor, bin flashrail) is the program people start;
+# this one runs under it.
+[[bin]]
+name = "flashrail-app"
+path = "src/main.rs"
+test = false
+
+# Built and run by every `cargo test`, where it prints a skip line unless FLASHRAIL_REAL_WINDOW=1, so it
+# never rots unchecked. Not `test = false` and no `required-features`: either would leave it
+# out of `cargo test --workspace` and `--all-targets`.
+[[test]]
+name = "real_window"
+path = "tests/real_window/main.rs"
+harness = false
+
+[dependencies]
+# GPUI, pinned exactly. gpui-pre and gpui-pre-windows resolve to the hash-pinned copies in
+# vendor/ through the root [patch.crates-io] (vendor/gpui.json); a caret here would let a
+# resolve move the layers above them away from the versions those copies were made for.
+gpui-kit = "=0.10.0"
+gpui-base = "=0.10.0"
+gpui-component = "=0.10.0"
+gpui-kit-assets = "=0.10.0"
+gpui-pre = "=0.3.12"
+# Named directly for what only the Windows layer has: its wake counters and its end-session hook.
+gpui-pre-windows = "=0.3.12"
+# The brain. Every search, setting and action is a call on its `Core`.
+flashrail-core = { path = "../flashrail-core" }
+flashrail-supervisor = { path = "../flashrail-supervisor" }
+# The queue the brain's requests reach the UI thread through: unbounded, so a sender on any
+# thread never waits, and awaited by a GPUI task. The version already in the lock.
+async-channel = "2.5.0"
+# The launcher's HWND, read from GPUI's window. The version GPUI itself uses.
+raw-window-handle = "0.6.2"
+# Draws what GPUI cannot (radial gradients) into pictures: the chroma wash, a keycap's face.
+# The version GPUI's resvg already brings, with its PNG encoding.
+tiny-skia = "=0.11.4"
+windows = { version = "0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_DirectWrite",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Com",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Environment",
+    "Win32_System_JobObjects",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Ole",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_UI_Accessibility",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_WindowsAndMessaging",
+] }
+# Named directly for `#[implement]` in the accessibility provider, at the version the
+# `windows` crate itself uses, so the two are one type.
+windows-core = "0.62.2"
+
+[dev-dependencies]
+# GPUI itself with its test platform, for the headless view tests (tests/views): the launcher's
+# view drawn in a window no screen shows, over a brain that records what it was asked. The kit's
+# own `test-support` does not resolve against the lock (its optional second GPUI stack pins
+# another wgpu); GPUI's does, adding only dev-only packages, each named in scripts/lock-moves.json.
+gpui = { package = "gpui-pre", version = "=0.3.12", features = ["test-support"] }
+# Reads scripts/events.json in the events tests. The version already in the lock.
+serde_json = "1.0.151"
+# The real-window suite starts Flashrail from pwsh under a pseudoconsole, as a terminal does.
+windows = { version = "0.62.2", features = ["Win32_Security", "Win32_System_Console", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_System_Memory", "Win32_System_SystemInformation", "Win32_System_Registry", "Win32_UI_Input_Ime"] }
+
+[build-dependencies]
+# The resource compiler driver tauri-build used, at the version already in the lock.
+embed-resource = "=3.0.11"

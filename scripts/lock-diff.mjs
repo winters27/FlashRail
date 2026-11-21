@@ -180,37 +180,37 @@ function lockAt(rev) {
 export function selfTests() {
   const lock = (rows, unused = false) => ({ packages: rows.map(([name, version, source, checksum]) => ({ name, version, source, checksum })), patchUnused: unused });
   const reg = "registry+https://github.com/rust-lang/crates.io-index";
-  const base = lock([["serde", "1.0.0", reg, "aa"], ["windows", "0.62.2", reg, "bb"], ["sill", "0.4.8"]]);
+  const base = lock([["serde", "1.0.0", reg, "aa"], ["windows", "0.62.2", reg, "bb"], ["flashrail", "0.4.8"]]);
   const none = { renames: [], moves: [], removals: [] };
   const cases = [
     ["unchanged", compare(base, base, none), false],
     ["a crate added", compare(base, lock([...base.packages.map((one) => [one.name, one.version, one.source, one.checksum]), ["gpui-kit", "0.10.0", reg, "cc"]]), none), false],
-    ["an unlisted move", compare(base, lock([["serde", "1.0.1", reg, "ab"], ["windows", "0.62.2", reg, "bb"], ["sill", "0.4.8"]]), none), true],
-    ["a listed move", compare(base, lock([["serde", "1.0.1", reg, "ab"], ["windows", "0.62.2", reg, "bb"], ["sill", "0.4.8"]]), { ...none, moves: [{ name: "serde", from: "1.0.0", to: "1.0.1", reason: "x" }] }), false],
+    ["an unlisted move", compare(base, lock([["serde", "1.0.1", reg, "ab"], ["windows", "0.62.2", reg, "bb"], ["flashrail", "0.4.8"]]), none), true],
+    ["a listed move", compare(base, lock([["serde", "1.0.1", reg, "ab"], ["windows", "0.62.2", reg, "bb"], ["flashrail", "0.4.8"]]), { ...none, moves: [{ name: "serde", from: "1.0.0", to: "1.0.1", reason: "x" }] }), false],
     ["a protected crate added", compare(base, lock([...base.packages.map((one) => [one.name, one.version, one.source, one.checksum]), ["windows", "0.63.0", reg, "dd"]]), none), true],
     ["a listed protected addition", compare(base, lock([...base.packages.map((one) => [one.name, one.version, one.source, one.checksum]), ["windows", "0.63.0", reg, "dd"]]), { ...none, additions: [{ name: "windows", to: "0.63.0", reason: "x" }] }), false],
     ["a windows-sys version added unlisted", compare(base, lock([...base.packages.map((one) => [one.name, one.version, one.source, one.checksum]), ["windows-sys", "0.48.0", reg, "ee"]]), none), true],
-    ["a protected move, even listed",compare(base, lock([["serde", "1.0.0", reg, "aa"], ["windows", "0.63.0", reg, "dd"], ["sill", "0.4.8"]]), { ...none, moves: [{ name: "windows", from: "0.62.2", to: "0.63.0", reason: "x" }] }), true],
-    ["a protected removal, unnamed", compare(base, lock([["serde", "1.0.0", reg, "aa"], ["sill", "0.4.8"]]), none), true],
-    ["a protected removal, named", compare(base, lock([["serde", "1.0.0", reg, "aa"], ["sill", "0.4.8"]]), { ...none, removals: [{ name: "windows", from: "0.62.2", reason: "x" }] }), false],
-    ["a protected removal named at another version", compare(base, lock([["serde", "1.0.0", reg, "aa"], ["sill", "0.4.8"]]), { ...none, removals: [{ name: "windows", from: "0.61.3", reason: "x" }] }), true],
-    ["a checksum change", compare(base, lock([["serde", "1.0.0", reg, "zz"], ["windows", "0.62.2", reg, "bb"], ["sill", "0.4.8"]]), none), true],
-    ["a listed rename", compare(base, lock([["serde", "1.0.0", reg, "aa"], ["windows", "0.62.2", reg, "bb"], ["sill-core", "0.4.8"]]), { ...none, renames: [{ name: "sill", from: "sill", to: "sill-core", reason: "x" }] }), false],
-    ["an unlisted rename", compare(base, lock([["serde", "1.0.0", reg, "aa"], ["windows", "0.62.2", reg, "bb"], ["sill-core", "0.4.8"]]), none), true],
+    ["a protected move, even listed",compare(base, lock([["serde", "1.0.0", reg, "aa"], ["windows", "0.63.0", reg, "dd"], ["flashrail", "0.4.8"]]), { ...none, moves: [{ name: "windows", from: "0.62.2", to: "0.63.0", reason: "x" }] }), true],
+    ["a protected removal, unnamed", compare(base, lock([["serde", "1.0.0", reg, "aa"], ["flashrail", "0.4.8"]]), none), true],
+    ["a protected removal, named", compare(base, lock([["serde", "1.0.0", reg, "aa"], ["flashrail", "0.4.8"]]), { ...none, removals: [{ name: "windows", from: "0.62.2", reason: "x" }] }), false],
+    ["a protected removal named at another version", compare(base, lock([["serde", "1.0.0", reg, "aa"], ["flashrail", "0.4.8"]]), { ...none, removals: [{ name: "windows", from: "0.61.3", reason: "x" }] }), true],
+    ["a checksum change", compare(base, lock([["serde", "1.0.0", reg, "zz"], ["windows", "0.62.2", reg, "bb"], ["flashrail", "0.4.8"]]), none), true],
+    ["a listed rename", compare(base, lock([["serde", "1.0.0", reg, "aa"], ["windows", "0.62.2", reg, "bb"], ["flashrail-core", "0.4.8"]]), { ...none, renames: [{ name: "flashrail", from: "flashrail", to: "flashrail-core", reason: "x" }] }), false],
+    ["an unlisted rename", compare(base, lock([["serde", "1.0.0", reg, "aa"], ["windows", "0.62.2", reg, "bb"], ["flashrail-core", "0.4.8"]]), none), true],
     ["patch.unused", compare(base, lock(base.packages.map((one) => [one.name, one.version, one.source, one.checksum]), true), none), true],
     ["vendored from the registry", vendored(lock([["gpui-pre", "0.3.12", reg, "ee"]]), [{ name: "gpui-pre", version: "0.3.12" }]), true],
     ["vendored at another version", vendored(lock([["gpui-pre", "0.3.13"]]), [{ name: "gpui-pre", version: "0.3.12" }]), true],
     ["vendored as recorded", vendored(lock([["gpui-pre", "0.3.12"]]), [{ name: "gpui-pre", version: "0.3.12" }]), false],
-    ["a registry crate turned into a path copy, unlisted", compare(base, lock([["serde", "1.0.0"], ["windows", "0.62.2", reg, "bb"], ["sill", "0.4.8"]]), none), true],
-    ["a registry crate turned into a listed vendored copy", compare(base, lock([["serde", "1.0.0"], ["windows", "0.62.2", reg, "bb"], ["sill", "0.4.8"]]), { ...none, vendored: [{ name: "serde", version: "1.0.0", reason: "x" }] }), false],
-    ["a listed vendored copy at another version", compare(base, lock([["serde", "1.0.0"], ["windows", "0.62.2", reg, "bb"], ["sill", "0.4.8"]]), { ...none, vendored: [{ name: "serde", version: "1.0.1", reason: "x" }] }), true],
+    ["a registry crate turned into a path copy, unlisted", compare(base, lock([["serde", "1.0.0"], ["windows", "0.62.2", reg, "bb"], ["flashrail", "0.4.8"]]), none), true],
+    ["a registry crate turned into a listed vendored copy", compare(base, lock([["serde", "1.0.0"], ["windows", "0.62.2", reg, "bb"], ["flashrail", "0.4.8"]]), { ...none, vendored: [{ name: "serde", version: "1.0.0", reason: "x" }] }), false],
+    ["a listed vendored copy at another version", compare(base, lock([["serde", "1.0.0"], ["windows", "0.62.2", reg, "bb"], ["flashrail", "0.4.8"]]), { ...none, vendored: [{ name: "serde", version: "1.0.1", reason: "x" }] }), true],
     [
       "an unlisted move in the middle of a history",
       compareChain(
         [
           { where: "a", lock: base },
-          { where: "b", lock: lock([["serde", "1.0.1", reg, "ab"], ["windows", "0.62.2", reg, "bb"], ["sill", "0.4.8"]]) },
-          { where: "c", lock: lock([["serde", "1.0.1", reg, "ab"], ["windows", "0.62.2", reg, "bb"], ["sill", "0.4.8"]]) },
+          { where: "b", lock: lock([["serde", "1.0.1", reg, "ab"], ["windows", "0.62.2", reg, "bb"], ["flashrail", "0.4.8"]]) },
+          { where: "c", lock: lock([["serde", "1.0.1", reg, "ab"], ["windows", "0.62.2", reg, "bb"], ["flashrail", "0.4.8"]]) },
         ],
         none,
       ),
@@ -221,8 +221,8 @@ export function selfTests() {
       compareChain(
         [
           { where: "a", lock: base },
-          { where: "b", lock: lock([["serde", "1.0.1", reg, "ab"], ["windows", "0.62.2", reg, "bb"], ["sill", "0.4.8"]]) },
-          { where: "c", lock: lock([["serde", "1.0.1", reg, "ab"], ["windows", "0.62.2", reg, "bb"], ["sill", "0.4.8"]]) },
+          { where: "b", lock: lock([["serde", "1.0.1", reg, "ab"], ["windows", "0.62.2", reg, "bb"], ["flashrail", "0.4.8"]]) },
+          { where: "c", lock: lock([["serde", "1.0.1", reg, "ab"], ["windows", "0.62.2", reg, "bb"], ["flashrail", "0.4.8"]]) },
         ],
         { ...none, moves: [{ name: "serde", from: "1.0.0", to: "1.0.1", reason: "x" }] },
       ),

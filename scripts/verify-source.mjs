@@ -68,7 +68,7 @@ const OWNS_A_CONTROL = /Select\.svelte$/;
  * A development harness rather than an interface. It paints simulated desktop
  * wallpapers behind the real components so contrast can be measured against a
  * pale desktop as well as a dark one, which means its colours are test
- * fixtures: `#e8e4dc` there is somebody's wallpaper, not a surface Sill draws.
+ * fixtures: `#e8e4dc` there is somebody's wallpaper, not a surface Flashrail draws.
  * Theming a fixture would defeat the fixture.
  *
  * It also ships as a lazy chunk and is meant to be deleted before any release,
@@ -249,6 +249,16 @@ function lineOf(text, at) {
   return text.slice(0, at).split("\n").length;
 }
 
+/**
+ * A name of the core's as the frozen v0.4.8 front end spells it: the product was Sill there, so
+ * `flashrail-setting`, `search_flashrail` and "What Flashrail found" are `sill-setting`,
+ * `search_sill` and "What Sill found". For the checks that hold the core to what that front end
+ * reads.
+ */
+function asV048(name) {
+  return name.replace(/flashrail/g, "sill").replace(/Flashrail/g, "Sill").replace(/FLASHRAIL/g, "SILL");
+}
+
 function* sources(dir) {
   for (const name of readdirSync(dir)) {
     if (SKIP.has(name)) continue;
@@ -264,7 +274,7 @@ function* sources(dir) {
 /*
  * Where the brain is, and every path a rule below names.
  *
- * The brain moved from `src-tauri/src` to `crates/sill-core/src` in one
+ * The brain moved from `src-tauri/src` to `crates/flashrail-core/src` in one
  * commit. A rule that names a file keeps passing after the file moves when
  * something lets it: `if (existsSync(WHERE))` turns the rule off, and a walk
  * over a folder that now holds one file reads one file. So every path a rule
@@ -272,10 +282,10 @@ function* sources(dir) {
  * walk of the brain goes through `walked`, which fails when the folder holds
  * fewer files than its floor. The count of pinned paths is checked at the end.
  */
-const CORE_CRATE = "crates/sill-core";
+const CORE_CRATE = "crates/flashrail-core";
 const CORE_SRC = `${CORE_CRATE}/src`;
-const NATIVE_CRATE = "crates/sill-native";
-const SUPERVISOR_CRATE = "crates/sill-supervisor";
+const NATIVE_CRATE = "crates/flashrail-native";
+const SUPERVISOR_CRATE = "crates/flashrail-supervisor";
 
 /** Distinct paths the rules named and found. */
 const PINNED = new Set();
@@ -518,7 +528,7 @@ for (const file of sources(".")) {
          * nothing readable is supposed to be wearing it**.
          *
          * Twelve places were. A store row saying why it cannot be installed, an
-         * extension command saying Sill has nowhere to run it, the keys the
+         * extension command saying Flashrail has nowhere to run it, the keys the
          * store answers to, the amount of memory behind a percentage, today's
          * high and low, the key a tray item is bound to. Every one of them is
          * the fact its element exists to carry, drawn in the step reserved for
@@ -944,7 +954,7 @@ for (const file of sources("scripts")) {
  * `CHROME + rows * ROW` only restates the formula.
  */
 const THEME = "src/lib/theme/theme.css";
-const PREFS = pin("crates/sill-core/src/preferences.rs");
+const PREFS = pin("crates/flashrail-core/src/preferences.rs");
 const css = readFileSync(THEME, "utf8").match(/--row-height:\s*([\d.]+)px/);
 const rust = readFileSync(PREFS, "utf8").match(/const ROW: f64 = ([\d.]+)/);
 
@@ -961,7 +971,7 @@ else if (Number(css[1]) !== Number(rust[1])) {
 /*
  * Every allowance the diagnostic bundle quotes is still in the budget table.
  *
- * `docs/budgets.md` is the contract: it says what Sill is allowed to cost and
+ * `docs/budgets.md` is the contract: it says what Flashrail is allowed to cost and
  * which test holds it. The export bundle prints a couple of those figures
  * beside what this run measured, so somebody reading a bundle can see at a
  * glance whether the machine that produced it is inside them.
@@ -973,7 +983,7 @@ else if (Number(css[1]) !== Number(rust[1])) {
  * halves keep working.
  */
 {
-  const BUNDLE = pin("crates/sill-core/src/bundle.rs");
+  const BUNDLE = pin("crates/flashrail-core/src/bundle.rs");
   const BUDGETS = "docs/budgets.md";
 
   const table = readFileSync(BUDGETS, "utf8");
@@ -1023,7 +1033,7 @@ else if (Number(css[1]) !== Number(rust[1])) {
  * budgets come from `scripts/benchmarks.json`, which is where the decisions
  * are. That second half is the pair with nothing making it agree: a budget
  * loosened in `docs/budgets.md` and not in the catalogue leaves the public page
- * holding Sill to a figure nothing enforces, and the version where the page is
+ * holding Flashrail to a figure nothing enforces, and the version where the page is
  * the loose one is worse.
  *
  * Matched on one line, for the reason the check above it gives: the budget
@@ -1097,13 +1107,13 @@ else if (Number(css[1]) !== Number(rust[1])) {
  * and a TypeScript literal, with nothing making them agree.
  *
  * Drift here is silent and one-directional. Raising the number in the worker
- * and not in Rust leaves the install screen warning about versions Sill now
+ * and not in Rust leaves the install screen warning about versions Flashrail now
  * implements; raising it in Rust and not in the worker tells every extension
  * it is running somewhere older than it is, and extensions branch on that.
  */
 {
   const WORKER = "host/src/worker/worker.ts";
-  const INSTALL = pin("crates/sill-core/src/extension_install.rs");
+  const INSTALL = pin("crates/flashrail-core/src/extension_install.rs");
 
   const said = readFileSync(WORKER, "utf8").match(/raycastVersion:\s*"([\d.]+)"/);
   const declared = readFileSync(INSTALL, "utf8").match(
@@ -1118,7 +1128,7 @@ else if (Number(css[1]) !== Number(rust[1])) {
       INSTALL,
       null,
       `RAYCAST_API_LEVEL is ${declared[1]} and the worker tells extensions ` +
-        `${said[1]}. One of them is lying to somebody about what Sill implements`,
+        `${said[1]}. One of them is lying to somebody about what Flashrail implements`,
     );
   }
 }
@@ -1134,7 +1144,7 @@ else if (Number(css[1]) !== Number(rust[1])) {
  * compiles and passes every test.
  */
 {
-  const LAUNCH = pin("crates/sill-core/src/commands/launch.rs");
+  const LAUNCH = pin("crates/flashrail-core/src/commands/launch.rs");
   const text = readFileSync(LAUNCH, "utf8");
   const table = text.slice(text.indexOf("fn builtin_needs"));
   const gate = table.slice(0, table.indexOf("\n}"));
@@ -1288,11 +1298,11 @@ else if (Number(css[1]) !== Number(rust[1])) {
 }
 
 /*
- * Retired: "nothing is read from disk before Sill answers its own hotkey". It
+ * Retired: "nothing is read from disk before Flashrail answers its own hotkey". It
  * read `.setup(` and `timings.ready(since_start)` out of `run()` in `lib.rs`,
  * and `run()` left with the move: the Tauri app is frozen at v0.4.8, and
  * `v0.4.8:src-tauri/src/lib.rs` keeps it. The property comes back as a
- * source-order rule over `sill_native::run()` once that starts the brain:
+ * source-order rule over `flashrail_native::run()` once that starts the brain:
  * `Core::start` only after `Timings::ready`, and none of the seven reads
  * inside `Core::build`. Named in RETIRED at the end of this file.
  */
@@ -1363,7 +1373,7 @@ else if (Number(css[1]) !== Number(rust[1])) {
     const text = readFileSync(file, "utf8");
 
     for (const found of text.matchAll(/\bmode:\s*"([a-z][a-z-]*)"/g)) {
-      if (named.has(found[1]) || byExtension.has(found[1])) continue;
+      if (named.has(asV048(found[1])) || byExtension.has(found[1])) continue;
 
       fail(
         file,
@@ -1407,7 +1417,7 @@ else if (Number(css[1]) !== Number(rust[1])) {
     const text = readFileSync(file, "utf8");
 
     for (const found of text.matchAll(/\bmode:\s*"([a-z][a-z-]*)"/g)) {
-      if (known.has(found[1])) continue;
+      if (known.has(asV048(found[1]))) continue;
 
       fail(
         file,
@@ -1439,8 +1449,8 @@ else if (Number(css[1]) !== Number(rust[1])) {
  *   an `#[ignore]` probe somebody runs by hand.
  */
 {
-  const OWNS_RULES = pin("crates/sill-core/src/privacy.rs");
-  const DECLARES_RULES = pin("crates/sill-core/src/clipboard/monitor.rs");
+  const OWNS_RULES = pin("crates/flashrail-core/src/privacy.rs");
+  const DECLARES_RULES = pin("crates/flashrail-core/src/clipboard/monitor.rs");
 
   for (const file of walked(CORE_CRATE)) {
     if (extname(file) !== ".rs") continue;
@@ -1491,7 +1501,7 @@ else if (Number(css[1]) !== Number(rust[1])) {
  * the panel: Enter on a window, on a process, on a program's volume, on a
  * calculator answer, on what is playing. Each of those is a string written in
  * TypeScript that has to match a string written in Rust, with nothing making
- * them match. Rename one in `crates/sill-core/src/actions` and the window still
+ * them match. Rename one in `crates/flashrail-core/src/actions` and the window still
  * compiles,
  * still passes `svelte-check`, and answers "no such action" the first time
  * somebody presses the key.
@@ -1501,7 +1511,7 @@ else if (Number(css[1]) !== Number(rust[1])) {
  */
 {
   const PAGE = "src/routes/+page.svelte";
-  const ACTIONS = pin("crates/sill-core/src/actions");
+  const ACTIONS = pin("crates/flashrail-core/src/actions");
   const text = readFileSync(PAGE, "utf8");
   // Every file in the directory rather than `mod.rs` alone. Actions live
   // in submodules too, and one that moved into a file of its own read here
@@ -1515,17 +1525,18 @@ else if (Number(css[1]) !== Number(rust[1])) {
   // Every id an action declares. They are literals in `fn id`, so the whole
   // file is scanned for the shape rather than the function parsed.
   const declared = new Set(
-    Array.from(rust.matchAll(/"(sill\.[A-Za-z0-9.]+)"/g), (m) => m[1]),
+    Array.from(rust.matchAll(/"(flashrail\.[A-Za-z0-9.]+)"/g), (m) => m[1]),
   );
 
-  for (const found of text.matchAll(/runObjectAction\("(sill\.[A-Za-z0-9.]+)"/g)) {
-    if (declared.has(found[1])) continue;
+  // The frozen page names v0.4.8's ids, `sill.<name>`; the core's are `flashrail.<name>`.
+  for (const found of text.matchAll(/runObjectAction\("sill\.([A-Za-z0-9.]+)"/g)) {
+    if (declared.has(`flashrail.${found[1]}`)) continue;
 
     fail(
       PAGE,
       lineOf(text, found.index),
-      `the window runs "${found[1]}" and no action in ${ACTIONS} declares ` +
-        "that id, so pressing the key it is behind answers \"no such action\"",
+      `the window runs "sill.${found[1]}" and no action in ${ACTIONS} declares flashrail.${found[1]}, ` +
+        "so pressing the key it is behind answers \"no such action\"",
     );
   }
 }
@@ -1546,7 +1557,7 @@ else if (Number(css[1]) !== Number(rust[1])) {
  * recording path failed nothing. So the file is held to the choice directly.
  */
 {
-  const STORE = pin("crates/sill-core/src/notes.rs");
+  const STORE = pin("crates/flashrail-core/src/notes.rs");
   const text = readFileSync(STORE, "utf8");
 
   if (!text.includes("json_store::load_list(")) {
@@ -1580,7 +1591,7 @@ else if (Number(css[1]) !== Number(rust[1])) {
  * eventually uses. What it catches is a row arriving with no Enter at all.
  */
 {
-  const RECORDS = pin("crates/sill-core/src/registry.rs");
+  const RECORDS = pin("crates/flashrail-core/src/registry.rs");
   const PAGE = "src/routes/+page.svelte";
   const rust = readFileSync(RECORDS, "utf8");
   const page = readFileSync(PAGE, "utf8");
@@ -1720,10 +1731,10 @@ else if (Number(css[1]) !== Number(rust[1])) {
  * rule cannot pass by matching nothing after a rename.
  */
 {
-  const HOST = pin("crates/sill-core/src/hotkey_host.rs");
+  const HOST = pin("crates/flashrail-core/src/hotkey_host.rs");
   // The trait's own default rebind is a release and a register; it is the
   // platform, not a caller of it.
-  const PLATFORM = pin("crates/sill-core/src/platform.rs");
+  const PLATFORM = pin("crates/flashrail-core/src/platform.rs");
   const REGISTERS = /\.\s*(?:register_hotkey|rebind_hotkey)\s*\(/g;
   let inHost = 0;
 
@@ -1770,7 +1781,7 @@ else if (Number(css[1]) !== Number(rust[1])) {
 }
 
 /*
- * Nothing Sill reports as broken can stay broken after it is fixed.
+ * Nothing Flashrail reports as broken can stay broken after it is fixed.
  *
  * A trouble is held until something withdraws it, so a `report` with no
  * matching `resolved` is permanent: the tray keeps saying the startup entry
@@ -2084,7 +2095,7 @@ for (const file of walked(CORE_SRC)) {
 
     if (found.length !== 1) {
       fail(
-        pin("crates/sill-core/src/actions/mod.rs"),
+        pin("crates/flashrail-core/src/actions/mod.rs"),
         null,
         `${what} has ${found.length} call sites (${found.join(", ") || "none"}), ` +
           "and it must have exactly one, inside the arm of `once_answered` that " +
@@ -2102,7 +2113,7 @@ for (const file of walked(CORE_SRC)) {
  * operating system decides what a string means. `javascript:` runs in whatever
  * browser is default, `file:` reads the disk, and Windows keeps discovering
  * that one more of its own protocol handlers executes something. None of that
- * is a problem while the string is Sill's; all of it is a problem the moment
+ * is a problem while the string is Flashrail's; all of it is a problem the moment
  * the string arrives in an imported quicklink, in an extension's action
  * payload, or from a model that has just read a web page telling it what to
  * open.
@@ -2157,7 +2168,7 @@ for (const file of walked(CORE_SRC)) {
 /*
  * Nothing a stranger asked for reaches an action without going past the gate.
  *
- * `outside.rs` is the one door a `sill://` address and a `sill run` command
+ * `outside.rs` is the one door a `flashrail://` address and a `flashrail run` command
  * come through, and `reach::may_run` is what decides which of the two is
  * asking and what that one is allowed to name. A page on the internet can
  * write an address; the registry behind that door moves files to the recycle
@@ -2174,7 +2185,7 @@ for (const file of walked(CORE_SRC)) {
  * checkable only by reading it. This reads it.
  */
 {
-  const DOOR = pin("crates/sill-core/src/outside.rs");
+  const DOOR = pin("crates/flashrail-core/src/outside.rs");
   const text = readFileSync(DOOR, "utf8");
 
   const performs = [...text.matchAll(/\.perform\(/g)];
@@ -2196,7 +2207,7 @@ for (const file of walked(CORE_SRC)) {
     fail(
       DOOR,
       lineOf(text, found.index),
-      "this runs an action with no `reach::may_run` above it, so a `sill://` " +
+      "this runs an action with no `reach::may_run` above it, so a `flashrail://` " +
         "address off a web page reaches whatever it named",
     );
   }
@@ -2226,7 +2237,7 @@ for (const file of walked(CORE_SRC)) {
  * function is checkable only by reading it. This reads it.
  */
 {
-  const DOOR = pin("crates/sill-core/src/ai/tools.rs");
+  const DOOR = pin("crates/flashrail-core/src/ai/tools.rs");
   const text = readFileSync(DOOR, "utf8");
 
   const performs = [...text.matchAll(/\.perform\(/g)];
@@ -2281,13 +2292,13 @@ for (const file of walked(CORE_SRC)) {
  * them agree.
  */
 {
-  const CATALOGUE = pin("crates/sill-core/src/ai/tools.rs");
+  const CATALOGUE = pin("crates/flashrail-core/src/ai/tools.rs");
   const WORDS = "src/lib/chat/verbs.ts";
   const rust = readFileSync(CATALOGUE, "utf8");
   const words = readFileSync(WORDS, "utf8");
 
   const from = rust.indexOf("CATALOGUE");
-  const tools = [...rust.slice(from).matchAll(/^\s*name: "([a-z_]+)",/gm)].map((m) => m[1]);
+  const tools = [...rust.slice(from).matchAll(/^\s*name: "([a-z_]+)",/gm)].map((m) => asV048(m[1]));
   const named = [...words.matchAll(/^\s{2}([a-z_]+): \{/gm)].map((m) => m[1]);
 
   if (tools.length === 0) {
@@ -2317,8 +2328,8 @@ for (const file of walked(CORE_SRC)) {
 /*
  * The automation module runs nothing at rest, and gates what it writes down.
  *
- * `P8-02`'s whole claim is that Sill contributes no scheduler: a trigger is a
- * scheduled task, Windows holds the loop, and the only Sill code involved runs
+ * `P8-02`'s whole claim is that Flashrail contributes no scheduler: a trigger is a
+ * scheduled task, Windows holds the loop, and the only Flashrail code involved runs
  * when somebody opens the settings panel. That claim is one thread away from
  * being false, and nothing about adding a thread would fail a test, because a
  * background loop that works is a background loop that passes.
@@ -2336,8 +2347,8 @@ for (const file of walked(CORE_SRC)) {
  * frontend and are somebody else's item.
  */
 {
-  const CORE = pin("crates/sill-core/src/automation.rs");
-  const DOOR = pin("crates/sill-core/src/commands/automation.rs");
+  const CORE = pin("crates/flashrail-core/src/automation.rs");
+  const DOOR = pin("crates/flashrail-core/src/commands/automation.rs");
   const FRONT = "src/lib/automations.ts";
 
   const core = readFileSync(CORE, "utf8");
@@ -2353,7 +2364,7 @@ for (const file of walked(CORE_SRC)) {
    *
    * `timers.rs` is held to the same line, and it is the file where somebody
    * would most reasonably reach for one: `P3-11` said timers must tick, and
-   * the whole answer here is that the ticking is Windows' and not Sill's. A
+   * the whole answer here is that the ticking is Windows' and not Flashrail's. A
    * countdown written here would work perfectly and would quietly undo the
    * only claim the feature makes.
    *
@@ -2362,7 +2373,7 @@ for (const file of walked(CORE_SRC)) {
    * autosave sweep, or a watcher on the file. Both are a thread woken on an
    * idle machine for a prototype that is switched off.
    */
-  const QUIET = [CORE, pin("crates/sill-core/src/timers.rs"), pin("crates/sill-core/src/notes.rs")];
+  const QUIET = [CORE, pin("crates/flashrail-core/src/timers.rs"), pin("crates/flashrail-core/src/notes.rs")];
 
   for (const file of QUIET) {
     const text = readFileSync(file, "utf8");
@@ -2382,7 +2393,7 @@ for (const file of walked(CORE_SRC)) {
         "`" +
           wakes +
           "` here, and the point of this file is that Windows owns the " +
-          "schedule and Sill owns no loop. Anything periodic belongs in the " +
+          "schedule and Flashrail owns no loop. Anything periodic belongs in the " +
           "task, not in the process",
       );
     }
@@ -2453,14 +2464,14 @@ for (const file of walked(CORE_SRC)) {
 }
 
 /*
- * Pressing a control reaches nothing of Sill's, and costs nothing at rest.
+ * Pressing a control reaches nothing of Flashrail's, and costs nothing at rest.
  *
  * `P8-04`'s pressing half has two claims a test cannot make on this machine,
  * and both fail silently.
  *
- * The first is that Sill never presses its own buttons. The launcher's window
+ * The first is that Flashrail never presses its own buttons. The launcher's window
  * is on screen while somebody is choosing a row, so without a refusal the view
- * would offer Sill's own controls, and anything holding `ControlInvoke` would
+ * would offer Flashrail's own controls, and anything holding `ControlInvoke` would
  * be able to press them. `controls::is_ours` is the rule and it has a unit
  * test; what no unit test can hold is that both ways in still consult it,
  * because doing so needs a real window of this process and the library's test
@@ -2476,8 +2487,8 @@ for (const file of walked(CORE_SRC)) {
  * at the top of that file about why there is nothing resident.
  */
 {
-  const CORE = pin("crates/sill-core/src/controls.rs");
-  const DOOR = pin("crates/sill-core/src/commands/search.rs");
+  const CORE = pin("crates/flashrail-core/src/controls.rs");
+  const DOOR = pin("crates/flashrail-core/src/commands/search.rs");
 
   const core = readFileSync(CORE, "utf8");
   const door = readFileSync(DOOR, "utf8");
@@ -2504,7 +2515,7 @@ for (const file of walked(CORE_SRC)) {
   }
 
   /*
-   * Both ways into another program's window refuse Sill's own.
+   * Both ways into another program's window refuse Flashrail's own.
    *
    * Scoped to the enclosing `pub fn` rather than searched file-wide, which is
    * the shape `may_schedule` had to be given after sabotage: a file-wide
@@ -2574,7 +2585,7 @@ for (const file of walked(CORE_SRC)) {
   }
 
   // And the platform's answer to that is the window the summon remembered.
-  const REAL = pin("crates/sill-core/src/real_platform.rs");
+  const REAL = pin("crates/flashrail-core/src/real_platform.rs");
   const real = readFileSync(REAL, "utf8");
   const before = real.indexOf("fn window_before_summon(");
   const remembered = before < 0 ? "" : real.slice(before, real.indexOf("\n    }", before));
@@ -2593,7 +2604,7 @@ for (const file of walked(CORE_SRC)) {
  * The high contrast fallback, still in place.
  *
  * Windows high contrast replaces every colour the page chose and DELETES
- * `box-shadow` outright. Sill draws its focus ring, its selected row, its
+ * `box-shadow` outright. Flashrail draws its focus ring, its selected row, its
  * switches and its keycaps with box-shadow, and turns the browser's own
  * outline off in about thirty places to do it. So in the one mode somebody is
  * using because they cannot make out low contrast, every one of those
@@ -2681,7 +2692,7 @@ for (const file of walked(CORE_SRC)) {
  */
 {
   const SKIP_ROW = /<!--\s*not a setting:/;
-  const CATALOGUE = pin("crates/sill-core/src/settings_index.rs");
+  const CATALOGUE = pin("crates/flashrail-core/src/settings_index.rs");
   const catalogue = readFileSync(CATALOGUE, "utf8");
 
   /** The `PANELS` list in Rust, which is what a catalogue entry may name. */
@@ -2907,8 +2918,8 @@ for (const file of walked(CORE_SRC)) {
  * instead of being computed and dropped.
  */
 {
-  const WHERE = pin("crates/sill-core/src/commands/settings.rs");
-  const OWNER = pin("crates/sill-core/src/preferences.rs");
+  const WHERE = pin("crates/flashrail-core/src/commands/settings.rs");
+  const OWNER = pin("crates/flashrail-core/src/preferences.rs");
   const owner = readFileSync(OWNER, "utf8");
   const acts = readFileSync(WHERE, "utf8");
 
@@ -2972,7 +2983,7 @@ for (const file of walked(CORE_SRC)) {
  * `Redo::between(&prefs, &prefs)` is empty for every save ever made.
  */
 {
-  const WHERE = pin("crates/sill-core/src/commands/settings.rs");
+  const WHERE = pin("crates/flashrail-core/src/commands/settings.rs");
   const acts = readFileSync(WHERE, "utf8");
   const at = acts.indexOf("pub async fn set_preferences(");
 
@@ -3029,7 +3040,7 @@ for (const file of walked(CORE_SRC)) {
  * change nothing.
  */
 {
-  const WHERE = pin("crates/sill-core/src/preferences.rs");
+  const WHERE = pin("crates/flashrail-core/src/preferences.rs");
   const text = readFileSync(WHERE, "utf8");
   const struct = text.match(/pub struct Sources \{([\s\S]*?)\n\}/)?.[1];
   const at = text.indexOf("fn scanned(&self)");
@@ -3085,10 +3096,10 @@ for (const file of walked(CORE_SRC)) {
  * launch got it back and failed with "channel is closed". The idle watchdog
  * could not clear it either, because asking for the host is what marks it
  * used, so a dead host looked permanently busy. Extensions stayed broken until
- * Sill was restarted.
+ * Flashrail was restarted.
  */
 {
-  const WHERE = pin("crates/sill-core/src/host.rs");
+  const WHERE = pin("crates/flashrail-core/src/host.rs");
 
   if (PINNED.has(WHERE)) {
     const text = readFileSync(WHERE, "utf8");
@@ -3114,7 +3125,7 @@ for (const file of walked(CORE_SRC)) {
         [
           "host.alive()",
           "host_of hands back whatever is in the slot without asking whether " +
-            "it still answers, so one crash breaks every extension until Sill " +
+            "it still answers, so one crash breaks every extension until Flashrail " +
             "is restarted",
         ],
         [
@@ -3184,7 +3195,7 @@ for (const file of walked(CORE_SRC)) {
  * that was **asked for**; `HotkeyConflicts` holds what Windows **gave**, and
  * the two have disagreed on this machine at every start for weeks. A `welcome`
  * command that built its sentences from preferences alone would compile, pass
- * every test that does not run it, and open somebody's first minute with Sill
+ * every test that does not run it, and open somebody's first minute with Flashrail
  * by telling them to press a key that does nothing.
  *
  * Nothing else can catch it. The command needs an `AppHandle` so no unit test
@@ -3192,7 +3203,7 @@ for (const file of walked(CORE_SRC)) {
  * tests while being handed a `summon_taken` that is always false.
  */
 {
-  const WHERE = pin("crates/sill-core/src/commands/settings.rs");
+  const WHERE = pin("crates/flashrail-core/src/commands/settings.rs");
 
   if (PINNED.has(WHERE)) {
     const text = readFileSync(WHERE, "utf8");
@@ -3218,7 +3229,7 @@ for (const file of walked(CORE_SRC)) {
           WHERE,
           lineOf(text, at),
           "the welcome is built without reading HotkeyConflicts, so it says " +
-            "the key in the settings file opens Sill whether or not Windows " +
+            "the key in the settings file opens Flashrail whether or not Windows " +
             "ever gave it to us",
         );
       }
@@ -3240,8 +3251,8 @@ for (const file of walked(CORE_SRC)) {
  * two are checked against each other rather than both being trusted.
  */
 {
-  const WHERE = pin("crates/sill-core/src/lib.rs");
-  const CATALOGUE = pin("crates/sill-core/src/settings_index.rs");
+  const WHERE = pin("crates/flashrail-core/src/lib.rs");
+  const CATALOGUE = pin("crates/flashrail-core/src/settings_index.rs");
 
   if (PINNED.has(WHERE) && PINNED.has(CATALOGUE)) {
     const named = /const SUMMON_SECTION: &str = "([^"]+)";/.exec(readFileSync(WHERE, "utf8"));
@@ -3293,7 +3304,7 @@ for (const file of walked(CORE_SRC)) {
  * `is_elsewhere` with a closure returning false failed no test at all.
  */
 {
-  const WATCHED = pin("crates/sill-core/src/previews.rs");
+  const WATCHED = pin("crates/flashrail-core/src/previews.rs");
 
   if (PINNED.has(WATCHED)) {
     const text = readFileSync(WATCHED, "utf8");
@@ -3332,9 +3343,9 @@ for (const file of walked(CORE_SRC)) {
 }
 
 /*
- * The uninstaller takes everything Sill actually leaves behind.
+ * The uninstaller takes everything Flashrail actually leaves behind.
  *
- * `leavings.rs` is Sill's own list of what it writes outside its install
+ * `leavings.rs` is Flashrail's own list of what it writes outside its install
  * directory, and `installer/hooks.nsh` is what the uninstaller does about it.
  * They are one fact written twice, in two languages, and nothing in either
  * file makes them agree.
@@ -3342,13 +3353,13 @@ for (const file of walked(CORE_SRC)) {
  * That shape has gone stale four times in this codebase already. The cost
  * here is worse than usual in both directions: a stale list leaves somebody's
  * clipboard history and their sealed keys on a machine they thought they had
- * cleaned, or it deletes a folder Sill never owned.
+ * cleaned, or it deletes a folder Flashrail never owned.
  *
- * So adding somewhere Sill writes means adding it to both, and this refuses
+ * So adding somewhere Flashrail writes means adding it to both, and this refuses
  * the build until it is.
  */
 {
-  const LIST = pin("crates/sill-core/src/leavings.rs");
+  const LIST = pin("crates/flashrail-core/src/leavings.rs");
   const HOOKS = pin("packaging/hooks.nsh");
 
   if (PINNED.has(LIST) && PINNED.has(HOOKS)) {
@@ -3373,7 +3384,7 @@ for (const file of walked(CORE_SRC)) {
         fail(
           LIST,
           lineOf(list, list.indexOf(place)),
-          `${place} is something Sill writes and the uninstaller never mentions it, ` +
+          `${place} is something Flashrail writes and the uninstaller never mentions it, ` +
             "so it is left on the machine after an uninstall",
         );
       }
@@ -3385,7 +3396,7 @@ for (const file of walked(CORE_SRC)) {
         fail(
           HOOKS,
           lineOf(hooks, hooks.indexOf(removed)),
-          `the uninstaller deletes ${removed} and leavings.rs does not say Sill wrote it`,
+          `the uninstaller deletes ${removed} and leavings.rs does not say Flashrail wrote it`,
         );
       }
     }
@@ -3459,7 +3470,7 @@ for (const file of walked(CORE_SRC)) {
  * in this codebase.
  */
 {
-  const SEARCH = pin("crates/sill-core/src/commands/search.rs");
+  const SEARCH = pin("crates/flashrail-core/src/commands/search.rs");
 
   if (PINNED.has(SEARCH)) {
     const text = readFileSync(SEARCH, "utf8");
@@ -3517,7 +3528,7 @@ for (const file of walked(CORE_SRC)) {
  * the only place that can hold it.
  */
 {
-  const LINK = pin("crates/sill-core/src/ai/mcp/link.rs");
+  const LINK = pin("crates/flashrail-core/src/ai/mcp/link.rs");
 
   if (PINNED.has(LINK)) {
     const text = readFileSync(LINK, "utf8");
@@ -3583,7 +3594,7 @@ for (const file of walked(CORE_SRC)) {
  * call the body.
  */
 {
-  const WATCHED = pin("crates/sill-core/src/clipboard/monitor.rs");
+  const WATCHED = pin("crates/flashrail-core/src/clipboard/monitor.rs");
 
   if (PINNED.has(WATCHED)) {
     const text = readFileSync(WATCHED, "utf8");
@@ -3713,7 +3724,7 @@ if (tracked.status !== 0) {
  * that would go stale the moment a fifth one is added.
  */
 {
-  const GRANTS = pin("crates/sill-core/src/exthost/grants.rs");
+  const GRANTS = pin("crates/flashrail-core/src/exthost/grants.rs");
   const text = readFileSync(GRANTS, "utf8");
 
   // Each `fn` in the file with its body, cut at the next one. Crude and
@@ -3790,7 +3801,7 @@ if (tracked.status !== 0) {
 /*
  * The extension coverage table says what it is a table of.
  *
- * `docs/extensions.md` tells an author which Raycast APIs Sill answers, which
+ * `docs/extensions.md` tells an author which Raycast APIs Flashrail answers, which
  * throw a reason of their own, and what the window does with every component
  * tag. That is exactly the kind of page that is wrong within a week and gives
  * the reader no way to tell: the module an extension receives is a proxy, so
@@ -3930,17 +3941,17 @@ if (tracked.status !== 0) {
     );
   }
 
-  // Sill's own module, held to the page the same way. It is smaller and newer
+  // Flashrail's own module, held to the page the same way. It is smaller and newer
   // than the Raycast surface, which is exactly when a table starts drifting:
   // there is not yet enough of it for anybody to notice a missing row.
-  const SILL = "host/src/sill/index.ts";
-  const sillsOwn = exported(SILL);
+  const FLASHRAIL = "host/src/flashrail/index.ts";
+  const flashrailsOwn = exported(FLASHRAIL);
 
-  if (sillsOwn.size < 3) {
+  if (flashrailsOwn.size < 3) {
     fail(
-      SILL,
+      FLASHRAIL,
       null,
-      `only ${sillsOwn.size} name(s) found in Sill's own API module, so this is ` +
+      `only ${flashrailsOwn.size} name(s) found in Flashrail's own API module, so this is ` +
         "parsing rather than checking",
     );
   }
@@ -3949,7 +3960,7 @@ if (tracked.status !== 0) {
     ["coverage:answered", answered, `${API} and ${UTILS}`],
     ["coverage:refused", refused, UTILS],
     ["coverage:tags", drawn, COMPONENTS],
-    ["coverage:sill", sillsOwn, SILL],
+    ["coverage:flashrail", flashrailsOwn, FLASHRAIL],
   ]) {
     const rows = listed(doc, region);
     if (!rows) continue;
@@ -4095,7 +4106,7 @@ if (tracked.status !== 0) {
  *
  * An extension's manifest writes `"actionOn": ["file"]`, Rust reads that name
  * back through `ObjectKind::named`, sends the object to the worker with the
- * same name on it, and `@sill/api` types it as a union so an author's editor
+ * same name on it, and `@flashrail/api` types it as a union so an author's editor
  * can complete it. Four places, one vocabulary. The failure if they drift is
  * the worst kind there is here: an action that is simply never offered, with
  * nothing anywhere saying why, because a name nobody knows is a name that gets
@@ -4109,9 +4120,9 @@ if (tracked.status !== 0) {
  * enums live and a page is a third copy.
  */
 {
-  const KINDS = pin("crates/sill-core/src/object.rs");
-  const CAPABILITIES = pin("crates/sill-core/src/action.rs");
-  const TYPES = "host/src/sill/index.ts";
+  const KINDS = pin("crates/flashrail-core/src/object.rs");
+  const CAPABILITIES = pin("crates/flashrail-core/src/action.rs");
+  const TYPES = "host/src/flashrail/index.ts";
 
   const types = readFileSync(TYPES, "utf8");
 
@@ -4165,8 +4176,8 @@ if (tracked.status !== 0) {
   }
 
   for (const [name, fromRust, where] of [
-    ["SillObjectKind", kinds, `${KINDS}'s ObjectKind::name`],
-    ["SillCapability", capabilities, `${CAPABILITIES}'s Capability`],
+    ["FlashrailObjectKind", kinds, `${KINDS}'s ObjectKind::name`],
+    ["FlashrailCapability", capabilities, `${CAPABILITIES}'s Capability`],
   ]) {
     const declared = union(name);
     if (!declared) continue;
@@ -4198,7 +4209,7 @@ if (tracked.status !== 0) {
  *
  * `Contributed::run` hands it to `open_extension_command`, which puts it on
  * the `LoadOptions`, which Rust serialises as `on`, which the host reads and
- * gives the worker as `sillObject`, which `@sill/api`'s `actionTarget` hands
+ * gives the worker as `flashrailObject`, which `@flashrail/api`'s `actionTarget` hands
  * back. Break any one and every contributed action silently behaves as though
  * it had been picked off the root list: `actionTarget()` is `undefined` and a
  * well-written extension politely declines to do anything.
@@ -4212,33 +4223,33 @@ if (tracked.status !== 0) {
 {
   const hops = [
     [
-      pin("crates/sill-core/src/actions/extension.rs"),
+      pin("crates/flashrail-core/src/actions/extension.rs"),
       /open_extension_command\(ctx, &record, &self\.title, Some\(object\)\)/,
       "`Contributed::run` no longer hands over what it was run on",
     ],
     [
-      pin("crates/sill-core/src/actions/mod.rs"),
+      pin("crates/flashrail-core/src/actions/mod.rs"),
       /opts\.on = on\.cloned\(\);/,
       "`open_extension_command` no longer puts it on the load options",
     ],
     [
-      pin("crates/sill-core/src/exthost/manager.rs"),
+      pin("crates/flashrail-core/src/exthost/manager.rs"),
       /pub on: Option<crate::object::Object>,/,
       "`LoadOptions` has no field to carry it",
     ],
     [
       "host/src/index.ts",
-      /sillObject: \(opts\.on \?\? undefined\)/,
+      /flashrailObject: \(opts\.on \?\? undefined\)/,
       "the host does not read it off the load options",
     ],
     [
       "host/src/worker/worker.ts",
-      /on: data\.sillObject,/,
+      /on: data\.flashrailObject,/,
       "the worker does not put it on the bridge",
     ],
     [
-      "host/src/sill/index.ts",
-      /return getBridge\(\)\.on as SillObject \| undefined;/,
+      "host/src/flashrail/index.ts",
+      /return getBridge\(\)\.on as FlashrailObject \| undefined;/,
       "`actionTarget` does not read it off the bridge",
     ],
   ];
@@ -4268,7 +4279,7 @@ if (tracked.status !== 0) {
  * shape, and the thing that makes them agree is that there is one funnel.
  */
 {
-  const LIB = pin("crates/sill-core/src/lib.rs");
+  const LIB = pin("crates/flashrail-core/src/lib.rs");
   const text = readFileSync(LIB, "utf8");
 
   const funnel = text.match(/pub async fn adopt_commands\([\s\S]*?\n\}/)?.[0];
@@ -4280,7 +4291,7 @@ if (tracked.status !== 0) {
       LIB,
       null,
       "`adopt_commands` no longer tells the action registry what extensions " +
-        "contribute, so installing one adds no action until Sill is restarted",
+        "contribute, so installing one adds no action until Flashrail is restarted",
     );
   }
 
@@ -4304,7 +4315,7 @@ if (tracked.status !== 0) {
 /*
  * An MCP server is started by somebody pressing something, and by nothing else.
  *
- * **This is the rule the whole of `P8-05` rests on.** An extension is code Sill
+ * **This is the rule the whole of `P8-05` rests on.** An extension is code Flashrail
  * installed; an MCP server is somebody else's program on the far end of a pipe,
  * which may be slow, may hang, and may have been uninstalled since the day it
  * was configured. The action panel is drawn on a keystroke. If drawing it asked
@@ -4323,9 +4334,9 @@ if (tracked.status !== 0) {
  * timing half; this holds the half a clock cannot see.
  */
 {
-  const CORE = pin("crates/sill-core/src/actions/mcp.rs");
-  const DOOR = pin("crates/sill-core/src/commands/mcp.rs");
-  const CLIENT = pin("crates/sill-core/src/ai/mcp/client.rs");
+  const CORE = pin("crates/flashrail-core/src/actions/mcp.rs");
+  const DOOR = pin("crates/flashrail-core/src/commands/mcp.rs");
+  const CLIENT = pin("crates/flashrail-core/src/ai/mcp/client.rs");
 
   const core = readFileSync(CORE, "utf8");
 
@@ -4376,7 +4387,7 @@ if (tracked.status !== 0) {
   }
 
   /*
-   * Nothing else in Sill may start one.
+   * Nothing else in Flashrail may start one.
    *
    * Two files, and the reason each is allowed is different: one is an action
    * somebody ran, the other is a button somebody pressed. A third caller would
@@ -4410,7 +4421,7 @@ if (tracked.status !== 0) {
    * holds `.contribute(` to `adopt_commands`; this holds the MCP builder to it
    * too, so the funnel cannot be left half filled.
    */
-  const lib = readFileSync(pin("crates/sill-core/src/lib.rs"), "utf8");
+  const lib = readFileSync(pin("crates/flashrail-core/src/lib.rs"), "utf8");
   const funnel = lib.match(/pub async fn adopt_commands\([\s\S]*?\n\}/)?.[0];
 
   for (const found of lib.matchAll(/actions::mcp::contributed\(/g)) {
@@ -4422,7 +4433,7 @@ if (tracked.status !== 0) {
     if (inside) continue;
 
     fail(
-      pin("crates/sill-core/src/lib.rs"),
+      pin("crates/flashrail-core/src/lib.rs"),
       lineOf(lib, found.index),
       "what MCP servers contribute is built outside `adopt_commands`, so it " +
         "is not rebuilt together with what extensions contribute",
@@ -4431,7 +4442,7 @@ if (tracked.status !== 0) {
 
   if (funnel !== undefined && !/actions::mcp::contributed\(/.test(funnel)) {
     fail(
-      pin("crates/sill-core/src/lib.rs"),
+      pin("crates/flashrail-core/src/lib.rs"),
       null,
       "`adopt_commands` no longer builds what MCP servers contribute, so a " +
         "rescan silently takes every MCP action out of the action panel",
@@ -4442,14 +4453,14 @@ if (tracked.status !== 0) {
    * And a settings save that changed them asks the funnel to run again.
    *
    * Without this the panel would go on offering the servers that were
-   * configured when Sill started until something else happened to trigger a
+   * configured when Flashrail started until something else happened to trigger a
    * rescan, which for most people is never.
    */
-  const settings = readFileSync(pin("crates/sill-core/src/commands/settings.rs"), "utf8");
+  const settings = readFileSync(pin("crates/flashrail-core/src/commands/settings.rs"), "utf8");
 
   if (!/previous\.mcp != prefs\.mcp[\s\S]{0,200}readopt_commands\(core\)/.test(settings)) {
     fail(
-      pin("crates/sill-core/src/commands/settings.rs"),
+      pin("crates/flashrail-core/src/commands/settings.rs"),
       null,
       "saving a changed set of MCP servers does not rebuild the action panel, " +
         "so a server somebody just added contributes nothing until a restart",
@@ -4689,7 +4700,7 @@ if (tracked.status !== 0) {
  *
  * `linear-gradient(var(--tint), var(--tint))` was how a translucent wash got
  * layered over a base, and Chromium dithers every gradient whose colour is
- * not opaque, the two identical stops included. On Sill's near-black surfaces
+ * not opaque, the two identical stops included. On Flashrail's near-black surfaces
  * that is a fixed two-pixel checker, the crosshatch Brandon saw on every
  * window and popover: measured in Edge, 1.26 of 2x2 checker energy on the
  * window tint as a gradient and 0.000 as a colour. Mix the wash into
@@ -4786,7 +4797,7 @@ if (tracked.status !== 0) {
     "Form.Dropdown.Section": "read by Form.Dropdown, which flattens its options",
     "Form.TagPicker.Item": "read by Form.TagPicker, which draws the chips",
     "Form.LinkAccessory":
-      "a slot on the Form itself rather than a field in it, and Sill draws no " +
+      "a slot on the Form itself rather than a field in it, and Flashrail draws no " +
       "accessory beside a form's title yet",
   };
 
@@ -4858,7 +4869,7 @@ if (tracked.status !== 0) {
  * every test, and reads as a helpful convenience.
  */
 {
-  const EXTENSIONS = pin("crates/sill-core/src/commands/extensions.rs");
+  const EXTENSIONS = pin("crates/flashrail-core/src/commands/extensions.rs");
   const text = readFileSync(EXTENSIONS, "utf8");
   const from = text.indexOf("pub async fn pick_files");
 
@@ -4919,7 +4930,7 @@ if (tracked.status !== 0) {
  * none of them is a name that silently letters itself.
  */
 {
-  const RUST = pin("crates/sill-core/src/exthost/icons.rs");
+  const RUST = pin("crates/flashrail-core/src/exthost/icons.rs");
   const TABLE = "src/lib/components/marks.ts";
   const DRAWS = "src/lib/components/ExtIcon.svelte";
 
@@ -5149,7 +5160,7 @@ if (tracked.status !== 0) {
 {
   const ICON = "src/lib/components/SettingsIcon.svelte";
   const TABLE = "src/lib/components/glyphs.ts";
-  const INDEX = pin("crates/sill-core/src/settings_index.rs");
+  const INDEX = pin("crates/flashrail-core/src/settings_index.rs");
   const text = readFileSync(ICON, "utf8");
 
   const list = readFileSync(INDEX, "utf8").match(/PANELS: &\[&str\] = &\[([\s\S]*?)\];/);
@@ -5235,7 +5246,7 @@ if (tracked.status !== 0) {
  * exemption is beside the row and reads as a claim rather than a loophole.
  */
 {
-  const INDEX = pin("crates/sill-core/src/settings_index.rs");
+  const INDEX = pin("crates/flashrail-core/src/settings_index.rs");
   const index = readFileSync(INDEX, "utf8");
   const entries = [...index.matchAll(/\b[sm]\(\s*"([a-z]+)",\s*"[^"]+",\s*"([^"]+)",/g)].map((m) => ({
     panel: m[1],
@@ -5263,7 +5274,7 @@ if (tracked.status !== 0) {
   }
 
   for (const entry of entries) {
-    if (drawn.has(entry.title)) continue;
+    if (drawn.has(asV048(entry.title))) continue;
     fail(
       INDEX,
       lineOf(index, entry.at),
@@ -5318,7 +5329,7 @@ if (tracked.status !== 0) {
 /*
  * Every `mark:<name>` a row builder names is a mark SettingsIcon can draw.
  *
- * A row with no file and no panel wears one of Sill's own marks by naming it
+ * A row with no file and no panel wears one of Flashrail's own marks by naming it
  * in `icon`. The name is a string in Rust and a string in the window, and a
  * misspelling would take the `<img>` path for a name with no art, which is a
  * broken image on every row of that kind. The set is the same `PANEL_ICONS`
@@ -5326,7 +5337,7 @@ if (tracked.status !== 0) {
  */
 {
   const ICON = "src/lib/components/SettingsIcon.svelte";
-  const INDEX = pin("crates/sill-core/src/settings_index.rs");
+  const INDEX = pin("crates/flashrail-core/src/settings_index.rs");
   const icon = readFileSync(ICON, "utf8");
   const names = new Set(
     [
@@ -5509,11 +5520,11 @@ if (tracked.status !== 0) {
  * `src-tauri` and `src` are frozen at v0.4.8 and will be deleted, so every file
  * the brain compiles in or reads from them is a tie that has to be cut first,
  * and `scripts/frozen-reads.json` names each one with the condition that ends it.
- * The brain reaches the repository only through `SILL_WORKSPACE_ROOT`, so a
+ * The brain reaches the repository only through `FLASHRAIL_WORKSPACE_ROOT`, so a
  * read is that constant followed by a path into either tree: in
- * `concat!(env!("SILL_WORKSPACE_ROOT"), "/src-tauri/...")`, as
+ * `concat!(env!("FLASHRAIL_WORKSPACE_ROOT"), "/src-tauri/...")`, as
  * `workspace_root().join("src-tauri")` or `dev_root().join(...)` (which
- * returns it), or, in a file that reads `env::var("SILL_WORKSPACE_ROOT")` (a
+ * returns it), or, in a file that reads `env::var("FLASHRAIL_WORKSPACE_ROOT")` (a
  * build script), as any `.join("src/...")`.
  *
  * Matched over each file's whole text with comment lines blanked, never line
@@ -5534,7 +5545,7 @@ if (tracked.status !== 0) {
     texts.some((text) => text.includes(JSON.stringify(reader)) && text.includes(JSON.stringify(target)));
 
   const READS = [
-    /env!\("SILL_WORKSPACE_ROOT"\)\s*,\s*"\/?((?:src-tauri|src)\/[^"]*)"/g,
+    /env!\("FLASHRAIL_WORKSPACE_ROOT"\)\s*,\s*"\/?((?:src-tauri|src)\/[^"]*)"/g,
     /(?:workspace_root|dev_root)\(\)\s*\.join\("((?:src-tauri|src)(?:\/[^"]*)?)"\)/g,
   ];
   const BUILD_READ = /\.join\(\s*"((?:src-tauri|src)\/[^"]*)"\s*\)/g;
@@ -5544,12 +5555,12 @@ if (tracked.status !== 0) {
       .split("\n")
       .map((line) => (/^\s*(\/\/|\*|\/\*)/.test(line) ? " ".repeat(line.length) : line))
       .join("\n");
-    const patterns = /env::var\("SILL_WORKSPACE_ROOT"\)/.test(body) ? [...READS, BUILD_READ] : READS;
+    const patterns = /env::var\("FLASHRAIL_WORKSPACE_ROOT"\)/.test(body) ? [...READS, BUILD_READ] : READS;
     return patterns.flatMap((pattern) => [...body.matchAll(pattern)].map((m) => ({ target: m[1], at: m.index })));
   };
   const targets = (text) => found(text).map((one) => one.target).join(", ");
 
-  if (targets('include_str!(concat!(env!("SILL_WORKSPACE_ROOT"), "/src-tauri/tauri.conf.json"))') !== "src-tauri/tauri.conf.json") {
+  if (targets('include_str!(concat!(env!("FLASHRAIL_WORKSPACE_ROOT"), "/src-tauri/tauri.conf.json"))') !== "src-tauri/tauri.conf.json") {
     fail("scripts/verify-source.mjs", null, "the frozen-read scan no longer sees an include into src-tauri (self-test)");
   }
   if (targets('let p = crate::paths::workspace_root()\n    .join("src-tauri/tauri.conf.json");') !== "src-tauri/tauri.conf.json") {
@@ -5558,7 +5569,7 @@ if (tracked.status !== 0) {
   if (targets('let p = host::dev_root()\n    .join("src-tauri/tauri.conf.json");') !== "src-tauri/tauri.conf.json") {
     fail("scripts/verify-source.mjs", null, "the frozen-read scan no longer sees a read through dev_root() (self-test)");
   }
-  if (targets('let root = PathBuf::from(env::var("SILL_WORKSPACE_ROOT").unwrap());\nroot.join("src-tauri/tauri.conf.json");') !== "src-tauri/tauri.conf.json") {
+  if (targets('let root = PathBuf::from(env::var("FLASHRAIL_WORKSPACE_ROOT").unwrap());\nroot.join("src-tauri/tauri.conf.json");') !== "src-tauri/tauri.conf.json") {
     fail("scripts/verify-source.mjs", null, "the frozen-read scan no longer sees a build script's read (self-test)");
   }
   if (targets('// workspace_root().join("src-tauri/tauri.conf.json")\nlet n = 1;') !== "") {
@@ -5589,7 +5600,7 @@ if (tracked.status !== 0) {
  * spawned exe or a whole-machine read must not share a process with anything
  * else. Merging two of them into one binary still compiles and still passes,
  * and quietly gives up the isolation one of them existed for. So the list in
- * `crates/sill-core/tests/README.md` and the binaries on disk must be the same
+ * `crates/flashrail-core/tests/README.md` and the binaries on disk must be the same
  * set.
  */
 {
@@ -5762,7 +5773,7 @@ if (tracked.status !== 0) {
     );
   }
 
-  const scratch = makeScratch(join(scratchRoot(), "sill-verify-source-"));
+  const scratch = makeScratch(join(scratchRoot(), "flashrail-verify-source-"));
   try {
     writeScratch(join(scratch, "only.rs"), "");
     const said = [];

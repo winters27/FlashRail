@@ -122,7 +122,7 @@ export class RpcPeer {
       // Nothing can be answered without an id, but it can at least be said.
       if (!listeners?.length && this.handlers.has(msg.method)) {
         process.stderr.write(
-          `[sill] "${msg.method}" arrived as a notification but is a request method; ` +
+          `[flashrail] "${msg.method}" arrived as a notification but is a request method; ` +
             `it was dropped. Send it with an "id".\n`,
         );
         return;

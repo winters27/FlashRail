@@ -1,5 +1,5 @@
 /**
- * Every place Sill's version number is written down, in one list.
+ * Every place Flashrail's version number is written down, in one list.
  *
  * There is one source, `package.json`, and `src-tauri/tauri.conf.json` reads
  * it rather than repeating it: Tauri takes a path to a `package.json` where a
@@ -62,7 +62,7 @@ const COPIES = [
     read: (text) => text.match(/^version = "([^"]+)"$/m)?.[1] ?? null,
     write: (text, version) => text.replace(/^version = "[^"]+"$/m, `version = "${version}"`),
   },
-  ...["sill-core", "sill-native", "sill-supervisor"].map((name) => ({
+  ...["flashrail-core", "flashrail-native", "flashrail-supervisor"].map((name) => ({
     file: "Cargo.lock",
     what: `the lock file's copy of ${name}'s version`,
     read: (text) => text.match(lockEntry(name))?.[2] ?? null,

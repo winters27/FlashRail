@@ -1,5 +1,5 @@
 /**
- * An extension written against `@sill/api`, so the API has a reader.
+ * An extension written against `@flashrail/api`, so the API has a reader.
  *
  * A real extension directory rather than a pre-bundled fixture, because the
  * point of it is the whole chain: this `package.json` is what
@@ -17,7 +17,7 @@
  */
 
 import { Clipboard, showHUD, showToast, Toast } from "@raycast/api";
-import { actionTarget, apiVersion, holds } from "@sill/api";
+import { actionTarget, apiVersion, holds } from "@flashrail/api";
 
 export default async function copyWhatItIs(): Promise<void> {
   const on = actionTarget();
@@ -41,5 +41,5 @@ export default async function copyWhatItIs(): Promise<void> {
   }
 
   await Clipboard.copy(`${on.kind}\t${on.target}`);
-  await showHUD(`Copied the ${on.kind} ${on.title} (sill api ${apiVersion})`);
+  await showHUD(`Copied the ${on.kind} ${on.title} (flashrail api ${apiVersion})`);
 }

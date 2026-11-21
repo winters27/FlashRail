@@ -5,7 +5,7 @@
  * Both shapes an extension uses: one picker for a single file and one that
  * takes several and directories as well. A form fixture rather than a real
  * extension because the store's file pickers sit behind a preference or a
- * platform Sill is not, and what has to be true here is that the field reaches
+ * platform Flashrail is not, and what has to be true here is that the field reaches
  * the window at all.
  *
  * The other half of the claim is not testable from here and is not left to

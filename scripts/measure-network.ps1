@@ -19,7 +19,7 @@
   A connection to somewhere off this machine, opened by a process in the
   launcher's tree, that was not there when the watch began. Loopback is
   excluded deliberately and by name: the extension host, the dictation server
-  and the MCP link all talk to Sill over localhost, they are the machine
+  and the MCP link all talk to Flashrail over localhost, they are the machine
   talking to itself, and counting them would make this fail for something that
   is not what it is about.
 
@@ -27,7 +27,7 @@
 
   A capture needs a driver and administrator rights, and a measurement nobody
   can run is not a measurement. A remote endpoint appearing in the connection
-  table is enough to answer the question being asked, which is whether Sill
+  table is enough to answer the question being asked, which is whether Flashrail
   reaches out while it is idle. It can miss a request that opens, completes and
   closes entirely between two samples, so the sampling interval is short
   relative to any polling interval in the codebase, and the run says how long
@@ -35,7 +35,7 @@
 
   ## One process, and it is always stopped
 
-  It refuses to start if a Sill is already running, starts exactly one, and
+  It refuses to start if a Flashrail is already running, starts exactly one, and
   stops it in a `finally`, so a failure part way through does not leave a
   launcher sitting on somebody's desktop. That is a rule this work learned the
   hard way: an earlier measurement started the binary in a loop to toggle the
@@ -63,7 +63,7 @@
   pwsh -File scripts/measure-network.ps1 -Minutes 25
 #>
 param(
-    [string]$Exe = 'target/release/sill-native.exe',
+    [string]$Exe = 'target/release/flashrail.exe',
     [int]$Minutes = 25,
     [int]$EverySeconds = 5,
     [int]$SettleSeconds = 45,
@@ -78,14 +78,14 @@ if ($Record) { . (Join-Path $PSScriptRoot 'record-measurement.ps1') }
 
 $exe = (Resolve-Path $Exe).Path
 
-$already = Get-Process sill -ErrorAction SilentlyContinue
+$already = Get-Process flashrail -ErrorAction SilentlyContinue
 if ($already) {
-    throw "Sill is already running (PID $($already.Id -join ', ')). Stop it first, or this measures that one."
+    throw "Flashrail is already running (PID $($already.Id -join ', ')). Stop it first, or this measures that one."
 }
 
 function Get-Tree([int]$Root) {
     $candidates = Get-CimInstance Win32_Process |
-        Where-Object { $_.Name -match '^(sill|msedgewebview2|node)\.exe$' }
+        Where-Object { $_.Name -match '^(flashrail|msedgewebview2|node)\.exe$' }
 
     $tree = @()
     $frontier = @($Root)
@@ -123,7 +123,7 @@ function Remote {
 
 # Which widgets are pinned, because an unpinned widget cannot poll and a run
 # with none pinned answers a question nobody asked.
-$prefs = Join-Path $env:APPDATA 'app.winters.sill\preferences.json'
+$prefs = Join-Path $env:APPDATA 'app.winters.flashrail\preferences.json'
 $pinned = 'unknown, no preferences file yet'
 if (Test-Path $prefs) {
     try {
@@ -132,7 +132,7 @@ if (Test-Path $prefs) {
     } catch { $pinned = "could not be read ($_)" }
 }
 
-Write-Host "Sill network at rest"
+Write-Host "Flashrail network at rest"
 Write-Host "binary:  $exe"
 Write-Host "pinned:  $pinned"
 if ($Minutes -lt 11) {
@@ -148,8 +148,8 @@ try {
     Start-Process $exe -WindowStyle Hidden
     Start-Sleep -Seconds 5
 
-    $root = (Get-Process sill -ErrorAction SilentlyContinue | Select-Object -First 1).Id
-    if (-not $root) { throw 'sill.exe did not start, or exited immediately.' }
+    $root = (Get-Process flashrail -ErrorAction SilentlyContinue | Select-Object -First 1).Id
+    if (-not $root) { throw 'flashrail.exe did not start, or exited immediately.' }
 
     # Startup is allowed to reach the network: an extension catalogue and an
     # update check are things somebody asked for by running the program. What
@@ -193,7 +193,7 @@ try {
     # In a finally, and by name rather than by the id we started, because a
     # measurement that fails part way through must not leave a launcher sitting
     # on somebody's desktop. This is the rule that earlier work here broke.
-    Get-Process sill -ErrorAction SilentlyContinue | Stop-Process -Force
+    Get-Process flashrail -ErrorAction SilentlyContinue | Stop-Process -Force
 }
 
 Write-Host ''

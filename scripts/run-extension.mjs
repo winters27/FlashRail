@@ -157,7 +157,7 @@ process.on("uncaughtException", (err) => {
 });
 
 // ---- the UI's real tree module ----
-const out = join(scratchDir("sill-run-"), "tree.mjs");
+const out = join(scratchDir("flashrail-run-"), "tree.mjs");
 await new Promise((done, fail) => {
   const p = spawn(
     process.execPath,
@@ -176,7 +176,7 @@ await new Promise((done, fail) => {
 const { ViewTree } = await import(pathToFileURL(out).href);
 
 // The action reader, bundled the same way so the real implementation is used.
-const actionsOut = join(scratchDir("sill-actions-"), "actions.mjs");
+const actionsOut = join(scratchDir("flashrail-actions-"), "actions.mjs");
 await new Promise((done, fail) => {
   const p = spawn(
     process.execPath,
@@ -199,7 +199,7 @@ const { collectActions, shortcutKeys, isRunnable, toastActions } = await import(
 // The search field's rules, bundled the same way. What this reports about
 // `filtering` and about which rows survive a query is what the window would
 // draw, rather than a second implementation of it that could agree with a bug.
-const searchOut = join(scratchDir("sill-search-"), "search.mjs");
+const searchOut = join(scratchDir("flashrail-search-"), "search.mjs");
 await new Promise((done, fail) => {
   const p = spawn(
     process.execPath,
@@ -222,7 +222,7 @@ const { itemsOf, rowsOf, searchProps } = await import(pathToFileURL(searchOut).h
 // same reason as the three above, and it matters more here than anywhere: a
 // second reader of `accessories` would agree with itself and with nothing on
 // screen.
-const presentOut = join(scratchDir("sill-present-"), "present.mjs");
+const presentOut = join(scratchDir("flashrail-present-"), "present.mjs");
 await new Promise((done, fail) => {
   const p = spawn(
     process.execPath,
@@ -278,7 +278,7 @@ function announceDropdown() {
 /**
  * Every Raycast icon name the window has a drawing for.
  *
- * Read out of `crates/sill-core/src/exthost/icons.rs`, which is the file that owns
+ * Read out of `crates/flashrail-core/src/exthost/icons.rs`, which is the file that owns
  * the map: the Svelte component mirrors it and `verify:source` holds the two
  * together, so either would answer, and the owner is the one to ask.
  *
@@ -286,8 +286,8 @@ function announceDropdown() {
  * held honest by its own count: a table that suddenly reads as empty would
  * otherwise report every icon in the store as missing.
  */
-function marksSillDraws() {
-  const text = readFileSync(join(root, "crates", "sill-core", "src", "exthost", "icons.rs"), "utf8");
+function marksFlashrailDraws() {
+  const text = readFileSync(join(root, "crates", "flashrail-core", "src", "exthost", "icons.rs"), "utf8");
   const table = text.split("pub const MARKS")[1] ?? "";
   const names = new Set([...table.matchAll(/\("([A-Za-z0-9]+)",\s*"/g)].map((m) => m[1]));
 
@@ -370,7 +370,7 @@ function ask(id, method, params = {}) {
 /**
  * When each session first put something on screen.
  *
- * The first render and nothing earlier, which is the same moment Sill's own
+ * The first render and nothing earlier, which is the same moment Flashrail's own
  * measurement ends. An extension reading its saved settings has not appeared
  * yet, and counting that as arrival would report the slow ones as fast.
  */
@@ -413,7 +413,7 @@ let hud = null;
  *
  * The guard against that living here is not this file, which cannot see Rust.
  * It is `every_method_the_host_calls_is_answered_or_declared_missing` in
- * `crates/sill-core/tests/exthost.rs`, which reads the host's own source and dispatches
+ * `crates/flashrail-core/tests/exthost.rs`, which reads the host's own source and dispatches
  * every method it finds. **Adding a case here is not evidence of anything.**
  */
 function serveApi(method, params) {
@@ -717,7 +717,7 @@ const typed = typedArg === -1 ? undefined : args[typedArg + 1];
  *
  * The handler comes from `searchProps`, which is the window's own reader,
  * rather than off the prop bag directly. Reaching past it made this gate pass
- * while Sill read the prop nowhere: the host answered, and the half that
+ * while Flashrail read the prop nowhere: the host answered, and the half that
  * decides whether the window ever asks was never exercised.
  */
 function type(handler, text) {
@@ -952,7 +952,7 @@ await untilDrawn(
  *
  * `heard` is whether the extension was told, `before`/`after` are how many
  * rows the window would draw either side of the typing. An extension doing its
- * own searching moves `after` by re-rendering; one Sill filters moves it
+ * own searching moves `after` by re-rendering; one Flashrail filters moves it
  * without the extension being involved at all. Both are worth seeing.
  */
 const field = { asked: typed, heard: false, before: 0, after: 0, props: undefined };
@@ -1210,7 +1210,7 @@ if (top) {
 
 if (typed !== undefined) {
   console.log("\nSearch field:");
-  console.log(`  filtering: ${field.props?.filtering ? "Sill" : "the extension"}`);
+  console.log(`  filtering: ${field.props?.filtering ? "Flashrail" : "the extension"}`);
   console.log(`  throttle: ${field.props?.throttle ?? false}`);
   console.log(`  isLoading: ${field.props?.loading ?? false}`);
   console.log(`  onSearchTextChange: ${field.heard ? "fired" : "none registered"}`);
@@ -1222,7 +1222,7 @@ if (typed !== undefined) {
  *
  * Reported for every run rather than behind a flag, because this is the
  * question P4-01 asks and the answer is different for every extension. A list
- * whose rows carry six accessories and a detail pane is a list Sill either
+ * whose rows carry six accessories and a detail pane is a list Flashrail either
  * draws or does not, and until this printed it the only way to find out was to
  * install the thing and look.
  */
@@ -1285,14 +1285,14 @@ function iconsAsked() {
  * What the launcher would letter rather than draw, counted.
  *
  * Two kinds, and they are different problems. A **name** is one of Raycast's
- * own that Sill has no mark for, and the fix is artwork. A **path** is an
+ * own that Flashrail has no mark for, and the fix is artwork. A **path** is an
  * extension pointing at a file in its own assets, which the window cannot
  * resolve because it does not know where an installed extension lives; the fix
  * is a route to those bytes, not a drawing.
  */
 const lettered = { names: new Map(), paths: new Map() };
 {
-  const drawnMarks = marksSillDraws();
+  const drawnMarks = marksFlashrailDraws();
 
   for (const icon of iconsAsked()) {
     if (icon.kind !== "mark" || drawnMarks.has(icon.name)) continue;
@@ -1431,7 +1431,7 @@ if (expectActions !== undefined) {
     `first item has ${expectActions} actions, got ${firstActions.length}`,
   );
   // A built-in legitimately has no handler: Raycast performs it, and so does
-  // Sill. Requiring a callback on every action would fail on the single most
+  // Flashrail. Requiring a callback on every action would fail on the single most
   // common action in the ecosystem, Action.CopyToClipboard.
   check(
     firstActions.every((a) => isRunnable(a)),
@@ -1444,22 +1444,22 @@ if (expectActions !== undefined) {
  *
  * `--expect-heard` is the wire being connected at all: the extension was told
  * what was typed. `--expect-rows` is the answer arriving, whether the
- * extension narrowed it or Sill did. The pair is what `P4-02` is done when.
+ * extension narrowed it or Flashrail did. The pair is what `P4-02` is done when.
  */
 const expectHeard = args.includes("--expect-heard");
 const expectRows = flag("--expect-rows");
 
 /*
- * Who was supposed to be narrowing the rows, "sill" or "extension".
+ * Who was supposed to be narrowing the rows, "flashrail" or "extension".
  *
  * Worth asserting on its own because getting it backwards is silent: a list
- * Sill wrongly filters still draws rows, just the wrong ones, and a list Sill
+ * Flashrail wrongly filters still draws rows, just the wrong ones, and a list Flashrail
  * wrongly leaves alone looks like an extension that ignores typing.
  */
 const expectFiltering = flag("--expect-filtering");
 
 if (expectFiltering !== undefined) {
-  const who = field.props?.filtering ? "sill" : "extension";
+  const who = field.props?.filtering ? "flashrail" : "extension";
   check(who === expectFiltering, `${expectFiltering} filters this list, got ${who}`);
 }
 

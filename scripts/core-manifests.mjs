@@ -1,11 +1,11 @@
 /**
- * Every test executable of `sill-core` carries the Common-Controls 6
+ * Every test executable of `flashrail-core` carries the Common-Controls 6
  * manifest, except the two that are named here with why.
  *
  * The brain links the dialog plugin, whose `TaskDialogIndirect` exists only in
  * version 6 of comctl32. An executable with no manifest is bound to version 5
  * and refuses to start, `STATUS_ENTRYPOINT_NOT_FOUND`, before one test runs,
- * naming nothing (`crates/sill-core/build.rs`). Reading the resource out of
+ * naming nothing (`crates/flashrail-core/build.rs`). Reading the resource out of
  * each file cargo built is the check: a test binary reading its own manifest
  * would not notice a sibling that has none.
  *
@@ -14,18 +14,18 @@
 import { readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 
-const PACKAGE = "sill-core";
+const PACKAGE = "flashrail-core";
 
 /**
  * Executables of the package that carry no manifest, and why that is safe.
  * `<kind>/<target>` as cargo names them.
  */
 const NONE = {
-  "lib/sill_core":
+  "lib/flashrail_core":
     "the library's own test binary: `rustc-link-arg-tests` reaches `tests/` targets only, so " +
     "it has never had one (v0.4.8's `sill_lib` neither); nothing it runs reaches " +
     "`TaskDialogIndirect`, which is why `actions` is an integration test",
-  "bin/sill-mcp-bridge":
+  "bin/flashrail-mcp-bridge":
     "the MCP bridge copies bytes over a socket; only `tests/mcp_bridge.rs` starts it, and " +
     "that test fails if it cannot start",
 };
@@ -105,7 +105,7 @@ export function commonControlsSix(text) {
 /**
  * The package name in a cargo package id.
  *
- * `path+file:///C:/Sill/crates/sill-core#0.4.8` when the folder is the
+ * `path+file:///C:/Sill/crates/flashrail-core#0.4.8` when the folder is the
  * package's name, `...#name@0.4.8` when it is not, and `name 0.4.8 (...)` from
  * a cargo older than 1.77.
  */

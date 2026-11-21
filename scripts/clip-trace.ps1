@@ -1,11 +1,11 @@
 <#
 .SYNOPSIS
   Writes one line per Windows clipboard change, so a copy that goes missing
-  can be lined up against sill.log by the second.
+  can be lined up against flashrail.log by the second.
 
 .DESCRIPTION
   Run it while reproducing a lost copy, then read clip-trace.log and
-  %APPDATA%\app.winters.sill\sill.log around the same second. Sill prints one
+  %APPDATA%\app.winters.flashrail\flashrail.log around the same second. Flashrail prints one
   line for every write it makes to the clipboard and one for every change
   its history watcher sees, each with the sequence number Windows gives the
   change, which is the same number this script prints as seq=.
@@ -14,11 +14,11 @@
     - no seq= increment for the copy: the source application never wrote.
     - an increment with the text, then a second increment matching a
       "clipboard write (...)" or "clipboard given back: Restored" line in
-      sill.log: Sill wrote over it, and the line names the reason.
+      flashrail.log: Flashrail wrote over it, and the line names the reason.
     - an increment to text= img=False files=False: something emptied the
-      clipboard; only "clipboard write (extension clear)" in sill.log can.
+      clipboard; only "clipboard write (extension clear)" in flashrail.log can.
     - text=<locked> on consecutive polls, or "lock held NN ms" /
-      "last error 5" in sill.log: contention with another clipboard reader.
+      "last error 5" in flashrail.log: contention with another clipboard reader.
 
   It records up to 60 characters of every clipboard change, which can include
   a password or a token copied from a manager that does not set the exclusion
@@ -31,7 +31,7 @@
 #>
 Add-Type -AssemblyName System.Windows.Forms
 $u = Add-Type -Namespace W -Name U -PassThru -MemberDefinition '[DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber();'
-$out = Join-Path $env:APPDATA 'app.winters.sill\clip-trace.log'
+$out = Join-Path $env:APPDATA 'app.winters.flashrail\clip-trace.log'
 $last = 0
 "tracing to $out (Ctrl+C to stop)"
 while ($true) {

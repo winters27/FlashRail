@@ -1,4 +1,4 @@
-# Sill's Rust workspace: one version, one lock, one `target`, every profile.
+# Flashrail's Rust workspace: one version, one lock, one `target`, every profile.
 #
 # Profiles live here and only here: cargo ignores a member's `[profile]` with
 # nothing but a warning, so one written in a crate would quietly not apply.
@@ -6,7 +6,7 @@
 # by nothing on this branch; it is excluded so cargo never resolves it.
 [workspace]
 resolver = "3"
-members = ["crates/sill-core", "crates/sill-native", "crates/sill-supervisor"]
+members = ["crates/flashrail-core", "crates/flashrail-native", "crates/flashrail-supervisor"]
 exclude = ["src-tauri"]
 
 # The one version. `package.json` is the source and `scripts/versions.mjs`
@@ -32,7 +32,7 @@ version = "0.4.8"
 # and it also means `npm run verify` and `npm run release` no longer need
 # `CARGO_INCREMENTAL=0` in front of them to be trusted.
 #
-# Debug information is line tables for Sill's own crates and none for
+# Debug information is line tables for Flashrail's own crates and none for
 # dependencies: a backtrace still names the file and line, and the test
 # binaries are a fraction of their full-debug size on a disk with little room.
 [profile.dev]
@@ -42,8 +42,8 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 debug = false
 
-# The two GPUI crates Sill modifies, as hash-pinned copies of their published files plus the hunks
-# vendor/gpui.json records. In the same commit as sill-native's exact pins, so the lock
+# The two GPUI crates Flashrail modifies, as hash-pinned copies of their published files plus the hunks
+# vendor/gpui.json records. In the same commit as flashrail-native's exact pins, so the lock
 # never names the registry copies; scripts/lock-diff.mjs fails on [[patch.unused]] and on either
 # crate coming from anywhere but vendor/.
 [patch.crates-io]

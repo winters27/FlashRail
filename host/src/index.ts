@@ -44,7 +44,7 @@ function describeError(err: unknown): string {
  *
  * A backstop, not a budget. It is the answer to "one extension has a leak and
  * the machine is swapping", and nothing else: crossing it is not a policy
- * decision Sill makes, it is V8 refusing to grow the heap and the thread
+ * decision Flashrail makes, it is V8 refusing to grow the heap and the thread
  * ending where it stands. **Whatever the person was doing in that command is
  * lost**, which is why this sits so far above anything real rather than
  * anywhere near it.
@@ -72,7 +72,7 @@ function describeError(err: unknown): string {
  * gigabyte on the machine running the tests. A test that needs that is a test
  * nobody runs.
  */
-const WORKER_MAX_HEAP_MB = Number(process.env.SILL_WORKER_HEAP_MB ?? 512);
+const WORKER_MAX_HEAP_MB = Number(process.env.FLASHRAIL_WORKER_HEAP_MB ?? 512);
 
 /** Whether V8 ended this worker because it would not fit. */
 function outOfMemory(err: unknown): boolean {
@@ -91,7 +91,7 @@ function outOfMemory(err: unknown): boolean {
  * What they can act on is which extension it was and whether to keep it, so
  * that is what it says.
  *
- * It is also written to this process's stderr, which Rust reads into Sill's
+ * It is also written to this process's stderr, which Rust reads into Flashrail's
  * log, because a `no-view` command has no screen for the launcher to put this
  * on: a background command dying of memory would otherwise leave nothing
  * anywhere. That is the host's own stderr and not a worker's, so it is the
@@ -104,9 +104,9 @@ function ranOutOfMemory(session: Session): string {
   );
 
   return (
-    `it used more than ${WORKER_MAX_HEAP_MB} MB of memory, so Sill stopped it. ` +
+    `it used more than ${WORKER_MAX_HEAP_MB} MB of memory, so Flashrail stopped it. ` +
     "That is far more than an extension needs, so it has most likely leaked " +
-    "rather than done something big. Nothing else in Sill was affected."
+    "rather than done something big. Nothing else in Flashrail was affected."
   );
 }
 
@@ -162,15 +162,15 @@ const RUNAWAY_UTILISATION = 0.95;
  * Both are overridable so a test can use a budget it can actually wait for.
  * The alternative is a thirty second test, which is a test nobody runs.
  */
-const RUNAWAY_MS = Number(process.env.SILL_RUNAWAY_MS ?? 30_000);
-const RUNAWAY_CHECK_MS = Number(process.env.SILL_RUNAWAY_CHECK_MS ?? 5_000);
+const RUNAWAY_MS = Number(process.env.FLASHRAIL_RUNAWAY_MS ?? 30_000);
+const RUNAWAY_CHECK_MS = Number(process.env.FLASHRAIL_RUNAWAY_CHECK_MS ?? 5_000);
 
 /**
  * How much one command's console output is worth carrying.
  *
  * An author reading back their own `console.log` is what this exists for, and
  * nobody writes sixty-four kilobytes of that. An extension in a loop writes it
- * in about a second, and every line of it ends in Sill's log on a machine that
+ * in about a second, and every line of it ends in Flashrail's log on a machine that
  * is not being debugged. So the budget sits where the first case never reaches
  * it and the second stops being paid for.
  */
@@ -199,7 +199,7 @@ const CONSOLE_LINE = 2000;
  * carries framed protocol traffic, and an extension printing into the middle
  * of a frame would corrupt it, which is why the streams were diverted in the
  * first place. So everything goes to stderr, which the Rust side reads and
- * writes into Sill's log.
+ * writes into Flashrail's log.
  *
  * One of these per worker, so the budget below is per command rather than
  * shared, and so a quiet extension pays nothing for a noisy one.
@@ -413,7 +413,7 @@ class ExtensionHost {
    *
    * Started and stopped with the sessions rather than left running, because a
    * timer waking every few seconds to look at an empty map is exactly the idle
-   * cost Sill refuses to pay elsewhere. `unref` on top of that, so it can
+   * cost Flashrail refuses to pay elsewhere. `unref` on top of that, so it can
    * never be the reason the host process stays alive.
    */
   private watchForRunaways(): void {
@@ -434,7 +434,7 @@ class ExtensionHost {
   /**
    * Ends a worker that has done nothing but spin.
    *
-   * An extension in a loop pins a core for as long as Sill runs and nothing
+   * An extension in a loop pins a core for as long as Flashrail runs and nothing
    * notices: it never crashes, never finishes, and the launcher it is
    * attached to is a program whose whole claim is that it costs nothing while
    * idle. This is the one thing in the extension host that stops that.
@@ -532,7 +532,7 @@ class ExtensionHost {
     return {
       session_id: session.id,
       heap_bytes: heap ? heap.used : null,
-      // What Sill asked for rather than what V8 reports back, which is the old
+      // What Flashrail asked for rather than what V8 reports back, which is the old
       // generation plus the semi spaces and so reads about 40% higher. The cap
       // is the number a worker is stopped at, and it is the only one worth
       // putting next to the usage.
@@ -682,14 +682,14 @@ class ExtensionHost {
       capabilities: Array.isArray(opts.capabilities)
         ? (opts.capabilities as string[])
         : [],
-      // Only Sill says so. A script driving the host leaves it out and gets
+      // Only Flashrail says so. A script driving the host leaves it out and gets
       // a gate that refuses at once rather than one waiting for a card
       // nobody will answer.
       asks: opts.asks === true,
       // The thing this command was run on, when it was run as an action. Rust
       // leaves the field out entirely for an ordinary launch, and absent is
-      // what `@sill/api`'s `actionTarget` answers with.
-      sillObject: (opts.on ?? undefined) as LaunchData["sillObject"],
+      // what `@flashrail/api`'s `actionTarget` answers with.
+      flashrailObject: (opts.on ?? undefined) as LaunchData["flashrailObject"],
     };
 
     // Before the launch, which is the first moment the extension can print
@@ -816,7 +816,7 @@ function main(): void {
   // stdout carries framed protocol traffic. A TTY means someone ran this by
   // hand and is about to see binary garbage, so refuse instead.
   if (process.stdout.isTTY) {
-    process.stderr.write("sill-host: not runnable from a TTY; it is spawned with piped stdio.\n");
+    process.stderr.write("flashrail-host: not runnable from a TTY; it is spawned with piped stdio.\n");
     process.exit(1);
   }
 

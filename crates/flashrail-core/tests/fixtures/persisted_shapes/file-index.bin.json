@@ -1,0 +1,26 @@
+{
+  "magic": "FLRLIDX2",
+  "roots": [
+    "<root>"
+  ],
+  "slots": [
+    {
+      "path": "<root>\\alpha.txt",
+      "name": "alpha.txt",
+      "kib": 1,
+      "isDir": 0
+    },
+    {
+      "path": "<root>\\folder",
+      "name": "folder",
+      "kib": 0,
+      "isDir": 1
+    },
+    {
+      "path": "<root>\\folder\\beta.md",
+      "name": "beta.md",
+      "kib": 1,
+      "isDir": 0
+    }
+  ]
+}

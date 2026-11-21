@@ -3,7 +3,7 @@
  * carry.
  *
  * Satoshi is under the ITF Free Font License, not the OFL. That licence lets
- * anyone embed it in a desktop application at no cost, which is what Sill
+ * anyone embed it in a desktop application at no cost, which is what Flashrail
  * does, but section 02 forbids making the font file itself available through
  * "another font website, font library, marketplace, repository, download
  * service, application or platform [...] publicly accessible servers". A
@@ -32,7 +32,7 @@ const stylesheet = "https://api.fontshare.com/v2/css?f%5B%5D=satoshi@1,2";
 /**
  * The upright variable face, which is the first `woff2` in their stylesheet.
  *
- * The italic block follows it and Sill does not use it: the design synthesises
+ * The italic block follows it and Flashrail does not use it: the design synthesises
  * the rare italic rather than carrying a second file for it.
  */
 function firstWoff2(css) {

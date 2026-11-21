@@ -1,0 +1,606 @@
+//! The footer: the status line's words and when they go, and the Flashrail menu's keys.
+
+use gpui::TestAppContext;
+use flashrail_core::launcher::enter::{Follow, Opened};
+use flashrail_native::shell::Command;
+use flashrail_native::ui::brain::{BrainCall, FakeBrain};
+
+use crate::{open_over, row, Launcher};
+
+/// Put away, then summoned as the drain summons: the view's summon once before the window is
+/// shown and once more after it takes the keyboard, both called here as `summoned`, the worst a
+/// caller can do.
+fn summoned_again(launcher: &mut Launcher) {
+    let view = launcher.view.clone();
+    launcher.cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.put_away(window, cx);
+            view.summoned(window, cx);
+            view.summoned(window, cx);
+        })
+    });
+    launcher.cx.run_until_parked();
+}
+
+/// The Actions trigger wears its lit fill while its panel is open, as the Flashrail button does while
+/// its menu is, and lets it go as the panel closes.
+#[gpui::test]
+fn the_actions_trigger_stays_lit_while_its_panel_is_open(cx: &mut TestAppContext) {
+    let brain = std::sync::Arc::new(FakeBrain::new());
+    brain.set_rows(vec![row("app", "Firefox", "", "Application")]);
+    brain.set_actions(
+        vec![flashrail_core::action::ActionInfo {
+            id: "flashrail.open".into(),
+            title: "Open".into(),
+            icon: "Gear",
+            primary: true,
+            shortcut: None,
+        }],
+        (String::new(), None),
+    );
+    let mut launcher = open_over(cx, brain);
+    let lit = flashrail_native::ui::theme::row_colours(flashrail_core::preferences::Theme::Frost, 1.0)
+        .chip
+        .to_rgb()
+        .a;
+    let fill = |launcher: &mut Launcher| {
+        launcher
+            .cx
+            .executor()
+            .advance_clock(std::time::Duration::from_millis(200));
+        launcher.cx.run_until_parked();
+        launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
+        launcher
+            .view
+            .read_with(launcher.cx, |view, _| view.footer_fill("footer-actions"))
+            .expect("the Actions trigger is drawn")
+            .to_rgb()
+            .a
+    };
+    assert_eq!(fill(&mut launcher), 0.0, "lit with nothing open");
+    launcher.pressed("ctrl-k");
+    assert!(
+        launcher
+            .view
+            .read_with(launcher.cx, |view, _| view.panel().1.is_some()),
+        "Ctrl K did not open the panel"
+    );
+    assert!(
+        (fill(&mut launcher) - lit).abs() < 1e-3,
+        "not lit while its panel is open"
+    );
+    launcher.pressed("escape");
+    assert_eq!(fill(&mut launcher), 0.0, "still lit with the panel closed");
+}
+
+/// How many times the brain saw `call`.
+fn count(brain: &FakeBrain, call: &BrainCall) -> usize {
+    brain.calls().iter().filter(|seen| *seen == call).count()
+}
+
+fn status(launcher: &mut Launcher) -> String {
+    launcher
+        .view
+        .read_with(launcher.cx, |view, _| view.status().to_string())
+}
+
+#[gpui::test]
+fn what_enter_came_to_stays_on_the_status_line_until_the_next_summon(cx: &mut TestAppContext) {
+    let brain = std::sync::Arc::new(FakeBrain::new());
+    brain.set_rows(vec![row("answer", "4", "2+2", "Copy")]);
+    brain.set_opened(Ok(Opened {
+        message: "Copied 4".to_string(),
+        follow: Follow::Nothing,
+    }));
+    let mut launcher = open_over(cx, brain.clone());
+    launcher.pressed("enter");
+    assert_eq!(status(&mut launcher), "Copied 4");
+    summoned_again(&mut launcher);
+    assert_eq!(
+        status(&mut launcher),
+        "",
+        "a summon clears what the last launch said"
+    );
+    brain.set_opened(Err("could not open: no such command: app:x".to_string()));
+    launcher.pressed("enter");
+    assert_eq!(
+        status(&mut launcher),
+        "could not open: no such command: app:x"
+    );
+}
+
+#[gpui::test]
+fn a_restarts_notice_is_on_the_status_line_at_the_next_summon_once(cx: &mut TestAppContext) {
+    let brain = std::sync::Arc::new(FakeBrain::new());
+    let mut launcher = open_over(cx, brain.clone());
+    assert_eq!(status(&mut launcher), "");
+    brain.set_notice("Flashrail stopped unexpectedly and was started again (code=0x4c).");
+    let asked = |brain: &FakeBrain| {
+        [
+            BrainCall::Notice,
+            BrainCall::History,
+            BrainCall::FileSearchGap,
+            BrainCall::SummonChecks,
+        ]
+        .map(|call| count(brain, &call))
+    };
+    let before = asked(&brain);
+    summoned_again(&mut launcher);
+    assert_eq!(
+        status(&mut launcher),
+        "Flashrail stopped unexpectedly and was started again (code=0x4c).",
+        "the summon that shows the notice wiped it"
+    );
+    assert_eq!(
+        asked(&brain),
+        before.map(|n| n + 1),
+        "the notice, the history, the file-search gap and the update checks are each asked once \
+         per summon"
+    );
+    summoned_again(&mut launcher);
+    assert_eq!(status(&mut launcher), "", "the notice is shown once");
+}
+
+#[gpui::test]
+fn a_launch_that_says_nothing_leaves_opening_on_the_line(cx: &mut TestAppContext) {
+    let brain = std::sync::Arc::new(FakeBrain::new());
+    brain.set_rows(vec![row("app", "Firefox", "", "Application")]);
+    let mut launcher = open_over(cx, brain);
+    launcher.pressed("enter");
+    assert_eq!(status(&mut launcher), "Opening Firefox");
+}
+
+#[gpui::test]
+fn the_flashrail_menu_takes_its_keys_and_runs_its_entry(cx: &mut TestAppContext) {
+    let brain = std::sync::Arc::new(FakeBrain::new());
+    brain.set_rows(vec![row("app", "Firefox", "", "Application")]);
+    let mut launcher = open_over(cx, brain);
+    let view = launcher.view.clone();
+    launcher
+        .cx
+        .update(|_, cx| view.update(cx, |view, cx| view.toggle_menu(cx)));
+    let menu = |launcher: &mut Launcher| launcher.view.read_with(launcher.cx, |v, _| v.menu());
+    assert_eq!(menu(&mut launcher), Some(0));
+    launcher.pressed("up");
+    assert_eq!(menu(&mut launcher), Some(5), "Up wraps to Quit Flashrail");
+    launcher.pressed("down down down");
+    assert_eq!(menu(&mut launcher), Some(2));
+    assert_eq!(
+        launcher.selected(),
+        0,
+        "the menu's arrows do not move the list"
+    );
+    let before = launcher.calls().len();
+    launcher.pressed("enter");
+    assert_eq!(menu(&mut launcher), None);
+    // The extensions' settings are not drawn natively: named, and nothing asked of the brain.
+    assert_eq!(
+        launcher
+            .view
+            .read_with(launcher.cx, |v, _| v.not_drawn().map(str::to_string)),
+        Some(flashrail_core::launcher::enter::settings_not_drawn())
+    );
+    assert_eq!(
+        launcher.calls()[before..],
+        [],
+        "the menu's settings entry asked the brain for something"
+    );
+    assert!(
+        !launcher
+            .calls()
+            .iter()
+            .any(|call| matches!(call, BrainCall::Open(..))),
+        "the menu's Enter opened the selected row"
+    );
+    launcher
+        .cx
+        .update(|_, cx| view.update(cx, |view, cx| view.toggle_menu(cx)));
+    let _ = launcher.commands();
+    launcher.pressed("escape");
+    assert_eq!(menu(&mut launcher), None);
+    assert!(
+        !launcher
+            .commands()
+            .iter()
+            .any(|command| matches!(command, Command::Hide)),
+        "Escape with the menu open closed the launcher"
+    );
+}
+
+#[gpui::test]
+fn the_update_pill_gives_way_to_the_status_line_and_its_press_failing_says_why(
+    cx: &mut TestAppContext,
+) {
+    use flashrail_core::launcher::footer::UpdatePress;
+    use flashrail_core::update::Progress;
+    let brain = std::sync::Arc::new(FakeBrain::new());
+    brain.set_update(Progress::Available {
+        version: "0.5.0".into(),
+        notes: None,
+    });
+    brain.set_rows(vec![row("app", "Firefox", "", "Application")]);
+    let mut launcher = open_over(cx, brain.clone());
+    let shown = |launcher: &mut Launcher| {
+        launcher.view.read_with(launcher.cx, |view, _| {
+            view.update_pill_shown().map(|pill| pill.words.clone())
+        })
+    };
+    let view = launcher.view.clone();
+    // Not drawn until the native app installs and updates itself, and a press does nothing.
+    assert_eq!(shown(&mut launcher), None, "the pill is drawn before SHIP");
+    launcher
+        .cx
+        .update(|_, cx| view.update(cx, |view, cx| view.press_update(cx)));
+    launcher.cx.run_until_parked();
+    assert!(
+        !brain
+            .calls()
+            .iter()
+            .any(|call| matches!(call, BrainCall::StartUpdate(_))),
+        "a pill not drawn was pressed"
+    );
+    launcher
+        .cx
+        .update(|_, cx| view.update(cx, |view, cx| view.draw_update_pill(true, cx)));
+    assert_eq!(shown(&mut launcher).as_deref(), Some("Update to 0.5.0"));
+    launcher
+        .cx
+        .update(|_, cx| view.update(cx, |view, cx| view.press_update(cx)));
+    launcher.cx.run_until_parked();
+    assert!(brain
+        .calls()
+        .contains(&BrainCall::StartUpdate(UpdatePress::Install)));
+    assert_eq!(
+        status(&mut launcher),
+        "The update could not be installed: offline"
+    );
+    assert_eq!(shown(&mut launcher), None, "the status line beats the pill");
+    summoned_again(&mut launcher);
+    assert_eq!(
+        shown(&mut launcher).as_deref(),
+        Some("Update to 0.5.0"),
+        "the pill returns when the status clears"
+    );
+    launcher.cx.update(|_, cx| {
+        view.update(cx, |view, cx| {
+            view.set_update(&Progress::UpToDate, cx);
+        })
+    });
+    assert_eq!(shown(&mut launcher), None, "nothing newer, nothing said");
+}
+
+/// The extension-updates row: Enter applies and the row shows the batch's line, Enter again
+/// while it runs does nothing, the store's install fills its bar, and once every one left asks
+/// for more an Enter is refused by name for the store, which is not in the native launcher yet.
+#[gpui::test]
+fn the_updates_row_applies_once_shows_its_batch_and_sends_a_parked_one_to_the_store(
+    cx: &mut TestAppContext,
+) {
+    use flashrail_core::extension_install::Progress;
+    use flashrail_core::store::updates::{Doing, Standing};
+    let brain = std::sync::Arc::new(FakeBrain::new());
+    let mut behind = row("extensions-behind", "2 extensions", "", "Updates");
+    behind.update = true;
+    brain.set_rows(vec![behind]);
+    let mut launcher = open_over(cx, brain);
+    let opens = |launcher: &Launcher| {
+        launcher
+            .calls()
+            .iter()
+            .filter(|call| matches!(call, BrainCall::Open(..)))
+            .count()
+    };
+    launcher.pressed("enter");
+    assert_eq!(opens(&launcher), 1, "Enter applies the updates");
+    let view = launcher.view.clone();
+    let running = |launcher: &mut Launcher| {
+        launcher
+            .view
+            .read_with(launcher.cx, |view, _| view.updating().clone())
+    };
+    assert!(
+        running(&mut launcher).running,
+        "the row runs before any event says so"
+    );
+    launcher.pressed("enter");
+    assert_eq!(
+        opens(&launcher),
+        1,
+        "a second Enter while it runs applied again"
+    );
+    launcher.cx.update(|_, cx| {
+        view.update(cx, |view, cx| {
+            view.extension_updates(
+                &Standing {
+                    doing: Doing::Applying {
+                        title: "Git".into(),
+                        done: 0,
+                        total: 2,
+                    },
+                    ..Standing::default()
+                },
+                cx,
+            );
+            view.store_progress(&Progress::Fetching { done: 1, total: 2 }, cx);
+        })
+    });
+    let now = running(&mut launcher);
+    assert_eq!(now.under(), "Fetching 1 of 2 files");
+    assert_eq!(now.far, Some(0.17));
+    launcher.cx.update(|_, cx| {
+        view.update(cx, |view, cx| {
+            view.extension_updates(
+                &Standing {
+                    asking: vec!["Git".into()],
+                    ..Standing::default()
+                },
+                cx,
+            )
+        })
+    });
+    launcher.pressed("enter");
+    assert_eq!(opens(&launcher), 1, "a parked batch was applied again");
+    assert_eq!(
+        launcher
+            .view
+            .read_with(launcher.cx, |view, _| view.not_drawn().map(str::to_string)),
+        Some("The store is not in the native launcher yet".to_string())
+    );
+    assert_eq!(status(&mut launcher), "");
+}
+
+/// A batch that cannot say how far it is sweeps a 40 % piece across its bar, and with less motion
+/// asked for the bar is filled across its whole track instead, still.
+#[gpui::test]
+fn with_less_motion_a_batch_with_no_figure_fills_its_whole_bar(cx: &mut TestAppContext) {
+    let brain = std::sync::Arc::new(FakeBrain::new());
+    let mut behind = row("extensions-behind", "2 extensions", "", "Updates");
+    behind.update = true;
+    brain.set_rows(vec![behind, row("app", "Notepad", "", "Application")]);
+    let mut launcher = open_over(cx, brain);
+    in_front(&mut launcher);
+    let bounds = |launcher: &mut Launcher, named: &'static str| {
+        launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
+        launcher.cx.debug_bounds(named)
+    };
+    launcher.pressed("enter");
+    let bar = bounds(&mut launcher, "update-bar").expect("the bar");
+    let piece = bounds(&mut launcher, "update-bar-piece").expect("the sweep");
+    assert!(
+        (f32::from(piece.size.width) - f32::from(bar.size.width) * 0.4).abs() < 0.5,
+        "the sweep is {:?} of {:?}",
+        piece.size.width,
+        bar.size.width
+    );
+    let view = launcher.view.clone();
+    launcher
+        .cx
+        .update(|_, cx| view.update(cx, |view, _| view.set_reduce_motion(true)));
+    let piece = bounds(&mut launcher, "update-bar-piece").expect("the still fill");
+    assert_eq!(piece.size.width, bar.size.width, "the fill spans the track");
+    assert_eq!(piece.left(), bar.left());
+}
+
+/// The test window brought in front, as a summoned launcher is.
+fn in_front(launcher: &mut Launcher) {
+    launcher.cx.update(|window, _| window.activate_window());
+    launcher.cx.run_until_parked();
+    assert!(
+        launcher.cx.update(|window, _| window.is_window_active()),
+        "the test window did not come in front"
+    );
+}
+
+/// Behind another window a batch with no figure draws its bar still, across the whole track, and
+/// asks for no frame: the sweep is a loop with no end, run only in front.
+#[gpui::test]
+fn behind_another_window_the_sweep_stands_still(cx: &mut TestAppContext) {
+    let brain = std::sync::Arc::new(FakeBrain::new());
+    let mut behind = row("extensions-behind", "2 extensions", "", "Updates");
+    behind.update = true;
+    brain.set_rows(vec![behind, row("app", "Notepad", "", "Application")]);
+    let mut launcher = open_over(cx, brain);
+    in_front(&mut launcher);
+    launcher.pressed("enter");
+    launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
+    let swept = launcher
+        .cx
+        .debug_bounds("update-bar-piece")
+        .expect("the sweep");
+    let bar = launcher.cx.debug_bounds("update-bar").expect("the bar");
+    assert!(
+        swept.size.width < bar.size.width,
+        "the bar in front does not sweep"
+    );
+    let asked = launcher
+        .cx
+        .update(|window, cx| window.simulate_next_frame(cx));
+    assert!(asked > 0, "the sweep in front asked for no frame");
+    launcher.cx.deactivate_window();
+    launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
+    // What the frame before asked for is delivered; the still bar asks for nothing more.
+    launcher
+        .cx
+        .update(|window, cx| window.simulate_next_frame(cx));
+    launcher
+        .cx
+        .executor()
+        .advance_clock(std::time::Duration::from_millis(200));
+    launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
+    let asked = launcher
+        .cx
+        .update(|window, cx| window.simulate_next_frame(cx));
+    assert_eq!(asked, 0, "the sweep behind another window asked for frames");
+    let bar = launcher.cx.debug_bounds("update-bar").expect("the bar");
+    let piece = launcher
+        .cx
+        .debug_bounds("update-bar-piece")
+        .expect("the still fill");
+    assert_eq!(piece.size.width, bar.size.width, "the bar is not still");
+}
+
+/// The updates row is 48 tall while it stacks its batch's line under its title, and its bar sits
+/// inside it with air under it; at rest it is a row's 40.
+#[gpui::test]
+fn the_stacked_updates_row_holds_its_line_and_bar_inside_it(cx: &mut TestAppContext) {
+    let brain = std::sync::Arc::new(FakeBrain::new());
+    let mut behind = row("extensions-behind", "2 extensions", "", "Updates");
+    behind.update = true;
+    brain.set_rows(vec![behind, row("app", "Notepad", "", "Application")]);
+    let mut launcher = open_over(cx, brain);
+    let bounds = |launcher: &mut Launcher, named: &'static str| {
+        launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
+        launcher.cx.debug_bounds(named)
+    };
+    let at_rest = bounds(&mut launcher, "row-0").expect("the updates row");
+    assert_eq!(f32::from(at_rest.size.height), 40.0);
+    launcher.pressed("enter");
+    let stacked = bounds(&mut launcher, "row-0").expect("the updates row");
+    let bar = bounds(&mut launcher, "update-bar").expect("the bar");
+    let next = bounds(&mut launcher, "row-1").expect("the row under it");
+    assert_eq!(
+        f32::from(stacked.size.height),
+        48.0,
+        "the stacked row's height"
+    );
+    assert!(
+        f32::from(bar.bottom()) <= f32::from(stacked.bottom()) - 4.0,
+        "the bar ends at {:?}, within 4 of the row's foot at {:?}",
+        bar.bottom(),
+        stacked.bottom()
+    );
+    assert!(bar.top() > stacked.top(), "the bar starts above the row");
+    assert!(
+        next.top() >= stacked.bottom(),
+        "the row under it is not moved down for the taller row"
+    );
+}
+
+/// An apply the brain refuses, or that ends before its batch can say where it stands (the
+/// core stopping, a panic), leaves the row a row again: not running, so no frame is asked for
+/// its sweep, and a second Enter applies again.
+#[gpui::test]
+fn a_refused_apply_lets_the_updates_row_go(cx: &mut TestAppContext) {
+    let brain = std::sync::Arc::new(FakeBrain::new());
+    let mut behind = row("extensions-behind", "2 extensions", "", "Updates");
+    behind.update = true;
+    brain.set_rows(vec![behind]);
+    brain.set_opened(Err("Flashrail is stopping".to_string()));
+    let mut launcher = open_over(cx, brain);
+    launcher.pressed("enter");
+    let row = launcher
+        .view
+        .read_with(launcher.cx, |view, _| view.updating().clone());
+    assert!(
+        !row.running,
+        "a refused apply left the row running, its sweep asking for frames"
+    );
+    assert_eq!(status(&mut launcher), "Flashrail is stopping");
+    launcher.pressed("enter");
+    assert_eq!(
+        launcher
+            .calls()
+            .iter()
+            .filter(|call| matches!(call, BrainCall::Open(..)))
+            .count(),
+        2,
+        "the row refused a second Enter"
+    );
+}
+
+/// The footer's three tracks with nothing pinned, v0.4.8's default: the middle cell drawn
+/// empty at the window's centre, and the status line's side and the keys' side each half of
+/// what it leaves, so a status line longer than its half gives way there.
+#[gpui::test]
+fn the_footers_middle_cell_is_drawn_empty_at_the_windows_centre(cx: &mut TestAppContext) {
+    let brain = std::sync::Arc::new(FakeBrain::new());
+    brain.set_rows(vec![row("app", "Firefox", "", "Application")]);
+    brain.set_opened(Ok(Opened {
+        message: "a status line that runs on ".repeat(20),
+        follow: Follow::Nothing,
+    }));
+    let mut launcher = open_over(cx, brain);
+    let width = launcher
+        .cx
+        .update(|window, _| f32::from(window.viewport_size().width));
+    let tracks = |launcher: &mut Launcher| {
+        let mut bounds = |name: &'static str| {
+            let found = launcher
+                .cx
+                .debug_bounds(name)
+                .unwrap_or_else(|| panic!("{name} is not drawn"));
+            (f32::from(found.origin.x), f32::from(found.size.width))
+        };
+        (
+            bounds("footer-side"),
+            bounds("footer-widgets"),
+            bounds("footer-keys"),
+        )
+    };
+    for said in ["nothing said", "a long status line"] {
+        let ((side_x, side), (mid_x, mid), (keys_x, keys)) = tracks(&mut launcher);
+        assert_eq!(mid, 0.0, "{said}: the middle cell holds something");
+        assert!(
+            (mid_x - width / 2.0).abs() < 0.5,
+            "{said}: the middle cell at {mid_x}, not the centre {}",
+            width / 2.0
+        );
+        assert!(
+            (side - keys).abs() < 0.5,
+            "{said}: the status side {side} and the keys' side {keys} are not equal halves"
+        );
+        assert!(
+            ((side_x + side + 8.0) - mid_x).abs() < 0.5,
+            "{said}: the gap left of the middle"
+        );
+        assert!(
+            ((mid_x + mid + 8.0) - keys_x).abs() < 0.5,
+            "{said}: the gap right of the middle"
+        );
+        launcher.pressed("enter");
+    }
+    assert!(status(&mut launcher).starts_with("a status line"));
+}
+
+/// Open stays where it is whether the selected row has actions or not: a row with none keeps
+/// the Actions control's room, drawn as nothing and taking no press.
+#[gpui::test]
+fn open_keeps_its_place_with_or_without_actions(cx: &mut TestAppContext) {
+    let brain = std::sync::Arc::new(FakeBrain::new());
+    brain.set_rows(vec![
+        row("app", "Firefox", "", "Application"),
+        row("app", "Files", "", "Application"),
+    ]);
+    let mut launcher = open_over(cx, brain.clone());
+    let open_at = |launcher: &mut Launcher| {
+        launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
+        launcher
+            .cx
+            .debug_bounds("footer-open")
+            .expect("Open is offered")
+    };
+    let bare = open_at(&mut launcher);
+    assert!(launcher.cx.debug_bounds("footer-actions").is_none());
+    brain.set_actions(
+        vec![flashrail_core::action::ActionInfo {
+            id: "flashrail.open".into(),
+            title: "Open".into(),
+            icon: "Gear",
+            primary: true,
+            shortcut: None,
+        }],
+        (String::new(), None),
+    );
+    launcher.pressed("down");
+    let with = open_at(&mut launcher);
+    assert!(launcher.cx.debug_bounds("footer-actions").is_some());
+    assert_eq!(
+        bare.origin.x, with.origin.x,
+        "Open moved as the Actions control came"
+    );
+    let room = launcher.cx.debug_bounds("footer-actions-room");
+    assert!(
+        room.is_none(),
+        "the room is kept beside a drawn Actions control"
+    );
+}

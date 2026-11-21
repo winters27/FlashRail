@@ -12,7 +12,7 @@ import { getHeapStatistics } from "node:v8";
 import { createElement, type ReactElement } from "react";
 import { RpcPeer, type RpcParams } from "../proto/rpc";
 import { createRenderer } from "../render/renderer";
-import { getBridge, setBridge, type Environment, type SillObject } from "../api/bridge";
+import { getBridge, setBridge, type Environment, type FlashrailObject } from "../api/bridge";
 import { gateGlobals, Held, patchRequire } from "./patch-require";
 import { makeAsker } from "./ask";
 
@@ -40,7 +40,7 @@ export interface LaunchData {
   /**
    * Whether there is somebody to ask when a gate refuses.
    *
-   * True when Sill started this command: a permission the extension does not
+   * True when Flashrail started this command: a permission the extension does not
    * hold goes on a card, and the worker waits for the answer. Absent for a
    * script or a test driving the host, which has nobody to put a card in
    * front of; there a gate refuses at once, as every gate did before asking
@@ -50,15 +50,15 @@ export interface LaunchData {
   /**
    * The thing this command was run on, when it was run as an action.
    *
-   * Absent for an ordinary launch, and absent is what `@sill/api` reports:
+   * Absent for an ordinary launch, and absent is what `@flashrail/api` reports:
    * a command picked off the root list was run on nothing.
    */
-  sillObject?: SillObject;
+  flashrailObject?: FlashrailObject;
 }
 
 export function workerMain(): void {
   const port = parentPort;
-  if (!port) throw new Error("sill: worker started without a parent port");
+  if (!port) throw new Error("flashrail: worker started without a parent port");
 
   // Lifecycle channel to the manager.
   const control = new RpcPeer((data) => port.postMessage(data));
@@ -213,7 +213,7 @@ export function workerMain(): void {
       launchArguments: data.launchArguments,
       // The thing this command was run on, when it was reached through an
       // action panel rather than off the root list.
-      on: data.sillObject,
+      on: data.flashrailObject,
       // A getter rather than a value, because `held` is replaced while the
       // command is on screen: somebody revoking a permission in Settings
       // reaches a running worker, and an extension asking what it holds has to
@@ -244,7 +244,7 @@ export function workerMain(): void {
 
     if (typeof entry !== "function") {
       throw new Error(
-        `sill: ${data.extensionName}/${data.commandName} has no default export to run`,
+        `flashrail: ${data.extensionName}/${data.commandName} has no default export to run`,
       );
     }
 
@@ -280,7 +280,7 @@ export function workerMain(): void {
   api.handle("EventCore/handlerActivated", (params: RpcParams) => {
     const id = String(params.id);
     const args = Array.isArray(params.args) ? (params.args as unknown[]) : [];
-    if (!renderer) throw new Error("sill: handler activated before the view existed");
+    if (!renderer) throw new Error("flashrail: handler activated before the view existed");
     return renderer.callbacks.invoke(id, args) ?? null;
   });
 

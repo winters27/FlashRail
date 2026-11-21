@@ -1,0 +1,1192 @@
+//! What the launcher asks of the brain, as one trait.
+//!
+//! [`CoreBrain`] answers from the running `Core`. [`FakeBrain`] records every
+//! call and answers from what a test told it, and is ordinary public code so
+//! the crate's integration tests can build the launcher over it. Each method
+//! is one call into the brain: no rule about the launcher's behaviour lives
+//! in either implementation.
+//!
+//! The calls that do brain work answer later, as an [`Answer`]: the work runs
+//! on the brain's own runtime, never on the UI thread, which only awaits it.
+
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use flashrail_core::action::ActionInfo;
+use flashrail_core::core::Core;
+use flashrail_core::launcher::enter::{Follow, Opened};
+use flashrail_core::launcher::preview::Seen;
+use flashrail_core::launcher::rows::{row, Row};
+use flashrail_core::navigation::Move;
+use flashrail_core::preferences::{Appearance, SummonOn};
+use flashrail_core::presenter::{LauncherSize, Look};
+
+/// The trouble raised when the launcher's window could not be made.
+pub const WINDOW_TROUBLE: &str = flashrail_core::tray::WINDOW_TROUBLE;
+
+/// The trouble raised when a summon could not place the launcher where it belongs.
+pub const PLACEMENT_TROUBLE: &str = "launcher-placement";
+
+/// Brain work the UI thread awaits.
+pub type Answer<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;
+
+/// What the key handler reads from the preferences.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct KeyPrefs {
+    pub navigation: BTreeMap<String, Move>,
+    pub hotkeys: Vec<String>,
+    /// Ctrl and a digit pick a row.
+    pub numeric: bool,
+    /// The rows a screen moves.
+    pub page: usize,
+    /// A summon leaves the field's text as it was, caret at its end, rather than selecting it
+    /// (`hotkey.selectQueryOnSummon` off; on, the default, selects it).
+    pub keep_query_unselected: bool,
+}
+
+/// The launcher's calls into the brain. Every method is called on the UI thread.
+pub trait Brain: Send + Sync + 'static {
+    /// A summon is about to place and show the launcher.
+    fn showing(&self);
+    /// The launcher is on the screen; `took_focus` says whether it got the keyboard.
+    fn shown(&self, took_focus: bool);
+    /// The first frame with the field focused and its text selected is on the screen.
+    fn painted(&self);
+    /// The launcher is putting itself away: counts the dismissal and runs what
+    /// every dismissal runs. Handing the keyboard back is the caller's, after the hide.
+    fn dismissing(&self);
+    /// The launcher lost the keyboard at dismissal count `stamped`: whether that
+    /// dismisses it. A yes has already counted the dismissal.
+    fn blurred(&self, stamped: u64) -> bool;
+    /// The dismissal count now, stamped when the window loses the keyboard.
+    fn stamp(&self) -> u64;
+    /// Which screen a summon puts the launcher on.
+    fn summon_on(&self) -> SummonOn;
+    /// The launcher's size and look as the preferences set them.
+    fn appearance(&self) -> (LauncherSize, Look);
+    /// Whether Windows asks for less motion, and how its caret blinks; every later change
+    /// arrives as `SystemSettingChanged`.
+    fn system_settings(&self) -> flashrail_core::session::SystemSettings;
+    /// The window could not be made: say so, and keep the tray up so the person can quit.
+    fn window_failed(&self, why: &str);
+    /// The window was made: anything said about it not being made is over.
+    fn window_made(&self);
+    /// A summon could not place the launcher, or `None` when the last one could.
+    fn placement(&self, failed: Option<&str>);
+    /// The launcher is ready to be summoned, `since_start` after the process started.
+    fn ready(&self, since_start: Duration);
+    /// Starts the brain's background work, off the UI thread, and returns at once.
+    /// Once; later calls do nothing. `then` runs once the start duties have run, on whichever
+    /// thread ran them, or at once when they could not be started.
+    fn start(&self, then: Box<dyn FnOnce() + Send>);
+    /// Stops the brain, within its bound. Once; later calls return at once.
+    fn shutdown(&self);
+    /// The root search's rows for `query`.
+    fn search(&self, query: String) -> Answer<Result<Vec<Row>, String>>;
+    /// The files, open tabs and remembered pages found outside the index for `query`, as rows
+    /// in that order.
+    fn elsewhere(&self, query: String) -> Answer<Result<Vec<Row>, String>>;
+    /// The offers for what was typed: open it as an address, open it as a path, search the web
+    /// for it, each only where it applies.
+    fn offers(&self, typed: String) -> Answer<Vec<Row>>;
+    /// The row standing in for files that cannot be searched now, or none when they can or
+    /// file search is off.
+    fn file_search_gap(&self) -> Answer<Option<Row>>;
+    /// Where an update to Flashrail stands now.
+    fn update_progress(&self) -> flashrail_core::update::Progress;
+    /// The update pill pressed: the newer Flashrail fetched and installed, or Flashrail restarted into
+    /// the one already installed.
+    fn start_update(
+        &self,
+        press: flashrail_core::launcher::footer::UpdatePress,
+    ) -> Answer<Result<(), String>>;
+    /// Enter on `row`, chosen with `query` in the field: what the row's kind
+    /// does, the launcher put away when what opened is finished with it.
+    /// Answers what it said it did and what the launcher does next.
+    fn open(&self, row: Row, query: String) -> Answer<Result<Opened, String>>;
+    /// The navigation chords, the hotkeys and the rest the key handler reads.
+    fn keys(&self) -> Answer<KeyPrefs>;
+    /// The icon of the file at `path`, as PNG bytes, or none when it has none.
+    fn icon(&self, path: String) -> Answer<Result<Option<Vec<u8>>, String>>;
+    /// Runs Flashrail's global hotkey `accelerator`, pressed while the launcher had the keyboard.
+    fn press_hotkey(&self, accelerator: String);
+    /// Opens Flashrail's settings, at `section` or their front page.
+    fn open_settings(&self, section: Option<String>);
+    /// Whether the first scan of what is installed is still running.
+    fn building(&self) -> Answer<bool>;
+    /// Launches the command `id` with nothing typed: what it said, or why it could not.
+    fn launch(&self, id: String) -> Answer<Result<String, String>>;
+    /// Quits Flashrail.
+    fn quit(&self);
+    /// What a summon's status line says before anything is done: the notice that Flashrail was
+    /// started again after it stopped unexpectedly, withdrawn as it is shown, or `None`.
+    fn notice(&self) -> Option<String>;
+    /// What every summon has the brain check, each on its own throttle: whether Flashrail or an
+    /// extension has an update, and that the launcher reads again what it could not read.
+    fn summon_checks(&self);
+    /// The queries searched before, most recent first.
+    fn history(&self) -> Answer<Vec<String>>;
+    /// Who would answer a question asked now, for the AI chip and for Tab.
+    fn ai_ready(&self) -> Answer<Result<flashrail_core::launcher::chip::Asker, String>>;
+    /// The path `typed` finished as far as the folder it names allows, or none.
+    fn complete_path(&self, typed: String) -> Answer<Option<String>>;
+    /// What can be done to `row`, in the brain's order, its chords resolved.
+    fn actions(&self, row: Row) -> Answer<Result<Vec<ActionInfo>, String>>;
+    /// Runs the action `id` on `row`: what it said, and the activity entry that takes it back.
+    fn run_action(&self, id: String, row: Row) -> Answer<Result<(String, Option<u64>), String>>;
+    /// Takes back the activity entry `id`: what that said.
+    fn undo(&self, id: u64) -> Answer<Result<String, String>>;
+    /// Which way each switch of `ids` is set now, or none where it cannot be read.
+    fn switches(&self, ids: Vec<String>) -> Answer<Result<Vec<Option<bool>>, String>>;
+    /// What the file at `path` shows in the preview strip, read off the runtime's workers;
+    /// `None` for most files.
+    fn file_preview(&self, path: String) -> Answer<Result<Option<Seen>, String>>;
+    /// Lets go of every look inside a file the brain holds.
+    fn forget_file_previews(&self);
+    /// A launch the supervisor forwarded, `argv` as it was started. One from
+    /// a second launch that asked for nothing brings the launcher up. Returns
+    /// once it has been handed on.
+    fn forwarded(&self, from_a_second_launch: bool, argv: Vec<String>);
+}
+
+/// The size and look a set of appearance preferences gives the launcher.
+pub fn appearance_of(appearance: &Appearance) -> (LauncherSize, Look) {
+    (flashrail_core::launcher_size(appearance), Look::of(appearance))
+}
+
+/// Where a summon's update checks ask.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SummonEndpoints {
+    /// GitHub's releases and the store, as every installed Flashrail asks.
+    Real,
+    /// A test instance asks only what its case serves: `FLASHRAIL_UPDATE_ENDPOINT` for Flashrail's own
+    /// update, `FLASHRAIL_STORE_INDEX` with `FLASHRAIL_STORE_LISTINGS` for the store; with neither set it
+    /// asks nothing, so no case reaches the network or draws a pill for a real release.
+    Test {
+        update: Option<String>,
+        store: Option<(String, String)>,
+    },
+}
+
+/// Where the summon's update checks ask, for a test instance or not, reading `env`.
+pub fn summon_endpoints(
+    test_instance: bool,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> SummonEndpoints {
+    if !test_instance {
+        return SummonEndpoints::Real;
+    }
+    let store = env("FLASHRAIL_STORE_INDEX").zip(env("FLASHRAIL_STORE_LISTINGS"));
+    SummonEndpoints::Test {
+        update: env("FLASHRAIL_UPDATE_ENDPOINT"),
+        store,
+    }
+}
+
+/// The brain of the running app.
+pub struct CoreBrain(pub &'static Core);
+
+/// What an action is done to: the row, as the brain names an object.
+fn object_of(row: &Row) -> flashrail_core::commands::launch::ObjectRef {
+    flashrail_core::commands::launch::ObjectRef {
+        id: row.id.clone(),
+        mode: row.mode.clone(),
+        target: row.target.clone(),
+        title: row.title.clone(),
+    }
+}
+
+/// What a brain future answers when the brain is stopping and did not run it.
+const STOPPING: &str = "Flashrail is stopping";
+
+impl Brain for CoreBrain {
+    fn showing(&self) {
+        flashrail_core::summon::show(self.0);
+    }
+
+    fn shown(&self, took_focus: bool) {
+        flashrail_core::summon::shown(self.0, took_focus);
+    }
+
+    fn painted(&self) {
+        self.0.timings.summon_painted();
+    }
+
+    fn dismissing(&self) {
+        flashrail_core::summon::put_away(self.0);
+    }
+
+    fn blurred(&self, stamped: u64) -> bool {
+        flashrail_core::summon::blurred(self.0, stamped)
+    }
+
+    fn stamp(&self) -> u64 {
+        self.0.launcher.stamp()
+    }
+
+    fn summon_on(&self) -> SummonOn {
+        self.0.placement.get()
+    }
+
+    fn system_settings(&self) -> flashrail_core::session::SystemSettings {
+        flashrail_core::session::settings(self.0)
+    }
+
+    fn appearance(&self) -> (LauncherSize, Look) {
+        // The UI thread never waits on the preferences: busy, it draws the
+        // defaults until the next save restyles and resizes it. Read once, at
+        // start; every later change arrives as a restyle or a resize.
+        match self.0.prefs.inner.try_lock() {
+            Ok(prefs) => appearance_of(&prefs.appearance),
+            Err(_) => {
+                flashrail_core::say!(
+                    "the preferences were busy at start; the launcher opens with the default look"
+                );
+                appearance_of(&Appearance::default())
+            }
+        }
+    }
+
+    fn window_failed(&self, why: &str) {
+        // The details are for the log; the person is told what they can act on.
+        flashrail_core::say!("the launcher's window could not be made: {why}");
+        flashrail_core::status::report(
+            self.0,
+            WINDOW_TROUBLE,
+            "Flashrail could not open its launcher. Press the summon key to try again, or quit Flashrail from its tray icon.",
+            None,
+        );
+        flashrail_core::tray::apply(self.0, true);
+    }
+
+    fn window_made(&self) {
+        flashrail_core::tray::window_back(self.0);
+        flashrail_core::status::resolved(self.0, WINDOW_TROUBLE);
+    }
+
+    fn placement(&self, failed: Option<&str>) {
+        match failed {
+            Some(why) => {
+                flashrail_core::say!("the launcher could not be placed: {why}");
+                flashrail_core::status::report(
+                    self.0,
+                    PLACEMENT_TROUBLE,
+                    "Flashrail could not fit its launcher to the screen it opened on, so it may look the wrong size there.",
+                    None,
+                );
+            }
+            None => flashrail_core::status::resolved(self.0, PLACEMENT_TROUBLE),
+        }
+    }
+
+    fn ready(&self, since_start: Duration) {
+        self.0.timings.ready(since_start);
+    }
+
+    fn start(&self, then: Box<dyn FnOnce() + Send>) {
+        // On a thread of the brain's own: whatever the start does, the UI
+        // thread neither runs it nor waits for it.
+        let core = self.0;
+        let then = std::sync::Arc::new(Mutex::new(Some(then)));
+        let after = then.clone();
+        let started = core
+            .threads
+            .spawn("flashrail-start", flashrail_core::threads::Writes::No, move |_| {
+                core.start();
+                if let Some(then) = after.lock().unwrap_or_else(|p| p.into_inner()).take() {
+                    then();
+                }
+            });
+        if let Err(err) = started {
+            flashrail_core::say!("the brain's background work could not be started: {err}");
+            if let Some(then) = then.lock().unwrap_or_else(|p| p.into_inner()).take() {
+                then();
+            }
+        }
+    }
+
+    fn shutdown(&self) {
+        self.0.shutdown();
+        // The icon is the one platform object Windows does not remove for a process that ended.
+        self.0.platform.destroy_tray();
+    }
+
+    fn search(&self, query: String) -> Answer<Result<Vec<Row>, String>> {
+        let core = self.0;
+        let work = core.run(flashrail_core::commands::search::search_commands(core, query));
+        Box::pin(async move {
+            match work.await {
+                Ok(Some(found)) => found.map(|results| {
+                    flashrail_core::launcher::rows::one_per_id(results.iter().map(row).collect())
+                }),
+                _ => Err(STOPPING.to_string()),
+            }
+        })
+    }
+
+    fn elsewhere(&self, query: String) -> Answer<Result<Vec<Row>, String>> {
+        let core = self.0;
+        let work = core.run(flashrail_core::commands::search::search_elsewhere(
+            core,
+            query.clone(),
+        ));
+        Box::pin(async move {
+            match work.await {
+                Ok(Some(found)) => found.map(|found| found.rows(&query)),
+                _ => Err(STOPPING.to_string()),
+            }
+        })
+    }
+
+    fn offers(&self, typed: String) -> Answer<Vec<Row>> {
+        let core = self.0;
+        let work = core.run(async move {
+            let web_search = core.prefs.inner.lock().await.web_search.enabled;
+            let browser = flashrail_core::commands::search::default_browser()
+                .await
+                .ok()
+                .flatten();
+            flashrail_core::launcher::elsewhere::offers(&typed, web_search, browser.as_deref())
+        });
+        Box::pin(async move { work.await.ok().flatten().unwrap_or_default() })
+    }
+
+    fn file_search_gap(&self) -> Answer<Option<Row>> {
+        let core = self.0;
+        let work = core.run(flashrail_core::commands::search::file_search_missing(core));
+        Box::pin(async move {
+            match work.await {
+                Ok(Some(Ok(why))) => why.map(flashrail_core::launcher::elsewhere::gap_row),
+                _ => None,
+            }
+        })
+    }
+
+    fn update_progress(&self) -> flashrail_core::update::Progress {
+        flashrail_core::commands::update::update_state(self.0).progress
+    }
+
+    fn start_update(
+        &self,
+        press: flashrail_core::launcher::footer::UpdatePress,
+    ) -> Answer<Result<(), String>> {
+        use flashrail_core::launcher::footer::UpdatePress;
+        let core = self.0;
+        match press {
+            UpdatePress::Restart => {
+                flashrail_core::commands::update::restart_for_update(core);
+                Box::pin(std::future::ready(Ok(())))
+            }
+            UpdatePress::Install => {
+                let work = core.run(flashrail_core::commands::update::install_update());
+                Box::pin(async move {
+                    work.await
+                        .ok()
+                        .flatten()
+                        .unwrap_or(Err(STOPPING.to_string()))
+                })
+            }
+        }
+    }
+
+    fn open(&self, row: Row, query: String) -> Answer<Result<Opened, String>> {
+        let core = self.0;
+        let work = core.run(flashrail_core::launcher::enter::open(core, row, query));
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or(Err(STOPPING.to_string()))
+        })
+    }
+
+    fn keys(&self) -> Answer<KeyPrefs> {
+        let core = self.0;
+        let work = core.run(async move {
+            let (numeric, page, keep_query_unselected) = {
+                let prefs = core.prefs.inner.lock().await;
+                (
+                    prefs.navigation.numeric,
+                    prefs.appearance.visible_rows as usize,
+                    !prefs.hotkey.select_query_on_summon,
+                )
+            };
+            KeyPrefs {
+                navigation: flashrail_core::commands::settings::navigation_chords(core)
+                    .await
+                    .unwrap_or_default(),
+                hotkeys: flashrail_core::commands::settings::hotkey_chords(core)
+                    .await
+                    .unwrap_or_default(),
+                numeric,
+                page,
+                keep_query_unselected,
+            }
+        });
+        Box::pin(async move { work.await.ok().flatten().unwrap_or_default() })
+    }
+
+    fn icon(&self, path: String) -> Answer<Result<Option<Vec<u8>>, String>> {
+        let core = self.0;
+        let work = core.run(flashrail_core::commands::system::app_icon_png(core, path));
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or(Err(STOPPING.to_string()))
+        })
+    }
+
+    fn press_hotkey(&self, accelerator: String) {
+        let core = self.0;
+        drop(core.run(async move {
+            if let Err(why) = flashrail_core::commands::settings::press_hotkey(core, accelerator).await {
+                flashrail_core::say!("a hotkey pressed in the launcher did not run: {why}");
+            }
+        }));
+    }
+
+    fn open_settings(&self, section: Option<String>) {
+        let core = self.0;
+        drop(core.run(async move {
+            if let Err(why) = flashrail_core::commands::settings::open_settings(core, section).await {
+                flashrail_core::say!("the settings did not open: {why}");
+            }
+        }));
+    }
+
+    fn building(&self) -> Answer<bool> {
+        let core = self.0;
+        let work = core.run(async move { flashrail_core::commands::search::index_building(core) });
+        Box::pin(async move { work.await.ok().flatten().unwrap_or(false) })
+    }
+
+    fn launch(&self, id: String) -> Answer<Result<String, String>> {
+        let core = self.0;
+        let work = core.run(async move {
+            flashrail_core::commands::launch::launch_command(core, id, None)
+                .await
+                .map(|launched| launched.message)
+        });
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or(Err(STOPPING.to_string()))
+        })
+    }
+
+    fn quit(&self) {
+        flashrail_core::commands::system::quit_app(self.0);
+    }
+
+    fn notice(&self) -> Option<String> {
+        flashrail_core::crash::notice_seen(self.0)
+    }
+
+    fn summon_checks(&self) {
+        let core = self.0;
+        let asked = summon_endpoints(flashrail_supervisor::identity().test_instance, &|name| {
+            std::env::var(name).ok()
+        });
+        drop(core.run(async move {
+            flashrail_core::commands::settings::forget_unreadable(
+                core,
+                flashrail_core::status::Surface::Launcher,
+            )
+            .await;
+            match asked {
+                SummonEndpoints::Real => {
+                    flashrail_core::commands::update::check_for_update(core, false).await;
+                    flashrail_core::commands::extension_updates::check_extension_updates(core, false)
+                        .await;
+                }
+                SummonEndpoints::Test { update, store } => {
+                    if let Some(update) = update {
+                        flashrail_core::update::check_at(core, &[update.as_str()], false).await;
+                    }
+                    if let Some((index, listings)) = store {
+                        let at = flashrail_core::commands::extension_updates::Endpoints {
+                            index: &index,
+                            listings: &listings,
+                        };
+                        flashrail_core::commands::extension_updates::check_at(core, at, false).await;
+                    }
+                }
+            }
+        }));
+    }
+
+    fn history(&self) -> Answer<Vec<String>> {
+        let core = self.0;
+        let work = core.run(flashrail_core::commands::launch::query_history(core));
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .and_then(Result::ok)
+                .unwrap_or_default()
+        })
+    }
+
+    fn ai_ready(&self) -> Answer<Result<flashrail_core::launcher::chip::Asker, String>> {
+        let core = self.0;
+        let work = core.run(flashrail_core::commands::ai::ai_ready(core));
+        Box::pin(async move {
+            match work.await {
+                Ok(Some(Ok(ready))) => Ok(flashrail_core::launcher::chip::Asker::from(&ready)),
+                Ok(Some(Err(why))) => Err(why),
+                _ => Err(STOPPING.to_string()),
+            }
+        })
+    }
+
+    fn complete_path(&self, typed: String) -> Answer<Option<String>> {
+        let core = self.0;
+        // It reads the folder named: off the UI thread, off the runtime's workers, and on a
+        // thread a quit does not wait for.
+        let work = core.run(flashrail_core::commands::search::complete_path_off_the_workers(
+            typed,
+            core.threads.quitting(),
+        ));
+        Box::pin(async move { work.await.ok().flatten().flatten() })
+    }
+
+    fn actions(&self, row: Row) -> Answer<Result<Vec<ActionInfo>, String>> {
+        let core = self.0;
+        let work = core.run(flashrail_core::commands::launch::actions_for(
+            core,
+            row.mode.clone(),
+            Some(object_of(&row)),
+        ));
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or(Err(STOPPING.to_string()))
+        })
+    }
+
+    fn run_action(&self, id: String, row: Row) -> Answer<Result<(String, Option<u64>), String>> {
+        let core = self.0;
+        let work = core.run(async move {
+            flashrail_core::commands::launch::run_action(core, id, object_of(&row), None)
+                .await
+                .map(|outcome| (outcome.message, outcome.undone_by))
+        });
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or(Err(STOPPING.to_string()))
+        })
+    }
+
+    fn undo(&self, id: u64) -> Answer<Result<String, String>> {
+        let core = self.0;
+        let work = core.run(flashrail_core::commands::system::undo_activity(core, id));
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or(Err(STOPPING.to_string()))
+        })
+    }
+
+    fn switches(&self, ids: Vec<String>) -> Answer<Result<Vec<Option<bool>>, String>> {
+        let core = self.0;
+        let work = core.run(flashrail_core::commands::search::system_states(core, ids));
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or(Err(STOPPING.to_string()))
+        })
+    }
+
+    fn file_preview(&self, path: String) -> Answer<Result<Option<Seen>, String>> {
+        let core = self.0;
+        let work = core.run(async move {
+            flashrail_core::commands::search::file_preview(core, path)
+                .await
+                .map(|look| look.as_ref().and_then(flashrail_core::launcher::preview::seen))
+        });
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or(Err(STOPPING.to_string()))
+        })
+    }
+
+    fn forget_file_previews(&self) {
+        flashrail_core::commands::search::forget_file_previews(self.0);
+    }
+
+    fn forwarded(&self, from_a_second_launch: bool, argv: Vec<String>) {
+        let asked = flashrail_core::outside::arrived(self.0, &argv);
+        if from_a_second_launch && !asked {
+            flashrail_core::summon::toggle_main(self.0, Instant::now());
+        }
+    }
+}
+
+/// One call [`FakeBrain`] saw.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BrainCall {
+    Showing,
+    Shown(bool),
+    Painted,
+    Dismissing,
+    Blurred(u64),
+    Stamp,
+    SummonOn,
+    Appearance,
+    WindowFailed(String),
+    WindowMade,
+    Placement(Option<String>),
+    Ready,
+    Start,
+    Shutdown,
+    Search(String),
+    Elsewhere(String),
+    Offers(String),
+    FileSearchGap,
+    UpdateProgress,
+    StartUpdate(flashrail_core::launcher::footer::UpdatePress),
+    Open(String, String),
+    Keys,
+    Icon(String),
+    PressHotkey(String),
+    OpenSettings(Option<String>),
+    Building,
+    Launch(String),
+    Quit,
+    Notice,
+    SummonChecks,
+    History,
+    AiReady,
+    CompletePath(String),
+    Actions(String),
+    RunAction(String, String),
+    Undo(u64),
+    Switches(Vec<String>),
+    FilePreview(String),
+    ForgetFilePreviews,
+    Forwarded(bool, Vec<String>),
+}
+
+/// A [`Brain`] that records every call and answers from what it was told.
+pub struct FakeBrain {
+    calls: Mutex<Vec<BrainCall>>,
+    stamp: Mutex<u64>,
+    dismisses: Mutex<bool>,
+    summon_on: Mutex<SummonOn>,
+    appearance: Mutex<Appearance>,
+    rows: Mutex<Vec<Row>>,
+    failing: Mutex<Option<String>>,
+    found: Mutex<Result<Vec<Row>, String>>,
+    offered: Mutex<Vec<Row>>,
+    gap: Mutex<Option<Row>>,
+    update: Mutex<flashrail_core::update::Progress>,
+    icons: Mutex<std::collections::HashMap<String, Result<Option<Vec<u8>>, String>>>,
+    building: Mutex<bool>,
+    opened: Mutex<Option<Result<Opened, String>>>,
+    actions: Mutex<Vec<ActionInfo>>,
+    ran: Mutex<(String, Option<u64>)>,
+    switched: Mutex<bool>,
+    past: Mutex<Vec<String>>,
+    notice: Mutex<Option<String>>,
+    settings: Mutex<flashrail_core::session::SystemSettings>,
+    asker: Mutex<Result<flashrail_core::launcher::chip::Asker, String>>,
+    completion: Mutex<Option<String>>,
+    /// While held, each completion waits here until it is let go.
+    held: Mutex<Option<Vec<async_channel::Sender<()>>>>,
+    previews: Mutex<std::collections::HashMap<String, Result<Option<Seen>, String>>>,
+}
+
+impl Default for FakeBrain {
+    fn default() -> Self {
+        FakeBrain {
+            calls: Mutex::new(Vec::new()),
+            stamp: Mutex::new(0),
+            dismisses: Mutex::new(true),
+            summon_on: Mutex::new(SummonOn::Primary),
+            appearance: Mutex::new(Appearance::default()),
+            rows: Mutex::new(Vec::new()),
+            failing: Mutex::new(None),
+            found: Mutex::new(Ok(Vec::new())),
+            offered: Mutex::new(Vec::new()),
+            gap: Mutex::new(None),
+            update: Mutex::new(flashrail_core::update::Progress::Unknown),
+            icons: Mutex::new(std::collections::HashMap::new()),
+            building: Mutex::new(false),
+            opened: Mutex::new(None),
+            actions: Mutex::new(Vec::new()),
+            ran: Mutex::new((String::new(), None)),
+            switched: Mutex::new(true),
+            past: Mutex::new(Vec::new()),
+            notice: Mutex::new(None),
+            settings: Mutex::new(flashrail_core::session::SystemSettings::default()),
+            asker: Mutex::new(Err("this brain has no AI".to_string())),
+            completion: Mutex::new(None),
+            held: Mutex::new(None),
+            previews: Mutex::new(std::collections::HashMap::new()),
+        }
+    }
+}
+
+impl FakeBrain {
+    /// Dismisses on blur, summons on the primary screen, default appearance, no rows.
+    pub fn new() -> FakeBrain {
+        FakeBrain::default()
+    }
+
+    /// Every call so far, in order.
+    pub fn calls(&self) -> Vec<BrainCall> {
+        self.calls.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    /// Whether losing the keyboard dismisses, from now on.
+    pub fn dismiss_on_blur(&self, yes: bool) {
+        *self.dismisses.lock().unwrap_or_else(|p| p.into_inner()) = yes;
+    }
+
+    /// The appearance the next `appearance` answers from.
+    pub fn set_appearance(&self, appearance: Appearance) {
+        *self.appearance.lock().unwrap_or_else(|p| p.into_inner()) = appearance;
+    }
+
+    /// The rows every search answers.
+    pub fn set_rows(&self, rows: Vec<Row>) {
+        *self.rows.lock().unwrap_or_else(|p| p.into_inner()) = rows;
+    }
+
+    /// Every search fails for `why` from now on, or answers its rows again for `None`.
+    pub fn set_search_failing(&self, why: Option<&str>) {
+        *self.failing.lock().unwrap_or_else(|p| p.into_inner()) = why.map(str::to_string);
+    }
+
+    /// What every search outside the index answers, the offers every query gets, and the row
+    /// standing in for files that cannot be searched, from now on.
+    pub fn set_elsewhere(
+        &self,
+        found: Result<Vec<Row>, String>,
+        offered: Vec<Row>,
+        gap: Option<Row>,
+    ) {
+        *self.found.lock().unwrap_or_else(|p| p.into_inner()) = found;
+        *self.offered.lock().unwrap_or_else(|p| p.into_inner()) = offered;
+        *self.gap.lock().unwrap_or_else(|p| p.into_inner()) = gap;
+    }
+
+    /// Where an update stands, as `update_progress` answers from now on.
+    pub fn set_update(&self, progress: flashrail_core::update::Progress) {
+        *self.update.lock().unwrap_or_else(|p| p.into_inner()) = progress;
+    }
+
+    /// The actions every row has from now on, and what running one says and leaves to undo.
+    pub fn set_actions(&self, actions: Vec<ActionInfo>, ran: (String, Option<u64>)) {
+        *self.actions.lock().unwrap_or_else(|p| p.into_inner()) = actions;
+        *self.ran.lock().unwrap_or_else(|p| p.into_inner()) = ran;
+    }
+
+    /// The queries searched before, most recent first, as `history` answers from now on.
+    pub fn set_history(&self, past: Vec<String>) {
+        *self.past.lock().unwrap_or_else(|p| p.into_inner()) = past;
+    }
+
+    /// The notice the next summon's status line shows, given once, as the brain withdraws it.
+    pub fn set_notice(&self, notice: &str) {
+        *self.notice.lock().unwrap_or_else(|p| p.into_inner()) = Some(notice.to_string());
+    }
+
+    /// The system settings `system_settings` answers from now on.
+    pub fn set_system_settings(&self, settings: flashrail_core::session::SystemSettings) {
+        *self.settings.lock().unwrap_or_else(|p| p.into_inner()) = settings;
+    }
+
+    /// Who `ai_ready` says would answer from now on; by default it fails, so no chip is drawn.
+    pub fn set_ai(&self, asker: Result<flashrail_core::launcher::chip::Asker, String>) {
+        *self.asker.lock().unwrap_or_else(|p| p.into_inner()) = asker;
+    }
+
+    /// What every path finishes as from now on; none by default.
+    pub fn set_completion(&self, finished: Option<&str>) {
+        *self.completion.lock().unwrap_or_else(|p| p.into_inner()) = finished.map(str::to_string);
+    }
+
+    /// Completions asked from now on wait, as a folder on a share that does not answer does,
+    /// until [`Self::let_completions_go`].
+    pub fn hold_completions(&self) {
+        *self.held.lock().unwrap_or_else(|p| p.into_inner()) = Some(Vec::new());
+    }
+
+    /// Every completion waiting answers, and later ones answer at once.
+    pub fn let_completions_go(&self) {
+        let waiting = self.held.lock().unwrap_or_else(|p| p.into_inner()).take();
+        for one in waiting.into_iter().flatten() {
+            let _ = one.try_send(());
+        }
+    }
+
+    /// Which way every switch reads from now on.
+    pub fn set_switched(&self, on: bool) {
+        *self.switched.lock().unwrap_or_else(|p| p.into_inner()) = on;
+    }
+
+    /// Whether the first scan is still running, as `building` answers from now on.
+    pub fn set_building(&self, building: bool) {
+        *self.building.lock().unwrap_or_else(|p| p.into_inner()) = building;
+    }
+
+    /// What every Enter answers from now on: by default it said nothing and nothing follows.
+    pub fn set_opened(&self, opened: Result<Opened, String>) {
+        *self.opened.lock().unwrap_or_else(|p| p.into_inner()) = Some(opened);
+    }
+
+    /// What an icon ask for `path` answers from now on; a path never set answers none.
+    pub fn set_icon(&self, path: &str, answer: Result<Option<Vec<u8>>, String>) {
+        self.icons
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(path.to_string(), answer);
+    }
+
+    /// What the preview of the file at `path` answers from now on; a path never set shows
+    /// nothing.
+    pub fn set_preview(&self, path: &str, answer: Result<Option<Seen>, String>) {
+        self.previews
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(path.to_string(), answer);
+    }
+
+    fn record(&self, call: BrainCall) {
+        self.calls
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(call);
+    }
+
+    fn advance(&self) {
+        *self.stamp.lock().unwrap_or_else(|p| p.into_inner()) += 1;
+    }
+}
+
+impl Brain for FakeBrain {
+    fn showing(&self) {
+        self.record(BrainCall::Showing);
+    }
+
+    fn shown(&self, took_focus: bool) {
+        self.record(BrainCall::Shown(took_focus));
+    }
+
+    fn painted(&self) {
+        self.record(BrainCall::Painted);
+    }
+
+    fn dismissing(&self) {
+        self.record(BrainCall::Dismissing);
+        self.advance();
+    }
+
+    fn blurred(&self, stamped: u64) -> bool {
+        self.record(BrainCall::Blurred(stamped));
+        let current = *self.stamp.lock().unwrap_or_else(|p| p.into_inner());
+        let dismisses = *self.dismisses.lock().unwrap_or_else(|p| p.into_inner());
+        if current != stamped || !dismisses {
+            return false;
+        }
+        self.advance();
+        true
+    }
+
+    fn stamp(&self) -> u64 {
+        self.record(BrainCall::Stamp);
+        *self.stamp.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn summon_on(&self) -> SummonOn {
+        self.record(BrainCall::SummonOn);
+        *self.summon_on.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn appearance(&self) -> (LauncherSize, Look) {
+        self.record(BrainCall::Appearance);
+        appearance_of(&self.appearance.lock().unwrap_or_else(|p| p.into_inner()))
+    }
+
+    fn system_settings(&self) -> flashrail_core::session::SystemSettings {
+        *self.settings.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn window_failed(&self, why: &str) {
+        self.record(BrainCall::WindowFailed(why.to_string()));
+    }
+
+    fn window_made(&self) {
+        self.record(BrainCall::WindowMade);
+    }
+
+    fn placement(&self, failed: Option<&str>) {
+        self.record(BrainCall::Placement(failed.map(str::to_string)));
+    }
+
+    fn ready(&self, _since_start: Duration) {
+        self.record(BrainCall::Ready);
+    }
+
+    fn start(&self, then: Box<dyn FnOnce() + Send>) {
+        self.record(BrainCall::Start);
+        then();
+    }
+
+    fn shutdown(&self) {
+        self.record(BrainCall::Shutdown);
+    }
+
+    fn search(&self, query: String) -> Answer<Result<Vec<Row>, String>> {
+        self.record(BrainCall::Search(query));
+        if let Some(why) = self
+            .failing
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+        {
+            return Box::pin(std::future::ready(Err(why)));
+        }
+        let rows = self.rows.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        Box::pin(std::future::ready(Ok(rows)))
+    }
+
+    fn elsewhere(&self, query: String) -> Answer<Result<Vec<Row>, String>> {
+        self.record(BrainCall::Elsewhere(query));
+        let found = self.found.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        Box::pin(std::future::ready(found))
+    }
+
+    fn offers(&self, typed: String) -> Answer<Vec<Row>> {
+        self.record(BrainCall::Offers(typed));
+        let offered = self
+            .offered
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        Box::pin(std::future::ready(offered))
+    }
+
+    fn file_search_gap(&self) -> Answer<Option<Row>> {
+        self.record(BrainCall::FileSearchGap);
+        let gap = self.gap.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        Box::pin(std::future::ready(gap))
+    }
+
+    fn update_progress(&self) -> flashrail_core::update::Progress {
+        self.record(BrainCall::UpdateProgress);
+        self.update
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    fn start_update(
+        &self,
+        press: flashrail_core::launcher::footer::UpdatePress,
+    ) -> Answer<Result<(), String>> {
+        self.record(BrainCall::StartUpdate(press));
+        Box::pin(std::future::ready(Err("offline".to_string())))
+    }
+
+    fn open(&self, row: Row, query: String) -> Answer<Result<Opened, String>> {
+        self.record(BrainCall::Open(row.id, query));
+        let opened = self
+            .opened
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+            .unwrap_or(Ok(Opened {
+                message: String::new(),
+                follow: Follow::Nothing,
+            }));
+        Box::pin(std::future::ready(opened))
+    }
+
+    fn keys(&self) -> Answer<KeyPrefs> {
+        self.record(BrainCall::Keys);
+        let navigation = flashrail_core::navigation::chords(&Default::default());
+        Box::pin(std::future::ready(KeyPrefs {
+            navigation,
+            page: 10,
+            ..KeyPrefs::default()
+        }))
+    }
+
+    fn icon(&self, path: String) -> Answer<Result<Option<Vec<u8>>, String>> {
+        self.record(BrainCall::Icon(path.clone()));
+        let icon = self
+            .icons
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&path)
+            .cloned()
+            .unwrap_or(Ok(None));
+        Box::pin(std::future::ready(icon))
+    }
+
+    fn press_hotkey(&self, accelerator: String) {
+        self.record(BrainCall::PressHotkey(accelerator));
+    }
+
+    fn open_settings(&self, section: Option<String>) {
+        self.record(BrainCall::OpenSettings(section));
+    }
+
+    fn building(&self) -> Answer<bool> {
+        self.record(BrainCall::Building);
+        let building = *self.building.lock().unwrap_or_else(|p| p.into_inner());
+        Box::pin(std::future::ready(building))
+    }
+
+    fn launch(&self, id: String) -> Answer<Result<String, String>> {
+        self.record(BrainCall::Launch(id));
+        Box::pin(std::future::ready(Ok(String::new())))
+    }
+
+    fn quit(&self) {
+        self.record(BrainCall::Quit);
+    }
+
+    fn notice(&self) -> Option<String> {
+        self.record(BrainCall::Notice);
+        self.notice.lock().unwrap_or_else(|p| p.into_inner()).take()
+    }
+
+    fn summon_checks(&self) {
+        self.record(BrainCall::SummonChecks);
+    }
+
+    fn history(&self) -> Answer<Vec<String>> {
+        self.record(BrainCall::History);
+        let past = self.past.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        Box::pin(std::future::ready(past))
+    }
+
+    fn ai_ready(&self) -> Answer<Result<flashrail_core::launcher::chip::Asker, String>> {
+        self.record(BrainCall::AiReady);
+        let asker = self.asker.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        Box::pin(std::future::ready(asker))
+    }
+
+    fn complete_path(&self, typed: String) -> Answer<Option<String>> {
+        self.record(BrainCall::CompletePath(typed));
+        let finished = self
+            .completion
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        let mut held = self.held.lock().unwrap_or_else(|p| p.into_inner());
+        match held.as_mut() {
+            Some(waiting) => {
+                let (go, wait) = async_channel::bounded(1);
+                waiting.push(go);
+                Box::pin(async move {
+                    let _ = wait.recv().await;
+                    finished
+                })
+            }
+            None => Box::pin(std::future::ready(finished)),
+        }
+    }
+
+    fn actions(&self, row: Row) -> Answer<Result<Vec<ActionInfo>, String>> {
+        self.record(BrainCall::Actions(row.id));
+        let actions = self
+            .actions
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        Box::pin(std::future::ready(Ok(actions)))
+    }
+
+    fn run_action(&self, id: String, row: Row) -> Answer<Result<(String, Option<u64>), String>> {
+        self.record(BrainCall::RunAction(id, row.id));
+        let ran = self.ran.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        Box::pin(std::future::ready(Ok(ran)))
+    }
+
+    fn undo(&self, id: u64) -> Answer<Result<String, String>> {
+        self.record(BrainCall::Undo(id));
+        Box::pin(std::future::ready(Ok("Put back".to_string())))
+    }
+
+    fn switches(&self, ids: Vec<String>) -> Answer<Result<Vec<Option<bool>>, String>> {
+        self.record(BrainCall::Switches(ids.clone()));
+        let on = *self.switched.lock().unwrap_or_else(|p| p.into_inner());
+        Box::pin(std::future::ready(Ok(ids
+            .iter()
+            .map(|_| Some(on))
+            .collect())))
+    }
+
+    fn file_preview(&self, path: String) -> Answer<Result<Option<Seen>, String>> {
+        self.record(BrainCall::FilePreview(path.clone()));
+        let found = self
+            .previews
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&path)
+            .cloned()
+            .unwrap_or(Ok(None));
+        Box::pin(std::future::ready(found))
+    }
+
+    fn forget_file_previews(&self) {
+        self.record(BrainCall::ForgetFilePreviews);
+    }
+
+    fn forwarded(&self, from_a_second_launch: bool, argv: Vec<String>) {
+        self.record(BrainCall::Forwarded(from_a_second_launch, argv));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A test instance asks only the endpoints its case names, and nothing with none named; an
+    /// installed or development Flashrail asks the real ones.
+    #[test]
+    fn a_test_instance_asks_only_what_its_case_serves() {
+        let none = |_: &str| None;
+        assert_eq!(summon_endpoints(false, &none), SummonEndpoints::Real);
+        assert_eq!(
+            summon_endpoints(true, &none),
+            SummonEndpoints::Test {
+                update: None,
+                store: None
+            },
+            "a test instance with nothing named reaches the network"
+        );
+        let served = |name: &str| match name {
+            "FLASHRAIL_UPDATE_ENDPOINT" => Some("http://127.0.0.1:9/releases".to_string()),
+            "FLASHRAIL_STORE_INDEX" => Some("http://127.0.0.1:9/index".to_string()),
+            "FLASHRAIL_STORE_LISTINGS" => Some("http://127.0.0.1:9/listings".to_string()),
+            _ => None,
+        };
+        assert_eq!(
+            summon_endpoints(true, &served),
+            SummonEndpoints::Test {
+                update: Some("http://127.0.0.1:9/releases".to_string()),
+                store: Some((
+                    "http://127.0.0.1:9/index".to_string(),
+                    "http://127.0.0.1:9/listings".to_string()
+                )),
+            }
+        );
+    }
+}

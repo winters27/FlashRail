@@ -2,45 +2,45 @@
   "format": 1,
   "createProcess": [
     {
-      "file": "crates/sill-core/src/helper.rs",
+      "file": "crates/flashrail-core/src/helper.rs",
       "reason": "spawn_helper: every helper starts inside the session job and its own job, with only its own pipe ends in its handle list, under the spawn lock"
     },
     {
-      "file": "crates/sill-native/src/launch.rs",
-      "reason": "the app started without --app starts the supervisor beside it, inheriting no handle, with the person's argument tail unchanged; sill-native cannot reach spawn_person's lock before the brain is built"
+      "file": "crates/flashrail-native/src/launch.rs",
+      "reason": "the app started without --app starts the supervisor beside it, inheriting no handle, with the person's argument tail unchanged; flashrail-native cannot reach spawn_person's lock before the brain is built"
     },
     {
-      "file": "crates/sill-native/tests/real_window/launch.rs",
+      "file": "crates/flashrail-native/tests/real_window/launch.rs",
       "reason": "the real-window case starts pwsh under a pseudoconsole of its own, as a terminal starts its shell, which needs the pseudoconsole attribute spawn_person cannot carry; it inherits no handle"
     }
   ],
   "shellExecute": [
     {
-      "file": "crates/sill-core/src/shell.rs",
+      "file": "crates/flashrail-core/src/shell.rs",
       "count": 2,
       "reason": "a script command run elevated, which only ShellExecuteExW can ask for; it inherits nothing"
     },
     {
-      "file": "crates/sill-core/src/opener.rs",
+      "file": "crates/flashrail-core/src/opener.rs",
       "count": 4,
       "reason": "the real platform's open: an address, file or folder `reach` checked, handed to the shell's default verb as a double-click would (ShellExecuteW), or to the program somebody named, which the shell starts so it can ask for administrator rights or be a shortcut (ShellExecuteExW); it inherits nothing"
     }
   ],
   "supervisor": [
     {
-      "file": "crates/sill-supervisor/src/spawn.rs",
+      "file": "crates/flashrail-supervisor/src/spawn.rs",
       "reason": "starts the app inside the session job with the two pipe ends and the job in its handle list"
     },
     {
-      "file": "crates/sill-supervisor/src/mcp.rs",
+      "file": "crates/flashrail-supervisor/src/mcp.rs",
       "reason": "--mcp starts the app's bridge with only the three standard handles in its handle list"
     },
     {
-      "file": "crates/sill-supervisor/src/bin/sill-fake-app.rs",
+      "file": "crates/flashrail-supervisor/src/bin/flashrail-fake-app.rs",
       "reason": "the lifecycle tests' stand-in starts a helper inside the job and a launch outside it, as the real app does"
     },
     {
-      "file": "crates/sill-supervisor/tests/lifecycle.rs",
+      "file": "crates/flashrail-supervisor/tests/lifecycle.rs",
       "reason": "the lifecycle tests start the copied supervisor and app exes as a person would"
     }
   ]

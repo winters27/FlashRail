@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Every view type Sill can draw, checked against a real extension where one
+# Every view type Flashrail can draw, checked against a real extension where one
 # exists and a fixture where none is cheaply available.
 #
 # ## Ten real extensions, and why every one of them is required
@@ -26,7 +26,7 @@ drew() { DREW+=("$1"); }
 # Whether the one host this gate does not own is answering.
 #
 # Some of the extensions below are real store extensions that fetch their rows
-# from somebody else's host, and what they draw is not a fact about Sill when
+# from somebody else's host, and what they draw is not a fact about Flashrail when
 # that host is down. Asking first is what separates "their API is out" from
 # "the extension host stopped rendering rows", and only the second is a failure
 # here. Both used to arrive as the same red line, and one of them held up a
@@ -52,7 +52,7 @@ POKEAPI="https://graphql.pokeapi.co/v1beta2"
 #
 # The case runs either way, because most of what it covers has nothing to do
 # with the data: the command builds, loads, mounts, renders a root view and
-# asks for no API Sill lacks. Only the counts made out of fetched rows are set
+# asks for no API Flashrail lacks. Only the counts made out of fetched rows are set
 # aside, and the note below says so rather than passing quietly.
 #
 # Asked immediately before each Pokedex case rather than once at the top,
@@ -91,16 +91,16 @@ node scripts/run-extension.mjs extensions/build/uuid-generator/viewHistory.js uu
   --seed "$SEED" --expect-root List --expect-items 3 --expect-actions 4
 drew uuid-generator
 
-# The half of the search field Sill owns. This list declares no `filtering`
+# The half of the search field Flashrail owns. This list declares no `filtering`
 # and registers no `onSearchTextChange`, which in Raycast's rules means the
 # launcher narrows it, so typing part of one of the three seeded ids has to
 # leave exactly that one on screen. Both halves ran through the same flattening
 # the window draws from, so a filter that narrowed only what is drawn and not
 # what Enter runs fails here.
 echo
-echo "--- List filtering: uuid-generator viewHistory narrowed by Sill ---"
+echo "--- List filtering: uuid-generator viewHistory narrowed by Flashrail ---"
 node scripts/run-extension.mjs extensions/build/uuid-generator/viewHistory.js uuid-generator \
-  --seed "$SEED" --type 01J9 --expect-filtering sill --expect-rows 1
+  --seed "$SEED" --type 01J9 --expect-filtering flashrail --expect-rows 1
 
 echo
 echo "--- Form: password-generator (real extension) ---"
@@ -184,7 +184,7 @@ node scripts/run-extension.mjs extensions/build/gif-search/search.js gif-search 
 drew gif-search
 
 echo
-echo "--- A real extension that needs nothing Sill lacks: search-npm ---"
+echo "--- A real extension that needs nothing Flashrail lacks: search-npm ---"
 node scripts/build-extension.mjs extensions/raycast-src/extensions/search-npm index > /dev/null
 node scripts/run-extension.mjs extensions/build/search-npm/index.js search-npm \
   --grant fileRead,fileWrite,network,processLaunch \
@@ -197,7 +197,7 @@ drew search-npm
 # here is the one thing to do about it.
 #
 # `showFailureToast` from the published `@raycast/utils` builds it, so this also
-# says that the buttons survive being made by a package Sill does not own.
+# says that the buttons survive being made by a package Flashrail does not own.
 echo
 echo "--- Toast actions of a real extension: visual-studio-code-recent-projects ---"
 node scripts/build-extension.mjs extensions/raycast-src/extensions/visual-studio-code-recent-projects index > /dev/null
@@ -255,8 +255,8 @@ node scripts/build-extension.mjs extensions/raycast-src/extensions/uuid-generato
 # A no-view command renders nothing by definition, so the only thing to assert
 # is that it ran and needed no API we lack. Loading it as a view instead makes
 # React call the async entry point repeatedly, which is the bug this catches.
-node scripts/run-extension.mjs extensions/build/uuid-generator/generateV7.js uuid-generator --no-view   | tee /tmp/sill-noview.log
-grep -q "UI/showHud x1" /tmp/sill-noview.log   && echo "ok   no-view command ran exactly once"   || { echo "FAIL no-view command did not run exactly once"; exit 1; }
+node scripts/run-extension.mjs extensions/build/uuid-generator/generateV7.js uuid-generator --no-view   | tee /tmp/flashrail-noview.log
+grep -q "UI/showHud x1" /tmp/flashrail-noview.log   && echo "ok   no-view command ran exactly once"   || { echo "FAIL no-view command did not run exactly once"; exit 1; }
 
 # A second no-view command, from somebody else, and it ends the way most of
 # them do: something on the clipboard and a toast saying so. The toast is the
@@ -267,9 +267,9 @@ echo "--- no-view with a toast: lorem-ipsum (real extension) ---"
 node scripts/build-extension.mjs extensions/raycast-src/extensions/lorem-ipsum words > /dev/null
 node scripts/run-extension.mjs extensions/build/lorem-ipsum/words.js lorem-ipsum --no-view \
   --grant fileRead,fileWrite,network,processLaunch \
-  --expect-called Clipboard/copy=1 --expect-toast | tee /tmp/sill-lorem.log
-grep -q "Clipboard/copy x1" /tmp/sill-lorem.log && echo "ok   it put its words on the clipboard once" || { echo "FAIL nothing was copied"; exit 1; }
-grep -q "on screen: \"Copied" /tmp/sill-lorem.log && echo "ok   and said so with a toast" || { echo "FAIL no toast was shown"; exit 1; }
+  --expect-called Clipboard/copy=1 --expect-toast | tee /tmp/flashrail-lorem.log
+grep -q "Clipboard/copy x1" /tmp/flashrail-lorem.log && echo "ok   it put its words on the clipboard once" || { echo "FAIL nothing was copied"; exit 1; }
+grep -q "on screen: \"Copied" /tmp/flashrail-lorem.log && echo "ok   and said so with a toast" || { echo "FAIL no toast was shown"; exit 1; }
 drew lorem-ipsum
 
 # The other half of the search field, and it needs an extension that does its
@@ -292,24 +292,24 @@ node scripts/run-extension.mjs extensions/build/emoji/emoji.js emoji \
   --type tada --expect-filtering extension --expect-heard
 drew emoji
 
-# Sill's own API, and the only extension here that is Sill's own.
+# Flashrail's own API, and the only extension here that is Flashrail's own.
 #
 # `host/test/extension/file-tools` is a real extension directory rather than a
 # pre-bundled fixture, and that is the point: its `package.json` is what
 # `extension_install.rs` parses into a contributed action and what
 # `tests/actions.rs` reads, and its source is what runs here. One file on disk,
-# read by both halves, so the manifest an author writes and the action Sill
+# read by both halves, so the manifest an author writes and the action Flashrail
 # offers cannot drift apart.
 #
 # Three runs, because the three answers fail separately and the two refusals
 # are the ones worth having.
 echo
-echo "--- @sill/api: an extension run on a file (Sill's own extension) ---"
+echo "--- @flashrail/api: an extension run on a file (Flashrail's own extension) ---"
 node scripts/build-extension.mjs host/test/extension/file-tools copy-what-it-is > /dev/null
 node scripts/run-extension.mjs extensions/build/file-tools/copy-what-it-is.js file-tools \
   --no-view --grant clipboardWrite --on '{"kind":"file","target":"C:/notes/todo.md"}' \
-  --expect-hud "Copied the file todo.md (sill api 1)" | tee /tmp/sill-on-file.log
-grep -q "Clipboard/copy x1" /tmp/sill-on-file.log \
+  --expect-hud "Copied the file todo.md (flashrail api 1)" | tee /tmp/flashrail-on-file.log
+grep -q "Clipboard/copy x1" /tmp/flashrail-on-file.log \
   && echo "ok   it copied what it was run on, once" \
   || { echo "FAIL nothing was copied"; exit 1; }
 
@@ -318,11 +318,11 @@ grep -q "Clipboard/copy x1" /tmp/sill-on-file.log \
 # object full of empty strings, or every contributed command would act on
 # whatever an empty path means.
 echo
-echo "--- @sill/api: the same command run on nothing ---"
+echo "--- @flashrail/api: the same command run on nothing ---"
 node scripts/run-extension.mjs extensions/build/file-tools/copy-what-it-is.js file-tools \
   --no-view --grant clipboardWrite \
-  --expect-toast-title "Nothing to copy" | tee /tmp/sill-on-nothing.log
-grep -q "Clipboard/copy" /tmp/sill-on-nothing.log \
+  --expect-toast-title "Nothing to copy" | tee /tmp/flashrail-on-nothing.log
+grep -q "Clipboard/copy" /tmp/flashrail-on-nothing.log \
   && { echo "FAIL it copied something with nothing to act on"; exit 1; } \
   || echo "ok   it copied nothing"
 
@@ -330,11 +330,11 @@ grep -q "Clipboard/copy" /tmp/sill-on-nothing.log \
 # `capabilities()` reads the same list the module gate reads: the extension is
 # refusing itself, in its own words, before `Clipboard` would have thrown.
 echo
-echo "--- @sill/api: the same command with the permission withheld ---"
+echo "--- @flashrail/api: the same command with the permission withheld ---"
 node scripts/run-extension.mjs extensions/build/file-tools/copy-what-it-is.js file-tools \
   --no-view --on '{"kind":"folder","target":"C:/notes"}' \
-  --expect-toast-title "Not allowed to write the clipboard" | tee /tmp/sill-on-ungranted.log
-grep -q "Clipboard/copy" /tmp/sill-on-ungranted.log \
+  --expect-toast-title "Not allowed to write the clipboard" | tee /tmp/flashrail-on-ungranted.log
+grep -q "Clipboard/copy" /tmp/flashrail-on-ungranted.log \
   && { echo "FAIL an ungranted extension reached the clipboard"; exit 1; } \
   || echo "ok   it asked for nothing it had not been allowed"
 

@@ -20,7 +20,7 @@ export function createRenderer(hooks: RendererHooks): Renderer {
   const onRecoverableError = (error: Error) => {
     // Recoverable in React's sense, still worth surfacing: it usually means an
     // extension rendered something invalid and got silently patched over.
-    process.stderr.write(`[sill] recoverable react error: ${error.stack ?? error.message}\n`);
+    process.stderr.write(`[flashrail] recoverable react error: ${error.stack ?? error.message}\n`);
   };
 
   const root = reconciler.createContainer(

@@ -11,7 +11,7 @@
  * reach none of the others), `tao`, `wry` or `webview2-com*`.
  *
  * A root that still depends on Tauri waits in the file's `pending` with its
- * reason, and is walked for its `alsoForbidden` names only: `sill-core` may
+ * reason, and is walked for its `alsoForbidden` names only: `flashrail-core` may
  * reach Tauri until the brain leaves it, but never GPUI. When it moves into
  * `roots`, the Tauri names apply to it as well.
  *

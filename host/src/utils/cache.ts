@@ -2,7 +2,7 @@
  * A synchronous cache over an asynchronous store.
  *
  * Raycast's `Cache` reads a file on the same thread, so `useCachedState`
- * returns yesterday's value on the very first render. Sill's storage lives in
+ * returns yesterday's value on the very first render. Flashrail's storage lives in
  * Rust behind an RPC, and no hook can await inside a render, so the honest
  * shape is a map in the worker that fills in from storage shortly after the
  * extension starts.
@@ -20,7 +20,7 @@
 import { LocalStorage } from "../api";
 
 /** Keeps cached state out of the same namespace as an extension's own keys. */
-const PREFIX = "sill.cache:";
+const PREFIX = "flashrail.cache:";
 
 const held = new Map<string, unknown>();
 const listeners = new Map<string, Set<() => void>>();

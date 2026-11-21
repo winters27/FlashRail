@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Measures what Sill costs while nobody is using it.
+  Measures what Flashrail costs while nobody is using it.
 
 .DESCRIPTION
   The launcher's whole premise is that it disappears when it is not being
@@ -8,7 +8,7 @@
   those numbers the same way every time so a change can be shown to have
   helped, and so a regression is visible before it ships.
 
-  It measures the whole process tree, not just sill.exe. The Rust core is
+  It measures the whole process tree, not just flashrail.exe. The Rust core is
   around a tenth of the footprint; the rest is WebView2 and, if an extension
   has been opened, Node. Reporting only the part with our name on it would be
   flattering and useless.
@@ -59,26 +59,26 @@ $ErrorActionPreference = 'Stop'
 if ($Record) { . (Join-Path $PSScriptRoot 'record-measurement.ps1') }
 
 if (-not $Exe) {
-    $Exe = Join-Path $PSScriptRoot '..\target\release\sill-native.exe'
+    $Exe = Join-Path $PSScriptRoot '..\target\release\flashrail.exe'
 }
 
 if (-not (Test-Path $Exe)) {
     throw "No binary at $Exe. Build it first: cargo build --release --workspace --locked --all-features"
 }
 
-# A second Sill is turned away by the single-instance plugin and exits, so the
+# A second Flashrail is turned away by the single-instance plugin and exits, so the
 # measurement would silently attach to whatever was already running.
-$already = Get-Process sill -ErrorAction SilentlyContinue
+$already = Get-Process flashrail -ErrorAction SilentlyContinue
 if ($already) {
-    throw "Sill is already running (PID $($already.Id -join ', ')). Stop it first, or this measures that one."
+    throw "Flashrail is already running (PID $($already.Id -join ', ')). Stop it first, or this measures that one."
 }
 
 # Every process the launcher is responsible for, found by walking the tree
 # rather than by matching names: the WebView2 children belong to us, and the
 # ones belonging to some other WebView2 application do not.
-function Get-SillTree([int]$Root) {
+function Get-FlashrailTree([int]$Root) {
     $candidates = Get-CimInstance Win32_Process |
-        Where-Object { $_.Name -match '^(sill|msedgewebview2|node)\.exe$' }
+        Where-Object { $_.Name -match '^(flashrail|msedgewebview2|node)\.exe$' }
 
     $tree = @()
     $frontier = @($Root)
@@ -99,7 +99,7 @@ function Get-Role($Process) {
     $m = [regex]::Match($Process.CommandLine, '--type=([a-zA-Z-]+)')
     if ($m.Success) { return $m.Groups[1].Value }
     switch ($Process.Name) {
-        'sill.exe' { 'rust core' }
+        'flashrail.exe' { 'rust core' }
         'node.exe' { 'extension host' }
         default    { 'browser (main)' }
     }
@@ -190,7 +190,7 @@ function Measure-Wakeups($Tree, [int]$Seconds) {
 # dictation switched on and file indexing enabled each add work that is
 # supposed to be there.
 function Write-Settings {
-    $path = Join-Path $env:APPDATA 'app.winters.sill\preferences.json'
+    $path = Join-Path $env:APPDATA 'app.winters.flashrail\preferences.json'
     if (-not (Test-Path $path)) {
         Write-Output 'preferences: none yet, so these are the defaults'
         return
@@ -237,7 +237,7 @@ function Write-Snapshot($Tree, [string]$When) {
     "renderers {0}    extension host {1}" -f $renderers, $(if ($node) { 'running' } else { 'not running' })
 }
 
-Write-Output "Sill idle measurement [$Label]"
+Write-Output "Flashrail idle measurement [$Label]"
 Write-Output "binary: $Exe"
 Write-Output ''
 Write-Settings
@@ -245,12 +245,12 @@ Write-Settings
 Start-Process -FilePath $Exe | Out-Null
 Start-Sleep -Seconds 5
 
-$root = (Get-Process sill -ErrorAction SilentlyContinue | Select-Object -First 1).Id
-if (-not $root) { throw 'sill.exe did not start, or exited immediately.' }
+$root = (Get-Process flashrail -ErrorAction SilentlyContinue | Select-Object -First 1).Id
+if (-not $root) { throw 'flashrail.exe did not start, or exited immediately.' }
 Write-Output "started as PID $root"
 
 Start-Sleep -Seconds $SettleSeconds
-$tree = Get-SillTree $root
+$tree = Get-FlashrailTree $root
 $started = Get-Totals $tree
 Write-Snapshot $tree 'after startup'
 $cpu = Measure-Cpu $tree $SampleSeconds
@@ -258,7 +258,7 @@ foreach ($row in $cpu.Rows) { '  {0,-16} {1,7:N1} ms' -f $row.Role, $row.Ms }
 'idle CPU {0:N2}% of one core' -f $cpu.Percent
 
 Start-Sleep -Seconds $SteadySeconds
-$tree = Get-SillTree $root
+$tree = Get-FlashrailTree $root
 $settled = Get-Totals $tree
 Write-Snapshot $tree "steady state (+$([int](($SettleSeconds + $SteadySeconds) / 60)) min)"
 $cpu = Measure-Cpu $tree $SampleSeconds

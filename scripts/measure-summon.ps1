@@ -32,10 +32,10 @@
 
 .EXAMPLE
   pwsh -File scripts/measure-summon.ps1
-  pwsh -File scripts/measure-summon.ps1 -Exe target/debug/sill-native.exe
+  pwsh -File scripts/measure-summon.ps1 -Exe target/debug/flashrail.exe
 #>
 param(
-    [string]$Exe = 'target/release/sill-native.exe',
+    [string]$Exe = 'target/release/flashrail.exe',
     [int]$Times = 8,
     # Measured at around 30 ms on a warm machine, then given room. Generous on
     # purpose: a budget tight enough to fail on a busy machine is a budget
@@ -85,7 +85,7 @@ the wrong keys is worse here than measuring nothing: they land in whatever is
 in front, which is somebody's own window.
 #>
 function Get-SummonChord {
-    $file = Join-Path $env:APPDATA 'app.winters.sill\preferences.json'
+    $file = Join-Path $env:APPDATA 'app.winters.flashrail\preferences.json'
     if (-not (Test-Path $file)) { throw "no preferences at $file, so the summon key is unknown" }
 
     $chord = (Get-Content $file -Raw | ConvertFrom-Json).hotkey.summon
@@ -122,14 +122,14 @@ function Get-SummonChord {
     @{ Chord = $chord; Mods = [byte[]]$mods; Key = $key }
 }
 
-$log = Join-Path $env:APPDATA 'app.winters.sill\sill.log'
+$log = Join-Path $env:APPDATA 'app.winters.flashrail\flashrail.log'
 $exe = (Resolve-Path $Exe).Path
 
 if (-not (Test-Path $exe)) { throw "no binary at $Exe" }
 
 # A fresh copy. Cold start can only be measured once per process, and one that
 # has been open all day is not what starting up feels like.
-Get-Process sill -ErrorAction SilentlyContinue | Stop-Process -Force
+Get-Process flashrail -ErrorAction SilentlyContinue | Stop-Process -Force
 Start-Sleep -Milliseconds 800
 
 # Everything already in the log is somebody else's run.
@@ -151,7 +151,7 @@ for ($i = 1; $i -le $Times; $i++) {
     # If the launcher did not come to the front then the chord went to
     # whatever did, and pressing it another nineteen times types into
     # somebody's own window. One press is a bounded mistake; a loop is not.
-    if ((Front) -ne 'Sill') {
+    if ((Front) -ne 'Flashrail') {
         throw "press $i did not reach the launcher: '$($summon.Chord)' went to '$(Front)' instead. " +
               'Nothing was measured. Check the key is registered before running this again.'
     }
@@ -196,7 +196,7 @@ $median = $sorted[[int][math]::Floor($sorted.Count / 2)]
 '{0,-22} {1,6} ms' -f '  of which showing', (($shows | Measure-Object -Average).Average -as [int])
 '{0,-22} {1,6} ms' -f '  of which painting', (($paints | Measure-Object -Average).Average -as [int])
 
-Get-Process sill -ErrorAction SilentlyContinue | Stop-Process -Force
+Get-Process flashrail -ErrorAction SilentlyContinue | Stop-Process -Force
 
 Write-Host ''
 $summonOk = $median -le $BudgetMs

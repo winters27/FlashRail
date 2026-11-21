@@ -17,7 +17,7 @@ Copyright Node.js contributors. Licensed under the MIT License; the full text
 and the notices for the components Node.js itself bundles are in the LICENSE
 file shipped beside the binary as node/LICENSE.
 
-Sill runs extensions in a Node process, and ships one pinned LTS build of
+Flashrail runs extensions in a Node process, and ships one pinned LTS build of
 Node so that an extension is the same program on every machine. The binary
 is not in this repository: `npm run node:fetch` (`scripts/fetch-node.mjs`)
 fetches the release archive from nodejs.org per machine, checks it against
@@ -36,11 +36,11 @@ The font file is not in this repository or in its history. `npm run fonts`
 fetches it from Fontshare per machine, `.gitignore` keeps it untracked, and
 `npm run verify:source` fails if any font is committed again. A build then
 insists on it: `npm run build` stops rather than produce a bundle without it,
-because a downloaded copy of Sill can only carry the face that was on disk
+because a downloaded copy of Flashrail can only carry the face that was on disk
 when it was built.
 
 Section 01 of that licence permits embedding the font in a desktop
-application, which is what a built copy of Sill does. Section 02 forbids
+application, which is what a built copy of Flashrail does. Section 02 forbids
 making the Font Software available through "another font website, font
 library, marketplace, repository, download service, application or platform
 [...] publicly accessible servers". A git repository is a channel of exactly
@@ -123,7 +123,7 @@ would take it for plain MIT or Apache-2.0. THIRD-PARTY.txt lists every Rust
 crate the native build ships with its whole licence expression.
 
 Taken with `default-features = false`, which drops its `img` feature. That
-feature exists to read a picture out of a file, and Sill already has the
+feature exists to read a picture out of a file, and Flashrail already has the
 pixels in hand from a screen capture or from the clipboard, so the default
 would have pulled in a whole image-decoding crate to do work that is already
 done.
@@ -137,7 +137,7 @@ Attribution 4.0 International licence (CC-BY-4.0):
 https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3
 https://creativecommons.org/licenses/by/4.0/
 
-Sill fetches the int8 ONNX export published as
+Flashrail fetches the int8 ONNX export published as
 istupakov/parakeet-tdt-0.6b-v3-onnx, pinned to one commit and checked against
 the SHA-256 of each file, when somebody chooses it in Settings. The model is
 not in this repository or in an installer. It is used unmodified.
@@ -159,7 +159,7 @@ Copyright 2022 - 2025 Zed Industries, Inc.
 Licensed under the Apache License, Version 2.0; the full text ships beside
 this file as LICENSE-APACHE-2.0.txt.
 
-Two of its crates are modified for Sill and kept in this repository under
+Two of its crates are modified for Flashrail and kept in this repository under
 vendor/: gpui-pre 0.3.12 and gpui-pre-windows 0.3.12. vendor/gpui.json
 records, by hash, the published files they were made from and every change;
 each changed file starts with a "Modified for Sill" header saying what
@@ -173,7 +173,7 @@ notify, by the notify-rs contributors (https://github.com/notify-rs/notify),
 the file watching the native build's file and install watches use. Released
 under CC0 1.0 Universal; its text is LICENSE-CC0 in vendor/notify.
 
-It is modified for Sill and kept in this repository under vendor/notify.
+It is modified for Flashrail and kept in this repository under vendor/notify.
 vendor/notify.json records, by hash, the published files it was made from and
 the change; the changed file starts with a "Modified for Sill" header saying
 what changed: its Windows loop waits with no timeout.

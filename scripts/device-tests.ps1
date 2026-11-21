@@ -1,4 +1,4 @@
-# Checks the things only a running Sill can answer.
+# Checks the things only a running Flashrail can answer.
 #
 # Everything testable without a running application is in `npm run verify`.
 # What is left needs a real window, a real keyboard and a real filesystem:
@@ -35,7 +35,7 @@ Add-Type @'
 using System;
 using System.Runtime.InteropServices;
 using System.Text;
-public class Sill {
+public class Flashrail {
   [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, IntPtr extra);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
@@ -56,9 +56,9 @@ public class Sill {
 
 if ($RecordCosts) { . (Join-Path $PSScriptRoot "record-measurement.ps1") }
 
-$script:Exe = Join-Path $PSScriptRoot "..\target\release\sill-native.exe" | Resolve-Path -ErrorAction SilentlyContinue
-$script:Data = Join-Path $env:APPDATA "app.winters.sill"
-$script:Log = Join-Path $script:Data "sill.log"
+$script:Exe = Join-Path $PSScriptRoot "..\target\release\flashrail.exe" | Resolve-Path -ErrorAction SilentlyContinue
+$script:Data = Join-Path $env:APPDATA "app.winters.flashrail"
+$script:Log = Join-Path $script:Data "flashrail.log"
 $script:Results = @()
 
 function Note($text) { Write-Host "    $text" -ForegroundColor DarkGray }
@@ -78,8 +78,8 @@ function Pump([int]$ms) {
 
 function Rebuilds { @(Get-Content $script:Log -ErrorAction SilentlyContinue | Select-String "entries in ").Count }
 
-function Start-Sill {
-    Get-Process sill -ErrorAction SilentlyContinue | Stop-Process -Force
+function Start-Flashrail {
+    Get-Process flashrail -ErrorAction SilentlyContinue | Stop-Process -Force
     Start-Sleep -Seconds 2
     Start-Process $script:Exe
     Start-Sleep -Seconds 10
@@ -100,11 +100,11 @@ function New-Target($title) {
     $form.Show()
     Pump 900
 
-    for ($i = 0; $i -lt 4 -and [Sill]::Handle() -ne $form.Handle; $i++) {
-        [Sill]::Force($form.Handle); Pump 500
+    for ($i = 0; $i -lt 4 -and [Flashrail]::Handle() -ne $form.Handle; $i++) {
+        [Flashrail]::Force($form.Handle); Pump 500
     }
 
-    if ([Sill]::Handle() -ne $form.Handle) {
+    if ([Flashrail]::Handle() -ne $form.Handle) {
         $form.Close()
         throw "our own window never came forward, so nothing was typed"
     }
@@ -116,24 +116,24 @@ function New-Target($title) {
 
 # Summons the launcher, and refuses to go on if it did not appear.
 function Summon-OrStop {
-    [Sill]::Alt(0x20)
+    [Flashrail]::Alt(0x20)
     Pump 1800
-    $front = [Sill]::Front()
+    $front = [Flashrail]::Front()
 
-    if ($front -ne "Sill") {
+    if ($front -ne "Flashrail") {
         throw "summon did not land, front window is '$front'"
     }
 }
 
-# Points Sill at a folder this script owns, and puts the settings back after.
+# Points Flashrail at a folder this script owns, and puts the settings back after.
 #
-# Anything measuring what Sill costs has to control what Sill is looking at.
+# Anything measuring what Flashrail costs has to control what Flashrail is looking at.
 # The home folder is the default and other programs create and delete files in
 # it constantly, so a measurement taken there is a measurement of the machine.
 function Use-QuietRoot([scriptblock]$body) {
-    $root = Join-Path $env:TEMP "sill-quiet-root"
+    $root = Join-Path $env:TEMP "flashrail-quiet-root"
     $prefs = Join-Path $script:Data "preferences.json"
-    $backup = Join-Path $env:TEMP "sill-prefs-before-device-test.json"
+    $backup = Join-Path $env:TEMP "flashrail-prefs-before-device-test.json"
 
     Remove-Item $root -Recurse -Force -ErrorAction SilentlyContinue
     New-Item -ItemType Directory -Path $root -Force | Out-Null
@@ -147,7 +147,7 @@ function Use-QuietRoot([scriptblock]$body) {
         $j | ConvertTo-Json -Depth 12 | Set-Content $prefs -Encoding UTF8
 
         Remove-Item (Join-Path $script:Data "file-index.bin") -ErrorAction SilentlyContinue
-        Start-Sill
+        Start-Flashrail
         Note "indexing only $root, so nothing else on the machine is being measured"
 
         & $body $root
@@ -156,7 +156,7 @@ function Use-QuietRoot([scriptblock]$body) {
         Remove-Item $backup -ErrorAction SilentlyContinue
         Remove-Item $root -Recurse -Force -ErrorAction SilentlyContinue
         Remove-Item (Join-Path $script:Data "file-index.bin") -ErrorAction SilentlyContinue
-        Start-Sill
+        Start-Flashrail
         Note "settings restored"
     }
 }
@@ -169,11 +169,11 @@ function Test-EmojiAtRoot {
     #
     # "tada" rather than "rocket": an earlier session left "rocket" learned, so
     # it would find the emoji through learning and prove nothing about search.
-    $target = New-Target "sill test: emoji at root"
+    $target = New-Target "flashrail test: emoji at root"
     try {
         Summon-OrStop
         [Windows.Forms.SendKeys]::SendWait("tada"); Pump 1600
-        [Sill]::Tap(0x0D); Pump 2500
+        [Flashrail]::Tap(0x0D); Pump 2500
 
         $want = [char]::ConvertFromUtf32(0x1F389)
         Record "an emoji name at the root pastes the emoji" ($target.Box.Text -eq $want) `
@@ -185,11 +185,11 @@ function Test-ProgramStillWins {
     # The other half. Emoji volunteer themselves, so a query that names a real
     # program must still open the program and paste nothing.
     $before = @(Get-Process notepad -ErrorAction SilentlyContinue)
-    $target = New-Target "sill test: program wins"
+    $target = New-Target "flashrail test: program wins"
     try {
         Summon-OrStop
         [Windows.Forms.SendKeys]::SendWait("notepad"); Pump 1600
-        [Sill]::Tap(0x0D); Pump 2500
+        [Flashrail]::Tap(0x0D); Pump 2500
 
         Record "a program name opens the program and pastes nothing" ($target.Box.Text -eq "") `
             "window holds '$($target.Box.Text)'"
@@ -240,7 +240,7 @@ function Test-Watcher {
 function Test-IndexCache {
     # Last run's index is read back rather than re-walked, so searching works
     # before the walk finishes.
-    Get-Process sill -ErrorAction SilentlyContinue | Stop-Process -Force
+    Get-Process flashrail -ErrorAction SilentlyContinue | Stop-Process -Force
     Start-Sleep -Seconds 3
     Start-Process $script:Exe
     Start-Sleep -Seconds 12
@@ -266,7 +266,7 @@ function Test-IndexCache {
 }
 
 function Test-Idle {
-    # What Sill costs while nobody is using it and nothing is changing.
+    # What Flashrail costs while nobody is using it and nothing is changing.
     #
     # The constitution asks for a launcher that does almost nothing at rest,
     # and "almost nothing" is a claim until something measures it.
@@ -274,11 +274,11 @@ function Test-Idle {
     # Measured against a folder this script owns. The first version watched the
     # home folder and reported 3,453 ms of processor over thirty seconds, which
     # was not a regression: with a home folder indexed, other programs writing
-    # files make Sill re-index, and that is the feature working. It is just not
+    # files make Flashrail re-index, and that is the feature working. It is just not
     # what "at rest" means.
     Use-QuietRoot {
-        $p = Get-Process sill -ErrorAction SilentlyContinue | Select-Object -First 1
-        if (-not $p) { Record "idle cost" $false "Sill is not running"; return }
+        $p = Get-Process flashrail -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (-not $p) { Record "idle cost" $false "Flashrail is not running"; return }
 
         # Long enough for the startup walk and its rest period to pass.
         Start-Sleep -Seconds 30
@@ -324,8 +324,8 @@ function Test-NodeReported {
     # by running it with node taken off PATH: still green, with "node on PATH:
     # False" printed underneath the word PASS.
     #
-    # So it asks what Sill asks, the way Sill asks it. `look_for_node` in
-    # `crates/sill-core/src/host.rs` runs `node --version` first, deliberately, because
+    # So it asks what Flashrail asks, the way Flashrail asks it. `look_for_node` in
+    # `crates/flashrail-core/src/host.rs` runs `node --version` first, deliberately, because
     # `PATHEXT`, shims and store aliases make walking PATH by hand wrong; then
     # it falls back to the two ordinary install locations, because a desktop
     # application does not inherit a shell's PATH. A `node` a lookup finds and
@@ -364,7 +364,7 @@ Write-Host "Device tests against $($script:Exe)" -ForegroundColor Cyan
 Write-Host "Nothing outside this script's own window and its own probe file is touched."
 Write-Host ""
 
-Start-Sill
+Start-Flashrail
 
 $all = [ordered]@{
     "emoji"   = { Test-EmojiAtRoot }
@@ -392,7 +392,7 @@ Write-Host ("{0} passed, {1} failed" -f @($script:Results | Where-Object Ok).Cou
     -ForegroundColor $(if ($failed.Count) { "Red" } else { "Green" })
 
 if (-not $KeepRunning) {
-    Get-Process sill -ErrorAction SilentlyContinue | Stop-Process -Force
+    Get-Process flashrail -ErrorAction SilentlyContinue | Stop-Process -Force
 }
 
 exit $failed.Count

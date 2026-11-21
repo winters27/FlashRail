@@ -51,7 +51,7 @@
  * `--ignore-scripts` because `@raycast/api` runs `bin/ray npm-post-install`
  * after install, which is a shell line that does not survive cmd.exe. Nothing
  * here needs whatever it does: these are bundled with esbuild and run against
- * Sill's own API layer, never against Raycast's toolchain.
+ * Flashrail's own API layer, never against Raycast's toolchain.
  *
  * `install` rather than `ci`, because `ci` refuses a tree whose lockfile is
  * missing or out of step and these are somebody else's trees at whatever

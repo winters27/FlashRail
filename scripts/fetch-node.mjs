@@ -1,10 +1,10 @@
 /**
- * Fetches the Node runtime Sill ships for its extensions.
+ * Fetches the Node runtime Flashrail ships for its extensions.
  *
- * Extensions run in a Node process Sill starts. That used to be whatever
+ * Extensions run in a Node process Flashrail starts. That used to be whatever
  * `node` the machine had on its PATH, which is a different Node on every
  * machine and no Node at all on most of them: the store told those people to
- * go and install one. Raycast bundles its own runtime, and so does Sill now:
+ * go and install one. Raycast bundles its own runtime, and so does Flashrail now:
  * one pinned LTS build, in the install directory, used before anything the
  * machine has. The size is the cost, roughly 28 MB in the installer, and it
  * is what makes an extension the same program everywhere it runs.

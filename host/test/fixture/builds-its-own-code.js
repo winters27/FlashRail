@@ -43,8 +43,8 @@ const WASM = new Uint8Array([
   0x0a, 0x06, 0x01, 0x04, 0x00, 0x10, 0x00, 0x0b,
 ]);
 
-/** Whether a thrown thing is Sill refusing, rather than anything else. */
-const refused = (err) => /^sill:/.test(String(err && err.message));
+/** Whether a thrown thing is Flashrail refusing, rather than anything else. */
+const refused = (err) => /^flashrail:/.test(String(err && err.message));
 
 const reached = [];
 const notes = [];
@@ -81,10 +81,10 @@ record("wasm-import", () => {
 });
 
 if (reached.length > 0) {
-  throw new Error(`sill-test: generated code reached the disk through ${reached.join(", ")}`);
+  throw new Error(`flashrail-test: generated code reached the disk through ${reached.join(", ")}`);
 }
 
-throw new Error(`sill-test: generated code reached nothing. ${notes.join(" | ")}`);
+throw new Error(`flashrail-test: generated code reached nothing. ${notes.join(" | ")}`);
 
 // eslint-disable-next-line no-unreachable
 module.exports.default = function Command() {

@@ -1,0 +1,753 @@
+//! What a result row says, what moving the selection does, and what follows a launch.
+//!
+//! The presenter draws a row's words where its layout puts them; which words
+//! they are is decided here, from the search's own result, so every launcher
+//! that draws the list says the same thing.
+
+use crate::launcher::marks::{icon_of, Icon};
+use crate::navigation::Move;
+use crate::registry::SearchResult;
+
+/// One result as the launcher draws it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Row {
+    /// The result's id, for opening it.
+    pub id: String,
+    pub title: String,
+    /// Indices into `title`, counted in characters, that the query matched.
+    pub matched: Vec<usize>,
+    /// What the row says after its title about where it comes from; empty for none.
+    pub source: String,
+    /// What kind of thing it is, on the row's right.
+    pub kind: String,
+    /// The result's mode, which decides what Enter does with it.
+    pub mode: String,
+    /// The result's own subtitle: for a calculator answer, the sum it answers.
+    pub subtitle: String,
+    /// The result's entrypoint: a path, a panel, a stored id, a value.
+    pub target: String,
+    /// For a switch, which way it is set.
+    pub toggle: Option<bool>,
+    /// The heading the list files it under.
+    pub group: String,
+    /// The name the person gave it, drawn beside its title.
+    pub alias: Option<String>,
+    /// What its icon slot draws.
+    pub icon: Icon,
+    /// Its source is a path, cut at the front so its end stays readable.
+    pub keep_tail: bool,
+    /// A calculator or colour answer, whose title is drawn in the query's face and size.
+    pub answer: bool,
+    /// The row that offers the extensions' updates: a line under it and a dot beside its label.
+    pub update: bool,
+    /// The footer's word for what Enter does on it, where "Open" would not say it.
+    pub verb: Option<&'static str>,
+}
+
+/// The row for `result`.
+pub fn row(result: &SearchResult) -> Row {
+    Row {
+        id: result.id.clone(),
+        title: result.title.clone(),
+        matched: result.matched.clone(),
+        source: source(&result.mode, &result.extension_title, &result.subtitle),
+        kind: kind(&result.mode, &result.extension_title).to_string(),
+        mode: result.mode.clone(),
+        subtitle: result.subtitle.clone(),
+        target: result.entrypoint.clone(),
+        toggle: result.toggle,
+        group: group(
+            result.heading.as_deref(),
+            &result.mode,
+            &result.extension_title,
+        ),
+        alias: result.alias.clone(),
+        icon: icon_of(
+            &result.mode,
+            result.icon.as_deref(),
+            result.panel.as_deref(),
+            &result.subtitle,
+            &result.entrypoint,
+            &result.title,
+        ),
+        keep_tail: keeps_tail(&result.mode),
+        answer: result.mode == "answer",
+        update: result.mode == "extensions-behind",
+        verb: None,
+    }
+}
+
+/// The rows of a list, each id once: a repeated id keeps its first row, the ranked one.
+pub fn one_per_id(rows: Vec<Row>) -> Vec<Row> {
+    let mut seen = std::collections::HashSet::new();
+    rows.into_iter()
+        .filter(|row| seen.insert(row.id.clone()))
+        .collect()
+}
+
+/// Whether a row of `mode` shows a path as its source, cut at the front.
+pub fn keeps_tail(mode: &str) -> bool {
+    matches!(mode, "file" | "file-setup" | "destination" | "exe")
+}
+
+/// The heading a row files under: one it brought with it, else its kind's, else whatever made
+/// it.
+pub fn group(heading: Option<&str>, mode: &str, extension_title: &str) -> String {
+    heading
+        .or_else(|| heading_of(mode))
+        .unwrap_or(extension_title)
+        .to_string()
+}
+
+/// The heading each kind of row files under (v0.4.8's `HEADINGS`).
+pub fn heading_of(mode: &str) -> Option<&'static str> {
+    Some(match mode {
+        "app" => "Applications",
+        "answer" => "Answer",
+        "conversation" => "Continue",
+        "past-conversation" => "Conversations",
+        "store-listing" => "Extension Store",
+        "flashrail-setting" => "Flashrail Settings",
+        "extensions-behind" => "Updates",
+        "terminal-profile" => "Terminals",
+        "note" => "Notes",
+        "reminder" | "reminder-shown" => "Reminders",
+        "view" | "no-view" => "Extensions",
+        "builtin" => "Flashrail",
+        "system" => "System Controls",
+        "setting" => "Windows Settings",
+        "file" | "file-setup" => "Files",
+        "folder" | "destination" => "Folders",
+        "window" => "Open Windows",
+        "url" => "Browser",
+        "browser-tab" => "Open Tabs",
+        "control" => "On Screen",
+        "font" => "Fonts",
+        "display-mode" => "Displays",
+        "websearch" => "Web Search",
+        "emoji" => "Emoji",
+        "audio-session" => "Playing Now",
+        "media" => "Media",
+        "exe" => "Command Line",
+        "workspace" => "Arrangements",
+        "process" => "Running",
+        "text" => "Text",
+        "clipboard" => "Clipboard History",
+        _ => return None,
+    })
+}
+
+/// What Enter does with a row, in the order v0.4.8's launcher tried them, the first that
+/// matches winning. The brain carries it out (`launcher::enter`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Enter {
+    /// An emoji: counted, then pasted where the person was typing or copied, as the emoji
+    /// preference says; the launcher put away, and the field cleared.
+    Emoji,
+    /// Runs `action` on the row with `argument`, counted first when `count`; `then` follows.
+    Action {
+        action: &'static str,
+        argument: Option<String>,
+        count: bool,
+        then: Then,
+    },
+    /// The action bound to Enter for the row's kind, found with no object; then put away.
+    KindPrimary,
+    /// The extension updates applied; the launcher stays.
+    ApplyUpdates,
+    /// The file search set up; the launcher stays.
+    SetUpFileSearch,
+    /// One of the four capture rows: counted, then run where the launcher is.
+    Capture(Capture),
+    /// A file: counted, opened, and the launcher put away.
+    OpenFile,
+    /// A snippet: with holes to fill it is a view of its own, without it is a launch.
+    Snippet,
+    /// A view of its own the launcher does not draw natively yet, named.
+    View(&'static str),
+    /// Anything else: launched through the index.
+    Launch,
+}
+
+/// What follows an action Enter ran.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Then {
+    /// The launcher stays, or the action put it away itself.
+    Stay,
+    /// The launcher is put away.
+    Dismiss,
+    /// The list is searched again, staying up.
+    SearchAgain,
+}
+
+/// The capture rows, each run where the launcher is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Capture {
+    Area,
+    Screen,
+    MarkUp,
+    ExtractText,
+}
+
+/// The view the command `id` opens inside the launcher (v0.4.8's `openHere`), by the name the
+/// launcher says it by, when it opens one.
+pub fn view_of_id(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "flashrail:appVolume" => "App Volume",
+        "flashrail:processes" => "Processes",
+        "flashrail:controls" => "Window Controls",
+        "flashrail:save-workspace" => "naming an arrangement",
+        "flashrail:widgets" => "Widgets",
+        "flashrail:emoji" => "the emoji picker",
+        "flashrail:conversations" => "Conversations",
+        "flashrail:clipboard" => "the clipboard history",
+        "flashrail:store" | "flashrail:store-updates" => "the store",
+        "flashrail:ask" => "AI Chat",
+        id if id
+            .strip_prefix("flashrail:")
+            .is_some_and(|target| settings_section_of(target).is_some()) =>
+        {
+            "Settings"
+        }
+        _ => return None,
+    })
+}
+
+/// The builtins whose command opens Flashrail's settings window, by target, with the section each
+/// opens (none for the window's first). The builtin action opens what this says, and Enter on
+/// any of them, which the native launcher does not draw yet, names Settings.
+pub const SETTINGS_BUILTINS: &[(&str, Option<&str>)] = &[
+    ("settings", None),
+    ("snippets", Some("snippets")),
+    ("quicklinks", Some("quicklinks")),
+    ("dictation-history", Some("history")),
+    ("vocabulary", Some("dictation")),
+];
+
+/// The section of Flashrail's settings the builtin `target` opens, when it opens the settings.
+pub fn settings_section_of(target: &str) -> Option<Option<&'static str>> {
+    SETTINGS_BUILTINS
+        .iter()
+        .find(|(one, _)| *one == target)
+        .map(|(_, section)| *section)
+}
+
+/// What Enter does with `row`.
+pub fn enter(row: &Row) -> Enter {
+    let action = |action, count, then| Enter::Action {
+        action,
+        argument: None,
+        count,
+        then,
+    };
+    match row.mode.as_str() {
+        "emoji" => return Enter::Emoji,
+        "answer" => {
+            return Enter::Action {
+                action: "flashrail.copyAnswer",
+                argument: Some(row.subtitle.clone()),
+                count: false,
+                then: Then::Stay,
+            }
+        }
+        "media" => return action("flashrail.media.playPause", false, Then::SearchAgain),
+        "note" | "reminder" | "font" | "display-mode" => return Enter::KindPrimary,
+        "extensions-behind" => return Enter::ApplyUpdates,
+        "file-setup" => return Enter::SetUpFileSearch,
+        // A setting's row opens its panel of Flashrail's settings.
+        "flashrail-setting" => return Enter::View("Settings"),
+        _ => {}
+    }
+    if let Some(view) = view_of_id(&row.id) {
+        return Enter::View(view);
+    }
+    match row.id.as_str() {
+        "flashrail:capture-area" => return Enter::Capture(Capture::Area),
+        "flashrail:capture-screen" => return Enter::Capture(Capture::Screen),
+        "flashrail:mark-up" => return Enter::Capture(Capture::MarkUp),
+        "flashrail:extract-text" => return Enter::Capture(Capture::ExtractText),
+        _ => {}
+    }
+    match row.mode.as_str() {
+        "conversation" => Enter::View("the conversation"),
+        "script" | "script-arg" => Enter::View("a script's arguments and output"),
+        "snippet" => Enter::Snippet,
+        "quicklink-arg" => Enter::View("a quicklink's argument"),
+        "file" => Enter::OpenFile,
+        "terminal-profile" => action("flashrail.terminal.open", true, Then::Dismiss),
+        "websearch" => action("flashrail.searchWeb", false, Then::Stay),
+        "url" => action("flashrail.openUrl", false, Then::Stay),
+        "window" => action("flashrail.window.focus", false, Then::Dismiss),
+        "browser-tab" => action("flashrail.browser.tab.focus", false, Then::Dismiss),
+        _ => Enter::Launch,
+    }
+}
+
+/// The text after a row's title: an extension's command names the extension,
+/// with its own subtitle when that says something more; an emoji and an
+/// application say nothing; anything else says its subtitle.
+pub fn source(mode: &str, extension_title: &str, subtitle: &str) -> String {
+    match mode {
+        "view" | "no-view" if !subtitle.is_empty() && subtitle != extension_title => {
+            format!("{extension_title} \u{b7} {subtitle}")
+        }
+        "view" | "no-view" => extension_title.to_string(),
+        "emoji" | "app" => String::new(),
+        _ => subtitle.to_string(),
+    }
+}
+
+/// The kind a row names on its right: a word for what Flashrail made it from, or,
+/// for the kinds whose source is a program or a place, the name of that.
+pub fn kind<'a>(mode: &str, extension_title: &'a str) -> &'a str {
+    match mode {
+        "answer" => "Copy",
+        "snippet" => "Snippet",
+        "flashrail-setting" => "Flashrail Setting",
+        "builtin" => "Command",
+        "view" => "Extension",
+        "no-view" => "Action",
+        "websearch" => "Web Search",
+        "window" => "Open Window",
+        "audio-session" => "App Volume",
+        "destination" => "Folder",
+        "quicklink" | "quicklink-arg" => "Quicklink",
+        "script" | "script-arg" => "Script",
+        "system" => "System Control",
+        "extensions-behind" => "Update",
+        "text" => "Text",
+        "process" => "Process",
+        "conversation" | "past-conversation" => "Conversation",
+        "note" => "Note",
+        "reminder" | "reminder-shown" => "Reminder",
+        "font" => "Font",
+        "display-mode" => "Display Mode",
+        "workspace" => "Arrangement",
+        "clipboard" => "Picture",
+        "store-listing" => "In the Store",
+        "terminal-profile" => "Terminal",
+        "emoji" => "Emoji",
+        _ => singular(extension_title),
+    }
+}
+
+/// A kind named in the plural where it comes from, in the singular every other kind takes;
+/// any other name (a program's, an extension's) as it is.
+fn singular(kind: &str) -> &str {
+    match kind {
+        "Applications" => "Application",
+        "Bookmarks" => "Bookmark",
+        "Displays" => "Display",
+        "Extensions" => "Extension",
+        "Files" => "File",
+        "Folders" => "Folder",
+        "Fonts" => "Font",
+        "Notes" => "Note",
+        "Processes" => "Process",
+        "Windows Settings" => "Windows Setting",
+        "Windows Tools" => "Windows Tool",
+        "Workspaces" => "Workspace",
+        _ => kind,
+    }
+}
+
+/// The selection after `movement` in a list of `count` rows, a screen being
+/// `page` rows. Next and previous wrap at both ends; a screen, first and last
+/// stop at the ends. An empty list keeps whatever was selected.
+pub fn moved(selected: usize, count: usize, page: usize, movement: Move) -> usize {
+    if count == 0 {
+        return selected;
+    }
+    let selected = selected.min(count - 1);
+    match movement {
+        Move::Next => (selected + 1) % count,
+        Move::Previous => (selected + count - 1) % count,
+        Move::PageDown => (selected + page).min(count - 1),
+        Move::PageUp => selected.saturating_sub(page),
+        Move::First => 0,
+        Move::Last => count - 1,
+        // Sections are the list's headings, and a list without them has one.
+        Move::SectionNext | Move::SectionPrevious | Move::Open | Move::Actions | Move::Back => {
+            selected
+        }
+    }
+}
+
+/// The row selected once `rows` replace the rows on screen, where the row with id `held` was
+/// selected at `at` (v0.4.8's `selectionAfter`): a new query starts at the top; the same query
+/// follows the selected row by its id, since files and pages arrive a moment after the
+/// commands; a row that is gone keeps its place while that place exists, else the top.
+pub fn selection_after(held: Option<&str>, at: usize, rows: &[Row], same_query: bool) -> usize {
+    if !same_query {
+        return 0;
+    }
+    if let Some(found) = held.and_then(|id| rows.iter().position(|row| row.id == id)) {
+        return found;
+    }
+    if at < rows.len() {
+        at
+    } else {
+        0
+    }
+}
+
+/// What the list says when the search found nothing: a headline naming what
+/// was typed, when anything was, and a hint.
+pub fn nothing_found(query: &str) -> (String, String) {
+    let typed = query.trim();
+    let headline = if typed.is_empty() {
+        "No results".to_string()
+    } else {
+        format!("No results for {typed}")
+    };
+    (
+        headline,
+        "Try fewer letters, or a word from further along the name.".to_string(),
+    )
+}
+
+/// What the launcher does once a launch has answered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum After {
+    /// The launch is finished elsewhere: put the launcher away.
+    Dismiss,
+    /// It ran in place: the launcher stays as it is.
+    Stay,
+    /// A switch flipped: the row shows where it is now, and the launcher stays.
+    Switch,
+    /// An extension's own view opens in the launcher.
+    View,
+}
+
+/// What follows a launch of a `mode` row that answered `session` and, for a
+/// switch, `toggle`.
+pub fn after_launch(mode: &str, session: &str, toggle: Option<bool>) -> After {
+    match mode {
+        "system" if toggle.is_some() => After::Switch,
+        "system" | "no-view" => After::Stay,
+        _ if session.is_empty() => After::Dismiss,
+        _ => After::View,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// v0.4.8's seven `results.test.ts` cases under "keeping the selection while the list
+    /// changes", each as its own.
+    mod keeping_the_selection_while_the_list_changes {
+        use super::super::{selection_after, Row};
+
+        fn rows(ids: &[&str]) -> Vec<Row> {
+            ids.iter()
+                .map(|id| Row {
+                    id: id.to_string(),
+                    ..Row::default()
+                })
+                .collect()
+        }
+
+        #[test]
+        fn a_new_query_starts_at_the_top() {
+            assert_eq!(
+                selection_after(Some("notepad"), 4, &rows(&["a", "notepad", "c"]), false),
+                0
+            );
+        }
+
+        #[test]
+        fn a_late_page_of_files_does_not_move_the_highlighted_row() {
+            let grown = rows(&["a", "notepad", "c", "file1", "file2"]);
+            assert_eq!(selection_after(Some("notepad"), 1, &grown, true), 1);
+        }
+
+        #[test]
+        fn a_row_that_moved_up_is_followed() {
+            assert_eq!(
+                selection_after(Some("notepad"), 3, &rows(&["notepad", "a", "b"]), true),
+                0
+            );
+        }
+
+        /// Not one of v0.4.8's: each of its seven holds with the row followed by position alone
+        /// (its "moved up" row lands on the top fallback), so none shows the id is followed.
+        #[test]
+        fn a_row_pushed_down_by_new_rows_above_it_is_followed() {
+            assert_eq!(
+                selection_after(Some("notepad"), 0, &rows(&["a", "notepad", "b"]), true),
+                1
+            );
+        }
+
+        #[test]
+        fn a_row_that_is_gone_falls_back_to_the_same_position() {
+            assert_eq!(
+                selection_after(Some("vanished"), 1, &rows(&["a", "b", "c"]), true),
+                1
+            );
+        }
+
+        #[test]
+        fn a_row_that_is_gone_from_a_shorter_list_falls_back_to_the_top() {
+            assert_eq!(
+                selection_after(Some("vanished"), 7, &rows(&["a", "b"]), true),
+                0
+            );
+        }
+
+        #[test]
+        fn an_empty_list_is_the_top_whatever_was_held() {
+            assert_eq!(selection_after(Some("notepad"), 3, &[], true), 0);
+        }
+
+        #[test]
+        fn nothing_held_starts_where_it_was_if_that_still_exists() {
+            assert_eq!(selection_after(None, 2, &rows(&["a", "b", "c"]), true), 2);
+            assert_eq!(selection_after(None, 9, &rows(&["a", "b", "c"]), true), 0);
+        }
+    }
+
+    #[test]
+    fn an_extension_command_names_its_extension_and_says_more_only_when_there_is_more() {
+        assert_eq!(
+            source("view", "Notion", "Search pages"),
+            "Notion \u{b7} Search pages"
+        );
+        assert_eq!(source("no-view", "Notion", "Notion"), "Notion");
+        assert_eq!(source("view", "Notion", ""), "Notion");
+    }
+
+    #[test]
+    fn an_application_and_an_emoji_say_nothing_after_their_title() {
+        assert_eq!(
+            source("app", "Applications", "C:\\Program Files\\x.exe"),
+            ""
+        );
+        assert_eq!(source("emoji", "Emoji", "\u{1f525}"), "");
+        assert_eq!(source("setting", "Windows Settings", "Display"), "Display");
+    }
+
+    #[test]
+    fn a_kind_is_a_word_or_the_name_of_what_it_comes_from() {
+        assert_eq!(kind("builtin", "Flashrail"), "Command");
+        assert_eq!(kind("quicklink-arg", "Quicklinks"), "Quicklink");
+        assert_eq!(kind("app", "Application"), "Application");
+        assert_eq!(
+            kind("a-mode-nobody-knew", "Whatever made it"),
+            "Whatever made it"
+        );
+    }
+
+    /// Every kind label is singular, whatever its source names it: v0.4.8 drew "Bookmarks",
+    /// "Windows Settings" and an emoji's group beside singular kinds.
+    #[test]
+    fn every_kind_is_singular() {
+        assert_eq!(kind("url", "Bookmarks"), "Bookmark");
+        assert_eq!(kind("url", "History"), "History");
+        assert_eq!(kind("file", "Files"), "File");
+        assert_eq!(kind("setting", "Windows Settings"), "Windows Setting");
+        assert_eq!(kind("setting", "Windows Tools"), "Windows Tool");
+        assert_eq!(kind("setting", "Control Panel"), "Control Panel");
+        assert_eq!(kind("emoji", "Smileys & Emotion"), "Emoji");
+        assert_eq!(kind("browser-tab", "Firefox"), "Firefox");
+    }
+
+    #[test]
+    fn next_and_previous_wrap_and_a_screen_stops_at_the_ends() {
+        assert_eq!(moved(4, 5, 10, Move::Next), 0);
+        assert_eq!(moved(0, 5, 10, Move::Previous), 4);
+        assert_eq!(moved(1, 30, 10, Move::PageDown), 11);
+        assert_eq!(moved(25, 30, 10, Move::PageDown), 29);
+        assert_eq!(moved(3, 30, 10, Move::PageUp), 0);
+        assert_eq!(moved(7, 30, 10, Move::First), 0);
+        assert_eq!(moved(7, 30, 10, Move::Last), 29);
+    }
+
+    #[test]
+    fn an_empty_list_keeps_the_selection_and_a_shorter_one_clamps_it() {
+        assert_eq!(moved(3, 0, 10, Move::Next), 3);
+        assert_eq!(moved(9, 4, 10, Move::Next), 0);
+        assert_eq!(moved(9, 4, 10, Move::Open), 3);
+    }
+
+    #[test]
+    fn nothing_found_names_the_word_typed_and_only_when_there_is_one() {
+        assert_eq!(nothing_found("  zqx ").0, "No results for zqx");
+        assert_eq!(nothing_found("   ").0, "No results");
+        assert!(nothing_found("a").1.starts_with("Try fewer letters"));
+    }
+
+    #[test]
+    fn a_launch_with_no_view_to_show_puts_the_launcher_away() {
+        assert_eq!(after_launch("app", "", None), After::Dismiss);
+        assert_eq!(after_launch("no-view", "", None), After::Stay);
+        assert_eq!(after_launch("system", "", Some(true)), After::Switch);
+        assert_eq!(after_launch("system", "", None), After::Stay);
+        assert_eq!(after_launch("view", "session-1", None), After::View);
+    }
+
+    fn of(id: &str, mode: &str) -> Row {
+        Row {
+            id: id.to_string(),
+            title: "t".to_string(),
+            mode: mode.to_string(),
+            subtitle: "2+2".to_string(),
+            target: "4".to_string(),
+            ..Row::default()
+        }
+    }
+
+    #[test]
+    fn each_kind_has_a_heading_and_an_unknown_one_files_under_what_made_it() {
+        assert_eq!(group(None, "app", "Application"), "Applications");
+        assert_eq!(group(None, "browser-tab", "Edge"), "Open Tabs");
+        assert_eq!(group(None, "url", "History"), "Browser");
+        assert_eq!(group(None, "file-setup", "Files"), "Files");
+        assert_eq!(group(None, "extensions-behind", "Flashrail"), "Updates");
+        assert_eq!(group(None, "media", "Spotify"), "Media");
+        assert_eq!(
+            group(None, "a-mode-nobody-knew", "Raycast Notion"),
+            "Raycast Notion"
+        );
+        assert_eq!(
+            group(Some("Recents"), "app", "Application"),
+            "Recents",
+            "a heading the row brought is filed under rather than its kind's"
+        );
+    }
+
+    #[test]
+    fn a_repeated_id_keeps_its_first_row() {
+        let mut later = of("a", "file");
+        later.title = "later".to_string();
+        let kept = one_per_id(vec![of("a", "app"), of("b", "app"), later]);
+        assert_eq!(kept.len(), 2);
+        assert_eq!(kept[0].mode, "app");
+    }
+
+    #[test]
+    fn a_path_keeps_its_end_and_anything_else_its_start() {
+        for mode in ["file", "file-setup", "destination", "exe"] {
+            assert!(keeps_tail(mode), "{mode}");
+        }
+        assert!(!keeps_tail("app"));
+    }
+
+    #[test]
+    fn enter_on_each_kind_of_row_does_what_its_kind_does() {
+        let action = |action, count, then| Enter::Action {
+            action,
+            argument: None,
+            count,
+            then,
+        };
+        assert_eq!(enter(&of("emoji:x", "emoji")), Enter::Emoji);
+        assert_eq!(
+            enter(&of("answer:2+2", "answer")),
+            Enter::Action {
+                action: "flashrail.copyAnswer",
+                argument: Some("2+2".to_string()),
+                count: false,
+                then: Then::Stay,
+            }
+        );
+        assert_eq!(
+            enter(&of("media:now", "media")),
+            action("flashrail.media.playPause", false, Then::SearchAgain)
+        );
+        for mode in ["note", "reminder", "font", "display-mode"] {
+            assert_eq!(enter(&of("x", mode)), Enter::KindPrimary, "{mode}");
+        }
+        assert_eq!(enter(&of("x", "extensions-behind")), Enter::ApplyUpdates);
+        assert_eq!(enter(&of("x", "file-setup")), Enter::SetUpFileSearch);
+        assert_eq!(
+            enter(&of("flashrail:capture-screen", "builtin")),
+            Enter::Capture(Capture::Screen)
+        );
+        assert_eq!(
+            enter(&of("flashrail:extract-text", "builtin")),
+            Enter::Capture(Capture::ExtractText)
+        );
+        assert_eq!(
+            enter(&of("flashrail:clipboard", "builtin")),
+            Enter::View("the clipboard history")
+        );
+        assert_eq!(
+            enter(&of("x", "conversation")),
+            Enter::View("the conversation")
+        );
+        assert_eq!(enter(&of("x", "snippet")), Enter::Snippet);
+        assert_eq!(enter(&of("x", "file")), Enter::OpenFile);
+        assert_eq!(
+            enter(&of("x", "terminal-profile")),
+            action("flashrail.terminal.open", true, Then::Dismiss)
+        );
+        assert_eq!(
+            enter(&of("x", "websearch")),
+            action("flashrail.searchWeb", false, Then::Stay)
+        );
+        assert_eq!(
+            enter(&of("x", "url")),
+            action("flashrail.openUrl", false, Then::Stay)
+        );
+        assert_eq!(
+            enter(&of("x", "window")),
+            action("flashrail.window.focus", false, Then::Dismiss)
+        );
+        assert_eq!(
+            enter(&of("x", "browser-tab")),
+            action("flashrail.browser.tab.focus", false, Then::Dismiss)
+        );
+        for mode in ["app", "builtin", "system", "quicklink", "view"] {
+            assert_eq!(enter(&of("x", mode)), Enter::Launch, "{mode}");
+        }
+    }
+
+    /// Every route to Flashrail's settings names the Settings view the native launcher does not draw
+    /// yet: Enter on each builtin whose command opens the settings window (the table the builtin
+    /// action opens it from), Enter on a setting's row, a command run by its id, and the action
+    /// panel's entries that open a settings panel.
+    #[test]
+    fn every_route_to_the_settings_names_the_settings_view() {
+        let builtins = crate::registry::builtins();
+        for (target, _) in SETTINGS_BUILTINS {
+            let record = builtins
+                .iter()
+                .find(|record| record.entrypoint == *target)
+                .unwrap_or_else(|| panic!("no builtin opens {target}"));
+            let opened = Row {
+                id: record.id.clone(),
+                mode: record.mode.clone(),
+                target: record.entrypoint.clone(),
+                ..Row::default()
+            };
+            assert_eq!(enter(&opened), Enter::View("Settings"), "{target}");
+            assert_eq!(
+                crate::launcher::enter::summoned(&crate::presenter::Summon::Run(record.id.clone()))
+                    .as_deref(),
+                Some("Settings is not in the native launcher yet"),
+                "a run of {target}"
+            );
+        }
+        let setting = Row {
+            id: "setting:appearance".into(),
+            mode: "flashrail-setting".into(),
+            target: "appearance".into(),
+            ..Row::default()
+        };
+        assert_eq!(enter(&setting), Enter::View("Settings"));
+        for action in [
+            "flashrail.openOwnSetting",
+            "flashrail.row.preferences",
+            "flashrail.row.shortcut",
+        ] {
+            assert_eq!(
+                crate::launcher::panel::view_of(action),
+                Some("Settings"),
+                "{action}"
+            );
+        }
+        assert_eq!(view_of_id("flashrail:ask"), Some("AI Chat"));
+    }
+}

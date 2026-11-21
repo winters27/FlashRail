@@ -196,7 +196,7 @@ def social(mark: Image.Image) -> Image.Image:
 
     name = wordmark(76)
     hbox = draw.textbbox((0, 0), headline[0], font=headline[1])
-    nbox = draw.textbbox((0, 0), "Sill", font=name)
+    nbox = draw.textbbox((0, 0), "Flashrail", font=name)
     side = 122
     block = (side + 36 + (nbox[3] - nbox[1]) + 26
              + (hbox[3] - hbox[1]) + 48 + 44)
@@ -206,7 +206,7 @@ def social(mark: Image.Image) -> Image.Image:
     card.paste(small, ((w - side) // 2, y), small)
     y += side + 36
 
-    draw.text(((w - (nbox[2] - nbox[0])) / 2 - nbox[0], y - nbox[1] - 4), "Sill", font=name, fill=(240, 242, 245))
+    draw.text(((w - (nbox[2] - nbox[0])) / 2 - nbox[0], y - nbox[1] - 4), "Flashrail", font=name, fill=(240, 242, 245))
     y += (nbox[3] - nbox[1]) + 26
 
     draw.text(((w - (hbox[2] - hbox[0])) / 2 - hbox[0], y - hbox[1]), headline[0], font=headline[1], fill=headline[2])

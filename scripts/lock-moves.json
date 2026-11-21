@@ -13,6 +13,24 @@
       "from": "sill",
       "to": "sill-core",
       "reason": "the root package becomes the workspace member crates/sill-core; its version and dependencies are unchanged"
+    },
+    {
+      "name": "sill-core",
+      "from": "sill-core",
+      "to": "flashrail-core",
+      "reason": "the product is named Flashrail: the brain's crate is crates/flashrail-core; its version and dependencies are unchanged"
+    },
+    {
+      "name": "sill-native",
+      "from": "sill-native",
+      "to": "flashrail-native",
+      "reason": "the product is named Flashrail: the front end's crate is crates/flashrail-native; its version and dependencies are unchanged"
+    },
+    {
+      "name": "sill-supervisor",
+      "from": "sill-supervisor",
+      "to": "flashrail-supervisor",
+      "reason": "the product is named Flashrail: the supervisor's crate is crates/flashrail-supervisor; its version and dependencies are unchanged"
     }
   ],
   "moves": [

@@ -22,4 +22,4 @@ vendor/** -text
 # The goldens: v0.4.8's persisted files, which the native writers must match
 # byte for byte. Kept exactly as written, so a CRLF checkout cannot change
 # what is compared.
-crates/sill-core/tests/fixtures/persisted_shapes/** -text
+crates/flashrail-core/tests/fixtures/persisted_shapes/** -text

@@ -1,0 +1,551 @@
+//! The brain as one value: every service a named field, built once, started once, stopped once.
+//!
+//! A field per service rather than a map from type to value, so the compiler
+//! knows the list: no lookup can name a service that was never built. Three
+//! lifetimes exist. Most services are built in [`Core::build`]. A few can only
+//! exist later and are a `OnceLock` whose getter answers `None` until then.
+//! A few come and go while Flashrail runs, as a setting turns them on and off, and
+//! are created and destroyed on the UI thread through the presenter.
+//!
+//! `build` constructs and starts nothing: no thread of the brain's own, no
+//! timer, no child process, no hook, no socket, and it sets no process-wide
+//! value, so two cores can be built side by side in one test binary.
+//! [`Core::start`] is what starts the background work, once, after the
+//! presenter is ready: every duty `crate::startup` lists, in order.
+//! [`Core::shutdown`] stops it, once, within a bound.
+//!
+//! The core is leaked into a `&'static`: it lives as long as the process,
+//! and a task or a callback can hold it without counting references.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
+
+use crate::bus::Bus;
+use crate::com::ON_UI_THREAD;
+use crate::helper::{AsyncHelper, Helper, Spec, SpawnError};
+use crate::job::{Job, SessionJob};
+use crate::paths::Paths;
+use crate::platform::Platform;
+use crate::presenter::Shell;
+use crate::startup::Startup;
+use crate::threads::{StopReport, Threads};
+
+/// How long a shutdown may take in all: threads, runtime, flushes.
+pub const SHUTDOWN_BOUND: Duration = Duration::from_secs(2);
+
+/// What [`Core::build`] needs that only the running program knows.
+#[derive(Clone)]
+pub struct Config {
+    pub paths: Paths,
+    /// What the start does that reaches the machine itself: the app's is a
+    /// [`RealStartup`](crate::startup::RealStartup), a case's a
+    /// [`FakeStartup`](crate::startup::FakeStartup).
+    pub startup: Arc<dyn Startup>,
+}
+
+impl std::fmt::Debug for Config {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Config").field("paths", &self.paths).finish_non_exhaustive()
+    }
+}
+
+/// The brain.
+pub struct Core {
+    pub paths: Paths,
+    pub bus: Bus,
+    pub shell: Arc<dyn Shell>,
+    pub platform: Arc<dyn Platform>,
+    pub threads: Threads,
+    /// The person's preferences, read from the data folder.
+    pub prefs: crate::state::PrefsState,
+    /// The open windows as launcher rows, from the last reading.
+    pub fresh_records: crate::windowing::Windows,
+    /// The programs playing sound, each with its own volume, from the last reading.
+    pub fresh_volume: crate::state::Fresh<Vec<crate::app_volume::Session>>,
+    /// What is playing, from the last reading.
+    pub fresh_media: crate::state::Fresh<Option<crate::media::NowPlaying>>,
+    /// The terminal profiles this machine offers, from the last reading.
+    pub fresh_terminals: crate::state::Fresh<Vec<crate::terminals::Profile>>,
+    /// The switches Windows has (mute, dark mode, the radios), from the last reading.
+    pub fresh_live: crate::state::Fresh<crate::system::Live>,
+    /// The running programs, from the last reading.
+    pub fresh_processes: crate::state::Fresh<Vec<crate::processes::Process>>,
+    /// The sums somebody asked for before, read from the data folder when first asked.
+    pub sums: crate::sums::Sums,
+    /// The AI conversations, read from the data folder by `build`.
+    pub chat: crate::ai::chat::Chat,
+    /// What every AI provider has cost, read from the data folder by `build`.
+    pub ledger: crate::ai::ledger::Ledger,
+    /// Flashrail's own MCP server for Claude Code, started the first time a turn needs it.
+    pub mcp_link: crate::ai::mcp::link::Link,
+    /// The extension store's catalogue while the store is open.
+    pub store: crate::store::StoreState,
+    /// The notes, read from the data folder when first asked.
+    pub notes: crate::notes::Notes,
+    /// The window pictures and file looks the switcher and the launcher have shown.
+    pub previews: crate::previews::Previews,
+    /// The emoji corpus, built the first time a search reaches for it.
+    pub emoji: crate::emoji::Emoji,
+    /// Which search is the newest, so an overtaken one stops before its slow sources.
+    pub searching: crate::state::Searching,
+    /// The Recent folder's shortcuts, read at most once every few seconds.
+    pub fresh_traces: crate::state::Fresh<Arc<Vec<crate::files::Trace>>>,
+    /// Windows' time zone table, read the first time a city is asked about.
+    pub fresh_zones: crate::state::Fresh<Arc<Vec<crate::zones::Zone>>>,
+    /// The installed fonts, read the first time `font` is typed.
+    pub fresh_fonts: crate::state::Fresh<Arc<Vec<String>>>,
+    /// The last weather reading, handed back while it is recent.
+    pub forecast: crate::weather::Forecast,
+    /// Which installed extensions the store has newer versions of, and what is being done about it.
+    pub extension_updates: crate::store::updates::ExtensionUpdates,
+    /// Whether this is the first run here, and whether the summon key has been asked for yet.
+    pub first_run: crate::FirstRun,
+    /// The file index of the folders the preferences name, and where it is cached.
+    pub catalog: crate::state::CatalogState,
+    /// The watcher that keeps the file index current, while there are folders to watch.
+    pub watching: crate::state::Watching,
+    /// File search through Everything: the thread that asks it, once a search has started it.
+    pub everything: crate::everything_ipc::Everything,
+    /// The AI's approval cards waiting on somebody.
+    pub approval: crate::ai::approval::Pending,
+    /// Whether the AI turn in flight has been told to stop.
+    pub halt: crate::ai::approval::Halt,
+    /// What this run has done, and what of it can be taken back.
+    pub activity: crate::activity::Activity,
+    /// Everything a search can find, and how often each thing was chosen.
+    pub registry: crate::state::RegistryState,
+    /// How long opening things took, for the panel that shows it.
+    pub timings: crate::timing::Timings,
+    /// Everything that is quietly not working, for whoever can show it.
+    pub status: crate::status::Status,
+    /// What each extension has been allowed, read from the data folder.
+    pub grants: crate::exthost::grants::Grants,
+    /// The extension host: started on the first extension opened, let go when idle.
+    pub host: crate::state::HostState,
+    /// What the keyboard hook answers to: snippets, double taps, the hyper key
+    /// and the hook's hotkeys, as the preferences set them.
+    pub expander: crate::snippets::expander::Expander,
+    /// What each keyboard hook looked like the last time anybody asked whether it is alive.
+    pub hook_watch: crate::hooks::Watch,
+    /// The system settings a launcher draws with, as last read.
+    pub system_settings: crate::session::Seen,
+    /// The voice Windows has, started by the first thing it reads aloud.
+    pub sapi: crate::tts::sapi::Sapi,
+    /// Dictation's settings and the recording in progress.
+    pub dictation: crate::dictation::service::DictationService,
+    /// Where the check for a newer Flashrail has got to.
+    pub updates: crate::update::Updates,
+    /// The local whisper.cpp server, started by the first dictation that needs it.
+    pub whisper: crate::dictation::server::WhisperServer,
+    /// Which whisper.cpp builds are installed and what upstream last said, cached.
+    pub engine_updates: crate::dictation::engine_update::EngineUpdates,
+    /// The clipboard history, with the recording rules the preferences set.
+    ///
+    /// `None` when its store in the data folder could not be opened, which
+    /// is logged; everything that reads the history then says it is not
+    /// running.
+    pub clipboard_history: Option<crate::clipboard::monitor::Clipboard>,
+    /// The icons extracted for rows, kept in the data folder between runs.
+    pub icons: crate::icons::Icons,
+    /// The question an irreversible row asked, waiting for its second press.
+    pub asked: crate::system::Asked,
+    /// The documents every application remembers opening, from the last reading.
+    pub fresh_jumplists: crate::state::Fresh<Vec<crate::jumplists::Recent>>,
+    /// Whether clicking away dismisses the launcher, and what holds it on screen.
+    pub dismiss_on_blur: crate::summon::DismissOnBlur,
+    /// The launcher's dismissals, its pending release, and its icon writes.
+    pub launcher: crate::summon::Launcher,
+    /// Which screen the launcher appears on, readable without waiting.
+    pub placement: crate::placement::Placement,
+    /// What the dictation panel shows, for a panel drawn after it was told.
+    pub dictation_panel: crate::dictation::panel::PanelState,
+    /// Whether private mode is on, asked in front of every picture of the screen.
+    pub privacy: crate::privacy::Privacy,
+    /// The screen as it was when a capture began, held while the overlay is up.
+    pub frozen: crate::commands::system::Frozen,
+    /// Whoever is waiting for the capture overlay to hand a rectangle back.
+    pub choosing: crate::commands::system::Choosing,
+    /// The picture the markup window is working on.
+    pub marking: crate::commands::system::Marking,
+    /// The picture the pin window is showing.
+    pub pinning: crate::commands::system::Pinning,
+    /// The Parakeet model, loaded by the first dictation that uses it and let go when idle.
+    pub parakeet: crate::dictation::parakeet::Parakeet,
+    /// Every action Flashrail ships, and those extensions and MCP servers add.
+    pub actions: crate::action::ActionRegistry,
+    /// The hotkeys registered with Windows, what each does, and which were refused.
+    pub hotkeys: crate::hotkey_host::Host,
+    /// The scripts started from the launcher that have not ended, by job.
+    pub running_scripts: crate::commands::scripts::Running,
+    /// What the start does that reaches the machine itself.
+    pub startup: Arc<dyn Startup>,
+    /// The watch on the folders applications install into, once the start has begun it.
+    pub installs: OnceLock<crate::apps_watch::AppWatcher>,
+    /// The preferences as `build` read them, for a start that finds them busy; taken by the start.
+    started_with: std::sync::Mutex<Option<crate::preferences::Preferences>>,
+    /// Set once by the app at start; absent where no supervisor runs.
+    session_job: OnceLock<SessionJob>,
+    started: AtomicBool,
+    stopping: AtomicBool,
+    stopped: OnceLock<StopReport>,
+}
+
+impl Core {
+    /// Builds every service. Starts no work of its own.
+    ///
+    /// Reads what the services are built from: the preferences file in the
+    /// data folder, the extension grants, the AI conversations, and the clipboard history's and the
+    /// extensions' stores there, which are created on the first run. The log
+    /// level they name is the app's to apply, with the
+    /// log it opens, since a level is process-wide and building sets nothing
+    /// process-wide.
+    ///
+    /// The runtime is built here, as the startup order has it, and its
+    /// workers are created parked: they run nothing until something is
+    /// spawned on it, which only `start` and the services do.
+    pub fn build(
+        config: Config,
+        shell: Arc<dyn Shell>,
+        platform: Arc<dyn Platform>,
+    ) -> std::io::Result<&'static Core> {
+        // Asked before the file is read: reading puts an unreadable file aside
+        // and can leave one behind it, so this is the last clean answer.
+        let first_run = crate::FirstRun::of(config.paths.data_dir());
+        let prefs = crate::state::PrefsState::read(config.paths.data_dir());
+        // Nothing else can hold the lock yet: the core that would share it
+        // does not exist until this returns.
+        let read = prefs
+            .inner
+            .try_lock()
+            .map(|read| read.clone())
+            .unwrap_or_default();
+        let clipboard_history = crate::clipboard::monitor::Clipboard::open(config.paths.data_dir());
+        if let Some(history) = &clipboard_history {
+            history.set_rules(crate::privacy::clipboard_rules(&read));
+        }
+        let grants = crate::exthost::grants::Grants::open(config.paths.data_dir());
+        let host = crate::state::HostState::new(&config.paths);
+        let expander = crate::snippets::expander::Expander::new();
+        expander.set_enabled(read.snippets.expand_keywords);
+        expander.set_tap_binding(crate::tap_binding(&read.taps));
+        expander.set_hyper(read.hyper.key);
+        expander.set_hotkeys(crate::hotkeys::from_prefs(&read));
+        let dismiss_on_blur = {
+            let wanted = read.hotkey.dismiss_on_blur;
+            // Opening devtools takes focus, which would dismiss the launcher
+            // the instant somebody tried to inspect it. Read from the
+            // environment once, for the whole run.
+            let forced_off = std::env::var_os("FLASHRAIL_NO_AUTOHIDE").is_some();
+            if forced_off {
+                println!("[flashrail] FLASHRAIL_NO_AUTOHIDE set: the launcher will not dismiss on focus loss");
+            }
+            crate::summon::DismissOnBlur::new(wanted, forced_off)
+        };
+        // Read on every summon, from a path that may not wait, so it is kept
+        // as an atomic rather than behind the preferences lock.
+        let placement = crate::placement::Placement::default();
+        placement.set(read.appearance.summon_on);
+        // Before anything can take a picture, so a run that starts in private
+        // mode never photographs the screen while the setting is on its way.
+        let privacy = crate::privacy::Privacy::default();
+        privacy.set(read.privacy.paused);
+        // And before anything can listen: private mode's other half is the
+        // service's own refusal to open the microphone, and its settings say
+        // whether a transcript is kept. Memory only; the hook is the start's.
+        let dictation = crate::dictation::service::DictationService::new();
+        dictation.set_settings(crate::privacy::dictation_settings(&read));
+        dictation.set_paused(read.privacy.paused);
+        let icons = crate::icons::Icons::new(Some(config.paths.data_dir().join("icons.json")));
+        // What was said before Flashrail was last closed, so the list of past
+        // conversations is not empty every morning. Nothing is opened.
+        let chat = crate::ai::chat::Chat::new();
+        chat.load(config.paths.data_dir());
+        let ledger = crate::ai::ledger::Ledger::new();
+        ledger.load(config.paths.data_dir());
+        let file_index = config.paths.data_dir().join("file-index.bin");
+        let core = Core {
+            paths: config.paths,
+            bus: Bus::new(),
+            shell,
+            platform,
+            threads: Threads::new()?,
+            prefs,
+            fresh_records: crate::state::Fresh::new(crate::windowing::FRESH_FOR),
+            fresh_volume: crate::state::Fresh::new(crate::app_volume::FRESH_FOR),
+            fresh_media: crate::state::Fresh::new(crate::media::FRESH_FOR),
+            fresh_terminals: crate::state::Fresh::new(crate::terminals::FRESH_FOR),
+            fresh_live: crate::state::Fresh::new(crate::system::FRESH_FOR),
+            fresh_processes: crate::state::Fresh::new(crate::processes::FRESH_FOR),
+            sums: crate::sums::Sums::default(),
+            chat,
+            ledger,
+            mcp_link: crate::ai::mcp::link::Link::new(),
+            store: crate::store::StoreState::default(),
+            notes: crate::notes::Notes::default(),
+            previews: crate::previews::Previews::new(),
+            emoji: crate::emoji::Emoji::default(),
+            searching: crate::state::Searching::default(),
+            fresh_traces: crate::state::Fresh::new(crate::files::RECENT_FRESH_FOR),
+            fresh_zones: crate::state::Fresh::new(crate::zones::FRESH_FOR),
+            fresh_fonts: crate::state::Fresh::new(crate::fonts::FRESH_FOR),
+            forecast: crate::weather::Forecast::default(),
+            extension_updates: crate::store::updates::ExtensionUpdates::default(),
+            first_run,
+            catalog: crate::state::CatalogState {
+                cache: Arc::new(Some(file_index)),
+                ..Default::default()
+            },
+            watching: crate::state::Watching::default(),
+            everything: crate::everything_ipc::Everything::new(),
+            approval: crate::ai::approval::Pending::new(),
+            halt: crate::ai::approval::Halt::new(),
+            activity: crate::activity::Activity::default(),
+            registry: crate::state::RegistryState::new(),
+            timings: crate::timing::Timings::new(),
+            status: crate::status::Status::default(),
+            grants,
+            host,
+            expander,
+            hook_watch: crate::hooks::Watch::default(),
+            system_settings: crate::session::Seen::default(),
+            sapi: crate::tts::sapi::Sapi::default(),
+            dictation,
+            updates: crate::update::Updates::default(),
+            whisper: crate::dictation::server::WhisperServer::new(),
+            engine_updates: crate::dictation::engine_update::EngineUpdates::default(),
+            clipboard_history,
+            icons,
+            asked: crate::system::Asked::default(),
+            fresh_jumplists: crate::state::Fresh::new(crate::jumplists::FRESH_FOR),
+            dismiss_on_blur,
+            launcher: crate::summon::Launcher::new(),
+            placement,
+            dictation_panel: crate::dictation::panel::PanelState::default(),
+            privacy,
+            frozen: crate::commands::system::Frozen::default(),
+            choosing: crate::commands::system::Choosing::default(),
+            marking: crate::commands::system::Marking::default(),
+            pinning: crate::commands::system::Pinning::default(),
+            parakeet: crate::dictation::parakeet::Parakeet::default(),
+            actions: crate::actions::builtins(),
+            hotkeys: crate::hotkey_host::Host::default(),
+            running_scripts: crate::commands::scripts::Running::new(),
+            startup: config.startup,
+            installs: OnceLock::new(),
+            started_with: std::sync::Mutex::new(Some(read)),
+            session_job: OnceLock::new(),
+            started: AtomicBool::new(false),
+            stopping: AtomicBool::new(false),
+            stopped: OnceLock::new(),
+        };
+        Ok(Box::leak(Box::new(core)))
+    }
+
+    /// Starts the background work. Runs once; a second call does nothing.
+    ///
+    /// Returns whether this call was the one that started it.
+    ///
+    /// Called on the presenter's UI thread once the launcher window exists.
+    /// Runs every duty in [`crate::startup::DUTIES`], in order, the summon key
+    /// first; each starts its work and returns, so nothing here waits on the
+    /// disk.
+    pub fn start(&'static self) -> bool {
+        if self.stopping.load(Ordering::SeqCst) || self.started.swap(true, Ordering::SeqCst) {
+            return false;
+        }
+        // A refusal on the UI thread describes the run it happened in; a start begins anew.
+        crate::status::resolved(self, ON_UI_THREAD);
+        crate::startup::run(self);
+        crate::say!("the start duties ran");
+        true
+    }
+
+    /// The preferences the start works from: as they are now, or as `build`
+    /// read them when somebody holds the lock, so a busy lock never leaves a
+    /// key unregistered for the run. The kept reading is let go either way.
+    pub(crate) fn preferences_to_start_with(&self) -> crate::preferences::Preferences {
+        let kept = self
+            .started_with
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take();
+        match self.prefs.inner.try_lock() {
+            Ok(now) => now.clone(),
+            Err(_) => kept.unwrap_or_default(),
+        }
+    }
+
+    /// Whether [`Core::start`] has run.
+    pub fn started(&self) -> bool {
+        self.started.load(Ordering::SeqCst)
+    }
+
+    /// Stops everything, within [`SHUTDOWN_BOUND`]. Runs once; later calls get the same report.
+    ///
+    /// Called on the UI thread or a plain thread, never on a runtime worker
+    /// (the runtime's own bounded stop cannot run inside the runtime) and
+    /// never from a registered thread, which the stop would wait for.
+    /// `stopping` is set before the stop begins, so a `start` racing it starts nothing.
+    pub fn shutdown(&self) -> &StopReport {
+        self.stopping.store(true, Ordering::SeqCst);
+        self.stopped.get_or_init(|| {
+            let deadline = Instant::now() + SHUTDOWN_BOUND;
+            let report = self.threads.stop_all(deadline);
+            if !report.not_stopped.is_empty() || report.workers_left > 0 {
+                crate::say!(
+                    "shutdown left {} thread(s) running ({}), {} of them writing, and {} runtime worker(s)",
+                    report.not_stopped.len(),
+                    report.not_stopped.join(", "),
+                    report.writers_not_stopped.len(),
+                    report.workers_left
+                );
+            }
+            // The databases' files are let go last, once nothing that writes them runs, so the
+            // data folder holds nothing open after a shutdown.
+            if let Some(history) = &self.clipboard_history {
+                history.close();
+            }
+            self.host.storage.close();
+            report
+        })
+    }
+
+    /// Whether [`Core::shutdown`] has begun.
+    pub fn stopping(&self) -> bool {
+        self.stopping.load(Ordering::SeqCst)
+    }
+
+    /// Drives `work` on the core's runtime: the one way a presenter runs a brain future.
+    ///
+    /// The brain's async functions use the runtime's timers, its blocking
+    /// pool and its process pipes, which exist only on its own threads, so
+    /// one awaited on another executor panics or is refused there. The
+    /// handle may be awaited on any executor. Its answer is `None` when the
+    /// shutdown had begun before the work was reached, which then never runs.
+    pub fn run<F>(&'static self, work: F) -> tokio::task::JoinHandle<Option<F::Output>>
+    where
+        F: std::future::Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        self.threads.handle().spawn(async move {
+            if self.stopping() {
+                return None;
+            }
+            Some(work.await)
+        })
+    }
+
+    /// Runs `work` on the core's runtime and waits for its answer on this thread.
+    ///
+    /// For code that is not async, on a thread that may wait (the blocking
+    /// pool, a thread of the brain's own). Refused on the UI thread, whose
+    /// own jobs the work may be waiting for: `None` and a log line, with
+    /// nothing started. `None` too once the shutdown has begun.
+    pub fn wait<F>(&'static self, work: F) -> Option<F::Output>
+    where
+        F: std::future::Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        if crate::main_thread::is_marked() {
+            crate::say!("brain work was to be waited for on the UI thread, which it may need, so it did not run");
+            return None;
+        }
+        let (send, answer) = std::sync::mpsc::channel();
+        drop(self.run(async move {
+            let _ = send.send(work.await);
+        }));
+        // On a worker of a multi-threaded runtime, the task just spawned sits
+        // in this worker's own slot, which no other worker takes: the worker
+        // hands its tasks on before it waits, or the wait never ends.
+        let on_a_worker = tokio::runtime::Handle::try_current().is_ok_and(|runtime| {
+            runtime.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread
+                && tokio::task::try_id().is_some()
+        });
+        if on_a_worker {
+            tokio::task::block_in_place(|| answer.recv().ok())
+        } else {
+            answer.recv().ok()
+        }
+    }
+
+    /// Hands over the session job. Once; a second job is refused and handed back.
+    pub fn set_session_job(&self, job: SessionJob) -> Result<(), SessionJob> {
+        self.session_job.set(job)
+    }
+
+    pub fn session_job(&self) -> Option<&SessionJob> {
+        self.session_job.get()
+    }
+
+    /// Starts a helper inside the session job and, when given, its own tree job.
+    ///
+    /// Refused once the shutdown has begun, so no helper starts after a quit
+    /// and outlives it or holds up the wait for the job to empty.
+    pub fn spawn_helper(
+        &'static self,
+        spec: &Spec,
+        tree: Option<&Job>,
+    ) -> Result<Helper, SpawnError> {
+        self.refuse_when_stopping(spec)?;
+        let spawned = crate::helper::spawn_helper(self.session_job(), tree, spec);
+        self.helper_started(spec, spawned.as_ref().err());
+        spawned
+    }
+
+    /// The same, for a helper whose pipes and exit are awaited on the runtime.
+    pub fn spawn_helper_async(
+        &'static self,
+        spec: &Spec,
+        tree: Option<&Job>,
+    ) -> Result<AsyncHelper, SpawnError> {
+        self.refuse_when_stopping(spec)?;
+        let spawned = crate::helper::spawn_helper_async(self.session_job(), tree, spec);
+        self.helper_started(spec, spawned.as_ref().err());
+        spawned
+    }
+
+    /// Nothing is started once the shutdown has begun.
+    fn refuse_when_stopping(&self, spec: &Spec) -> Result<(), SpawnError> {
+        if !self.stopping() {
+            return Ok(());
+        }
+        Err(SpawnError {
+            jobs: false,
+            error: std::io::Error::other(format!(
+                "{} was not started: Flashrail is stopping",
+                std::path::Path::new(spec.program()).display()
+            )),
+        })
+    }
+
+    /// Reports a helper its jobs refused, and withdraws the report once one starts.
+    ///
+    /// A refused job list means nothing ran, and every later helper will be
+    /// refused the same way, so it is a trouble a person can read rather than
+    /// a log line; any other failure is the program's own, and is the caller's
+    /// to report.
+    fn helper_started(&'static self, spec: &Spec, err: Option<&SpawnError>) {
+        match err {
+            None => crate::status::resolved(self, HELPER_JOB_TROUBLE),
+            Some(err) if err.jobs => crate::status::report(
+                self,
+                HELPER_JOB_TROUBLE,
+                format!(
+                    "Flashrail could not start {} inside the job that ends it with Flashrail, so it \
+                     did not run: {}",
+                    std::path::Path::new(spec.program()).display(),
+                    err.error
+                ),
+                None,
+            ),
+            Some(err) => crate::say!(
+                "could not start {}: {err}",
+                std::path::Path::new(spec.program()).display()
+            ),
+        }
+    }
+}
+
+/// The trouble a refused job list raises.
+const HELPER_JOB_TROUBLE: &str = "helper-job";

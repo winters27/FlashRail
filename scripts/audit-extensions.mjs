@@ -2,7 +2,7 @@
  * Runs every command a store audit installed, and collects what the host could
  * not answer.
  *
- * The other half of `crates/sill-core/tests/store_audit.rs`. That test installs the
+ * The other half of `crates/flashrail-core/tests/store_audit.rs`. That test installs the
  * most-installed extensions and stops at the bundle, because whether an
  * extension *installs* is a fact about the store and whether it *runs* is a
  * fact about the host. This is the second question.
@@ -28,7 +28,7 @@ import { tmpdir } from "node:os";
 
 const root = resolve(import.meta.dirname, "..");
 const manifestPath =
-  process.argv[2] ?? join(tmpdir(), "sill-store-audit", "audit.json");
+  process.argv[2] ?? join(tmpdir(), "flashrail-store-audit", "audit.json");
 
 if (!existsSync(manifestPath)) {
   console.error(

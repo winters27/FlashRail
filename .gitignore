@@ -41,7 +41,7 @@ vite.config.ts.timestamp-*
 /src/lib/theme/fonts/*.woff2
 
 # A second Cargo target directory, used to build and test while a release
-# build of Sill is running and holding a lock on the first one. Cargo writes a
+# build of Flashrail is running and holding a lock on the first one. Cargo writes a
 # `.gitignore` of its own inside `target`, which is why that one never needed
 # a line here, and it does not do the same for a directory named by
 # `CARGO_TARGET_DIR`. Nine thousand build artefacts were committed before this

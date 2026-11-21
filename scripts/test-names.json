@@ -2830,7 +2830,7 @@
     "from": "v0.4.8 src-tauri"
   },
   "binaries": {
-    "sill-core/lib/sill_core": {
+    "flashrail-core/lib/flashrail_core": {
       "ignored": [
         "ai::openai::tests::live::a_question_about_this_machine_reaches_for_a_tool",
         "ai::openai::tests::live::a_thinking_model_thinks_then_answers_and_says_what_it_cost",
@@ -2950,7 +2950,7 @@
         "ai::acting::tests::what_stops_to_ask::reading_runs_silently",
         "ai::acting::tests::working_out_what_it_acts_on::a_file_that_exists_is_a_file",
         "ai::acting::tests::working_out_what_it_acts_on::a_folder_that_exists_is_a_folder",
-        "ai::acting::tests::working_out_what_it_acts_on::a_kind_sill_does_not_have_says_so",
+        "ai::acting::tests::working_out_what_it_acts_on::a_kind_flashrail_does_not_have_says_so",
         "ai::acting::tests::working_out_what_it_acts_on::a_long_piece_of_text_is_cut_for_the_card",
         "ai::acting::tests::working_out_what_it_acts_on::a_script_is_a_kind_the_model_may_name",
         "ai::acting::tests::working_out_what_it_acts_on::naming_a_kind_beats_guessing_one",
@@ -3043,7 +3043,7 @@
         "ai::claude_code::tests::reading_the_stream::the_result_line_says_what_the_turn_cost",
         "ai::claude_code::tests::reading_the_stream::the_session_is_read_from_the_first_event",
         "ai::claude_code::tests::reading_the_stream::thinking_comes_out_as_thinking",
-        "ai::claude_code::tests::the_toolset::every_tool_sill_offers_is_named",
+        "ai::claude_code::tests::the_toolset::every_tool_flashrail_offers_is_named",
         "ai::claude_code::tests::the_toolset::no_other_servers_come_along",
         "ai::claude_code::tests::the_toolset::none_of_it_appears_when_there_is_no_toolset",
         "ai::claude_code::tests::the_toolset::the_allow_list_does_not_swallow_what_comes_after_it",
@@ -3086,7 +3086,7 @@
         "ai::mcp::client::tests::reading_an_answer::an_error_carries_what_the_server_said",
         "ai::mcp::client::tests::reading_an_answer::the_answer_to_the_question_that_was_asked",
         "ai::mcp::client::tests::reading_an_answer::whatever_comes_first_is_stepped_over",
-        "ai::mcp::client::tests::the_handshake::it_asks_for_a_revision_sill_itself_speaks",
+        "ai::mcp::client::tests::the_handshake::it_asks_for_a_revision_flashrail_itself_speaks",
         "ai::mcp::client::tests::the_handshake::it_offers_no_capability_it_cannot_honour",
         "ai::mcp::client::tests::the_handshake::the_notification_carries_no_id",
         "ai::mcp::client::tests::what_a_call_answered::a_block_that_is_not_text_is_still_accounted_for",
@@ -3122,7 +3122,7 @@
         "ai::mcp::tests::the_config::the_argument_is_the_one_the_process_answers_to",
         "ai::mcp::tests::the_config::the_token_is_taken_with_it",
         "ai::mcp::tests::the_mcp_shape_carries_what_a_client_needs_to_call_one",
-        "ai::mcp::tests::what_is_allowed::a_sill_tool_loses_its_server_prefix",
+        "ai::mcp::tests::what_is_allowed::a_flashrail_tool_loses_its_server_prefix",
         "ai::mcp::tests::what_is_allowed::every_tool_is_named_and_nothing_else_is",
         "ai::mcp::tests::what_is_allowed::the_prefix_is_the_name_the_handshake_gives",
         "ai::oneshot::tests::the_cli_is_given_the_instruction_on_its_own_flag",
@@ -3627,9 +3627,9 @@
         "controls::tests::a_row_carries_where_its_control_was",
         "controls::tests::a_second_control_with_the_same_name_is_not_it",
         "controls::tests::an_entrypoint_survives_the_round_trip",
+        "controls::tests::flashrails_own_window_is_refused",
         "controls::tests::nonsense_is_not_a_control",
         "controls::tests::only_furniture_is_offered",
-        "controls::tests::sills_own_window_is_refused",
         "controls::tests::the_providers_own_identifier_finds_it",
         "dates::tests::a_date_that_does_not_exist_is_refused",
         "dates::tests::a_search_is_not_a_date",
@@ -3737,7 +3737,7 @@
         "dictation::engine::tests::a_traversal_entry_is_refused",
         "dictation::engine::tests::an_active_file_naming_a_removed_build_falls_back_to_what_is_there",
         "dictation::engine::tests::an_option_is_matched_whole_not_as_a_prefix",
-        "dictation::engine::tests::every_option_sill_passes_is_in_the_help",
+        "dictation::engine::tests::every_option_flashrail_passes_is_in_the_help",
         "dictation::engine::tests::names_are_flattened_out_of_the_archive_root",
         "dictation::engine::tests::nothing_installed_means_nothing_runs",
         "dictation::engine::tests::numbers_compare_as_numbers_not_text",
@@ -3833,7 +3833,7 @@
         "dictation::providers::tests::malformed_json_is_an_error",
         "dictation::providers::tests::openai_honours_a_custom_base_url_without_doubling_the_version_segment",
         "dictation::providers::tests::openai_posts_to_the_documented_transcriptions_path",
-        "dictation::providers::tests::openrouter_credits_transcriptions_to_sill",
+        "dictation::providers::tests::openrouter_credits_transcriptions_to_flashrail",
         "dictation::providers::tests::parses_openrouter_responses_that_carry_a_usage_object",
         "dictation::providers::tests::parses_the_text_field_every_provider_returns",
         "dictation::providers::tests::the_options_model_overrides_the_configured_one",
@@ -3931,17 +3931,17 @@
         "explorer::tests::the_order_on_screen_is_the_order_in_the_list",
         "explorer::windows_impl::the_bits_this_module_names_are_the_bits_windows_means",
         "extension_install::api_versions::a_range_that_cannot_be_read_says_nothing",
-        "extension_install::api_versions::asking_for_more_than_sill_implements_is_said_out_loud",
-        "extension_install::api_versions::asking_for_what_sill_has_or_less_says_nothing",
+        "extension_install::api_versions::asking_for_more_than_flashrail_implements_is_said_out_loud",
+        "extension_install::api_versions::asking_for_what_flashrail_has_or_less_says_nothing",
         "extension_install::api_versions::the_ranges_a_manifest_actually_writes_are_understood",
         "extension_install::contributed_actions::a_command_can_say_what_it_acts_on",
         "extension_install::contributed_actions::a_command_that_declares_nothing_records_nothing",
         "extension_install::contributed_actions::a_command_that_says_nothing_is_not_an_action_and_is_not_a_problem",
-        "extension_install::contributed_actions::a_kind_sill_does_not_have_is_refused_and_named",
+        "extension_install::contributed_actions::a_kind_flashrail_does_not_have_is_refused_and_named",
         "extension_install::contributed_actions::a_view_command_cannot_be_an_action",
         "extension_install::contributed_actions::an_empty_list_is_not_a_refusal",
         "extension_install::contributed_actions::the_declaration_reaches_the_record",
-        "extension_install::contributed_actions::the_extension_written_against_the_sill_api_declares_a_real_action",
+        "extension_install::contributed_actions::the_extension_written_against_the_flashrail_api_declares_a_real_action",
         "extension_install::installs_to_disk::a_failed_update_leaves_the_installed_version_alone",
         "extension_install::installs_to_disk::a_half_built_extension_is_never_reported_as_installed",
         "extension_install::installs_to_disk::a_menu_bar_command_is_never_built_and_never_indexed",
@@ -3952,7 +3952,7 @@
         "extension_install::reads_the_manifest::a_commands_arguments_are_read",
         "extension_install::reads_the_manifest::a_manifest_with_none_of_the_new_fields_still_reads",
         "extension_install::reads_the_manifest::a_menu_bar_command_is_named_before_anything_is_built",
-        "extension_install::reads_the_manifest::a_mode_sill_cannot_run_says_which_kind_of_problem_it_is",
+        "extension_install::reads_the_manifest::a_mode_flashrail_cannot_run_says_which_kind_of_problem_it_is",
         "extension_install::reads_the_manifest::a_preference_carries_its_type_and_whether_it_is_required",
         "extension_install::reads_the_manifest::an_extension_with_nothing_runnable_is_refused_whole",
         "extension_install::staying_inside::a_build_that_stayed_in_its_own_tree_reports_nothing",
@@ -4003,7 +4003,7 @@
         "exthost::grants::tests::a_file_written_before_versioning_still_reads",
         "exthost::grants::tests::a_lasting_grant_says_that_it_lasts",
         "exthost::grants::tests::what_was_granted_survives_a_round_trip_and_stages_the_write",
-        "exthost::icons::tests::a_name_sill_draws_resolves_and_one_it_does_not_answers_nothing",
+        "exthost::icons::tests::a_name_flashrail_draws_resolves_and_one_it_does_not_answers_nothing",
         "exthost::icons::tests::every_mark_is_written_the_way_the_window_keys_them",
         "exthost::icons::tests::every_name_is_written_the_way_raycast_writes_it",
         "exthost::icons::tests::every_name_raycast_publishes_has_a_mark",
@@ -4017,7 +4017,7 @@
         "exthost::permission::granting::drawing_in_the_window_does_not_buy_closing_it",
         "exthost::permission::granting::leaving_its_own_screen_is_not_dismissing_the_launcher",
         "exthost::permission::granting::nothing_the_ai_must_ask_about_is_free_to_an_extension",
-        "exthost::permission::granting::only_sills_own_surface_is_free",
+        "exthost::permission::granting::only_flashrails_own_surface_is_free",
         "exthost::permission::tests::an_extensions_own_view_and_own_storage_ask_for_nothing",
         "exthost::permission::tests::an_unknown_method_needs_a_decision_rather_than_nothing",
         "exthost::permission::tests::every_method_the_api_answers_has_been_decided_about",
@@ -4286,8 +4286,8 @@
         "launcher::keys::tests::a_character_typed_into_the_focused_field_is_the_fields",
         "launcher::keys::tests::a_character_typed_while_the_field_has_let_go_goes_into_it",
         "launcher::keys::tests::a_composition_and_a_lone_modifier_always_pass",
+        "launcher::keys::tests::a_flashrail_hotkey_pressed_in_the_launcher_runs_it",
         "launcher::keys::tests::a_key_belongs_to_the_ime_while_marked_or_when_its_own_retrieval_ended_the_composition",
-        "launcher::keys::tests::a_sill_hotkey_pressed_in_the_launcher_runs_it",
         "launcher::keys::tests::captured_german_keystrokes_read_as_v048_read_them",
         "launcher::keys::tests::captured_keystrokes_read_as_v048_read_them",
         "launcher::keys::tests::chords_are_spelled_as_the_navigation_map_spells_them",
@@ -4451,7 +4451,7 @@
         "leavings::tests::each_one_is_described_in_words_somebody_would_use",
         "leavings::tests::everything_is_either_asked_about_or_not",
         "leavings::tests::nothing_names_one_particular_machine",
-        "leavings::tests::the_entry_that_starts_sill_is_always_removed",
+        "leavings::tests::the_entry_that_starts_flashrail_is_always_removed",
         "leavings::tests::the_folder_with_their_work_in_it_is_asked_about",
         "leavings::tests::the_scheduled_tasks_go_without_asking",
         "log::tests::a_crash_file_that_got_long_starts_again",
@@ -4493,7 +4493,7 @@
         "notes::tests::the_subtitle_is_the_rest_of_it",
         "notes::tests::the_word_is_the_gate",
         "notes::tests::what_follows_the_word_looks_inside_the_note",
-        "object::tests::a_kind_sill_has_never_heard_of_is_not_a_kind",
+        "object::tests::a_kind_flashrail_has_never_heard_of_is_not_a_kind",
         "object::tests::a_reminder_before_and_after_it_fires_are_different_kinds",
         "object::tests::a_window_is_identified_by_its_handle_and_not_its_title",
         "object::tests::a_window_with_no_title_falls_back_to_its_application",
@@ -4572,7 +4572,7 @@
         "preferences_transfer::tests::general_resets_the_summon_key_it_shows",
         "preferences_transfer::tests::no_credential_reaches_an_export",
         "preferences_transfer::tests::no_reset_turns_private_mode_off",
-        "preferences_transfer::tests::power_toys_is_not_mistaken_for_a_sill_file",
+        "preferences_transfer::tests::power_toys_is_not_mistaken_for_a_flashrail_file",
         "preferences_transfer::tests::power_toys_leaves_alone_what_it_says_nothing_about",
         "preferences_transfer::tests::provider_keys_are_matched_by_id",
         "preferences_transfer::tests::the_fixture_differs_from_the_defaults_in_every_section",
@@ -4593,15 +4593,15 @@
         "privacy::tests::nothing_else_about_the_settings_changes",
         "privacy::tests::permission_to_photograph_the_screen_is_refused_while_it_is_on",
         "privacy::tests::private_mode_switches_off_recording_and_listening",
-        "processes::quitting_everything::quit_all_leaves_the_shell_the_kernel_and_sill_alone",
+        "processes::quitting_everything::quit_all_leaves_the_shell_the_kernel_and_flashrail_alone",
         "processes::tests::a_name_is_the_last_segment_however_the_path_is_written",
         "processes::tests::a_path_that_names_nothing_is_nothing_rather_than_an_empty_row",
         "processes::tests::a_process_that_has_already_exited_is_not_an_error_worth_dressing_up",
         "processes::tests::a_reused_id_is_reported_as_reused_whatever_took_it_over",
         "processes::tests::an_id_that_has_been_handed_to_something_else_is_refused",
         "processes::tests::an_ordinary_program_is_endable_and_so_is_explorer",
+        "processes::tests::flashrail_will_not_end_itself_or_anything_it_started",
         "processes::tests::nothing_windows_needs_is_offered_up",
-        "processes::tests::sill_will_not_end_itself_or_anything_it_started",
         "processes::tests::the_kernel_is_not_a_program",
         "profiles::tests::a_captured_half_becomes_the_slot_that_means_the_same_thing",
         "profiles::tests::a_converted_arrangement_is_exact_on_a_display_it_was_never_captured_on",
@@ -4646,8 +4646,8 @@
         "quicklinks::transfer::allowances::an_export_leaves_the_allowance_behind",
         "quicklinks::transfer::allowances::an_imported_link_arrives_without_its_allowance",
         "quicklinks::transfer::tags::tags_go_out_and_come_back",
+        "quicklinks::transfer::tests::a_file_flashrail_wrote_reads_back",
         "quicklinks::transfer::tests::a_file_from_another_tool_reads",
-        "quicklinks::transfer::tests::a_file_sill_wrote_reads_back",
         "quicklinks::transfer::tests::a_keyword_already_taken_is_dropped_rather_than_allowed_to_collide",
         "quicklinks::transfer::tests::a_link_replacing_itself_keeps_its_own_history",
         "quicklinks::transfer::tests::a_link_that_is_already_here_word_for_word_is_left_alone",
@@ -4672,7 +4672,7 @@
         "reach::tests::addresses::the_named_applications_open_and_others_do_not",
         "reach::tests::addresses::the_ordinary_ones_open",
         "reach::tests::arriving::the_address::a_control_character_survives_no_encoding",
-        "reach::tests::arriving::the_address::a_field_sill_does_not_carry_is_refused_rather_than_ignored",
+        "reach::tests::arriving::the_address::a_field_flashrail_does_not_carry_is_refused_rather_than_ignored",
         "reach::tests::arriving::the_address::a_link_with_nothing_to_act_on_says_so",
         "reach::tests::arriving::the_address::a_percent_escape_that_is_not_one_is_refused",
         "reach::tests::arriving::the_address::a_target_that_runs_code_is_refused",
@@ -4755,6 +4755,14 @@
         "scripts::tests::planning_a_run::administrator_rights::being_on_the_list_is_not_a_reason_to_elevate",
         "scripts::tests::scanning_a_folder_finds_the_commands_and_nothing_else",
         "scripts::tests::the_comment_style_does_not_matter",
+        "scripts::tests::what_flashrail_adds::a_header_can_name_all_three",
+        "scripts::tests::what_flashrail_adds::a_header_that_names_none_of_them_asks_for_nothing",
+        "scripts::tests::what_flashrail_adds::only_the_word_true_asks_for_administrator_rights",
+        "scripts::tests::what_flashrail_adds::the_other_marker_does_not_grant_it",
+        "scripts::tests::what_flashrail_adds::the_variables::a_line_with_no_equals_sets_nothing",
+        "scripts::tests::what_flashrail_adds::the_variables::a_name_nothing_could_read_back_is_refused",
+        "scripts::tests::what_flashrail_adds::the_variables::a_value_is_whatever_follows_the_first_equals",
+        "scripts::tests::what_flashrail_adds::the_variables::the_first_line_for_a_name_wins",
         "scripts::tests::what_is_not_a_command::a_file_with_no_interpreter_is_not_a_command",
         "scripts::tests::what_is_not_a_command::a_header_with_no_mode_is_not_a_command",
         "scripts::tests::what_is_not_a_command::a_header_with_no_title_is_not_a_command",
@@ -4763,14 +4771,6 @@
         "scripts::tests::what_it_asks_for::a_script_declaring_none_asks_nothing",
         "scripts::tests::what_it_asks_for::one_without_a_placeholder_is_still_named",
         "scripts::tests::what_it_asks_for::the_placeholder_is_the_prompt",
-        "scripts::tests::what_sill_adds::a_header_can_name_all_three",
-        "scripts::tests::what_sill_adds::a_header_that_names_none_of_them_asks_for_nothing",
-        "scripts::tests::what_sill_adds::only_the_word_true_asks_for_administrator_rights",
-        "scripts::tests::what_sill_adds::the_other_marker_does_not_grant_it",
-        "scripts::tests::what_sill_adds::the_variables::a_line_with_no_equals_sets_nothing",
-        "scripts::tests::what_sill_adds::the_variables::a_name_nothing_could_read_back_is_refused",
-        "scripts::tests::what_sill_adds::the_variables::a_value_is_whatever_follows_the_first_equals",
-        "scripts::tests::what_sill_adds::the_variables::the_first_line_for_a_name_wins",
         "secrets::tests::a_corrupt_or_foreign_blob_fails_rather_than_returning_rubbish",
         "secrets::tests::a_corrupt_or_foreign_value_fails_rather_than_returning_rubbish",
         "secrets::tests::a_picture_that_was_never_sealed_is_not_mistaken_for_one",
@@ -4783,7 +4783,7 @@
         "selection::tests::a_locked_clipboard_at_take_is_waited_out_rather_than_read_as_empty",
         "selection::tests::a_synthetic_copy_counts_as_ours_so_the_previous_text_still_comes_back",
         "selection::tests::each_write_moves_the_mark",
-        "selection::tests::giving_back_restores_the_previous_text_after_sills_own_write",
+        "selection::tests::giving_back_restores_the_previous_text_after_flashrails_own_write",
         "selection::tests::no_text_before_means_nothing_is_written_back_and_nothing_is_emptied",
         "selection::tests::nothing_written_means_nothing_is_restored",
         "session::tests::a_reading_is_a_change_only_when_it_differs_from_the_last",
@@ -4926,9 +4926,9 @@
         "snippets::store::tests::through_the_clipboard_or_the_keyboard::long_plain_text_is_pasted",
         "snippets::store::tests::through_the_clipboard_or_the_keyboard::short_plain_text_is_typed",
         "snippets::store::tests::turning_off_whole_word_lets_it_fire_anywhere",
+        "snippets::transfer::tests::a_file_flashrail_wrote_reads_back",
         "snippets::transfer::tests::a_file_from_another_tool_reads",
         "snippets::transfer::tests::a_file_from_elsewhere_arrives_plain_rather_than_refused",
-        "snippets::transfer::tests::a_file_sill_wrote_reads_back",
         "snippets::transfer::tests::a_keyword_another_snippet_already_uses_is_dropped_and_counted",
         "snippets::transfer::tests::a_keyword_is_taken_regardless_of_how_it_was_capitalised",
         "snippets::transfer::tests::a_snippet_keeps_its_own_keyword_when_it_is_replacing_itself",
@@ -4975,7 +4975,7 @@
         "store::capability::tests::a_bundle_requiring_a_builtin_bare_is_seen",
         "store::capability::tests::a_capability_from_an_older_build_grants_nothing_rather_than_failing",
         "store::capability::tests::a_capability_says_where_it_was_seen_and_names_only_a_few",
-        "store::capability::tests::a_capability_says_whether_sill_is_even_in_the_way",
+        "store::capability::tests::a_capability_says_whether_flashrail_is_even_in_the_way",
         "store::capability::tests::a_token_inside_a_longer_word_is_not_a_use_of_it",
         "store::capability::tests::accepting_the_clipboard_does_not_also_accept_typing",
         "store::capability::tests::agreeing_to_a_dialog_does_not_agree_to_the_window_going_away",
@@ -4999,7 +4999,7 @@
         "store::catalog::gallery::the_screenshots_are_read_in_order_and_only_from_the_web",
         "store::catalog::tests::a_catalog_round_trips_through_its_file_shape",
         "store::catalog::tests::a_clock_that_went_backwards_reads_as_stale_rather_than_fresh_for_hours",
-        "store::catalog::tests::a_file_from_an_older_sill_is_stale_however_new_it_is",
+        "store::catalog::tests::a_file_from_an_older_flashrail_is_stale_however_new_it_is",
         "store::catalog::tests::a_listing_missing_every_optional_field_still_parses",
         "store::catalog::tests::a_listing_reduces_to_what_browsing_and_installing_need",
         "store::catalog::tests::a_listing_that_could_not_be_installed_is_not_offered",
@@ -5093,7 +5093,7 @@
         "store::updates::tests::a_published_revision_that_differs_is_something_newer",
         "store::updates::tests::a_version_that_gained_one_names_only_the_one",
         "store::updates::tests::a_version_that_reaches_nothing_new_asks_for_nothing",
-        "store::updates::tests::an_answer_from_an_older_sill_is_stale_however_new_it_is",
+        "store::updates::tests::an_answer_from_an_older_flashrail_is_stale_however_new_it_is",
         "store::updates::tests::an_answer_inside_the_window_is_fresh_and_outside_it_is_not",
         "store::updates::tests::an_extension_no_author_can_be_found_for_is_not_asked_about",
         "store::updates::tests::an_origin_from_before_capabilities_treats_everything_as_new",
@@ -5223,6 +5223,9 @@
         "suite::registry::empty_query_is_ordered_by_frecency",
         "suite::registry::emptying_the_bin_is_not_found_by_a_word_about_something_else",
         "suite::registry::entries_are_categorised_by_where_they_resolve",
+        "suite::registry::flashrail_settings_is_reachable_by_typing",
+        "suite::registry::flashrails_own_settings_are_findable::a_setting_is_found_by_its_own_name",
+        "suite::registry::flashrails_own_settings_are_findable::the_new_screenshot_settings_are_among_them",
         "suite::registry::frecency_breaks_ties_but_does_not_override_a_clear_match",
         "suite::registry::hiding_by_id_never_matches_a_title_that_merely_contains_it",
         "suite::registry::hiding_one_entry_hides_exactly_that_one",
@@ -5246,9 +5249,6 @@
         "suite::registry::searching_borrows_its_corpus_from_more_than_one_source",
         "suite::registry::searching_for_the_same_thing_twice_moves_it_rather_than_repeating_it",
         "suite::registry::short_queries_are_not_forgiven_anything",
-        "suite::registry::sill_settings_is_reachable_by_typing",
-        "suite::registry::sills_own_settings_are_findable::a_setting_is_found_by_its_own_name",
-        "suite::registry::sills_own_settings_are_findable::the_new_screenshot_settings_are_among_them",
         "suite::registry::skipping_a_letter_is_a_match_and_skipping_fifty_is_not",
         "suite::registry::text_recognition_is_findable::a_phrase_with_a_word_that_lands_nowhere_does_not_match",
         "suite::registry::text_recognition_is_findable::the_words_somebody_would_actually_type_find_it",
@@ -5321,7 +5321,7 @@
         "summon::tests::a_window_with_no_process_is_not",
         "summon::tests::an_elevated_window_is_named_ahead_of_a_full_screen_one",
         "summon::tests::another_application_is",
-        "summon::tests::sills_own_windows_are_not_somewhere_to_return_to",
+        "summon::tests::flashrails_own_windows_are_not_somewhere_to_return_to",
         "sums::tests::a_word_after_it_narrows",
         "sums::tests::an_empty_sum_is_not_remembered",
         "sums::tests::at_most_twelve_are_shown",
@@ -5554,7 +5554,7 @@
         "zones::tests::the_word_is_the_gate"
       ]
     },
-    "sill-core/test/actions": {
+    "flashrail-core/test/actions": {
       "ignored": [],
       "run": [
         "a_conflict_somebody_creates_is_reported",
@@ -5572,7 +5572,7 @@
         "a_result_that_only_exists_on_screen_offers_nothing_that_outlives_it",
         "a_store_listing_has_a_panel_and_nothing_in_it_installs",
         "a_store_listing_is_never_offered_a_way_to_run_itself",
-        "a_system_switch_is_not_run_by_the_action_that_runs_sill_itself",
+        "a_system_switch_is_not_run_by_the_action_that_runs_flashrail_itself",
         "a_terminal_opens_in_the_folder_and_not_inside_the_file",
         "a_transform_is_never_offered_on_something_that_is_not_text",
         "action_ids_are_unique",
@@ -5614,7 +5614,7 @@
         "no_default_key_is_one_the_launcher_already_uses_to_move",
         "no_kind_has_two_actions_claiming_enter",
         "no_two_actions_on_one_list_want_the_same_key",
-        "nothing_an_extension_contributes_wears_sills_namespace",
+        "nothing_an_extension_contributes_wears_flashrails_namespace",
         "nothing_an_mcp_server_contributes_wears_another_namespace",
         "nothing_but_a_running_process_can_be_ended",
         "nothing_but_a_store_listing_can_be_removed_from_the_store",
@@ -5647,7 +5647,7 @@
         "what_happened_is_reported_by_name_and_not_by_path"
       ]
     },
-    "sill-core/test/budgets": {
+    "flashrail-core/test/budgets": {
       "ignored": [
         "measured"
       ],
@@ -5661,7 +5661,7 @@
         "the_store::typing_in_the_store_stays_within_one_keystroke"
       ]
     },
-    "sill-core/test/com": {
+    "flashrail-core/test/com": {
       "ignored": [
         "warm_call_times"
       ],
@@ -5675,13 +5675,13 @@
         "winrt_is_never_reached_from_the_ui_thread"
       ]
     },
-    "sill-core/test/compare_ranking": {
+    "flashrail-core/test/compare_ranking": {
       "ignored": [
         "rank_the_real_index"
       ],
       "run": []
     },
-    "sill-core/test/core": {
+    "flashrail-core/test/core": {
       "ignored": [
         "helper::child_inside_the_session_job"
       ],
@@ -5739,7 +5739,7 @@
         "calls::ai::tools::read_clipboard",
         "calls::ai::tools::read_screen",
         "calls::ai::tools::run_action",
-        "calls::ai::tools::search_sill",
+        "calls::ai::tools::search_flashrail",
         "calls::ai::tools::system_state",
         "calls::ai::tools::what_can_be_done",
         "calls::apply_window_size",
@@ -6083,7 +6083,7 @@
         "calls::startup::summon_answer_and_first_settings",
         "calls::startup::summon_answer_refused",
         "calls::state::remember_destination",
-        "calls::status::a_crash_is_a_trouble_until_its_notice_is_seen_or_sill_quits",
+        "calls::status::a_crash_is_a_trouble_until_its_notice_is_seen_or_flashrail_quits",
         "calls::status::a_refusal_on_the_ui_thread_is_a_trouble_until_the_next_start",
         "calls::status::refresh",
         "calls::status::report",
@@ -6175,11 +6175,11 @@
         "shell_map::settings_open_at_their_section",
         "shell_map::the_ai_window_opens_on_its_route",
         "shell_map::the_capture_key_puts_the_overlay_up_over_a_held_launcher",
-        "shell_map::the_capture_picker_leaves_out_sills_own_windows",
+        "shell_map::the_capture_picker_leaves_out_flashrails_own_windows",
         "shell_map::the_dictation_panel_opens_on_its_route",
         "shell_map::the_editor_is_put_away_when_finished_or_cancelled",
         "shell_map::the_end_of_a_capture_refocuses_the_launcher",
-        "shell_map::the_hello_prompt_stands_in_front_of_sills_own_window",
+        "shell_map::the_hello_prompt_stands_in_front_of_flashrails_own_window",
         "shell_map::the_overlay_is_put_away_and_the_launcher_refocused",
         "shell_map::the_row_count_resizes_the_launcher",
         "shell_map::the_summon_key_toggles_with_its_press_time",
@@ -6195,7 +6195,7 @@
         "threads::runtime_workers_are_named_counted_and_stopped"
       ]
     },
-    "sill-core/test/expander": {
+    "flashrail-core/test/expander": {
       "ignored": [],
       "run": [
         "arming_twice_does_not_start_two_hooks",
@@ -6211,7 +6211,7 @@
         "the_hook_reports_installation_and_keystrokes_separately"
       ]
     },
-    "sill-core/test/exthost": {
+    "flashrail-core/test/exthost": {
       "ignored": [],
       "run": [
         "a_command_carries_the_preferences_its_manifest_declared",
@@ -6241,7 +6241,7 @@
         "unknown_api_methods_are_reported_not_defaulted"
       ]
     },
-    "sill-core/test/files": {
+    "flashrail-core/test/files": {
       "ignored": [],
       "run": [
         "a_directory_is_marked_as_one",
@@ -6252,7 +6252,7 @@
         "scoping_wraps_the_folder_clause_so_it_applies_to_the_whole_query"
       ]
     },
-    "sill-core/test/icons": {
+    "flashrail-core/test/icons": {
       "ignored": [],
       "run": [
         "a_missing_file_yields_no_icon_rather_than_failing",
@@ -6263,7 +6263,7 @@
         "results_are_cached"
       ]
     },
-    "sill-core/test/machine_index": {
+    "flashrail-core/test/machine_index": {
       "ignored": [],
       "run": [
         "app_paths_entries_do_not_duplicate_shortcuts",
@@ -6274,7 +6274,7 @@
         "the_start_menu_scan_finds_something"
       ]
     },
-    "sill-core/test/mcp_bridge": {
+    "flashrail-core/test/mcp_bridge": {
       "ignored": [],
       "run": [
         "a_bridge_told_nothing_refuses_rather_than_guessing",
@@ -6283,7 +6283,7 @@
         "nothing_but_the_protocol_is_written_to_stdout"
       ]
     },
-    "sill-core/test/mcp_client": {
+    "flashrail-core/test/mcp_client": {
       "ignored": [],
       "run": [
         "a_real_server_is_asked_what_it_can_do",
@@ -6293,14 +6293,14 @@
         "the_server_does_not_outlive_the_call"
       ]
     },
-    "sill-core/test/platform": {
+    "flashrail-core/test/platform": {
       "ignored": [],
       "run": [
         "a_press_before_the_brain_reads_is_kept_and_so_is_one_after",
         "the_tray_forwards_a_click_on_its_release_and_nothing_else"
       ]
     },
-    "sill-core/test/probes": {
+    "flashrail-core/test/probes": {
       "ignored": [
         "probe_actions::report_actions_per_kind",
         "probe_app_volume::report_sessions",
@@ -6349,7 +6349,7 @@
         "probe_setting_icons::the_bluetooth_switch_is_not_wearing_a_warning_triangle"
       ]
     },
-    "sill-core/test/reads_the_real_files": {
+    "flashrail-core/test/reads_the_real_files": {
       "ignored": [
         "the_conversations_on_this_machine_still_read",
         "the_preferences_on_this_machine_still_read",
@@ -6359,20 +6359,20 @@
       ],
       "run": []
     },
-    "sill-core/test/real_platform": {
+    "flashrail-core/test/real_platform": {
       "ignored": [],
       "run": [
         "the_clipboard_round_trips_each_kind",
         "the_watch_hears_a_write_and_ends_on_its_unwatch"
       ]
     },
-    "sill-core/test/store_audit": {
+    "flashrail-core/test/store_audit": {
       "ignored": [
         "the_most_installed_extensions_install_and_say_what_they_needed"
       ],
       "run": []
     },
-    "sill-core/test/store_install": {
+    "flashrail-core/test/store_install": {
       "ignored": [
         "a_real_extension_installs_from_the_store"
       ],
@@ -6380,7 +6380,7 @@
         "removing_an_extension_takes_its_commands_out_of_the_index"
       ]
     },
-    "sill-core/test/window_control": {
+    "flashrail-core/test/window_control": {
       "ignored": [],
       "run": [
         "a_closed_window_is_gone_and_stays_refused",
@@ -6393,7 +6393,7 @@
         "tiled_halves_leave_no_gap_between_them_on_screen"
       ]
     },
-    "sill-native/lib/sill_native": {
+    "flashrail-native/lib/flashrail_native": {
       "ignored": [],
       "run": [
         "app_claim::tests::a_second_claim_from_another_thread_is_refused_while_the_first_holds",
@@ -6460,13 +6460,13 @@
         "ui::tray_menu::tests::open_summons_and_quit_quits"
       ]
     },
-    "sill-native/test/fonts": {
+    "flashrail-native/test/fonts": {
       "ignored": [],
       "run": [
         "satoshi_loads_from_the_embedded_bytes_at_exact_weights"
       ]
     },
-    "sill-native/test/real_window": {
+    "flashrail-native/test/real_window": {
       "ignored": [],
       "run": [
         "crash::a_panic_in_a_case_leaves_a_backtrace_and_a_dump",
@@ -6514,7 +6514,7 @@
         "uia::the_launcher_is_read_and_heard_through_ui_automation"
       ]
     },
-    "sill-native/test/views": {
+    "flashrail-native/test/views": {
       "ignored": [],
       "run": [
         "announce::each_new_thing_the_window_says_is_announced_once",
@@ -6534,8 +6534,8 @@
         "footer::behind_another_window_the_sweep_stands_still",
         "footer::open_keeps_its_place_with_or_without_actions",
         "footer::the_actions_trigger_stays_lit_while_its_panel_is_open",
+        "footer::the_flashrail_menu_takes_its_keys_and_runs_its_entry",
         "footer::the_footers_middle_cell_is_drawn_empty_at_the_windows_centre",
-        "footer::the_sill_menu_takes_its_keys_and_runs_its_entry",
         "footer::the_stacked_updates_row_holds_its_line_and_bar_inside_it",
         "footer::the_update_pill_gives_way_to_the_status_line_and_its_press_failing_says_why",
         "footer::the_updates_row_applies_once_shows_its_batch_and_sends_a_parked_one_to_the_store",
@@ -6588,7 +6588,7 @@
         "panel::the_popovers_appear_over_150_ms_and_go_over_100",
         "panel::with_less_motion_a_popover_comes_and_goes_at_once",
         "pointer::a_clicked_row_wheeled_away_is_brought_back_at_the_next_list_change",
-        "pointer::a_press_dragged_off_the_sill_menu_runs_nothing",
+        "pointer::a_press_dragged_off_the_flashrail_menu_runs_nothing",
         "preview::only_the_file_the_selection_rests_on_is_read",
         "preview::the_strip_lays_over_the_list_and_moves_no_row",
         "route::a_summon_names_what_is_not_drawn_and_launches_the_rest",
@@ -6602,7 +6602,7 @@
         "tab::tab_finishes_a_path_typed"
       ]
     },
-    "sill-native/test/vsync_park": {
+    "flashrail-native/test/vsync_park": {
       "ignored": [],
       "run": [
         "a_device_removed_while_parked_is_recovered",
@@ -6629,7 +6629,7 @@
         "the_thread_parks_unless_a_drawable_window_wants_a_frame"
       ]
     },
-    "sill-supervisor/lib/sill_supervisor": {
+    "flashrail-supervisor/lib/flashrail_supervisor": {
       "ignored": [],
       "run": [
         "claim::tests::a_payload_is_v048s_format_and_parses_back",
@@ -6672,7 +6672,7 @@
         "tests::thresholds_take_overrides_only_in_development"
       ]
     },
-    "sill-supervisor/test/lifecycle": {
+    "flashrail-supervisor/test/lifecycle": {
       "ignored": [],
       "run": [
         "a_closing_supervisor_answers_two_then_the_peer_takes_over",
@@ -6727,7 +6727,7 @@
         "mcp_beside_a_supervisor_forwards_nothing",
         "mcp_through_the_supervisor_echoes_and_returns_the_childs_code",
         "nothing_is_written_after_the_release",
-        "quit_forwards_and_waits_for_sill_to_go",
+        "quit_forwards_and_waits_for_flashrail_to_go",
         "quit_with_nothing_running_exits_zero_and_starts_nothing",
         "the_first_launch_is_the_start_forward_then_a_peer_lands",
         "the_mcp_child_dies_with_the_supervisor",
@@ -6786,122 +6786,122 @@
       "reason": "tests the frozen Tauri app's content security policy in tauri.conf.json; the app stays at v0.4.8 and is not built"
     },
     {
-      "binary": "sill-core/test/core",
+      "binary": "flashrail-core/test/core",
       "name": "helper::a_person_launch_is_in_no_job_of_sills",
       "reason": "it asserted nothing a launch could break; the same check now runs inside a session job"
     },
     {
-      "binary": "sill-core/lib/sill_core",
+      "binary": "flashrail-core/lib/flashrail_core",
       "name": "dismissal::a_hold_outranks_the_setting_until_it_is_released",
       "reason": "DismissOnBlur moved to summon with keyed holds (its cases are summon::dismissal and the core binary dismissal cases); the per-window renderer timer in sleep.rs went with the webview it suspended, its release half covered by calls::sleep::sleep_soon"
     },
     {
-      "binary": "sill-core/lib/sill_core",
+      "binary": "flashrail-core/lib/flashrail_core",
       "name": "dismissal::releasing_does_not_switch_the_setting_on",
       "reason": "DismissOnBlur moved to summon with keyed holds (its cases are summon::dismissal and the core binary dismissal cases); the per-window renderer timer in sleep.rs went with the webview it suspended, its release half covered by calls::sleep::sleep_soon"
     },
     {
-      "binary": "sill-core/lib/sill_core",
+      "binary": "flashrail-core/lib/flashrail_core",
       "name": "sleep::arming::only_the_newest_timer_for_a_window_acts",
       "reason": "DismissOnBlur moved to summon with keyed holds (its cases are summon::dismissal and the core binary dismissal cases); the per-window renderer timer in sleep.rs went with the webview it suspended, its release half covered by calls::sleep::sleep_soon"
     },
     {
-      "binary": "sill-core/lib/sill_core",
+      "binary": "flashrail-core/lib/flashrail_core",
       "name": "sleep::arming::windows_are_armed_independently",
       "reason": "DismissOnBlur moved to summon with keyed holds (its cases are summon::dismissal and the core binary dismissal cases); the per-window renderer timer in sleep.rs went with the webview it suspended, its release half covered by calls::sleep::sleep_soon"
     },
     {
-      "binary": "sill-core/lib/sill_core",
+      "binary": "flashrail-core/lib/flashrail_core",
       "name": "sleep::tests::one_window_waking_leaves_another_windows_sleep_armed",
       "reason": "DismissOnBlur moved to summon with keyed holds (its cases are summon::dismissal and the core binary dismissal cases); the per-window renderer timer in sleep.rs went with the webview it suspended, its release half covered by calls::sleep::sleep_soon"
     },
     {
-      "binary": "sill-core/lib/sill_core",
+      "binary": "flashrail-core/lib/flashrail_core",
       "name": "sleep::tests::the_dictation_panel_is_never_left_unpainted",
       "reason": "DismissOnBlur moved to summon with keyed holds (its cases are summon::dismissal and the core binary dismissal cases); the per-window renderer timer in sleep.rs went with the webview it suspended, its release half covered by calls::sleep::sleep_soon"
     },
     {
-      "binary": "sill-core/lib/sill_core",
+      "binary": "flashrail-core/lib/flashrail_core",
       "name": "sleep::tests::waking_disarms_a_pending_sleep",
       "reason": "DismissOnBlur moved to summon with keyed holds (its cases are summon::dismissal and the core binary dismissal cases); the per-window renderer timer in sleep.rs went with the webview it suspended, its release half covered by calls::sleep::sleep_soon"
     },
     {
-      "binary": "sill-core/lib/sill_core",
+      "binary": "flashrail-core/lib/flashrail_core",
       "name": "tests::the_dismissal_setting_is_read_after_it_changes",
       "reason": "DismissOnBlur moved to summon with keyed holds (its cases are summon::dismissal and the core binary dismissal cases); the per-window renderer timer in sleep.rs went with the webview it suspended, its release half covered by calls::sleep::sleep_soon"
     },
     {
-      "binary": "sill-core/lib/sill_core",
+      "binary": "flashrail-core/lib/flashrail_core",
       "name": "update::tests::a_failed_download_leaves_the_update_on_offer",
       "reason": "the download and install left with the updater plugin; installing returns with the native installer"
     },
     {
-      "binary": "sill-core/lib/sill_core",
+      "binary": "flashrail-core/lib/flashrail_core",
       "name": "lazy_windows::tests::a_deferred_window_is_not_also_declared",
       "reason": "WebView2 only; the module left with Tauri"
     },
     {
-      "binary": "sill-core/lib/sill_core",
+      "binary": "flashrail-core/lib/flashrail_core",
       "name": "lazy_windows::tests::the_tray_menu_stays_declared",
       "reason": "WebView2 only; the module left with Tauri"
     },
     {
-      "binary": "sill-core/lib/sill_core",
+      "binary": "flashrail-core/lib/flashrail_core",
       "name": "opener::tests::a_path_names_its_program_as_it_is",
       "reason": "the opener hands a named program to the shell, which resolves its name; program_path went with the CreateProcess start"
     },
     {
-      "binary": "sill-native/lib/sill_native",
+      "binary": "flashrail-native/lib/flashrail_native",
       "name": "link::tests::a_handle_that_is_not_a_pipe_is_refused",
       "reason": "replaced by a_handle_that_is_not_a_pipe_or_not_a_job_is_refused, which holds each check to a handle of its own"
     },
     {
-      "binary": "sill-core/lib/sill_core",
+      "binary": "flashrail-core/lib/flashrail_core",
       "name": "launcher::keys::tests::a_key_belongs_to_the_ime_while_marked_or_when_its_press_ended_the_composition",
       "reason": "the IME key test is named for the message-loop step it now reads, not the clock"
     },
     {
-      "binary": "sill-core/lib/sill_core",
+      "binary": "flashrail-core/lib/flashrail_core",
       "name": "launcher::footer::tests::a_successful_search_clears_only_a_searchs_failure",
       "reason": "renamed for what they check: the narrow case, the icon release case, and the failed-search footer case"
     },
     {
-      "binary": "sill-native/test/views",
+      "binary": "flashrail-native/test/views",
       "name": "list::a_forgotten_file_icon_leaves_gpuis_image_cache",
       "reason": "renamed for what they check: the narrow case, the icon release case, and the failed-search footer case"
     },
     {
-      "binary": "sill-native/test/views",
+      "binary": "flashrail-native/test/views",
       "name": "narrow::a_launcher_narrower_than_its_own_width_keeps_everything_inside_it",
       "reason": "renamed for what they check: the narrow case, the icon release case, and the failed-search footer case"
     },
     {
-      "binary": "sill-native/lib/sill_native",
+      "binary": "flashrail-native/lib/flashrail_native",
       "name": "ui::theme::tests::the_footers_words_sit_a_step_under_the_headings_on_both_themes",
       "reason": "the footer words case is named for the heading ink they now share"
     },
     {
-      "binary": "sill-native/lib/sill_native",
+      "binary": "flashrail-native/lib/flashrail_native",
       "name": "ui::theme_parity::the_glaze_is_v048s_on_both_themes",
       "reason": "renamed: the theme parity cases cover all seven themes now"
     },
     {
-      "binary": "sill-native/lib/sill_native",
+      "binary": "flashrail-native/lib/flashrail_native",
       "name": "ui::theme_parity::the_launchers_colours_are_v048s_tokens_on_both_themes",
       "reason": "renamed: the theme parity cases cover all seven themes now"
     },
     {
-      "binary": "sill-core/lib/sill_core",
+      "binary": "flashrail-core/lib/flashrail_core",
       "name": "launcher::motion::tests::a_reversal_starts_where_the_popover_was_drawn",
       "reason": "replaced by the Svelte-run reversal case"
     },
     {
-      "binary": "sill-native/test/views",
+      "binary": "flashrail-native/test/views",
       "name": "chip::the_unset_chip_asks_for_a_setup_and_a_press_opens_the_ai_settings",
       "reason": "renamed: a press on the unset chip names the AI settings and calls nothing"
     },
     {
-      "binary": "sill-core/lib/sill_core",
+      "binary": "flashrail-core/lib/flashrail_core",
       "name": "launcher::motion::tests::a_reversal_runs_from_where_the_popover_was_drawn_as_svelte_ran_it",
       "reason": "renamed: v0.4.8 restarted a turned popover, so the case no longer claims its parity"
     }

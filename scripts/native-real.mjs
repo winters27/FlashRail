@@ -1,8 +1,8 @@
 /**
- * Runs the real-window suite (`crates/sill-native/tests/real_window`) for real.
+ * Runs the real-window suite (`crates/flashrail-native/tests/real_window`) for real.
  *
  * `cargo test` runs that target too, where it prints a skip line and passes, so it is compiled by
- * every `verify`. This sets `SILL_REAL_WINDOW=1` for it and fails if the suite still
+ * every `verify`. This sets `FLASHRAIL_REAL_WINDOW=1` for it and fails if the suite still
  * skipped, so a variable that never reached it cannot pass as a run, and if it ran no cases,
  * which proves nothing. Needs a desktop session: never on CI.
  *
@@ -51,7 +51,7 @@ try {
     encoding: "utf8",
     maxBuffer: 1 << 28,
     stdio: ["ignore", "pipe", "inherit"],
-    env: { ...process.env, SILL_REAL_WINDOW: "1" },
+    env: { ...process.env, FLASHRAIL_REAL_WINDOW: "1" },
   });
 } finally {
   restoredAfter = restoreLayouts("after the suite");
@@ -63,7 +63,7 @@ if (r.status !== 0) {
 }
 const ran = /real_window: (\d+) cases passed/.exec(r.stdout ?? "");
 if (/real_window: skipped/.test(r.stdout) || !ran) {
-  console.error("native-real: the suite did not run its cases (SILL_REAL_WINDOW did not reach it)");
+  console.error("native-real: the suite did not run its cases (FLASHRAIL_REAL_WINDOW did not reach it)");
   process.exit(1);
 }
 if (Number(ran[1]) === 0) {

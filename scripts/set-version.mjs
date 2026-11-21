@@ -1,5 +1,5 @@
 /**
- * Sets Sill's version everywhere it is written down.
+ * Sets Flashrail's version everywhere it is written down.
  *
  * `package.json` is the source and the rest are copies that a check refuses
  * to let drift, so bumping by hand is a six file edit that somebody gets

@@ -1,12 +1,12 @@
 # The same `npm run verify` a person runs before committing, run again where
-# forgetting is not an option. Windows because Sill is a Windows program and
+# forgetting is not an option. Windows because Flashrail is a Windows program and
 # most of what the suite checks is Win32.
 name: verify
 
 # On every push again. This ran on tags only for about an hour, because the
 # repo was private and a windows-latest runner bills at twice the Linux rate:
 # 87 runs over four days came to roughly 2,384 billed minutes against a
-# 2,000-minute allowance. Sill is public as of 2026-09-04, Actions are free on
+# 2,000-minute allowance. Flashrail is public as of 2026-09-04, Actions are free on
 # public repos, and the reason to hold back went with it.
 #
 # Branches, not tags. A release tag points at a commit that was pushed to main
@@ -118,16 +118,16 @@ jobs:
 
       # bash because gate:views is a shell script; it is git-bash on this image.
       #
-      # SILL_BUILT_INDEX, so the two tests above fail rather than skip if the
+      # FLASHRAIL_BUILT_INDEX, so the two tests above fail rather than skip if the
       # step before this one ever stops producing an index. A skip nobody sees
       # is how they came to prove nothing in the first place.
       - run: npm run verify
         shell: bash
         env:
-          SILL_BUILT_INDEX: required
+          FLASHRAIL_BUILT_INDEX: required
           # A build without the interface fonts stops instead of drawing with the system font
-          # (crates/sill-native/build.rs), so the font tests never skip here.
-          SILL_FONT: required
+          # (crates/flashrail-native/build.rs), so the font tests never skip here.
+          FLASHRAIL_FONT: required
 
       - name: Free space after the build
         if: always()

@@ -90,7 +90,7 @@ if (process.argv.includes("--compile")) {
     console.error(`FAIL GPUI's build.rs names ${points.length / 2} modules, ${points.length} entry points; this check was written for 16`);
     failed++;
   }
-  const out = mkdtempSync(join(tmpdir(), "sill-fxc-"));
+  const out = mkdtempSync(join(tmpdir(), "flashrail-fxc-"));
   try {
     for (const p of points) {
       if (!new RegExp(`\\b${p.entry}\\s*\\(`).test(source)) {

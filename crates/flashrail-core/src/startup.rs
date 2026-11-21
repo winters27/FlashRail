@@ -1,0 +1,370 @@
+//! Everything [`Core::start`](crate::core::Core::start) does, in order, and the seam for the parts of it that reach the machine.
+//!
+//! The start runs on the presenter's UI thread, once the launcher window
+//! exists. It starts work and does none: each duty queues a job on the UI
+//! thread, starts a registered thread, or spawns onto the core's runtime, and
+//! the reads of the disk go to one task on the blocking pool, in an order that
+//! matters there. So the summon key is offered to Windows before anything is
+//! read, and the first frame waits for none of it.
+//!
+//! The duties that reach the machine itself, rather than the data folder and
+//! the platform, go through [`Startup`]: the keyboard hook snippets, taps and
+//! the hyper key answer through, dictation's hook, the watch on the folders
+//! applications install into, the scan of what is installed, the walk of the
+//! folders file search indexes, and the command line the process was started
+//! with. The app hands the core a [`RealStartup`]; the cases hand it a
+//! [`FakeStartup`], which records what it was asked and does none of it.
+
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+use crate::core::Core;
+use crate::dictation::models::DictationSettings;
+use crate::preferences::Preferences;
+
+/// The parts of the start that reach the machine itself.
+pub trait Startup: Send + Sync {
+    /// The start reached the duty `name`, before running it.
+    fn reached(&self, name: &'static str);
+    /// Installs the keyboard hook snippets, double taps and the hyper key answer through.
+    fn arm_keyboard_hook(&self, core: &'static Core);
+    /// Gives dictation its settings and arms or removes its hook as they say.
+    fn apply_dictation(&self, core: &'static Core, settings: &DictationSettings, paused: bool);
+    /// Watches the folders applications install shortcuts into, and reindexes when one changes.
+    fn watch_installs(&self, core: &'static Core, roots: Vec<PathBuf>);
+    /// Reads last run's index and ranking, then scans what is installed.
+    fn load_index(&self, core: &'static Core);
+    /// Reads last run's file index of `roots`, walks them again and watches them.
+    ///
+    /// Called on the blocking pool.
+    fn index_files(&self, core: &'static Core, roots: Vec<PathBuf>);
+    /// The command line this process was started with.
+    fn args(&self) -> Vec<String>;
+}
+
+/// The start as the app runs it: every duty does what it says.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RealStartup;
+
+impl Startup for RealStartup {
+    fn reached(&self, name: &'static str) {
+        crate::detail!("start: {name}");
+    }
+
+    fn arm_keyboard_hook(&self, core: &'static Core) {
+        crate::snippets::expander::arm(core);
+    }
+
+    fn apply_dictation(&self, core: &'static Core, settings: &DictationSettings, paused: bool) {
+        crate::apply_dictation(core, settings, paused);
+    }
+
+    fn watch_installs(&self, core: &'static Core, roots: Vec<PathBuf>) {
+        let watcher = crate::apps_watch::AppWatcher::start(
+            core,
+            roots,
+            crate::apps_watch::Pace::USUAL,
+            move || crate::reload_index(core),
+        );
+        if let Some(watcher) = watcher {
+            // Held for the life of the core: dropping it ends the watch.
+            if core.installs.set(watcher).is_err() {
+                crate::say!("the install watch was started twice; the second is let go");
+            }
+        }
+    }
+
+    fn load_index(&self, core: &'static Core) {
+        crate::load_registry(core);
+    }
+
+    fn index_files(&self, core: &'static Core, roots: Vec<PathBuf>) {
+        // In this order: `warm` puts last run's index up and `rebuild`
+        // replaces it, and the other way round would show the stale one after
+        // the fresh one had already arrived.
+        core.catalog.warm(&roots);
+        core.catalog.rebuild(&core.threads, roots.clone());
+        core.watching
+            .re_root(&core.threads, core.catalog.clone(), roots);
+    }
+
+    fn args(&self) -> Vec<String> {
+        std::env::args().collect()
+    }
+}
+
+/// One thing [`FakeStartup`] was asked.
+#[derive(Clone, Debug, PartialEq)]
+pub enum StartupCall {
+    Reached(&'static str),
+    ArmKeyboardHook,
+    ApplyDictation { enabled: bool, paused: bool },
+    WatchInstalls(Vec<PathBuf>),
+    LoadIndex,
+    IndexFiles(Vec<PathBuf>),
+    Args,
+}
+
+/// A [`Startup`] that records what it was asked, does nothing, and hands back the command line it was given.
+#[derive(Default)]
+pub struct FakeStartup {
+    calls: Mutex<Vec<StartupCall>>,
+    args: Vec<String>,
+}
+
+impl FakeStartup {
+    /// Started with no command line beyond the program.
+    pub fn new() -> FakeStartup {
+        FakeStartup::with_args(vec!["flashrail.exe".to_string()])
+    }
+
+    /// Started with `args`, the program first.
+    pub fn with_args(args: Vec<String>) -> FakeStartup {
+        FakeStartup {
+            calls: Mutex::new(Vec::new()),
+            args,
+        }
+    }
+
+    /// Every call so far, in order.
+    pub fn calls(&self) -> Vec<StartupCall> {
+        self.calls.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    /// The duties the start reached, in order.
+    pub fn reached(&self) -> Vec<&'static str> {
+        self.calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                StartupCall::Reached(name) => Some(name),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn record(&self, call: StartupCall) {
+        self.calls
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(call);
+    }
+}
+
+impl Startup for FakeStartup {
+    fn reached(&self, name: &'static str) {
+        self.record(StartupCall::Reached(name));
+    }
+
+    fn arm_keyboard_hook(&self, _core: &'static Core) {
+        self.record(StartupCall::ArmKeyboardHook);
+    }
+
+    fn apply_dictation(&self, _core: &'static Core, settings: &DictationSettings, paused: bool) {
+        self.record(StartupCall::ApplyDictation {
+            enabled: settings.enabled,
+            paused,
+        });
+    }
+
+    fn watch_installs(&self, _core: &'static Core, roots: Vec<PathBuf>) {
+        self.record(StartupCall::WatchInstalls(roots));
+    }
+
+    fn load_index(&self, _core: &'static Core) {
+        self.record(StartupCall::LoadIndex);
+    }
+
+    fn index_files(&self, _core: &'static Core, roots: Vec<PathBuf>) {
+        self.record(StartupCall::IndexFiles(roots));
+    }
+
+    fn args(&self) -> Vec<String> {
+        self.record(StartupCall::Args);
+        self.args.clone()
+    }
+}
+
+/// One duty of the start: its name, and what it does with the preferences it started with.
+type Duty = (&'static str, fn(&'static Core, &Preferences));
+
+/// The start, in order. The summon key is first: everything after it can wait
+/// for a person to press it, and nothing before it reads the disk.
+pub const DUTIES: &[Duty] = &[
+    ("hotkeys", hotkeys),
+    ("look", look),
+    ("tray", tray),
+    ("extension events", extension_events),
+    ("summon answer", summon_answer),
+    ("keyboard hook", keyboard_hook),
+    ("clipboard", clipboard),
+    ("dictation", dictation),
+    ("private mode", private_mode),
+    ("index", index),
+    ("reads", reads),
+    ("link", link),
+];
+
+/// Runs every duty, in order, with the preferences as they are now.
+pub(crate) fn run(core: &'static Core) {
+    let prefs = core.preferences_to_start_with();
+    for (name, duty) in DUTIES {
+        core.startup.reached(name);
+        duty(core, &prefs);
+    }
+}
+
+/// Reads the platform's events and registers every key the preferences name.
+fn hotkeys(core: &'static Core, prefs: &Preferences) {
+    crate::hotkey_host::start(core, prefs);
+}
+
+/// The windows' backdrop, tint and theme, and the launcher's size.
+fn look(core: &'static Core, prefs: &Preferences) {
+    crate::apply_backdrops(core, &prefs.appearance);
+    crate::apply_window_size(core, &prefs.appearance);
+}
+
+/// The notification area icon, when the preferences want it.
+fn tray(core: &'static Core, prefs: &Preferences) {
+    crate::tray::start(core, prefs.general.show_in_tray);
+}
+
+/// What extensions ask the window for, published on the bus.
+fn extension_events(core: &'static Core, _prefs: &Preferences) {
+    crate::host::forward_events(core);
+}
+
+/// Once Windows has answered for the summon key: a refusal is said, and a first run is welcomed.
+///
+/// A job queued behind the registration, so it runs once the answer is in.
+fn summon_answer(core: &'static Core, prefs: &Preferences) {
+    let summon = prefs.hotkey.summon.trim().to_string();
+    core.shell.run_on_main(Box::new(move || {
+        crate::report_summon_trouble(core, &summon);
+        if core.first_run.owed() {
+            crate::summon::show_welcome(core);
+        }
+    }));
+}
+
+/// The keyboard hook, when snippets, a double tap, the hyper key or a hook hotkey wants it.
+///
+/// Asked of the expander, which `Core::build` set from the preferences, since
+/// only it knows whether any of the four does.
+fn keyboard_hook(core: &'static Core, _prefs: &Preferences) {
+    if core.expander.wanted() {
+        core.startup.arm_keyboard_hook(core);
+    }
+}
+
+/// The clipboard history's prune and count cap, then its watcher, on a thread of their own.
+fn clipboard(core: &'static Core, _prefs: &Preferences) {
+    crate::clipboard::monitor::start(core);
+}
+
+/// Dictation's hook, armed or removed as the preferences say.
+fn dictation(core: &'static Core, prefs: &Preferences) {
+    core.startup.apply_dictation(
+        core,
+        &crate::privacy::dictation_settings(prefs),
+        prefs.privacy.paused,
+    );
+}
+
+/// The standing sign that private mode is on, put up at start as well as when it is switched on.
+fn private_mode(core: &'static Core, prefs: &Preferences) {
+    crate::privacy::report(core, prefs.privacy.paused);
+}
+
+/// Last run's index and ranking, then the scan of what is installed.
+fn index(core: &'static Core, _prefs: &Preferences) {
+    core.startup.load_index(core);
+}
+
+/// Everything else the start reads or writes, in one task on the blocking pool, in this order.
+///
+/// The first run's settings file; the login entry, reconciled with the
+/// preference; the watch on the folders applications install into; last run's
+/// file index, the walk that replaces it and its watch; last run's icons; the
+/// snippets, the quicklinks and the scripts.
+fn reads(core: &'static Core, prefs: &Preferences) {
+    let prefs = prefs.clone();
+    core.threads.handle().spawn_blocking(move || {
+        first_settings(&core.first_run, &prefs, &core.prefs.path);
+        crate::apply_autostart(
+            core,
+            prefs.general.open_at_login,
+            crate::autostart::Asked::AtStart,
+        );
+        core.startup.watch_installs(core, install_roots(&prefs));
+        let roots = prefs.files.indexed_roots();
+        if !roots.is_empty() {
+            core.startup.index_files(core, roots);
+        }
+        core.icons.warm();
+        crate::reload_snippets(core);
+        crate::reload_quicklinks(core);
+        crate::reload_scripts(core);
+        crate::say!("the start's reads are done");
+    });
+}
+
+/// The command line this process was started with, when it asks for something.
+///
+/// Clicking a `flashrail://` link while Flashrail is not running starts it, so the
+/// address arrives here rather than as a forward from a second launch.
+fn link(core: &'static Core, _prefs: &Preferences) {
+    let args = core.startup.args();
+    crate::outside::arrived(core, &args);
+}
+
+/// The settings file, written once, on a first run that found none.
+///
+/// Its absence is what says this is a first run, so writing it is what stops
+/// the welcome being every run. Only when there was not one: `FLASHRAIL_FIRST_RUN`
+/// shows the welcome again on a machine that already has settings, and that
+/// must not put them through a save.
+pub(crate) fn first_settings(first: &crate::FirstRun, prefs: &Preferences, path: &std::path::Path) {
+    if !first.owed() || !first.unwritten() {
+        return;
+    }
+    if let Err(err) = prefs.save(path) {
+        crate::say!("could not write the first settings file: {err}");
+    }
+}
+
+/// The folders an installed application shows up in: the shortcut roots the
+/// scan reads, and every folder the person named, watched on the same terms.
+pub(crate) fn install_roots(prefs: &Preferences) -> Vec<PathBuf> {
+    let mut roots = crate::apps::shortcut_roots();
+    roots.extend(
+        prefs
+            .sources
+            .folders
+            .iter()
+            .map(|one| PathBuf::from(crate::icons::expand_env(one))),
+    );
+    roots
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A forced welcome on a machine that has settings writes nothing; a real first run writes them.
+    #[test]
+    fn the_first_settings_are_written_only_where_there_were_none() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let path = dir.path().join("preferences.json");
+        let prefs = Preferences::default();
+
+        first_settings(&crate::FirstRun::for_test(true, false), &prefs, &path);
+        assert!(!path.exists(), "a forced welcome wrote over the settings");
+
+        first_settings(&crate::FirstRun::for_test(false, false), &prefs, &path);
+        assert!(!path.exists(), "a later run wrote settings");
+
+        first_settings(&crate::FirstRun::for_test(true, true), &prefs, &path);
+        assert!(path.exists(), "a first run left no settings file");
+    }
+}

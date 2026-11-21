@@ -31,7 +31,7 @@ const child = spawn(process.execPath, [resolve(root, "dist/host.js")], {
  *
  * The host's stderr is where an extension's own `console.log` comes out, so
  * this is the only place a test can see it. Rust reads the same stream and
- * writes it into Sill's log.
+ * writes it into Flashrail's log.
  */
 let said = "";
 
@@ -371,7 +371,7 @@ try {
 
   // ---- asking, from inside require ----
   //
-  // The same fixture a third and fourth time, launched the way Sill launches
+  // The same fixture a third and fourth time, launched the way Flashrail launches
   // it: with nothing granted and `asks` set. Instead of dying at `require`
   // the worker puts the question up, and this test plays the Rust side that
   // answers it. Both answers are checked, because a gate that asks and then
@@ -503,7 +503,7 @@ try {
 
   for (const door of ["Module._load", "createRequire", "getBuiltinModule"]) {
     assert(
-      new RegExp(`${door.replace(".", "\\.")}: sill:`).test(sneakyCrash.params.reason),
+      new RegExp(`${door.replace(".", "\\.")}: flashrail:`).test(sneakyCrash.params.reason),
       `${door} was refused by the gate rather than failing for some other reason`,
     );
   }
@@ -608,22 +608,22 @@ try {
 
   for (const way of ways) {
     assert(
-      new RegExp(`${way}: sill:`).test(dug),
-      `${way} was refused by Sill rather than failing for some other reason`,
+      new RegExp(`${way}: flashrail:`).test(dug),
+      `${way} was refused by Flashrail rather than failing for some other reason`,
     );
   }
 
   assert(
-    /kill: sill: this extension is not allowed to start other programs/.test(dug),
+    /kill: flashrail: this extension is not allowed to start other programs/.test(dug),
     "signalling somebody else's process names the permission it would need",
   );
 
   assert(
-    /v8: sill: "node:v8" is one of Node's own modules and Sill does not hand it/.test(dug),
+    /v8: flashrail: "node:v8" is one of Node's own modules and Flashrail does not hand it/.test(dug),
     "a built-in nobody listed is refused as not offered rather than as unpaid for",
   );
   assert(
-    /dlopen: sill: this extension tried to load a native addon/.test(dug),
+    /dlopen: flashrail: this extension tried to load a native addon/.test(dug),
     "and a native addon is refused with a reason rather than a permission",
   );
 

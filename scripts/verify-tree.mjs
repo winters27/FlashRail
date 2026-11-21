@@ -39,7 +39,7 @@ const assert = (cond, msg) => {
  * registered rather than written at the end because the interesting exits are
  * the ones that never reach the end.
  */
-const scratch = mkdtempSync(join(tmpdir(), "sill-tree-"));
+const scratch = mkdtempSync(join(tmpdir(), "flashrail-tree-"));
 const out = join(scratch, "tree.mjs");
 
 let tidied = false;

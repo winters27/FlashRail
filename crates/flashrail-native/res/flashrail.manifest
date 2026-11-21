@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!--
+  Flashrail's application manifest, embedded in flashrail-native's executable and in every test
+  executable of the crate by build.rs (through res/flashrail.rc), so a test runs the same
+  program the shipped exe is.
+
+  It is src-tauri/sill.manifest with three additions GPUI needs, taken from the manifest
+  the registry gpui-pre embeds (resources/windows/gpui.manifest.xml), which the vendored
+  copy no longer embeds (hunk H1): two manifests in one exe fail the link with LNK1123.
+  Left out of GPUI's file on purpose: SegmentHeap (a process-wide heap change is its own
+  decision), requestedExecutionLevel asInvoker (the default for a 64-bit exe) and its
+  own supportedOS entry (the same GUID is below).
+
+  The Common-Controls dependency stays verbatim: without it anything reaching
+  TaskDialogIndirect binds to the version 5 comctl32 in System32 and the exe fails to
+  start with STATUS_ENTRYPOINT_NOT_FOUND before any code runs.
+-->
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <dependency>
+    <dependentAssembly>
+      <assemblyIdentity
+        type="win32"
+        name="Microsoft.Windows.Common-Controls"
+        version="6.0.0.0"
+        processorArchitecture="*"
+        publicKeyToken="6595b64144ccf1df"
+        language="*"
+      />
+    </dependentAssembly>
+  </dependency>
+
+  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+    <application>
+      <!-- Windows 10 and 11 -->
+      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}" />
+    </application>
+  </compatibility>
+
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <!--
+        Paths longer than 260 characters. Flashrail walks whatever folders somebody indexes,
+        and a node_modules tree passes 260 characters without trying. Windows also needs
+        HKLM\SYSTEM\CurrentControlSet\Control\FileSystem\LongPathsEnabled; where that is
+        off the behaviour is what it was without this line.
+      -->
+      <longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware>
+      <!--
+        Per-monitor DPI awareness, version 2 where Windows has it and per-monitor before
+        that. GPUI lays out in logical pixels and scales by the window's own DPI; without
+        these Windows would stretch a bitmap of the window on a scaled screen.
+      -->
+      <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true/pm</dpiAware>
+      <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2</dpiAwareness>
+    </windowsSettings>
+  </application>
+</assembly>

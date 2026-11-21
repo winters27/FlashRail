@@ -20,7 +20,7 @@ const fetchFruit = withCache(async () => ["Apple", "Pear"]);
  * for as long as `subscribe` was an ordinary method that read
  * `this.namespace` of undefined and killed the command before its first
  * render. It cost a top-downloaded extension, and the error came out of React
- * with nothing in the stack naming Sill.
+ * with nothing in the stack naming Flashrail.
  *
  * Detached into a variable on purpose. Calling `cache.subscribe(...)` here
  * would pass whatever the fix was meant to prove.

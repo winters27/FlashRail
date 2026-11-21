@@ -1,6 +1,6 @@
 # The extension host
 
-This is the Node process that runs Raycast-compatible extensions for Sill.
+This is the Node process that runs Raycast-compatible extensions for Flashrail.
 Rust starts it, talks to it over stdio, and the window draws whatever it says
 to draw. Nothing in here knows about Tauri, and nothing in Rust knows about
 React.

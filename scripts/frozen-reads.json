@@ -219,25 +219,25 @@
   ],
   "crateReads": [
     {
-      "file": "crates/sill-core/src/dictation/providers.rs",
+      "file": "crates/flashrail-core/src/dictation/providers.rs",
       "path": "src-tauri/tauri.conf.json",
       "ends": "when the frozen front end goes",
       "reason": "a test holds HOMEPAGE to bundle.homepage while tauri.conf.json exists"
     },
     {
-      "file": "crates/sill-core/tests/core/paths.rs",
+      "file": "crates/flashrail-core/tests/core/paths.rs",
       "path": "src-tauri/tauri.conf.json",
       "ends": "when the frozen front end goes",
       "reason": "two tests hold the identifier and the shipped resources to the frozen app's while tauri.conf.json exists"
     },
     {
-      "file": "crates/sill-core/tests/core/calls/update.rs",
+      "file": "crates/flashrail-core/tests/core/calls/update.rs",
       "path": "src-tauri/tauri.conf.json",
       "ends": "when the frozen front end goes; the constants are then held to a golden",
       "reason": "a test holds the updater's endpoints, public key and product name to v0.4.8's while tauri.conf.json exists"
     },
     {
-      "file": "crates/sill-native/build.rs",
+      "file": "crates/flashrail-native/build.rs",
       "path": "src/lib/theme/fonts/Satoshi-Variable.woff2",
       "ends": "when the interface fonts move out of the frozen front end",
       "reason": "the build script masks Satoshi into the native app from the file the frozen front end's font fetch writes"

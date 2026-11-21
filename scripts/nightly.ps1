@@ -54,7 +54,7 @@
   pwsh -File scripts/nightly.ps1 -Quick
 #>
 param(
-    [string]$Exe = 'target/release/sill-native.exe',
+    [string]$Exe = 'target/release/flashrail.exe',
     [string]$Out = '',
     [switch]$Quick
 )
@@ -111,22 +111,22 @@ if ($Quick) {
     ($plan | Where-Object Name -eq 'network').Args += @('-Minutes', '2', '-SettleSeconds', '10')
 }
 
-Write-Host "Sill nightly, $stamp" -ForegroundColor Cyan
+Write-Host "Flashrail nightly, $stamp" -ForegroundColor Cyan
 Write-Host "binary:  $exe"
 Write-Host "report:  $Out"
 if ($Quick) { Write-Host "QUICK: the waits are shortened, so nothing here is a reading" -ForegroundColor Yellow }
 Write-Host ''
 
-$report = @("Sill nightly $stamp", "binary $exe", "")
+$report = @("Flashrail nightly $stamp", "binary $exe", "")
 if ($Quick) { $report += 'QUICK RUN: waits shortened, these figures are not readings' }
 
 foreach ($part in $plan) {
     Write-Host "--- $($part.Name) ---" -ForegroundColor Cyan
 
     $script = Join-Path $PSScriptRoot $part.Script
-    # Sill is left running by some of these and refused by others, so each one
+    # Flashrail is left running by some of these and refused by others, so each one
     # starts from nothing running.
-    Get-Process sill -ErrorAction SilentlyContinue | Stop-Process -Force
+    Get-Process flashrail -ErrorAction SilentlyContinue | Stop-Process -Force
     Start-Sleep -Seconds 2
 
     $args = @($part.Args)
@@ -149,9 +149,9 @@ foreach ($part in $plan) {
     $parts += [pscustomobject]@{ Name = $part.Name; Code = $code }
 }
 
-Get-Process sill -ErrorAction SilentlyContinue | Stop-Process -Force
+Get-Process flashrail -ErrorAction SilentlyContinue | Stop-Process -Force
 Start-Sleep -Seconds 2
-$left = @(Get-Process sill -ErrorAction SilentlyContinue).Count
+$left = @(Get-Process flashrail -ErrorAction SilentlyContinue).Count
 if ($left -gt 0) { Write-Host "$left launcher(s) still running after the run" -ForegroundColor Red }
 
 $report | Set-Content $Out -Encoding UTF8

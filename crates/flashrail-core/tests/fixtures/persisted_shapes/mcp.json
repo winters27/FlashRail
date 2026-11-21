@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "flashrail": {
+      "type": "stdio",
+      "command": "C:\\Sill\\flashrail-mcp-bridge.exe",
+      "args": [
+        "--mcp"
+      ],
+      "env": {
+        "FLASHRAIL_MCP_PORT": "47123",
+        "FLASHRAIL_MCP_TOKEN": "token-for-the-probe"
+      }
+    }
+  }
+}

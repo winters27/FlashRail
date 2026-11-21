@@ -1,0 +1,4824 @@
+//! The launcher's view: the search row, the field the person types into, and
+//! the list of what the search found.
+//!
+//! The view holds only what drawing needs: the field, the rows of the last
+//! answer, the selection and the keys the brain's preferences give it. What a
+//! key means, what a row says and where the selection moves are the brain's
+//! (`flashrail_core::launcher`); the view asks and draws the answer.
+
+use std::ops::Range;
+use std::sync::Arc;
+
+use gpui_kit::base::input::{Input, InputEvent, InputState};
+use gpui_kit::{
+    div, img, point, prelude::*, px, AnyElement, BoxShadow, ClickEvent, Context, Entity,
+    EntityInputHandler, FocusHandle, Focusable, FontWeight, HighlightStyle, Hsla, KeystrokeEvent,
+    MouseButton, MouseDownEvent, ObjectFit, Role, ScrollEvent, SharedString, StyledText,
+    Subscription, Window,
+};
+use flashrail_core::launcher::chip;
+use flashrail_core::launcher::elsewhere;
+use flashrail_core::launcher::enter::Follow;
+use flashrail_core::launcher::footer::{self, MenuItem, MenuKey, MENU};
+use flashrail_core::launcher::history;
+use flashrail_core::launcher::keys::{self, KeyAction, KeyInput, KeyState, Outcome, Route};
+use flashrail_core::launcher::list::{self, Line};
+use flashrail_core::launcher::marks::Icon;
+use flashrail_core::launcher::panel::{self, PanelKey};
+use flashrail_core::launcher::preview;
+use flashrail_core::launcher::rows::{moved, selection_after, Row};
+use flashrail_core::navigation::Move;
+
+use crate::shell::{Command, Sender};
+use crate::ui::brain::{Brain, KeyPrefs};
+use crate::ui::glaze;
+use crate::ui::guard::{guard, polled};
+use crate::ui::icons::{Held, Icons};
+use crate::ui::motion::{Pop, Scaled};
+use flashrail_core::launcher::updates::{Press, Updating};
+
+/// The search row's height, in logical pixels.
+pub const SEARCH_HEIGHT: f32 = 60.0;
+/// The space either side of the search row's contents.
+pub const SEARCH_INSET: f32 = 16.0;
+/// The gap between the search row's lead slot and the field.
+pub const SEARCH_GAP: f32 = 12.0;
+/// The lead slot's box, and the magnifier drawn in it.
+pub const LEAD_BOX: f32 = 26.0;
+pub const LEAD_GLYPH: f32 = 20.0;
+/// The field's text size.
+pub const QUERY_SIZE: f32 = 18.0;
+/// Tracking, in ems: tightened on the query and an answer's title (`--track-tight`), opened
+/// on an alias chip (`--track-micro`).
+pub const TRACK_TIGHT: f32 = -0.01;
+pub const TRACK_MICRO: f32 = 0.02;
+/// The field's prompt while it is empty.
+pub const PLACEHOLDER: &str = "Search for apps and commands\u{2026}";
+
+/// The list's inset from the window's edges.
+pub const LIST_INSET: f32 = 4.0;
+/// A row: its height, its inset, the gap between its parts and its corners.
+pub const ROW_HEIGHT: f32 = 40.0;
+pub const ROW_INSET: f32 = 12.0;
+pub const ROW_GAP: f32 = 12.0;
+pub const ROW_RADIUS: f32 = 8.0;
+/// A row's title, its source and its kind.
+pub const TITLE_SIZE: f32 = 15.0;
+pub const TITLE_LINE: f32 = 20.0;
+pub const META_SIZE: f32 = 12.0;
+/// A second line of meta under a title (`--line-meta`): set, or GPUI gives 12 px text about
+/// 19 px of line.
+pub const META_LINE: f32 = 14.0;
+/// The tile a row's first letter is drawn on, and its corners.
+pub const TILE: f32 = 26.0;
+/// How far a row's tile sits below the row's middle, onto the title's cap middle.
+pub const TILE_DROP: f32 = 2.0;
+pub const TILE_RADIUS: f32 = 5.0;
+/// A lettered tile's letter, a mark's drawing on its tile, an emoji or glyph, and the equals
+/// sign of a calculator answer.
+pub const LETTER_SIZE: f32 = 12.0;
+pub const TILE_GLYPH: f32 = 16.0;
+pub const GLYPH_SIZE: f32 = 19.0;
+pub const EQUALS_SIZE: f32 = 16.0;
+/// A heading's room below its words.
+pub const HEADING_BELOW: f32 = 8.0;
+/// The gap between the parts of a row's title line.
+pub const TITLE_GAP: f32 = 8.0;
+/// An alias chip: its text, its inset and its corners.
+pub const CHIP_SIZE: f32 = 10.0;
+pub const CHIP_INSET_X: f32 = 4.0;
+pub const CHIP_INSET_Y: f32 = 1.0;
+/// A switch, its knob, and the knob's inset.
+pub const SWITCH_WIDTH: f32 = 26.0;
+pub const SWITCH_HEIGHT: f32 = 15.0;
+pub const KNOB: f32 = 11.0;
+pub const KNOB_INSET: f32 = 2.0;
+/// A keycap: its least width, its height, its inset, its text, and its gap from a kind label.
+pub const CAP_WIDTH: f32 = 18.0;
+pub const CAP_HEIGHT: f32 = 18.0;
+pub const CAP_INSET: f32 = 5.0;
+pub const CAP_SIZE: f32 = 11.0;
+pub const CAP_SYMBOL_SIZE: f32 = 14.0;
+/// A mark that sits on the baseline, drawn larger still and lifted onto the key's middle.
+pub const CAP_LOW_SIZE: f32 = 17.0;
+pub const CAP_LOW_LIFT: f32 = 4.0;
+pub const CAP_GAP: f32 = 8.0;
+/// The update row's dot, and its gap from the label.
+pub const DOT: f32 = 7.0;
+pub const DOT_GAP: f32 = 8.0;
+/// The update row's bar while a batch runs (8rem by 2px), and its gap under the line.
+pub const UPDATE_BAR_WIDTH: f32 = 128.0;
+pub const UPDATE_BAR_HEIGHT: f32 = 2.0;
+pub const UPDATE_BAR_GAP: f32 = 4.0;
+/// The scrollbar: its track's width, and the thumb inside it.
+pub const SCROLLBAR: f32 = 10.0;
+pub const THUMB: f32 = 6.0;
+/// What one line of a wheel's turn scrolls: a notch is three lines, a hundred pixels, as the
+/// browser scrolled.
+pub const WHEEL_LINE: f32 = 100.0 / 3.0;
+/// The footer: its height, its inset, and the gap between what it holds.
+pub const CHIN_HEIGHT: f32 = 40.0;
+pub const CHIN_INSET: f32 = 8.0;
+/// A control on the footer: its height, its corners, its inset; Flashrail's mark on the menu button.
+pub const CONTROL_HEIGHT: f32 = 30.0;
+pub const CONTROL_RADIUS: f32 = 8.0;
+pub const CONTROL_INSET: f32 = 8.0;
+/// How far the Actions box reaches past the footer's inset: to the rows' edge, where the action
+/// panel's edge is.
+pub const ACTIONS_REACH: f32 = CHIN_INSET - LIST_INSET;
+pub const MENU_MARK: f32 = 20.0;
+/// The update pill's inset and corners.
+pub const PILL_INSET: f32 = 12.0;
+pub const PILL_RADIUS: f32 = 12.0;
+/// The rule between the footer's two segments.
+pub const SPLIT_HEIGHT: f32 = 16.0;
+/// The Flashrail menu: its width, its inset from the window's edge and above the footer, its
+/// padding, its corners, an entry's height, text and glyph, a separator's margin.
+pub const MENU_WIDTH: f32 = 400.0;
+pub const MENU_EDGE: f32 = 8.0;
+pub const MENU_ABOVE: f32 = 44.0;
+pub const MENU_PADDING: f32 = 4.0;
+pub const MENU_RADIUS: f32 = 12.0;
+pub const MENU_ITEM: f32 = 32.0;
+pub const MENU_TEXT: f32 = 13.0;
+pub const MENU_GLYPH: f32 = 14.0;
+pub const MENU_GLYPH_BOX: f32 = 16.0;
+pub const MENU_CAP_GAP: f32 = 4.0;
+pub const SEPARATOR_MARGIN_Y: f32 = 4.0;
+/// The action panel's filter field, and how much of the window the panel may take.
+pub const FILTER_HEIGHT: f32 = 28.0;
+pub const PANEL_MAX_SHARE: f32 = 0.6;
+pub const SEPARATOR_MARGIN_X: f32 = 8.0;
+/// The words when the list is empty: Flashrail's mark and how faint it is, the least height, the
+/// hint's line and how wide it may run.
+pub const EMPTY_MARK: f32 = 32.0;
+pub const EMPTY_MARK_OPACITY: f32 = 0.25;
+pub const EMPTY_MIN_HEIGHT: f32 = 132.0;
+pub const EMPTY_PADDING_X: f32 = 16.0;
+pub const EMPTY_HINT_LINE: f32 = 19.2;
+pub const EMPTY_HINT_WIDTH: f32 = 300.0;
+
+/// Flashrail's mark, as the menu button and the empty list draw it.
+const FLASHRAIL_MARK: &[u8] = include_bytes!("../../../../static/sill.png");
+/// How far the list fades into the footer while rows run on under it: the room the list keeps
+/// below a row brought into view, so the selected row is never faded.
+pub const FADE: f32 = list::EDGE_GAP + list::INSET;
+/// The fade's last pixels, drawn in full.
+pub const FADE_HELD: f32 = 3.0;
+
+/// How much of the light theme's ink the mark carries: `--text-2`'s 62 %, the footer's words'
+/// level, flat across the S and its frame.
+pub const LIGHT_MARK_STRENGTH: f32 = 0.62;
+
+/// Flashrail's mark on the light theme: `marks::flat_mark` of [`FLASHRAIL_MARK`] in black at
+/// [`LIGHT_MARK_STRENGTH`], inked once and kept here, not on the UI thread at each view and
+/// theme change (68 ms in a debug build). A views case holds it to that inking.
+pub const FLASHRAIL_MARK_LIGHT: &[u8] = include_bytes!("flashrail-light.png");
+
+/// Flashrail's mark for the theme: as made on a dark one, a flat silhouette in the light theme's own
+/// ink on the light (shaded by its metal's lightness, the S's lower bowl went nearly clear).
+fn mark_for(light: bool) -> Arc<gpui_kit::Image> {
+    let bytes = if light { FLASHRAIL_MARK_LIGHT } else { FLASHRAIL_MARK };
+    Arc::new(gpui_kit::Image::from_bytes(
+        gpui_kit::ImageFormat::Png,
+        bytes.to_vec(),
+    ))
+}
+/// The words when nothing was found.
+pub const EMPTY_HEADLINE_SIZE: f32 = 13.0;
+/// The room between a failed search's warning glyph and its headline.
+pub const EMPTY_GLYPH_GAP: f32 = 6.0;
+pub const EMPTY_GAP: f32 = 8.0;
+pub const EMPTY_PADDING_Y: f32 = 24.0;
+
+/// The window's corner radius, matching the one DWM rounds the window to.
+pub const WINDOW_RADIUS: f32 = 8.0;
+
+/// The face a file preview's text is set in (`--font-mono`'s first choice, which Windows 11
+/// carries), and a preview picture's corners (`--radius-sm`).
+pub const MONO: &str = "Cascadia Mono";
+
+/// The line a font's row is shown in, at `--text-body` on `--line-body`, set apart from the
+/// title by `--space-2` beyond the row's own gap.
+pub const FONT_SAMPLE: &str = "Sphinx of black quartz, judge my vow";
+pub const FONT_SAMPLE_SIZE: f32 = 13.0;
+pub const FONT_SAMPLE_LINE: f32 = 17.0;
+pub const FONT_SAMPLE_GAP: f32 = 8.0;
+/// How far below the row's middle the sample's box sits: a 17 px line centred on a 40 px row
+/// puts its baseline about 3 px above the title's.
+pub const FONT_SAMPLE_DROP: f32 = 3.0;
+pub const PREVIEW_PICTURE_RADIUS: f32 = 5.0;
+
+/// A picture the file preview strip drew is let go from GPUI's image cache and every window's
+/// texture atlas.
+fn let_go(shown: Shown, window: &mut Window, cx: &mut Context<LauncherView>) {
+    if let Some(image) = shown.picture().cloned() {
+        if let Some(render) = image.clone().get_render_image(window, cx) {
+            cx.drop_image(render, Some(window));
+        }
+        image.remove_asset(cx);
+    }
+}
+
+/// The colours the launcher draws in, from the theme.
+#[derive(Clone, Copy, Debug)]
+pub struct RowColours {
+    /// Whether these are the light theme's.
+    pub light: bool,
+    /// A row under the pointer.
+    pub hover: Hsla,
+    /// The selected row's lit top edge.
+    pub catch: Hsla,
+    /// A tile's lit and shaded edges.
+    pub bevel_lit: Hsla,
+    pub bevel_shade: Hsla,
+    /// The accent itself: an on switch, the update row's dot.
+    pub accent: Hsla,
+    /// An alias chip's text, and its fill (also a switch's track and a keycap's ground).
+    pub accent_bright: Hsla,
+    pub chip: Hsla,
+    /// An on switch's knob.
+    pub knob_on: Hsla,
+    /// The scrollbar's thumb.
+    pub thumb: Hsla,
+    /// The footer's recessed band, and the rule between its segments.
+    pub chin: Hsla,
+    pub hairline_strong: Hsla,
+    /// The Flashrail menu's fill under its light, its edge and the shadow it casts.
+    pub menu_fill: Hsla,
+    pub menu_edge: Hsla,
+    pub menu_drop: Hsla,
+    /// The glass a control, a tooltip and a popover are cut from.
+    pub glaze: crate::ui::glaze::Glaze,
+    /// An entry that ends something, while selected.
+    pub danger: Hsla,
+    /// A keycap's lit top, its shaded foot and the shadow it casts; its face is
+    /// `paint::keycap`'s gradient.
+    pub keycap_lit: Hsla,
+    pub keycap_shade: Hsla,
+    pub keycap_drop: Hsla,
+    /// A keycap's shadow on a raised surface (the chip, a popover), where the light theme's
+    /// lighter face needs a firmer edge.
+    pub keycap_drop_raised: Hsla,
+    /// The window's surface, laid over the backdrop.
+    pub fill: Hsla,
+    /// What the list fades into above the footer: the surface under the footer's band.
+    pub fade: Hsla,
+    /// The text typed, and a row's title.
+    pub text: Hsla,
+    /// The magnifier.
+    pub lead: Hsla,
+    /// The line under the search row.
+    pub hairline: Hsla,
+    /// The selected row's fill.
+    pub selected: Hsla,
+    /// The letters of a title the query matched.
+    pub matched: Hsla,
+    /// A row's source and kind, and the hint when nothing was found.
+    pub meta: Hsla,
+    /// The footer's words, a step under `meta`.
+    pub footer: Hsla,
+    /// The update pill: its words, its face and its face under the pointer, its rim, the
+    /// light along its top and the shade along its foot.
+    pub info: Hsla,
+    pub info_fill: Hsla,
+    pub info_fill_strong: Hsla,
+    pub info_rim: Hsla,
+    pub info_top: Hsla,
+    pub info_foot: Hsla,
+    /// A lettered tile, and its letter.
+    pub tile: Hsla,
+    pub tile_text: Hsla,
+    /// `--text-2` as v0.4.8 drew it on both themes: the AI chip's words at rest.
+    pub text_2: Hsla,
+}
+
+/// The launcher's view now, as the app holds it: replaced when a destroyed window is made again.
+struct Current(Option<gpui_kit::WeakEntity<LauncherView>>);
+
+impl gpui_kit::Global for Current {}
+
+/// Records `view` as the launcher's view.
+pub fn set_current(view: &Entity<LauncherView>, cx: &mut gpui_kit::App) {
+    cx.set_global(Current(Some(view.downgrade())));
+}
+
+/// The launcher's view, while its window exists.
+pub fn current(cx: &gpui_kit::App) -> Option<Entity<LauncherView>> {
+    cx.try_global::<Current>()?.0.as_ref()?.upgrade()
+}
+
+/// The launcher's view.
+pub struct LauncherView {
+    field: Entity<InputState>,
+    colours: RowColours,
+    brain: Arc<dyn Brain>,
+    send: Sender,
+    /// The rows on screen, and the query they answer.
+    rows: Vec<Row>,
+    showing: String,
+    selected: usize,
+    /// Bumped by every search; an answer for an older one is dropped.
+    searched: u64,
+    /// The search still running, if any.
+    answering: Option<u64>,
+    /// An Enter pressed while that search ran, opened once it answers.
+    open_when_shown: Option<u64>,
+    /// Selection moves pressed while the search for a new query ran, made on its rows once it
+    /// answers: a new query's rows start at the top, which would undo a move made on the old.
+    moves_when_shown: Vec<Move>,
+    /// Where what the window says is announced to a screen reader, and what it last said.
+    announce: Option<Box<dyn FnMut(&str)>>,
+    announced: Option<String>,
+    /// Summoned and not put away since.
+    up: bool,
+    keys: KeyPrefs,
+    /// How a keystroke is read: through Windows' keyboard state in the app, from GPUI's own
+    /// fields on its test platform.
+    read_key: fn(&KeystrokeEvent) -> KeyInput,
+    /// Whether the field held an IME's marked text when it last changed, and the message
+    /// loop's step and the tick when a composition last ended: the key whose message ended it
+    /// can reach this handler after the commit, and is still the IME's.
+    marked: bool,
+    composition_ended: Option<keys::Ended>,
+    message_loop: MessageLoop,
+    /// Where each reading of the composition is written, for the real IME's case.
+    ime_trace: Option<Box<dyn FnMut(&str)>>,
+    /// The rows as the list draws them, under their headings.
+    lines: Vec<Line>,
+    /// How far the list is scrolled, and how tall it was last drawn.
+    scroll_top: f32,
+    viewport: f32,
+    /// The pointer chose the selection, so it is not scrolled into view.
+    pointer_selected: bool,
+    icons: Icons,
+    /// The status line's words: what the last thing done came to, or why it did not.
+    status: String,
+    /// Why the search for the query showing failed: drawn in place of the list, which holds
+    /// no row then, until a search answers.
+    search_failed: Option<String>,
+    /// A view Enter reached that the launcher does not draw natively yet, named: drawn in place
+    /// of the list until the next key, press, query, summon or hide, the rows kept under it.
+    not_drawn: Option<String>,
+    /// The Flashrail menu, while it is open: its selected entry.
+    menu: Option<usize>,
+    /// The first scan of what is installed is still running.
+    building: bool,
+    /// Flashrail's mark, and the menu entries' drawings.
+    mark: Arc<gpui_kit::Image>,
+    menu_drawings: Vec<&'static str>,
+    /// What can be done to the selected row, and which row it was asked for.
+    actions: Vec<panel::Entry>,
+    asked: String,
+    /// The action panel, while it is open, and the field its filter is typed in.
+    panel: Option<Panel>,
+    panel_field: Entity<InputState>,
+    /// The last action's undo, and the field's text it was offered with.
+    undo: Option<(u64, String)>,
+    /// The queries searched before, most recent first, and where Up has walked to in them.
+    past: Vec<String>,
+    walked: history::Walked,
+    /// The row standing in for files that cannot be searched, asked again at every summon.
+    gap: Option<Row>,
+    /// The update pill, drawn where the status line is while it says nothing.
+    update: Option<footer::UpdatePill>,
+    /// Whether the update pill is drawn at all.
+    pill_drawn: bool,
+    /// Windows asks for less motion: the popovers appear and go at once.
+    reduce_motion: bool,
+    /// The Flashrail menu's and the action panel's transitions.
+    menu_pop: Pop<usize>,
+    panel_pop: Pop<Panel>,
+    /// How far shown each was in the last frame drawn.
+    menu_last: Option<f32>,
+    panel_last: Option<f32>,
+    /// The extension-updates row's batch: running, its line and bar, or what it left; and
+    /// when it began running, for the bar's sweep.
+    updating: Updating,
+    updating_since: Option<std::time::Instant>,
+    /// The tooltip: what the pointer rests on, and whether it has rested there long enough;
+    /// each rest's number, so a rest the pointer left before its time shows nothing; where each
+    /// element with a tooltip is drawn, filled as this frame paints; and what the last frame
+    /// painted of them.
+    hint: Option<Hint>,
+    hint_rests: u64,
+    hint_at: std::rc::Rc<std::cell::RefCell<Vec<(HintOn, gpui_kit::Bounds<gpui_kit::Pixels>)>>>,
+    hint_drawn: Vec<(HintOn, gpui_kit::Bounds<gpui_kit::Pixels>)>,
+    /// Who would answer a question, as the brain last said: no chip until it answers, nor
+    /// after an answer that failed; and whether the pointer is over the chip.
+    asker: Option<chip::Asker>,
+    chip_lit: bool,
+    /// The look the window is drawn in, and the face its words take.
+    look: flashrail_core::presenter::Look,
+    face: crate::ui::theme::Typeface,
+    /// The theme's chroma wash as last drawn, and the theme, strength and size it was drawn
+    /// for.
+    wash: Option<(WashFor, Option<Arc<gpui_kit::Image>>)>,
+    /// The 120 ms state changes; the row the pointer last moved over and the footer control
+    /// under it; whether the pointer is over the list, whatever the last input was, and the row
+    /// under it as this frame draws it; and each row's fill as drawn.
+    tweens: crate::ui::motion::Tweens,
+    pointer_row: Option<usize>,
+    pointer_on: Option<&'static str>,
+    pointer_in_list: bool,
+    /// Whether the pointer has moved in the window since it was summoned, and whether this
+    /// frame takes it as over the window: moved since, and not gone off the window. On Windows
+    /// GPUI sends no exit event as the pointer leaves the window and keeps the last point
+    /// inside as where it is, and a summon finds the point of the last press before the hide.
+    pointer_moved: bool,
+    pointer_here: bool,
+    under_pointer: Option<usize>,
+    fills: std::collections::HashMap<usize, Hsla>,
+    /// Each Flashrail menu entry's fill as drawn, in order, while the menu is drawn.
+    menu_fills: Vec<Hsla>,
+    /// The letters lit in each action panel entry's title, in order, while it is drawn.
+    panel_lit: Vec<Option<std::ops::Range<usize>>>,
+    /// The text whose path completion is still being worked out, if any.
+    completing: Option<String>,
+    /// Each footer control's fill as last drawn, by its id.
+    footer_fills: std::collections::HashMap<&'static str, Hsla>,
+    /// The face and features a few runs of words were painted in last: the field's, an
+    /// answer's title, an alias chip's, keyed by name.
+    styles: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<&'static str, Painted>>>,
+    /// The file preview strip: the selected file, the wait for it to settle and what it shows;
+    /// what the strip last drew, kept while it goes; and how far shown it was drawn.
+    strip: preview::Strip<Shown>,
+    strip_last: Option<Option<Shown>>,
+    strip_shown: Option<f32>,
+    /// The scrollbar: the thumb taken (where down the window the pointer took it, and the
+    /// scroll then), and the track held (each press's number, and where down the track).
+    thumb_drag: Option<(f32, f32)>,
+    track_held: Option<(u64, f32)>,
+    track_presses: u64,
+    /// The window is not in front: the updates bar's sweep is drawn still.
+    sweep_still: bool,
+    _subscriptions: Vec<Subscription>,
+}
+
+/// What the file preview strip draws: a text's lines, or a picture made once for GPUI.
+#[derive(Clone, Debug)]
+pub enum Shown {
+    Text(Arc<Vec<SharedString>>),
+    Picture(Arc<gpui_kit::Image>),
+}
+
+impl PartialEq for Shown {
+    fn eq(&self, other: &Shown) -> bool {
+        match (self, other) {
+            (Shown::Text(a), Shown::Text(b)) => Arc::ptr_eq(a, b),
+            (Shown::Picture(a), Shown::Picture(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+}
+
+impl Shown {
+    fn of(seen: preview::Seen) -> Shown {
+        use preview::Format;
+        match seen {
+            preview::Seen::Text(lines) => Shown::Text(Arc::new(
+                lines.into_iter().map(SharedString::from).collect(),
+            )),
+            preview::Seen::Picture { format, bytes } => {
+                let format = match format {
+                    Format::Png => gpui_kit::ImageFormat::Png,
+                    Format::Jpeg => gpui_kit::ImageFormat::Jpeg,
+                    Format::Gif => gpui_kit::ImageFormat::Gif,
+                    Format::Webp => gpui_kit::ImageFormat::Webp,
+                    Format::Bmp => gpui_kit::ImageFormat::Bmp,
+                };
+                Shown::Picture(Arc::new(gpui_kit::Image::from_bytes(format, bytes)))
+            }
+        }
+    }
+
+    /// The picture, for letting go of it.
+    fn picture(&self) -> Option<&Arc<gpui_kit::Image>> {
+        match self {
+            Shown::Picture(image) => Some(image),
+            Shown::Text(_) => None,
+        }
+    }
+}
+
+/// The face a run of words was painted in: its family and its OpenType features, the letter
+/// spacing among them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Painted {
+    pub family: SharedString,
+    pub features: Vec<(String, u32)>,
+    /// What everything around it is clipped to as it is drawn.
+    pub clip: gpui_kit::Bounds<gpui_kit::Pixels>,
+}
+
+/// A point that takes no room and notes, as it is painted, the face the words around it take.
+fn style_probe(
+    name: &'static str,
+    styles: &std::rc::Rc<std::cell::RefCell<std::collections::HashMap<&'static str, Painted>>>,
+) -> gpui_kit::Canvas<()> {
+    let styles = styles.clone();
+    gpui_kit::canvas(
+        move |_, window, _| {
+            let style = window.text_style();
+            styles.borrow_mut().insert(
+                name,
+                Painted {
+                    family: style.font_family.clone(),
+                    features: style.font_features.0.as_ref().clone(),
+                    clip: window.content_mask().bounds,
+                },
+            );
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .size_0()
+}
+
+/// What a chroma wash was drawn for: the theme, its strength in thousandths, and the window's
+/// size in pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct WashFor {
+    theme: flashrail_core::preferences::Theme,
+    strength: u32,
+    width: u32,
+    height: u32,
+}
+
+/// What a tooltip describes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HintOn {
+    /// The extension-updates row's second line, once a batch has ended.
+    UpdateOutcome,
+    /// The AI chip.
+    Chip,
+}
+
+/// The AI chip: its text, its inset (top and foot, start, end), the gap between its parts and
+/// within who answers, and its mark.
+pub const ASKER_SIZE: f32 = 12.0;
+pub const ASKER_INSET_Y: f32 = 4.0;
+pub const ASKER_INSET_START: f32 = 8.0;
+pub const ASKER_INSET_END: f32 = 12.0;
+pub const ASKER_GAP: f32 = 8.0;
+pub const ASKER_WHO_GAP: f32 = 4.0;
+pub const ASKER_MARK: f32 = 14.0;
+/// A capsule's corners: GPUI keeps a radius to half the shorter side.
+pub const CAPSULE: f32 = 999.0;
+
+/// The pointer resting on an element with a tooltip.
+#[derive(Clone, Copy, Debug)]
+struct Hint {
+    on: HintOn,
+    rest: u64,
+    shown: bool,
+}
+
+/// A tooltip's corners.
+pub const HINT_RADIUS: f32 = 8.0;
+
+/// The UI thread's message loop as the IME rule reads it: its steps (two per message, one as it
+/// is handed out of the queue and one when its handling ends), the `time` of the message last
+/// handed out, and the system's tick now, the clock that `time` is on.
+pub struct MessageLoop {
+    pub step: Box<dyn Fn() -> u64>,
+    pub message_time: Box<dyn Fn() -> u32>,
+    pub tick: Box<dyn Fn() -> u32>,
+}
+
+impl MessageLoop {
+    /// GPUI's Windows loops' own count and message time. A key reaches the launcher while its
+    /// message is handled; an IME that commits from inside the retrieval of that key's message
+    /// (a hook, or a message sent to the window then) does so one step before it.
+    pub fn windows() -> MessageLoop {
+        MessageLoop {
+            step: Box::new(gpui_windows::message_steps),
+            message_time: Box::new(gpui_windows::message_time),
+            // SAFETY: a plain read of the system's tick.
+            tick: Box::new(|| unsafe { windows::Win32::System::SystemInformation::GetTickCount() }),
+        }
+    }
+}
+
+/// The open action panel: its filter and its selected shown entry.
+#[derive(Clone, Debug, Default)]
+struct Panel {
+    selected: usize,
+    filter: String,
+}
+
+impl LauncherView {
+    pub fn new(
+        colours: RowColours,
+        brain: Arc<dyn Brain>,
+        send: Sender,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let field = cx.new(|cx| InputState::new(window, cx).placeholder(PLACEHOLDER));
+        // An IME's composition is marked text, which the field reports no change for; it ends
+        // when the marked text is committed or dropped. Read at every change of the field, as
+        // whichever of its change and its redraw comes first is the one that sees the end.
+        let composed = cx.observe_in(&field, window, |view: &mut LauncherView, _, window, cx| {
+            guard("the field's composition", || {
+                view.read_composition(window, cx)
+            })
+        });
+        let changed = cx.subscribe_in(
+            &field,
+            window,
+            |view: &mut LauncherView, _, event: &InputEvent, window, cx| {
+                guard("the field's changes", || {
+                    view.read_composition(window, cx);
+                    if matches!(event, InputEvent::Change) {
+                        // An undo is offered only while the field holds what it was offered with.
+                        let query = view.query(cx);
+                        if view.undo.as_ref().is_some_and(|(_, said)| *said != query) {
+                            view.undo = None;
+                        }
+                        view.not_drawn = None;
+                        view.search(cx);
+                    }
+                })
+            },
+        );
+        // The action panel's filter, a field of its own: caret, selection and IME as the search
+        // field has them, its text read at every change.
+        let panel_field =
+            cx.new(|cx| InputState::new(window, cx).placeholder(panel::FILTER_PROMPT));
+        let filtered = cx.subscribe_in(
+            &panel_field,
+            window,
+            |view: &mut LauncherView, field, event: &InputEvent, _, cx| {
+                guard("the action panel's filter", || {
+                    if !matches!(event, InputEvent::Change) {
+                        return;
+                    }
+                    let typed = field.read(cx).value().to_string();
+                    if let Some(open) = view.panel.as_mut() {
+                        open.filter = typed;
+                        if open.selected >= panel::shown(&view.actions, &open.filter).len() {
+                            open.selected = 0;
+                        }
+                        cx.notify();
+                    }
+                })
+            },
+        );
+        let update = footer::update_pill(&brain.update_progress());
+        let reduce_motion = brain.system_settings().reduce_motion;
+        let mut view = LauncherView {
+            field,
+            colours,
+            brain,
+            send,
+            rows: Vec::new(),
+            showing: String::new(),
+            selected: 0,
+            searched: 0,
+            answering: None,
+            open_when_shown: None,
+            moves_when_shown: Vec::new(),
+            announce: None,
+            announced: None,
+            up: false,
+            keys: KeyPrefs::default(),
+            read_key: key_input,
+            marked: false,
+            composition_ended: None,
+            message_loop: MessageLoop::windows(),
+            ime_trace: None,
+            lines: Vec::new(),
+            scroll_top: 0.0,
+            viewport: 0.0,
+            pointer_selected: false,
+            icons: Icons::default(),
+            status: String::new(),
+            search_failed: None,
+            not_drawn: None,
+            menu: None,
+            building: false,
+            mark: mark_for(colours.light),
+            menu_drawings: footer::menu_drawings(),
+            actions: Vec::new(),
+            asked: String::new(),
+            panel: None,
+            panel_field,
+            undo: None,
+            past: Vec::new(),
+            walked: None,
+            gap: None,
+            update,
+            pill_drawn: false,
+            reduce_motion,
+            menu_pop: Pop::default(),
+            panel_pop: Pop::default(),
+            menu_last: None,
+            panel_last: None,
+            updating: Updating::default(),
+            updating_since: None,
+            hint: None,
+            hint_rests: 0,
+            hint_at: Default::default(),
+            hint_drawn: Vec::new(),
+            asker: None,
+            chip_lit: false,
+            look: flashrail_core::presenter::Look::of(&Default::default()),
+            face: crate::ui::theme::typeface(Default::default(), Default::default()),
+            wash: None,
+            tweens: Default::default(),
+            pointer_row: None,
+            pointer_on: None,
+            pointer_in_list: false,
+            pointer_moved: false,
+            pointer_here: false,
+            under_pointer: None,
+            fills: Default::default(),
+            menu_fills: Vec::new(),
+            panel_lit: Vec::new(),
+            completing: None,
+            footer_fills: Default::default(),
+            styles: Default::default(),
+            strip: Default::default(),
+            strip_last: None,
+            strip_shown: None,
+            thumb_drag: None,
+            track_held: None,
+            track_presses: 0,
+            sweep_still: false,
+            _subscriptions: vec![changed, composed, filtered],
+        };
+        view.read_keys(cx);
+        view.read_building(cx);
+        view.read_history(cx);
+        view.read_ai(cx);
+        view.search(cx);
+        view
+    }
+
+    /// Reads the queries searched before, and starts the walk through them again.
+    fn read_history(&mut self, cx: &mut Context<Self>) {
+        self.walked = None;
+        let answer = self.brain.history();
+        cx.spawn(async move |view, cx| {
+            polled("the search history", async move {
+                let past = answer.await;
+                let _ = view.update(cx, |view, _| view.past = past);
+            })
+            .await
+        })
+        .detach();
+    }
+
+    /// Up at the top, or Down while walking: the field shows a query searched before, and
+    /// answers whether the key was that.
+    fn recalled(&mut self, movement: Move, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let query = self.query(cx);
+        let selection = self.selection(cx);
+        let all_selected = !query.is_empty() && selection == (0..query.len());
+        let Some(recalled) = history::recall(
+            &self.past,
+            self.walked,
+            self.selected,
+            &query,
+            all_selected,
+            movement,
+        ) else {
+            return false;
+        };
+        self.walked = recalled.walked;
+        self.field.update(cx, |field, cx| {
+            field.set_value(recalled.text.clone(), window, cx);
+            if recalled.select_all {
+                field.select_all(window, cx);
+            }
+        });
+        // Setting the field's text is not an edit, so nothing else searches for it.
+        self.search(cx);
+        cx.notify();
+        true
+    }
+
+    /// The index changed: whether the first scan still runs is read again, and the field
+    /// searched again.
+    pub fn index_changed(&mut self, cx: &mut Context<Self>) {
+        self.read_building(cx);
+        self.search(cx);
+    }
+
+    /// Reads whether the first scan of what is installed is still running.
+    fn read_building(&mut self, cx: &mut Context<Self>) {
+        let answer = self.brain.building();
+        cx.spawn(async move |view, cx| {
+            polled("whether the index is building", async move {
+                let building = answer.await;
+                let _ = view.update(cx, |view, cx| {
+                    view.building = building;
+                    cx.notify();
+                });
+            })
+            .await
+        })
+        .detach();
+    }
+
+    /// Puts `text` in the field, as if it had been typed over what was there.
+    pub fn set_query(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.field.update(cx, |field, cx| {
+            field.set_value(text.to_string(), window, cx)
+        });
+        self.not_drawn = None;
+        self.search(cx);
+    }
+
+    /// What the window says (its status line, else the words drawn in place of the list) goes to
+    /// `sink` each time it changes, for a screen reader.
+    pub fn announce_with(&mut self, sink: Box<dyn FnMut(&str)>) {
+        self.announce = Some(sink);
+    }
+
+    /// Announces what the window says now, when it is not what it said last.
+    fn announce_now(&mut self, saying: Option<String>) {
+        if saying == self.announced {
+            return;
+        }
+        if let (Some(text), Some(sink)) = (&saying, self.announce.as_mut()) {
+            sink(text);
+        }
+        self.announced = saying;
+    }
+
+    /// The status line's words.
+    pub fn status(&self) -> &str {
+        &self.status
+    }
+
+    /// Why the search for the query showing failed, while that is drawn in place of the list.
+    pub fn search_failure(&self) -> Option<&str> {
+        self.search_failed.as_deref()
+    }
+
+    /// The view Enter reached that is not drawn natively yet, while its words are drawn in
+    /// place of the list.
+    pub fn not_drawn(&self) -> Option<&str> {
+        self.not_drawn.as_deref()
+    }
+
+    /// Enter reached a view the launcher does not draw natively yet: `headline` names it in
+    /// place of the list, and the status line says nothing over it.
+    fn refused(&mut self, headline: String, cx: &mut Context<Self>) {
+        flashrail_core::say!("{headline}");
+        self.status.clear();
+        self.not_drawn = Some(headline);
+        cx.notify();
+    }
+
+    /// The view's name gives way to the list again.
+    fn clear_not_drawn(&mut self, cx: &mut Context<Self>) {
+        if self.not_drawn.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// The update pill as it is drawn while the status line says nothing.
+    pub fn update_pill_shown(&self) -> Option<&footer::UpdatePill> {
+        self.update
+            .as_ref()
+            .filter(|_| self.pill_drawn && self.status.is_empty())
+    }
+
+    /// Draws the update pill, or stops: it is not drawn until Flashrail installs and updates as the
+    /// native app, as pressing it would install or restart into the web launcher; a case that
+    /// takes a picture of it asks for it.
+    pub fn draw_update_pill(&mut self, drawn: bool, cx: &mut Context<Self>) {
+        self.pill_drawn = drawn;
+        cx.notify();
+    }
+
+    /// Where an update stands changed.
+    pub fn set_update(&mut self, progress: &flashrail_core::update::Progress, cx: &mut Context<Self>) {
+        self.update = footer::update_pill(progress);
+        cx.notify();
+    }
+
+    /// Where the extension updates stand: the row's batch running, or what it left; an empty
+    /// field shows the root list again, as the count of what is behind may have moved.
+    pub fn extension_updates(
+        &mut self,
+        standing: &flashrail_core::store::updates::Standing,
+        cx: &mut Context<Self>,
+    ) {
+        self.updating.standing(standing);
+        if self.query(cx).is_empty() {
+            self.search(cx);
+        }
+        cx.notify();
+    }
+
+    /// The store's install said how far it is.
+    pub fn store_progress(
+        &mut self,
+        progress: &flashrail_core::extension_install::Progress,
+        cx: &mut Context<Self>,
+    ) {
+        self.updating.install(progress);
+        cx.notify();
+    }
+
+    /// The extension-updates row's batch.
+    pub fn updating(&self) -> &Updating {
+        &self.updating
+    }
+
+    /// Windows asked for less motion, or stopped asking.
+    pub fn set_reduce_motion(&mut self, reduce: bool) {
+        self.reduce_motion = reduce;
+    }
+
+    /// Whether the popovers move as they appear and go.
+    pub fn reduce_motion(&self) -> bool {
+        self.reduce_motion
+    }
+
+    /// How far shown the Flashrail menu and the action panel were drawn last, each `None` when
+    /// it was not drawn: open, or closed and still going.
+    pub fn popovers_drawn(&self) -> (Option<f32>, Option<f32>) {
+        (self.menu_last, self.panel_last)
+    }
+
+    /// The tooltip on screen: what it describes and what it says.
+    pub fn hint_shown(&self) -> Option<(HintOn, String)> {
+        let shown = self.hint.filter(|hint| hint.shown)?;
+        let text = self.hint_text(shown.on);
+        (!text.is_empty()).then_some((shown.on, text))
+    }
+
+    /// What the tooltip on `on` says now: read at every frame, so it changes in place.
+    fn hint_text(&self, on: HintOn) -> String {
+        match on {
+            HintOn::UpdateOutcome => self.updating.hint().to_string(),
+            HintOn::Chip => self.asker.as_ref().map(chip::tooltip).unwrap_or_default(),
+        }
+    }
+
+    /// The pointer came onto an element with a tooltip, or left it: once it has rested there
+    /// for the tooltip's rest, the tooltip shows; leaving hides it.
+    fn hint_hovered(&mut self, on: HintOn, over: bool, cx: &mut Context<Self>) {
+        // The chip's glass catches the light while the pointer is over it.
+        if on == HintOn::Chip && self.chip_lit != over {
+            self.chip_lit = over;
+            cx.notify();
+        }
+        if !over {
+            if self.hint.is_some_and(|hint| hint.on == on) {
+                self.hide_hint(cx);
+            }
+            return;
+        }
+        self.hint_rests += 1;
+        let rest = self.hint_rests;
+        self.hint = Some(Hint {
+            on,
+            rest,
+            shown: false,
+        });
+        cx.spawn(async move |view, cx| {
+            polled("a tooltip's rest", async move {
+                cx.background_executor()
+                    .timer(flashrail_core::launcher::hint::REST)
+                    .await;
+                let _ = view.update(cx, |view, cx| {
+                    if let Some(hint) = view.hint.as_mut().filter(|hint| hint.rest == rest) {
+                        hint.shown = true;
+                        cx.notify();
+                    }
+                });
+            })
+            .await
+        })
+        .detach();
+    }
+
+    /// The tooltip goes, and a rest still running shows nothing.
+    fn hide_hint(&mut self, cx: &mut Context<Self>) {
+        if self.hint.take().is_some_and(|hint| hint.shown) {
+            cx.notify();
+        }
+    }
+
+    /// `element` with the tooltip `on`: a rest on it shows the tooltip, leaving or pressing it
+    /// hides it, and where it is drawn is kept for placing the tooltip.
+    fn hinted(
+        &self,
+        on: HintOn,
+        element: gpui_kit::Stateful<gpui_kit::Div>,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::Stateful<gpui_kit::Div> {
+        let at = self.hint_at.clone();
+        element
+            .relative()
+            .on_hover(cx.listener(move |view, over: &bool, _, cx| {
+                guard("the pointer on an element with a tooltip", || {
+                    view.hint_hovered(on, *over, cx)
+                })
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|view, _: &MouseDownEvent, _, cx| {
+                    guard("a press on an element with a tooltip", || {
+                        view.hide_hint(cx)
+                    })
+                }),
+            )
+            .child(
+                gpui_kit::canvas(
+                    move |bounds, _, _| {
+                        let mut at = at.borrow_mut();
+                        at.retain(|(drawn, _)| *drawn != on);
+                        at.push((on, bounds));
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            )
+    }
+
+    /// The tooltip, when the pointer has rested on an element long enough: the glaze at a
+    /// card's corner over the popover's base, above the element when there is room and below it
+    /// when not, its words wrapping past the tooltip's widest. Placed, and drawn at all, from
+    /// where this frame draws its element ([`crate::ui::placed`]): an element no longer drawn
+    /// takes its tooltip with it in the same frame.
+    fn tooltip(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        use flashrail_core::launcher::hint;
+        let (on, text) = self.hint_shown()?;
+        let run = window.text_style().to_run(text.len());
+        let lines = window
+            .text_system()
+            .shape_text(
+                SharedString::from(text.clone()),
+                px(META_SIZE),
+                &[run],
+                Some(px(hint::MAX_WIDTH - 2.0 * hint::INSET_X)),
+                None,
+            )
+            .ok()?;
+        let (mut wide, mut tall) = (0.0f32, 0.0f32);
+        for line in &lines {
+            let size = line.size(px(META_LINE));
+            wide = wide.max(f32::from(size.width));
+            tall += f32::from(size.height);
+        }
+        let width = (wide.ceil() + 2.0 * hint::INSET_X).min(hint::MAX_WIDTH);
+        let height = tall + 2.0 * hint::INSET_Y;
+        let glaze = self.colours.glaze;
+        let view = cx.entity().downgrade();
+        let gone = move |_: &mut Window, cx: &mut gpui_kit::App| {
+            let _ = view.update(cx, |view, _| {
+                if view.hint.is_some_and(|hint| hint.on == on) {
+                    view.hint = None;
+                }
+            });
+        };
+        let face = glaze::face(
+            glaze.card,
+            HINT_RADIUS,
+            div()
+                .absolute()
+                .left_0()
+                .top_0()
+                .w(px(width))
+                .px(px(hint::INSET_X))
+                .py(px(hint::INSET_Y))
+                .rounded(px(HINT_RADIUS))
+                .shadow(self.popover_shadow())
+                .text_size(px(META_SIZE))
+                .line_height(px(META_LINE))
+                .text_color(self.colours.text),
+        )
+        .debug_selector(|| "tooltip".to_string())
+        // The rim and the highlight behind the words, as on every glazed thing but a popover.
+        .child(glaze.menu_rim(HINT_RADIUS, height))
+        .child(glaze.menu_spec(HINT_RADIUS, width))
+        .child(div().relative().child(text));
+        Some(
+            crate::ui::placed::Placed::new(face, on, self.hint_at.clone(), (width, height), gone)
+                .into_any_element(),
+        )
+    }
+
+    /// The update pill pressed: what it does is the brain's; a failure goes on the status line.
+    pub fn press_update(&mut self, cx: &mut Context<Self>) {
+        let Some(press) = self.update_pill_shown().and_then(|pill| pill.press) else {
+            return;
+        };
+        let answer = self.brain.start_update(press);
+        cx.spawn(async move |view, cx| {
+            polled("the update's press", async move {
+                if let Err(why) = answer.await {
+                    let _ = view.update(cx, |view, cx| {
+                        view.status = footer::update_failed(press, &why);
+                        cx.notify();
+                    });
+                }
+            })
+            .await
+        })
+        .detach();
+    }
+
+    /// The update pill: lit glass in the info colour, pressable only when it offers something.
+    fn update_pill(
+        &self,
+        pill: footer::UpdatePill,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        let colours = self.colours;
+        let face = div()
+            .flex_none()
+            .h(px(CONTROL_HEIGHT))
+            .px(px(PILL_INSET))
+            .flex()
+            .items_center()
+            .rounded(px(PILL_RADIUS))
+            .bg(colours.info_fill)
+            .shadow(vec![
+                edge(colours.info_top, 0., 1.),
+                edge(colours.info_foot, 0., -1.),
+                BoxShadow {
+                    color: colours.info_rim,
+                    offset: point(px(0.), px(0.)),
+                    blur_radius: px(0.),
+                    spread_radius: px(1.),
+                    inset: true,
+                },
+            ])
+            .text_color(colours.info)
+            .whitespace_nowrap()
+            .child(pill.words);
+        if pill.press.is_none() {
+            return face.into_any_element();
+        }
+        face.id("update-pill")
+            .cursor_pointer()
+            .hover(|style| style.bg(colours.info_fill_strong).text_color(colours.text))
+            // A press and its release on the pill, as v0.4.8's `onclick`: a press dragged off
+            // does nothing.
+            .on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
+                guard("a press on the update pill", || view.press_update(cx))
+            }))
+            .into_any_element()
+    }
+
+    /// The Flashrail menu's selected entry, while it is open.
+    pub fn menu(&self) -> Option<usize> {
+        self.menu
+    }
+
+    /// Opens the Flashrail menu at its first entry, or closes it.
+    pub fn toggle_menu(&mut self, cx: &mut Context<Self>) {
+        self.menu = match self.menu {
+            Some(_) => None,
+            None => Some(0),
+        };
+        cx.notify();
+    }
+
+    /// Runs the Flashrail menu's entry `at`, and closes the menu.
+    fn run_menu(&mut self, at: usize, cx: &mut Context<Self>) {
+        self.menu = None;
+        cx.notify();
+        let Some(entry) = MENU.get(at) else {
+            return;
+        };
+        if let Some(section) = footer::settings_section(entry.item) {
+            self.settings(section.map(str::to_string), cx);
+            return;
+        }
+        match entry.item {
+            MenuItem::Quit => self.brain.quit(),
+            MenuItem::ReloadIndex => {
+                let answer = self.brain.launch(footer::RELOAD.to_string());
+                cx.spawn(async move |view, cx| {
+                    polled("the index's reload", async move {
+                        let said = answer.await;
+                        let _ = view.update(cx, |view, cx| {
+                            match said {
+                                Ok(message) if !message.is_empty() => view.status = message,
+                                Ok(_) => {}
+                                Err(why) => view.status = why,
+                            }
+                            cx.notify();
+                        });
+                    })
+                    .await
+                })
+                .detach();
+            }
+            _ => {}
+        }
+    }
+
+    /// The field, for a case that drives its input handler as an IME does.
+    pub fn field(&self) -> &Entity<InputState> {
+        &self.field
+    }
+
+    /// The field's focus handle, for a summon to give it the keyboard.
+    pub fn field_focus(&self, cx: &gpui_kit::App) -> FocusHandle {
+        self.field.read(cx).focus_handle(cx)
+    }
+
+    /// What a summon does to the view before the window is shown. The first call since the
+    /// window was put away begins the summon; every call gives the field the keyboard, so a
+    /// summon may make it again once the window is in front.
+    pub fn summoned(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.up {
+            self.summon_begins(cx);
+            // Nothing composed before the dismissal answers for a key of this summon.
+            self.read_composition(window, cx);
+            self.composition_ended = None;
+        }
+        self.take_keyboard(window, cx);
+    }
+
+    /// What one summon asks of the brain and resets, once: the brain withdraws a restart's
+    /// notice as it answers, so asking twice would wipe it.
+    fn summon_begins(&mut self, cx: &mut Context<Self>) {
+        // A launch's words are cleared on the next summon, never at a dismissal; a restart's
+        // notice takes their place once.
+        self.status = self.brain.notice().unwrap_or_default();
+        self.up = true;
+        self.menu = None;
+        self.not_drawn = None;
+        self.read_history(cx);
+        self.ask_file_search_gap(cx);
+        // Keys the preferences could not give at the start are asked for again.
+        if self.keys.navigation.is_empty() {
+            self.read_keys(cx);
+        }
+        self.brain.summon_checks();
+        cx.notify();
+    }
+
+    /// A summon that asked for more than the launcher: what it opens is named in place of the
+    /// list when the native launcher does not draw it yet, and a command run by its id that is
+    /// launched says on the status line what it did, or why it could not.
+    pub fn summoned_for(&mut self, request: &flashrail_core::presenter::Summon, cx: &mut Context<Self>) {
+        if let Some(headline) = flashrail_core::launcher::enter::summoned(request) {
+            self.refused(headline, cx);
+            return;
+        }
+        let flashrail_core::presenter::Summon::Run(id) = request else {
+            return;
+        };
+        let answer = self.brain.launch(id.clone());
+        cx.spawn(async move |view, cx| {
+            polled("a command run by its id", async move {
+                let said = answer.await;
+                let _ = view.update(cx, |view, cx| {
+                    match said {
+                        Ok(message) if !message.is_empty() => view.status = message,
+                        Ok(_) => {}
+                        Err(why) => view.status = why,
+                    }
+                    cx.notify();
+                });
+            })
+            .await
+        })
+        .detach();
+    }
+
+    /// A route to Flashrail's settings (Ctrl and comma, the Flashrail menu's entries, the unset chip's
+    /// press): named in place of the list, and nothing asked of the brain, as for every view
+    /// the native launcher does not draw yet. `section` is where the route would land.
+    fn settings(&mut self, section: Option<String>, cx: &mut Context<Self>) {
+        let _ = section;
+        self.refused(flashrail_core::launcher::enter::settings_not_drawn(), cx);
+    }
+
+    /// The field focused, and its text selected so the next key replaces it, unless
+    /// `hotkey.selectQueryOnSummon` is off.
+    pub fn take_keyboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let select = !self.keys.keep_query_unselected;
+        self.field.update(cx, |field, cx| {
+            field.focus(window, cx);
+            if select {
+                field.select_all(window, cx);
+            }
+        });
+        cx.notify();
+    }
+
+    /// What the view does as the window is put away: the field lets go of the
+    /// keyboard, so nothing in it, the caret's blink included, runs while hidden.
+    /// Its text and selection stay for the next summon.
+    pub fn put_away(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu = None;
+        self.panel = None;
+        // A hidden window draws no frame, so a popover open at the hide would only start going
+        // in the next summon's first frame, drawn in full over the launcher just summoned.
+        self.menu_pop = Pop::default();
+        self.panel_pop = Pop::default();
+        self.menu_last = None;
+        self.panel_last = None;
+        self.not_drawn = None;
+        self.hint = None;
+        self.chip_lit = false;
+        // Nothing moves while it is away; the next summon draws every state where it is.
+        self.tweens.clear();
+        // A hidden launcher holds no look inside anybody's file; the next summon looks again.
+        if self.strip.hidden() == preview::Step::Forget {
+            self.brain.forget_file_previews();
+        }
+        self.strip_shown = None;
+        if let Some(drawn) = self.strip_last.take().flatten() {
+            let_go(drawn, window, cx);
+        }
+        self.pointer_row = None;
+        self.pointer_on = None;
+        // Where GPUI last saw the pointer is where it pressed before the hide; nothing is under
+        // it until it moves again. `pointer_in_list` stays as GPUI's hover listener left it, or
+        // that listener would never say "over" again for a pointer it already counts as over.
+        self.pointer_moved = false;
+        self.thumb_drag = None;
+        self.track_held = None;
+        // Nothing is said while it is away, and what it says when it is next up is said then.
+        self.up = false;
+        self.announced = None;
+        // A composition left in the field is kept as typed text: the field keeps marked text
+        // over a blur, and marked text would make every key of the next summon the IME's.
+        self.field.update(cx, |field, cx| {
+            if field.marked_text_range(window, cx).is_some() {
+                field.unmark_text(window, cx);
+            }
+        });
+        self.marked = false;
+        self.composition_ended = None;
+        window.blur(cx);
+        cx.notify();
+    }
+
+    /// Whether the field has the keyboard in `window`.
+    pub fn field_focused(&self, window: &Window, cx: &gpui_kit::App) -> bool {
+        self.field_focus(cx).is_focused(window)
+    }
+
+    /// The text in the field.
+    pub fn query(&self, cx: &gpui_kit::App) -> String {
+        self.field.read(cx).value().to_string()
+    }
+
+    /// The selected part of the field's text, as a byte range.
+    pub fn selection(&self, cx: &gpui_kit::App) -> Range<usize> {
+        self.field.read(cx).selected_range()
+    }
+
+    /// The rows on screen, and which is selected.
+    pub fn rows(&self) -> (&[Row], usize) {
+        (&self.rows, self.selected)
+    }
+
+    /// The rows as the list draws them, under their headings.
+    pub fn lines(&self) -> &[Line] {
+        &self.lines
+    }
+
+    /// How far the list is scrolled, and how tall it was last drawn.
+    pub fn scroll(&self) -> (f32, f32) {
+        (self.scroll_top, self.viewport)
+    }
+
+    /// The file icons answered so far.
+    pub fn icons(&self) -> &Icons {
+        &self.icons
+    }
+
+    /// Brings the selected row into view, but once after the pointer chose it (it is where the
+    /// pointer is), as v0.4.8 skipped one scroll after a pointer's selection.
+    fn reveal(&mut self) {
+        if std::mem::take(&mut self.pointer_selected) || self.viewport <= 0.0 {
+            return;
+        }
+        self.scroll_top =
+            list::scroll_for(&self.lines, self.selected, self.scroll_top, self.viewport);
+    }
+
+    /// A press on the row at `index`: one selects it, a second opens it.
+    fn pointed(&mut self, index: usize, clicks: usize, cx: &mut Context<Self>) {
+        if index >= self.rows.len() {
+            return;
+        }
+        if clicks >= 2 {
+            self.selected = index;
+            self.pointer_selected = true;
+            cx.notify();
+            self.open_selected(cx);
+        } else if index != self.selected {
+            self.selected = index;
+            self.pointer_selected = true;
+            self.fetch_actions(cx);
+            cx.notify();
+        }
+    }
+
+    /// The wheel turned over the list.
+    fn wheeled(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
+        let delta = f32::from(event.delta.pixel_delta(px(WHEEL_LINE)).y);
+        let to = list::wheeled(&self.lines, self.scroll_top, -delta, self.viewport);
+        if to != self.scroll_top {
+            self.scroll_top = to;
+            cx.notify();
+        }
+    }
+
+    /// Asks the brain for the icon of `path`, once, and draws again when it answers.
+    fn ask_icon(&mut self, path: String, cx: &mut Context<Self>) {
+        self.icons.asking(&path);
+        let answer = self.brain.icon(path.clone());
+        cx.spawn(async move |view, cx| {
+            polled("an icon's answer", async move {
+                let icon = answer.await;
+                let _ = view.update_in(cx, |view, window, cx| {
+                    view.icon_answered(path, icon, window, cx)
+                });
+            })
+            .await
+        })
+        .detach();
+    }
+
+    /// The brain answered the icon of `path`: it is kept, and the icons forgotten to make room
+    /// are let go from GPUI's image cache and every window's texture atlas.
+    pub fn icon_answered(
+        &mut self,
+        path: String,
+        icon: Result<Option<Vec<u8>>, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for image in self.icons.answered(path, icon) {
+            if let Some(render) = image.clone().get_render_image(window, cx) {
+                cx.drop_image(render, Some(window));
+            }
+            image.remove_asset(cx);
+        }
+        cx.notify();
+    }
+
+    /// The file preview strip follows the selection: a file row selected in the list is looked
+    /// inside once the selection rests on it; leaving the files lets go of every look.
+    fn look_at_selected(&mut self, cx: &mut Context<Self>) {
+        let path = if self.not_drawn.is_some() || !self.up {
+            None
+        } else {
+            preview::path_of(self.rows.get(self.selected)).map(str::to_string)
+        };
+        match self.strip.select(path.as_deref()) {
+            preview::Step::Stay => {}
+            preview::Step::Forget => self.brain.forget_file_previews(),
+            preview::Step::Wait(wait) => {
+                cx.spawn(async move |view, cx| {
+                    polled("a file preview's wait", async move {
+                        cx.background_executor().timer(preview::SETTLE).await;
+                        let _ = view.update(cx, |view, cx| view.preview_settled(wait, cx));
+                    })
+                    .await
+                })
+                .detach();
+            }
+        }
+    }
+
+    /// The selection rested on a file: it is asked for, and the strip shows what it answers.
+    fn preview_settled(&mut self, wait: u64, cx: &mut Context<Self>) {
+        let Some(path) = self.strip.settled(wait) else {
+            return;
+        };
+        let answer = self.brain.file_preview(path.clone());
+        cx.spawn(async move |view, cx| {
+            polled("a file preview's answer", async move {
+                let found = answer.await;
+                let _ = view.update(cx, |view, cx| {
+                    if view
+                        .strip
+                        .answered(&path, found.map(|seen| seen.map(Shown::of)))
+                    {
+                        cx.notify();
+                    }
+                });
+            })
+            .await
+        })
+        .detach();
+    }
+
+    /// The file preview strip, over the list's right-hand columns: what it shows easing in and
+    /// out on the 120 ms curve, and drawn on as it goes. Asked for in every frame, so its first
+    /// showing eases from nothing.
+    fn strip_element(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let now = cx.background_executor().now();
+        let wanted = self.strip.drawn().map(|look| look.cloned());
+        let shown = self
+            .tweens
+            .number(
+                "preview",
+                if wanted.is_some() { 1.0 } else { 0.0 },
+                now,
+                self.reduce_motion,
+            )
+            .clamp(0.0, 1.0);
+        match wanted {
+            Some(look) => {
+                if let Some(before) = self.strip_last.replace(look.clone()).flatten() {
+                    if look.as_ref() != Some(&before) {
+                        let_go(before, window, cx);
+                    }
+                }
+            }
+            None if shown <= 0.0 => {
+                if let Some(before) = self.strip_last.take().flatten() {
+                    let_go(before, window, cx);
+                }
+                self.strip_shown = None;
+                return None;
+            }
+            None => {}
+        }
+        self.strip_shown = Some(shown);
+        let look = self.strip_last.clone()?;
+        let colours = self.colours;
+        let inside = match look {
+            Some(Shown::Text(lines)) => {
+                // As many lines as the strip is tall, cut off at its edge: a glance, not a reader.
+                let fit = ((self.viewport / preview::TEXT_LINE).ceil() as usize).max(1);
+                div()
+                    .size_full()
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .font_family(MONO)
+                    .font_features(gpui_kit::FontFeatures::default())
+                    .text_size(px(preview::TEXT_SIZE))
+                    .line_height(px(preview::TEXT_LINE))
+                    // A step brighter than the rows' secondary words: thin 10 px strokes read
+                    // lighter than their ink.
+                    .text_color(colours.text_2)
+                    .children(lines.iter().take(fit).map(|line| {
+                        div()
+                            .flex_none()
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .child(line.clone())
+                    }))
+            }
+            Some(Shown::Picture(image)) => div()
+                .size_full()
+                .flex()
+                .items_start()
+                .justify_center()
+                .child(
+                    img(image)
+                        .max_w_full()
+                        .max_h_full()
+                        .object_fit(ObjectFit::Contain)
+                        .rounded(px(PREVIEW_PICTURE_RADIUS))
+                        .shadow(vec![glaze::shadow(colours.hairline, 0., 0., 0., 1., false)]),
+                ),
+            None => div(),
+        };
+        Some(
+            glaze::face(
+                // The popovers' face, a step above the selection fill it covers on every theme.
+                colours.glaze.menu,
+                ROW_RADIUS,
+                div()
+                    .absolute()
+                    .top(px(preview::EDGE))
+                    .bottom(px(preview::EDGE))
+                    .right(px(preview::EDGE))
+                    .w(px(preview::WIDTH))
+                    .rounded(px(ROW_RADIUS))
+                    .shadow(self.popover_shadow()),
+            )
+            .id("preview-strip")
+            .debug_selector(|| "preview-strip".to_string())
+            // It takes the pointer, as an opaque face over the rows: no row under it lights, and
+            // a press on it selects nothing. The wheel still scrolls the list.
+            .block_mouse_except_scroll()
+            .opacity(shown)
+            .p(px(preview::INSET))
+            .child(inside)
+            .into_any_element(),
+        )
+    }
+
+    /// How far shown the file preview strip was drawn in the last frame, while it is drawn.
+    pub fn preview_drawn(&self) -> Option<f32> {
+        self.strip_shown
+    }
+
+    /// Reads keystrokes with `reader` from now on.
+    pub fn read_keys_with(&mut self, reader: fn(&KeystrokeEvent) -> KeyInput) {
+        self.read_key = reader;
+    }
+
+    /// Reads the message loop through `message_loop` from now on.
+    pub fn read_loop_with(&mut self, message_loop: MessageLoop) {
+        self.message_loop = message_loop;
+    }
+
+    /// Writes each reading of the composition to `trace` from now on.
+    pub fn trace_ime_with(&mut self, trace: Box<dyn FnMut(&str)>) {
+        self.ime_trace = Some(trace);
+    }
+
+    /// Whether the field holds marked text now; marked text gone since it was last read is a
+    /// composition that ended, at this step of the message loop and this tick.
+    fn read_composition(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let range = self
+            .field
+            .update(cx, |field, cx| field.marked_text_range(window, cx));
+        let marked = range.is_some();
+        if self.marked && !marked {
+            self.composition_ended = Some(keys::Ended {
+                step: (self.message_loop.step)(),
+                tick: (self.message_loop.tick)(),
+            });
+        }
+        self.marked = marked;
+        if let Some(trace) = self.ime_trace.as_mut() {
+            trace(&format!(
+                "marked {range:?} ended at step {:?}",
+                self.composition_ended
+            ));
+        }
+    }
+
+    /// Whether the key being handled is the IME's: marked text in the focused field at the
+    /// key, or a composition that ended while this key's own message was being taken, after
+    /// the key was queued. A composition's end answers for one key, the next.
+    fn ime_has_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.read_composition(window, cx);
+        let ended = self.composition_ended.take();
+        let marked = self.marked && self.field_focused(window, cx);
+        let now = (self.message_loop.step)();
+        let time = (self.message_loop.message_time)();
+        let theirs = keys::belongs_to_ime(marked, ended, now, time);
+        if let Some(trace) = self.ime_trace.as_mut() {
+            trace(&format!(
+                "key {key} at step {now} time {time}: marked {marked}, ended at {ended:?}, the \
+                 IME's {theirs}"
+            ));
+        }
+        theirs
+    }
+
+    /// Keeps `subscription` for as long as the view lives.
+    pub fn hold(&mut self, subscription: Subscription) {
+        self._subscriptions.push(subscription);
+    }
+
+    pub fn set_colours(&mut self, colours: RowColours, cx: &mut Context<Self>) {
+        if colours.light != self.colours.light {
+            self.mark = mark_for(colours.light);
+        }
+        self.colours = colours;
+        cx.notify();
+    }
+
+    /// Asks who would answer a question, for the AI chip: as the view is made and whenever the
+    /// preferences change. Not awaited by anything; an answer that failed hides the chip.
+    pub fn read_ai(&mut self, cx: &mut Context<Self>) {
+        let answer = self.brain.ai_ready();
+        cx.spawn(async move |view, cx| {
+            polled("who answers a question", async move {
+                let asker = answer.await;
+                let _ = view.update(cx, |view, cx| {
+                    view.asker = asker.ok();
+                    cx.notify();
+                });
+            })
+            .await
+        })
+        .detach();
+    }
+
+    /// Who the AI chip says would answer, while it is drawn.
+    pub fn asker(&self) -> Option<&chip::Asker> {
+        self.asker.as_ref()
+    }
+
+    /// A press on the AI chip: the settings' AI section.
+    fn chip_pressed(&mut self, cx: &mut Context<Self>) {
+        self.hide_hint(cx);
+        self.settings(Some(chip::SETTINGS_SECTION.to_string()), cx);
+    }
+
+    /// The AI chip at the end of the search row, on a control's glaze: the provider's mark and
+    /// who answers, with the Tab key once something is typed; or, with nobody set up, the words
+    /// asking for that on the accent's fill, without the edge. Lit while the pointer is over it.
+    fn ai_chip(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let asker = self.asker.clone()?;
+        let face = chip::face(&asker, &self.query(cx));
+        let colours = self.colours;
+        let glaze = colours.glaze;
+        let lit = self
+            .tweens
+            .number(
+                "chip",
+                if self.chip_lit { 1.0 } else { 0.0 },
+                cx.background_executor().now(),
+                self.reduce_motion,
+            )
+            .clamp(0.0, 1.0);
+        // `22ch` and a line box of the face's own height (`line-height: normal`).
+        let run = window.text_style().to_run(1);
+        let zero = window
+            .text_system()
+            .layout_line("0", px(ASKER_SIZE), &[run], None);
+        let ch = f32::from(zero.width);
+        let line = f32::from(zero.ascent + zero.descent).round();
+        let unset = face == chip::Face::Unset;
+        let surface = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(ASKER_GAP))
+            .pl(px(ASKER_INSET_START))
+            .pr(px(ASKER_INSET_END))
+            .py(px(ASKER_INSET_Y))
+            // One height in every face, the Tab key's or not.
+            .min_h(px(CAP_HEIGHT + 2.0 * ASKER_INSET_Y))
+            .rounded(px(CAPSULE))
+            .text_size(px(ASKER_SIZE))
+            .line_height(px(line))
+            .whitespace_nowrap()
+            .cursor_pointer()
+            // Unset, the words are the accent's matched-letter ink: the accent itself on the
+            // dark themes, its brightest step on the light one, where the plain accent reads at
+            // 3:1 on the chip's face.
+            .text_color(if unset {
+                colours.matched
+            } else {
+                glaze::mixed(colours.text_2, colours.text, lit)
+            })
+            .when(!unset, |this| {
+                this.shadow(vec![glaze::shadow(glaze.edge, 0., 0., 0., 1., false)])
+            });
+        let surface = glaze::face(
+            if unset { glaze.unset } else { glaze.control },
+            CAPSULE,
+            surface,
+        )
+        .id("ai-chip")
+        .debug_selector(|| "ai-chip".to_string())
+        .child(glaze.control_rim(CAPSULE, lit))
+        .child(glaze.control_spec(CAPSULE, 140.0, lit))
+        .on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
+            guard("a press on the AI chip", || view.chip_pressed(cx))
+        }));
+        let content = match face {
+            chip::Face::Unset => div().relative().child(chip::UNSET),
+            chip::Face::Ready { mark, who, tab } => {
+                let ink = colours.text.to_rgb();
+                let drawn = self.icons.ai_mark(
+                    &mark,
+                    ASKER_MARK as u32,
+                    (
+                        (ink.r * 255.0) as u8,
+                        (ink.g * 255.0) as u8,
+                        (ink.b * 255.0) as u8,
+                    ),
+                );
+                // The Tab key comes and goes over the 120 ms state curve: the room it takes
+                // opens with it and it fades in, so the chip widens rather than jumping.
+                let shown = self
+                    .tweens
+                    .number(
+                        "chip-tab",
+                        if tab { 1.0 } else { 0.0 },
+                        cx.background_executor().now(),
+                        self.reduce_motion,
+                    )
+                    .clamp(0.0, 1.0);
+                let mut style = window.text_style();
+                style.font_weight = FontWeight::MEDIUM;
+                let tab_width = f32::from(
+                    window
+                        .text_system()
+                        .layout_line("Tab", px(CAP_SIZE), &[style.to_run(3)], None)
+                        .width,
+                );
+                let room = ASKER_GAP + (tab_width + 2.0 * CAP_INSET).max(CAP_WIDTH).ceil();
+                div()
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(ASKER_WHO_GAP))
+                            .min_w_0()
+                            .child(img(drawn).size(px(ASKER_MARK)).flex_none())
+                            .child(
+                                div()
+                                    .max_w(px(chip::WHO_CH * ch))
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .child(who),
+                            ),
+                    )
+                    // The room is a spacer that only takes the width; the key is laid out whole
+                    // at its right, faded, and nothing clips it, so its drop shadow is drawn on
+                    // every side at rest and as it comes and goes.
+                    .when(tab || shown > 0.0, |this| {
+                        this.child(
+                            div()
+                                .flex_none()
+                                .relative()
+                                .w(px(room * shown))
+                                .h(px(CAP_HEIGHT))
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .top_0()
+                                        .right_0()
+                                        .w(px(room))
+                                        .pl(px(ASKER_GAP))
+                                        .opacity(shown)
+                                        .child(
+                                            keycap_on("Tab", colours, true)
+                                                .debug_selector(|| "ai-chip-tab".to_string())
+                                                .child(style_probe("ai-chip-tab", &self.styles)),
+                                        ),
+                                ),
+                        )
+                    })
+            }
+        };
+        Some(
+            self.hinted(HintOn::Chip, surface, cx)
+                .child(content)
+                .into_any_element(),
+        )
+    }
+
+    /// The look the window is drawn in and the face its words take, from now on.
+    pub fn set_look(
+        &mut self,
+        look: flashrail_core::presenter::Look,
+        face: crate::ui::theme::Typeface,
+        cx: &mut Context<Self>,
+    ) {
+        self.look = look;
+        self.face = face;
+        cx.notify();
+    }
+
+    /// The face the launcher's words take now.
+    pub fn face(&self) -> &crate::ui::theme::Typeface {
+        &self.face
+    }
+
+    /// The theme's chroma wash at the window's size, drawn again when the theme, its strength or
+    /// the size changed since the last one; the one it replaces let go of in GPUI's caches.
+    fn wash(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Arc<gpui_kit::Image>> {
+        let size = window.viewport_size();
+        let wanted = WashFor {
+            theme: self.look.theme,
+            strength: (self.look.chroma_strength.clamp(0.0, 2.0) * 1000.0).round() as u32,
+            width: f32::from(size.width).round() as u32,
+            height: f32::from(size.height).round() as u32,
+        };
+        if self.wash.as_ref().map(|(drawn, _)| *drawn) != Some(wanted) {
+            if let Some((_, Some(old))) = self.wash.take() {
+                if let Some(render) = old.clone().get_render_image(window, cx) {
+                    cx.drop_image(render, Some(window));
+                }
+                old.remove_asset(cx);
+            }
+            let png = crate::ui::paint::chroma(wanted.theme).and_then(|layers| {
+                crate::ui::paint::wash_png(
+                    &layers,
+                    wanted.strength as f32 / 1000.0,
+                    wanted.width,
+                    wanted.height,
+                )
+            });
+            // Kept even when there is nothing to draw, so it is not worked out at every frame.
+            self.wash = Some((
+                wanted,
+                png.map(|png| {
+                    Arc::new(gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Png, png))
+                }),
+            ));
+        }
+        self.wash.as_ref().and_then(|(_, image)| image.clone())
+    }
+
+    /// The row the pointer last moved over, while it has not left the list.
+    pub fn pointer_row(&self) -> Option<usize> {
+        self.pointer_row
+    }
+
+    /// The row under the pointer in the last frame drawn.
+    pub fn under_pointer(&self) -> Option<usize> {
+        self.under_pointer
+    }
+
+    /// The face the run of words `name` was painted in last: `field`, `answer-title`,
+    /// `alias-chip`.
+    pub fn painted_in(&self, name: &str) -> Option<Painted> {
+        self.styles.borrow().get(name).cloned()
+    }
+
+    /// The fill the footer control `id` (`footer-actions`, `flashrail-menu`, ...) was drawn in last.
+    pub fn footer_fill(&self, id: &str) -> Option<Hsla> {
+        self.footer_fills.get(id).copied()
+    }
+
+    /// The fill the Flashrail menu's entry `at` was drawn in last, if the menu was drawn.
+    pub fn menu_fill(&self, at: usize) -> Option<Hsla> {
+        self.menu_fills.get(at).copied()
+    }
+
+    /// The letters lit in each action panel entry's title as last drawn, in order.
+    pub fn panel_lit(&self) -> &[Option<std::ops::Range<usize>>] {
+        &self.panel_lit
+    }
+
+    /// The fill the row at `index` was drawn in last, if it was drawn.
+    pub fn row_fill(&self, index: usize) -> Option<Hsla> {
+        self.fills.get(&index).copied()
+    }
+
+    /// The row under the pointer, from where the pointer is and the list's fixed geometry,
+    /// whatever the last input was: a key leaves the row lit, as a stylesheet's `:hover` stays,
+    /// and a keyboard scroll lights the row it brings under a still pointer. None while a
+    /// popover is open over the list (its scrim takes the pointer) or the list is not drawn,
+    /// and while the pointer is off the window or has not moved since the summon.
+    fn row_under_pointer(&self, window: &Window) -> Option<usize> {
+        if !self.pointer_here
+            || !self.pointer_in_list
+            || self.menu.is_some()
+            || self.panel.is_some()
+            || self.not_drawn.is_some()
+        {
+            return None;
+        }
+        let at = window.mouse_position();
+        let (x, y) = (f32::from(at.x), f32::from(at.y) - SEARCH_HEIGHT - 1.0);
+        let width = f32::from(window.viewport_size().width);
+        if x < LIST_INSET || x >= width - LIST_INSET || y < 0.0 || y >= self.viewport {
+            return None;
+        }
+        // The file preview strip covers the rows' right-hand columns.
+        if self.strip_shown.is_some() && x >= width - preview::EDGE - preview::WIDTH {
+            return None;
+        }
+        list::row_at(&self.lines, y + self.scroll_top)
+    }
+
+    /// Whether a state change was still moving in the last frame drawn.
+    pub fn state_moving(&self) -> bool {
+        self.tweens.moving
+    }
+
+    /// Whether a chroma wash is drawn now, and for which theme.
+    pub fn wash_drawn(&self) -> Option<flashrail_core::preferences::Theme> {
+        self.wash
+            .as_ref()
+            .filter(|(_, image)| image.is_some())
+            .map(|(drawn, _)| drawn.theme)
+    }
+
+    /// Tab: a path typed is finished, set in the field only if the field still holds what was
+    /// sent (reading a folder takes a moment, and an older answer would undo later typing);
+    /// anything else is asked of the model: why nobody can answer goes on the status line, and
+    /// an answer would open the AI chat, which the native launcher does not draw yet.
+    fn tab_pressed(&mut self, cx: &mut Context<Self>) {
+        match keys::tab_does(&self.query(cx)) {
+            keys::TabDoes::Nothing => {}
+            // One completion per text: a Tab for the text being completed asks nothing more
+            // while the folder is read (a share can take up to the read's bound); a Tab for
+            // other text asks at once, and only the answer for what the field holds applies.
+            keys::TabDoes::Complete(typed) if self.completing.as_ref() == Some(&typed) => {}
+            keys::TabDoes::Complete(typed) => {
+                self.completing = Some(typed.clone());
+                let answer = self.brain.complete_path(typed.clone());
+                cx.spawn(async move |view, cx| {
+                    polled("a path's completion", async move {
+                        let done = answer.await;
+                        let _ = view.update_in(cx, |view, window, cx| {
+                            if view.completing.as_ref() == Some(&typed) {
+                                view.completing = None;
+                            }
+                            if let Some(done) = done.filter(|_| view.query(cx).trim() == typed) {
+                                view.set_query(&done, window, cx);
+                            }
+                        });
+                    })
+                    .await
+                })
+                .detach();
+            }
+            keys::TabDoes::Ask(_) => {
+                let answer = self.brain.ai_ready();
+                cx.spawn(async move |view, cx| {
+                    polled("who would answer", async move {
+                        let asker = answer.await;
+                        let _ = view.update(cx, |view, cx| match asker {
+                            Err(why) => {
+                                view.status = why;
+                                cx.notify();
+                            }
+                            Ok(asker) => match chip::not_ready(&asker) {
+                                Some(said) => {
+                                    view.status = said;
+                                    cx.notify();
+                                }
+                                None => view
+                                    .refused(flashrail_core::launcher::enter::not_drawn("AI Chat"), cx),
+                            },
+                        });
+                    })
+                    .await
+                })
+                .detach();
+            }
+        }
+    }
+
+    /// Reads the keys again, after the preferences changed.
+    pub fn read_keys(&mut self, cx: &mut Context<Self>) {
+        let answer = self.brain.keys();
+        cx.spawn(async move |view, cx| {
+            polled("the launcher's keys", async move {
+                let keys = answer.await;
+                let _ = view.update(cx, |view, _| view.keys = keys);
+            })
+            .await
+        })
+        .detach();
+    }
+
+    /// Searches again for what is in the field, after the index changed.
+    pub fn search(&mut self, cx: &mut Context<Self>) {
+        self.searched += 1;
+        let id = self.searched;
+        self.answering = Some(id);
+        // Moves pressed for the query before this one go with it.
+        self.moves_when_shown.clear();
+        let query = self.query(cx);
+        if query.is_empty() {
+            self.walked = None;
+        }
+        let answer = self.brain.search(query.clone());
+        cx.spawn(async move |view, cx| {
+            polled("the search's answer", async move {
+                let found = answer.await;
+                let _ = view.update(cx, |view, cx| view.answered(id, query, found, cx));
+            })
+            .await
+        })
+        .detach();
+    }
+
+    /// A search answered. An older one than the latest is dropped; a failed
+    /// one keeps the rows there were.
+    fn answered(
+        &mut self,
+        id: u64,
+        query: String,
+        found: Result<Vec<Row>, String>,
+        cx: &mut Context<Self>,
+    ) {
+        if id != self.searched {
+            return;
+        }
+        self.answering = None;
+        let rows = match found {
+            Ok(rows) => rows,
+            Err(why) => {
+                flashrail_core::say!("the search failed: {why}");
+                // No row of an earlier query stays on screen or takes a key under this one:
+                // the failure is drawn in place of the list, so Enter and the moves held for
+                // this answer have nothing to land on.
+                self.open_when_shown = None;
+                self.moves_when_shown.clear();
+                self.show(Vec::new(), query, cx);
+                self.search_failed = Some(why);
+                cx.notify();
+                return;
+            }
+        };
+        let wanted = elsewhere::wanted(&query);
+        let mut rows = rows;
+        // In the same paint as the commands, where files would have been.
+        if let Some(gap) = self.gap.clone().filter(|_| wanted) {
+            rows.push(gap);
+        }
+        self.show(
+            flashrail_core::launcher::rows::one_per_id(rows),
+            query.clone(),
+            cx,
+        );
+        if wanted {
+            self.look_elsewhere(id, query, cx);
+        }
+        // Before a held Enter, which was pressed after them.
+        self.make_held_moves(cx);
+        if self.open_when_shown.take() == Some(id) {
+            self.open_selected(cx);
+        }
+    }
+
+    /// The selection moves held while the latest search ran, made in the order pressed.
+    fn make_held_moves(&mut self, cx: &mut Context<Self>) {
+        for movement in std::mem::take(&mut self.moves_when_shown) {
+            self.move_selection(movement, cx);
+        }
+    }
+
+    /// The selection moved by a key: a row, a section or a screen.
+    fn move_selection(&mut self, movement: Move, cx: &mut Context<Self>) {
+        self.selected = match movement {
+            Move::SectionNext if !self.rows.is_empty() => {
+                list::section_next(&self.lines, self.selected)
+            }
+            Move::SectionPrevious if !self.rows.is_empty() => {
+                list::section_previous(&self.lines, self.selected)
+            }
+            _ => moved(
+                self.selected,
+                self.rows.len(),
+                self.keys.page.max(1),
+                movement,
+            ),
+        };
+        self.pointer_selected = false;
+        self.reveal();
+        self.fetch_actions(cx);
+        cx.notify();
+    }
+
+    /// Asks again which row stands in for files that cannot be searched.
+    fn ask_file_search_gap(&mut self, cx: &mut Context<Self>) {
+        let answer = self.brain.file_search_gap();
+        cx.spawn(async move |view, cx| {
+            polled("why files cannot be searched", async move {
+                let gap = answer.await;
+                let _ = view.update(cx, |view, _| view.gap = gap);
+            })
+            .await
+        })
+        .detach();
+    }
+
+    /// A moment after search `id`'s commands answered, while it is still the latest: the files,
+    /// tabs and pages found outside the index below them, then the offers below those.
+    fn look_elsewhere(&mut self, id: u64, query: String, cx: &mut Context<Self>) {
+        cx.spawn(async move |view, cx| {
+            polled("the search outside the index", async move {
+                cx.background_executor().timer(elsewhere::DELAY).await;
+                let current = |view: &LauncherView| view.searched == id;
+                let Ok(Some(found)) = view.update(cx, |view, _| {
+                    current(view).then(|| view.brain.elsewhere(query.clone()))
+                }) else {
+                    return;
+                };
+                let found = found.await;
+                let Ok(Some(offers)) = view.update(cx, |view, cx| {
+                    if !current(view) {
+                        return None;
+                    }
+                    match found {
+                        Ok(found) => view.show_below(found, cx),
+                        Err(why) => {
+                            view.status = footer::file_search_failed(&why);
+                            cx.notify();
+                        }
+                    }
+                    Some(view.brain.offers(query.clone()))
+                }) else {
+                    return;
+                };
+                let offers = offers.await;
+                let _ = view.update(cx, |view, cx| {
+                    if current(view) {
+                        view.show_below(offers, cx);
+                    }
+                });
+            })
+            .await
+        })
+        .detach();
+    }
+
+    /// `more` drawn below the rows on screen, for the query they answer.
+    fn show_below(&mut self, more: Vec<Row>, cx: &mut Context<Self>) {
+        if more.is_empty() {
+            return;
+        }
+        let mut rows = self.rows.clone();
+        rows.extend(more);
+        self.show(
+            flashrail_core::launcher::rows::one_per_id(rows),
+            self.showing.clone(),
+            cx,
+        );
+    }
+
+    /// `rows` on screen as the answer to `query`: the selection kept on the same row while the
+    /// query is the same, else the first.
+    fn show(&mut self, rows: Vec<Row>, query: String, cx: &mut Context<Self>) {
+        // In the order they are drawn, so the selection and every index into the rows is a
+        // place on screen.
+        let rows = list::in_display_order(rows);
+        self.search_failed = None;
+        let same_query = query == self.showing;
+        let held = self.rows.get(self.selected).map(|row| row.id.as_str());
+        self.selected = selection_after(held, self.selected, &rows, same_query);
+        self.lines = list::lines(&rows);
+        self.rows = rows;
+        self.icons.retry_failures();
+        if !same_query {
+            self.scroll_top = 0.0;
+        }
+        self.showing = query;
+        self.reveal();
+        self.fetch_actions(cx);
+        cx.notify();
+    }
+
+    /// Opens the selected row, or, while the search for what was typed is
+    /// still running, once it answers.
+    fn open_selected(&mut self, cx: &mut Context<Self>) {
+        if let Some(running) = self.answering {
+            self.open_when_shown = Some(running);
+            return;
+        }
+        let Some(row) = self.rows.get(self.selected) else {
+            return;
+        };
+        // The notice that the files are being read has nothing for Enter to do.
+        if footer::open_word(Some(row)).is_none() {
+            return;
+        }
+        let applies =
+            flashrail_core::launcher::rows::enter(row) == flashrail_core::launcher::rows::Enter::ApplyUpdates;
+        if applies {
+            match self.updating.pressed() {
+                Press::Nothing => return,
+                Press::Store => {
+                    // The store is a view the native launcher does not draw yet.
+                    self.refused(flashrail_core::launcher::enter::not_drawn("The store"), cx);
+                    return;
+                }
+                Press::Apply => cx.notify(),
+            }
+        }
+        if flashrail_core::launcher::rows::enter(row) == flashrail_core::launcher::rows::Enter::Launch {
+            self.status = footer::opening(&row.title);
+            cx.notify();
+        }
+        let answer = self.brain.open(row.clone(), self.showing.clone());
+        cx.spawn(async move |view, cx| {
+            polled("what Enter opened", async move {
+                let opened = match answer.await {
+                    Ok(opened) => opened,
+                    Err(why) => {
+                        flashrail_core::say!("{why}");
+                        let _ = view.update(cx, |view, cx| {
+                            view.status = why;
+                            // The batch marked running at the press never ran, or ended
+                            // before it could say so: nothing else will let the row go.
+                            if applies {
+                                view.updating.refused();
+                            }
+                            cx.notify();
+                        });
+                        return;
+                    }
+                };
+                let _ = view.update_in(cx, |view, window, cx| {
+                    if opened.follow == Follow::NotDrawn {
+                        view.refused(opened.message, cx);
+                        return;
+                    }
+                    if !opened.message.is_empty() {
+                        view.status = opened.message.clone();
+                    }
+                    cx.notify();
+                    view.followed(opened.follow, window, cx);
+                });
+            })
+            .await
+        })
+        .detach();
+    }
+
+    /// What the launcher does once Enter's work has answered.
+    fn followed(&mut self, follow: Follow, window: &mut Window, cx: &mut Context<Self>) {
+        match follow {
+            Follow::Nothing => {}
+            Follow::SearchAgain => self.search(cx),
+            Follow::ClearQuery => {
+                self.field
+                    .update(cx, |field, cx| field.set_value("", window, cx));
+                self.selected = 0;
+                self.search(cx);
+            }
+            Follow::RefreshSwitches => self.refresh_switches(cx),
+            Follow::AskFileSearchAgain => self.ask_file_search_gap(cx),
+            // Drawn in place of the list before this is reached.
+            Follow::NotDrawn => {}
+        }
+    }
+
+    /// Reads every switch on screen again and redraws each in place; the list is not searched
+    /// again, so no row moves.
+    fn refresh_switches(&mut self, cx: &mut Context<Self>) {
+        let ids: Vec<String> = self
+            .rows
+            .iter()
+            .filter(|row| row.toggle.is_some())
+            .map(|row| row.id.clone())
+            .collect();
+        if ids.is_empty() {
+            return;
+        }
+        let answer = self.brain.switches(ids.clone());
+        cx.spawn(async move |view, cx| {
+            polled("the switches' states", async move {
+                let states = answer.await;
+                let _ = view.update(cx, |view, cx| {
+                    match states {
+                        Ok(states) => {
+                            for (id, state) in ids.iter().zip(states) {
+                                let Some(on) = state else { continue };
+                                if let Some(row) = view.rows.iter_mut().find(|row| &row.id == id) {
+                                    row.toggle = Some(on);
+                                }
+                            }
+                        }
+                        Err(why) => view.status = footer::switches_failed(&view.status, &why),
+                    }
+                    cx.notify();
+                });
+            })
+            .await
+        })
+        .detach();
+    }
+
+    /// The panel's entries, and whether it is open: the filter typed and the selected entry.
+    pub fn panel(&self) -> (&[panel::Entry], Option<(usize, &str)>) {
+        (
+            &self.actions,
+            self.panel
+                .as_ref()
+                .map(|open| (open.selected, open.filter.as_str())),
+        )
+    }
+
+    /// Asks what can be done to the selected row, once per row.
+    fn fetch_actions(&mut self, cx: &mut Context<Self>) {
+        let Some(row) = self.rows.get(self.selected).cloned() else {
+            self.actions.clear();
+            self.asked.clear();
+            return;
+        };
+        let asked = panel::asked_for(&row.mode, &row.id, row.alias.as_deref());
+        if asked == self.asked {
+            return;
+        }
+        self.asked = asked.clone();
+        let answer = self.brain.actions(row);
+        cx.spawn(async move |view, cx| {
+            polled("the row's actions", async move {
+                let actions = answer.await;
+                let _ = view.update(cx, |view, cx| {
+                    if view.asked != asked {
+                        return;
+                    }
+                    view.actions = actions
+                        .map(|actions| panel::entries(&actions))
+                        .unwrap_or_default();
+                    cx.notify();
+                });
+            })
+            .await
+        })
+        .detach();
+    }
+
+    /// Opens the action panel, or says there is nothing to act on.
+    fn open_panel(&mut self, cx: &mut Context<Self>) {
+        if self.actions.is_empty() {
+            self.status = footer::NO_ACTIONS.to_string();
+        } else {
+            self.panel = Some(Panel::default());
+        }
+        cx.notify();
+    }
+
+    /// Opens or closes the action panel.
+    pub fn toggle_panel(&mut self, cx: &mut Context<Self>) {
+        if self.panel.take().is_none() {
+            self.open_panel(cx);
+        }
+        cx.notify();
+    }
+
+    /// Runs the panel's entry at `at` on the selected row, and closes the panel.
+    fn run_entry(&mut self, at: usize, cx: &mut Context<Self>) {
+        self.panel = None;
+        cx.notify();
+        let (Some(entry), Some(row)) = (
+            self.actions.get(at).cloned(),
+            self.rows.get(self.selected).cloned(),
+        ) else {
+            return;
+        };
+        if entry.primary {
+            self.open_selected(cx);
+            return;
+        }
+        if let Some(view) = panel::view_of(&entry.id) {
+            self.refused(flashrail_core::launcher::enter::not_drawn(view), cx);
+            return;
+        }
+        let query = self.query(cx);
+        let answer = self.brain.run_action(entry.id.clone(), row.clone());
+        cx.spawn(async move |view, cx| {
+            polled("what an action did", async move {
+                let ran = answer.await;
+                let _ = view.update_in(cx, |view, window, cx| {
+                    match ran {
+                        Ok((message, undo)) => {
+                            view.status = message;
+                            if let Some(undo) = undo {
+                                view.undo = Some((undo, query));
+                                view.status = footer::with_undo(&view.status);
+                            }
+                            for follow in panel::after_run(&entry.id, &row) {
+                                view.followed(follow, window, cx);
+                            }
+                        }
+                        Err(why) => view.status = why,
+                    }
+                    cx.notify();
+                });
+            })
+            .await
+        })
+        .detach();
+    }
+
+    /// Takes back the last action, while what it was done with is still in the field.
+    fn take_back(&mut self, cx: &mut Context<Self>) -> bool {
+        let query = self.query(cx);
+        let Some((id, _)) = self.undo.take_if(|(_, said_for)| *said_for == query) else {
+            return false;
+        };
+        let answer = self.brain.undo(id);
+        cx.spawn(async move |view, cx| {
+            polled("what an undo did", async move {
+                let said = answer.await;
+                let _ = view.update(cx, |view, cx| {
+                    view.status = match said {
+                        Ok(message) => message,
+                        Err(why) => why,
+                    };
+                    cx.notify();
+                });
+            })
+            .await
+        })
+        .detach();
+        true
+    }
+
+    /// A key while the action panel is open: the panel's, or its filter field's while that has
+    /// the keyboard (the caret, the selection, an IME's composition). Answers whether it was
+    /// taken here; one that was not goes on to the filter field.
+    fn panel_key(&mut self, input: &KeyInput, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // The field types only while it is drawn: one that kept the keyboard after it stopped
+        // being drawn (emptied, with five actions or fewer) has no input handler in the frame,
+        // so its letter takes the first-letter path again.
+        let typing = self.filter_focused(window, cx)
+            && self
+                .panel
+                .as_ref()
+                .is_some_and(|open| panel::has_filter(self.actions.len(), &open.filter));
+        let Some(open) = self.panel.as_mut() else {
+            return true;
+        };
+        let opens = self.keys.navigation.get(&input.chord) == Some(&Move::Actions);
+        let shown = panel::shown(&self.actions, &open.filter);
+        match panel::key(input, opens, open.selected, shown.len(), &open.filter) {
+            PanelKey::Close => {
+                self.panel = None;
+                self.filter_let_go(window, cx);
+            }
+            PanelKey::ClearFilter => {
+                *open = Panel::default();
+                self.panel_field
+                    .update(cx, |field, cx| field.set_value("", window, cx));
+            }
+            PanelKey::Select(at) => open.selected = at,
+            PanelKey::Run(at) => {
+                if let Some(entry) = shown.get(at).copied() {
+                    self.run_entry(entry, cx);
+                }
+                self.filter_let_go(window, cx);
+            }
+            PanelKey::Nothing if typing && input.key != "Tab" => return false,
+            PanelKey::Nothing => {}
+            // The field has the keyboard: it edits its text where its caret is.
+            PanelKey::Type(_) if typing => return false,
+            // The first letter, while the field is not drawn yet: it starts the filter, and the
+            // field takes the keyboard from here.
+            PanelKey::Type(Some(text)) => self.panel_field.update(cx, |field, cx| {
+                field.focus(window, cx);
+                field.replace_text_in_range(None, &text, window, cx);
+            }),
+            PanelKey::Type(None) => {}
+        }
+        cx.notify();
+        true
+    }
+
+    /// The panel closed: the search field takes the keyboard back from the panel's filter.
+    fn filter_let_go(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.panel.is_none() && self.filter_focused(window, cx) {
+            self.field.update(cx, |field, cx| field.focus(window, cx));
+        }
+    }
+
+    /// Whether the action panel's filter field has the keyboard in `window`.
+    pub fn filter_focused(&self, window: &Window, cx: &gpui_kit::App) -> bool {
+        self.panel_field
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window)
+    }
+
+    /// A keystroke in the launcher's window, before anything else sees it.
+    /// Answers whether it was taken.
+    pub fn key(
+        &mut self,
+        event: &KeystrokeEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let input = (self.read_key)(event);
+        // A view's name drawn in place of the list gives way to any key, which is then routed
+        // as it would have been.
+        self.clear_not_drawn(cx);
+        // Escape takes a tooltip down, whatever else it does.
+        if input.key == "Escape" {
+            self.hide_hint(cx);
+        }
+        // The IME's keys are the field's, before the menu's or the panel's: its composition's,
+        // and the one that ended it, which can arrive after the commit as a plain Enter or
+        // Escape.
+        if self.ime_has_key(&input.key, window, cx) {
+            return false;
+        }
+        // A composition in the action panel's filter has its keys too.
+        if self.panel.is_some()
+            && self.panel_field.update(cx, |field, cx| {
+                field.marked_text_range(window, cx).is_some()
+            })
+        {
+            return false;
+        }
+        // The Flashrail menu's keys come before the launcher's, while it is open.
+        if let Some(selected) = self.menu {
+            let plain = !input.ctrl && !input.alt && !input.shift && !input.meta;
+            match footer::menu_key(&input.key, plain, selected) {
+                MenuKey::Close => {
+                    self.menu = None;
+                    cx.notify();
+                    return true;
+                }
+                MenuKey::Select(at) => {
+                    self.menu = Some(at);
+                    cx.notify();
+                    return true;
+                }
+                MenuKey::Run(at) => {
+                    self.run_menu(at, cx);
+                    return true;
+                }
+                MenuKey::Pass => {}
+            }
+        }
+        let state = KeyState {
+            navigation: &self.keys.navigation,
+            hotkeys: &self.keys.hotkeys,
+            has_query: !self.query(cx).is_empty(),
+            field_focused: self.field_focused(window, cx),
+            numeric: self.keys.numeric,
+        };
+        let outcome = keys::route(&input, &state);
+        let query = self.query(cx);
+        let undo_offered = self.undo.as_ref().is_some_and(|(_, said)| *said == query);
+        let text_selected = !self.selection(cx).is_empty();
+        let chord = panel::shortcut_for(&input, &self.actions);
+        match keys::precedence(
+            &outcome,
+            &input,
+            self.panel.is_some(),
+            undo_offered,
+            text_selected,
+            chord,
+        ) {
+            Route::Panel => return self.panel_key(&input, window, cx),
+            Route::Undo => {
+                self.take_back(cx);
+                return true;
+            }
+            Route::Action(at) => {
+                self.run_entry(at, cx);
+                return true;
+            }
+            Route::Outcome => {}
+        }
+        let action = match outcome {
+            Outcome::Pass => return false,
+            Outcome::Stopped => return true,
+            Outcome::Handled(action) => action,
+        };
+        match action {
+            KeyAction::Move(Move::Open) => self.open_selected(cx),
+            KeyAction::Move(Move::Actions) => self.open_panel(cx),
+            KeyAction::Move(Move::Back) => self.send.send(Command::Hide),
+            KeyAction::Move(movement @ (Move::Previous | Move::Next))
+                if self.recalled(movement, window, cx) => {}
+            // The rows on screen answer another query than the field's, whose answer starts at
+            // its top: the move waits for those rows.
+            KeyAction::Move(movement)
+                if self.answering.is_some() && self.query(cx) != self.showing =>
+            {
+                self.moves_when_shown.push(movement);
+            }
+            KeyAction::Move(movement) => self.move_selection(movement, cx),
+            KeyAction::Jump(at) => {
+                if at < self.rows.len() {
+                    self.selected = at;
+                    self.pointer_selected = false;
+                    self.reveal();
+                    cx.notify();
+                    self.open_selected(cx);
+                }
+            }
+            KeyAction::Insert(text) => self.field.update(cx, |field, cx| {
+                field.replace_text_in_range(None, &text, window, cx);
+                field.focus(window, cx);
+            }),
+            KeyAction::OpenSettings => self.settings(None, cx),
+            KeyAction::Tab => self.tab_pressed(cx),
+            KeyAction::KeySheet => {
+                self.refused(
+                    flashrail_core::launcher::enter::not_drawn("The keyboard reference"),
+                    cx,
+                );
+            }
+            KeyAction::PressHotkey(accelerator) => self.brain.press_hotkey(accelerator),
+        }
+        true
+    }
+}
+
+/// A GPUI keystroke as the brain's key table reads it.
+pub fn key_input(event: &KeystrokeEvent) -> KeyInput {
+    keys::adapt(&raw_key(event))
+}
+
+/// A GPUI keystroke read from GPUI's own fields alone, with no question to Windows: what a
+/// window on GPUI's test platform gives, where the thread's keyboard state is not the key's.
+pub fn gpui_key_input(event: &KeystrokeEvent) -> KeyInput {
+    let stroke = &event.keystroke;
+    let mods = &stroke.modifiers;
+    keys::adapt(&keys::RawKey {
+        shift: mods.shift,
+        ctrl: mods.control,
+        alt: mods.alt,
+        meta: mods.platform,
+        unicode_count: stroke.key_char.as_ref().map_or(0, |_| 1),
+        unicode: stroke.key_char.clone().unwrap_or_default(),
+        gpui_key: stroke.key.to_string(),
+        gpui_key_char: stroke.key_char.clone(),
+        held: event.is_held,
+        ..Default::default()
+    })
+}
+
+/// What Windows and GPUI gave for `event`: GPUI's keystroke, the keyboard state Windows holds
+/// for the key, and the layout's own answer for it.
+///
+/// GPUI handles a key message in its loop, before any window procedure sees it, and its event
+/// carries no virtual key; so the key comes back from GPUI's own name for it, through the
+/// layout (`VkKeyScanExW` for a character, space by its key), and the modifiers from the
+/// thread's keyboard state, which `GetMessageW` brought up to the key's message.
+pub fn raw_key(event: &KeystrokeEvent) -> keys::RawKey {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        GetKeyboardLayout, GetKeyboardState, MapVirtualKeyExW, ToUnicodeEx, VkKeyScanExW,
+        MAPVK_VK_TO_VSC, VK_CAPITAL, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LWIN, VK_MENU,
+        VK_RCONTROL, VK_RMENU, VK_RWIN, VK_SHIFT,
+    };
+    let stroke = &event.keystroke;
+    let mods = &stroke.modifiers;
+    let mut raw = keys::RawKey {
+        shift: mods.shift,
+        ctrl: mods.control,
+        alt: mods.alt,
+        meta: mods.platform,
+        unicode_count: stroke.key_char.as_ref().map_or(0, |_| 1),
+        unicode: stroke.key_char.clone().unwrap_or_default(),
+        gpui_key: stroke.key.to_string(),
+        gpui_key_char: stroke.key_char.clone(),
+        held: event.is_held,
+        // GPUI prefers character input for a key whose text comes as a character message,
+        // AltGr's among them: that text is the field's. An IME's keys are not marked here: GPUI
+        // hands a key message to the window before `TranslateMessage`, so a composition's keys,
+        // its commit's Enter among them, do reach this handler, and the view asks the field
+        // whether the IME has the key (`LauncherView::key`).
+        composing: matches!(
+            event.input_preference,
+            gpui_kit::InputPreference::CharacterInput
+        ),
+        ..Default::default()
+    };
+    let mut state = [0u8; 256];
+    // SAFETY: a read of this thread's keyboard state into a buffer this frame owns.
+    if unsafe { GetKeyboardState(&mut state) }.is_err() {
+        return raw;
+    }
+    let down = |vk: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY| {
+        state[vk.0 as usize] & 0x80 != 0
+    };
+    // SAFETY: takes the calling thread's id (0) and answers its layout.
+    let layout = unsafe { GetKeyboardLayout(0) };
+    let mut chars = stroke.key.chars();
+    let vk = match (chars.next(), chars.next()) {
+        (Some(only), None) if (only as u32) < 0x1_0000 => {
+            // SAFETY: a read of the layout's key for a character.
+            let found = unsafe { VkKeyScanExW(only as u16, layout) };
+            (found != -1).then_some((found & 0xFF) as u16)
+        }
+        _ if stroke.key == "space" => Some(0x20),
+        _ => None,
+    };
+    raw.shift = down(VK_SHIFT);
+    raw.ctrl = down(VK_CONTROL);
+    raw.alt = down(VK_MENU);
+    raw.meta = down(VK_LWIN) || down(VK_RWIN);
+    raw.caps = state[VK_CAPITAL.0 as usize] & 0x01 != 0;
+    raw.altgr = down(VK_RMENU) && down(VK_LCONTROL);
+    // A named key: the DOM names it, and there is no character to ask the layout for.
+    let Some(vk) = vk else {
+        raw.unicode_count = 0;
+        raw.unicode = String::new();
+        return raw;
+    };
+    raw.vk = vk;
+    // SAFETY: a read of the layout's scan code for a key.
+    raw.scan = unsafe { MapVirtualKeyExW(vk as u32, MAPVK_VK_TO_VSC, Some(layout)) };
+    // Ctrl and Alt taken out, as the DOM's key leaves them out, unless they are AltGr.
+    if !raw.altgr {
+        for modifier in [
+            VK_CONTROL,
+            VK_LCONTROL,
+            VK_RCONTROL,
+            VK_MENU,
+            VK_LMENU,
+            VK_RMENU,
+        ] {
+            state[modifier.0 as usize] = 0;
+        }
+    }
+    let mut buffer = [0u16; 8];
+    // SAFETY: flags 0x4 leave the layout's dead-key state alone; the buffers are this frame's.
+    let count = unsafe { ToUnicodeEx(vk as u32, raw.scan, &state, &mut buffer, 0x4, Some(layout)) };
+    raw.unicode_count = count;
+    raw.unicode = String::from_utf16_lossy(&buffer[..count.unsigned_abs().min(8) as usize]);
+    // The key's own character, Shift taken out too: what a navigation chord names it by.
+    if raw.shift {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{VK_LSHIFT, VK_RSHIFT};
+        let mut unshifted = state;
+        for modifier in [VK_SHIFT, VK_LSHIFT, VK_RSHIFT] {
+            unshifted[modifier.0 as usize] = 0;
+        }
+        let mut base = [0u16; 8];
+        // SAFETY: as above; flags 0x4 leave the dead-key state alone.
+        let made = unsafe {
+            ToUnicodeEx(
+                vk as u32,
+                raw.scan,
+                &unshifted,
+                &mut base,
+                0x4,
+                Some(layout),
+            )
+        };
+        if made > 0 {
+            raw.base = String::from_utf16_lossy(&base[..made.min(8) as usize]);
+        }
+    }
+    raw
+}
+
+/// `title` with the characters at `matched` in the match colour, stronger.
+fn highlighted(title: &str, matched: &[usize], colour: Hsla) -> StyledText {
+    let mut highlights: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
+    for (at, (start, ch)) in title.char_indices().enumerate() {
+        if !matched.contains(&at) {
+            continue;
+        }
+        let end = start + ch.len_utf8();
+        match highlights.last_mut() {
+            Some((range, _)) if range.end == start => range.end = end,
+            _ => highlights.push((
+                start..end,
+                HighlightStyle {
+                    color: Some(colour),
+                    font_weight: Some(FontWeight::SEMIBOLD),
+                    ..Default::default()
+                },
+            )),
+        }
+    }
+    StyledText::new(SharedString::from(title.to_string())).with_highlights(highlights)
+}
+
+/// An inset edge one pixel wide, offset by `x` and `y`: a lit or shaded edge of a tile, a row's
+/// lit top, a keycap's top and foot.
+fn edge(colour: Hsla, x: f32, y: f32) -> BoxShadow {
+    BoxShadow {
+        color: colour,
+        offset: point(px(x), px(y)),
+        blur_radius: px(0.),
+        spread_radius: px(0.),
+        inset: true,
+    }
+}
+
+/// A tile's bevel: lit along its top and left, shaded along its bottom and right.
+fn bevel(colours: RowColours) -> Vec<BoxShadow> {
+    vec![
+        edge(colours.bevel_lit, 1., 1.),
+        edge(colours.bevel_shade, -1., -1.),
+    ]
+}
+
+/// A keycap's face for the dark themes or the light one, on the footer's band or on a raised
+/// surface, each drawn once.
+fn keycap_face(light: bool, raised: bool) -> Option<Arc<gpui_kit::Image>> {
+    static FACES: std::sync::OnceLock<[Option<Arc<gpui_kit::Image>>; 4]> =
+        std::sync::OnceLock::new();
+    FACES.get_or_init(|| {
+        [(false, false), (true, false), (false, true), (true, true)].map(|(light, raised)| {
+            let layer = if raised {
+                crate::ui::paint::keycap_raised(light)
+            } else {
+                crate::ui::paint::keycap(light)
+            };
+            crate::ui::paint::wash_png(
+                &[layer],
+                1.0,
+                crate::ui::paint::KEYCAP_FACE,
+                crate::ui::paint::KEYCAP_FACE,
+            )
+            .map(|png| Arc::new(gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Png, png)))
+        })
+    })[usize::from(light) + 2 * usize::from(raised)]
+    .clone()
+}
+
+/// A keycap reading `text`, on the footer's band.
+pub fn keycap(text: impl Into<SharedString>, colours: RowColours) -> gpui_kit::Div {
+    keycap_on(text, colours, false)
+}
+
+/// A keycap reading `text`, on the footer's band or on a `raised` surface (the AI chip, a
+/// popover), whose face on the light theme is lighter so the key reads raised there too.
+pub fn keycap_on(
+    text: impl Into<SharedString>,
+    colours: RowColours,
+    raised: bool,
+) -> gpui_kit::Div {
+    let text: SharedString = text.into();
+    // A lone arrow is drawn from a symbol font whose glyph sits small and low at the cap's
+    // text size, so it is drawn larger, on a line the cap's own height; so is a lone mark of
+    // punctuation (the comma of `Ctrl ,`), which at the cap's size reads as an empty key.
+    let symbol = text.chars().count() == 1
+        && text
+            .chars()
+            .all(|c| ('\u{2190}'..='\u{23ff}').contains(&c) || c.is_ascii_punctuation());
+    let low = symbol && matches!(text.as_ref(), "," | "." | "_");
+    div()
+        .flex_none()
+        .min_w(px(CAP_WIDTH))
+        .h(px(CAP_HEIGHT))
+        .px(px(CAP_INSET))
+        .flex()
+        .items_center()
+        .justify_center()
+        .relative()
+        .rounded(px(TILE_RADIUS))
+        .shadow(vec![glaze::shadow(
+            if raised {
+                colours.keycap_drop_raised
+            } else {
+                colours.keycap_drop
+            },
+            0.,
+            1.,
+            2.,
+            0.,
+            false,
+        )])
+        // The face, lit at its foot, then the bevel over it: an element's inset shadows are
+        // drawn under its children, so the bevel is a layer of its own above the face.
+        .children(keycap_face(colours.light, raised).map(|face| {
+            img(face)
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .rounded(px(TILE_RADIUS))
+                .object_fit(ObjectFit::Fill)
+        }))
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .rounded(px(TILE_RADIUS))
+                .shadow(vec![
+                    edge(colours.keycap_lit, 0., 1.),
+                    edge(colours.keycap_shade, 0., -1.),
+                ]),
+        )
+        .text_size(px(if low {
+            CAP_LOW_SIZE
+        } else if symbol {
+            CAP_SYMBOL_SIZE
+        } else {
+            CAP_SIZE
+        }))
+        .when(symbol, |this| this.line_height(px(CAP_HEIGHT)))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(colours.tile_text)
+        .whitespace_nowrap()
+        // A mark that sits on the baseline (the comma) is lifted so its ink, not its line, is
+        // on the key's middle.
+        .child(
+            div()
+                .relative()
+                .when(low, |this| this.top(px(-CAP_LOW_LIFT)))
+                .child(text),
+        )
+}
+
+/// A lettered tile.
+fn lettered(letter: &str, colours: RowColours) -> gpui_kit::Div {
+    div()
+        .size_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(TILE_RADIUS))
+        .bg(colours.tile)
+        .shadow(bevel(colours))
+        .text_size(px(LETTER_SIZE))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(colours.tile_text)
+        .child(letter.to_string())
+}
+
+/// A character drawn as the icon: an emoji, or a glyph the row carries.
+fn character(text: &str, colours: RowColours) -> gpui_kit::Div {
+    div()
+        .size_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(GLYPH_SIZE))
+        .line_height(px(GLYPH_SIZE))
+        .text_color(colours.text)
+        .child(text.to_string())
+}
+
+/// A switch, on or off.
+/// A switch on or off, its track, ring and knob easing between the two over 120 ms (`key`
+/// names it among the moving values).
+fn switch(
+    key: &str,
+    on: bool,
+    colours: RowColours,
+    tweens: &mut crate::ui::motion::Tweens,
+    now: std::time::Instant,
+    reduced: bool,
+) -> gpui_kit::Div {
+    let track = tweens.colour(
+        &format!("track:{key}"),
+        if on { colours.accent } else { colours.chip },
+        now,
+        reduced,
+    );
+    let ring = tweens.colour(
+        &format!("ring:{key}"),
+        colours.hairline.opacity(if on { 0.0 } else { 1.0 }),
+        now,
+        reduced,
+    );
+    let left = tweens.number(
+        &format!("knob:{key}"),
+        if on {
+            SWITCH_WIDTH - KNOB - KNOB_INSET
+        } else {
+            KNOB_INSET
+        },
+        now,
+        reduced,
+    );
+    let knob = tweens.colour(
+        &format!("knob-ink:{key}"),
+        if on {
+            colours.knob_on
+        } else {
+            colours.tile_text
+        },
+        now,
+        reduced,
+    );
+    div()
+        .flex_none()
+        .relative()
+        .w(px(SWITCH_WIDTH))
+        .h(px(SWITCH_HEIGHT))
+        .rounded_full()
+        .bg(track)
+        .shadow(vec![glaze::shadow(ring, 0., 0., 0., 1., true)])
+        .child(
+            div()
+                .absolute()
+                .top(px(KNOB_INSET))
+                .left(px(left))
+                .size(px(KNOB))
+                .rounded_full()
+                .bg(knob),
+        )
+}
+
+impl LauncherView {
+    /// The icon slot of the row at `index`, asking for a file's icon the first time it is drawn.
+    fn icon_slot(&mut self, index: usize, cx: &mut Context<Self>) -> gpui_kit::Div {
+        let colours = self.colours;
+        // Moved down off the row's middle onto the title's cap middle, which sits below it.
+        let slot = div()
+            .size(px(TILE))
+            .flex_none()
+            .relative()
+            .top(px(TILE_DROP))
+            .rounded(px(TILE_RADIUS))
+            .overflow_hidden();
+        match self.rows[index].icon.clone() {
+            Icon::Emoji(text) | Icon::Glyph(text) => slot.child(character(&text, colours)),
+            Icon::Swatch { r, g, b, a } => {
+                let mut fill: Hsla =
+                    gpui_kit::rgb(((r as u32) << 16) | ((g as u32) << 8) | b as u32).into();
+                fill.a = a as f32 / 255.0;
+                // The ring sits outside the swatch (`--ring-outside`), so the colour fills the
+                // whole tile.
+                slot.bg(fill)
+                    .shadow(vec![glaze::shadow(colours.hairline, 0., 0., 0., 1., false)])
+            }
+            Icon::Equals => slot.child(
+                div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(EQUALS_SIZE))
+                    .font_family(self.face.display.clone())
+                    .text_color(colours.meta)
+                    .child("="),
+            ),
+            Icon::Tile(name) => {
+                let mark = self.icons.tables.mark(&name);
+                // White on the tile's hue, a light line on a mid-tone ground on every theme:
+                // drawn a weight up, so it does not break into dots. A row handing the query on
+                // wears the neutral tile, its glyph in the words' full ink.
+                let neutral = flashrail_core::launcher::marks::Marks::neutral(&name);
+                let ink = if neutral {
+                    let rgba = colours.text.to_rgb();
+                    (
+                        (rgba.r * 255.0) as u8,
+                        (rgba.g * 255.0) as u8,
+                        (rgba.b * 255.0) as u8,
+                        rgba.a,
+                    )
+                } else {
+                    (255, 255, 255, 1.0)
+                };
+                let drawing = (!mark.path.is_empty())
+                    .then(|| self.icons.line(mark.path, TILE_GLYPH as u32, ink, true));
+                let ground = if neutral {
+                    colours.tile
+                } else {
+                    crate::ui::theme::tile_hue(mark.hue, colours.light)
+                };
+                slot.child(
+                    div()
+                        .size_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(TILE_RADIUS))
+                        .bg(ground)
+                        .shadow(bevel(colours))
+                        .when_some(drawing, |this, drawing| {
+                            this.child(img(drawing).size(px(TILE_GLYPH)))
+                        }),
+                )
+            }
+            Icon::File { path, letter } => match self.icons.held(&path) {
+                Held::Answered(Some(image)) => {
+                    slot.child(img(image).size_full().object_fit(ObjectFit::Contain))
+                }
+                Held::Answered(None) | Held::Failed => slot.child(lettered(&letter, colours)),
+                Held::Asking => slot,
+                Held::Unknown => {
+                    self.ask_icon(path, cx);
+                    slot
+                }
+            },
+            Icon::Letter(letter) => slot.child(lettered(&letter, colours)),
+        }
+    }
+
+    /// The row at `index`.
+    /// The extension-updates batch's bar, 128 by 2 px: filled as far as the install has got,
+    /// or, while it cannot say, a 40 % piece sweeping across every 1.4 s (still with less
+    /// motion).
+    fn update_bar(&mut self, cx: &mut Context<Self>) -> gpui_kit::Div {
+        let colours = self.colours;
+        // The accent's deepest step on light, where the accent itself reads 2.3:1 on a selected
+        // row; the track a strong hairline, so the bar's length reads before it fills.
+        let fill = if colours.light {
+            colours.accent_bright
+        } else {
+            colours.accent
+        };
+        let piece = match self.updating.far {
+            // The fill follows the install straight over 120 ms, as its width's transition did.
+            Some(far) => div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .h_full()
+                .w(px(UPDATE_BAR_WIDTH
+                    * self.tweens.linear(
+                        "update-bar",
+                        far.clamp(0.0, 1.0),
+                        cx.background_executor().now(),
+                        self.reduce_motion,
+                    )))
+                .bg(fill),
+            // With less motion asked for, the whole track at 0.4, still (v0.4.8's
+            // `prefers-reduced-motion` rule).
+            // Behind another window too: the sweep is a loop with no end, so it runs only in
+            // front.
+            None if self.reduce_motion || self.sweep_still => div()
+                .debug_selector(|| "update-bar-piece".to_string())
+                .absolute()
+                .top_0()
+                .left_0()
+                .h_full()
+                .w(px(UPDATE_BAR_WIDTH))
+                .bg(fill.opacity(0.4)),
+            None => {
+                let width = UPDATE_BAR_WIDTH * 0.4;
+                let left = {
+                    let now = cx.background_executor().now();
+                    let since = now.duration_since(self.updating_since.unwrap_or(now));
+                    // Each sweep eased on `--ease`, as its animation was.
+                    let p = flashrail_core::launcher::motion::ease(
+                        (since.as_millis() % 1_400) as f32 / 1_400.0,
+                    );
+                    width * (-1.0 + 3.5 * p)
+                };
+                div()
+                    .debug_selector(|| "update-bar-piece".to_string())
+                    .absolute()
+                    .top_0()
+                    .left(px(left))
+                    .h_full()
+                    .w(px(width))
+                    .bg(fill)
+            }
+        };
+        div()
+            .debug_selector(|| "update-bar".to_string())
+            .relative()
+            .mt(px(UPDATE_BAR_GAP))
+            .w(px(UPDATE_BAR_WIDTH))
+            .h(px(UPDATE_BAR_HEIGHT))
+            .overflow_hidden()
+            .rounded_full()
+            .bg(colours.hairline_strong)
+            .child(piece)
+    }
+
+    fn row_element(&mut self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+        let colours = self.colours;
+        let selected = index == self.selected;
+        let numeric = self.keys.numeric && index < 9;
+        let icon = self.icon_slot(index, cx);
+        let now = cx.background_executor().now();
+        let reduced = self.reduce_motion;
+        let row = &self.rows[index];
+        let fill = self.tweens.colour(
+            &format!("row:{}", row.id),
+            // The row under the pointer is `--fill-1`, which wins as v0.4.8's `:hover` rule
+            // did; the row the pointer last moved over keeps `--fill-2` while the pointer is
+            // elsewhere (a keyboard scroll moved it off). Each eases in and out.
+            if selected {
+                colours.selected
+            } else if self.under_pointer == Some(index) {
+                colours.hover
+            } else if self.pointer_here && self.pointer_row == Some(index) {
+                colours.tile
+            } else {
+                colours.tile.opacity(0.0)
+            },
+            now,
+            reduced,
+        );
+        self.fills.insert(index, fill);
+        let catch = self.tweens.colour(
+            &format!("catch:{}", row.id),
+            colours.catch.opacity(if selected { 1.0 } else { 0.0 }),
+            now,
+            reduced,
+        );
+        let face = &self.face;
+        let stacked = row.update && self.updating.stacked();
+        // The source and kind, a step brighter on the selected row's fill, where the plain
+        // secondary ink falls under 4.5:1 on the dark themes.
+        let secondary = if selected {
+            colours.text_2
+        } else {
+            colours.meta
+        };
+        let title = div()
+            .flex_shrink(1.)
+            .min_w_0()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis()
+            .text_size(px(if row.answer { QUERY_SIZE } else { TITLE_SIZE }))
+            // An answer's title is set at the query's size, in the query's display face,
+            // tracked as the query is.
+            .when(row.answer, |this| {
+                this.font_family(face.display.clone())
+                    .font_features(crate::ui::theme::tracked(face, TRACK_TIGHT))
+                    .child(style_probe("answer-title", &self.styles))
+            })
+            .line_height(px(TITLE_LINE))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(colours.text)
+            .child(highlighted(&row.title, &row.matched, colours.matched));
+        let alias = row.alias.clone().map(|alias| {
+            div()
+                .flex_none()
+                .self_center()
+                .px(px(CHIP_INSET_X))
+                .py(px(CHIP_INSET_Y))
+                .rounded(px(TILE_RADIUS))
+                .bg(colours.chip)
+                .text_size(px(CHIP_SIZE))
+                .font_features(crate::ui::theme::tracked(face, TRACK_MICRO))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(colours.accent_bright)
+                .whitespace_nowrap()
+                .child(style_probe("alias-chip", &self.styles))
+                .child(alias)
+        });
+        // A font's row shows a line set in the face it names: centred rather than on the title's
+        // baseline, so a face with unusual metrics is cut by the row instead of sizing it, then
+        // moved down onto about the title's baseline.
+        let sample = (row.mode == "font").then(|| {
+            div()
+                .debug_selector(move || format!("sample-{index}"))
+                .self_center()
+                .relative()
+                .top(px(FONT_SAMPLE_DROP))
+                .flex_shrink(1.)
+                .min_w_0()
+                .ml(px(FONT_SAMPLE_GAP))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .font_family(row.title.clone())
+                .font_features(gpui_kit::FontFeatures::default())
+                .text_size(px(FONT_SAMPLE_SIZE))
+                .line_height(px(FONT_SAMPLE_LINE))
+                .text_color(secondary)
+                .child(style_probe("font-sample", &self.styles))
+                .child(FONT_SAMPLE)
+        });
+        let source = (!row.source.is_empty()).then(|| {
+            // It gives up its room six times faster than the title, on a 14 px line as v0.4.8's
+            // `.source` set it.
+            let text = div()
+                .debug_selector(move || format!("source-{index}"))
+                .flex_shrink(6.)
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_size(px(META_SIZE))
+                .line_height(px(META_LINE))
+                .text_color(secondary)
+                .child(row.source.clone());
+            if row.keep_tail {
+                text.text_ellipsis_start()
+            } else {
+                text.text_ellipsis()
+            }
+        });
+        let right = match row.toggle {
+            Some(on) => switch(&row.id, on, colours, &mut self.tweens, now, reduced),
+            None => div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .whitespace_nowrap()
+                .text_size(px(META_SIZE))
+                .text_color(secondary)
+                .when(row.update, |this| {
+                    this.child(
+                        div()
+                            .size(px(DOT))
+                            .mr(px(DOT_GAP))
+                            .rounded_full()
+                            .bg(colours.accent),
+                    )
+                })
+                .child(row.kind.clone()),
+        };
+        let count = self.rows.len();
+        div()
+            .id(("row", index))
+            .debug_selector(move || format!("row-{index}"))
+            .role(Role::ListBoxOption)
+            .aria_label(row.title.clone())
+            .aria_selected(selected)
+            .aria_position_in_set(index + 1)
+            .aria_size_of_set(count)
+            .size_full()
+            .px(px(ROW_INSET))
+            .flex()
+            .items_center()
+            .gap(px(ROW_GAP))
+            .rounded(px(ROW_RADIUS))
+            // The selected row's fill and lit top, or the fill under the pointer, easing in and
+            // out over 120 ms.
+            .bg(fill)
+            .shadow(vec![edge(catch, 0., 1.)])
+            .on_mouse_move(
+                cx.listener(move |view, _: &gpui_kit::MouseMoveEvent, _, cx| {
+                    guard("the pointer moving over a row", || {
+                        if view.pointer_row != Some(index) {
+                            view.pointer_row = Some(index);
+                            cx.notify();
+                        }
+                    })
+                }),
+            )
+            .when(row.update, |this| {
+                this.border_b_1().border_color(colours.hairline)
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |view, event: &MouseDownEvent, _, cx| {
+                    guard("a press on a row", || {
+                        view.pointed(index, event.click_count, cx)
+                    })
+                }),
+            )
+            .child(icon)
+            .child(if stacked {
+                // A batch running or just ended: the source moves under the title, where the
+                // batch's line goes, with the bar under it while it runs.
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .flex()
+                            .items_baseline()
+                            .gap(px(TITLE_GAP))
+                            .overflow_hidden()
+                            .child(title)
+                            .children(alias),
+                    )
+                    .child({
+                        let line = div()
+                            .id("update-line")
+                            .debug_selector(|| "update-line".to_string())
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_size(px(META_SIZE))
+                            .line_height(px(META_LINE))
+                            .text_color(colours.meta)
+                            .child(self.updating.under().to_string());
+                        // What the last batch left, with the whole of it on a rest: the line
+                        // ellipsises, and the reason is the part worth reading.
+                        if self.updating.running {
+                            line
+                        } else {
+                            self.hinted(HintOn::UpdateOutcome, line, cx)
+                        }
+                    })
+                    .children(self.updating.running.then(|| self.update_bar(cx)))
+            } else {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_baseline()
+                    .gap(px(TITLE_GAP))
+                    .overflow_hidden()
+                    .child(title)
+                    .children(alias)
+                    .children(sample)
+                    .children(source)
+            })
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .child(right)
+                    .when(numeric, |this| {
+                        this.child(keycap(format!("Ctrl {}", index + 1), colours).ml(px(CAP_GAP)))
+                    }),
+            )
+            .into_any_element()
+    }
+
+    /// The line at `at`: a heading, or a row.
+    fn line_element(&mut self, at: usize, cx: &mut Context<Self>) -> AnyElement {
+        match self.lines[at].clone() {
+            Line::Heading(label) => div()
+                .size_full()
+                .flex()
+                .items_end()
+                .px(px(ROW_INSET))
+                .pb(px(HEADING_BELOW))
+                .text_size(px(META_SIZE))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(self.colours.meta)
+                .child(label)
+                .into_any_element(),
+            Line::Row(index) | Line::Stacked(index) => self.row_element(index, cx),
+        }
+    }
+
+    /// The list's lines in view, each where the scroll puts it, the file preview `strip` over
+    /// them, and the scrollbar's thumb.
+    fn list(&mut self, strip: Option<AnyElement>, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let (tops, content) = list::tops(&self.lines);
+        let range = list::visible(&self.lines, self.scroll_top, self.viewport);
+        let mut drawn = Vec::with_capacity(range.len() + 1);
+        // Rows keep their width whether or not the list overflows: the thumb is drawn over
+        // their right padding, where no ink sits, so the kind labels never move.
+        let right = LIST_INSET;
+        for at in range {
+            let top = tops[at] - self.scroll_top;
+            let tall = list::height(&self.lines, at);
+            let line = self.line_element(at, cx);
+            drawn.push(
+                div()
+                    .absolute()
+                    .top(px(top))
+                    .left(px(LIST_INSET))
+                    .right(px(right))
+                    .h(px(tall))
+                    .child(line)
+                    .into_any_element(),
+            );
+        }
+        // Rows running on under the footer fade into it, the thumb drawn over the fade. It ends
+        // in the footer's own colour, and in full for the last few pixels, so no sliver of the
+        // next row shows against the footer's edge.
+        if list::runs_under(&self.lines, self.scroll_top, self.viewport) {
+            let end = self.colours.fade;
+            let clear = end.opacity(0.0);
+            let band =
+                |top: f32, tall: f32| div().absolute().top(px(top)).left_0().right_0().h(px(tall));
+            let at = self.viewport - FADE;
+            drawn.push(
+                band(at, FADE - FADE_HELD)
+                    .bg(gpui_kit::linear_gradient(
+                        180.,
+                        gpui_kit::linear_color_stop(clear, 0.),
+                        gpui_kit::linear_color_stop(end, 1.),
+                    ))
+                    .into_any_element(),
+            );
+            drawn.push(
+                band(self.viewport - FADE_HELD, FADE_HELD)
+                    .bg(end)
+                    .into_any_element(),
+            );
+        }
+        // Rows scrolled up under the search row fade into the window's surface there, as they
+        // fade into the footer below: no row is cut by a hard edge.
+        if self.scroll_top > 0.5 {
+            let surface = self.colours.fill;
+            drawn.push(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(FADE - FADE_HELD))
+                    .bg(gpui_kit::linear_gradient(
+                        180.,
+                        gpui_kit::linear_color_stop(surface, 0.),
+                        gpui_kit::linear_color_stop(surface.opacity(0.0), 1.),
+                    ))
+                    .into_any_element(),
+            );
+        }
+        // Over the rows and their fades, so nothing of the list reflows for it.
+        drawn.extend(strip);
+        // The scrollbar, over the rows' right padding: a press on its track pages toward the
+        // press, and the thumb drags.
+        if let Some((at, tall)) = list::thumb(self.scroll_top, self.viewport, content, CAP_HEIGHT) {
+            drawn.push(
+                div()
+                    .id("scroll-track")
+                    .debug_selector(|| "scroll-track".to_string())
+                    .absolute()
+                    .top_0()
+                    .right_0()
+                    .w(px(SCROLLBAR))
+                    .h(px(self.viewport))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|view, event: &MouseDownEvent, _, cx| {
+                            guard("a press on the scrollbar's track", || {
+                                cx.stop_propagation();
+                                view.track_pressed(f32::from(event.position.y), cx)
+                            })
+                        }),
+                    )
+                    .child(
+                        div()
+                            .id("scroll-thumb")
+                            .debug_selector(|| "scroll-thumb".to_string())
+                            .absolute()
+                            .top(px(at))
+                            .right(px((SCROLLBAR - THUMB) / 2.0))
+                            .w(px(THUMB))
+                            .h(px(tall))
+                            .rounded_full()
+                            .bg(self.colours.thumb)
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|view, event: &MouseDownEvent, _, cx| {
+                                    guard("a press on the scrollbar's thumb", || {
+                                        cx.stop_propagation();
+                                        view.thumb_drag =
+                                            Some((f32::from(event.position.y), view.scroll_top));
+                                        cx.notify();
+                                    })
+                                }),
+                            ),
+                    )
+                    .into_any_element(),
+            );
+        }
+        drawn
+    }
+
+    /// The pointer moved with the thumb taken (`y` down the window), or let go of it.
+    fn thumb_moved(&mut self, y: f32, held: bool, cx: &mut Context<Self>) {
+        let Some((from_y, from)) = self.thumb_drag else {
+            return;
+        };
+        if !held {
+            self.thumb_drag = None;
+            return;
+        }
+        let (_, content) = list::tops(&self.lines);
+        let to = list::thumb_dragged(from, y - from_y, self.viewport, content, CAP_HEIGHT);
+        if to != self.scroll_top {
+            self.scroll_top = to;
+            cx.notify();
+        }
+    }
+
+    /// A press on the scrollbar's track, `y` down the window: a page toward it at once, then
+    /// another while it is held, as a scrollbar's track repeats.
+    fn track_pressed(&mut self, y: f32, cx: &mut Context<Self>) {
+        self.track_presses += 1;
+        let press = self.track_presses;
+        let at = y - SEARCH_HEIGHT - 1.0;
+        self.track_held = Some((press, at));
+        if !self.track_paged() {
+            return;
+        }
+        cx.spawn(async move |view, cx| {
+            polled("a held press on the scrollbar's track", async move {
+                let mut wait = list::TRACK_FIRST_REPEAT;
+                loop {
+                    cx.background_executor().timer(wait).await;
+                    wait = list::TRACK_REPEAT;
+                    let going = view
+                        .update(cx, |view, cx| {
+                            let held = view.track_held.is_some_and(|(n, _)| n == press);
+                            let moved = held && view.track_paged();
+                            if moved {
+                                cx.notify();
+                            }
+                            moved
+                        })
+                        .unwrap_or(false);
+                    if !going {
+                        break;
+                    }
+                }
+            })
+            .await
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// One page toward where the track is held; whether the list moved.
+    fn track_paged(&mut self) -> bool {
+        let Some((_, at)) = self.track_held else {
+            return false;
+        };
+        let (_, content) = list::tops(&self.lines);
+        let to = list::track_paged(self.scroll_top, at, self.viewport, content, CAP_HEIGHT);
+        let moved = to != self.scroll_top;
+        self.scroll_top = to;
+        moved
+    }
+
+    /// Whether the scrollbar's thumb is being dragged.
+    pub fn thumb_dragged(&self) -> bool {
+        self.thumb_drag.is_some()
+    }
+}
+
+impl Render for LauncherView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        guard("the launcher's render", || self.draw(window, cx))
+    }
+}
+
+/// The Flashrail menu's height: its entries, the lines between them and its padding.
+pub fn menu_height() -> f32 {
+    let lines = MENU.iter().filter(|entry| entry.after_a_line).count();
+    MENU.len() as f32 * MENU_ITEM
+        + lines as f32 * (1.0 + 2.0 * SEPARATOR_MARGIN_Y)
+        + 2.0 * MENU_PADDING
+}
+
+/// A popover's width in a window `width` across: its own, or what the window leaves inside its
+/// edges when the screen made the launcher narrower than that.
+pub fn popover_width(width: f32) -> f32 {
+    MENU_WIDTH.min((width - 2.0 * MENU_EDGE).max(0.0))
+}
+
+/// The list's height in a window of `height`: what the search row, the line under it and the
+/// footer leave.
+pub fn list_height(height: f32) -> f32 {
+    (height - SEARCH_HEIGHT - 1.0 - CHIN_HEIGHT).max(0.0)
+}
+
+impl LauncherView {
+    /// The launcher's frame: the search row, the line under it, and the list or its empty state.
+    fn draw(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui_kit::Div {
+        self.tweens.begin();
+        self.sweep_still = !window.is_window_active();
+        // The panel's filter field: emptied with a panel that opens empty, the keyboard's while
+        // the panel draws it, and the search field's again once the panel has gone.
+        match &self.panel {
+            Some(open) => {
+                let drawn = panel::has_filter(self.actions.len(), &open.filter);
+                if open.filter.is_empty() && !self.panel_field.read(cx).value().is_empty() {
+                    self.panel_field
+                        .update(cx, |field, cx| field.set_value("", window, cx));
+                }
+                if drawn && self.up && !self.filter_focused(window, cx) {
+                    self.panel_field
+                        .update(cx, |field, cx| field.focus(window, cx));
+                }
+            }
+            None => self.filter_let_go(window, cx),
+        }
+        // A tooltip whose element the last frame did not paint goes with it (a leave never
+        // comes for an element that is gone), its rest too; this frame's paint fills the list
+        // again.
+        self.hint_drawn = std::mem::take(&mut *self.hint_at.borrow_mut());
+        let painted = |on: HintOn, drawn: &[(HintOn, gpui_kit::Bounds<gpui_kit::Pixels>)]| {
+            drawn.iter().any(|(at, _)| *at == on)
+        };
+        if self
+            .hint
+            .is_some_and(|hint| !painted(hint.on, &self.hint_drawn))
+        {
+            self.hint = None;
+        }
+        if self.chip_lit && !painted(HintOn::Chip, &self.hint_drawn) {
+            self.chip_lit = false;
+        }
+        // The extension-updates row is drawn taller while it says something under its title.
+        let stacked = self
+            .updating
+            .stacked()
+            .then(|| self.rows.iter().position(|row| row.update))
+            .flatten();
+        if self.lines.iter().find_map(|line| match line {
+            Line::Stacked(at) => Some(*at),
+            _ => None,
+        }) != stacked
+        {
+            list::stacked(&mut self.lines, stacked);
+        }
+        let viewport = list_height(f32::from(window.viewport_size().height));
+        if viewport != self.viewport {
+            self.viewport = viewport;
+            self.scroll_top = list::wheeled(&self.lines, self.scroll_top, 0.0, viewport);
+            self.reveal();
+        }
+        self.pointer_here = self.pointer_moved && window.is_window_hovered();
+        self.under_pointer = self.row_under_pointer(window);
+        self.fills.clear();
+        self.menu_fills.clear();
+        self.look_at_selected(cx);
+        let strip = self.strip_element(window, cx);
+        let lines = self.list(strip, cx);
+        let colours = self.colours;
+        let nothing = self.rows.is_empty() && self.answering.is_none();
+        // A view Enter could not open is named in place of the list, in the empty list's style.
+        let pane = match (&self.not_drawn, &self.search_failed) {
+            (Some(headline), _) => Some((
+                "not-drawn",
+                headline.clone(),
+                flashrail_core::launcher::enter::NOT_DRAWN_HINT.to_string(),
+            )),
+            // A failed search, in the same style, its headline marked in the danger ink.
+            (None, Some(why)) if nothing => {
+                let (headline, hint) = footer::search_failed(why);
+                Some(("search-failed", headline, hint))
+            }
+            (None, _) if nothing => {
+                let (headline, hint) = footer::standing(&self.showing, self.building);
+                Some(("empty", headline, hint))
+            }
+            (None, _) => None,
+        };
+        // The status line comes before the words drawn in place of the list, as it is the
+        // newer of the two.
+        let saying = self.up.then(|| {
+            if self.status.is_empty() {
+                pane.as_ref().map(|(_, headline, _)| headline.clone())
+            } else {
+                Some(self.status.clone())
+            }
+        });
+        self.announce_now(saying.flatten());
+        let listed = pane.is_none();
+        let warning = pane
+            .as_ref()
+            .is_some_and(|(named, ..)| *named == "search-failed")
+            .then(|| {
+                let rgba = colours.danger.to_rgb();
+                self.icons.mark(
+                    footer::SEARCH_FAILED_GLYPH,
+                    EMPTY_HEADLINE_SIZE as u32,
+                    (
+                        (rgba.r * 255.0) as u8,
+                        (rgba.g * 255.0) as u8,
+                        (rgba.b * 255.0) as u8,
+                        rgba.a,
+                    ),
+                )
+            });
+        let chin = self.chin(cx);
+        // A popover that opened or closed since the last frame starts its transition here,
+        // and asks for frames until it is done.
+        let now = cx.background_executor().now();
+        let menu_drawn = self
+            .menu_pop
+            .step(self.menu.as_ref(), now, self.reduce_motion);
+        let panel_drawn = self
+            .panel_pop
+            .step(self.panel.as_ref(), now, self.reduce_motion);
+        if menu_drawn.as_ref().is_some_and(|d| d.moving)
+            || panel_drawn.as_ref().is_some_and(|d| d.moving)
+        {
+            window.request_animation_frame();
+        }
+        // The update row's sweep moves while a batch runs that cannot say how far it is.
+        if !self.updating.running {
+            self.updating_since = None;
+        } else if self.updating_since.is_none() {
+            self.updating_since = Some(now);
+        }
+        // Only while the launcher is up and in front: a hidden launcher asks for no frames, and
+        // one behind another window draws the bar still (the 120 ms changes still finish there).
+        if self.updating.running
+            && self.updating.far.is_none()
+            && !self.reduce_motion
+            && self.up
+            && !self.sweep_still
+        {
+            window.request_animation_frame();
+        }
+        self.menu_last = menu_drawn.as_ref().map(|drawn| drawn.shown);
+        self.panel_last = panel_drawn.as_ref().map(|drawn| drawn.shown);
+        let height = f32::from(window.viewport_size().height);
+        let across = popover_width(f32::from(window.viewport_size().width));
+        let menu = menu_drawn.map(|drawn| self.menu_element(drawn.state, drawn.shown, across, cx));
+        let action_panel = panel_drawn
+            .map(|drawn| self.panel_element(height, across, drawn.state, drawn.shown, cx));
+        let tooltip = self.tooltip(window, cx);
+        let asker = self.ai_chip(window, cx);
+        // While the scrollbar's thumb or track is held, every move and the release anywhere in
+        // the window are its.
+        let holding = (self.thumb_drag.is_some() || self.track_held.is_some()).then(|| {
+            let view = cx.entity().downgrade();
+            gpui_kit::canvas(
+                |_, _, _| (),
+                move |_, _, window, _| {
+                    let moved = view.clone();
+                    window.on_mouse_event(move |event: &gpui_kit::MouseMoveEvent, phase, _, cx| {
+                        if phase != gpui_kit::DispatchPhase::Bubble {
+                            return;
+                        }
+                        let held = event.pressed_button == Some(MouseButton::Left);
+                        let y = f32::from(event.position.y);
+                        let _ = moved.update(cx, |view, cx| {
+                            guard("the scrollbar's thumb dragged", || {
+                                view.thumb_moved(y, held, cx)
+                            })
+                        });
+                    });
+                    let up = view.clone();
+                    window.on_mouse_event(move |event: &gpui_kit::MouseUpEvent, phase, _, cx| {
+                        if phase != gpui_kit::DispatchPhase::Bubble
+                            || event.button != MouseButton::Left
+                        {
+                            return;
+                        }
+                        let _ = up.update(cx, |view, cx| {
+                            view.thumb_drag = None;
+                            view.track_held = None;
+                            cx.notify();
+                        });
+                    });
+                },
+            )
+            .absolute()
+            .size_0()
+        });
+        let wash = self.wash(window, cx);
+        let face = self.face.clone();
+        let root = div()
+            .size_full()
+            .relative()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .rounded(px(WINDOW_RADIUS))
+            .bg(colours.fill)
+            .font_features(face.features.clone())
+            // A press anywhere puts the list back in place of a view's name, before whatever
+            // was pressed takes it.
+            .capture_any_mouse_down(cx.listener(|view, _: &MouseDownEvent, _, cx| {
+                guard("a press in the launcher", || view.clear_not_drawn(cx))
+            }))
+            // The pointer moved in the window since the summon: what is under it counts again.
+            .on_mouse_move(cx.listener(|view, _: &gpui_kit::MouseMoveEvent, _, cx| {
+                guard("the pointer moving in the launcher", || {
+                    if !view.pointer_moved {
+                        view.pointer_moved = true;
+                        cx.notify();
+                    }
+                })
+            }))
+            // The theme's chroma wash, over the surface and under everything drawn on it.
+            .children(wash.map(|wash| {
+                img(wash)
+                    .debug_selector(|| "chroma".to_string())
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .object_fit(ObjectFit::Fill)
+            }))
+            .child(
+                div()
+                    .h(px(SEARCH_HEIGHT))
+                    .flex_none()
+                    .px(px(SEARCH_INSET))
+                    .flex()
+                    .items_center()
+                    .gap(px(SEARCH_GAP))
+                    .child(
+                        div()
+                            .size(px(LEAD_BOX))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(magnifier(colours.lead)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            // Segoe UI Variable has a separate cut for text this size, and large
+                            // text wants a touch of negative tracking.
+                            .font_family(face.display.clone())
+                            .font_features(crate::ui::theme::tracked(&face, TRACK_TIGHT))
+                            .text_size(px(QUERY_SIZE))
+                            .text_color(colours.text)
+                            .child(style_probe("field", &self.styles))
+                            .child(Input::new(&self.field)),
+                    )
+                    .children(asker),
+            )
+            .child(div().h(px(1.)).w_full().flex_none().bg(colours.hairline))
+            .child(
+                div()
+                    .id("results")
+                    .role(Role::ListBox)
+                    .aria_label("Results")
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
+                    .overflow_hidden()
+                    .on_scroll(cx.listener(|view, event: &ScrollEvent, _, cx| {
+                        guard("the list's wheel", || view.wheeled(event, cx))
+                    }))
+                    // Whether the pointer is over the list, kept through keys (GPUI's own hover
+                    // turns off at any key); leaving it forgets the row the pointer last moved
+                    // over.
+                    .hover_listener_mode(gpui_kit::HoverListenerMode::InputModalityIndependent)
+                    .on_hover(cx.listener(|view, over: &bool, _, cx| {
+                        guard("the pointer over the list", || {
+                            view.pointer_in_list = *over;
+                            if !*over {
+                                view.pointer_row = None;
+                            }
+                            cx.notify();
+                        })
+                    }))
+                    .when_some(pane, |this, (named, headline, hint)| {
+                        this.child(
+                            div()
+                                .debug_selector(|| named.to_string())
+                                .size_full()
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .justify_center()
+                                .gap(px(EMPTY_GAP))
+                                .min_h(px(EMPTY_MIN_HEIGHT))
+                                .py(px(EMPTY_PADDING_Y))
+                                .px(px(EMPTY_PADDING_X))
+                                .child(
+                                    img(self.mark.clone())
+                                        .size(px(EMPTY_MARK))
+                                        .opacity(EMPTY_MARK_OPACITY),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(EMPTY_GLYPH_GAP))
+                                        .children(warning.map(|glyph| {
+                                            img(glyph).size(px(EMPTY_HEADLINE_SIZE)).flex_none()
+                                        }))
+                                        .child(
+                                            div()
+                                                .text_size(px(EMPTY_HEADLINE_SIZE))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(colours.tile_text)
+                                                .child(headline),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .max_w(px(EMPTY_HINT_WIDTH))
+                                        .text_center()
+                                        .text_size(px(META_SIZE))
+                                        .line_height(px(EMPTY_HINT_LINE))
+                                        .text_color(colours.meta)
+                                        // Each sentence starts a line, so none ends on the
+                                        // first word of the next.
+                                        .children(
+                                            footer::sentences(&hint)
+                                                .into_iter()
+                                                .map(|sentence| div().child(sentence)),
+                                        ),
+                                ),
+                        )
+                    })
+                    .when(listed, |this| this.children(lines)),
+            )
+            .child(chin)
+            // The window's inner edge (`--bevel-window`), a hairline all the way round, drawn as a
+            // one-pixel border so it snaps at every scale, and taking no room.
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .rounded(px(WINDOW_RADIUS))
+                    .border_1()
+                    .border_color(colours.hairline),
+            )
+            .children(menu)
+            .children(action_panel)
+            // Over everything, and taking no press.
+            .children(tooltip)
+            .children(holding);
+        // What moved this frame asks for the next while the launcher is up, in front or not: a
+        // change started in a window left on screen behind another runs to its end.
+        self.tweens.end();
+        if self.tweens.moving && self.up {
+            window.request_animation_frame();
+        }
+        root
+    }
+
+    /// A segment of the footer: its words, then a keycap for each key, pressed with the mouse.
+    /// The footer control `id` lit while the pointer is over it (or `held`, a menu open from
+    /// it): its fill and its words, each easing there over 120 ms.
+    fn lit(&mut self, id: &'static str, held: bool, cx: &mut Context<Self>) -> (Hsla, Hsla) {
+        let colours = self.colours;
+        let now = cx.background_executor().now();
+        let on = held || (self.pointer_here && self.pointer_on == Some(id));
+        let fill = self.tweens.colour(
+            &format!("fill:{id}"),
+            colours.chip.opacity(if on { 1.0 } else { 0.0 }),
+            now,
+            self.reduce_motion,
+        );
+        let words = self.tweens.colour(
+            &format!("words:{id}"),
+            if on { colours.text } else { colours.footer },
+            now,
+            self.reduce_motion,
+        );
+        self.footer_fills.insert(id, fill);
+        (fill, words)
+    }
+
+    /// `element`, the footer control `id`, telling the view while the pointer is over it.
+    fn pointed_at(
+        &self,
+        id: &'static str,
+        element: gpui_kit::Stateful<gpui_kit::Div>,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::Stateful<gpui_kit::Div> {
+        // Kept through keys, as a stylesheet's `:hover` is.
+        element
+            .hover_listener_mode(gpui_kit::HoverListenerMode::InputModalityIndependent)
+            .on_hover(cx.listener(move |view, over: &bool, _, cx| {
+                guard("the pointer over the footer", || {
+                    if *over {
+                        view.pointer_on = Some(id);
+                    } else if view.pointer_on == Some(id) {
+                        view.pointer_on = None;
+                    }
+                    cx.notify();
+                })
+            }))
+    }
+
+    fn segment(
+        &mut self,
+        id: &'static str,
+        words: &'static str,
+        caps: Vec<String>,
+        pressed: fn(&mut LauncherView, &mut Context<LauncherView>),
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::Stateful<gpui_kit::Div> {
+        let colours = self.colours;
+        // The Actions trigger stays lit while its panel is open, as the Flashrail button does while
+        // its menu is: one way of showing "open" for both triggers in the footer.
+        let actions = id == "footer-actions";
+        let held = actions && self.panel.is_some();
+        let (fill, ink) = self.lit(id, held, cx);
+        let element = div()
+            .id(id)
+            .debug_selector(move || id.to_string())
+            .flex_none()
+            .h(px(CONTROL_HEIGHT))
+            .px(px(CONTROL_INSET))
+            // The Actions box runs on past the footer's inset to the action panel's edge, its
+            // words and key where they were.
+            .when(actions, |this| {
+                this.pr(px(CONTROL_INSET + ACTIONS_REACH))
+                    .mr(px(-ACTIONS_REACH))
+            })
+            .flex()
+            .items_center()
+            .gap(px(CHIN_INSET))
+            .rounded(px(CONTROL_RADIUS))
+            .bg(fill)
+            .text_color(ink);
+        self.pointed_at(id, element, cx)
+            .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
+                guard("a press on the footer", || pressed(view, cx))
+            }))
+            .child(words)
+            .children(caps.into_iter().map(|cap| keycap(cap, colours)))
+    }
+
+    /// The footer: the Flashrail menu's button and the status line on the left, the keys somebody
+    /// reaches for on the right.
+    fn chin(&mut self, cx: &mut Context<Self>) -> gpui_kit::Div {
+        let colours = self.colours;
+        let open = self.menu.is_some();
+        let (fill, _) = self.lit("flashrail-menu", open, cx);
+        let button = div()
+            .id("flashrail-menu")
+            .flex_none()
+            .h(px(CONTROL_HEIGHT))
+            .px(px(CONTROL_INSET))
+            .flex()
+            .items_center()
+            .rounded(px(CONTROL_RADIUS))
+            .bg(fill);
+        let button = self
+            .pointed_at("flashrail-menu", button, cx)
+            .on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
+                guard("a press on the Flashrail menu", || view.toggle_menu(cx))
+            }))
+            .child(img(self.mark.clone()).size(px(MENU_MARK)));
+        let status = (!self.status.is_empty()).then(|| {
+            div()
+                .flex_shrink(1.)
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child(self.status.clone())
+        });
+        // The status line beats the pill; the pill comes back when the status clears.
+        let pill = self
+            .update_pill_shown()
+            .cloned()
+            .map(|pill| self.update_pill(pill, cx));
+        // Open is offered only with something Enter can do: not after a failed search, with no
+        // row, or on the notice that the files are being read. Its word is the selected row's
+        // own where "Open" would not say what Enter does.
+        let verb = footer::open_word(self.rows.get(self.selected));
+        let open_row = verb.filter(|_| self.search_failed.is_none()).map(|verb| {
+            self.segment(
+                "footer-open",
+                verb,
+                vec!["\u{21b5}".to_string()],
+                |view, cx| view.open_selected(cx),
+                cx,
+            )
+        });
+        let actions_segment = (!self.actions.is_empty()).then(|| {
+            let caps = footer::keycaps(&footer::actions_chord(&self.keys.navigation));
+            self.segment(
+                "footer-actions",
+                "Actions",
+                vec![caps.join(" ")],
+                |view, cx| view.toggle_panel(cx),
+                cx,
+            )
+        });
+        // A row with no actions keeps the Actions control's room, drawn as nothing and taking
+        // no press, so Open stays where it is from one row to the next.
+        let actions_room = (actions_segment.is_none() && open_row.is_some()).then(|| {
+            let caps = footer::keycaps(&footer::actions_chord(&self.keys.navigation));
+            div()
+                .debug_selector(|| "footer-actions-room".to_string())
+                .invisible()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(CHIN_INSET))
+                .child(div().w(px(1.)).h(px(SPLIT_HEIGHT)).flex_none())
+                .child(
+                    div()
+                        .flex_none()
+                        .h(px(CONTROL_HEIGHT))
+                        .px(px(CONTROL_INSET))
+                        .pr(px(CONTROL_INSET + ACTIONS_REACH))
+                        .mr(px(-ACTIONS_REACH))
+                        .flex()
+                        .items_center()
+                        .gap(px(CHIN_INSET))
+                        .child("Actions")
+                        .child(keycap(caps.join(" "), colours)),
+                )
+        });
+        let split = actions_segment.is_some().then(|| {
+            div()
+                .w(px(1.))
+                .h(px(SPLIT_HEIGHT))
+                .flex_none()
+                .bg(colours.hairline_strong)
+        });
+        div()
+            .h(px(CHIN_HEIGHT))
+            .flex_none()
+            .px(px(CHIN_INSET))
+            .flex()
+            .items_center()
+            .gap(px(CHIN_INSET))
+            .bg(colours.chin)
+            .text_size(px(META_SIZE))
+            .text_color(colours.meta)
+            // Three tracks, as v0.4.8's footer grid: the two sides share what the middle leaves
+            // equally, so a long status line gives way at the window's centre, and the keys'
+            // side never shrinks under its keys.
+            .child(
+                div()
+                    .debug_selector(|| "footer-side".to_string())
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(CHIN_INSET))
+                    .child(button)
+                    .children(status)
+                    .children(pill),
+            )
+            // Whatever is pinned: drawn even with nothing pinned (the default, which draws no
+            // widget), so the middle stays the window's centre.
+            .child(
+                div()
+                    .debug_selector(|| "footer-widgets".to_string())
+                    .flex_none()
+                    .min_w_0()
+                    .flex()
+                    .justify_center(),
+            )
+            .child(
+                div()
+                    .debug_selector(|| "footer-keys".to_string())
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap(px(CHIN_INSET))
+                    .children(open_row)
+                    .children(split)
+                    .children(actions_segment)
+                    .children(actions_room),
+            )
+    }
+
+    /// The popover surface the action panel and the Flashrail menu share (`.sill-menu`): the lifted
+    /// base under the light off its top, its edge and the shadow it casts. Its rim and its
+    /// highlight go over what it holds, [`Self::popover_light`].
+    fn popover(&self, id: &'static str, across: f32) -> gpui_kit::Stateful<gpui_kit::Div> {
+        glaze::face(
+            self.colours.glaze.menu,
+            MENU_RADIUS,
+            div()
+                .absolute()
+                .bottom(px(MENU_ABOVE))
+                .w(px(across))
+                .flex()
+                .flex_col()
+                .overflow_hidden()
+                .rounded(px(MENU_RADIUS))
+                .shadow(self.popover_shadow()),
+        )
+        .id(id)
+        .debug_selector(move || id.to_string())
+        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+            guard("a press on a popover's edge", || cx.stop_propagation())
+        })
+    }
+
+    /// What a popover and a tooltip cast: their edge all the way round (`--menu-edge`) and the
+    /// small soft shadow under them.
+    fn popover_shadow(&self) -> Vec<BoxShadow> {
+        let (down, blur, spread) = crate::ui::theme::POPOVER_DROP;
+        vec![
+            glaze::shadow(self.colours.menu_edge, 0., 0., 0., 1., false),
+            glaze::shadow(self.colours.menu_drop, 0., down, blur, spread, false),
+        ]
+    }
+
+    /// A popover entry's line glyph `path`, `size` square in a `boxed` square: in `base` ink,
+    /// with the `chosen` ink laid over it at `lit` (0 to 1), a picture per ink rather than one
+    /// per frame of a change; a weight up on the dark themes, where a thin light line on a dark
+    /// face breaks into dots.
+    fn popover_glyph(
+        &mut self,
+        path: Option<&'static str>,
+        size: f32,
+        boxed: f32,
+        (base, chosen): (Hsla, Hsla),
+        lit: f32,
+    ) -> gpui_kit::Div {
+        let heavier = !self.colours.light;
+        let mut glyph = |ink: Hsla| {
+            let rgba = ink.to_rgb();
+            path.map(|path| {
+                self.icons.line(
+                    path,
+                    size as u32,
+                    (
+                        (rgba.r * 255.0) as u8,
+                        (rgba.g * 255.0) as u8,
+                        (rgba.b * 255.0) as u8,
+                        rgba.a,
+                    ),
+                    heavier,
+                )
+            })
+        };
+        let under = (lit < 1.0).then(|| glyph(base)).flatten();
+        let over = (lit > 0.0).then(|| glyph(chosen)).flatten();
+        div()
+            .size(px(boxed))
+            .flex_none()
+            .relative()
+            .flex()
+            .items_center()
+            .justify_center()
+            .children(under.map(|image| img(image).size(px(size))))
+            .children(over.map(|image| {
+                img(image)
+                    .absolute()
+                    .size(px(size))
+                    .top(px((boxed - size) / 2.0))
+                    .left(px((boxed - size) / 2.0))
+                    .opacity(lit)
+            }))
+    }
+
+    /// A popover's rim and highlight, laid over its rows so a selected row's fill cannot cover
+    /// them: `across` wide and about `tall` high.
+    fn popover_light(&self, across: f32, tall: f32) -> [gpui_kit::Div; 2] {
+        let glaze = self.colours.glaze;
+        [
+            glaze.menu_rim(MENU_RADIUS, tall),
+            glaze.menu_spec(MENU_RADIUS, across),
+        ]
+    }
+
+    /// The action panel over the window, at its bottom right, its scrim closing it.
+    fn panel_element(
+        &mut self,
+        window_height: f32,
+        across: f32,
+        open: Panel,
+        shown: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let motion = flashrail_core::launcher::motion::frame(shown);
+        let colours = self.colours;
+        let live = self.panel.is_some();
+        let shown = panel::shown(&self.actions, &open.filter);
+        self.panel_lit.clear();
+        let mut entries: Vec<AnyElement> = Vec::new();
+        for (at, index) in shown.iter().copied().enumerate() {
+            let entry = self.actions[index].clone();
+            let chosen = at == open.selected;
+            // How chosen the entry is drawn, easing over 120 ms: its fill and its glyph, which
+            // lifts to the words' ink as the Flashrail menu's chosen glyph does.
+            let lit = self
+                .tweens
+                .number(
+                    &format!("entry:{}", entry.id),
+                    if chosen { 1.0 } else { 0.0 },
+                    cx.background_executor().now(),
+                    self.reduce_motion,
+                )
+                .clamp(0.0, 1.0);
+            let outline = self.icons.tables.action_outline(entry.icon);
+            let glyph = self.popover_glyph(
+                outline,
+                MENU_GLYPH_BOX,
+                MENU_GLYPH_BOX,
+                (colours.tile_text, colours.text),
+                lit,
+            );
+            let caps = entry
+                .shortcut
+                .as_ref()
+                .map(panel::keycaps)
+                .unwrap_or_default();
+            let lit_letters = panel::matched(&entry.title, &open.filter);
+            self.panel_lit.push(lit_letters.clone());
+            entries.push(
+                div()
+                    .id(("action", at))
+                    .debug_selector(move || format!("action-panel-entry-{at}"))
+                    .flex_none()
+                    .h(px(MENU_ITEM))
+                    .px(px(CONTROL_INSET))
+                    .flex()
+                    .items_center()
+                    .gap(px(CHIN_INSET))
+                    .rounded(px(CONTROL_RADIUS))
+                    .bg(glaze::mixed(
+                        colours.selected.opacity(0.0),
+                        colours.selected,
+                        lit,
+                    ))
+                    // A panel on its way out is drawn, and takes no press: the scrim over the
+                    // window still does, as v0.4.8's leaving popover was inert.
+                    .when(live, |this| {
+                        this.on_mouse_move(cx.listener(
+                            move |view, _: &gpui_kit::MouseMoveEvent, _, cx| {
+                                guard("the pointer over the action panel", || {
+                                    if let Some(open) = view.panel.as_mut() {
+                                        if open.selected != at {
+                                            open.selected = at;
+                                            cx.notify();
+                                        }
+                                    }
+                                })
+                            },
+                        ))
+                        .on_click(cx.listener(
+                            move |view, _: &ClickEvent, _, cx| {
+                                guard("a press on the action panel", || {
+                                    if view.panel.is_some() {
+                                        view.run_entry(index, cx)
+                                    }
+                                })
+                            },
+                        ))
+                    })
+                    .child(glyph)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_size(px(MENU_TEXT))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(colours.text)
+                            // The letters the filter matched, lit as a row's are.
+                            .child(StyledText::new(entry.title.clone()).with_highlights(
+                                lit_letters.map(|range| {
+                                    (
+                                        range,
+                                        HighlightStyle {
+                                            color: Some(colours.matched),
+                                            ..Default::default()
+                                        },
+                                    )
+                                }),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .gap(px(MENU_CAP_GAP))
+                            .children(caps.into_iter().map(|cap| keycap_on(cap, colours, true))),
+                    )
+                    .into_any_element(),
+            );
+        }
+        let empty = panel::empty(shown.len(), &open.filter).map(|(headline, hint)| {
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(EMPTY_GAP))
+                .py(px(EMPTY_GAP * 2.0))
+                .child(
+                    div()
+                        .text_size(px(EMPTY_HEADLINE_SIZE))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(colours.tile_text)
+                        .child(headline),
+                )
+                .children(hint.map(|hint| {
+                    div()
+                        .text_size(px(META_SIZE))
+                        .text_color(colours.meta)
+                        .child(hint)
+                }))
+        });
+        // A one-line field of its own, its prompt in the secondary ink as the search field's: a
+        // search glyph on the entries' glyph column and the words on their labels' column.
+        let has_filter = panel::has_filter(self.actions.len(), &open.filter);
+        let search_glyph = has_filter.then(|| {
+            let outline = self.icons.tables.action_outline("MagnifyingGlass");
+            self.popover_glyph(
+                outline,
+                MENU_GLYPH_BOX,
+                MENU_GLYPH_BOX,
+                (colours.tile_text, colours.text),
+                0.0,
+            )
+        });
+        let filter = search_glyph.map(|glyph| {
+            div()
+                .flex_none()
+                .px(px(MENU_PADDING + CONTROL_INSET))
+                .py(px(MENU_PADDING))
+                .border_t_1()
+                .border_color(colours.hairline)
+                .flex()
+                .items_center()
+                .gap(px(CHIN_INSET))
+                .child(glyph)
+                .child(
+                    div()
+                        .debug_selector(|| "action-panel-filter".to_string())
+                        .flex_1()
+                        .min_w_0()
+                        .h(px(FILTER_HEIGHT))
+                        .flex()
+                        .items_center()
+                        .text_size(px(META_SIZE))
+                        .text_color(colours.text)
+                        .child(Input::new(&self.panel_field)),
+                )
+        });
+        let tallest = (window_height * PANEL_MAX_SHARE).max(MENU_ITEM);
+        div()
+            .id("action-panel-scrim")
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .occlude()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|view, _: &MouseDownEvent, _, cx| {
+                    guard("a press beside the action panel", || {
+                        view.panel = None;
+                        cx.notify();
+                    })
+                }),
+            )
+            .child(Scaled::new(
+                // Its right edge on the rows' edge, so its keys end on the footer's keys.
+                self.popover("action-panel", across)
+                    .right(px(LIST_INSET))
+                    .bottom(px(MENU_ABOVE - motion.lowered))
+                    .opacity(motion.opacity)
+                    .max_h(px(tallest))
+                    .child(
+                        div()
+                            .id("action-panel-entries")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .p(px(MENU_PADDING))
+                            .flex()
+                            .flex_col()
+                            .children(entries)
+                            .children(empty),
+                    )
+                    .children(filter)
+                    .children(self.popover_light(across, tallest)),
+                gpui_kit::Anchor::BottomRight,
+                motion.scale,
+            ))
+            .into_any_element()
+    }
+
+    /// The Flashrail menu over the window, its scrim closing it on a press outside.
+    fn menu_element(
+        &mut self,
+        selected: usize,
+        shown: f32,
+        across: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let colours = self.colours;
+        let motion = flashrail_core::launcher::motion::frame(shown);
+        let live = self.menu.is_some();
+        let mut entries: Vec<AnyElement> = Vec::new();
+        for (at, entry) in MENU.iter().enumerate() {
+            if entry.after_a_line {
+                entries.push(
+                    div()
+                        .h(px(1.))
+                        .mx(px(SEPARATOR_MARGIN_X))
+                        .my(px(SEPARATOR_MARGIN_Y))
+                        .bg(colours.hairline)
+                        .into_any_element(),
+                );
+            }
+            let chosen = at == selected;
+            // How chosen the entry is drawn, easing over 120 ms as the arrows or the pointer
+            // move: its fill, its words and its glyph go together.
+            let lit = self
+                .tweens
+                .number(
+                    &format!("menu:{at}"),
+                    if chosen { 1.0 } else { 0.0 },
+                    cx.background_executor().now(),
+                    self.reduce_motion,
+                )
+                .clamp(0.0, 1.0);
+            let chosen_ink = if entry.danger {
+                colours.danger
+            } else {
+                colours.text
+            };
+            // Its words in the words' full ink, as the action panel's entries are.
+            let ink = glaze::mixed(colours.text, chosen_ink, lit);
+            let fill = glaze::mixed(colours.selected.opacity(0.0), colours.selected, lit);
+            self.menu_fills.push(fill);
+            let glyph = self.popover_glyph(
+                self.menu_drawings.get(at).copied(),
+                MENU_GLYPH,
+                MENU_GLYPH_BOX,
+                (colours.tile_text, chosen_ink),
+                lit,
+            );
+            entries.push(
+                div()
+                    .id(at)
+                    .debug_selector(move || format!("flashrail-menu-entry-{at}"))
+                    .h(px(MENU_ITEM))
+                    .px(px(CONTROL_INSET))
+                    .flex()
+                    .items_center()
+                    .gap(px(CHIN_INSET))
+                    .rounded(px(CONTROL_RADIUS))
+                    .text_size(px(MENU_TEXT))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(ink)
+                    .bg(fill)
+                    // A menu on its way out is drawn, and takes no press.
+                    .when(live, |this| {
+                        this.on_mouse_move(cx.listener(
+                            move |view, _: &gpui_kit::MouseMoveEvent, _, cx| {
+                                guard("the pointer over the Flashrail menu", || {
+                                    if view.menu.is_some() && view.menu != Some(at) {
+                                        view.menu = Some(at);
+                                        cx.notify();
+                                    }
+                                })
+                            },
+                        ))
+                        .on_click(cx.listener(
+                            move |view, _: &ClickEvent, _, cx| {
+                                guard("a press on the Flashrail menu", || {
+                                    if view.menu.is_some() {
+                                        view.run_menu(at, cx)
+                                    }
+                                })
+                            },
+                        ))
+                    })
+                    .child(glyph)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(entry.label),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .gap(px(MENU_CAP_GAP))
+                            .children(entry.keys.iter().map(|key| keycap_on(*key, colours, true))),
+                    )
+                    .into_any_element(),
+            );
+        }
+        div()
+            .id("flashrail-menu-scrim")
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .occlude()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|view, _: &MouseDownEvent, _, cx| {
+                    guard("a press beside the Flashrail menu", || {
+                        view.menu = None;
+                        cx.notify();
+                    })
+                }),
+            )
+            .child(Scaled::new(
+                glaze::face(
+                    colours.glaze.menu,
+                    MENU_RADIUS,
+                    div()
+                        .absolute()
+                        .left(px(MENU_EDGE))
+                        .bottom(px(MENU_ABOVE - motion.lowered))
+                        .opacity(motion.opacity)
+                        .w(px(across))
+                        .p(px(MENU_PADDING))
+                        .flex()
+                        .flex_col()
+                        .overflow_hidden()
+                        .rounded(px(MENU_RADIUS))
+                        .shadow(self.popover_shadow()),
+                )
+                .id("flashrail-menu-surface")
+                .debug_selector(|| "flashrail-menu-surface".to_string())
+                // A press on the menu's own padding is not a press beside it.
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    guard("a press on the Flashrail menu's edge", || cx.stop_propagation())
+                })
+                .children(entries)
+                .children(self.popover_light(across, menu_height())),
+                gpui_kit::Anchor::BottomLeft,
+                motion.scale,
+            ))
+            .into_any_element()
+    }
+}
+
+/// The magnifier's stroke, in the units of its 24-unit box.
+pub const GLYPH_STROKE: f32 = 1.25;
+
+/// The search row's magnifier: a ring and a round-capped handle on a 24-unit
+/// box, scaled to the lead glyph's size.
+fn magnifier(colour: Hsla) -> impl IntoElement {
+    gpui_kit::canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let unit = bounds.size.width / 24.0;
+            let at = |x: f32, y: f32| {
+                gpui_kit::point(bounds.origin.x + unit * x, bounds.origin.y + unit * y)
+            };
+            let mut stroke = gpui_kit::PathBuilder::stroke(unit * GLYPH_STROKE);
+            let radius = gpui_kit::point(unit * 6.75, unit * 6.75);
+            stroke.move_to(at(10.5 - 6.75, 10.5));
+            stroke.arc_to(radius, px(0.), false, true, at(10.5 + 6.75, 10.5));
+            stroke.arc_to(radius, px(0.), false, true, at(10.5 - 6.75, 10.5));
+            stroke.move_to(at(15.4, 15.4));
+            stroke.line_to(at(20.5, 20.5));
+            if let Ok(path) = stroke.build() {
+                window.paint_path(path, colour);
+            }
+            // The handle's round caps: a disc the stroke's width across at each end.
+            let cap = unit * (GLYPH_STROKE / 2.0);
+            let caps = gpui_kit::point(cap, cap);
+            let mut ends = gpui_kit::PathBuilder::fill();
+            for (x, y) in [(15.4, 15.4), (20.5, 20.5)] {
+                let centre = at(x, y);
+                let left = gpui_kit::point(centre.x - cap, centre.y);
+                let right = gpui_kit::point(centre.x + cap, centre.y);
+                ends.move_to(left);
+                ends.arc_to(caps, px(0.), false, true, right);
+                ends.arc_to(caps, px(0.), false, true, left);
+                ends.close();
+            }
+            if let Ok(path) = ends.build() {
+                window.paint_path(path, colour);
+            }
+        },
+    )
+    .size(px(LEAD_GLYPH))
+}

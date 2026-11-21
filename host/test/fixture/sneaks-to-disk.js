@@ -44,10 +44,10 @@ for (const [name, attempt] of attempts) {
 // Thrown rather than rendered, so the test sees a crash with the reason in it
 // exactly as it does for the ordinary `require` path.
 if (got) {
-  throw new Error(`sill-test: reached the disk through ${how}`);
+  throw new Error(`flashrail-test: reached the disk through ${how}`);
 }
 
-throw new Error(`sill-test: every escape was refused. ${refusals.join(" | ")}`);
+throw new Error(`flashrail-test: every escape was refused. ${refusals.join(" | ")}`);
 
 module.exports.default = function Command() {
   return React.createElement(List, null);

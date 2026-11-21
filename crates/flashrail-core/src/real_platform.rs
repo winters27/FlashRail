@@ -1,0 +1,344 @@
+//! The operating system's own objects behind [`Platform`], for the running program.
+//!
+//! The hotkey and tray crates hand every event to one handler per process,
+//! and each handler slot is set by the first event as much as by the first
+//! install: an event that arrives before a handler is installed leaves the
+//! slot empty for the life of the process, and every later one is lost with
+//! no error. So [`RealPlatform::new`] installs both handlers before any hotkey
+//! or icon can exist, and a process makes one. No menu is ever attached to
+//! the icon (the tray menu is a Flashrail window), so the menu crate's handler has
+//! nothing to hear and is not installed.
+//!
+//! The handler forwards into the channel [`Platform::take_events`] hands out,
+//! so an event raised before the brain reads it waits there instead.
+
+use std::cell::RefCell;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, Sender};
+use std::sync::Mutex;
+
+use global_hotkey::hotkey::HotKey;
+use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
+use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
+
+use crate::dictation::capture::Sink;
+use crate::dictation::models::{AudioInputDevice, CaptureFormat};
+use crate::main_thread::OnMain;
+use crate::platform::{
+    ClipboardImage, ClipboardUnwatch, HotkeyId, MicrophoneEnd, Platform, PlatformError,
+    PlatformEvent, RunEntry, TrayButton,
+};
+
+/// The program's own icon, the one its executable carries.
+pub const ICON_RESOURCE: u16 = 32512;
+
+/// What the brain hears of a tray event: a click, once its button is up.
+///
+/// The press is dropped, or one click would summon and dismiss; so are a
+/// double click, which Windows reports after its two clicks, and the pointer
+/// entering, moving over and leaving the icon, which the crate reports on a
+/// timer while it hovers and which would wake the brain for nothing.
+pub fn forwarded(event: &TrayIconEvent) -> Option<PlatformEvent> {
+    let TrayIconEvent::Click {
+        button,
+        button_state: MouseButtonState::Up,
+        position,
+        ..
+    } = event
+    else {
+        return None;
+    };
+    let button = match button {
+        MouseButton::Left => TrayButton::Left,
+        MouseButton::Right => TrayButton::Right,
+        MouseButton::Middle => TrayButton::Middle,
+    };
+    Some(PlatformEvent::Tray {
+        button,
+        at: (position.x as i32, position.y as i32),
+    })
+}
+
+/// Whether this process has made its platform.
+static MADE: AtomicBool = AtomicBool::new(false);
+
+/// The hotkey manager, made by the first registration, and what it holds.
+#[derive(Default)]
+struct Hotkeys {
+    manager: Option<GlobalHotKeyManager>,
+    registered: Vec<HotKey>,
+}
+
+/// The platform of the running program. One per process, made on the UI thread.
+pub struct RealPlatform {
+    raise: Sender<PlatformEvent>,
+    events: Mutex<Option<Receiver<PlatformEvent>>>,
+    hotkeys: OnMain<RefCell<Hotkeys>>,
+    tray: OnMain<RefCell<Option<TrayIcon>>>,
+}
+
+impl RealPlatform {
+    /// Installs the event handlers, before any hotkey or icon exists, on the calling thread, which is the UI thread.
+    ///
+    /// A second one in the same process is refused: its handlers could not be
+    /// installed, and its hotkeys and clicks would never be heard.
+    pub fn new() -> Result<RealPlatform, PlatformError> {
+        if MADE.swap(true, Ordering::SeqCst) {
+            return Err(PlatformError(
+                "this process already made its platform, and the event handlers can be installed only once"
+                    .to_string(),
+            ));
+        }
+        let (raise, events) = std::sync::mpsc::channel();
+        let hotkey = raise.clone();
+        // Only the press: the release follows every press, and acting on it
+        // would undo what the press did.
+        GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
+            if event.state == HotKeyState::Pressed {
+                // Stamped here, as the press arrives, not where it is read.
+                let _ = hotkey.send(PlatformEvent::Hotkey(event.id, std::time::Instant::now()));
+            }
+        }));
+        let tray = raise.clone();
+        TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
+            if let Some(event) = forwarded(&event) {
+                let _ = tray.send(event);
+            }
+        }));
+        Ok(RealPlatform {
+            raise,
+            events: Mutex::new(Some(events)),
+            hotkeys: OnMain::new(RefCell::new(Hotkeys::default())),
+            tray: OnMain::new(RefCell::new(None)),
+        })
+    }
+
+    fn hotkeys(&self) -> Result<&RefCell<Hotkeys>, PlatformError> {
+        self.hotkeys
+            .get()
+            .map_err(|_| PlatformError("hotkeys are registered on the UI thread".to_string()))
+    }
+
+    fn tray(&self) -> Option<&RefCell<Option<TrayIcon>>> {
+        let tray = self.tray.get().ok();
+        if tray.is_none() {
+            crate::say!("the tray was reached from a thread other than the UI thread");
+        }
+        tray
+    }
+}
+
+impl Platform for RealPlatform {
+    fn register_hotkey(&self, chord: &str) -> Result<HotkeyId, PlatformError> {
+        let hotkey: HotKey = chord
+            .parse()
+            .map_err(|err| PlatformError(format!("{chord} is not a key Windows can register: {err}")))?;
+        let mut hotkeys = self.hotkeys()?.borrow_mut();
+        if hotkeys.manager.is_none() {
+            let manager = GlobalHotKeyManager::new()
+                .map_err(|err| PlatformError(format!("could not make the hotkey window: {err}")))?;
+            hotkeys.manager = Some(manager);
+        }
+        if let Some(manager) = &hotkeys.manager {
+            manager
+                .register(hotkey)
+                .map_err(|err| PlatformError(err.to_string()))?;
+        }
+        hotkeys.registered.push(hotkey);
+        Ok(hotkey.id())
+    }
+
+    fn release_hotkey(&self, id: HotkeyId) -> Result<(), PlatformError> {
+        let mut hotkeys = self.hotkeys()?.borrow_mut();
+        let Some(at) = hotkeys.registered.iter().position(|one| one.id() == id) else {
+            return Err(PlatformError(format!("hotkey {id} is not registered")));
+        };
+        let hotkey = hotkeys.registered.remove(at);
+        match &hotkeys.manager {
+            Some(manager) => manager
+                .unregister(hotkey)
+                .map_err(|err| PlatformError(err.to_string())),
+            None => Ok(()),
+        }
+    }
+
+    fn create_tray(&self, tooltip: &str) -> Result<(), PlatformError> {
+        let Some(tray) = self.tray() else {
+            return Err(PlatformError("the tray is made on the UI thread".to_string()));
+        };
+        if tray.borrow().is_some() {
+            return Ok(());
+        }
+        let icon = tray_icon::Icon::from_resource(ICON_RESOURCE, None).map_err(|err| {
+            PlatformError(format!("the program carries no icon to show: {err}"))
+        })?;
+        let made = TrayIconBuilder::new()
+            .with_icon(icon)
+            .with_tooltip(tooltip)
+            .build()
+            .map_err(|err| PlatformError(err.to_string()))?;
+        *tray.borrow_mut() = Some(made);
+        Ok(())
+    }
+
+    fn destroy_tray(&self) {
+        if let Some(tray) = self.tray() {
+            // Dropping the icon takes it out of the notification area.
+            tray.borrow_mut().take();
+        }
+    }
+
+    fn tray_exists(&self) -> bool {
+        self.tray().is_some_and(|tray| tray.borrow().is_some())
+    }
+
+    fn set_tray_tooltip(&self, tooltip: &str) {
+        if let Some(tray) = self.tray() {
+            if let Some(icon) = tray.borrow().as_ref() {
+                if let Err(err) = icon.set_tooltip(Some(tooltip)) {
+                    crate::say!("could not change the tray's tooltip: {err}");
+                }
+            }
+        }
+    }
+
+    fn read_run_entry(&self) -> Result<RunEntry, PlatformError> {
+        crate::autostart::registry::read(
+            crate::autostart::RUN_KEY,
+            crate::autostart::APPROVED_KEY,
+            crate::autostart::VALUE,
+        )
+    }
+
+    fn write_run_command(&self, command: Option<&str>) -> Result<(), PlatformError> {
+        crate::autostart::registry::write_command(
+            crate::autostart::RUN_KEY,
+            crate::autostart::VALUE,
+            command,
+        )
+    }
+
+    fn write_run_approved(&self, bytes: &[u8]) -> Result<(), PlatformError> {
+        crate::autostart::registry::write_approved(
+            crate::autostart::APPROVED_KEY,
+            crate::autostart::VALUE,
+            bytes,
+        )
+    }
+
+    fn take_events(&self) -> Option<Receiver<PlatformEvent>> {
+        self.events.lock().unwrap_or_else(|p| p.into_inner()).take()
+    }
+
+    fn wake_events(&self) {
+        let _ = self.raise.send(PlatformEvent::Wake);
+    }
+
+    fn clipboard_text(&self) -> Result<Option<String>, PlatformError> {
+        crate::clipboard::monitor::system::text()
+    }
+
+    fn set_clipboard_text(&self, text: &str) -> Result<(), PlatformError> {
+        crate::clipboard::monitor::system::set_text(text)
+    }
+
+    fn set_clipboard_html(&self, html: &str, plain: &str) -> Result<(), PlatformError> {
+        crate::clipboard::monitor::system::set_html(html, plain)
+    }
+
+    fn set_clipboard_image(&self, image: &ClipboardImage) -> Result<(), PlatformError> {
+        crate::clipboard::monitor::system::set_image(image)
+    }
+
+    fn clear_clipboard(&self) -> Result<(), PlatformError> {
+        crate::clipboard::monitor::system::clear()
+    }
+
+    fn clipboard_sequence(&self) -> u32 {
+        crate::clipboard::monitor::system::sequence()
+    }
+
+    fn clipboard_confidential(&self) -> bool {
+        crate::clipboard::monitor::system::confidential()
+    }
+
+    fn clipboard_html(&self) -> Option<String> {
+        crate::clipboard::monitor::system::html()
+    }
+
+    fn clipboard_files(&self) -> Result<Option<Vec<String>>, PlatformError> {
+        crate::clipboard::monitor::system::files()
+    }
+
+    fn clipboard_image(&self) -> Result<Option<ClipboardImage>, PlatformError> {
+        crate::clipboard::monitor::system::image()
+    }
+
+    fn watch_clipboard(
+        &self,
+        ready: &mut dyn FnMut(ClipboardUnwatch),
+        changed: &mut dyn FnMut(),
+    ) -> Result<(), PlatformError> {
+        crate::clipboard::monitor::system::watch(ready, changed)
+    }
+
+    fn microphones(&self) -> Result<Vec<AudioInputDevice>, PlatformError> {
+        crate::dictation::capture::system::list_input_devices()
+            .map_err(|err| PlatformError(err.to_string()))
+    }
+
+    fn record_microphone(
+        &self,
+        device: Option<&str>,
+        sink: Sink,
+        ready: &mut dyn FnMut(CaptureFormat, MicrophoneEnd),
+    ) -> Result<(), PlatformError> {
+        crate::dictation::capture::system::record(device, sink, ready)
+            .map_err(|err| PlatformError(err.to_string()))
+    }
+
+    fn paste(&self) -> bool {
+        crate::dictation::paste::chord()
+    }
+
+    fn open(&self, target: &str, with: Option<&str>) -> Result<(), PlatformError> {
+        crate::opener::open(target, with)
+    }
+
+    fn virtual_screen(&self) -> (i32, i32, i32, i32) {
+        crate::capture::virtual_screen()
+    }
+
+    fn capture_region(
+        &self,
+        allowed: &crate::privacy::Allowed,
+        area: (i32, i32, i32, i32),
+    ) -> Result<crate::capture::Shot, String> {
+        crate::capture::region(allowed, area.0, area.1, area.2, area.3)
+    }
+
+    fn capture_window(
+        &self,
+        allowed: &crate::privacy::Allowed,
+        window: isize,
+        fallback: (i32, i32, i32, i32),
+    ) -> Result<crate::capture::Shot, String> {
+        crate::capture::window(allowed, window, fallback)
+    }
+
+    fn window_before_summon(&self) -> Option<isize> {
+        crate::summon::previous_foreground()
+    }
+
+    fn window_controls(&self, window: isize) -> Result<crate::platform::WindowControls, String> {
+        let controls = crate::controls::read(window)?;
+        let Some(about) = crate::windowing::find(window) else {
+            return Err("that window closed while it was being read".to_string());
+        };
+        Ok(crate::platform::WindowControls {
+            controls,
+            app: about.app,
+            app_path: about.app_path,
+        })
+    }
+}
