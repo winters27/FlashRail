@@ -114,6 +114,70 @@ fn the_filter_takes_the_keys_and_escape_clears_it_then_closes(cx: &mut TestAppCo
     );
 }
 
+/// With more than five actions the filter is a field with the keyboard: its caret moves and its
+/// selection is typed over, as in the search field; Escape empties it, and closing the panel
+/// hands the keyboard back to the search field.
+#[gpui::test]
+fn the_filter_is_a_field_with_a_caret(cx: &mut TestAppContext) {
+    let brain = brain();
+    let mut many = actions();
+    for title in ["Rename", "Reveal", "Share"] {
+        many.push(ActionInfo {
+            id: format!("sill.{title}"),
+            title: title.to_string(),
+            icon: "Gear",
+            primary: false,
+            shortcut: None,
+        });
+    }
+    brain.set_actions(many, (String::new(), None));
+    let mut launcher = open_over(cx, brain);
+    launcher.pressed("ctrl-k");
+    launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
+    let focused = |launcher: &mut Launcher| {
+        let view = launcher.view.clone();
+        launcher.cx.update(|window, cx| {
+            let view = view.read(cx);
+            (
+                view.filter_focused(window, cx),
+                view.field_focused(window, cx),
+            )
+        })
+    };
+    assert_eq!(
+        focused(&mut launcher),
+        (true, false),
+        "the filter field has no keyboard"
+    );
+    launcher.typed("rame");
+    launcher.pressed("left left");
+    launcher.typed("n");
+    assert_eq!(
+        panel(&mut launcher),
+        Some((0, "ranme".to_string())),
+        "the letter did not go in at the caret"
+    );
+    launcher.pressed("shift-home");
+    launcher.typed("Re");
+    assert_eq!(panel(&mut launcher), Some((0, "Reme".to_string())));
+    launcher.pressed("escape");
+    assert_eq!(panel(&mut launcher), Some((0, String::new())));
+    launcher.typed("sh");
+    assert_eq!(panel(&mut launcher), Some((0, "sh".to_string())));
+    assert_eq!(
+        launcher.query(),
+        "",
+        "the search field took the filter's letters"
+    );
+    launcher.pressed("escape escape");
+    assert_eq!(panel(&mut launcher), None);
+    assert_eq!(
+        focused(&mut launcher),
+        (false, true),
+        "the search field did not get the keyboard back"
+    );
+}
+
 #[gpui::test]
 fn an_actions_own_chord_runs_it(cx: &mut TestAppContext) {
     let mut launcher = open_over(cx, brain());

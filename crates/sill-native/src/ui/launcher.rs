@@ -359,8 +359,9 @@ pub struct LauncherView {
     /// What can be done to the selected row, and which row it was asked for.
     actions: Vec<panel::Entry>,
     asked: String,
-    /// The action panel, while it is open.
+    /// The action panel, while it is open, and the field its filter is typed in.
     panel: Option<Panel>,
+    panel_field: Entity<InputState>,
     /// The last action's undo, and the field's text it was offered with.
     undo: Option<(u64, String)>,
     /// The queries searched before, most recent first, and where Up has walked to in them.
@@ -612,6 +613,29 @@ impl LauncherView {
                 })
             },
         );
+        // The action panel's filter, a field of its own: caret, selection and IME as the search
+        // field has them, its text read at every change.
+        let panel_field =
+            cx.new(|cx| InputState::new(window, cx).placeholder(panel::FILTER_PROMPT));
+        let filtered = cx.subscribe_in(
+            &panel_field,
+            window,
+            |view: &mut LauncherView, field, event: &InputEvent, _, cx| {
+                guard("the action panel's filter", || {
+                    if !matches!(event, InputEvent::Change) {
+                        return;
+                    }
+                    let typed = field.read(cx).value().to_string();
+                    if let Some(open) = view.panel.as_mut() {
+                        open.filter = typed;
+                        if open.selected >= panel::shown(&view.actions, &open.filter).len() {
+                            open.selected = 0;
+                        }
+                        cx.notify();
+                    }
+                })
+            },
+        );
         let update = footer::update_pill(&brain.update_progress());
         let reduce_motion = brain.system_settings().reduce_motion;
         let mut view = LauncherView {
@@ -650,6 +674,7 @@ impl LauncherView {
             actions: Vec::new(),
             asked: String::new(),
             panel: None,
+            panel_field,
             undo: None,
             past: Vec::new(),
             walked: None,
@@ -685,7 +710,7 @@ impl LauncherView {
             strip: Default::default(),
             strip_last: None,
             strip_shown: None,
-            _subscriptions: vec![changed, composed],
+            _subscriptions: vec![changed, composed, filtered],
         };
         view.read_keys(cx);
         view.read_building(cx);
@@ -2419,36 +2444,62 @@ impl LauncherView {
         true
     }
 
-    /// A key while the action panel is open: every key is the panel's.
-    fn panel_key(&mut self, input: &KeyInput, cx: &mut Context<Self>) {
+    /// A key while the action panel is open: the panel's, or its filter field's while that has
+    /// the keyboard (the caret, the selection, an IME's composition). Answers whether it was
+    /// taken here; one that was not goes on to the filter field.
+    fn panel_key(&mut self, input: &KeyInput, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let typing = self.filter_focused(window, cx);
         let Some(open) = self.panel.as_mut() else {
-            return;
+            return true;
         };
         let opens = self.keys.navigation.get(&input.chord) == Some(&Move::Actions);
         let shown = panel::shown(&self.actions, &open.filter);
         match panel::key(input, opens, open.selected, shown.len(), &open.filter) {
-            PanelKey::Close => self.panel = None,
-            PanelKey::ClearFilter => *open = Panel::default(),
+            PanelKey::Close => {
+                self.panel = None;
+                self.filter_let_go(window, cx);
+            }
+            PanelKey::ClearFilter => {
+                *open = Panel::default();
+                self.panel_field
+                    .update(cx, |field, cx| field.set_value("", window, cx));
+            }
             PanelKey::Select(at) => open.selected = at,
             PanelKey::Run(at) => {
                 if let Some(entry) = shown.get(at).copied() {
                     self.run_entry(entry, cx);
                 }
+                self.filter_let_go(window, cx);
             }
+            PanelKey::Nothing if typing && input.key != "Tab" => return false,
             PanelKey::Nothing => {}
-            PanelKey::Type(typed) => {
-                match typed {
-                    Some(text) => open.filter.push_str(&text),
-                    None => {
-                        open.filter.pop();
-                    }
-                }
-                if open.selected >= panel::shown(&self.actions, &open.filter).len() {
-                    open.selected = 0;
-                }
-            }
+            // The field has the keyboard: it edits its text where its caret is.
+            PanelKey::Type(_) if typing => return false,
+            // The first letter, while the field is not drawn yet: it starts the filter, and the
+            // field takes the keyboard from here.
+            PanelKey::Type(Some(text)) => self.panel_field.update(cx, |field, cx| {
+                field.focus(window, cx);
+                field.replace_text_in_range(None, &text, window, cx);
+            }),
+            PanelKey::Type(None) => {}
         }
         cx.notify();
+        true
+    }
+
+    /// The panel closed: the search field takes the keyboard back from the panel's filter.
+    fn filter_let_go(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.panel.is_none() && self.filter_focused(window, cx) {
+            self.field.update(cx, |field, cx| field.focus(window, cx));
+        }
+    }
+
+    /// Whether the action panel's filter field has the keyboard in `window`.
+    pub fn filter_focused(&self, window: &Window, cx: &gpui_kit::App) -> bool {
+        self.panel_field
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window)
     }
 
     /// A keystroke in the launcher's window, before anything else sees it.
@@ -2471,6 +2522,14 @@ impl LauncherView {
         // and the one that ended it, which can arrive after the commit as a plain Enter or
         // Escape.
         if self.ime_has_key(&input.key, window, cx) {
+            return false;
+        }
+        // A composition in the action panel's filter has its keys too.
+        if self.panel.is_some()
+            && self.panel_field.update(cx, |field, cx| {
+                field.marked_text_range(window, cx).is_some()
+            })
+        {
             return false;
         }
         // The Sill menu's keys come before the launcher's, while it is open.
@@ -2514,10 +2573,7 @@ impl LauncherView {
             text_selected,
             chord,
         ) {
-            Route::Panel => {
-                self.panel_key(&input, cx);
-                return true;
-            }
+            Route::Panel => return self.panel_key(&input, window, cx),
             Route::Undo => {
                 self.take_back(cx);
                 return true;
@@ -3453,6 +3509,22 @@ impl LauncherView {
     /// The launcher's frame: the search row, the line under it, and the list or its empty state.
     fn draw(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui_kit::Div {
         self.tweens.begin();
+        // The panel's filter field: emptied with a panel that opens empty, the keyboard's while
+        // the panel draws it, and the search field's again once the panel has gone.
+        match &self.panel {
+            Some(open) => {
+                let drawn = panel::has_filter(self.actions.len(), &open.filter);
+                if open.filter.is_empty() && !self.panel_field.read(cx).value().is_empty() {
+                    self.panel_field
+                        .update(cx, |field, cx| field.set_value("", window, cx));
+                }
+                if drawn && self.up && !self.filter_focused(window, cx) {
+                    self.panel_field
+                        .update(cx, |field, cx| field.focus(window, cx));
+                }
+            }
+            None => self.filter_let_go(window, cx),
+        }
         // A tooltip whose element the last frame did not paint goes with it (a leave never
         // comes for an element that is gone), its rest too; this frame's paint fills the list
         // again.
@@ -4151,8 +4223,8 @@ impl LauncherView {
                         .child(hint)
                 }))
         });
+        // A one-line field of its own, its prompt in the secondary ink as the search field's.
         let filter = panel::has_filter(self.actions.len(), &open.filter).then(|| {
-            let typed = !open.filter.is_empty();
             div()
                 .flex_none()
                 .px(px(CONTROL_INSET))
@@ -4161,16 +4233,13 @@ impl LauncherView {
                 .border_color(colours.hairline)
                 .child(
                     div()
+                        .debug_selector(|| "action-panel-filter".to_string())
                         .h(px(FILTER_HEIGHT))
                         .flex()
                         .items_center()
                         .text_size(px(META_SIZE))
-                        .text_color(if typed { colours.text } else { colours.meta })
-                        .child(if typed {
-                            open.filter.clone()
-                        } else {
-                            panel::FILTER_PROMPT.to_string()
-                        }),
+                        .text_color(colours.text)
+                        .child(Input::new(&self.panel_field)),
                 )
         });
         let tallest = (window_height * PANEL_MAX_SHARE).max(MENU_ITEM);
