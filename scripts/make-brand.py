@@ -13,18 +13,18 @@ What it writes, under `crates/flashrail-native/res/`:
   silver at 16 to 32 px, the metal gradient from 40 px up. Sizes 16, 20, 24, 32, 40, 48, 64, 256.
 - `icons/tray-dark.ico` and `icons/tray-light.ico`: the tray's mark with no plate, flat white for
   a dark taskbar and flat near-black for a light one. Sizes 16, 20, 24, 32, 40, 48, 64.
-- `brand/mark.path`: the footer's flat mark as one path on a 256-unit box, the launcher's
-  `icons.mark` shape, inked by the theme where it is drawn.
+- `brand/mark.path` and `brand/mark-32.path`: the launcher's flat mark as one path on a 256-unit
+  box, the `icons.mark` shape, inked by the theme where it is drawn: the footer's at 20 px, the
+  empty list's at 32.
 - `brand/png/<name>-<size>.png`: every image the icons hold, to look at.
 
 and `docs/media/logo.png` (512 px, the metal mark on its plate) for the README.
 
 **The small sizes are fitted to the pixel grid.** At 16 px the strokes are about two pixels and
-the gaps under one, which antialiasing smears into one grey block. So below 40 px each stroke's
-top and foot are moved to whole pixels, every stroke at least two pixels and every gap at least
-two while the mark is under 30 px wide (one above), and the shapes between are stretched to
-meet them. The footer's path carries the fitting
-for 20 px, the size the launcher draws it at, so it lands on whole pixels at 100 % and 200 %.
+the gaps under one, which antialiasing smears into one grey block. So below 64 px each stroke's
+top and foot are moved to whole pixels, every stroke at least two pixels and every gap two, and
+the shapes between are stretched to meet them. Each launcher path carries the fitting for the
+size it is drawn at, so it lands on whole pixels at 100 % and 200 %.
 """
 
 import io
@@ -53,6 +53,7 @@ PLATE_RIM = "#2a2b2f"
 ICON_SIZES = [16, 20, 24, 32, 40, 48, 64, 256]
 TRAY_SIZES = [16, 20, 24, 32, 40, 48, 64]
 FLAT_BELOW = 40
+SNAP_BELOW = 64
 
 
 def read_source():
@@ -82,9 +83,9 @@ def fitted(size, box, left, top, snap):
     if not snap:
         return lambda x, y: (left + (x - LEFT) * k, top + (y - TOP) * k)
     at = [round(v) for v in natural]
-    # A gap under 30 px of mark is two pixels: one pixel between the bars leaves the sweeps, which
-    # run at about 45 degrees, under a pixel apart, and they smear together.
-    gap = 2 if box < 30 else 1
+    # Every gap is two pixels: one pixel between the bars leaves the sweeps, which run at about 45
+    # degrees, under a pixel apart, and they smear together.
+    gap = 2
     for i in range(1, len(at)):
         least = 2 if i % 2 else gap
         at[i] = max(at[i], at[i - 1] + least)
@@ -112,17 +113,23 @@ def path_data(strokes, at):
 def mark_svg(size, strokes, stops, gradient, fill, plate, snap):
     """The mark alone (`plate` False) filling the square, or on the black plate."""
     if plate:
-        box = size * (0.78 if size < FLAT_BELOW else 0.70)
+        # Fitting makes the small marks taller than drawn, so they start narrower to keep a pixel
+        # of plate under the tips; the mark's weight sits in its bars, high in its box, so it is
+        # lowered by a twentieth of the plate to look centred.
+        box = size * {16: 0.72, 20: 0.74}.get(size, 0.78 if size < FLAT_BELOW else 0.70)
         left = (size - box) / 2
         height = HEIGHT * box / WIDTH
-        top = (size - height) / 2
+        top = (size - height) / 2 + (size * 0.05 if size >= 32 else 0.0)
     else:
-        box = size * 0.94
+        box = size * (0.88 if size <= 16 else 0.94)
         left = (size - box) / 2
         height = HEIGHT * box / WIDTH
         top = (size - height) / 2
     if snap:
-        left, top = round(left), round(top)
+        # Centred on the height the fitting gives, which is more than the drawn one at 16 to 24.
+        lowered = size * 0.05 if plate else 0.0
+        fitted_height = fitted(size, box, 0, 0, True)(LEFT, BOTTOM)[1]
+        left, top = round(left), round((size - fitted_height) / 2 + lowered)
     at = fitted(size, box, left, top, snap)
     d = path_data(strokes, at)
     defs = ""
@@ -171,7 +178,8 @@ def outputs():
     icon, tray_dark, tray_light = [], [], []
     for size in ICON_SIZES:
         flat = size < FLAT_BELOW
-        png = render(mark_svg(size, strokes, stops, gradient, SILVER if flat else "metal", True, flat))
+        snap = size < SNAP_BELOW
+        png = render(mark_svg(size, strokes, stops, gradient, SILVER if flat else "metal", True, snap))
         icon.append((size, png))
         files[f"crates/flashrail-native/res/brand/png/icon-{size}.png"] = png
     for size in TRAY_SIZES:
@@ -183,14 +191,15 @@ def outputs():
     files["crates/flashrail-native/res/icons/tray-dark.ico"] = ico(tray_dark)
     files["crates/flashrail-native/res/icons/tray-light.ico"] = ico(tray_light)
 
-    # The footer's path: fitted at 20 px, then written on the 256-unit box `icons.mark` draws.
-    nominal = 20
-    box = nominal * 0.94
-    left, top = round((nominal - box) / 2), round((nominal - HEIGHT * box / WIDTH) / 2)
-    at20 = fitted(nominal, box, left, top, True)
-    scale = 256 / nominal
-    footer = path_data(strokes, lambda x, y: tuple(v * scale for v in at20(x, y)))
-    files["crates/flashrail-native/res/brand/mark.path"] = footer.encode("ascii")
+    # The launcher's paths, each fitted at the size it is drawn at (the footer's 20 px, the empty
+    # list's 32), then written on the 256-unit box `icons.mark` draws.
+    for nominal, name in ((20, "mark.path"), (32, "mark-32.path")):
+        box = nominal * 0.94
+        left, top = round((nominal - box) / 2), round((nominal - HEIGHT * box / WIDTH) / 2)
+        at = fitted(nominal, box, left, top, True)
+        scale = 256 / nominal
+        path = path_data(strokes, lambda x, y, at=at, scale=scale: tuple(v * scale for v in at(x, y)))
+        files[f"crates/flashrail-native/res/brand/{name}"] = path.encode("ascii")
 
     files["docs/media/logo.png"] = render(mark_svg(512, strokes, stops, gradient, "metal", True, False))
     return files

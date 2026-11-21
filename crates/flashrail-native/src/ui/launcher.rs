@@ -127,6 +127,9 @@ pub const CONTROL_INSET: f32 = 8.0;
 /// panel's edge is.
 pub const ACTIONS_REACH: f32 = CHIN_INSET - LIST_INSET;
 pub const MENU_MARK: f32 = 20.0;
+/// How far the mark sits below the button's middle: its weight is in its bars, high in its box,
+/// and this puts that weight on the footer words' cap-height middle.
+pub const MENU_MARK_DROP: f32 = 2.0;
 /// The update pill's inset and corners.
 pub const PILL_INSET: f32 = 12.0;
 pub const PILL_RADIUS: f32 = 12.0;
@@ -162,6 +165,8 @@ pub const EMPTY_HINT_WIDTH: f32 = 300.0;
 /// box [`Icons::mark`] fills, in the theme's ink. `scripts/make-brand.py` writes it from the
 /// mark's vector, each stroke's top and foot on whole pixels at [`MENU_MARK`]'s 20 px.
 pub const MARK: &str = include_str!("../../res/brand/mark.path");
+/// The same mark fitted at [`EMPTY_MARK`]'s 32 px, for the empty list.
+pub const MARK_32: &str = include_str!("../../res/brand/mark-32.path");
 /// How far the list fades into the footer while rows run on under it: the room the list keeps
 /// below a row brought into view, so the selected row is never faded.
 pub const FADE: f32 = list::EDGE_GAP + list::INSET;
@@ -3825,7 +3830,7 @@ impl LauncherView {
                 )
             });
         // The mark over an empty list, in the text's ink and drawn faint.
-        let empty_mark = self.icons.mark(MARK, EMPTY_MARK as u32, fill_of(colours.text));
+        let empty_mark = self.icons.mark(MARK_32, EMPTY_MARK as u32, fill_of(colours.text));
         let chin = self.chin(cx);
         // A popover that opened or closed since the last frame starts its transition here,
         // and asks for frames until it is done.
@@ -4167,10 +4172,10 @@ impl LauncherView {
         let colours = self.colours;
         let open = self.menu.is_some();
         let (fill, _) = self.lit("flashrail-menu", open, cx);
-        // The mark at the footer's words' level, flat in the theme's ink.
+        // The mark in the footer's words' ink, flat.
         let mark = self
             .icons
-            .mark(MARK, MENU_MARK as u32, fill_of(colours.text_2));
+            .mark(MARK, MENU_MARK as u32, fill_of(colours.footer));
         let button = div()
             .id("flashrail-menu")
             .flex_none()
@@ -4185,7 +4190,12 @@ impl LauncherView {
             .on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
                 guard("a press on the Flashrail menu", || view.toggle_menu(cx))
             }))
-            .child(img(mark).size(px(MENU_MARK)));
+            .child(
+                img(mark)
+                    .size(px(MENU_MARK))
+                    .relative()
+                    .top(px(MENU_MARK_DROP)),
+            );
         let status = (!self.status.is_empty()).then(|| {
             div()
                 .flex_shrink(1.)
