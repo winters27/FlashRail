@@ -267,7 +267,9 @@ pub fn offers(typed: &str, web_search: bool, browser: Option<&str>) -> Vec<Row> 
         offers.push(built(
             "file:typed".into(),
             "files",
-            "Files",
+            // A typed path may be a file or a folder, and telling which reads the disk (a
+            // share can hold that read): its kind says what it is sure of.
+            "Path",
             format!("Open {typed}"),
             String::new(),
             "file",
@@ -445,6 +447,7 @@ mod tests {
             ("file", "D:/Music")
         );
         assert_eq!(path.group, "Files");
+        assert_eq!(path.kind, "Path", "a typed path claims to be a file");
     }
 
     #[test]
