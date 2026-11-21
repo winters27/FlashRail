@@ -86,12 +86,13 @@ impl Element for Scaled {
     }
 }
 
-/// One popover's transition: what was drawn last, what is going, and since when.
+/// One popover's transition: what was drawn last, what is going, and the run it is on since
+/// when.
 #[derive(Debug)]
 pub struct Pop<T> {
     drawn: Option<T>,
     leaving: Option<T>,
-    since: Option<std::time::Instant>,
+    run: Option<(sill_core::launcher::motion::Run, std::time::Instant)>,
 }
 
 impl<T> Default for Pop<T> {
@@ -99,7 +100,7 @@ impl<T> Default for Pop<T> {
         Pop {
             drawn: None,
             leaving: None,
-            since: None,
+            run: None,
         }
     }
 }
@@ -120,47 +121,47 @@ impl<T: Clone> Pop<T> {
         now: std::time::Instant,
         reduced: bool,
     ) -> Option<Drawn<T>> {
-        use sill_core::launcher::motion;
-        let into = |since: Option<std::time::Instant>| {
-            since.map_or(f32::MAX, |since| {
-                now.saturating_duration_since(since).as_secs_f32() * 1000.0
-            })
+        use sill_core::launcher::motion::Run;
+        let into =
+            |since: std::time::Instant| now.saturating_duration_since(since).as_secs_f32() * 1000.0;
+        // Where the popover is drawn now: on its run, or at rest (shown while drawn, else gone).
+        let drawn_at = |pop: &Pop<T>| match pop.run {
+            Some((run, since)) => run.at(into(since)),
+            None if pop.drawn.is_some() => 1.0,
+            None => 0.0,
         };
-        // A reversal part way starts the other direction from where the popover was drawn.
-        let from = |shown: f32, entering: bool| {
-            let ms = motion::elapsed_at(shown, entering);
-            now.checked_sub(std::time::Duration::from_secs_f32(ms / 1000.0))
-                .unwrap_or(now)
-        };
+        // A change of direction starts a new run from where the popover was drawn, as Svelte's
+        // transitions do.
         match (self.drawn.is_some(), open.is_some()) {
             (false, true) => {
-                let going = self
-                    .leaving
-                    .is_some()
-                    .then(|| motion::shown(into(self.since), false, reduced));
-                self.since = Some(going.map_or(now, |shown| from(shown, true)));
+                let from = if self.leaving.is_some() {
+                    drawn_at(self)
+                } else {
+                    0.0
+                };
+                self.run = Some((Run::start(from, true, reduced), now));
                 self.leaving = None;
             }
             (true, false) => {
-                let coming = motion::shown(into(self.since), true, reduced);
-                self.since = Some(from(coming, false));
+                let from = drawn_at(self);
+                self.run = Some((Run::start(from, false, reduced), now));
                 self.leaving = self.drawn.take();
             }
             _ => {}
         }
         self.drawn = open.cloned();
-        let elapsed = self.since.map_or(f32::MAX, |since| {
-            now.saturating_duration_since(since).as_secs_f32() * 1000.0
-        });
         let entering = open.is_some();
         let state = match open {
             Some(open) => open.clone(),
             None => self.leaving.clone()?,
         };
-        let shown = motion::shown(elapsed, entering, reduced);
-        let moving = motion::moving(elapsed, entering, reduced);
+        let (shown, moving) = match self.run {
+            Some((run, since)) => (run.at(into(since)), run.moving(into(since))),
+            None => (if entering { 1.0 } else { 0.0 }, false),
+        };
         if !entering && !moving {
             self.leaving = None;
+            self.run = None;
             return None;
         }
         Some(Drawn {
@@ -337,6 +338,46 @@ impl Tweens {
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    /// A popover closed while it is still coming goes from where it was drawn in the going's
+    /// 100 ms times the distance, and one reopened while going comes back in 150 ms times the
+    /// distance, with no jump at either turn.
+    #[test]
+    fn a_popover_turned_part_way_runs_from_where_it_was_drawn() {
+        let start = Instant::now();
+        let at = |us: u64| start + Duration::from_micros(us);
+        let mut pop: Pop<u8> = Pop::default();
+        assert!(pop
+            .step(Some(&1), at(0), false)
+            .is_some_and(|d| d.shown == 0.0));
+        // cubicOut is half way at 1 - cbrt(0.5) of its 150 ms: 30.94 ms.
+        let half = pop.step(Some(&1), at(30_942), false).expect("coming").shown;
+        assert!((half - 0.5).abs() < 1e-3, "half shown: {half}");
+        let turned = pop.step(None, at(30_942), false).expect("going").shown;
+        assert!(
+            (turned - half).abs() < 1e-6,
+            "jumped from {half} to {turned}"
+        );
+        // From 0.5, going takes 50 ms.
+        assert!(pop.step(None, at(30_942 + 49_000), false).is_some());
+        assert!(pop.step(None, at(30_942 + 50_000), false).is_none());
+        // Reopened a quarter of the way into going, it comes back from where it was.
+        let mut pop: Pop<u8> = Pop::default();
+        pop.step(Some(&1), at(0), false);
+        pop.step(Some(&1), at(200_000), false);
+        pop.step(None, at(200_000), false);
+        let going = pop.step(None, at(206_000), false).expect("going").shown;
+        let back = pop
+            .step(Some(&1), at(206_000), false)
+            .expect("coming")
+            .shown;
+        assert!((back - going).abs() < 1e-6, "jumped from {going} to {back}");
+        let whole = 206_000 + (150_000.0 * (1.0 - going)) as u64 + 1;
+        let drawn = pop.step(Some(&1), at(whole), false).expect("shown");
+        assert!(drawn.shown == 1.0 && !drawn.moving);
+        let before = pop.step(Some(&1), at(whole - 2_000), false).expect("shown");
+        assert!(before.shown < 1.0, "whole before its run ended");
+    }
 
     /// A value first drawn sits at its target; a change eases there over 120 ms from where it
     /// was drawn, passing the end a little; with less motion it is there at once; a key not

@@ -4390,7 +4390,7 @@
         "launcher::marks::tests::the_inked_mark_is_all_ink_with_its_dark_box_gone_and_its_metal_kept",
         "launcher::marks::tests::the_light_mark_the_launcher_keeps_is_its_flat_inking",
         "launcher::motion::tests::a_popover_moves_as_v048s_did",
-        "launcher::motion::tests::a_reversal_starts_where_the_popover_was_drawn",
+        "launcher::motion::tests::a_reversal_runs_from_where_the_popover_was_drawn_as_svelte_ran_it",
         "launcher::motion::tests::a_state_change_eases_as_v048s_did",
         "launcher::panel::tests::a_row_is_asked_for_once_by_its_mode_id_and_alias",
         "launcher::panel::tests::a_shortcut_wants_exactly_its_modifiers",
@@ -6418,6 +6418,7 @@
         "ui::guard::tests::a_callback_that_returns_answers_through_the_guard_and_leaves_no_depth",
         "ui::guard::tests::every_poll_of_a_polled_future_runs_inside_the_guard",
         "ui::guard::tests::with_no_path_installed_a_panic_goes_on_and_the_depth_is_put_back",
+        "ui::motion::tests::a_popover_turned_part_way_runs_from_where_it_was_drawn",
         "ui::motion::tests::a_state_change_eases_to_its_target_from_where_it_was",
         "ui::paint::tests::a_wash_puts_its_colour_where_its_layers_say",
         "ui::subclass::tests::active_and_click_active_are_not",
@@ -6842,6 +6843,11 @@
       "binary": "sill-native/lib/sill_native",
       "name": "ui::theme_parity::the_launchers_colours_are_v048s_tokens_on_both_themes",
       "reason": "renamed: the theme parity cases cover all seven themes now"
+    },
+    {
+      "binary": "sill-core/lib/sill_core",
+      "name": "launcher::motion::tests::a_reversal_starts_where_the_popover_was_drawn",
+      "reason": "replaced by the Svelte-run reversal case"
     }
   ]
 }

@@ -99,20 +99,49 @@ pub fn shown(elapsed_ms: f32, entering: bool, reduced: bool) -> f32 {
     }
 }
 
-/// How far into its appearance (`entering`) or its going a popover is when it is `shown` that
-/// far, in milliseconds: [`shown`] the other way round. A transition reversed part way starts
-/// from here, so the popover carries on from where it was drawn along the other direction's
-/// curve, with no jump. That is not Svelte's reversal, which starts a new eased run from the
-/// drawn point lasting the direction's duration times the distance left: reopened at half
-/// shown this takes 119 ms where v0.4.8 took 75, and closed at 0.875 shown 96 ms where it took
-/// 87.5, a difference inside the 150 ms a popover moves for.
-pub fn elapsed_at(shown: f32, entering: bool) -> f32 {
-    // cubicOut's inverse: t = 1 + cbrt(y - 1).
-    let undo = |y: f32| 1.0 + (y.clamp(0.0, 1.0) - 1.0).cbrt();
-    if entering {
-        undo(shown) * ENTER_MS
-    } else {
-        undo(1.0 - shown) * EXIT_MS
+/// One run of a popover's transition, as Svelte runs a transition that is reversed part way:
+/// from where the popover was drawn (`from`) to its end (`to`, 1 shown or 0 gone), eased by
+/// `cubicOut`, lasting the direction's own duration times the distance it covers. A popover
+/// reopened at half shown takes 75 ms to be whole; one closed at 0.875 shown takes 87.5 ms to go.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Run {
+    pub from: f32,
+    pub to: f32,
+    pub duration_ms: f32,
+}
+
+impl Run {
+    /// A run from `from` towards shown (`entering`) or gone; none of it with less motion.
+    pub fn start(from: f32, entering: bool, reduced: bool) -> Run {
+        let from = from.clamp(0.0, 1.0);
+        let (to, full) = if entering {
+            (1.0, ENTER_MS)
+        } else {
+            (0.0, EXIT_MS)
+        };
+        Run {
+            from,
+            to,
+            duration_ms: if reduced {
+                0.0
+            } else {
+                full * (to - from).abs()
+            },
+        }
+    }
+
+    /// How far shown the popover is `elapsed_ms` into the run.
+    pub fn at(&self, elapsed_ms: f32) -> f32 {
+        if self.duration_ms <= 0.0 {
+            return self.to;
+        }
+        let eased = cubic_out((elapsed_ms / self.duration_ms).clamp(0.0, 1.0));
+        self.from + (self.to - self.from) * eased
+    }
+
+    /// Whether the run still has frames to draw `elapsed_ms` in.
+    pub fn moving(&self, elapsed_ms: f32) -> bool {
+        elapsed_ms < self.duration_ms
     }
 }
 
@@ -153,29 +182,38 @@ mod tests {
         assert_eq!(state(0.0, true), 1.0);
     }
 
-    /// A transition reversed part way carries on from where it was drawn: the time into the
-    /// other direction answers the same shown.
+    /// A transition reversed part way runs as v0.4.8's Svelte ran it: from where the popover was
+    /// drawn, eased by cubicOut, for the direction's duration times the distance.
     #[test]
-    fn a_reversal_starts_where_the_popover_was_drawn() {
-        for (entering, ms) in [
-            (true, 0.0),
-            (true, 40.0),
-            (true, 75.0),
-            (true, 150.0),
-            (false, 0.0),
-            (false, 30.0),
-            (false, 100.0),
-        ] {
-            let at = shown(ms, entering, false);
-            let back = elapsed_at(at, entering);
-            assert!(
-                (back - ms).abs() < 0.01,
-                "{entering} {ms} ms: shown {at}, back at {back} ms"
-            );
+    fn a_reversal_runs_from_where_the_popover_was_drawn_as_svelte_ran_it() {
+        // Reopened at half shown: whole at 75 ms, not before.
+        let reopened = Run::start(0.5, true, false);
+        assert_eq!(reopened.duration_ms, 75.0);
+        assert_eq!(reopened.at(0.0), 0.5, "no jump where it turns");
+        assert!(reopened.at(74.0) < 1.0 && reopened.moving(74.0));
+        assert_eq!(reopened.at(75.0), 1.0);
+        assert!(!reopened.moving(75.0));
+        // Half the run in is seven eighths of the way from 0.5 to 1.
+        assert!((reopened.at(37.5) - (0.5 + 0.5 * 0.875)).abs() < 1e-6);
+        // Closed at 0.875 shown: gone at 87.5 ms.
+        let closed = Run::start(0.875, false, false);
+        assert_eq!(closed.duration_ms, 87.5);
+        assert_eq!(closed.at(0.0), 0.875);
+        assert!(closed.at(87.0) > 0.0 && closed.moving(87.0));
+        assert_eq!(closed.at(87.5), 0.0);
+        // A run from rest is the plain transition.
+        let opened = Run::start(0.0, true, false);
+        for ms in [0.0, 30.0, 75.0, 150.0] {
+            assert!((opened.at(ms) - shown(ms, true, false)).abs() < 1e-6);
         }
-        // Half shown is 20.6 ms into the 100 ms going: 1 - cubicOut(t) = 0.5 at t = 1 - cbrt(0.5).
-        assert!((elapsed_at(0.5, false) - 20.63).abs() < 0.01);
-        assert!((shown(elapsed_at(0.5, false), false, false) - 0.5).abs() < 0.001);
+        let gone = Run::start(1.0, false, false);
+        for ms in [0.0, 30.0, 100.0] {
+            assert!((gone.at(ms) - shown(ms, false, false)).abs() < 1e-6);
+        }
+        // Less motion: at the end at once.
+        let reduced = Run::start(0.5, true, true);
+        assert_eq!(reduced.at(0.0), 1.0);
+        assert!(!reduced.moving(0.0));
     }
 
     /// v0.4.8's numbers: 150 ms in, 100 ms out, cubicOut, opacity t, 6 px of lift and 3 % of
