@@ -56,6 +56,12 @@ pub trait Resource: Send + Sync {
     fn name(&self) -> &'static str;
     fn bytes(&self) -> usize;
     fn trim(&self, level: Trim) -> Trimmed;
+    /// Whether a trim at `level` lets anything go: a rest schedules only the levels some owner
+    /// acts on, so a level nobody acts on costs no wake.
+    fn acts_at(&self, level: Trim) -> bool {
+        let _ = level;
+        true
+    }
 }
 
 struct Held {
@@ -200,6 +206,11 @@ impl Registry {
         self.every().iter().map(|resource| resource.bytes()).sum()
     }
 
+    /// Whether any owner lets something go at `level`.
+    pub fn acts_at(&self, level: Trim) -> bool {
+        self.every().iter().any(|resource| resource.acts_at(level))
+    }
+
     /// One line naming the largest owners, for the log.
     pub fn line(&self, top: usize) -> String {
         let owners = self.owners();
@@ -232,6 +243,9 @@ impl Resource for FileIndex {
     fn trim(&self, _level: Trim) -> Trimmed {
         Trimmed::Freed(0)
     }
+    fn acts_at(&self, _level: Trim) -> bool {
+        false
+    }
 }
 
 /// The icons extracted for rows, also kept in the data folder.
@@ -251,6 +265,9 @@ impl Resource for RowIcons {
             return Trimmed::Freed(0);
         }
         self.0.icons.forget().map_or(Trimmed::Busy, Trimmed::Freed)
+    }
+    fn acts_at(&self, level: Trim) -> bool {
+        level >= Trim::Pressure
     }
 }
 
@@ -315,8 +332,7 @@ fn retry_soon(core: &'static crate::core::Core) {
     });
 }
 
-/// The trims a hide schedules, each at its time after the hide: one deadline each, and nothing
-/// after the last.
+/// The trims a hide may schedule, each at its time after the hide.
 pub fn rest_schedule() -> [(std::time::Duration, Trim); 2] {
     [
         (HIDDEN_AFTER, Trim::Hidden),
@@ -324,13 +340,21 @@ pub fn rest_schedule() -> [(std::time::Duration, Trim); 2] {
     ]
 }
 
-/// The next trim of a rest begun `since_hidden` ago, and how long until it: `None` once the last
-/// has run, so a launcher left hidden has nothing scheduled.
-pub fn next_rest_trim(since_hidden: std::time::Duration) -> Option<(std::time::Duration, Trim)> {
-    rest_schedule()
-        .into_iter()
-        .find(|(at, _)| *at > since_hidden)
-        .map(|(at, level)| (at - since_hidden, level))
+/// The rest a hide begins: each trim of `schedule` once, at its time after the start, unless
+/// `visible` says a view of Flashrail's is on screen then; it ends after the last, so a launcher
+/// left hidden has nothing waiting.
+pub async fn rest(
+    schedule: Vec<(std::time::Duration, Trim)>,
+    visible: impl Fn() -> bool,
+    mut trim: impl FnMut(Trim),
+) {
+    let began = tokio::time::Instant::now();
+    for (at, level) in schedule {
+        tokio::time::sleep_until(began + at).await;
+        if !visible() {
+            trim(level);
+        }
+    }
 }
 
 /// The rest in progress: the task waiting for the next deadline, ended by a summon.
@@ -357,18 +381,28 @@ impl Rest {
     }
 }
 
-/// The launcher was hidden: the rest's trims are scheduled, each a deadline that wakes once.
+/// The launcher was hidden: the rest's trims some owner acts on are scheduled, each a deadline
+/// that wakes once, and none at all when no owner acts at either level. Each trim runs on the
+/// blocking pool, since an owner's trim may write a file.
 pub fn hidden(core: &'static crate::core::Core) {
-    let task = core.threads.handle().spawn(async move {
-        let began = tokio::time::Instant::now();
-        while let Some((wait, level)) = next_rest_trim(began.elapsed()) {
-            tokio::time::sleep(wait).await;
-            // A view of Flashrail's drawn in another window is still being looked at.
-            if !core.shell.anything_visible() {
-                trim(core, level);
-            }
-        }
-    });
+    let schedule: Vec<_> = rest_schedule()
+        .into_iter()
+        .filter(|(_, level)| core.resources.acts_at(*level))
+        .collect();
+    if schedule.is_empty() {
+        core.rest.replace(None);
+        return;
+    }
+    let task = core.threads.handle().spawn(rest(
+        schedule,
+        // A view of Flashrail's drawn in another window is still being looked at.
+        || core.shell.anything_visible(),
+        move |level| {
+            core.threads
+                .handle()
+                .spawn_blocking(move || trim(core, level));
+        },
+    ));
     core.rest.replace(Some(task.abort_handle()));
 }
 
@@ -379,29 +413,34 @@ pub fn shown(core: &'static crate::core::Core) {
     core.resources.forget_pending_below(Trim::Pressure);
 }
 
-/// Trims every owner at `level`, asks a busy one again shortly, and logs what went.
+/// Trims every owner at `level`, asks a busy one again shortly, and logs what went: a line only
+/// when something was let go or an owner was busy.
 pub fn trim(core: &'static crate::core::Core, level: Trim) {
     let before = process().private_working_set;
     let mut freed = core.resources.retry();
     freed.extend(core.resources.trim(level));
     let total: usize = freed.iter().map(|f| f.1).sum();
-    let named: Vec<String> = freed
-        .iter()
-        .filter(|f| f.1 > 0)
-        .map(|(name, bytes)| format!("{name} {}", mb(*bytes)))
-        .collect();
-    crate::say!(
-        "memory: trimmed {}: {} let go ({}); private working set {} before; {}",
-        level.name(),
-        mb(total),
-        if named.is_empty() {
-            "nothing".to_string()
-        } else {
-            named.join(", ")
-        },
-        mb(before),
-        core.resources.line(5)
-    );
+    let busy = core.resources.pending();
+    if total > 0 || busy > 0 {
+        let named: Vec<String> = freed
+            .iter()
+            .filter(|f| f.1 > 0)
+            .map(|(name, bytes)| format!("{name} {}", mb(*bytes)))
+            .collect();
+        crate::say!(
+            "memory: trimmed {}: {} let go ({}), {busy} owner(s) busy; private working set {} \
+             before; {}",
+            level.name(),
+            mb(total),
+            if named.is_empty() {
+                "nothing".to_string()
+            } else {
+                named.join(", ")
+            },
+            mb(before),
+            core.resources.line(5)
+        );
+    }
     retry_soon(core);
 }
 

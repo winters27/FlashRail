@@ -129,25 +129,45 @@ fn a_trim_comes_off_the_registrys_count() {
     assert!(freed >= HELD - HELD / 16, "the allocator saw {freed} of {HELD} bytes let go");
 }
 
-/// A hide schedules each rest trim once, at its time, and nothing after the last: a launcher
-/// left hidden for a day wakes for these twice.
+/// The rest a hide begins, run under a paused clock for a day: each trim once, at its time, and
+/// the task over after the last, so a launcher left hidden for a day wakes for these twice. With
+/// a view of Flashrail's on screen, nothing is trimmed.
 #[test]
 fn a_rest_schedules_nothing_after_its_last_trim() {
-    let mut clock = Duration::ZERO;
-    let mut fired = Vec::new();
-    while let Some((wait, level)) = resources::next_rest_trim(clock) {
-        assert!(wait > Duration::ZERO, "a trim due at once would run in a loop");
-        clock += wait;
-        fired.push((clock, level));
-    }
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .start_paused(true)
+        .build()
+        .expect("a runtime");
+    let fired: Arc<Mutex<Vec<(Duration, Trim)>>> = Arc::default();
+    let seen = fired.clone();
+    let (over, on_screen) = runtime.block_on(async move {
+        let began = tokio::time::Instant::now();
+        let task = tokio::spawn(resources::rest(
+            resources::rest_schedule().to_vec(),
+            || false,
+            move |level| seen.lock().unwrap().push((began.elapsed(), level)),
+        ));
+        let shown: Arc<Mutex<Vec<Trim>>> = Arc::default();
+        let kept = shown.clone();
+        let looked_at = tokio::spawn(resources::rest(
+            resources::rest_schedule().to_vec(),
+            || true,
+            move |level| kept.lock().unwrap().push(level),
+        ));
+        tokio::time::sleep(Duration::from_secs(24 * 3600)).await;
+        let on_screen = shown.lock().unwrap().clone();
+        (task.is_finished() && looked_at.is_finished(), on_screen)
+    });
     assert_eq!(
-        fired,
+        *fired.lock().unwrap(),
         vec![
             (resources::HIDDEN_AFTER, Trim::Hidden),
             (resources::BACKGROUND_AFTER, Trim::Background)
         ]
     );
-    assert_eq!(resources::next_rest_trim(Duration::from_secs(24 * 3600)), None);
+    assert!(over, "the rest still waits a day after the hide");
+    assert!(on_screen.is_empty(), "trimmed with a view on screen: {on_screen:?}");
 }
 
 fn core_in(data: &Path) -> &'static flashrail_core::core::Core {
@@ -183,7 +203,8 @@ fn twenty_summons_and_hides_come_back_to_where_they_began() {
         flashrail_core::summon::show(core);
         assert!(!core.rest.waiting(), "a summon left a rest's trim waiting");
         flashrail_core::summon::put_away(core);
-        assert!(core.rest.waiting(), "a hide scheduled no rest");
+        // No owner of this core lets anything go below Pressure, so a hide schedules nothing.
+        assert!(!core.rest.waiting(), "a hide scheduled a rest no owner acts on");
         settle();
     };
     // Each hide also arms the extension views' release, a deadline that wakes once

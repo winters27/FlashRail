@@ -81,6 +81,9 @@ impl flashrail_core::resources::Resource for LauncherImages {
         }
         flashrail_core::resources::Trimmed::Freed(0)
     }
+    fn acts_at(&self, level: flashrail_core::resources::Trim) -> bool {
+        level >= flashrail_core::resources::Trim::Pressure
+    }
 }
 
 /// The launcher's window, made and dressed: its handle, its view and its HWND.
