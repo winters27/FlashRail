@@ -835,6 +835,14 @@ impl FakeBrain {
         *self.held.lock().unwrap_or_else(|p| p.into_inner()) = Some(Vec::new());
     }
 
+    /// The `at`th completion held (from the first asked) answers; the rest still wait.
+    pub fn let_completion_go(&self, at: usize) {
+        let held = self.held.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(one) = held.as_ref().and_then(|waiting| waiting.get(at)) {
+            let _ = one.try_send(());
+        }
+    }
+
     /// Every completion waiting answers, and later ones answer at once.
     pub fn let_completions_go(&self) {
         let waiting = self.held.lock().unwrap_or_else(|p| p.into_inner()).take();

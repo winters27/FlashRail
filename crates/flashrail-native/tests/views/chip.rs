@@ -135,6 +135,50 @@ fn the_chips_tab_key_is_not_clipped(cx: &mut TestAppContext) {
     );
 }
 
+/// While the Tab key comes in and goes out, it is painted only right of the name sliding out
+/// from under it, never over it; its shadow still has room on the right and at the foot.
+#[gpui::test]
+fn the_chips_tab_key_never_lies_over_the_name_as_it_eases(cx: &mut TestAppContext) {
+    let brain = std::sync::Arc::new(FakeBrain::new());
+    brain.set_ai(Ok(openai()));
+    let mut launcher = open_over(cx, brain);
+    drawn(&mut launcher, "ai-chip").expect("the chip is drawn");
+    let beside = |launcher: &mut Launcher, when: &str| {
+        let who = drawn(launcher, "ai-chip-who").expect("the name is drawn");
+        let key = launcher
+            .cx
+            .debug_bounds("ai-chip-tab")
+            .expect("the Tab key is drawn");
+        let clip = launcher
+            .view
+            .read_with(launcher.cx, |view, _| view.painted_in("ai-chip-tab"))
+            .expect("the Tab key's probe was painted")
+            .clip;
+        let painted_from = clip.origin.x.max(key.origin.x);
+        assert!(
+            f32::from(painted_from) >= f32::from(who.right()) - 0.5,
+            "{when}: the Tab key is painted from {painted_from:?}, over the name ending at {:?}",
+            who.right()
+        );
+        assert!(
+            clip.right() >= key.right() + gpui::px(3.)
+                && clip.bottom() >= key.bottom() + gpui::px(3.),
+            "{when}: the key's shadow is cut on its right or foot: {key:?} in {clip:?}"
+        );
+    };
+    launcher.typed("hi");
+    later(&mut launcher, 15);
+    beside(&mut launcher, "coming in");
+    later(&mut launcher, 200);
+    launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
+    let view = launcher.view.clone();
+    launcher
+        .cx
+        .update(|window, cx| view.update(cx, |view, cx| view.set_query("", window, cx)));
+    later(&mut launcher, 15);
+    beside(&mut launcher, "going out");
+}
+
 /// Nobody set up: the chip asks for it; a press names the settings in place of the list, asks
 /// the brain for nothing, and leaves the field the keyboard.
 #[gpui::test]

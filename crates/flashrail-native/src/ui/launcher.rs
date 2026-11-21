@@ -561,6 +561,9 @@ pub const ASKER_INSET_START: f32 = 8.0;
 pub const ASKER_INSET_END: f32 = 12.0;
 pub const ASKER_GAP: f32 = 8.0;
 pub const ASKER_WHO_GAP: f32 = 4.0;
+/// How far a raised keycap's drop shadow reaches past its box on the right and at the foot:
+/// it falls 1 px and blurs 2.
+pub const KEY_SHADOW_REACH: f32 = 3.0;
 pub const ASKER_MARK: f32 = 14.0;
 /// A capsule's corners: GPUI keeps a radius to half the shorter side.
 pub const CAPSULE: f32 = 999.0;
@@ -1863,6 +1866,7 @@ impl LauncherView {
                             .child(img(drawn).size(px(ASKER_MARK)).flex_none())
                             .child(
                                 div()
+                                    .debug_selector(|| "ai-chip-who".to_string())
                                     .max_w(px(chip::WHO_CH * ch))
                                     .overflow_hidden()
                                     .text_ellipsis()
@@ -1870,29 +1874,41 @@ impl LauncherView {
                             ),
                     )
                     // The room is a spacer that only takes the width; the key is laid out whole
-                    // at its right, faded, and nothing clips it, so its drop shadow is drawn on
-                    // every side at rest and as it comes and goes.
+                    // at its right, faded. At rest nothing clips it, so its drop shadow is drawn
+                    // on every side. While it comes and goes it is clipped to the room opened so
+                    // far, widened by the shadow's reach on the right and at the foot, so it never
+                    // lies over the name sliding out from under it.
                     .when(tab || shown > 0.0, |this| {
+                        let key = div()
+                            .absolute()
+                            .top_0()
+                            .w(px(room))
+                            .pl(px(ASKER_GAP))
+                            .opacity(shown)
+                            .child(
+                                keycap_on("Tab", colours, true)
+                                    .debug_selector(|| "ai-chip-tab".to_string())
+                                    .child(style_probe("ai-chip-tab", &self.styles)),
+                            );
+                        let placed = if shown >= 1.0 {
+                            key.right_0()
+                        } else {
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .w(px(room * shown + KEY_SHADOW_REACH))
+                                .h(px(CAP_HEIGHT + KEY_SHADOW_REACH))
+                                .overflow_hidden()
+                                .child(key.right(px(KEY_SHADOW_REACH)))
+                        };
                         this.child(
                             div()
                                 .flex_none()
                                 .relative()
                                 .w(px(room * shown))
                                 .h(px(CAP_HEIGHT))
-                                .child(
-                                    div()
-                                        .absolute()
-                                        .top_0()
-                                        .right_0()
-                                        .w(px(room))
-                                        .pl(px(ASKER_GAP))
-                                        .opacity(shown)
-                                        .child(
-                                            keycap_on("Tab", colours, true)
-                                                .debug_selector(|| "ai-chip-tab".to_string())
-                                                .child(style_probe("ai-chip-tab", &self.styles)),
-                                        ),
-                                ),
+                                .child(placed),
                         )
                     })
             }

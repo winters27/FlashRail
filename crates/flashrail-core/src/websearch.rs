@@ -129,6 +129,20 @@ mod tests {
         assert_eq!(engine("duckduckgo").id, ENGINES[0].id);
     }
 
+    /// A web search row names the engine chosen, or the host of an address of one's own.
+    #[test]
+    fn a_search_names_its_engine_or_its_own_address_host() {
+        let mut settings = crate::preferences::WebSearch {
+            engine: "google".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(label(&settings), "Google");
+        settings.custom_url = " https://search.example.org/find?q={query} ".to_string();
+        assert_eq!(label(&settings), "search.example.org");
+        settings.custom_url = "kagi.com/search?q={query}".to_string();
+        assert_eq!(label(&settings), "kagi.com");
+    }
+
     /// Settings outlive builds, and an engine that has been removed should not
     /// stop the launcher offering to search.
     #[test]

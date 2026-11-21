@@ -141,14 +141,14 @@ fn the_tooltip_goes_when_its_line_is_no_longer_drawn(cx: &mut TestAppContext) {
     // draws no tooltip and lets it go: no later frame is needed, and none may come.
     assert!(
         launcher.cx.debug_bounds("tooltip").is_none(),
-        "the first frame without the line drew the tooltip"
+        "the frame drawn after the rows changed drew the tooltip"
     );
     assert_eq!(
         launcher
             .view
             .read_with(launcher.cx, |view, _| view.hint_shown()),
         None,
-        "the first frame without the line kept the tooltip"
+        "the frame drawn after the rows changed kept the tooltip"
     );
     assert_eq!(
         tooltip(&mut launcher),

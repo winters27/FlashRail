@@ -112,9 +112,18 @@ fn a_stuck_completion_holds_no_tab_for_other_text(cx: &mut TestAppContext) {
         ["\\\\nas\\share\\Doc", "C:\\Us"],
         "a Tab on other text asked nothing while the first read was stuck"
     );
-    brain.let_completions_go();
+    // The other text's answer first, then the stuck one's, late: it is dropped, since the field
+    // no longer holds what it was asked for.
+    brain.let_completion_go(1);
     launcher.cx.run_until_parked();
     assert_eq!(launcher.query(), "C:\\Users\\");
+    brain.let_completion_go(0);
+    launcher.cx.run_until_parked();
+    assert_eq!(
+        launcher.query(),
+        "C:\\Users\\",
+        "the stuck completion's late answer was applied"
+    );
 }
 
 /// Words and Tab: nobody set up says why on the status line and stays; somebody set up would
