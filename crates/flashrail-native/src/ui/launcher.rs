@@ -188,9 +188,9 @@ pub const FADE: f32 = list::EDGE_GAP + list::INSET;
 /// The fade's last pixels, drawn in full.
 pub const FADE_HELD: f32 = 3.0;
 
-/// `colour` as the `(r, g, b, alpha)` [`Icons::mark`] fills a drawing with.
-pub fn fill_of(colour: Hsla) -> (u8, u8, u8, f32) {
-    let rgba = colour.to_rgb();
+/// `color` as the `(r, g, b, alpha)` [`Icons::mark`] fills a drawing with.
+pub fn fill_of(color: Hsla) -> (u8, u8, u8, f32) {
+    let rgba = color.to_rgb();
     (
         (rgba.r * 255.0).round() as u8,
         (rgba.g * 255.0).round() as u8,

@@ -6,7 +6,7 @@
 ; is the one somebody notices: Windows keeps trying to start a program that is
 ; gone, and the only sign is a slower sign-in.
 ;
-; Every path here is also named in `src-tauri/src/leavings.rs`, and
+; Every path here is also named in `crates/flashrail-core/src/leavings.rs`, and
 ; `verify:source` refuses a build where the two disagree. This file and that
 ; list are one fact written twice, which is the shape that has gone stale four
 ; times in this codebase; the rule is what stops it going stale a fifth.
@@ -24,7 +24,7 @@
   ; Flashrail asks again, with the reason on screen, the first time an extension
   ; needs it.
   ;
-  ; Named in `src-tauri/src/leavings.rs` as "Windows Firewall\Flashrail extension runtime";
+  ; Named in `crates/flashrail-core/src/leavings.rs` as "Windows Firewall\Flashrail extension runtime";
   ; the rule name is the last part.
   nsExec::ExecToLog '"$SYSDIR\netsh.exe" advfirewall firewall delete rule name="Flashrail extension runtime"'
   Pop $0

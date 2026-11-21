@@ -1,7 +1,7 @@
 //! Whether Flashrail starts when the person signs in.
 //!
-//! The entry is the `Flashrail` value under `HKCU\...\CurrentVersion\Run`, the name
-//! v0.4.8 wrote, holding the program's path in quotes. Task Manager records a
+//! The entry is the `Flashrail` value under `HKCU\...\CurrentVersion\Run` (v0.4.8
+//! wrote `Sill`), holding the program's path in quotes. Task Manager records a
 //! disable beside it, under `...\Explorer\StartupApproved\Run`, as twelve bytes
 //! whose last eight are the time it was disabled; all zeros there means it runs.
 //!

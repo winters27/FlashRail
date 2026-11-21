@@ -238,9 +238,9 @@ function Release([byte]$Vk) { [Shoot]::keybd_event($Vk, 0, 2, [UIntPtr]::Zero) }
 
 function Seed-Clipboard {
   foreach ($line in @(
-    "A flashrail is the ledge at the bottom of a window.",
+    "A sill is the ledge at the bottom of a window.",
     "The launcher sits on the ledge of every window you open.",
-    "Ledge, flashrail, shelf: three words for the same idea."
+    "Ledge, sill, shelf: three words for the same idea."
   )) { Set-Clipboard -Value $line; Wait 600 }
 }
 
