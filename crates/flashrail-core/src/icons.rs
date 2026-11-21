@@ -66,6 +66,12 @@ pub struct Icons {
     /// Where the icons are kept between runs, when there is anywhere to keep
     /// them. `None` in tests, which then behave exactly as before.
     file: Option<PathBuf>,
+    /// Held for each write of the file, so two writers (the hide's save and a trim's) never
+    /// share the staging file.
+    writing: Mutex<()>,
+    /// Whether memory was let go since the file was read: from then on a save keeps what the
+    /// file holds and memory does not, so a trim never shrinks the file to what was drawn since.
+    trimmed: std::sync::atomic::AtomicBool,
 }
 
 impl Icons {
@@ -73,6 +79,8 @@ impl Icons {
         Self {
             cache: Mutex::new(Cache::default()),
             file,
+            writing: Mutex::new(()),
+            trimmed: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -156,6 +164,10 @@ impl Icons {
         let Ok(cache) = self.cache.try_lock() else {
             return 0;
         };
+        self.bytes_of(&cache)
+    }
+
+    fn bytes_of(&self, cache: &Cache) -> usize {
         let per = std::mem::size_of::<(String, Entry)>();
         cache.entries.capacity() * per
             + cache
@@ -168,14 +180,18 @@ impl Icons {
     }
 
     /// Lets go of every remembered icon, after writing what changed to the file the next run
-    /// reads. A later ask extracts again (a millisecond each). `None` while the lock is held.
+    /// reads; the file keeps the rest, and later saves add to it. A later ask extracts again (a
+    /// millisecond each). `None` while an extraction or a write holds its lock.
     pub fn forget(&self) -> Option<usize> {
-        // Busy is asked first, so the save below never waits behind an extraction.
+        // Busy is asked first, so nothing below waits behind an extraction or a write.
+        let _writing = self.writing.try_lock().ok()?;
         drop(self.cache.try_lock().ok()?);
-        self.save();
-        let held = self.bytes();
+        self.write();
         let mut cache = self.cache.try_lock().ok()?;
+        let held = self.bytes_of(&cache);
         cache.entries = HashMap::new();
+        self.trimmed
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         Some(held)
     }
 
@@ -201,12 +217,15 @@ impl Icons {
             return;
         };
 
+        // The file is newest first, so the first is the most recently used: given the highest
+        // stamp, it is the last to be evicted.
+        let read = saved.len().min(CAPACITY);
         for (at, one) in saved.into_iter().take(CAPACITY).enumerate() {
             cache.entries.insert(
                 one.path,
                 Entry {
                     icon: one.icon,
-                    used: at as u64,
+                    used: (read - at) as u64,
                     stamped: one.stamped,
                 },
             );
@@ -221,50 +240,89 @@ impl Icons {
     /// Called when the launcher is put away, which is the moment nobody is
     /// waiting for anything. Writing on every insert would mean a megabyte of
     /// base64 written while somebody scrolls.
+    ///
+    /// One write at a time, whoever asks: the hide's save and a trim's both
+    /// come through here.
     pub fn save(&self) {
+        let _writing = self.writing.lock().unwrap_or_else(|p| p.into_inner());
+        self.write();
+    }
+
+    /// The write itself, with `writing` held by the caller.
+    ///
+    /// Written straight from the map, under its lock, through a buffered
+    /// writer: no copy of the icons and no JSON text is held beside them.
+    /// After a trim, what the file holds and memory does not is read back
+    /// first and written after memory's own, up to the capacity.
+    fn write(&self) {
+        use std::io::Write;
         let Some(file) = self.file.as_ref() else {
             return;
         };
 
-        let saved = {
-            let Ok(mut cache) = self.cache.lock() else {
-                return;
-            };
-
-            if !cache.dirty {
-                return;
-            }
-
-            cache.dirty = false;
-
-            // Newest first, so a truncated read keeps what was used most
-            // recently rather than whatever happened to sort first.
-            let mut all: Vec<Saved> = cache
-                .entries
-                .iter()
-                .map(|(path, entry)| Saved {
-                    path: path.clone(),
-                    icon: entry.icon.clone(),
-                    stamped: entry.stamped,
-                    used: entry.used,
-                })
-                .collect();
-
-            all.sort_by(|a, b| b.used.cmp(&a.used));
-            all
+        let kept: Vec<Saved> = if self.trimmed.load(std::sync::atomic::Ordering::SeqCst) {
+            std::fs::read_to_string(file)
+                .ok()
+                .and_then(|text| serde_json::from_str(&text).ok())
+                .unwrap_or_default()
+        } else {
+            Vec::new()
         };
 
-        let Ok(text) = serde_json::to_string(&saved) else {
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        if !cache.dirty {
             return;
-        };
+        }
 
         // Staged and renamed, so a run that ends mid-write leaves the previous
         // file rather than half of this one.
         let beside = file.with_extension("writing");
-        if std::fs::write(&beside, text).is_ok() {
-            let _ = std::fs::rename(&beside, file);
+        let written = {
+            // Newest first, so a truncated read keeps what was used most
+            // recently rather than whatever happened to sort first.
+            let mut mine: Vec<(&String, &Entry)> = cache.entries.iter().collect();
+            mine.sort_by(|a, b| b.1.used.cmp(&a.1.used));
+            let rows: Vec<SavedRef<'_>> = mine
+                .iter()
+                .map(|(path, entry)| SavedRef {
+                    path,
+                    icon: entry.icon.as_deref(),
+                    stamped: entry.stamped,
+                    used: entry.used,
+                })
+                .chain(
+                    kept.iter()
+                        .filter(|one| !cache.entries.contains_key(&one.path))
+                        .map(|one| SavedRef {
+                            path: &one.path,
+                            icon: one.icon.as_deref(),
+                            stamped: one.stamped,
+                            used: 0,
+                        }),
+                )
+                .take(CAPACITY)
+                .collect();
+            std::fs::File::create(&beside)
+                .map(std::io::BufWriter::new)
+                .and_then(|mut out| {
+                    serde_json::to_writer(&mut out, &rows).map_err(std::io::Error::other)?;
+                    out.flush()
+                })
+                .is_ok()
+        };
+        if written && std::fs::rename(&beside, file).is_ok() {
+            cache.dirty = false;
         }
     }
+}
+
+/// One icon as it is written: borrowed from the map or from the file read back.
+#[derive(serde::Serialize)]
+struct SavedRef<'a> {
+    path: &'a str,
+    icon: Option<&'a str>,
+    stamped: u64,
+    used: u64,
 }
 
 /// One icon as it is kept between runs.
@@ -358,6 +416,76 @@ mod cache_tests {
         assert!(
             !cache.entries.contains_key("cold-1.exe"),
             "the coldest survived"
+        );
+    }
+
+    fn saved_paths(file: &std::path::Path) -> Vec<String> {
+        let text = std::fs::read_to_string(file).expect("the file");
+        let saved: Vec<Saved> = serde_json::from_str(&text).expect("the file parses");
+        saved.into_iter().map(|one| one.path).collect()
+    }
+
+    /// A trim lets memory go and never the file: 100 icons saved, all forgotten, 3 extracted
+    /// after, saved again, and the file holds the 103, the newest first; read back the next run,
+    /// the newest is the last to be evicted.
+    #[test]
+    fn a_trimmed_cache_keeps_its_file_and_adds_to_it() {
+        let dir = tempfile::tempdir().expect("a temp folder");
+        let file = dir.path().join("icons.json");
+        let icons = Icons::new(Some(file.clone()));
+        for n in 0..100 {
+            icons.remember(&format!("old-{n}.exe"), "A");
+        }
+        icons.save();
+        assert_eq!(saved_paths(&file).len(), 100);
+        assert!(icons.forget().is_some_and(|freed| freed > 0));
+        assert_eq!(icons.bytes(), 0);
+        for n in 0..3 {
+            icons.remember(&format!("new-{n}.exe"), "B");
+        }
+        icons.save();
+        let paths = saved_paths(&file);
+        assert_eq!(
+            paths.len(),
+            103,
+            "the file shrank to what was drawn since the trim"
+        );
+        assert_eq!(&paths[..3], ["new-2.exe", "new-1.exe", "new-0.exe"]);
+
+        let next = Icons::new(Some(file.clone()));
+        next.warm();
+        let cache = next.cache.lock().unwrap();
+        let used = |path: &str| cache.entries.get(path).expect("read back").used;
+        assert!(
+            used("new-2.exe") > used("old-0.exe"),
+            "the newest icon of the last run is the first to be evicted"
+        );
+    }
+
+    /// Two writers at once (the hide's save and a trim's) leave a file that parses.
+    #[test]
+    fn saves_at_once_leave_a_file_that_parses() {
+        let dir = tempfile::tempdir().expect("a temp folder");
+        let file = dir.path().join("icons.json");
+        let icons = std::sync::Arc::new(Icons::new(Some(file.clone())));
+        let writers: Vec<_> = (0..4)
+            .map(|w| {
+                let icons = icons.clone();
+                std::thread::spawn(move || {
+                    for n in 0..100 {
+                        icons.remember(&format!("w{w}-{n}.exe"), &"C".repeat(2000));
+                        icons.save();
+                    }
+                })
+            })
+            .collect();
+        for writer in writers {
+            writer.join().expect("a writer");
+        }
+        assert!(!saved_paths(&file).is_empty());
+        assert!(
+            !file.with_extension("writing").exists(),
+            "a staging file was left"
         );
     }
 }
