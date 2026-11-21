@@ -23,6 +23,7 @@ cannot be merged, or one added, without a row saying why.
 | `machine_index` | walks the real Start Menu and packaged apps, in minutes |
 | `mcp_bridge` | starts the real `flashrail-mcp-bridge.exe --mcp` and talks to that process |
 | `mcp_client` | starts a real MCP server under Node and talks to it as Flashrail does |
+| `memory` | installs a counting `#[global_allocator]`, which is per binary, to count what the brain holds |
 | `platform` | makes the process's one `RealPlatform`, whose hotkey handler is the process's, and registers a real hotkey |
 | `probes` | the hand-run `#[ignore]` diagnostics, one binary rather than one per probe |
 | `reads_the_real_files` | an `#[ignore]` tool pointed at a real profile |
@@ -53,6 +54,7 @@ Lines are `crates/flashrail-core/src` as the brain arrived.
 | `START` | `snippets/expander.rs:939` | the first `now_ms` call |
 | `PREVIOUS_FOREGROUND` | `summon.rs:28` (Windows), `summon.rs:31` (elsewhere) | every summon and restore |
 | `WATCHING` | `commands/store.rs:74` | the store's idle watchdog |
+| `LIVE`, `BLOCKS`, `MADE`, `PEAK` | `resources.rs` | every allocation, in a binary whose allocator is `resources::Counting` (the app, `tests/memory.rs`); `PEAK` also `resources::reset_peak` |
 | `SPAWN_LOCK`, `COUNT` | `helper.rs` | every process start; held only while one is created, so it carries nothing from one test to the next |
 
 Per-thread state is not listed: `desktops.rs:341`, `everything_ipc.rs:90`,

@@ -1,0 +1,217 @@
+//! What the brain may hold, counted by the allocator rather than guessed: the file index's bytes
+//! per entry and its load's peak, the registry's word against the allocator's, twenty summons
+//! and hides back to where they began, and a rest that schedules nothing after its last trim.
+//!
+//! Its own binary because it installs a counting `#[global_allocator]`, which is per binary.
+//! The cases share one process-wide counter, so they run one at a time behind `ONE_AT_A_TIME`.
+
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use flashrail_core::catalog::Catalog;
+use flashrail_core::resources::{self, Trim};
+use flashrail_core::threads::Stop;
+
+#[global_allocator]
+static COUNTING: resources::Counting = resources::Counting;
+
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+    ONE_AT_A_TIME.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+fn live() -> usize {
+    resources::live().expect("the counting allocator is installed, so live bytes are counted").bytes
+}
+
+/// A tree shaped like the phone backup that was three quarters of a real home folder's index:
+/// many folders of hashed, extensionless 40-character names.
+fn hashed_tree(root: &Path, folders: usize, each: usize) {
+    for f in 0..folders {
+        let folder = root
+            .join("Phone Backups")
+            .join("a backup with a long folder name 2026-08-21")
+            .join("00008110-001A2D3E4F567890")
+            .join(format!("{f:02x}"));
+        std::fs::create_dir_all(&folder).expect("a folder");
+        for n in 0..each {
+            let name = format!("{f:02x}{:038x}", n as u128 * 0x9e37_79b9_7f4a_7c15);
+            std::fs::write(folder.join(name), b"").expect("a file");
+        }
+    }
+}
+
+/// The file index holds a folder's path once, so each entry costs its name, its slot and its
+/// letters: under 90 bytes each on the phone backup's shape, where whole paths took about 160.
+/// And the registry's count of it is the allocator's, within a tenth.
+#[test]
+fn the_file_index_costs_its_names_not_its_paths() {
+    let _one = one_at_a_time();
+    let dir = tempfile::tempdir().expect("a temp folder");
+    hashed_tree(dir.path(), 32, 200);
+
+    let before = live();
+    let index = Catalog::build(&[dir.path().to_path_buf()], &Stop::default());
+    let grew = live().saturating_sub(before);
+    let entries = index.len();
+    assert!(entries >= 32 * 200, "{entries} entries");
+
+    let per = index.bytes() / entries;
+    assert!(per <= 90, "{per} bytes an entry ({} for {entries})", index.bytes());
+    assert!(
+        grew * 10 >= index.bytes() * 9 && grew * 10 <= index.bytes() * 11 + 640 * 1024,
+        "the index says it holds {} bytes; the allocator saw {grew} more held after the build",
+        index.bytes()
+    );
+}
+
+/// Reading the saved index back holds it once: the peak over the read is the index it gives
+/// back plus a small margin, never the file and a copy of it beside the index.
+#[test]
+fn reading_the_saved_index_holds_it_once() {
+    let _one = one_at_a_time();
+    let dir = tempfile::tempdir().expect("a temp folder");
+    hashed_tree(dir.path(), 16, 200);
+    let roots = [dir.path().to_path_buf()];
+    let file = dir.path().join("file-index.bin");
+    Catalog::build(&roots, &Stop::default()).save(&file).expect("saves");
+
+    let before = live();
+    resources::reset_peak();
+    let back = Catalog::load(&file, &roots).expect("reads back");
+    let peak = resources::peak().saturating_sub(before);
+    let held = back.bytes();
+    assert!(
+        peak <= held + held / 4 + 64 * 1024,
+        "reading the index peaked {peak} bytes above where it began, for an index of {held}"
+    );
+}
+
+/// A busy owner is never lost, and a trim's freed bytes come off what the registry counts.
+#[test]
+fn a_trim_comes_off_the_registrys_count() {
+    let _one = one_at_a_time();
+    struct Pool(Mutex<Vec<u8>>);
+    impl resources::Resource for Pool {
+        fn name(&self) -> &'static str {
+            "a pool"
+        }
+        fn bytes(&self) -> usize {
+            self.0.try_lock().map_or(0, |v| v.capacity())
+        }
+        fn trim(&self, level: Trim) -> resources::Trimmed {
+            if level < Trim::Background {
+                return resources::Trimmed::Freed(0);
+            }
+            match self.0.try_lock() {
+                Ok(mut held) => {
+                    let freed = held.capacity();
+                    *held = Vec::new();
+                    resources::Trimmed::Freed(freed)
+                }
+                Err(_) => resources::Trimmed::Busy,
+            }
+        }
+    }
+    let registry = resources::Registry::default();
+    // Large beside what an earlier case's brain may still allocate behind it as this one runs.
+    const HELD: usize = 16 << 20;
+    let pool = Arc::new(Pool(Mutex::new(vec![7u8; HELD])));
+    registry.register(pool.clone());
+    let before = live();
+    assert_eq!(registry.trim(Trim::Hidden), vec![("a pool", 0)]);
+    assert_eq!(registry.total(), HELD);
+    assert_eq!(registry.trim(Trim::Background), vec![("a pool", HELD)]);
+    assert_eq!(registry.total(), 0);
+    let freed = before.saturating_sub(live());
+    assert!(freed >= HELD - HELD / 16, "the allocator saw {freed} of {HELD} bytes let go");
+}
+
+/// A hide schedules each rest trim once, at its time, and nothing after the last: a launcher
+/// left hidden for a day wakes for these twice.
+#[test]
+fn a_rest_schedules_nothing_after_its_last_trim() {
+    let mut clock = Duration::ZERO;
+    let mut fired = Vec::new();
+    while let Some((wait, level)) = resources::next_rest_trim(clock) {
+        assert!(wait > Duration::ZERO, "a trim due at once would run in a loop");
+        clock += wait;
+        fired.push((clock, level));
+    }
+    assert_eq!(
+        fired,
+        vec![
+            (resources::HIDDEN_AFTER, Trim::Hidden),
+            (resources::BACKGROUND_AFTER, Trim::Background)
+        ]
+    );
+    assert_eq!(resources::next_rest_trim(Duration::from_secs(24 * 3600)), None);
+}
+
+fn core_in(data: &Path) -> &'static flashrail_core::core::Core {
+    use flashrail_core::core::{Config, Core};
+    use flashrail_core::paths::{Install, Paths};
+    let paths = Paths::new(
+        data.to_path_buf(),
+        Install::Development,
+        data,
+        &flashrail_core::paths::workspace_root(),
+    );
+    Core::build(
+        Config { paths, startup: Arc::new(flashrail_core::startup::FakeStartup::new()) },
+        Arc::new(flashrail_core::presenter::FakeShell::new()),
+        Arc::new(flashrail_core::platform::FakePlatform::new()),
+    )
+    .expect("a core builds on the fakes")
+}
+
+/// Waits for what a summon or a hide started behind it to finish.
+fn settle() {
+    std::thread::sleep(Duration::from_millis(50));
+}
+
+/// Twenty summons and hides end where the second began: live bytes within 1 %, the same kernel
+/// handles, and the rest the hide began ended by each summon.
+#[test]
+fn twenty_summons_and_hides_come_back_to_where_they_began() {
+    let _one = one_at_a_time();
+    let dir = tempfile::tempdir().expect("a temp folder");
+    let core = core_in(dir.path());
+    let cycle = || {
+        flashrail_core::summon::show(core);
+        assert!(!core.rest.waiting(), "a summon left a rest's trim waiting");
+        flashrail_core::summon::put_away(core);
+        assert!(core.rest.waiting(), "a hide scheduled no rest");
+        settle();
+    };
+    // Each hide also arms the extension views' release, a deadline that wakes once
+    // (`sleep::SLEEP_AFTER`) and is held as a task until then: both readings wait it out, so
+    // what they compare is what stays.
+    let after_the_hides = || {
+        std::thread::sleep(flashrail_core::sleep::SLEEP_AFTER + Duration::from_secs(1));
+        (live(), resources::process().kernel_handles)
+    };
+    cycle();
+    cycle();
+    let (bytes, handles) = after_the_hides();
+    for _ in 2..20 {
+        cycle();
+    }
+    let (after, handles_after) = after_the_hides();
+    let drift = after.abs_diff(bytes);
+    assert!(
+        drift * 100 <= bytes,
+        "live bytes {bytes} after the second cycle, {after} after the twentieth"
+    );
+    assert_eq!(handles_after, handles, "kernel handles after the second and the twentieth cycle");
+
+    flashrail_core::summon::show(core);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while core.rest.waiting() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!core.rest.waiting(), "the summon did not end the rest");
+    core.shutdown();
+}
