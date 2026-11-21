@@ -54,7 +54,7 @@ fn a_clicked_row_wheeled_away_is_brought_back_at_the_next_list_change(cx: &mut T
         .map(|n| row("app", &format!("Program {n:02}"), "", "Application"))
         .collect();
     let mut launcher = open(cx, rows);
-    launcher.cx.simulate_resize(size(px(750.), px(509.)));
+    launcher.cx.simulate_resize(size(px(750.), px(475.)));
     launcher.cx.update(|window, _| window.refresh());
     launcher.cx.run_until_parked();
     let second = launcher

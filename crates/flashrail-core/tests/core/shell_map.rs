@@ -169,17 +169,17 @@ fn the_row_count_resizes_the_launcher() {
     flashrail_core::apply_window_size(built.core, &appearance);
     appearance.visible_rows = 6;
     flashrail_core::apply_window_size(built.core, &appearance);
-    // 109 pixels of chrome and 40 a row: ten rows by default, then six.
+    // Raycast's 475 at the default nine rows, then three rows of 40 fewer.
     assert_eq!(
         built.shell.calls(),
         vec![
             Call::ResizeLauncher(LauncherSize {
                 width: 750.0,
-                height: 509.0,
+                height: 475.0,
             }),
             Call::ResizeLauncher(LauncherSize {
                 width: 750.0,
-                height: 349.0,
+                height: 355.0,
             }),
         ]
     );

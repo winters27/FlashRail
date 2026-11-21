@@ -2779,7 +2779,7 @@ async fn shots(test: &Case, cx: &mut AsyncApp, theme: &str) {
     pause(cx, 600).await;
     take(rect, "9-thirty-rows");
     press(launcher(test), VK_NEXT.0);
-    until(cx, "a screen down is selected", |cx| rows(cx).1 == 10).await;
+    until(cx, "a screen down is selected", |cx| rows(cx).1 == 9).await;
     pause(cx, 400).await;
     take(rect, "10-thirty-rows-page-down");
     // The status line: Enter on a launch says it is opening it (this brain only records it).

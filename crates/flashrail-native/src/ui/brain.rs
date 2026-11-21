@@ -1069,7 +1069,7 @@ impl Brain for FakeBrain {
         let navigation = flashrail_core::navigation::chords(&Default::default());
         Box::pin(std::future::ready(KeyPrefs {
             navigation,
-            page: 10,
+            page: Appearance::default().visible_rows as usize,
             ..KeyPrefs::default()
         }))
     }

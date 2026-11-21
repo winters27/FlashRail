@@ -8,11 +8,12 @@ use flashrail_native::ui::brain::BrainCall;
 
 use crate::{open, row, Launcher};
 
-/// The launcher at v0.4.8's default size: 750 by 509, ten rows of list.
+/// The launcher at its default size, Raycast's 750 by 475: nine rows of list and the top of
+/// a tenth.
 fn at_default_size(launcher: &mut Launcher) {
     launcher
         .cx
-        .simulate_resize(size(gpui::px(750.), gpui::px(509.)));
+        .simulate_resize(size(gpui::px(750.), gpui::px(475.)));
     launcher.cx.run_until_parked();
 }
 
@@ -90,16 +91,20 @@ fn page_down_scrolls_the_selection_just_into_view(cx: &mut TestAppContext) {
         .read_with(launcher.cx, |view, _| view.scroll());
     assert_eq!(
         (top, viewport),
-        (0.0, 408.0),
-        "ten rows and the list's inset"
+        (0.0, 374.0),
+        "nine rows, the list's inset and 10 px of a tenth"
     );
     launcher.pressed("pagedown");
-    assert_eq!(launcher.selected(), 10);
-    // Row 10's top is 404; its foot and the gap clear the usable 404 by 48.
+    assert_eq!(
+        launcher.selected(),
+        9,
+        "a page is the nine rows a screen holds"
+    );
+    // Row 9's top is 364; its foot and the gap clear the usable 370 by 42.
     let (top, _) = launcher
         .view
         .read_with(launcher.cx, |view, _| view.scroll());
-    assert_eq!(top, 48.0);
+    assert_eq!(top, 42.0);
     launcher.pressed("pagedown pagedown pagedown");
     assert_eq!(launcher.selected(), 29, "a screen stops at the last row");
     let (top, _) = launcher
@@ -107,7 +112,7 @@ fn page_down_scrolls_the_selection_just_into_view(cx: &mut TestAppContext) {
         .read_with(launcher.cx, |view, _| view.scroll());
     assert_eq!(
         top,
-        1208.0 - 408.0,
+        1208.0 - 374.0,
         "the last row takes the list to its end"
     );
     launcher.pressed("home");

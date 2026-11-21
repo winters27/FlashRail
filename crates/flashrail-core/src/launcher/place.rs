@@ -277,27 +277,27 @@ mod tests {
     #[test]
     fn a_frameless_window_is_centred_as_it_is() {
         let frame = Frame {
-            outer: rect(0, 0, 750, 509),
-            visible: rect(0, 0, 750, 509),
-            client: (750, 509),
+            outer: rect(0, 0, 750, 475),
+            visible: rect(0, 0, 750, 475),
+            client: (750, 475),
         };
-        assert_eq!(target(AREA, (750, 509), frame), rect(585, 265, 1335, 774));
+        assert_eq!(target(AREA, (750, 475), frame), rect(585, 282, 1335, 757));
     }
 
     /// The visible frame is what lands centred, whatever invisible border the window carries.
     #[test]
     fn the_visible_frame_is_what_is_centred() {
         let frame = Frame {
-            outer: rect(100, 100, 866, 625),
-            visible: rect(108, 100, 858, 617),
-            client: (750, 509),
+            outer: rect(100, 100, 866, 591),
+            visible: rect(108, 100, 858, 583),
+            client: (750, 475),
         };
-        let goal = target(AREA, (750, 509), frame);
-        // The visible frame is 750 x 517: centred, its corner is at (585, 261).
+        let goal = target(AREA, (750, 475), frame);
+        // The visible frame is 750 x 483: centred, its corner is at (585, 278).
         let visible_left = goal.left + 8;
         let visible_top = goal.top;
-        assert_eq!((visible_left, visible_top), (585, 261));
-        assert_eq!((goal.width(), goal.height()), (766, 525));
+        assert_eq!((visible_left, visible_top), (585, 278));
+        assert_eq!((goal.width(), goal.height()), (766, 491));
     }
 
     /// A 750-logical launcher on a work area 720 logical pixels wide is drawn 720 wide, its
@@ -305,9 +305,9 @@ mod tests {
     #[test]
     fn a_launcher_wider_than_its_screen_is_drawn_at_the_screens_width() {
         let frame = Frame {
-            outer: rect(0, 0, 750, 509),
-            visible: rect(0, 0, 750, 509),
-            client: (750, 509),
+            outer: rect(0, 0, 750, 475),
+            visible: rect(0, 0, 750, 475),
+            client: (750, 475),
         };
         let narrow = Area {
             left: 0,
@@ -315,21 +315,21 @@ mod tests {
             right: 720,
             bottom: 1040,
         };
-        assert_eq!(fitted((750, 509), narrow, frame), (720, 509));
+        assert_eq!(fitted((750, 475), narrow, frame), (720, 475));
         assert_eq!(
-            target(narrow, (720, 509), frame),
-            rect(0, 265, 720, 774),
+            target(narrow, (720, 475), frame),
+            rect(0, 282, 720, 757),
             "the narrowed launcher does not fill the area's width"
         );
         assert_eq!(
-            fitted((750, 509), AREA, frame),
-            (750, 509),
+            fitted((750, 475), AREA, frame),
+            (750, 475),
             "a fit is changed"
         );
     }
 
     /// Brandon's portrait screen at 150 %: 1080 pixels across, 720 logical, left of the primary
-    /// at negative coordinates. The launcher, 1125 by 764 at that scale, is drawn 1080 across
+    /// at negative coordinates. The launcher, 1125 by 713 at that scale, is drawn 1080 across
     /// and lies inside the screen; with a frame its visible width is what fits.
     #[test]
     fn the_portrait_screen_at_150_percent_holds_the_whole_launcher() {
@@ -341,26 +341,26 @@ mod tests {
         };
         let size = LauncherSize {
             width: 750.0,
-            height: 509.0,
+            height: 475.0,
         };
         let wanted = physical(size, 144);
-        assert_eq!(wanted, (1125, 764));
+        assert_eq!(wanted, (1125, 713));
         let frameless = Frame {
-            outer: rect(0, 0, 1125, 764),
-            visible: rect(0, 0, 1125, 764),
-            client: (1125, 764),
+            outer: rect(0, 0, 1125, 713),
+            visible: rect(0, 0, 1125, 713),
+            client: (1125, 713),
         };
         let client = fitted(wanted, portrait, frameless);
-        assert_eq!(client, (1080, 764));
+        assert_eq!(client, (1080, 713));
         let goal = target(portrait, client, frameless);
-        assert_eq!(goal, rect(-1080, -247, 0, 517));
+        assert_eq!(goal, rect(-1080, -222, 0, 491));
         let framed = Frame {
-            outer: rect(0, 0, 1149, 776),
-            visible: rect(12, 0, 1137, 764),
-            client: (1125, 764),
+            outer: rect(0, 0, 1149, 725),
+            visible: rect(12, 0, 1137, 713),
+            client: (1125, 713),
         };
         let client = fitted(wanted, portrait, framed);
-        assert_eq!(client, (1080, 764), "the visible frame is what must fit");
+        assert_eq!(client, (1080, 713), "the visible frame is what must fit");
         let goal = target(portrait, client, framed);
         assert_eq!(
             (goal.left + 12, goal.left + 12 + 1080),
@@ -374,11 +374,11 @@ mod tests {
     fn the_size_follows_the_scale() {
         let size = LauncherSize {
             width: 750.0,
-            height: 509.0,
+            height: 475.0,
         };
-        assert_eq!(physical(size, 96), (750, 509));
-        assert_eq!(physical(size, 144), (1125, 764));
-        assert_eq!(physical(size, 120), (938, 636));
+        assert_eq!(physical(size, 96), (750, 475));
+        assert_eq!(physical(size, 144), (1125, 713));
+        assert_eq!(physical(size, 120), (938, 594));
         assert_eq!(dpi_of(1.5), 144);
         assert_eq!(dpi_of(1.25), 120);
     }

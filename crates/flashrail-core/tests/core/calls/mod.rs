@@ -72,8 +72,8 @@ fn apply_window_size() {
     appearance.window_width = 640;
     flashrail_core::apply_window_size(built.core, &appearance);
 
-    // 109 pixels of chrome and 40 for each of the default ten rows.
-    let height = 509.0;
+    // Raycast's 475, the default nine rows.
+    let height = 475.0;
     assert_eq!(
         built.shell.calls(),
         vec![

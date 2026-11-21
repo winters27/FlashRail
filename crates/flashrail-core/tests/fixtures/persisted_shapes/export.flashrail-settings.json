@@ -101,7 +101,7 @@
       "font": "satoshi",
       "glassStrength": 1.0,
       "tintAlpha": 232,
-      "visibleRows": 10,
+      "visibleRows": 9,
       "windowWidth": 750,
       "summonOn": "cursor"
     },

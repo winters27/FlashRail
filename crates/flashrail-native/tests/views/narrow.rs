@@ -59,7 +59,7 @@ fn a_launcher_narrower_than_its_own_width_keeps_its_footer_and_popovers_inside_i
     // A 1080-pixel screen at 300 %.
     launcher
         .cx
-        .simulate_resize(size(gpui::px(360.), gpui::px(509.)));
+        .simulate_resize(size(gpui::px(360.), gpui::px(475.)));
     redrawn(&mut launcher);
     launcher.pressed("enter");
     redrawn(&mut launcher);

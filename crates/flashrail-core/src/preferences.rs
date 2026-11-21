@@ -336,7 +336,7 @@ impl Default for Appearance {
             font: InterfaceFont::Satoshi,
             glass_strength: 1.0,
             tint_alpha: 232,
-            visible_rows: 10,
+            visible_rows: 9,
             window_width: 750,
             summon_on: SummonOn::Cursor,
         }
@@ -1394,24 +1394,23 @@ pub struct Privacy {
 impl Appearance {
     /// Launcher height for the configured row count.
     ///
-    /// Both constants are **measured from the rendered page**, not derived.
-    /// Being a few pixels out shows as a partial row at the bottom, which
-    /// reads as "there is more below" rather than as a mistake.
+    /// The default, nine rows, is Raycast for Windows' main window: 750 by 475
+    /// at 96 dpi (2.13.1, its `GetWindowRect` and DWM frame bounds, which agree).
+    /// Each row more or fewer moves it by a row.
     ///
-    /// Measured 2026-08-30, and it now adds up rather than being a number
-    /// somebody landed on:
+    /// | part                             | px | token             |
+    /// | -------------------------------- | -- | ----------------- |
+    /// | search row                       | 60 | `--search-height` |
+    /// | its hairline                     |  1 |                   |
+    /// | the list's own padding           |  8 | `--space-1` x 2   |
+    /// | chin                             | 40 | `--chin-height`   |
+    /// | what Raycast's 475 leaves below  |  6 |                   |
     ///
-    /// | part                   | px | token             |
-    /// | ---------------------- | -- | ----------------- |
-    /// | search row             | 60 | `--search-height` |
-    /// | its hairline           |  1 |                   |
-    /// | the list's own padding |  8 | `--space-1` x 2   |
-    /// | chin                   | 40 | `--chin-height`   |
-    ///
-    /// The chin's hairline is gone; it has its own recessed wash instead, and
-    /// the action pill sitting on it carries that edge.
+    /// With the list's bottom padding those 6 pixels show the top 10 of a
+    /// tenth row, which the list fades into the chin, so a longer list reads
+    /// as one that goes on.
     pub fn window_height(&self) -> f64 {
-        const CHROME: f64 = 109.0;
+        const CHROME: f64 = 115.0;
         /// Must equal `--row-height` in `src/lib/theme/theme.css`.
         ///
         /// Two sources of truth for one fact, because Rust sizes the window
@@ -1556,6 +1555,21 @@ mod tests {
         );
         assert!(p.sources.shortcuts);
         assert!(p.files.enabled);
+    }
+
+    /// A fresh launcher is Raycast for Windows' main window, 750 by 475, and a row more or
+    /// fewer moves it by a row's 40.
+    #[test]
+    fn the_default_launcher_is_raycasts_750_by_475() {
+        let mut appearance = Appearance::default();
+        assert_eq!(
+            (appearance.window_width, appearance.window_height()),
+            (750, 475.0)
+        );
+        appearance.visible_rows = 10;
+        assert_eq!(appearance.window_height(), 515.0);
+        appearance.visible_rows = 6;
+        assert_eq!(appearance.window_height(), 355.0);
     }
 
     /// Both clipboard bounds survive a write and a read.
