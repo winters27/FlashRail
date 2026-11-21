@@ -172,6 +172,21 @@ pub fn gap_row(why: Missing) -> Row {
     )
 }
 
+/// `rows` with each title's letters that `query` matches marked, as the index marks its own
+/// rows' with the same matcher; a title the query does not match keeps none.
+pub fn matched(mut rows: Vec<Row>, query: &str) -> Vec<Row> {
+    let needle: Vec<char> = query.trim().to_lowercase().chars().collect();
+    if needle.is_empty() {
+        return rows;
+    }
+    for row in &mut rows {
+        if let Some((_, matched)) = crate::registry::match_name(&needle, &row.title) {
+            row.matched = matched;
+        }
+    }
+    rows
+}
+
 /// A file or folder the file search found.
 pub fn file_row(hit: &FileHit) -> Row {
     built(
@@ -283,6 +298,29 @@ pub fn offers(typed: &str, web_search: bool, browser: Option<&str>) -> Vec<Row> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A row from outside the index has the letters the query matched marked, as an index row
+    /// has; a title the query misses, or no query, marks none.
+    #[test]
+    fn rows_from_elsewhere_mark_the_letters_the_query_matched() {
+        let file = |name: &str| {
+            file_row(&FileHit {
+                name: name.into(),
+                path: format!("C:\\{name}"),
+                is_dir: false,
+                snippet: None,
+            })
+        };
+        let rows = matched(
+            vec![file("Quarterly report.pdf"), file("Budget")],
+            " Report ",
+        );
+        assert_eq!(rows[0].matched, (10..16).collect::<Vec<_>>());
+        assert!(rows[1].matched.is_empty());
+        assert!(matched(vec![file("Quarterly report.pdf")], "  ")[0]
+            .matched
+            .is_empty());
+    }
 
     #[test]
     fn takes_anything_with_a_scheme() {

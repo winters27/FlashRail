@@ -418,8 +418,12 @@ const ELSEWHERE: &str = "report";
 /// What the scripted brain offers to open as an address, as a path, or to search the web for.
 const OFFERED: &[&str] = &["github.com/zed-industries", r"C:\Users", "weather tomorrow"];
 
-/// Files, a tab and pages for [`ELSEWHERE`], built as the core builds them.
+/// Files, a tab and pages for [`ELSEWHERE`], built and marked as the core builds them.
 fn elsewhere_rows() -> Vec<Row> {
+    sill_core::launcher::elsewhere::matched(found_elsewhere(), ELSEWHERE)
+}
+
+fn found_elsewhere() -> Vec<Row> {
     use sill_core::browsers::Hit;
     use sill_core::files::FileHit;
     use sill_core::launcher::elsewhere::{file_row, page_row, tab_row};

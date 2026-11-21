@@ -323,10 +323,13 @@ impl Brain for CoreBrain {
 
     fn elsewhere(&self, query: String) -> Answer<Result<Vec<Row>, String>> {
         let core = self.0;
-        let work = core.run(sill_core::commands::search::search_elsewhere(core, query));
+        let work = core.run(sill_core::commands::search::search_elsewhere(
+            core,
+            query.clone(),
+        ));
         Box::pin(async move {
             match work.await {
-                Ok(Some(found)) => found.map(|found| found.rows()),
+                Ok(Some(found)) => found.map(|found| found.rows(&query)),
                 _ => Err(STOPPING.to_string()),
             }
         })

@@ -1307,9 +1307,14 @@ pub struct TabRow {
 }
 
 impl Elsewhere {
-    /// The launcher's rows for what was found, in v0.4.8's order: files, then the tabs open
-    /// now, then the pages a browser remembers.
-    pub fn rows(&self) -> Vec<crate::launcher::rows::Row> {
+    /// The launcher's rows for what was found for `query`, in v0.4.8's order: files, then the
+    /// tabs open now, then the pages a browser remembers; each title's letters that `query`
+    /// matches marked as an index row's are.
+    pub fn rows(&self, query: &str) -> Vec<crate::launcher::rows::Row> {
+        crate::launcher::elsewhere::matched(self.found_rows(), query)
+    }
+
+    fn found_rows(&self) -> Vec<crate::launcher::rows::Row> {
         use crate::launcher::elsewhere::{file_row, page_row};
         let tabs = self.tabs.iter().map(|tab| {
             crate::launcher::elsewhere::tab_row(
