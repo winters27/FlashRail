@@ -313,7 +313,7 @@ impl CatalogState {
 
         let holding = self.inner.load();
 
-        match holding.apply(&added, &removed) {
+        match holding.apply_within(&added, &removed, &scope.excluded) {
             Some(patched) => {
                 crate::say!(
                     "file index: {} added, {} gone, {} entries",

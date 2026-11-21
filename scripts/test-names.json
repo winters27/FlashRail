@@ -3415,6 +3415,7 @@
         "catalog::tests::a_removal_matches_however_the_path_was_written",
         "catalog::tests::a_removed_file_stops_being_an_answer",
         "catalog::tests::a_rename_in_one_batch_keeps_the_new_name",
+        "catalog::tests::a_renamed_folder_takes_what_is_in_it_along",
         "catalog::tests::a_saved_index_reads_back_the_same",
         "catalog::tests::a_share_is_told_from_a_local_disk",
         "catalog::tests::a_share_that_answers_in_time_is_believed",

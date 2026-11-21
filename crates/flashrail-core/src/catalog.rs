@@ -777,45 +777,8 @@ impl Catalog {
             if !reachable(root, stop) {
                 continue;
             }
-            let quitting = stop.clone();
-            let excluded = scope.excluded.clone();
 
-            let mut walker = ignore::WalkBuilder::new(root);
-            walker
-                // The rules a developer already wrote down. Respecting them is
-                // most of why this is forty thousand files and not two million.
-                .git_ignore(true)
-                .git_global(true)
-                .git_exclude(true)
-                .ignore(true)
-                .hidden(true)
-                .follow_links(false)
-                .threads(threads())
-                .filter_entry(move |entry| {
-                    if quitting.requested() {
-                        return false;
-                    }
-                    let Some(name) = entry.file_name().to_str() else {
-                        return false;
-                    };
-
-                    if NOISE.contains(&name) {
-                        return false;
-                    }
-                    // Folders only: leaving one out leaves out all below it.
-                    if entry.file_type().is_some_and(|kind| kind.is_dir())
-                        && excluded_by(&excluded, entry.path())
-                    {
-                        return false;
-                    }
-
-                    // Depth one is a direct child of the root, so this only
-                    // takes effect when the root is a whole drive. Adding
-                    // `C:\Windows` deliberately still indexes it.
-                    entry.depth() != 1 || !SYSTEM.contains(&name)
-                });
-
-            for found in walker.build().flatten() {
+            for found in walker(root, scope.excluded.clone(), stop.clone(), true).flatten() {
                 let is_dir = found.file_type().is_some_and(|kind| kind.is_dir());
 
                 // The root itself is not a result.
@@ -881,9 +844,10 @@ impl Catalog {
     /// in, exactly as a rebuild does.
     ///
     /// What makes that cheap is that the large part is shared. `base` holds
-    /// the walked text and cloning it is a pointer. Only the entries, the
-    /// buckets and the small second arena are copied, which together are under
-    /// a tenth of the index.
+    /// the walked text and cloning it is a pointer. The entries, the buckets
+    /// and the small second arena are copied: since folders hold their path
+    /// once, about half of the index on a large home folder (11 of 22 MB at
+    /// 358,391 entries).
     ///
     /// ## What it costs
     ///
@@ -895,9 +859,28 @@ impl Catalog {
     /// something that happens while somebody types, and 209 ms of it is still
     /// an order better than walking.
     ///
+    /// ## Folders
+    ///
+    /// Windows reports a folder renamed or moved (to the Recycle Bin too) as
+    /// one event for the folder alone, nothing for what is in it. So a folder
+    /// that is gone takes everything under it with it, and a folder that
+    /// arrived is walked, with the walk's own filters and `excluded`, and its
+    /// contents added; a folder holding more than [`WALKED_IN_A_PATCH`]
+    /// entries asks for the whole walk instead.
+    ///
     /// Nothing when there is nothing to do, or when enough slots are dead that
     /// a walk should reclaim them instead.
     pub fn apply(&self, added: &[PathBuf], removed: &[PathBuf]) -> Option<Self> {
+        self.apply_within(added, removed, &[])
+    }
+
+    /// [`Catalog::apply`], walking an arrived folder without entering any of `excluded`.
+    pub fn apply_within(
+        &self,
+        added: &[PathBuf],
+        removed: &[PathBuf],
+        excluded: &[PathBuf],
+    ) -> Option<Self> {
         if (added.is_empty() && removed.is_empty()) || self.wants_compacting() {
             return None;
         }
@@ -907,6 +890,9 @@ impl Catalog {
         let mut arena = self.added.clone();
         let mut dead = self.dead;
         let split = self.base.len();
+        // The folders this batch removed, by their whole path, and which slots are in one.
+        let mut gone_folders: Vec<String> = Vec::new();
+        let mut gone = vec![false; entries.len()];
 
         // Gone first, and it has to be.
         //
@@ -935,8 +921,34 @@ impl Catalog {
             if let Some(found) = found {
                 entries[found].live = false;
                 dead += 1;
+                if entries[found].is_dir {
+                    gone[found] = true;
+                    gone_folders.push(text.trim_end_matches(['\\', '/']).to_string());
+                }
             }
         }
+
+        // Everything under a removed folder goes with it, in one pass: a
+        // walked entry follows its folder's slot, which comes before it, and
+        // one a patch added holds its whole path. Dead slots pass it on too,
+        // so nothing under a folder that died earlier is left behind.
+        if !gone_folders.is_empty() {
+            for at in 0..entries.len() {
+                let slot = entries[at];
+                let under = match slot.parent {
+                    NO_PARENT => in_a_gone_folder(&gone_folders, self.own(&slot)),
+                    parent => gone.get(parent as usize).copied().unwrap_or(false),
+                };
+                if under {
+                    gone[at] = true;
+                    if slot.live {
+                        entries[at].live = false;
+                        dead += 1;
+                    }
+                }
+            }
+        }
+        drop(gone);
 
         // Whether the entry at `at` is the file at `text`: one the walk found
         // is asked of this catalog, one this batch added of the new arena,
@@ -960,10 +972,39 @@ impl Catalog {
             }
         };
 
+        // What this batch added, by path as `same_path` compares, so a file a
+        // folder's walk already added is not added again when its own event
+        // comes after.
+        let key = |text: &str| text.replace('/', "\\").to_ascii_lowercase();
+        let mut pushed: std::collections::HashSet<String> = std::collections::HashSet::new();
+        // Files the entry and its word starts in.
+        let place = |slot: Slot,
+                     arena: &str,
+                     entries: &mut Vec<Slot>,
+                     buckets: &mut HashMap<char, Vec<u32>>| {
+            let at = entries.len() as u32;
+            // Taken from the arena rather than the path, so the bucket is
+            // keyed on exactly the bytes a search will compare against.
+            let name = span(
+                &self.base,
+                arena,
+                split,
+                slot.at + u32::from(slot.name_from),
+                slot.at + u32::from(slot.len),
+            );
+            for letter in word_starts(name) {
+                buckets.entry(letter).or_default().push(at);
+            }
+            entries.push(slot);
+        };
+
         for path in added {
             let Some(text) = path.to_str() else {
                 continue;
             };
+            if pushed.contains(&key(text)) {
+                continue;
+            }
 
             // A watcher reports a write to an existing file as a create on
             // some filesystems, and indexing it twice would list it twice.
@@ -990,25 +1031,39 @@ impl Catalog {
             let Some(slot) = push_after(&mut arena, split, path, is_dir, facts) else {
                 continue;
             };
+            place(slot, &arena, &mut entries, &mut buckets);
+            pushed.insert(key(text));
 
-            let at = entries.len() as u32;
-
-            // Taken from the arena rather than the path, so the bucket is
-            // keyed on exactly the bytes a search will compare against.
-            let name = span(
-                &self.base,
-                &arena,
-                split,
-                slot.at + u32::from(slot.name_from),
-                slot.at + u32::from(slot.len),
-            )
-            .to_string();
-
-            for letter in word_starts(&name) {
-                buckets.entry(letter).or_default().push(at);
+            if !is_dir {
+                continue;
             }
-
-            entries.push(slot);
+            // A folder that arrived arrived with what is in it.
+            let mut walked_here = 0usize;
+            for found in walker(path, excluded.to_vec(), Stop::default(), false).flatten() {
+                if found.path() == path.as_path() {
+                    continue;
+                }
+                walked_here += 1;
+                if walked_here > WALKED_IN_A_PATCH {
+                    return None;
+                }
+                let Some(inner) = found.path().to_str() else {
+                    continue;
+                };
+                if !pushed.insert(key(inner)) {
+                    continue;
+                }
+                let is_dir = found.file_type().is_some_and(|kind| kind.is_dir());
+                let inner_facts = found
+                    .metadata()
+                    .as_ref()
+                    .map(self::facts)
+                    .unwrap_or_default();
+                if let Some(slot) = push_after(&mut arena, split, found.path(), is_dir, inner_facts)
+                {
+                    place(slot, &arena, &mut entries, &mut buckets);
+                }
+            }
         }
 
         Some(Self {
@@ -1440,6 +1495,63 @@ fn now() -> u32 {
         .ok()
         .map(|since| u32::try_from(since.as_secs()).unwrap_or(u32::MAX))
         .unwrap_or(0)
+}
+
+/// The walk of the folder `from` with every filter the index applies: the ignore files a
+/// developer already wrote, hidden entries, the noise names and `excluded`, and, when `from` is
+/// a root, the system folders directly in it. Sequential, so a folder is listed before what is
+/// in it.
+fn walker(from: &Path, excluded: Vec<PathBuf>, quitting: Stop, is_root: bool) -> ignore::Walk {
+    let mut walker = ignore::WalkBuilder::new(from);
+    walker
+        // The rules a developer already wrote down. Respecting them is
+        // most of why this is forty thousand files and not two million.
+        .git_ignore(true)
+        .git_global(true)
+        .git_exclude(true)
+        .ignore(true)
+        .hidden(true)
+        .follow_links(false)
+        .threads(threads())
+        .filter_entry(move |entry| {
+            if quitting.requested() {
+                return false;
+            }
+            let Some(name) = entry.file_name().to_str() else {
+                return false;
+            };
+
+            if NOISE.contains(&name) {
+                return false;
+            }
+            // Folders only: leaving one out leaves out all below it.
+            if entry.file_type().is_some_and(|kind| kind.is_dir())
+                && excluded_by(&excluded, entry.path())
+            {
+                return false;
+            }
+
+            // Depth one is a direct child of the root, so this only
+            // takes effect when the root is a whole drive. Adding
+            // `C:\Windows` deliberately still indexes it.
+            !is_root || entry.depth() != 1 || !SYSTEM.contains(&name)
+        });
+    walker.build()
+}
+
+/// The most entries a patch walks inside a folder that arrived; a folder holding more asks for
+/// the whole walk instead, which also reclaims what the patches left dead.
+const WALKED_IN_A_PATCH: usize = 4096;
+
+/// Whether `path` lies inside one of `folders` (each without its trailing separator), compared
+/// as [`same_path`] compares.
+fn in_a_gone_folder(folders: &[String], path: &str) -> bool {
+    folders.iter().any(|folder| {
+        path.len() > folder.len()
+            && path.is_char_boundary(folder.len())
+            && matches!(path.as_bytes()[folder.len()], b'\\' | b'/')
+            && same_path(&path[..folder.len()], folder)
+    })
 }
 
 /// Appends a path to the second arena and returns where it landed.
@@ -1923,10 +2035,11 @@ impl Catalog {
     /// reads either the old file or the new one and never half of either.
     /// Saving is also how the index is compacted.
     ///
-    /// Only living slots are written, with the folders their paths are written
-    /// after (a folder removed with a file still in it is kept, dead), and
-    /// their text is copied out in order, so the offsets on disk are already
-    /// closed up. What comes back on the next start has one arena.
+    /// Only living slots under living folders are written (a patch takes a
+    /// folder's contents with it, so the second rule only drops what a file
+    /// from elsewhere says), and their text is copied out in order, so the
+    /// offsets on disk are already closed up. What comes back on the next
+    /// start has one arena.
     pub fn save(&self, to: &Path) -> std::io::Result<()> {
         use std::io::Write;
         // The header is gathered here; the text and the slots are written as
@@ -1945,23 +2058,15 @@ impl Catalog {
             out.extend_from_slice(text.as_bytes());
         }
 
-        // What is kept: every living entry, and every folder one of them is
-        // written after, living or not, so no kept path loses its start. A
-        // dead folder kept that way is written dead and answers nothing.
+        // What is kept: every living entry whose folder is kept. A folder's
+        // slot comes before what is in it, so one pass in order decides it.
         let mut needed = vec![false; self.entries.len()];
         for (at, slot) in self.entries.iter().enumerate() {
-            if !slot.live || needed[at] {
-                continue;
-            }
-            needed[at] = true;
-            let mut up = slot.parent;
-            while let Some(parent) = self.entries.get(up as usize) {
-                if needed[up as usize] {
-                    break;
-                }
-                needed[up as usize] = true;
-                up = parent.parent;
-            }
+            needed[at] = slot.live
+                && match slot.parent {
+                    NO_PARENT => true,
+                    parent => (parent as usize) < at && needed[parent as usize],
+                };
         }
         // Where each kept entry lands in the file, for the parents written there.
         let mut moved = vec![NO_PARENT; self.entries.len()];
@@ -2453,8 +2558,7 @@ mod tests {
 
     /// A walked folder's path is held once, by its own entry, and what is in it
     /// holds only its name; every path still comes back whole, from a search
-    /// and from the saved index, and a folder gone with a file left in it
-    /// keeps that file's path.
+    /// and from the saved index.
     #[test]
     fn a_walked_folder_holds_its_path_once_and_what_is_in_it_only_its_name() {
         let dir = tempfile::tempdir().expect("temp dir");
@@ -2490,25 +2594,72 @@ mod tests {
             "found inside its folder"
         );
 
-        // The inner folder goes while a file in it stays: the file's path still
-        // starts with the folder's, saved and read back.
-        let gone = walked
-            .apply(&[], &[deep.clone()])
-            .expect("the folder was removed");
         let file = dir.path().join("index.bin");
-        gone.save(&file).expect("saves");
+        walked.save(&file).expect("saves");
         let back = Catalog::load(&file, &[dir.path().to_path_buf()]).expect("reads back");
-        assert_eq!(back.len(), 51);
-        assert_eq!(
-            back.dead, 1,
-            "the folder is kept, dead, for the paths written after it"
-        );
         let hit = back.search("note-49", 5, &[]);
         assert_eq!(hit[0].path, deep.join("note-49.txt").to_string_lossy());
+    }
+
+    /// A folder renamed is reported as the folder alone: its old path takes
+    /// everything under it out of the index, and its new one is walked, so
+    /// the files answer at the paths they now have, saved and read back. A
+    /// folder of the case's own inside it goes and comes the same way.
+    #[test]
+    fn a_renamed_folder_takes_what_is_in_it_along() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let old = dir.path().join("proj");
+        let inner = old.join("sub");
+        std::fs::create_dir_all(&inner).expect("folders");
+        for n in 0..50 {
+            std::fs::write(inner.join(format!("file-{n:02}.txt")), "x").expect("a file");
+        }
+        let roots = [dir.path().to_path_buf()];
+        let walked = Catalog::build(&roots, &Stop::default());
+        assert_eq!(walked.len(), 52, "two folders and fifty files");
+
+        let new = dir.path().join("proj2");
+        std::fs::rename(&old, &new).expect("the folder is renamed");
+        let renamed = walked
+            .apply(&[new.clone()], &[old.clone()])
+            .expect("a patch, not a walk");
+        assert_eq!(renamed.len(), 52, "the same two folders and fifty files");
+        let paths = |index: &Catalog, query: &str| -> Vec<String> {
+            index
+                .search(query, 100, &[])
+                .into_iter()
+                .map(|hit| hit.path)
+                .collect()
+        };
+        let found = paths(&renamed, "file-");
+        assert_eq!(found.len(), 50, "{found:?}");
         assert!(
-            back.search("and-another", 5, &[]).is_empty(),
-            "a dead folder answers nothing"
+            found
+                .iter()
+                .all(|path| path.starts_with(&*new.to_string_lossy())),
+            "a file still answers at its old path: {found:?}"
         );
+        assert_eq!(
+            paths(&renamed, "file-07"),
+            vec![new
+                .join("sub")
+                .join("file-07.txt")
+                .to_string_lossy()
+                .to_string()]
+        );
+
+        let file = dir.path().join("index.bin");
+        renamed.save(&file).expect("saves");
+        let back = Catalog::load(&file, &roots).expect("reads back");
+        assert_eq!((back.len(), back.dead), (52, 0));
+        assert_eq!(paths(&back, "file-"), found, "read back as it was saved");
+
+        // Taken away again (to the Recycle Bin, say): nothing of it answers.
+        std::fs::remove_dir_all(&new).expect("the folder goes");
+        let away = back.apply(&[], &[new.clone()]).expect("a patch");
+        assert_eq!(away.len(), 0, "something under the folder was left");
+        assert!(paths(&away, "file-").is_empty());
+        assert!(paths(&away, "sub").is_empty());
     }
 
     /// A patch shares the walked text instead of copying it.
