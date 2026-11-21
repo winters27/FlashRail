@@ -1,6 +1,6 @@
-# Using Sill
+# Using Flashrail
 
-Sill is a keyboard-first launcher and command palette for Windows 11. Press
+Flashrail is a keyboard-first launcher and command palette for Windows 11. Press
 **Alt+Space** to search applications, files, settings, snippets, quicklinks,
 clipboard history, open windows, emoji, and system controls. Press Enter to
 open the selected result, use its action menu for more commands, or press
@@ -17,7 +17,7 @@ under Shortcuts, is where you change it.
 
 If pressing it does nothing, something else on the machine already owns that
 combination. Windows does not say which program, and it refuses the
-registration silently, so Sill checks at startup and opens Settings at the
+registration silently, so Flashrail checks at startup and opens Settings at the
 row that needs a different key. A launcher you cannot summon is not a small
 problem, which is why it interrupts.
 
@@ -45,7 +45,7 @@ every kind of guess.
 `notes content:invoice` narrows the notes to the ones that mention it and
 each row shows the line it was found on. It is deliberately bounded: two
 hundred files, half a megabyte of each, and a third of a second, whichever
-runs out first. Sill indexes names, not contents, and this is the question
+runs out first. Flashrail indexes names, not contents, and this is the question
 people actually ask rather than a second index of everything on the disk.
 
 A few words open lists of their own. `font mono` lists the installed fonts
@@ -60,7 +60,7 @@ search term live.
 ## Result actions
 
 Enter runs the thing under the cursor. What that means depends on what it is,
-and everything Sill knows about is a kind of thing with its own set of
+and everything Flashrail knows about is a kind of thing with its own set of
 actions: a file can be renamed, moved, put in the recycle bin, or have its
 path copied; a window can be sent to a half, a third, a quarter or the
 centre; a program can be started, or shown in the folder it lives in.
@@ -72,7 +72,7 @@ key that opens it.
 
 A picture also offers to become another kind of picture: Convert to PNG or to
 JPEG, written beside the original under a free name so nothing is replaced.
-Sill reads whatever Windows reads, which includes WebP, and HEIC once the
+Flashrail reads whatever Windows reads, which includes WebP, and HEIC once the
 free HEIF and HEVC extensions are installed. It writes PNG and JPEG only,
 because Windows ships no WebP encoder.
 
@@ -82,13 +82,13 @@ something.
 
 ## Clipboard history
 
-Sill keeps a history of the clipboard: text, images and files, with the
+Flashrail keeps a history of the clipboard: text, images and files, with the
 program each came from, searchable by content. You can pin something so it
 stays, exclude a program so nothing it copies is ever recorded, and set how
 long the rest is kept.
 
 Two things it will not record. Windows lets a program mark what it puts on
-the clipboard as confidential, which password managers do, and Sill honours
+the clipboard as confidential, which password managers do, and Flashrail honours
 that. It also spots the shapes that secrets come in, so a key copied out of a
 terminal by a tool that did not think to mark it is left out too.
 
@@ -111,14 +111,14 @@ launcher rather than expanded, if you would rather not have a keyword.
 ## Quicklinks and web search
 
 A quicklink is a saved address with a hole in it. Type the quicklink's name,
-then what goes in the hole, and Sill opens the address in the browser you
+then what goes in the hole, and Flashrail opens the address in the browser you
 named for it. Only what you typed is escaped on the way in, never the address
 around it, so a link with its own query string still works.
 
 Web search is the same idea with the search engines already set up.
 
 A quicklink can also be a file, a folder, or a program's own address such as
-a `notion://` link into a page. Sill opens web, mail and settings addresses on
+a `notion://` link into a page. Flashrail opens web, mail and settings addresses on
 its own; for any other scheme the link's editor shows a switch, and turning it
 on lets that one link open that one scheme. A file you import arrives with
 every such switch off, and the schemes that run code can never be switched on.
@@ -153,9 +153,9 @@ you choose in Settings, ticking on this machine's own clock.
 
 Type `remind me in 20 minutes to call Sam`, or `timer 5m tea`, and a row says
 what will happen and at what time. Pressing Enter hands it to Windows: it
-becomes a one-off task in the Task Scheduler folder called `Sill`, and Windows
-does the waiting. So the reminder survives Sill being restarted, and while it
-is pending Sill is doing nothing at all about it. When it fires, Sill opens
+becomes a one-off task in the Task Scheduler folder called `Flashrail`, and Windows
+does the waiting. So the reminder survives Flashrail being restarted, and while it
+is pending Flashrail is doing nothing at all about it. When it fires, Flashrail opens
 with the reminder on screen and the action panel on it, so it can be copied or
 read aloud like any other piece of text. The task removes itself afterwards.
 
@@ -179,11 +179,11 @@ Only the word `note` (or `notes`, `scratch`, `scratchpad`) reaches them.
 Nothing you write is searched by an ordinary query, so a launcher opened in
 front of somebody else does not put a paragraph of yours under an application.
 
-Switched off, Sill does not open the notes file at all.
+Switched off, Flashrail does not open the notes file at all.
 
 ## Window switching and management
 
-The switcher key opens Sill straight into a list of open windows with a
+The switcher key opens Flashrail straight into a list of open windows with a
 picture of each. Typing narrows it.
 
 Windows can also be arranged from the launcher: halves, thirds, quarters,
@@ -193,7 +193,7 @@ go, and opening one starts anything that is not running.
 `Quit All Applications` asks every program with a window to close, the way
 its own close button would, after saying how many that is and asking you
 first. Anything with unsaved work puts up its own question, and nothing is
-ended by force. The desktop and Sill itself are left alone.
+ended by force. The desktop and Flashrail itself are left alone.
 
 Positions of your own live in Settings, under Shortcuts, as fractions of the
 display: left 0, top 0, width 0.5, height 1 is the left half. Every layout is
@@ -210,12 +210,12 @@ it back later.
 Volume, one program's volume on its own, which speakers or headphones sound
 comes out of, Wi-Fi, Bluetooth, dark mode, emptying the recycle bin, sleep,
 hibernate, sign out, restart and shut down, and the settings pages behind all
-of them. These are rows in the list you press Enter on, not pages Sill opens
+of them. These are rows in the list you press Enter on, not pages Flashrail opens
 for you to click through.
 
 ## Screenshots and OCR
 
-Sill takes a screenshot of an area, a window, one display or everything, and
+Flashrail takes a screenshot of an area, a window, one display or everything, and
 opens it in a small editor. The editor keeps what you draw as a list of
 shapes rather than painting them into the picture, so undo stays instant
 however much you have drawn.
@@ -232,7 +232,7 @@ to keep looking at one thing while working in another. Whether the editor opens
 by itself after every screenshot is a setting, and it does by default.
 
 It can also upload a picture and copy the link, and that one is off until you
-name a service. It is the only thing Sill does that puts a picture of your
+name a service. It is the only thing Flashrail does that puts a picture of your
 screen on a machine that is not yours, no account ships with it, and it never
 happens without you pressing the button.
 
@@ -279,7 +279,7 @@ is about to read.
 
 ## Extensions
 
-Sill runs extensions written for the Raycast API, installed from within Sill
+Flashrail runs extensions written for the Raycast API, installed from within Flashrail
 itself. Coverage is partial, and
 [extensions.md](extensions.md) lists exactly which parts of that API work.
 
@@ -296,7 +296,7 @@ an ordinary extension quietly doing something you did not agree to.
 
 An installed extension ranks above the program it is about. Type the name of
 something you have both as a program and as an extension and the extension's
-commands come first, because they are the ones that work inside Sill; the
+commands come first, because they are the ones that work inside Flashrail; the
 program is the next row down. An extension's name counts as a name for every
 command it provides, so "locals" reaches LocalSend's "Send Files" and
 "Receive" even though neither title says LocalSend. That holds within one
@@ -305,35 +305,35 @@ beats an extension whose name merely contains it.
 
 ## MCP servers
 
-An MCP server you already have can put its tools in Sill's action panel, so a
+An MCP server you already have can put its tools in Flashrail's action panel, so a
 file found by search offers something the server does rather than only what
-Sill does. [mcp.md](mcp.md) is the whole of how, including what one costs and
+Flashrail does. [mcp.md](mcp.md) is the whole of how, including what one costs and
 the four things one cannot do.
 
 Two things worth knowing before you set one up. **Nothing is started until you
 run one of its actions**, so a server listed in Settings and never used has
 never been started. And **an action from a server counts as running a program**,
-because that is what it is, so a scheduled trigger cannot use one and Sill's
+because that is what it is, so a scheduled trigger cannot use one and Flashrail's
 own AI has to prove somebody is at the machine first.
 
 ## Keyboard shortcuts
 
 **Press `?` with an empty search field.** That opens the keyboard reference,
-and it is the real one: Sill builds it from the keys that are actually
+and it is the real one: Flashrail builds it from the keys that are actually
 registered, including your own changes and including any chord two things are
 fighting over, which it marks rather than hides.
 
-Every global key goes through Sill's own low-level keyboard hook first, so
-Sill sees it before any other program's registration does and takes it, Menu
+Every global key goes through Flashrail's own low-level keyboard hook first, so
+Flashrail sees it before any other program's registration does and takes it, Menu
 key and media keys included. Windows' registration is kept behind the hook as
 a backstop, because Windows can silently remove a slow hook and a backstop is
 what brings it back on the next summon. A key another program has already
 registered is therefore still yours; Settings says when the backstop was
-refused, and why that is not a dead key. When a Sill window itself has the
+refused, and why that is not a dead key. When a Flashrail window itself has the
 keyboard, that window honours the same keys, so the screenshot key works from
 inside the launcher the way its own row does.
 
-The browser Sill draws in keeps none of its habits: no context menu on right
+The browser Flashrail draws in keeps none of its habits: no context menu on right
 click or the Menu key, no developer tools, no reload, print, find or zoom
 keys, no swipe to go back. Those are switched off natively in every window
 and cancelled again in the page.
@@ -352,7 +352,7 @@ The top of that panel is a keyboard with every bound key lit. Choose a
 modifier above it, or hold one down over it, and it shows that layer; hover a
 lit key to read what it does, and click one to go to the row that set it. When
 you record a key, the recorder shows the modifiers you are holding, and before
-it saves it asks Sill what already runs on that combination: something in the
+it saves it asks Flashrail what already runs on that combination: something in the
 same section is refused with the reason, something elsewhere is saved and
 mentioned. A key Windows would not register is marked on the keyboard, in the
 reference, and on the row, and the tray menu shows no key at all rather than
@@ -365,7 +365,7 @@ privacy and the settings file, the window's size and material, snippets,
 quicklinks, clipboard history, emoji, every key, screenshots, which programs
 it scans, browser pages and the web, file search, extensions, scripts, the AI
 chat, dictation, text to speech, widgets, the index and what it found,
-diagnostics and where Sill keeps its data, and what version this is.
+diagnostics and where Flashrail keeps its data, and what version this is.
 
 It opens at the size Raycast opens its settings at, about two thirds of a
 2560 by 1440 display, because a settings window is read slowly and wants air.
@@ -374,8 +374,8 @@ between them and a plain heading over each group.
 
 ## Updates and privacy
 
-Sill checks for a newer version while you are using it, and an answer is good
-for half an hour. That check is the only thing Sill sends anywhere on its own.
+Flashrail checks for a newer version while you are using it, and an answer is good
+for half an hour. That check is the only thing Flashrail sends anywhere on its own.
 
 It asks `sill.winters.app`, which passes the question to GitHub and hands the
 answer back unchanged. GitHub still holds the release and still serves the
@@ -386,20 +386,20 @@ to make an account.
 **What that count is made of:** the day, and a scrambled form of your address
 that has the day mixed into it. So it changes at midnight, two days cannot be
 joined together into a history of one machine, and nothing anywhere can turn it
-back into an address. Sill itself sends no identifier, and the request is the
+back into an address. Flashrail itself sends no identifier, and the request is the
 same one it has always made. Nothing about what you search for, copy, type or
 open is involved in any way.
 
 The worker that does it is in the repository, in `updates/`, and is about
-sixty lines. If it is ever down, Sill asks GitHub directly and updates carry on.
+sixty lines. If it is ever down, Flashrail asks GitHub directly and updates carry on.
 
 ## Troubleshooting
 
-Sill reports trouble rather than logging it where nobody looks. A key it
+Flashrail reports trouble rather than logging it where nobody looks. A key it
 could not register, a startup entry that did not take, a file it could not
 save: each becomes a message you can see, and the tray icon says how many
 there are. A problem that fixes itself withdraws its own message.
 
 File search needs [Everything](https://www.voidtools.com/) to search the
-whole disk. Without it Sill offers to install it and everything else still
+whole disk. Without it Flashrail offers to install it and everything else still
 works.

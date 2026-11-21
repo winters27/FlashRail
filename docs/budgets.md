@@ -1,6 +1,6 @@
 # Performance budgets
 
-This document defines Sill's measured performance baselines, allowed
+This document defines Flashrail's measured performance baselines, allowed
 regressions, and the checks that enforce them. Efficiency is a product
 requirement, and each requirement needs a repeatable measurement.
 
@@ -41,7 +41,7 @@ all, on every push. See `five_hundred_summons_leave_nothing_behind` in
 `timing.rs`.
 
 The same reasoning rules out driving the launcher with synthetic keys on a
-machine somebody is using. A global hotkey cannot be aimed: pressing Sill's
+machine somebody is using. A global hotkey cannot be aimed: pressing Flashrail's
 summon key from a script sent it to whatever was in front, which was a browser,
 which changed the tab somebody was reading. The keystroke measurement therefore
 does not press anything. The launcher times itself while it is genuinely being
@@ -152,7 +152,7 @@ gate people learn to ignore.
 
 ### The native pair, kept here until it ships
 
-The native launcher (`sill-native.exe`, its supervisor, and `sill-app.exe`) is
+The native launcher (`flashrail.exe`, its supervisor, and `flashrail-app.exe`) is
 measured by `scripts/measure-native.ps1` on a release build, under a test
 instance of its own whose file index is one empty folder. Its rows are kept in
 this table and under `native` in `scripts/benchmarks.json`, and are not on the
@@ -182,7 +182,7 @@ to avoid.
 when the rows are in the document and the frame that draws them has begun;
 `presented` stops at the start of the next frame, which is the first moment the
 pixels are certainly out. Reporting only the first would be a keystroke-to-paint
-figure with the paint left out. Reporting only the second charges Sill for the
+figure with the paint left out. Reporting only the second charges Flashrail for the
 display's refresh interval and makes an instant answer look like a sixteen
 millisecond one. Neither includes anything before the field heard about the
 key: the keyboard, its driver, Windows and WebView2's input plumbing are
@@ -284,7 +284,7 @@ powershell -File scripts/measure-idle.ps1 -Label after
 ```
 
 ```powershell
-# Use Sill for a minute, put it away, then ask what it cost.
+# Use Flashrail for a minute, put it away, then ask what it cost.
 pwsh -File scripts/measure-keystroke.ps1
 ```
 
@@ -304,7 +304,7 @@ ROOT="C:/Users/you" cargo test --release --workspace --locked --all-features --t
 ```
 
 ```bash
-INDEX="$APPDATA/app.winters.sill/index-cache.json" cargo test --release --workspace --locked --all-features --test compare_ranking -- --ignored --nocapture
+INDEX="$APPDATA/app.winters.flashrail/index-cache.json" cargo test --release --workspace --locked --all-features --test compare_ranking -- --ignored --nocapture
 ```
 
 What one extension costs, against a real host and the real protocol. Build the
@@ -381,7 +381,7 @@ release build at 25 ms median and 846 ms, held there by
 - **Every millisecond figure here is a release figure, and the keystroke rows
   are not yet among them.** The 215 ms above is a debug build served by a
   development server, which is two orders of magnitude away from the build the
-  claim is about: Sill's pixel work measures 125 to 414 ms in debug against 3
+  claim is about: Flashrail's pixel work measures 125 to 414 ms in debug against 3
   to 7 in release. It is recorded because it proves the measurement exists and
   arrives end to end, and for no other reason. **Nothing should be quoted from
   it.**

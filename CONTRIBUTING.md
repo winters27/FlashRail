@@ -1,14 +1,17 @@
-# Contributing to Sill
+# Contributing to Flashrail
 
-Thanks for looking. This page describes Sill's architecture and the rules for
+Thanks for looking. This page describes Flashrail's architecture and the rules for
 changing it. [The development guide](docs/developing.md) covers building,
 verifying, releasing, and the repository layout.
+
+Flashrail is the native app in `crates/`. The frozen v0.4.8 Tauri app in
+`src-tauri/` and `src/` is Sill, and keeps that name.
 
 Everything here comes down to one sentence:
 
 > Rust is the brain. Svelte is the presenter. Tauri is the bridge.
 
-Sill is meant to become very capable while staying very small at rest.
+Flashrail is meant to become very capable while staying very small at rest.
 Those two goals fight each other, and almost every convention below
 exists to keep the second one from losing.
 
@@ -41,7 +44,7 @@ A feature should survive its own interface. Ask:
 > If the Svelte surface disappeared tomorrow, would this feature still
 > exist?
 
-For anything substantial the answer should be yes, because Sill reaches
+For anything substantial the answer should be yes, because Flashrail reaches
 the same capabilities from several directions: launcher results, the
 action panel, settings, the command line, AI tools, MCP and extensions.
 Those should all arrive at one implementation.
@@ -100,7 +103,7 @@ wearing a command's clothes.
 
 ## Idle is a feature
 
-Sill spends most of its life closed. The ideal idle workload is: nothing
+Flashrail spends most of its life closed. The ideal idle workload is: nothing
 changed, so nothing happened.
 
 Before adding anything that recurs, check whether the OS can tell you
@@ -171,8 +174,8 @@ with `npm run extensions:fetch`, or the gate has nothing to draw.
 healthy-looking test count and still exit non-zero when something
 underneath it failed or never ran.
 
-If Sill is running, the Rust half cannot relink and the suite fails with
-`failed to remove file ... sill.exe`. Close it first.
+If Flashrail is running, the Rust half cannot relink and the suite fails with
+`failed to remove file ... flashrail.exe`. Close it first.
 
 Tests are worth more when you have watched them fail. If you add one,
 break the thing it covers and check that it goes red. A test written
@@ -182,7 +185,7 @@ after a fix has a habit of asserting nothing.
 
 For anything substantial, `/feature` in Claude Code walks the planning
 this project expects: what the capability is independent of its UI, what
-Sill already has that should be reused, which operations belong in Rust
+Flashrail already has that should be reused, which operations belong in Rust
 rather than Svelte, what the thing costs at rest, and how it stops.
 
 Small revisions do not need it. It exists so the thinking happens before
@@ -202,7 +205,7 @@ apply, plus a few things that have actually gone wrong here:
   smaller, show the number and say how you took it.
 - Summing `WorkingSetSize` across a process tree over-counts shared
   pages badly. Private working set is the honest figure.
-- Some tests live in `crates/sill-core/tests/` because a `#[cfg(test)]` module
+- Some tests live in `crates/flashrail-core/tests/` because a `#[cfg(test)]` module
   in the library that constructs a `dyn Action` aborts the whole
   `cargo test --lib` run at load, naming nothing.
 - Most source files here are CRLF. Match the file you are editing.

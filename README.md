@@ -1,9 +1,9 @@
 <!-- markdownlint-disable MD013 MD033 MD041 -->
 <p align="center">
-  <img src="docs/media/logo.png" width="128" alt="Sill">
+  <img src="docs/media/logo.png" width="128" alt="Flashrail">
 </p>
 
-<h1 align="center">Sill</h1>
+<h1 align="center">Flashrail</h1>
 
 <p align="center">
   <strong>An open-source Windows launcher and command palette.</strong>
@@ -12,7 +12,7 @@
 <p align="center">
   Launch apps, search files, manage windows and clipboard history, run scripts
   and extensions, dictate text, and use AI from one keyboard-first interface.
-  Sill is built in Rust for Windows 11 and supports Raycast extensions.
+  Flashrail is built in Rust for Windows 11 and supports Raycast extensions.
 </p>
 
 <p align="center">
@@ -52,20 +52,24 @@
 
 <p align="center">
   <img src="docs/media/hero.png" width="920"
-    alt="The Sill launcher over a desktop, searching for an application">
+    alt="The Flashrail launcher over a desktop, searching for an application">
 </p>
 
-Sill is a keyboard-first app launcher for Windows 11. Press **Alt+Space** to
+Flashrail is a keyboard-first app launcher for Windows 11. Press **Alt+Space** to
 open it, then search applications, files, Windows settings, open windows,
 snippets, quicklinks, clipboard history, emoji, and system controls. Open the
 selected result with Enter or use its action menu for additional commands.
+
+Flashrail is the native rewrite of the launcher released as Sill. The frozen
+v0.4.8 Tauri app in `src-tauri/` and `src/` is Sill, and keeps that name; the
+screenshots on this page are of it.
 
 The core is written in Rust and the interface in Svelte. App search, clipboard
 history, screenshots, OCR, system controls, and offline dictation run locally.
 AI providers are configurable, and actions that change the system require
 explicit approval.
 
-## What Sill does
+## What Flashrail does
 
 <table>
   <tr>
@@ -81,7 +85,7 @@ explicit approval.
       <img src="docs/media/clipboard.png" alt="Clipboard history">
       <p><b>Clipboard history.</b> Search copied text, images, and files by
       content or source application. Pin entries, configure retention, and
-      exclude applications. Sill does not record content marked confidential
+      exclude applications. Flashrail does not record content marked confidential
       by password managers and filters text that looks like a secret.</p>
     </td>
   </tr>
@@ -136,16 +140,16 @@ explicit approval.
   <tr>
     <td width="50%" valign="top">
       <img src="docs/media/extension.png"
-        alt="An extension drawing its list inside Sill">
+        alt="An extension drawing its list inside Flashrail">
       <p><b>Raycast-compatible extensions.</b> Install and run supported
-      Raycast extensions without source changes. Extension views use Sill's
+      Raycast extensions without source changes. Extension views use Flashrail's
       native lists, grids, forms, details, actions, and keyboard controls.</p>
     </td>
     <td width="50%" valign="top">
       <img src="docs/media/store.png" alt="The extension store inside the launcher">
       <p><b>Built-in extension store.</b> Search published extensions, review
       their install size and permissions, and install them from the launcher.
-      Installed commands are available without restarting Sill.</p>
+      Installed commands are available without restarting Flashrail.</p>
     </td>
   </tr>
   <tr>
@@ -153,7 +157,7 @@ explicit approval.
       <img src="docs/media/themes.png" alt="Seven themes in Settings">
       <p><b>Themes and widgets.</b> Choose from seven translucent themes and
       pin a clock, a world clock, and the weather to the launcher footer.
-      Sill also includes snippets, quicklinks, web search,
+      Flashrail also includes snippets, quicklinks, web search,
       reminders, workspaces, screenshots, OCR, and text-to-speech.</p>
     </td>
     <td width="50%" valign="top">
@@ -169,7 +173,7 @@ explicit approval.
 
 ## Performance and resource use
 
-Sill tracks launch latency, search latency, memory, CPU, network activity, and
+Flashrail tracks launch latency, search latency, memory, CPU, network activity, and
 idle work with repeatable measurements. The generated
 [benchmark report](docs/benchmark.md) records the build, machine, date, budget,
 and command behind each result.
@@ -179,7 +183,7 @@ and command behind each result.
 **[Download the latest release][latest-release]**
 for Windows 11. Run the installer, press **Alt+Space**, and start typing.
 [Everything](https://www.voidtools.com/) is optional and improves full-disk
-file search; Sill can install it when needed.
+file search; Flashrail can install it when needed.
 
 To build it yourself, with the
 [Tauri 2 prerequisites](https://v2.tauri.app/start/prerequisites/), Rust
@@ -192,12 +196,12 @@ npm run tauri dev
 ```
 
 `npm install` also fetches the interface font, which is not distributed in
-the repository. See [Developing Sill](docs/developing.md) for verification,
+the repository. See [Developing Flashrail](docs/developing.md) for verification,
 release, signing, and screenshot instructions.
 
 ## Extensions and automation
 
-Sill exposes four ways to add commands. Each uses the same action system as a
+Flashrail exposes four ways to add commands. Each uses the same action system as a
 keyboard command.
 
 **Extensions** can be installed from the built-in store or loaded from a local
@@ -214,7 +218,7 @@ small header makes a script searchable and defines its arguments:
 Write-Output "Hello, $($args[0])"
 ```
 
-**MCP servers** can add tools to Sill's action panel. Add a server command in
+**MCP servers** can add tools to Flashrail's action panel. Add a server command in
 Settings and use Check to validate it. The [MCP guide](docs/mcp.md) documents
 setup, lifecycle, permissions, and resource use.
 
@@ -222,22 +226,22 @@ setup, lifecycle, permissions, and resource use.
 Requests that require approval show the full action and target first:
 
 ```text
-sill://run/sill.launch?target=C:\Users\me\Notes
-sill run sill.file.recycle C:\Users\me\old.txt
+flashrail://run/flashrail.launch?target=C:\Users\me\Notes
+flashrail run flashrail.file.recycle C:\Users\me\old.txt
 ```
 
 ## Documentation
 
 - [User guide](docs/guide.md): search, actions, clipboard history, dictation,
   AI, extensions, and settings
-- [Extension guide](docs/extensions.md): Raycast API compatibility and Sill's
+- [Extension guide](docs/extensions.md): Raycast API compatibility and Flashrail's
   extension APIs
-- [MCP guide](docs/mcp.md): connecting MCP servers and using Sill as an MCP
+- [MCP guide](docs/mcp.md): connecting MCP servers and using Flashrail as an MCP
   server
 - [Benchmarks](docs/benchmark.md): measured results and the budgets in
   [budgets.md](docs/budgets.md)
 - [Development guide](docs/developing.md): building, testing, measuring, and
-  releasing Sill
+  releasing Flashrail
 - [Changelog](CHANGELOG.md): user-visible changes by release
 
 Press `?` with an empty search field to open the generated keyboard reference,
@@ -258,8 +262,8 @@ verification instructions. Changes must pass `npm run verify`.
 
 ## License
 
-Sill 0.4.0 and later are licensed under AGPL-3.0-only. Versions up to and
-including 0.3.0 remain available under the MIT License. See
+Flashrail, and Sill 0.4.0 and later, are licensed under AGPL-3.0-only. Sill
+versions up to and including 0.3.0 remain available under the MIT License. See
 [LICENSE](LICENSE) and [resources/NOTICE](resources/NOTICE) for the project and
 third-party license terms.
 

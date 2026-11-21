@@ -1,6 +1,6 @@
-# Developing Sill
+# Developing Flashrail
 
-How the repository is built, checked and released. Using Sill is in
+How the repository is built, checked and released. Using Flashrail is in
 [guide.md](guide.md) and writing an extension for it is in
 [extensions.md](extensions.md).
 
@@ -117,9 +117,9 @@ pwsh -File scripts/shoot.ps1
 python scripts/shoot-compose.py
 ```
 
-The first drives a running Sill over a generated backdrop and writes raw
+The first drives a running Flashrail over a generated backdrop and writes raw
 captures to `docs/media/raw/`. The second crops them, makes the logo and the
-social preview, and writes `docs/media/`. Both refuse to run against a Sill
+social preview, and writes `docs/media/`. Both refuse to run against a Flashrail
 they did not start, and the raw captures are meant to be looked at before
 they are committed: the shoot runs against a real install, and a real install
 has real windows and a real clipboard.
@@ -128,7 +128,7 @@ has real windows and a real clipboard.
 
 | Path | What is there |
 | --- | --- |
-| `crates/sill-core/src` | Rust. Search, actions, clipboard, snippets, dictation, AI, system control |
+| `crates/flashrail-core/src` | Rust. Search, actions, clipboard, snippets, dictation, AI, system control |
 | `src` | Svelte. The launcher, settings, chat, and the preview routes |
 | `host` | The Node process that runs Raycast-compatible extensions ([README](../host/README.md)) |
 | `scripts` | Build, verify, measurement and screenshot scripts |

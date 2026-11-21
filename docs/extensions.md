@@ -1,6 +1,6 @@
-# Writing an extension for Sill
+# Writing an extension for Flashrail
 
-Sill runs extensions written for the Raycast API. An extension is a small
+Flashrail runs extensions written for the Raycast API. An extension is a small
 Node program that draws a list, a grid, a form or a page inside the launcher
 and acts on the selected item. Many extensions run without source changes. If
 you have not written one before, the API is documented at
@@ -11,13 +11,13 @@ checked against the code by `npm run verify:source`, so a name that
 appears here and nowhere in the host, or the other way round, is a failure
 rather than a page nobody re-read.
 
-## What Sill does with an extension
+## What Flashrail does with an extension
 
 Each command runs in its own Node worker thread. The worker renders with
 React into a tiny reconciler, and what crosses to the window is a stream of
 patches rather than HTML: create this node, set these props, put it there.
 The window applies them and draws the result with the launcher's own list,
-grid, form and detail views, so an extension looks like the rest of Sill
+grid, form and detail views, so an extension looks like the rest of Flashrail
 rather than like a page inside it.
 
 That has two consequences worth knowing before you start.
@@ -28,7 +28,7 @@ That has two consequences worth knowing before you start.
 - **Callbacks stay in the worker.** An `onAction` never crosses the wire.
   What crosses is an id, and pressing the row sends that id back.
 
-## Running one without building Sill
+## Running one without building Flashrail
 
 Two scripts, both plain Node, and neither needs the application running.
 
@@ -54,7 +54,7 @@ The flags that matter most while writing:
 | `--type <text>` | Type into the search field and show what came back |
 | `--on '{"kind":"file","target":"C:/notes/todo.md"}'` | Run it as though somebody had picked it out of a file's action panel |
 
-Every call the command makes that Sill does not answer is printed as an
+Every call the command makes that Flashrail does not answer is printed as an
 explicit gap. That is the point of the runner: it tells you what your
 extension actually needs.
 
@@ -98,7 +98,7 @@ you may expect, and both fail loudly at install rather than quietly later.
 - **A command's `mode` must be `view` or `no-view`.** A `menu-bar` command is
   a status item beside the clock and a launcher has nowhere to put one, so it
   is refused by name. A mode this build has never heard of is refused as a
-  fact about Sill rather than about your extension.
+  fact about Flashrail rather than about your extension.
 - **Preferences are read and honoured.** `type`, `required` and the default
   are all used, a password preference is sealed on disk and only ever opened
   for the worker, and `getPreferenceValues()` returns what somebody entered.
@@ -118,7 +118,7 @@ it or on a card the first time the extension reaches for it, and can take
 back in Settings, under Extensions. Taking one back reaches a command that is
 already running, not only the next launch.
 
-The card is the same one Sill's own AI is answered on, and it is raised at
+The card is the same one Flashrail's own AI is answered on, and it is raised at
 the moment it matters: an extension that requires `http` without holding the
 network is stopped inside that `require`, the card names the permission, and
 the extension carries on or is refused depending on the answer. A yes is
@@ -166,7 +166,7 @@ These come free, because none of them reaches past the worker it runs in:
 
 Everything else Node ships is refused, including `node:vm`, `node:v8`,
 `node:sqlite`, `node:wasi` and whatever the next release adds. No permission
-turns those on. If an extension genuinely needs one, that is a gap in Sill
+turns those on. If an extension genuinely needs one, that is a gap in Flashrail
 rather than a setting.
 
 Every route to a built-in meets the same answer: `require`, `Module._load`,
@@ -183,7 +183,7 @@ which writes a file wherever it is pointed. A refusal names the permission and
 says where to grant it, rather than failing as though the extension were
 broken.
 
-Extensions run on **the Node runtime Sill ships**, one pinned LTS build
+Extensions run on **the Node runtime Flashrail ships**, one pinned LTS build
 fetched by `scripts/fetch-node.mjs` and bundled as `node/node.exe`, so an
 extension is the same program on every machine and nobody has to install
 Node to use the store. A Node on the PATH is used only when the bundled one
@@ -202,7 +202,7 @@ removes it.
 ### Security limitations
 
 This is a permission boundary. It is **not** a container for hostile code,
-and Sill's own interface says so rather than implying otherwise.
+and Flashrail's own interface says so rather than implying otherwise.
 
 What it holds: every route to a built-in listed above arrives at the same
 answer, so an extension cannot reach a file, a socket, another program, or a
@@ -214,7 +214,7 @@ guarantee against code that goes looking for a way round rather than asking.
 What it does not: a permission is granted whole, so `fileRead` is every file
 you can open rather than the extension's own. A dependency shares the worker
 and does whatever the extension does. Starting another program puts what that
-program does outside all of this. `process.env` is readable, and Sill's own
+program does outside all of this. `process.env` is readable, and Flashrail's own
 environment is in it.
 
 `eval`, `new Function` and `WebAssembly` were listed here as ways out, and
@@ -227,44 +227,44 @@ reads an extension's source to say what it appears to use, and it cannot see a
 module name assembled at runtime. An extension that assembles one is refused at
 runtime and says which permission it wanted.
 
-## Contributing an action to Sill's own rows
+## Contributing an action to Flashrail's own rows
 
 Everything above is Raycast's API, and an extension written to it is a set of
-commands somebody opens. This part is Sill's own, and it is the other
+commands somebody opens. This part is Flashrail's own, and it is the other
 direction: a command that appears in the action panel of a file, a folder, a
-window or anything else Sill can act on, so somebody who has already found the
+window or anything else Flashrail can act on, so somebody who has already found the
 thing can do your thing to it without leaving the row.
 
-Declare it on the command, under a `sill` key:
+Declare it on the command, under a `flashrail` key:
 
 ```json
 {
   "name": "copy-what-it-is",
   "title": "Copy What It Is",
   "mode": "no-view",
-  "sill": { "actionOn": ["file", "folder"] }
+  "flashrail": { "actionOn": ["file", "folder"] }
 }
 ```
 
 Raycast ignores keys it does not know, so a manifest carrying this still builds
 and installs there. Nothing is forked to work here.
 
-Four things about that are decided by Sill rather than by you, and all four
+Four things about that are decided by Flashrail rather than by you, and all four
 are refusals somebody could otherwise be surprised by.
 
 - **The mode must be `no-view`.** An action is a verb somebody picks out of a
   panel; a view is a screen they open. There is nowhere in a panel to draw a
   screen, so a `view` command declaring `actionOn` is refused at install with
   that sentence.
-- **The kinds must be kinds Sill has.** They are the names in the table below.
+- **The kinds must be kinds Flashrail has.** They are the names in the table below.
   One this build has never heard of is refused at install, by name, with the
   full list; the alternative is an action that is silently never offered and
   no way to find out why.
 - **Enter is not yours.** Enter on a file opens it, and that does not change.
-  Your action is drawn in the panel, below everything Sill itself offers.
-- **The id is Sill's**, `extension.<your-extension>.<your-command>`. Two
+  Your action is drawn in the panel, below everything Flashrail itself offers.
+- **The id is Flashrail's**, `extension.<your-extension>.<your-command>`. Two
   extensions with a command of the same name get different ids, and nobody can
-  claim one of Sill's own.
+  claim one of Flashrail's own.
 
 Nothing here asks for a permission. Running your action starts your command,
 in a worker, with exactly the permissions your extension already had: it can
@@ -276,15 +276,15 @@ things `P8-02`'s triggers refuse outright, because a trigger fires with nobody
 there to be asked, and running somebody else's code unattended is squarely
 that.
 
-## The Sill API
+## The Flashrail API
 
-`@sill/api` is Sill's own module, beside the Raycast one. It is small on
-purpose: three things Sill already knows and your extension had no way to see.
+`@flashrail/api` is Flashrail's own module, beside the Raycast one. It is small on
+purpose: three things Flashrail already knows and your extension had no way to see.
 Importing it is you saying out loud that this command will not run anywhere
 else, so import it only in the commands that need it.
 
 ```ts
-import { actionTarget, holds } from "@sill/api";
+import { actionTarget, holds } from "@flashrail/api";
 
 export default async function main() {
   const on = actionTarget();
@@ -294,7 +294,7 @@ export default async function main() {
 }
 ```
 
-<!-- coverage:sill -->
+<!-- coverage:flashrail -->
 
 | Name | What it is |
 | --- | --- |
@@ -303,12 +303,12 @@ export default async function main() {
 | `holds` | Whether it holds one particular capability. A reading, not a request: the gate still refuses what you were not granted, whether or not you checked |
 | `apiVersion` | The version of this API the host implements. One number, because there is one publisher and the only useful question is whether what you were written against is here |
 
-<!-- /coverage:sill -->
+<!-- /coverage:flashrail -->
 
 Everything above is a plain function, never a method, and that is deliberate:
 the published `@raycast/utils` hands a class method to `useSyncExternalStore`
 unbound, and every extension using `useCachedState` died on its first render
-until Sill worked around it. Destructure these and pass them anywhere.
+until Flashrail worked around it. Destructure these and pass them anywhere.
 
 ### What an object is
 
@@ -317,10 +317,10 @@ until Sill worked around it. Destructure these and pass them anywhere.
 | Field | What it is |
 | --- | --- |
 | `kind` | What sort of thing it is, from the table below |
-| `id` | Its stable identity, the string Sill ranks and remembers it by |
+| `id` | Its stable identity, the string Flashrail ranks and remembers it by |
 | `target` | The part to act on: a path for a file, a handle for a window, the text itself for a clipboard row |
 | `title` | What to call it in front of somebody |
-| `mode` | How Sill found it, when it came out of the index. Two modes can share a kind, so read `kind` unless you need the difference |
+| `mode` | How Flashrail found it, when it came out of the index. Two modes can share a kind, so read `kind` unless you need the difference |
 
 The kinds, which are also the words `actionOn` takes: `application`, `file`,
 `folder`, `extensionCommand`, `systemSetting`, `setting`, `builtin`,
@@ -336,7 +336,7 @@ is an action that is never offered and nothing anywhere saying so.
 ### The limit of `actionOn`
 
 It is per **kind**, not per object. You can say "every file" and you cannot yet
-say "every `.png`", because Sill builds the panel once for the kind rather than
+say "every `.png`", because Flashrail builds the panel once for the kind rather than
 once for the thing selected. Filter inside your command and say why when you
 decline.
 
@@ -352,7 +352,7 @@ with the Node process that runs extensions having to start first, which is
 about half a second and is almost entirely Node rather than anything you
 wrote. **Warm** is with it already up, which is what somebody gets for every
 open after the first, and it is the one your code decides. Across the five
-real extensions Sill tests against, warm openings run from 36 ms to 114 ms.
+real extensions Flashrail tests against, warm openings run from 36 ms to 114 ms.
 
 Memory is read from inside your worker, live while a command is loaded and
 once more as it closes. The same five run from 11 MB to 63 MB, and about
@@ -368,7 +368,7 @@ Two limits sit behind that, and neither is a number to design against.
 - **A whole processor core for thirty seconds** without ever yielding. That is
   a loop rather than work, and the command is stopped with a message saying so.
 
-You can see all of it for one command without building Sill:
+You can see all of it for one command without building Flashrail:
 
 ```bash
 node scripts/run-extension.mjs extensions/build/<name>/<command>.js <name> --measure
@@ -381,14 +381,14 @@ proxy. Anything present is handed over. Anything absent throws its own name
 at the moment it is touched:
 
 ```text
-sill: "getFrontmostApplication" is not implemented yet. It is part of the
-Raycast API surface Sill has not covered. Please report which extension
+flashrail: "getFrontmostApplication" is not implemented yet. It is part of the
+Raycast API surface Flashrail has not covered. Please report which extension
 needed it.
 ```
 
 That is deliberate. An absent export reading as `undefined` surfaces three
 frames later as "undefined is not a function" from inside a bundle, which
-looks like the extension being broken rather than like Sill not covering
+looks like the extension being broken rather than like Flashrail not covering
 something.
 
 A handful of names throw a reason instead, because they are not gaps waiting
@@ -401,18 +401,18 @@ above.
 
 <!-- coverage:answered -->
 
-| Name | What Sill does with it |
+| Name | What Flashrail does with it |
 | --- | --- |
 | `Action` | The base action. Any child of an `ActionPanel` whose name begins with `Action` becomes a row in the panel |
 | `ActionPanel` | The actions a row or a view offers. Enter runs the first one; declaration order is the order drawn |
 | `Alert` | `Alert.ActionStyle` only, the three style names |
 | `Cache` | Raycast's synchronous cache, over storage that is not synchronous |
 | `Clipboard` | `copy`, `paste`, `clear`, `read`, `readText`. Each asks for a clipboard permission |
-| `Color` | The nine colour names. Seven map onto Sill's palette; `Magenta` and `Purple` have no colour of their own and draw in the ordinary text colour rather than in a nearby hue |
+| `Color` | The nine colour names. Seven map onto Flashrail's palette; `Magenta` and `Purple` have no colour of their own and draw in the ordinary text colour rather than in a nearby hue |
 | `Detail` | A markdown page, with an optional metadata panel beside it |
 | `Form` | A form. The fields it supports are in the component table below |
 | `Grid` | A grid of tiles, with sections, an empty view and a picker beside the search field. A tile draws a picture, a built-in icon, an emoji, or a `{ color }` swatch, wrapped in `{ value, tooltip }` or not |
-| `Icon` | Every name round-trips. Which names have a mark is decided in `crates/sill-core/src/exthost/icons.rs` and nowhere else; anything with no mark gets a lettered tile |
+| `Icon` | Every name round-trips. Which names have a mark is decided in `crates/flashrail-core/src/exthost/icons.rs` and nowhere else; anything with no mark gets a lettered tile |
 | `Image` | `Image.Mask` only |
 | `Keyboard` | `Keyboard.Shortcut.Common` only. A `cmd` modifier is drawn and matched as Ctrl |
 | `LaunchType` | The two launch kinds, for an entry point that branches on how it was started |
@@ -424,7 +424,7 @@ above.
 | `closeMainWindow` | Puts the launcher away. Asks to be allowed to dismiss the launcher, which is a permission of its own |
 | `confirmAlert` | A dialog with a primary and a dismiss button, both titled by the extension |
 | `environment` | Read from the launch payload, including `assetsPath` and `supportPath` |
-| `getApplications` | The installed applications Sill knows about. Raycast's optional path argument is accepted and ignored, so the answer is always the whole list |
+| `getApplications` | The installed applications Flashrail knows about. Raycast's optional path argument is accepted and ignored, so the answer is always the whole list |
 | `getDefaultApplication` | What Windows would open a given file with |
 | `getPreferenceValues` | What somebody entered for the preferences the manifest declares |
 | `getSelectedText` | The selection in whichever program is in front. Asks to be allowed to read a selection |
@@ -434,7 +434,7 @@ above.
 | `showToast` | A toast. `primaryAction` and `secondaryAction` are drawn as buttons beside it, with their chords, and pressing one runs the callback through the same activation an action panel row uses |
 | `useNavigation` | `push` and `pop` against the worker's own view stack |
 | `FormValidation` | `FormValidation.Required`, for `useForm` |
-| `createDeeplink` | Builds a `raycast://` link. Sill does not answer that scheme, so this is a string to hand somebody, not a link that works here |
+| `createDeeplink` | Builds a `raycast://` link. Flashrail does not answer that scheme, so this is a string to hand somebody, not a link that works here |
 | `getAvatarIcon` | A coloured circle with initials, built as a data URI rather than fetched |
 | `getFavicon` | A site's icon, through Google's favicon service |
 | `getProgressIcon` | A ring filled to a fraction, built as a data URI |
@@ -460,11 +460,11 @@ filled in by covering more of the API.
 
 | Name | Why not |
 | --- | --- |
-| `executeSQL` | Sill does not open SQLite databases on an extension's behalf |
+| `executeSQL` | Flashrail does not open SQLite databases on an extension's behalf |
 | `runAppleScript` | AppleScript is macOS only, so an extension built around it needs a different path for whatever it was doing |
-| `useAI` | Sill's AI is reached through its own commands rather than from inside an extension |
+| `useAI` | Flashrail's AI is reached through its own commands rather than from inside an extension |
 | `useExec` | Running an arbitrary command line is not offered to extensions. `runPowerShellScript` is, and asks permission |
-| `useSQL` | Sill does not open SQLite databases on an extension's behalf |
+| `useSQL` | Flashrail does not open SQLite databases on an extension's behalf |
 | `useStreamJSON` | Streaming a file from disk is not implemented here yet |
 
 <!-- /coverage:refused -->
@@ -479,19 +479,19 @@ does with it when it gets there.
 | Tag | What the window does with it |
 | --- | --- |
 | `Action` | A row in the action panel. Runs its `onAction` |
-| `Action.CopyToClipboard` | Sill copies the `content` itself, so no callback is needed |
-| `Action.CreateQuicklink` | A row that runs its `onAction`. Sill does not create the quicklink for it |
-| `Action.CreateSnippet` | A row that runs its `onAction`. Sill does not create the snippet for it |
-| `Action.Open` | Sill opens the `target` itself, through the same scheme check every other opened address goes through |
-| `Action.OpenInBrowser` | Sill opens the `url` itself |
-| `Action.OpenWith` | A row that runs its `onAction`. Sill does not offer the application picker for it |
-| `Action.Paste` | Sill writes the `content` and types it into whatever is in front |
-| `Action.PickDate` | A row that runs its `onAction`. Sill does not draw a date picker for it |
+| `Action.CopyToClipboard` | Flashrail copies the `content` itself, so no callback is needed |
+| `Action.CreateQuicklink` | A row that runs its `onAction`. Flashrail does not create the quicklink for it |
+| `Action.CreateSnippet` | A row that runs its `onAction`. Flashrail does not create the snippet for it |
+| `Action.Open` | Flashrail opens the `target` itself, through the same scheme check every other opened address goes through |
+| `Action.OpenInBrowser` | Flashrail opens the `url` itself |
+| `Action.OpenWith` | A row that runs its `onAction`. Flashrail does not offer the application picker for it |
+| `Action.Paste` | Flashrail writes the `content` and types it into whatever is in front |
+| `Action.PickDate` | A row that runs its `onAction`. Flashrail does not draw a date picker for it |
 | `Action.Push` | Renders its `target` as a new screen, and only then. The target is never mounted while the row is merely on offer |
-| `Action.ShowInFinder` | A row that runs its `onAction`. Sill does not reveal the file for it |
+| `Action.ShowInFinder` | A row that runs its `onAction`. Flashrail does not reveal the file for it |
 | `Action.SubmitForm` | A row in a form's panel. Runs `onSubmit` with the form's values |
-| `Action.ToggleQuickLook` | A row that runs its `onAction`. Sill has no quick look to toggle |
-| `Action.Trash` | A row that runs its `onAction`. Sill does not delete the file for it |
+| `Action.ToggleQuickLook` | A row that runs its `onAction`. Flashrail has no quick look to toggle |
+| `Action.Trash` | A row that runs its `onAction`. Flashrail does not delete the file for it |
 | `ActionPanel` | The panel itself |
 | `ActionPanel.Section` | A heading over the actions declared inside it |
 | `ActionPanel.Submenu` | Read as a section rather than as a submenu, so its actions are in the panel under its title |
@@ -546,8 +546,8 @@ does with it when it gets there.
 A list or a grid gets the field above it, and four props decide what happens
 when somebody types.
 
-- **`filtering`** hands the narrowing to Sill. A list that declares neither
-  `filtering` nor `onSearchTextChange` is narrowed by Sill anyway, which is
+- **`filtering`** hands the narrowing to Flashrail. A list that declares neither
+  `filtering` nor `onSearchTextChange` is narrowed by Flashrail anyway, which is
   Raycast's own default.
 - **`onSearchTextChange`** relays what was typed to the extension, whenever
   the handler is registered. An extension that both fetches and wants to be
@@ -571,7 +571,7 @@ URI, which the window keeps for the rest of the session. Until the answer is
 back the tile is reserved and empty rather than lettered; a name Rust has no
 picture for letters itself.
 
-A name is looked up in one table, `crates/sill-core/src/exthost/icons.rs`. Several
+A name is looked up in one table, `crates/flashrail-core/src/exthost/icons.rs`. Several
 names are one picture there, because they are: `Icon.Cog` and `Icon.Gear` are
 the same drawing, and so are `Icon.Warning` and `Icon.ExclamationMark`. A name
 that table does not carry draws the first letter of the name on a tile, which
@@ -613,9 +613,9 @@ change what a component draws, change the sentence too.
 
 ### What the tables cannot tell you
 
-They describe Sill against itself: every name here is one the host answers or
+They describe Flashrail against itself: every name here is one the host answers or
 the window draws. Nothing in them is compared to what `@raycast/api` actually
-declares, so a component or a prop Sill has never heard of is absent from both
+declares, so a component or a prop Flashrail has never heard of is absent from both
 the code and the table, and absent twice looks like agreement.
 
 Two reports answer that, and neither is part of `npm run verify`: both need
@@ -645,13 +645,13 @@ refused at load, and icon names drawn as letters.
 **"APIs the host does not answer" is measured against the runner, not against
 Rust.** `run-extension.mjs` has no Rust behind it and serves the API from its
 own table, so a method Rust answers and that table does not is reported as a
-hole in Sill. It said `UI/getSelectedText`, which had been implemented for a
+hole in Flashrail. It said `UI/getSelectedText`, which had been implemented for a
 week, along with `Storage/clear` and `Application/getDefault`. A report that
 invents missing features is worse than no report, because the next reader
 builds something that is already there.
 
 `the_view_gate_stub_answers_everything_rust_answers` in
-`crates/sill-core/tests/exthost.rs` is what stops that. It dispatches every method the
+`crates/flashrail-core/tests/exthost.rs` is what stops that. It dispatches every method the
 host can call against the real implementation and fails if Rust answers one the
 runner's table has no case for. Its sibling guards the opposite direction,
 which is the one that shipped a bug.
@@ -666,6 +666,6 @@ names the store's extensions were measured asking for, which is a real answer
 to a real question and the wrong place to stop: an extension is written
 against the whole vocabulary, so the next one installed brings back the
 letters. All 469 names Raycast publishes now have a mark, and
-`crates/sill-core/src/exthost/icons.rs` is the list. A relative path into an
+`crates/flashrail-core/src/exthost/icons.rs` is the list. A relative path into an
 extension's own assets is read through Rust by session, so the letter tile is
 now only for a picture that is genuinely not there.

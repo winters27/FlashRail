@@ -1,7 +1,10 @@
-# Working on Sill
+# Working on Flashrail
 
 Read [CONTRIBUTING.md](CONTRIBUTING.md) first. It is the architecture,
 and it is short. This page is the operational detail underneath it.
+
+Flashrail is the native app in `crates/`. The frozen v0.4.8 Tauri app in
+`src-tauri/` and `src/` is Sill, and keeps that name.
 
 ## The rule everything else follows
 
@@ -12,7 +15,7 @@ Rust. Ranking, parsing, filtering, caching, persistence, OS work and
 action resolution are Rust. Svelte draws, captures input and holds
 ephemeral interaction state.
 
-Sill is meant to be very capable and nearly free at rest. Before adding
+Flashrail is meant to be very capable and nearly free at rest. Before adding
 anything that runs, ask what it costs when nobody is using it. The best
 answer is nothing.
 
@@ -35,18 +38,18 @@ Run the dev build with `tauri dev`, never a hand-rolled dev server.
 `426 tests passed` and zero failures and still exit non-zero, because a
 different part of the suite failed or never ran.
 
-**Close Sill before running the Rust suite.** A running `sill.exe` holds
+**Close Flashrail before running the Rust suite.** A running `flashrail.exe` holds
 the binary, and cargo fails with `failed to remove file`. Exit code 101
 with no test failures is almost always this.
 
 **Most files are CRLF.** Match the file you are editing, or the diff
 becomes the whole file.
 
-**Tests that build a `dyn Action` go in `crates/sill-core/tests/`.** A
+**Tests that build a `dyn Action` go in `crates/flashrail-core/tests/`.** A
 `#[cfg(test)]` module in the library that constructs one aborts the
 entire `cargo test --lib` run at load, naming nothing.
 
-**Nothing in `crates/sill-core/tests/` is built by `--lib`.** A signature
+**Nothing in `crates/flashrail-core/tests/` is built by `--lib`.** A signature
 change leaves those files calling something that no longer exists, and
 the quick loop stays green while a full run does not compile. This is
 why `verify:rust:fast` runs `cargo check --all-targets` first.
