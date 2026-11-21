@@ -47,6 +47,24 @@ fn open() {
     );
     assert_eq!(refused.follow, Follow::NotDrawn);
 
+    // Conversations, with nothing asked yet, says so and stays; once something was asked it is
+    // a view not drawn natively.
+    let conversations = || row("sill:conversations", "builtin", "Conversations", "");
+    let nothing = run(conversations()).expect("Conversations with nothing asked failed");
+    assert_eq!(
+        (nothing.message.as_str(), nothing.follow),
+        ("Nothing has been asked yet.", Follow::Nothing)
+    );
+    built.core.chat.begin("what is the time", 0);
+    let asked = run(conversations()).expect("Conversations failed");
+    assert_eq!(
+        (asked.message.as_str(), asked.follow),
+        (
+            "Conversations is not in the native launcher yet",
+            Follow::NotDrawn
+        )
+    );
+
     assert_eq!(
         run(row("app:nowhere", "app", "Nowhere", "")),
         Err("Could not open: no such command: app:nowhere".to_string())

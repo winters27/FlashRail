@@ -80,6 +80,9 @@ pub fn settings_not_drawn() -> String {
 /// The line under that headline.
 pub const NOT_DRAWN_HINT: &str = "It comes to this launcher in a later update.";
 
+/// What Enter on Conversations says while there is no conversation, the launcher staying.
+pub const NOTHING_ASKED: &str = "Nothing has been asked yet.";
+
 fn target(row: &Row) -> ObjectRef {
     ObjectRef {
         id: row.id.clone(),
@@ -202,6 +205,13 @@ pub async fn open(core: &'static Core, row: Row, query: String) -> Result<Opened
             } else {
                 Ok(Opened::not_drawn("A snippet's fields"))
             }
+        }
+        // Conversations opens only once something has been asked.
+        Enter::View(_)
+            if row.id == "sill:conversations"
+                && crate::commands::ai::ai_conversations(core).is_empty() =>
+        {
+            Ok(Opened::said(NOTHING_ASKED, Follow::Nothing))
         }
         Enter::View(view) => Ok(Opened::not_drawn(&capitalised(view))),
         Enter::Launch => launch(core, row, query).await,
