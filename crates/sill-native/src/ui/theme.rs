@@ -197,9 +197,22 @@ pub fn sheen(light: bool, face: Hsla) -> (Hsla, Hsla) {
     }
 }
 
-/// The popover's base before it is lifted: the secondary background at 92 %.
+/// The popover's base before it is lifted: the secondary background, whole. The stylesheet's is
+/// 92 % of it, which let the list show through a popover; here nothing behind a popover or a
+/// tooltip shows, on any theme or glass strength.
 pub fn menu_base(p: Palette) -> Hsla {
-    secondary(p).opacity(0.92)
+    secondary(p)
+}
+
+/// The shadow a popover, a tooltip and the file preview casts, as the stylesheet writes one:
+/// its offset down, its blur and its spread, in CSS pixels. Small and soft, one step of
+/// elevation; its strength is per tone, [`popover_drop`].
+pub const POPOVER_DROP: (f32, f32, f32) = (4.0, 12.0, -2.0);
+
+/// How dark [`POPOVER_DROP`] is on each tone: a light ground shows a black shadow several times
+/// more than a dark one does, so the light theme's is lighter to read as the same height.
+pub fn popover_drop(light: bool) -> Hsla {
+    hsla(0., 0., 0., if light { 0.16 } else { 0.6 })
 }
 
 /// The Sill menu's and the action panel's fill: their base with the lift mixed in, 13 % of the
@@ -315,8 +328,7 @@ pub fn row_colours(theme: sill_core::preferences::Theme, glass: f32) -> RowColou
         hairline_strong: ink(light, if light { 0.16 } else { 0.12 }),
         menu_fill: menu_fill(p),
         menu_edge: black(if light { 0.12 } else { 0.45 }),
-        // `--elevation-menu`, which the light theme does not restate.
-        menu_drop: black(0.7),
+        menu_drop: popover_drop(light),
         glaze: glaze(p),
         danger: gpui_kit::rgb(if light { 0xb91c1c } else { 0xef4444 }).into(),
         keycap_lit: white(if light { 0.9 } else { 0.12 }),

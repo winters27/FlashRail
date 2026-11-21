@@ -3472,12 +3472,13 @@ impl LauncherView {
         })
     }
 
-    /// What a popover and a tooltip cast: their edge all the way round and the shadow under
-    /// them (`--menu-edge`, `--elevation-menu`).
+    /// What a popover and a tooltip cast: their edge all the way round (`--menu-edge`) and the
+    /// small soft shadow under them.
     fn popover_shadow(&self) -> Vec<BoxShadow> {
+        let (down, blur, spread) = crate::ui::theme::POPOVER_DROP;
         vec![
             glaze::shadow(self.colours.menu_edge, 0., 0., 0., 1., false),
-            glaze::shadow(self.colours.menu_drop, 0., 16., 40., -12., false),
+            glaze::shadow(self.colours.menu_drop, 0., down, blur, spread, false),
         ]
     }
 

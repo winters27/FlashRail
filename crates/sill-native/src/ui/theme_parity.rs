@@ -734,17 +734,15 @@ fn the_launchers_colours_are_v048s_tokens_on_every_theme_and_glass() {
             ),
             ("a switch's knob", c.knob_on, s.colour("--core-background")),
             ("the footer's band", c.chin, s.colour("--chin")),
+            // The menu's lift over a whole base: opaque at every glass strength, where the
+            // stylesheet's base is 92 % (the departure is asserted in the next case).
             (
                 "the Sill menu",
                 c.menu_fill,
-                s.rule(".sill-menu", "background-color"),
+                s.with("--menu-base", "var(--core-secondary-background)")
+                    .rule(".sill-menu", "background-color"),
             ),
             ("the menu's edge", c.menu_edge, s.layers("--menu-edge")[0]),
-            (
-                "the menu's shadow",
-                c.menu_drop,
-                s.layers("--elevation-menu")[0],
-            ),
             ("an ending entry", c.danger, s.colour("--danger")),
             ("the update pill", c.info, s.colour("--info")),
             ("the pill's face", c.info_fill, s.colour("--info-fill")),
@@ -819,6 +817,7 @@ fn the_launchers_colours_are_v048s_tokens_on_every_theme_and_glass() {
 /// The colours drawn otherwise than v0.4.8's stylesheet, each with the stylesheet's value and
 /// the launcher's: the field's prompt raised to read, the footer's words at a heading's ink
 /// (under `--text-2` on dark), the light theme's secondary text and matches raised, the fade into the footer,
+/// a popover's and a tooltip's face made whole and their small shadow,
 /// and the backdrop's dark tint; with them, a keycap's gradient and the window's inner edge,
 /// which are drawn as the stylesheet draws them.
 #[test]
@@ -866,6 +865,39 @@ fn the_colours_drawn_otherwise_are_the_ones_chosen() {
                 s.colour("--accent-bright"),
             );
         }
+        // A popover is opaque where the stylesheet's is 92 %, and casts a small soft shadow
+        // where the stylesheet's is black 0.7 at 16 px down, 40 px of blur, 12 px drawn in.
+        same("v0.4.8's popover base", s.colour("--menu-base"), {
+            let mut whole = s.colour("--core-secondary-background");
+            whole[3] = 0.92;
+            whole
+        });
+        same(
+            "v0.4.8's popover shadow",
+            s.layers("--elevation-menu")[0],
+            [0.0, 0.0, 0.0, 0.7],
+        );
+        assert!(s.value("--elevation-menu").starts_with("0 16px 40px -12px"));
+        for glass in GLASS {
+            let at = row_colours(theme, glass as f32);
+            assert_eq!(
+                at.menu_fill.a, 1.0,
+                "{name} at glass {glass}: the menu's face"
+            );
+            for (what, (top, foot)) in [("menu", at.glaze.menu), ("tooltip", at.glaze.card)] {
+                assert_eq!(
+                    (top.a, foot.a),
+                    (1.0, 1.0),
+                    "{name} at glass {glass}: a {what}'s face shows what is behind it"
+                );
+            }
+        }
+        same(
+            "a popover's shadow",
+            drawn(c.menu_drop),
+            [0.0, 0.0, 0.0, if light { 0.16 } else { 0.6 }],
+        );
+        assert_eq!(crate::ui::theme::POPOVER_DROP, (4.0, 12.0, -2.0));
         // The surface with the footer's band laid on it, at the surface's opacity.
         let fill = s.colour("--window-fill");
         let shade = 1.0 - s.colour("--chin")[3];
@@ -985,16 +1017,19 @@ fn the_glaze_is_v048s_on_every_theme() {
             g.control,
             s.rule(".sill-glaze", "background-color"),
         );
+        // A tooltip and a popover on a whole base: opaque, where the stylesheet's is 92 %.
+        let whole = s.with("--menu-base", "var(--core-secondary-background)");
         faced(
             "a tooltip",
             g.card,
-            s.with("--glaze-base", "var(--menu-base)")
+            whole
+                .with("--glaze-base", "var(--menu-base)")
                 .rule(".sill-glaze", "background-color"),
         );
         faced(
             "a popover",
             g.menu,
-            s.rule(".sill-menu", "background-color"),
+            whole.rule(".sill-menu", "background-color"),
         );
         faced("the unset chip", g.unset, s.colour("--accent-fill"));
         let pairs = [
