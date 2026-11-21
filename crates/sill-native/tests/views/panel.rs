@@ -412,3 +412,44 @@ fn with_less_motion_a_popover_comes_and_goes_at_once(cx: &mut TestAppContext) {
     launcher.pressed("escape");
     assert_eq!(drawn_after(&mut launcher, 0).1, None);
 }
+
+/// The filter's words start on the entries' labels' column, after a search glyph on their
+/// glyphs' column; each entry the filter keeps lights the letters it matched.
+#[gpui::test]
+fn the_filter_sits_on_the_entries_columns_and_lights_their_matches(cx: &mut TestAppContext) {
+    let brain = brain();
+    let mut many = actions();
+    for title in ["Rename", "Reveal", "Share"] {
+        many.push(ActionInfo {
+            id: format!("sill.{title}"),
+            title: title.to_string(),
+            icon: "Gear",
+            primary: false,
+            shortcut: None,
+        });
+    }
+    brain.set_actions(many, (String::new(), None));
+    let mut launcher = open_over(cx, brain);
+    launcher.pressed("ctrl-k");
+    launcher.typed("pa");
+    launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
+    let entry = launcher
+        .cx
+        .debug_bounds("action-panel-entry-0")
+        .expect("an entry is drawn");
+    let field = launcher
+        .cx
+        .debug_bounds("action-panel-filter")
+        .expect("the filter is drawn");
+    // An entry: its inset, its glyph's box, the gap, then its label.
+    let label = f32::from(entry.origin.x) + 8.0 + 16.0 + 8.0;
+    assert_eq!(
+        f32::from(field.origin.x),
+        label,
+        "the filter's words are not on the labels' column"
+    );
+    let lit = launcher
+        .view
+        .read_with(launcher.cx, |view, _| view.panel_lit().to_vec());
+    assert_eq!(lit, [Some(5..7)], "Copy Path's \"Pa\" is not lit");
+}

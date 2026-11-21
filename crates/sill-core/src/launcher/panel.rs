@@ -57,6 +57,20 @@ pub fn shown(entries: &[Entry], filter: &str) -> Vec<usize> {
         .collect()
 }
 
+/// The run of `title` the filter matched, as byte offsets into `title`, for lighting it as the
+/// list lights a row's matched letters: the first place the filter occurs, case aside. None
+/// with no filter, or where folding the case moved the title's offsets.
+pub fn matched(title: &str, filter: &str) -> Option<std::ops::Range<usize>> {
+    let wanted = filter.trim().to_lowercase();
+    let folded = title.to_lowercase();
+    if wanted.is_empty() || folded.len() != title.len() {
+        return None;
+    }
+    let at = folded.find(&wanted)?;
+    let range = at..at + wanted.len();
+    (title.is_char_boundary(range.start) && title.is_char_boundary(range.end)).then_some(range)
+}
+
 /// Whether the panel draws its filter field: with more than five entries, or once something
 /// has been typed into it.
 pub fn has_filter(count: usize, filter: &str) -> bool {
@@ -223,6 +237,16 @@ pub fn after_run(action: &str, row: &Row) -> Vec<Follow> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The filter's letters are lit where the filter found them in an entry's title, case
+    /// aside; nothing is lit with no filter.
+    #[test]
+    fn an_entrys_matched_letters_are_where_the_filter_found_them() {
+        assert_eq!(matched("Copy Path", "pa"), Some(5..7));
+        assert_eq!(matched("Copy Path", " COPY "), Some(0..4));
+        assert_eq!(matched("Copy Path", ""), None);
+        assert_eq!(matched("Copy Path", "zz"), None);
+    }
 
     /// A switch's row reads its switches again after an action, and taking an alias away
     /// searches again; any other action is followed by nothing.

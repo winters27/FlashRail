@@ -431,6 +431,8 @@ pub struct LauncherView {
     fills: std::collections::HashMap<usize, Hsla>,
     /// Each Sill menu entry's fill as drawn, in order, while the menu is drawn.
     menu_fills: Vec<Hsla>,
+    /// The letters lit in each action panel entry's title, in order, while it is drawn.
+    panel_lit: Vec<Option<std::ops::Range<usize>>>,
     /// The text whose path completion is still being worked out, if any.
     completing: Option<String>,
     /// Each footer control's fill as last drawn, by its id.
@@ -733,6 +735,7 @@ impl LauncherView {
             under_pointer: None,
             fills: Default::default(),
             menu_fills: Vec::new(),
+            panel_lit: Vec::new(),
             completing: None,
             footer_fills: Default::default(),
             styles: Default::default(),
@@ -1946,6 +1949,11 @@ impl LauncherView {
     /// The fill the Sill menu's entry `at` was drawn in last, if the menu was drawn.
     pub fn menu_fill(&self, at: usize) -> Option<Hsla> {
         self.menu_fills.get(at).copied()
+    }
+
+    /// The letters lit in each action panel entry's title as last drawn, in order.
+    pub fn panel_lit(&self) -> &[Option<std::ops::Range<usize>>] {
+        &self.panel_lit
     }
 
     /// The fill the row at `index` was drawn in last, if it was drawn.
@@ -4401,6 +4409,7 @@ impl LauncherView {
         let colours = self.colours;
         let live = self.panel.is_some();
         let shown = panel::shown(&self.actions, &open.filter);
+        self.panel_lit.clear();
         let mut entries: Vec<AnyElement> = Vec::new();
         for (at, index) in shown.iter().copied().enumerate() {
             let entry = self.actions[index].clone();
@@ -4429,6 +4438,8 @@ impl LauncherView {
                 .as_ref()
                 .map(panel::keycaps)
                 .unwrap_or_default();
+            let lit_letters = panel::matched(&entry.title, &open.filter);
+            self.panel_lit.push(lit_letters.clone());
             entries.push(
                 div()
                     .id(("action", at))
@@ -4481,7 +4492,18 @@ impl LauncherView {
                             .text_size(px(MENU_TEXT))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(colours.text)
-                            .child(entry.title.clone()),
+                            // The letters the filter matched, lit as a row's are.
+                            .child(StyledText::new(entry.title.clone()).with_highlights(
+                                lit_letters.map(|range| {
+                                    (
+                                        range,
+                                        HighlightStyle {
+                                            color: Some(colours.matched),
+                                            ..Default::default()
+                                        },
+                                    )
+                                }),
+                            )),
                     )
                     .child(
                         div()
@@ -4514,17 +4536,35 @@ impl LauncherView {
                         .child(hint)
                 }))
         });
-        // A one-line field of its own, its prompt in the secondary ink as the search field's.
-        let filter = panel::has_filter(self.actions.len(), &open.filter).then(|| {
+        // A one-line field of its own, its prompt in the secondary ink as the search field's: a
+        // search glyph on the entries' glyph column and the words on their labels' column.
+        let has_filter = panel::has_filter(self.actions.len(), &open.filter);
+        let search_glyph = has_filter.then(|| {
+            let outline = self.icons.tables.action_outline("MagnifyingGlass");
+            self.popover_glyph(
+                outline,
+                MENU_GLYPH_BOX,
+                MENU_GLYPH_BOX,
+                (colours.tile_text, colours.text),
+                0.0,
+            )
+        });
+        let filter = search_glyph.map(|glyph| {
             div()
                 .flex_none()
-                .px(px(CONTROL_INSET))
+                .px(px(MENU_PADDING + CONTROL_INSET))
                 .py(px(MENU_PADDING))
                 .border_t_1()
                 .border_color(colours.hairline)
+                .flex()
+                .items_center()
+                .gap(px(CHIN_INSET))
+                .child(glyph)
                 .child(
                     div()
                         .debug_selector(|| "action-panel-filter".to_string())
+                        .flex_1()
+                        .min_w_0()
                         .h(px(FILTER_HEIGHT))
                         .flex()
                         .items_center()
