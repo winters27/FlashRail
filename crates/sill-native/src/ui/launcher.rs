@@ -3618,6 +3618,55 @@ impl LauncherView {
         ]
     }
 
+    /// A popover entry's line glyph `path`, `size` square in a `boxed` square: in `base` ink,
+    /// with the `chosen` ink laid over it at `lit` (0 to 1), a picture per ink rather than one
+    /// per frame of a change; a weight up on the dark themes, where a thin light line on a dark
+    /// face breaks into dots.
+    fn popover_glyph(
+        &mut self,
+        path: Option<&'static str>,
+        size: f32,
+        boxed: f32,
+        (base, chosen): (Hsla, Hsla),
+        lit: f32,
+    ) -> gpui_kit::Div {
+        let heavier = !self.colours.light;
+        let mut glyph = |ink: Hsla| {
+            let rgba = ink.to_rgb();
+            path.map(|path| {
+                self.icons.line(
+                    path,
+                    size as u32,
+                    (
+                        (rgba.r * 255.0) as u8,
+                        (rgba.g * 255.0) as u8,
+                        (rgba.b * 255.0) as u8,
+                        rgba.a,
+                    ),
+                    heavier,
+                )
+            })
+        };
+        let under = (lit < 1.0).then(|| glyph(base)).flatten();
+        let over = (lit > 0.0).then(|| glyph(chosen)).flatten();
+        div()
+            .size(px(boxed))
+            .flex_none()
+            .relative()
+            .flex()
+            .items_center()
+            .justify_center()
+            .children(under.map(|image| img(image).size(px(size))))
+            .children(over.map(|image| {
+                img(image)
+                    .absolute()
+                    .size(px(size))
+                    .top(px((boxed - size) / 2.0))
+                    .left(px((boxed - size) / 2.0))
+                    .opacity(lit)
+            }))
+    }
+
     /// A popover's rim and highlight, laid over its rows so a selected row's fill cannot cover
     /// them: `across` wide and about `tall` high.
     fn popover_light(&self, across: f32, tall: f32) -> [gpui_kit::Div; 2] {
@@ -3645,19 +3694,25 @@ impl LauncherView {
         for (at, index) in shown.iter().copied().enumerate() {
             let entry = self.actions[index].clone();
             let chosen = at == open.selected;
-            let ink = colours.tile_text.to_rgb();
-            let drawing = self.icons.tables.action_outline(entry.icon).map(|path| {
-                self.icons.mark(
-                    path,
-                    MENU_GLYPH_BOX as u32,
-                    (
-                        (ink.r * 255.0) as u8,
-                        (ink.g * 255.0) as u8,
-                        (ink.b * 255.0) as u8,
-                        ink.a,
-                    ),
+            // How chosen the entry is drawn, easing over 120 ms: its fill and its glyph, which
+            // lifts to the words' ink as the Sill menu's chosen glyph does.
+            let lit = self
+                .tweens
+                .number(
+                    &format!("entry:{}", entry.id),
+                    if chosen { 1.0 } else { 0.0 },
+                    cx.background_executor().now(),
+                    self.reduce_motion,
                 )
-            });
+                .clamp(0.0, 1.0);
+            let outline = self.icons.tables.action_outline(entry.icon);
+            let glyph = self.popover_glyph(
+                outline,
+                MENU_GLYPH_BOX,
+                MENU_GLYPH_BOX,
+                (colours.tile_text, colours.text),
+                lit,
+            );
             let caps = entry
                 .shortcut
                 .as_ref()
@@ -3674,11 +3729,10 @@ impl LauncherView {
                     .items_center()
                     .gap(px(CHIN_INSET))
                     .rounded(px(CONTROL_RADIUS))
-                    .bg(self.tweens.colour(
-                        &format!("entry:{}", entry.id),
-                        colours.selected.opacity(if chosen { 1.0 } else { 0.0 }),
-                        cx.background_executor().now(),
-                        self.reduce_motion,
+                    .bg(glaze::mixed(
+                        colours.selected.opacity(0.0),
+                        colours.selected,
+                        lit,
                     ))
                     // A panel on its way out is drawn, and takes no press: the scrim over the
                     // window still does, as v0.4.8's leaving popover was inert.
@@ -3705,12 +3759,7 @@ impl LauncherView {
                             },
                         ))
                     })
-                    .child(
-                        div()
-                            .size(px(MENU_GLYPH_BOX))
-                            .flex_none()
-                            .children(drawing.map(|image| img(image).size(px(MENU_GLYPH_BOX)))),
-                    )
+                    .child(glyph)
                     .child(
                         div()
                             .flex_1()
@@ -3862,26 +3911,13 @@ impl LauncherView {
             let ink = glaze::mixed(colours.tile_text, chosen_ink, lit);
             let fill = glaze::mixed(colours.selected.opacity(0.0), colours.selected, lit);
             self.menu_fills.push(fill);
-            // The glyph in its two inks, the chosen one laid over the other at the entry's
-            // strength: a picture per ink, not one per frame of the change.
-            let path = self.menu_drawings.get(at).copied();
-            let mut glyph = |ink: Hsla| {
-                let rgba = ink.to_rgb();
-                path.map(|path| {
-                    self.icons.mark(
-                        path,
-                        MENU_GLYPH as u32,
-                        (
-                            (rgba.r * 255.0) as u8,
-                            (rgba.g * 255.0) as u8,
-                            (rgba.b * 255.0) as u8,
-                            rgba.a,
-                        ),
-                    )
-                })
-            };
-            let under = (lit < 1.0).then(|| glyph(colours.tile_text)).flatten();
-            let over = (lit > 0.0).then(|| glyph(chosen_ink)).flatten();
+            let glyph = self.popover_glyph(
+                self.menu_drawings.get(at).copied(),
+                MENU_GLYPH,
+                MENU_GLYPH_BOX,
+                (colours.tile_text, chosen_ink),
+                lit,
+            );
             entries.push(
                 div()
                     .id(at)
@@ -3918,24 +3954,7 @@ impl LauncherView {
                             },
                         ))
                     })
-                    .child(
-                        div()
-                            .size(px(MENU_GLYPH_BOX))
-                            .flex_none()
-                            .relative()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .children(under.map(|image| img(image).size(px(MENU_GLYPH))))
-                            .children(over.map(|image| {
-                                img(image)
-                                    .absolute()
-                                    .size(px(MENU_GLYPH))
-                                    .top(px((MENU_GLYPH_BOX - MENU_GLYPH) / 2.0))
-                                    .left(px((MENU_GLYPH_BOX - MENU_GLYPH) / 2.0))
-                                    .opacity(lit)
-                            })),
-                    )
+                    .child(glyph)
                     .child(
                         div()
                             .flex_1()

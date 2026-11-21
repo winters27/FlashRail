@@ -6421,6 +6421,7 @@
         "ui::guard::tests::a_callback_that_returns_answers_through_the_guard_and_leaves_no_depth",
         "ui::guard::tests::every_poll_of_a_polled_future_runs_inside_the_guard",
         "ui::guard::tests::with_no_path_installed_a_panic_goes_on_and_the_depth_is_put_back",
+        "ui::icons::tests::a_heavier_line_is_stroked_in_its_own_ink",
         "ui::motion::tests::a_popover_turned_part_way_runs_from_where_it_was_drawn",
         "ui::motion::tests::a_state_change_eases_to_its_target_from_where_it_was",
         "ui::paint::tests::a_wash_puts_its_colour_where_its_layers_say",

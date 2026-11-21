@@ -35,7 +35,7 @@ pub struct Icons {
     order: VecDeque<String>,
     asking: HashSet<String>,
     failed: HashSet<String>,
-    marks: HashMap<(&'static str, u32, [u8; 4]), Arc<Image>>,
+    marks: HashMap<(&'static str, u32, [u8; 4], bool), Arc<Image>>,
     ai_marks: HashMap<(String, u32, [u8; 3]), Arc<Image>>,
     /// The brain's tables of Sill's marks: their drawings and their tiles' hues.
     pub tables: sill_core::launcher::marks::Marks,
@@ -126,18 +126,70 @@ impl Icons {
 
     /// Sill's drawing `path`, a 256-unit Phosphor outline, filled in `rgba` at `size` points.
     pub fn mark(&mut self, path: &'static str, size: u32, rgba: (u8, u8, u8, f32)) -> Arc<Image> {
-        let key = (path, size, [rgba.0, rgba.1, rgba.2, (rgba.3 * 255.0) as u8]);
+        self.line(path, size, rgba, false)
+    }
+
+    /// Sill's line drawing `path`, as [`Self::mark`], a weight up when `heavier`: Phosphor
+    /// Regular's 16-unit line with an 8-unit stroke round it in the same ink is Bold's 24.
+    /// A light line on a dark ground is drawn so: an image is blended with no text gamma, and
+    /// a thin light line on dark loses about half its ink to its edges and breaks into dots.
+    pub fn line(
+        &mut self,
+        path: &'static str,
+        size: u32,
+        rgba: (u8, u8, u8, f32),
+        heavier: bool,
+    ) -> Arc<Image> {
+        let key = (
+            path,
+            size,
+            [rgba.0, rgba.1, rgba.2, (rgba.3 * 255.0) as u8],
+            heavier,
+        );
         self.marks
             .entry(key)
             .or_insert_with(|| {
                 let (r, g, b, a) = rgba;
+                let stroke = if heavier {
+                    format!(
+                        " stroke=\"#{r:02x}{g:02x}{b:02x}\" stroke-opacity=\"{a}\" \
+                         stroke-width=\"8\" stroke-linejoin=\"round\""
+                    )
+                } else {
+                    String::new()
+                };
                 let svg = format!(
                     "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{size}\" height=\"{size}\" \
                      viewBox=\"0 0 256 256\"><path fill=\"#{r:02x}{g:02x}{b:02x}\" \
-                     fill-opacity=\"{a}\" d=\"{path}\"/></svg>"
+                     fill-opacity=\"{a}\"{stroke} d=\"{path}\"/></svg>"
                 );
                 Arc::new(Image::from_bytes(ImageFormat::Svg, svg.into_bytes()))
             })
             .clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A line drawn heavier carries an 8-unit stroke in its own ink round its fill, and is kept
+    /// apart from the same line drawn plain.
+    #[test]
+    fn a_heavier_line_is_stroked_in_its_own_ink() {
+        let mut icons = Icons::default();
+        let ink = (0xaa, 0xbb, 0xcc, 0.5);
+        let plain = icons.line("M0,0L8,8", 16, ink, false);
+        let heavy = icons.line("M0,0L8,8", 16, ink, true);
+        let text = |image: &Arc<Image>| String::from_utf8(image.bytes().to_vec()).expect("text");
+        assert!(!text(&plain).contains("stroke"), "{}", text(&plain));
+        let heavy = text(&heavy);
+        assert!(
+            heavy.contains("stroke=\"#aabbcc\"")
+                && heavy.contains("stroke-opacity=\"0.5\"")
+                && heavy.contains("stroke-width=\"8\""),
+            "{heavy}"
+        );
+        assert!(Arc::ptr_eq(&plain, &icons.mark("M0,0L8,8", 16, ink)));
     }
 }
