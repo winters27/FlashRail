@@ -130,8 +130,8 @@ impl<T: Clone> Pop<T> {
             None if pop.drawn.is_some() => 1.0,
             None => 0.0,
         };
-        // A change of direction starts a new run from where the popover was drawn, as Svelte's
-        // transitions do.
+        // A change of direction starts a new run from where the popover was drawn, so nothing
+        // jumps (v0.4.8's `in:` and `out:` pair restarted from the far end).
         match (self.drawn.is_some(), open.is_some()) {
             (false, true) => {
                 let from = if self.leaving.is_some() {

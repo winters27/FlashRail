@@ -99,10 +99,12 @@ pub fn shown(elapsed_ms: f32, entering: bool, reduced: bool) -> f32 {
     }
 }
 
-/// One run of a popover's transition, as Svelte runs a transition that is reversed part way:
-/// from where the popover was drawn (`from`) to its end (`to`, 1 shown or 0 gone), eased by
-/// `cubicOut`, lasting the direction's own duration times the distance it covers. A popover
-/// reopened at half shown takes 75 ms to be whole; one closed at 0.875 shown takes 87.5 ms to go.
+/// One run of a popover's transition, turned part way: from where the popover was drawn
+/// (`from`) to its end (`to`, 1 shown or 0 gone), eased by `cubicOut`, lasting the direction's
+/// own duration times the distance it covers. A popover reopened at half shown takes 75 ms to
+/// be whole; one closed at 0.875 shown takes 87.5 ms to go. A departure from v0.4.8, whose
+/// popovers had separate `in:` and `out:` transitions: a turn there restarted from the far end
+/// and jumped. Nothing jumps here.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Run {
     pub from: f32,
@@ -182,10 +184,10 @@ mod tests {
         assert_eq!(state(0.0, true), 1.0);
     }
 
-    /// A transition reversed part way runs as v0.4.8's Svelte ran it: from where the popover was
-    /// drawn, eased by cubicOut, for the direction's duration times the distance.
+    /// A transition turned part way runs from where the popover was drawn, eased by cubicOut,
+    /// for the direction's duration times the distance (v0.4.8 restarted from the far end).
     #[test]
-    fn a_reversal_runs_from_where_the_popover_was_drawn_as_svelte_ran_it() {
+    fn a_reversal_runs_from_where_the_popover_was_drawn() {
         // Reopened at half shown: whole at 75 ms, not before.
         let reopened = Run::start(0.5, true, false);
         assert_eq!(reopened.duration_ms, 75.0);

@@ -4400,7 +4400,7 @@
         "launcher::marks::tests::the_inked_mark_is_all_ink_with_its_dark_box_gone_and_its_metal_kept",
         "launcher::marks::tests::the_light_mark_the_launcher_keeps_is_its_flat_inking",
         "launcher::motion::tests::a_popover_moves_as_v048s_did",
-        "launcher::motion::tests::a_reversal_runs_from_where_the_popover_was_drawn_as_svelte_ran_it",
+        "launcher::motion::tests::a_reversal_runs_from_where_the_popover_was_drawn",
         "launcher::motion::tests::a_state_change_eases_as_v048s_did",
         "launcher::panel::tests::a_row_is_asked_for_once_by_its_mode_id_and_alias",
         "launcher::panel::tests::a_shortcut_wants_exactly_its_modifiers",
@@ -6897,6 +6897,11 @@
       "binary": "sill-native/test/views",
       "name": "chip::the_unset_chip_asks_for_a_setup_and_a_press_opens_the_ai_settings",
       "reason": "renamed: a press on the unset chip names the AI settings and calls nothing"
+    },
+    {
+      "binary": "sill-core/lib/sill_core",
+      "name": "launcher::motion::tests::a_reversal_runs_from_where_the_popover_was_drawn_as_svelte_ran_it",
+      "reason": "renamed: v0.4.8 restarted a turned popover, so the case no longer claims its parity"
     }
   ]
 }
