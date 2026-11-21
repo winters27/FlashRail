@@ -1206,6 +1206,28 @@ impl Brain for FakeBrain {
 mod tests {
     use super::*;
 
+    /// A forwarded `--memory` asks for the readout wherever it sits after the program's name, and
+    /// a plain launch or the program's own name does not.
+    #[test]
+    fn a_forwarded_memory_flag_asks_for_the_readout() {
+        let argv = |all: &[&str]| -> Vec<String> { all.iter().map(|a| a.to_string()).collect() };
+        assert!(asks_for_memory(&argv(&["flashrail.exe", "--memory"])));
+        assert!(asks_for_memory(&argv(&[
+            "flashrail.exe",
+            "--restarted",
+            "--memory"
+        ])));
+        assert!(!asks_for_memory(&argv(&["flashrail.exe"])));
+        assert!(!asks_for_memory(&argv(&[
+            "flashrail.exe",
+            "flashrail://open"
+        ])));
+        assert!(
+            !asks_for_memory(&argv(&["--memory"])),
+            "the program's own name is not a flag"
+        );
+    }
+
     /// A test instance asks only the endpoints its case names, and nothing with none named; an
     /// installed or development Flashrail asks the real ones.
     #[test]

@@ -253,6 +253,93 @@ fn a_forgotten_file_icon_leaves_gpuis_image_cache_and_texture_atlas(cx: &mut Tes
     );
 }
 
+/// A launcher with one drawn file icon (a real PNG), its image in GPUI's cache.
+fn drawn_icon(cx: &mut TestAppContext) -> (crate::Launcher<'_>, std::sync::Arc<gpui::Image>) {
+    use flashrail_native::ui::icons::Held;
+    let mut file = row("app", "Notepad", "", "Application");
+    file.icon = Icon::File {
+        path: "C:\\notepad.exe".into(),
+        letter: "N".into(),
+    };
+    let mut square = tiny_skia::Pixmap::new(16, 16).expect("a pixmap");
+    square.fill(tiny_skia::Color::from_rgba8(30, 60, 90, 255));
+    let brain = std::sync::Arc::new(flashrail_native::ui::brain::FakeBrain::new());
+    brain.set_rows(vec![file]);
+    brain.set_icon("C:\\notepad.exe", Ok(Some(square.encode_png().expect("a PNG"))));
+    let launcher = crate::open_over(cx, brain);
+    for _ in 0..3 {
+        launcher.view.update(launcher.cx, |_, cx| cx.notify());
+        launcher.cx.run_until_parked();
+        launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+    let held = launcher
+        .view
+        .read_with(launcher.cx, |view, _| view.icons().held("C:\\notepad.exe"));
+    let Held::Answered(Some(image)) = held else {
+        panic!("the icon was not answered");
+    };
+    assert!(launcher.cx.update(|_, cx| image.is_asset_cached(cx)));
+    (launcher, image)
+}
+
+fn trim(launcher: &mut crate::Launcher<'_>, level: flashrail_core::resources::Trim) {
+    let view = launcher.view.clone();
+    launcher
+        .cx
+        .update(|window, cx| view.update(cx, |view, cx| view.trim(level, window, cx)));
+    launcher.cx.run_until_parked();
+}
+
+fn put_away(launcher: &mut crate::Launcher<'_>) {
+    let view = launcher.view.clone();
+    launcher
+        .cx
+        .update(|window, cx| view.update(cx, |view, cx| view.put_away(window, cx)));
+    launcher.cx.run_until_parked();
+}
+
+/// Kept icons and marks, and whether the icon is still in GPUI's cache.
+fn kept(launcher: &mut crate::Launcher<'_>, image: &std::sync::Arc<gpui::Image>) -> (usize, usize, bool) {
+    let (icons, marks) = launcher
+        .view
+        .read_with(launcher.cx, |view, _| (view.icons().len(), view.icons().marks_kept()));
+    (icons, marks, launcher.cx.update(|_, cx| image.is_asset_cached(cx)))
+}
+
+/// A trim for low memory on a hidden launcher lets every file icon and mark go, from GPUI's cache
+/// too; a rest's trim keeps them.
+#[gpui::test]
+fn a_hidden_launcher_lets_its_images_go_under_pressure(cx: &mut TestAppContext) {
+    use flashrail_core::resources::Trim;
+    let (mut launcher, image) = drawn_icon(cx);
+    put_away(&mut launcher);
+    trim(&mut launcher, Trim::Background);
+    assert_eq!(kept(&mut launcher, &image).0, 1, "a rest's trim let the icon go");
+    trim(&mut launcher, Trim::Pressure);
+    assert_eq!(kept(&mut launcher, &image), (0, 0, false), "icons, marks, cached");
+}
+
+/// A trim for low memory that comes while the launcher is up keeps what it draws, and lets it
+/// go as the launcher is put away.
+#[gpui::test]
+fn a_pressure_trim_while_shown_waits_for_the_hide(cx: &mut TestAppContext) {
+    use flashrail_core::resources::Trim;
+    let (mut launcher, image) = drawn_icon(cx);
+    trim(&mut launcher, Trim::Pressure);
+    assert_eq!(kept(&mut launcher, &image).0, 1, "a shown launcher let its icon go");
+    assert!(kept(&mut launcher, &image).2, "a shown launcher's icon left GPUI's cache");
+    // Read in the same turn as the hide: GPUI's test window, unlike a hidden one, would draw
+    // the rows again at the next park and ask for their icons.
+    let view = launcher.view.clone();
+    let after = launcher.cx.update(|window, cx| {
+        view.update(cx, |view, cx| view.put_away(window, cx));
+        let shown = view.read(cx);
+        let (icons, marks) = (shown.icons().len(), shown.icons().marks_kept());
+        (icons, marks, image.is_asset_cached(cx))
+    });
+    assert_eq!(after, (0, 0, false), "icons, marks, cached after the hide");
+}
+
 /// A row keeps its width whether or not the list runs past the window: the scrollbar is drawn
 /// over the rows' right padding, so the kind labels never move as it comes and goes.
 #[gpui::test]

@@ -369,6 +369,11 @@ pub struct LauncherView {
     icons: Icons,
     /// What the icons and marks hold, for the memory registry, which reads it from any thread.
     images_held: Arc<std::sync::atomic::AtomicUsize>,
+    /// Whether the launcher is up, for the memory registry: a trim it cannot apply while up is
+    /// busy, and asked again.
+    images_in_use: Arc<std::sync::atomic::AtomicBool>,
+    /// The highest trim that reached the launcher while it was up, applied as it is put away.
+    pending_trim: Option<flashrail_core::resources::Trim>,
     /// The status line's words: what the last thing done came to, or why it did not.
     status: String,
     /// Why the search for the query showing failed: drawn in place of the list, which holds
@@ -713,6 +718,8 @@ impl LauncherView {
             pointer_selected: false,
             icons: Icons::default(),
             images_held: Arc::default(),
+            images_in_use: Arc::default(),
+            pending_trim: None,
             status: String::new(),
             search_failed: None,
             not_drawn: None,
@@ -1310,6 +1317,8 @@ impl LauncherView {
         // notice takes their place once.
         self.status = self.brain.notice().unwrap_or_default();
         self.up = true;
+        self.images_in_use
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         self.menu = None;
         self.not_drawn = None;
         self.read_history(cx);
@@ -1411,6 +1420,12 @@ impl LauncherView {
         self.track_held = None;
         // Nothing is said while it is away, and what it says when it is next up is said then.
         self.up = false;
+        self.images_in_use
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        // A trim for low memory that came while it was up lets go now.
+        if let Some(level) = self.pending_trim.take() {
+            self.trim(level, window, cx);
+        }
         self.announced = None;
         // A composition left in the field is kept as typed text: the field keeps marked text
         // over a blur, and marked text would make every key of the next summon the IME's.
@@ -1544,18 +1559,28 @@ impl LauncherView {
         );
     }
 
+    /// Whether the launcher is up, as the memory registry reads it from any thread.
+    pub fn images_in_use(&self) -> Arc<std::sync::atomic::AtomicBool> {
+        self.images_in_use.clone()
+    }
+
     /// A memory trim reached the launcher. While it is hidden or in the tray everything stays:
     /// the next summon's first frame draws these rows and marks at once, and an icon let go
     /// would come back as a lettered tile and then jump. Under memory pressure, a hidden
     /// launcher lets every file icon and mark go, from GPUI's image cache and atlas too; each is
-    /// asked for or drawn again as it is next needed.
+    /// asked for or drawn again as it is next needed. One that comes while the launcher is up
+    /// is kept, the highest, and applied as it is put away.
     pub fn trim(
         &mut self,
         level: flashrail_core::resources::Trim,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if level < flashrail_core::resources::Trim::Pressure || self.up {
+        if level < flashrail_core::resources::Trim::Pressure {
+            return;
+        }
+        if self.up {
+            self.pending_trim = self.pending_trim.max(Some(level));
             return;
         }
         for image in self.icons.forget_all() {

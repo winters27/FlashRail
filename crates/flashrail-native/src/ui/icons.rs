@@ -240,6 +240,16 @@ pub fn decoded_png(png: &[u8]) -> usize {
 mod tests {
     use super::*;
 
+    /// A real PNG's header gives its decoded size, width by height by four; anything else none.
+    #[test]
+    fn a_pngs_decoded_size_comes_from_its_header() {
+        let picture = tiny_skia::Pixmap::new(16, 24).expect("a pixmap");
+        let png = picture.encode_png().expect("a PNG");
+        assert_eq!(decoded_png(&png), 16 * 24 * 4);
+        assert_eq!(decoded_png(b"<svg/>"), 0);
+        assert_eq!(decoded_png(&png[..20]), 0, "a header cut short");
+    }
+
     /// A line drawn heavier carries an 8-unit stroke in its own ink round its fill, and is kept
     /// apart from the same line drawn plain.
     #[test]

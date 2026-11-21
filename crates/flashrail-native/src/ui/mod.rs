@@ -62,9 +62,11 @@ pub fn launcher_options(launcher: LauncherSize, cx: &App) -> WindowOptions {
 
 /// The launcher's file icons and marks, as the brain's memory registry sees them: what they
 /// hold is counted by the view as it draws, and a trim is handed to the UI thread, where the
-/// view lets go (so it answers as freeing nothing itself).
+/// view lets go. While the launcher is up the view keeps the trim for its hide and this answers
+/// busy, so the registry asks again; hidden, it answers what the view is about to let go.
 struct LauncherImages {
     held: Arc<std::sync::atomic::AtomicUsize>,
+    in_use: Arc<std::sync::atomic::AtomicBool>,
     send: crate::shell::Sender,
 }
 
@@ -76,10 +78,16 @@ impl flashrail_core::resources::Resource for LauncherImages {
         self.held.load(std::sync::atomic::Ordering::Relaxed)
     }
     fn trim(&self, level: flashrail_core::resources::Trim) -> flashrail_core::resources::Trimmed {
-        if level >= flashrail_core::resources::Trim::Pressure {
-            self.send.send(crate::shell::Command::Trim(level));
+        use std::sync::atomic::Ordering::SeqCst;
+        if level < flashrail_core::resources::Trim::Pressure {
+            return flashrail_core::resources::Trimmed::Freed(0);
         }
-        flashrail_core::resources::Trimmed::Freed(0)
+        self.send.send(crate::shell::Command::Trim(level));
+        if self.in_use.load(SeqCst) {
+            flashrail_core::resources::Trimmed::Busy
+        } else {
+            flashrail_core::resources::Trimmed::Freed(self.held.load(SeqCst))
+        }
     }
     fn acts_at(&self, level: flashrail_core::resources::Trim) -> bool {
         level >= flashrail_core::resources::Trim::Pressure
@@ -123,6 +131,7 @@ pub fn open_launcher(
     if let Some(core) = core {
         core.resources.register(Arc::new(LauncherImages {
             held: view.read(cx).images_held(),
+            in_use: view.read(cx).images_in_use(),
             send: send.clone(),
         }));
     }
