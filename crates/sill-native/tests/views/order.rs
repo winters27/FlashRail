@@ -93,13 +93,14 @@ fn the_row_under_the_pointer_eases_in_and_stays_lit_through_a_key(cx: &mut TestA
         .cx
         .simulate_mouse_move(second.center(), None, Modifiers::none());
     assert_eq!(fill_after(&mut launcher, 1, 0).a, 0.0, "lit at once");
-    let midway = fill_after(&mut launcher, 1, 60).a;
+    // `--ease` passes its end by half way; 15 ms in, it is on its way.
+    let midway = fill_after(&mut launcher, 1, 15).a;
     assert!(
-        midway > 0.0 && (midway - hover.a).abs() > 0.002,
-        "the fill at 60 ms is {midway}, not on its way to {}",
+        midway > 0.0 && midway < hover.a - 0.002,
+        "the fill at 15 ms is {midway}, not on its way to {}",
         hover.a
     );
-    let lit = fill_after(&mut launcher, 1, 70);
+    let lit = fill_after(&mut launcher, 1, 115);
     assert!(
         (lit.a - hover.a).abs() < 1e-3,
         "settled at {lit:?}, not {hover:?}"

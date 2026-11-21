@@ -78,13 +78,16 @@ fn a_rows_fill_eases_as_the_selection_moves(cx: &mut TestAppContext) {
         asked_for_a_frame(&mut launcher),
         "a fill on its way asked for no next frame"
     );
-    later(&mut launcher, 60);
+    // `--ease` passes its end by half way; 15 ms in, it is on its way.
+    later(&mut launcher, 15);
     assert!(drawn(&mut launcher), "the fill settled before 120 ms");
     let midway = fill(&mut launcher);
     assert!(
-        midway > 0.0 && (midway - selected).abs() > 0.002,
-        "the fill at 60 ms is {midway}, not between nothing and {selected}"
+        midway > 0.0 && midway < selected - 0.002,
+        "the fill at 15 ms is {midway}, not between nothing and {selected}"
     );
+    later(&mut launcher, 45);
+    assert!(drawn(&mut launcher), "the fill settled before 120 ms");
     later(&mut launcher, 70);
     assert!(!drawn(&mut launcher), "the fill still moves after 120 ms");
     assert!((fill(&mut launcher) - selected).abs() < 1e-3);
@@ -97,6 +100,60 @@ fn a_rows_fill_eases_as_the_selection_moves(cx: &mut TestAppContext) {
         !drawn(&mut launcher),
         "a fill moved with less motion asked for"
     );
+}
+
+/// The Sill menu's chosen entry moving down eases the new entry's fill in over 120 ms, the view
+/// asking for each frame, and the old one's out.
+#[gpui::test]
+fn a_menu_entrys_fill_eases_as_the_choice_moves(cx: &mut TestAppContext) {
+    let mut launcher = two_rows(cx);
+    let selected = sill_native::ui::theme::row_colours(sill_core::preferences::Theme::Frost, 1.0)
+        .selected
+        .to_rgb()
+        .a;
+    let view = launcher.view.clone();
+    launcher
+        .cx
+        .update(|_, cx| view.update(cx, |view, cx| view.toggle_menu(cx)));
+    drawn(&mut launcher);
+    later(&mut launcher, 400);
+    drawn(&mut launcher);
+    asked_for_a_frame(&mut launcher);
+    let entry = |launcher: &mut Launcher, at: usize| {
+        launcher
+            .view
+            .read_with(launcher.cx, |view, _| view.menu_fill(at))
+            .expect("the menu is drawn")
+            .to_rgb()
+            .a
+    };
+    assert!(
+        (entry(&mut launcher, 0) - selected).abs() < 1e-3,
+        "the first entry is not chosen"
+    );
+    assert_eq!(entry(&mut launcher, 1), 0.0);
+    launcher.pressed("down");
+    drawn(&mut launcher);
+    assert_eq!(entry(&mut launcher, 1), 0.0, "the entry was lit at once");
+    assert!(
+        asked_for_a_frame(&mut launcher),
+        "a menu entry on its way asked for no next frame"
+    );
+    later(&mut launcher, 15);
+    drawn(&mut launcher);
+    let (coming, going) = (entry(&mut launcher, 1), entry(&mut launcher, 0));
+    assert!(
+        coming > 0.0 && coming < selected - 0.002,
+        "the new entry at 15 ms is {coming}, not on its way to {selected}"
+    );
+    assert!(
+        going > 0.002 && going < selected - 0.002,
+        "the old entry at 15 ms is {going}, not on its way out"
+    );
+    later(&mut launcher, 115);
+    drawn(&mut launcher);
+    assert!((entry(&mut launcher, 1) - selected).abs() < 1e-3);
+    assert_eq!(entry(&mut launcher, 0), 0.0);
 }
 
 /// A launcher left on screen with another window in front (the dismissal on blur turned off, or

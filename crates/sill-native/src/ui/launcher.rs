@@ -384,6 +384,8 @@ pub struct LauncherView {
     pointer_in_list: bool,
     under_pointer: Option<usize>,
     fills: std::collections::HashMap<usize, Hsla>,
+    /// Each Sill menu entry's fill as drawn, in order, while the menu is drawn.
+    menu_fills: Vec<Hsla>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -560,6 +562,7 @@ impl LauncherView {
             pointer_in_list: false,
             under_pointer: None,
             fills: Default::default(),
+            menu_fills: Vec::new(),
             _subscriptions: vec![changed, composed],
         };
         view.read_keys(cx);
@@ -1535,6 +1538,11 @@ impl LauncherView {
     /// The row under the pointer in the last frame drawn.
     pub fn under_pointer(&self) -> Option<usize> {
         self.under_pointer
+    }
+
+    /// The fill the Sill menu's entry `at` was drawn in last, if the menu was drawn.
+    pub fn menu_fill(&self, at: usize) -> Option<Hsla> {
+        self.menu_fills.get(at).copied()
     }
 
     /// The fill the row at `index` was drawn in last, if it was drawn.
@@ -3091,6 +3099,7 @@ impl LauncherView {
         }
         self.under_pointer = self.row_under_pointer(window);
         self.fills.clear();
+        self.menu_fills.clear();
         let lines = self.list(cx);
         let colours = self.colours;
         let nothing = self.rows.is_empty() && self.answering.is_none();
@@ -3771,26 +3780,45 @@ impl LauncherView {
                 );
             }
             let chosen = at == selected;
-            let ink = if chosen && entry.danger {
-                colours.danger
-            } else if chosen {
-                colours.text
-            } else {
-                colours.tile_text
-            };
-            let drawing = self.menu_drawings.get(at).map(|path| {
-                let rgba = ink.to_rgb();
-                self.icons.mark(
-                    path,
-                    MENU_GLYPH as u32,
-                    (
-                        (rgba.r * 255.0) as u8,
-                        (rgba.g * 255.0) as u8,
-                        (rgba.b * 255.0) as u8,
-                        rgba.a,
-                    ),
+            // How chosen the entry is drawn, easing over 120 ms as the arrows or the pointer
+            // move: its fill, its words and its glyph go together.
+            let lit = self
+                .tweens
+                .number(
+                    &format!("menu:{at}"),
+                    if chosen { 1.0 } else { 0.0 },
+                    cx.background_executor().now(),
+                    self.reduce_motion,
                 )
-            });
+                .clamp(0.0, 1.0);
+            let chosen_ink = if entry.danger {
+                colours.danger
+            } else {
+                colours.text
+            };
+            let ink = glaze::mixed(colours.tile_text, chosen_ink, lit);
+            let fill = glaze::mixed(colours.selected.opacity(0.0), colours.selected, lit);
+            self.menu_fills.push(fill);
+            // The glyph in its two inks, the chosen one laid over the other at the entry's
+            // strength: a picture per ink, not one per frame of the change.
+            let path = self.menu_drawings.get(at).copied();
+            let mut glyph = |ink: Hsla| {
+                let rgba = ink.to_rgb();
+                path.map(|path| {
+                    self.icons.mark(
+                        path,
+                        MENU_GLYPH as u32,
+                        (
+                            (rgba.r * 255.0) as u8,
+                            (rgba.g * 255.0) as u8,
+                            (rgba.b * 255.0) as u8,
+                            rgba.a,
+                        ),
+                    )
+                })
+            };
+            let under = (lit < 1.0).then(|| glyph(colours.tile_text)).flatten();
+            let over = (lit > 0.0).then(|| glyph(chosen_ink)).flatten();
             entries.push(
                 div()
                     .id(at)
@@ -3804,7 +3832,7 @@ impl LauncherView {
                     .text_size(px(MENU_TEXT))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(ink)
-                    .when(chosen, |this| this.bg(colours.selected))
+                    .bg(fill)
                     // A menu on its way out is drawn, and takes no press.
                     .when(live, |this| {
                         this.on_mouse_move(cx.listener(
@@ -3831,10 +3859,19 @@ impl LauncherView {
                         div()
                             .size(px(MENU_GLYPH_BOX))
                             .flex_none()
+                            .relative()
                             .flex()
                             .items_center()
                             .justify_center()
-                            .children(drawing.map(|image| img(image).size(px(MENU_GLYPH)))),
+                            .children(under.map(|image| img(image).size(px(MENU_GLYPH))))
+                            .children(over.map(|image| {
+                                img(image)
+                                    .absolute()
+                                    .size(px(MENU_GLYPH))
+                                    .top(px((MENU_GLYPH_BOX - MENU_GLYPH) / 2.0))
+                                    .left(px((MENU_GLYPH_BOX - MENU_GLYPH) / 2.0))
+                                    .opacity(lit)
+                            })),
                     )
                     .child(
                         div()
