@@ -505,6 +505,8 @@ impl Shown {
 pub struct Painted {
     pub family: SharedString,
     pub features: Vec<(String, u32)>,
+    /// What everything around it is clipped to as it is drawn.
+    pub clip: gpui_kit::Bounds<gpui_kit::Pixels>,
 }
 
 /// A point that takes no room and notes, as it is painted, the face the words around it take.
@@ -521,6 +523,7 @@ fn style_probe(
                 Painted {
                     family: style.font_family.clone(),
                     features: style.font_features.0.as_ref().clone(),
+                    clip: window.content_mask().bounds,
                 },
             );
         },
@@ -1827,18 +1830,29 @@ impl LauncherView {
                                     .child(who),
                             ),
                     )
+                    // The room is a spacer that only takes the width; the key is laid out whole
+                    // at its right, faded, and nothing clips it, so its drop shadow is drawn on
+                    // every side at rest and as it comes and goes.
                     .when(tab || shown > 0.0, |this| {
                         this.child(
                             div()
                                 .flex_none()
+                                .relative()
                                 .w(px(room * shown))
-                                .overflow_x_hidden()
-                                .opacity(shown)
+                                .h(px(CAP_HEIGHT))
                                 .child(
-                                    div().w(px(room)).pl(px(ASKER_GAP)).child(
-                                        keycap_on("Tab", colours, true)
-                                            .debug_selector(|| "ai-chip-tab".to_string()),
-                                    ),
+                                    div()
+                                        .absolute()
+                                        .top_0()
+                                        .right_0()
+                                        .w(px(room))
+                                        .pl(px(ASKER_GAP))
+                                        .opacity(shown)
+                                        .child(
+                                            keycap_on("Tab", colours, true)
+                                                .debug_selector(|| "ai-chip-tab".to_string())
+                                                .child(style_probe("ai-chip-tab", &self.styles)),
+                                        ),
                                 ),
                         )
                     })

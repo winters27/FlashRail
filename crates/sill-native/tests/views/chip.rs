@@ -108,6 +108,33 @@ fn the_chip_keeps_its_height_and_widens_for_tab_over_its_curve(cx: &mut TestAppC
     );
 }
 
+/// The Tab key at rest is drawn whole, its drop shadow on every side: nothing between it and
+/// the chip clips it to its own box.
+#[gpui::test]
+fn the_chips_tab_key_is_not_clipped(cx: &mut TestAppContext) {
+    let brain = std::sync::Arc::new(FakeBrain::new());
+    brain.set_ai(Ok(openai()));
+    let mut launcher = open_over(cx, brain);
+    launcher.typed("hi");
+    later(&mut launcher, 200);
+    let key = drawn(&mut launcher, "ai-chip-tab").expect("the Tab key is drawn");
+    let clip = launcher
+        .view
+        .read_with(launcher.cx, |view, _| view.painted_in("ai-chip-tab"))
+        .expect("the Tab key's probe was painted")
+        .clip;
+    // `keycap_drop_raised` falls 1 px and blurs 2: 3 px beyond the key's box on its right and
+    // its foot.
+    let reach = gpui::px(3.);
+    assert!(
+        clip.origin.x <= key.origin.x - reach
+            && clip.origin.y <= key.origin.y - reach
+            && clip.right() >= key.right() + reach
+            && clip.bottom() >= key.bottom() + reach,
+        "the Tab key {key:?} is clipped to {clip:?}"
+    );
+}
+
 /// Nobody set up: the chip asks for it; a press names the settings in place of the list, asks
 /// the brain for nothing, and leaves the field the keyboard.
 #[gpui::test]
