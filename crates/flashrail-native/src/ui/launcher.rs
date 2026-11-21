@@ -156,6 +156,21 @@ pub const SEPARATOR_MARGIN_X: f32 = 8.0;
 /// hint's line and how wide it may run.
 pub const EMPTY_MARK: f32 = 32.0;
 pub const EMPTY_MARK_OPACITY: f32 = 0.25;
+/// The light theme's, stronger: dark ink at a quarter on a light face reads at about 1.7:1,
+/// where the dark themes' mark reads at about 2.3:1.
+pub const EMPTY_MARK_OPACITY_LIGHT: f32 = 0.37;
+/// Taken from the gap under the mark: its 32 px box holds the mark's plate, and the space left
+/// inside it makes the mark sit as far from the headline as the headline from the hint.
+pub const EMPTY_MARK_TUCK: f32 = 5.0;
+
+/// How faint the empty list's mark is drawn on a theme that is light or not.
+pub fn empty_mark_opacity(light: bool) -> f32 {
+    if light {
+        EMPTY_MARK_OPACITY_LIGHT
+    } else {
+        EMPTY_MARK_OPACITY
+    }
+}
 pub const EMPTY_MIN_HEIGHT: f32 = 132.0;
 pub const EMPTY_PADDING_X: f32 = 16.0;
 pub const EMPTY_HINT_LINE: f32 = 19.2;
@@ -4092,8 +4107,10 @@ impl LauncherView {
                                 .px(px(EMPTY_PADDING_X))
                                 .child(
                                     img(empty_mark)
+                                        .debug_selector(|| "empty-mark".to_string())
                                         .size(px(EMPTY_MARK))
-                                        .opacity(EMPTY_MARK_OPACITY),
+                                        .mb(px(-EMPTY_MARK_TUCK))
+                                        .opacity(empty_mark_opacity(colours.light)),
                                 )
                                 .child(
                                     div()

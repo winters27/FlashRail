@@ -214,3 +214,42 @@ fn the_footer_mark_is_the_vector_in_the_themes_ink(cx: &mut TestAppContext) {
         "light: black at 62 %, beside the dark ink drawn before"
     );
 }
+
+/// The empty list's mark reads as faintly on the light theme as on the dark ones: its ink at
+/// the theme's opacity over the window's fill, by WCAG contrast, within a quarter step of the
+/// dark themes' and never under 2:1.
+#[test]
+fn the_empty_marks_contrast_is_the_same_on_light_and_dark() {
+    use flashrail_native::ui::launcher::empty_mark_opacity;
+    use flashrail_native::ui::theme::row_colours;
+    fn luminance(c: gpui::Rgba) -> f32 {
+        let lin = |v: f32| {
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
+    }
+    let contrast = |theme: Theme| {
+        let colours = row_colours(theme, 1.0);
+        let (ink, face) = (colours.text.to_rgb(), colours.fill.to_rgb());
+        let a = empty_mark_opacity(colours.light) * ink.a;
+        let mixed = gpui::Rgba {
+            r: face.r + (ink.r - face.r) * a,
+            g: face.g + (ink.g - face.g) * a,
+            b: face.b + (ink.b - face.b) * a,
+            a: 1.0,
+        };
+        let (one, two) = (luminance(mixed), luminance(face));
+        (one.max(two) + 0.05) / (one.min(two) + 0.05)
+    };
+    let dark = contrast(Theme::Frost);
+    let light = contrast(Theme::FrostLight);
+    assert!(dark >= 2.0 && light >= 2.0, "dark {dark:.2}:1, light {light:.2}:1");
+    assert!(
+        (dark - light).abs() <= 0.25,
+        "the mark reads at {light:.2}:1 on light against {dark:.2}:1 on dark"
+    );
+}
