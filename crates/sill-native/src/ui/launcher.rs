@@ -386,6 +386,8 @@ pub struct LauncherView {
     fills: std::collections::HashMap<usize, Hsla>,
     /// Each Sill menu entry's fill as drawn, in order, while the menu is drawn.
     menu_fills: Vec<Hsla>,
+    /// Whether a path's completion is still being worked out.
+    completing: bool,
     /// The face and features a few runs of words were painted in last: the field's, an
     /// answer's title, an alias chip's, keyed by name.
     styles: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<&'static str, Painted>>>,
@@ -597,6 +599,7 @@ impl LauncherView {
             under_pointer: None,
             fills: Default::default(),
             menu_fills: Vec::new(),
+            completing: false,
             styles: Default::default(),
             _subscriptions: vec![changed, composed],
         };
@@ -1633,15 +1636,18 @@ impl LauncherView {
     fn tab_pressed(&mut self, cx: &mut Context<Self>) {
         match keys::tab_does(&self.query(cx)) {
             keys::TabDoes::Nothing => {}
+            // One completion at a time: a folder on a share that does not answer can take the
+            // network's whole timeout, and a Tab pressed meanwhile asks nothing more.
+            keys::TabDoes::Complete(_) if self.completing => {}
             keys::TabDoes::Complete(typed) => {
+                self.completing = true;
                 let answer = self.brain.complete_path(typed.clone());
                 cx.spawn(async move |view, cx| {
                     polled("a path's completion", async move {
-                        let Some(done) = answer.await else {
-                            return;
-                        };
+                        let done = answer.await;
                         let _ = view.update_in(cx, |view, window, cx| {
-                            if view.query(cx).trim() == typed {
+                            view.completing = false;
+                            if let Some(done) = done.filter(|_| view.query(cx).trim() == typed) {
                                 view.set_query(&done, window, cx);
                             }
                         });

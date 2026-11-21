@@ -50,6 +50,38 @@ fn tab_finishes_a_path_typed(cx: &mut TestAppContext) {
     assert_eq!(launcher.query(), "C:\\Users\\");
 }
 
+/// One completion at a time: Tab pressed again while a folder is still being read asks for
+/// nothing more; once it answers, the next Tab asks again.
+#[gpui::test]
+fn a_completion_still_running_takes_no_second_tab(cx: &mut TestAppContext) {
+    let brain = std::sync::Arc::new(FakeBrain::new());
+    brain.set_completion(Some("\\\\nas\\share\\Documents\\"));
+    brain.hold_completions();
+    let mut launcher = open_over(cx, brain.clone());
+    launcher.typed("\\\\nas\\share\\Doc");
+    let asked = |launcher: &Launcher| {
+        launcher
+            .calls()
+            .iter()
+            .filter(|call| matches!(call, BrainCall::CompletePath(_)))
+            .count()
+    };
+    launcher.pressed("tab");
+    launcher.pressed("tab");
+    launcher.pressed("tab");
+    assert_eq!(asked(&launcher), 1, "a Tab while one ran asked again");
+    brain.let_completions_go();
+    launcher.cx.run_until_parked();
+    assert_eq!(launcher.query(), "\\\\nas\\share\\Documents\\");
+    launcher.typed("x");
+    launcher.pressed("tab");
+    assert_eq!(
+        asked(&launcher),
+        2,
+        "the next Tab after the answer asked nothing"
+    );
+}
+
 /// Words and Tab: nobody set up says why on the status line and stays; somebody set up would
 /// open the AI chat, which is named as not drawn natively; the brain failing says why.
 #[gpui::test]

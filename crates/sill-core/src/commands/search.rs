@@ -1735,6 +1735,22 @@ pub fn complete_path(typed: String) -> Option<String> {
     crate::complete::complete(&typed)
 }
 
+/// [`complete_path`] on the runtime's blocking pool. The folder read can wait on an offline
+/// network share for the whole network timeout; on a runtime worker that would hold up every
+/// other task the brain runs, searches included.
+pub async fn complete_path_off_the_workers(typed: String) -> Option<String> {
+    off_the_workers(move || complete_path(typed))
+        .await
+        .flatten()
+}
+
+/// `work`, which may block, run on the blocking pool so the runtime's workers go on.
+async fn off_the_workers<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    tokio::task::spawn_blocking(work).await.ok()
+}
+
 /// What is stopping file search from answering, if anything.
 ///
 /// Asked when the launcher is summoned, not per keystroke. The answer only
@@ -1928,6 +1944,35 @@ pub async fn open_path(core: &'static crate::core::Core, path: String) -> Result
 mod tests {
     use super::{splice_suggestions, TabRow};
     use crate::registry::{CommandRecord, MatchClass, RankedCommand};
+
+    /// Work that blocks, run off the workers, leaves a runtime of one worker free: a task
+    /// started after it finishes while the blocking work still waits.
+    #[test]
+    fn blocking_work_leaves_the_workers_free() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .build()
+            .expect("a runtime");
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        runtime.block_on(async move {
+            let blocked = tokio::spawn(super::off_the_workers(move || {
+                wait.recv_timeout(std::time::Duration::from_secs(10)).ok();
+                7
+            }));
+            // Give the blocking work its start before asking the one worker for more; timed by
+            // the clock, not the runtime's timers, which a blocked worker would not drive.
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            let started = std::time::Instant::now();
+            assert_eq!(tokio::spawn(async { 1 }).await.expect("joined"), 1);
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(2),
+                "a task waited {:?} behind work that blocks",
+                started.elapsed()
+            );
+            release.send(()).expect("still waiting");
+            assert_eq!(blocked.await.expect("joined"), Some(7));
+        });
+    }
 
     /// A row's entrypoint is read back by the action that runs it.
     ///

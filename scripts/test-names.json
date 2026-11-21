@@ -3576,6 +3576,7 @@
         "commands::search::tests::a_tab_row_carries_something_the_action_can_read_back",
         "commands::search::tests::a_tab_the_browser_would_not_name_still_writes_a_row",
         "commands::search::tests::an_empty_list_is_just_the_suggestions",
+        "commands::search::tests::blocking_work_leaves_the_workers_free",
         "commands::search::tests::everything_strong_means_the_suggestions_go_last",
         "commands::search::tests::neither_list_is_reordered_within_itself",
         "commands::search::tests::nothing_is_lost_whatever_the_mix",
@@ -6559,6 +6560,7 @@
         "pointer::a_press_dragged_off_the_sill_menu_runs_nothing",
         "route::a_summon_names_what_is_not_drawn_and_launches_the_rest",
         "route::the_settings_chord_names_the_settings",
+        "tab::a_completion_still_running_takes_no_second_tab",
         "tab::a_question_mark_on_an_empty_field_is_the_keyboard_reference",
         "tab::tab_asks_the_model_or_says_why_it_cannot",
         "tab::tab_finishes_a_path_typed"

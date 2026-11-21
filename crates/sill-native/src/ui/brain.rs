@@ -537,8 +537,10 @@ impl Brain for CoreBrain {
 
     fn complete_path(&self, typed: String) -> Answer<Option<String>> {
         let core = self.0;
-        // It reads the folder named: off the UI thread.
-        let work = core.run(async move { sill_core::commands::search::complete_path(typed) });
+        // It reads the folder named: off the UI thread, and off the runtime's workers.
+        let work = core.run(sill_core::commands::search::complete_path_off_the_workers(
+            typed,
+        ));
         Box::pin(async move { work.await.ok().flatten().flatten() })
     }
 
@@ -669,6 +671,8 @@ pub struct FakeBrain {
     settings: Mutex<sill_core::session::SystemSettings>,
     asker: Mutex<Result<sill_core::launcher::chip::Asker, String>>,
     completion: Mutex<Option<String>>,
+    /// While held, each completion waits here until it is let go.
+    held: Mutex<Option<Vec<async_channel::Sender<()>>>>,
 }
 
 impl Default for FakeBrain {
@@ -696,6 +700,7 @@ impl Default for FakeBrain {
             settings: Mutex::new(sill_core::session::SystemSettings::default()),
             asker: Mutex::new(Err("this brain has no AI".to_string())),
             completion: Mutex::new(None),
+            held: Mutex::new(None),
         }
     }
 }
@@ -778,6 +783,20 @@ impl FakeBrain {
     /// What every path finishes as from now on; none by default.
     pub fn set_completion(&self, finished: Option<&str>) {
         *self.completion.lock().unwrap_or_else(|p| p.into_inner()) = finished.map(str::to_string);
+    }
+
+    /// Completions asked from now on wait, as a folder on a share that does not answer does,
+    /// until [`Self::let_completions_go`].
+    pub fn hold_completions(&self) {
+        *self.held.lock().unwrap_or_else(|p| p.into_inner()) = Some(Vec::new());
+    }
+
+    /// Every completion waiting answers, and later ones answer at once.
+    pub fn let_completions_go(&self) {
+        let waiting = self.held.lock().unwrap_or_else(|p| p.into_inner()).take();
+        for one in waiting.into_iter().flatten() {
+            let _ = one.try_send(());
+        }
     }
 
     /// Which way every switch reads from now on.
@@ -1027,7 +1046,18 @@ impl Brain for FakeBrain {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clone();
-        Box::pin(std::future::ready(finished))
+        let mut held = self.held.lock().unwrap_or_else(|p| p.into_inner());
+        match held.as_mut() {
+            Some(waiting) => {
+                let (go, wait) = async_channel::bounded(1);
+                waiting.push(go);
+                Box::pin(async move {
+                    let _ = wait.recv().await;
+                    finished
+                })
+            }
+            None => Box::pin(std::future::ready(finished)),
+        }
     }
 
     fn actions(&self, row: Row) -> Answer<Result<Vec<ActionInfo>, String>> {
