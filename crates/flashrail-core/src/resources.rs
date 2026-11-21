@@ -21,9 +21,10 @@ pub enum Trim {
     Hidden,
     /// Flashrail has been in the tray a long while: what is quick to make again may go.
     Background,
-    /// Windows says memory is low: everything that can be made again goes.
+    /// Memory is tight at a hide ([`memory_tight`]): everything that can be made again goes.
     Pressure,
-    /// Memory is nearly gone: everything an owner can give up goes, whatever it costs later.
+    /// Windows says memory is low, which it says only near exhaustion: everything an owner can
+    /// give up goes, whatever it costs later.
     Critical,
 }
 
@@ -229,14 +230,14 @@ impl Registry {
 }
 
 /// The file index: what every file search answers from, at the first key typed.
-struct FileIndex(&'static crate::core::Core);
+struct FileIndex(&'static crate::state::CatalogState);
 
 impl Resource for FileIndex {
     fn name(&self) -> &'static str {
         "file index"
     }
     fn bytes(&self) -> usize {
-        self.0.catalog.inner.load().bytes()
+        self.0.inner.load().bytes()
     }
     /// Kept at every level: a search reads it on the first key, and making it again is a walk
     /// of every root or a read of the whole saved index.
@@ -249,14 +250,14 @@ impl Resource for FileIndex {
 }
 
 /// The icons extracted for rows, also kept in the data folder.
-struct RowIcons(&'static crate::core::Core);
+struct RowIcons(&'static crate::icons::Icons);
 
 impl Resource for RowIcons {
     fn name(&self) -> &'static str {
         "row icons"
     }
     fn bytes(&self) -> usize {
-        self.0.icons.bytes()
+        self.0.bytes()
     }
     /// Kept while hidden or in the tray, since the next summon's rows ask for them at once;
     /// let go under pressure, after writing them to the file the next run reads.
@@ -264,7 +265,7 @@ impl Resource for RowIcons {
         if level < Trim::Pressure {
             return Trimmed::Freed(0);
         }
-        self.0.icons.forget().map_or(Trimmed::Busy, Trimmed::Freed)
+        self.0.forget().map_or(Trimmed::Busy, Trimmed::Freed)
     }
     fn acts_at(&self, level: Trim) -> bool {
         level >= Trim::Pressure
@@ -273,8 +274,8 @@ impl Resource for RowIcons {
 
 /// Registers the brain's own owners with its registry.
 pub(crate) fn register_core(core: &'static crate::core::Core) {
-    core.resources.register(Arc::new(FileIndex(core)));
-    core.resources.register(Arc::new(RowIcons(core)));
+    core.resources.register(Arc::new(FileIndex(&core.catalog)));
+    core.resources.register(Arc::new(RowIcons(&core.icons)));
 }
 
 // ---- the triggers --------------------------------------------------------------------------------
@@ -385,6 +386,7 @@ impl Rest {
 /// that wakes once, and none at all when no owner acts at either level. Each trim runs on the
 /// blocking pool, since an owner's trim may write a file.
 pub fn hidden(core: &'static crate::core::Core) {
+    after_a_hide(core);
     let schedule: Vec<_> = rest_schedule()
         .into_iter()
         .filter(|(_, level)| core.resources.acts_at(*level))
@@ -444,32 +446,59 @@ pub fn trim(core: &'static crate::core::Core, level: Trim) {
     retry_soon(core);
 }
 
-/// Watches Windows' memory notifications on a thread of its own: Low trims at Pressure (at
-/// Critical when nearly all memory is in use), then the watch waits for High before it listens
-/// for Low again. Both handles are level-triggered, so waiting on Low while it is still
-/// signalled would spin.
+/// A kernel handle this owns, closed when it goes.
+struct Owned(windows::Win32::Foundation::HANDLE);
+// SAFETY: a kernel handle may be waited on, signaled and closed from any thread.
+unsafe impl Send for Owned {}
+// SAFETY: as above; nothing about the handle is mutated through a shared reference.
+unsafe impl Sync for Owned {}
+impl Drop for Owned {
+    fn drop(&mut self) {
+        // SAFETY: a handle this owns, closed once.
+        let _ = unsafe { windows::Win32::Foundation::CloseHandle(self.0) };
+    }
+}
+
+/// Waits on Windows' two memory notifications in turn until `stopped` says so after `wake` is
+/// signaled: `on_low` once when Low is signaled, then `on_high` once when High is, then Low
+/// again. Both are level-triggered, so waiting on Low while it is still signaled would spin.
+fn watch_memory(
+    low: &Owned,
+    high: &Owned,
+    wake: &Owned,
+    stopped: impl Fn() -> bool,
+    mut on_low: impl FnMut(),
+    mut on_high: impl FnMut(),
+) {
+    use windows::Win32::Foundation::WAIT_OBJECT_0;
+    use windows::Win32::System::Threading::{WaitForMultipleObjects, INFINITE};
+    let mut low_now = false;
+    while !stopped() {
+        let watched = if low_now { high.0 } else { low.0 };
+        // SAFETY: live handles the caller holds for the whole wait.
+        let woke = unsafe { WaitForMultipleObjects(&[watched, wake.0], false, INFINITE) };
+        if woke != WAIT_OBJECT_0 || stopped() {
+            break;
+        }
+        low_now = !low_now;
+        if low_now {
+            on_low();
+        } else {
+            on_high();
+        }
+    }
+}
+
+/// Watches Windows' memory notifications on a thread of its own. Low, which Windows signals only
+/// near exhaustion, trims at Critical; High again forgets what a busy owner missed. The earlier
+/// level, Pressure, comes from [`memory_tight`] at each hide. The thread writes (a trim saves
+/// the row icons), so a quit waits for it.
 pub fn watch_pressure(core: &'static crate::core::Core) -> std::io::Result<()> {
-    use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
     use windows::Win32::System::Memory::{
         CreateMemoryResourceNotification, HighMemoryResourceNotification,
         LowMemoryResourceNotification,
     };
-    use windows::Win32::System::Threading::{
-        CreateEventW, SetEvent, WaitForMultipleObjects, INFINITE,
-    };
-
-    struct Owned(HANDLE);
-    // SAFETY: a kernel handle may be waited on and closed from any thread.
-    unsafe impl Send for Owned {}
-    impl Drop for Owned {
-        fn drop(&mut self) {
-            // SAFETY: a handle this owns, closed once.
-            let _ = unsafe { CloseHandle(self.0) };
-        }
-    }
-    // SAFETY: plain creations; each handle is owned by an `Owned` from here.
-    // SAFETY: a kernel handle may be signalled from any thread.
-    unsafe impl Sync for Owned {}
+    use windows::Win32::System::Threading::{CreateEventW, SetEvent};
     // SAFETY: plain creations; each handle is owned by an `Owned` from here.
     let (low, high, wake) = unsafe {
         (
@@ -482,44 +511,36 @@ pub fn watch_pressure(core: &'static crate::core::Core) -> std::io::Result<()> {
             Arc::new(Owned(CreateEventW(None, true, false, None)?)),
         )
     };
-    fn watch(
-        low: Owned,
-        high: Owned,
-        wake: Arc<Owned>,
-        stop: crate::threads::Stop,
-        core: &'static crate::core::Core,
-    ) {
-        let raised = wake.clone();
-        stop.on_raise(move || {
-            // SAFETY: the event is kept alive by this closure's own reference.
-            let _ = unsafe { SetEvent(raised.0) };
-        });
-        let mut low_now = false;
-        while !stop.requested() {
-            let watched = if low_now { high.0 } else { low.0 };
-            // SAFETY: two live handles this thread holds.
-            let woke = unsafe { WaitForMultipleObjects(&[watched, wake.0], false, INFINITE) };
-            if woke != WAIT_OBJECT_0 || stop.requested() {
-                break;
-            }
-            low_now = !low_now;
-            if low_now {
-                trim(core, pressure_level());
-            } else {
-                // Memory is high again: what a busy owner missed is no longer wanted.
-                core.resources.forget_pending();
-            }
-        }
-    }
     core.threads.spawn(
         "flashrail-memory-pressure",
-        crate::threads::Writes::No,
-        move |stop| watch(low, high, wake, stop, core),
+        crate::threads::Writes::Yes,
+        move |stop| {
+            let raised = wake.clone();
+            stop.on_raise(move || {
+                // SAFETY: the event is kept alive by this closure's own reference.
+                let _ = unsafe { SetEvent(raised.0) };
+            });
+            watch_memory(
+                &low,
+                &high,
+                &wake,
+                || stop.requested(),
+                || trim(core, Trim::Critical),
+                || core.resources.forget_pending(),
+            );
+        },
     )
 }
 
-/// Pressure, or Critical when nine tenths of physical memory or more is in use.
-fn pressure_level() -> Trim {
+/// Whether memory is tight enough for a Pressure trim: nine tenths of physical memory in use,
+/// or under a tenth of the commit limit left.
+pub fn memory_tight(load_percent: u32, commit_left: u64, commit_limit: u64) -> bool {
+    load_percent >= 90 || commit_left.saturating_mul(10) < commit_limit
+}
+
+/// The launcher was put away: when memory is tight, a Pressure trim runs behind the hide, on
+/// the blocking pool. One `GlobalMemoryStatusEx` a hide; nothing at rest.
+pub fn after_a_hide(core: &'static crate::core::Core) {
     use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
     let mut status = MEMORYSTATUSEX {
         dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
@@ -527,10 +548,16 @@ fn pressure_level() -> Trim {
     };
     // SAFETY: an owned, sized out-parameter.
     let read = unsafe { GlobalMemoryStatusEx(&mut status) }.is_ok();
-    if read && status.dwMemoryLoad >= 90 {
-        Trim::Critical
-    } else {
-        Trim::Pressure
+    if read
+        && memory_tight(
+            status.dwMemoryLoad,
+            status.ullAvailPageFile,
+            status.ullTotalPageFile,
+        )
+    {
+        core.threads
+            .handle()
+            .spawn_blocking(move || trim(core, Trim::Pressure));
     }
 }
 
@@ -1136,6 +1163,126 @@ mod tests {
             "registering waited on an owner's trim: the lock is held across it"
         );
         assert_eq!(trimming.join().expect("the trim"), vec![("held", 1)]);
+    }
+
+    /// The brain's row icons keep everything at a rest's levels and let go of all they hold at
+    /// Pressure, leaving nothing; the file index keeps everything at every level.
+    #[test]
+    fn the_row_icons_go_at_pressure_and_the_file_index_never() {
+        let icons: &'static crate::icons::Icons =
+            Box::leak(Box::new(crate::icons::Icons::new(None)));
+        for n in 0..20 {
+            icons.remember(&format!(r"C:\apps\app-{n}.exe"), &"A".repeat(4000));
+        }
+        let owner = RowIcons(icons);
+        let held = owner.bytes();
+        assert!(held >= 20 * 4000, "{held}");
+        for level in [Trim::Hidden, Trim::Background] {
+            assert!(!owner.acts_at(level));
+            assert_eq!(owner.trim(level), Trimmed::Freed(0));
+            assert_eq!(owner.bytes(), held, "let go at {level:?}");
+        }
+        assert!(owner.acts_at(Trim::Pressure));
+        assert_eq!(owner.trim(Trim::Pressure), Trimmed::Freed(held));
+        assert_eq!(owner.bytes(), 0, "something was kept");
+
+        let index: &'static crate::state::CatalogState = Box::leak(Box::default());
+        let file_index = FileIndex(index);
+        for level in [
+            Trim::Hidden,
+            Trim::Background,
+            Trim::Pressure,
+            Trim::Critical,
+        ] {
+            assert!(!file_index.acts_at(level));
+            assert_eq!(file_index.trim(level), Trimmed::Freed(0));
+        }
+    }
+
+    /// Low trims once and not again until High has come and gone; each High forgets once; the
+    /// stop ends the watch. Driven through real events of the case's own, set and reset as
+    /// Windows sets and resets its two notifications.
+    #[test]
+    fn the_memory_watch_trims_once_a_low_and_ends_on_its_stop() {
+        use std::sync::atomic::AtomicBool;
+        use windows::Win32::System::Threading::{CreateEventW, ResetEvent, SetEvent};
+        // SAFETY: plain creations, each owned from here.
+        let event = || {
+            Arc::new(Owned(
+                unsafe { CreateEventW(None, true, false, None) }.expect("an event"),
+            ))
+        };
+        let (low, high, wake) = (event(), event(), event());
+        let (lows, highs) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let stop = Arc::new(AtomicBool::new(false));
+        let watching = {
+            let (low, high, wake) = (low.clone(), high.clone(), wake.clone());
+            let (lows, highs, stop) = (lows.clone(), highs.clone(), stop.clone());
+            std::thread::spawn(move || {
+                watch_memory(
+                    &low,
+                    &high,
+                    &wake,
+                    || stop.load(Ordering::SeqCst),
+                    || {
+                        lows.fetch_add(1, Ordering::SeqCst);
+                    },
+                    || {
+                        highs.fetch_add(1, Ordering::SeqCst);
+                    },
+                )
+            })
+        };
+        let until = |count: &AtomicUsize, n: usize, what: &str| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while count.load(Ordering::SeqCst) != n {
+                assert!(std::time::Instant::now() < deadline, "never: {what}");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        let settle = || std::thread::sleep(std::time::Duration::from_millis(200));
+        // SAFETY: live events this case owns.
+        unsafe {
+            SetEvent(low.0).expect("set");
+            until(&lows, 1, "the first Low trims");
+            settle();
+            assert_eq!(
+                lows.load(Ordering::SeqCst),
+                1,
+                "a Low still signaled trimmed again"
+            );
+            ResetEvent(low.0).expect("reset");
+            SetEvent(high.0).expect("set");
+            until(&highs, 1, "High forgets what was missed");
+            settle();
+            assert_eq!(
+                highs.load(Ordering::SeqCst),
+                1,
+                "a High still signaled forgot again"
+            );
+            ResetEvent(high.0).expect("reset");
+            SetEvent(low.0).expect("set");
+            until(&lows, 2, "a second Low after a High trims again");
+            stop.store(true, Ordering::SeqCst);
+            SetEvent(wake.0).expect("set");
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while !watching.is_finished() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the stop did not end the watch"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    /// Pressure is asked for at nine tenths of physical memory or under a tenth of the commit
+    /// limit left, and not short of either.
+    #[test]
+    fn memory_is_tight_at_nine_tenths_or_a_tenth_of_commit_left() {
+        assert!(memory_tight(90, 50, 100));
+        assert!(memory_tight(10, 9, 100));
+        assert!(!memory_tight(89, 10, 100));
     }
 
     /// The private pages split by holder add up to the private pages Windows lists, and the

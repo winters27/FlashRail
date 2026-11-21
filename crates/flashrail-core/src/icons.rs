@@ -132,6 +132,24 @@ impl Icons {
         icon
     }
 
+    /// Remembers `icon` for `path` as an extraction would, for the cases that cannot extract.
+    #[cfg(test)]
+    pub(crate) fn remember(&self, path: &str, icon: &str) {
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        cache.clock += 1;
+        let used = cache.clock;
+        evict_if_full(&mut cache);
+        cache.entries.insert(
+            path.to_string(),
+            Entry {
+                icon: Some(icon.to_string()),
+                used,
+                stamped: 1,
+            },
+        );
+        cache.dirty = true;
+    }
+
     /// What the remembered icons hold: each path and its PNG as base64 text. Zero while the
     /// lock is held elsewhere, which is never for long (an extraction is a millisecond).
     pub fn bytes(&self) -> usize {
