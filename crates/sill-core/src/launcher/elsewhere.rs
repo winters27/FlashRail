@@ -143,20 +143,12 @@ fn built(
 /// The row standing in for the files that could not be searched, worded for why.
 pub fn gap_row(why: Missing) -> Row {
     let (title, subtitle) = match why {
-        Missing::Indexing => (
-            "Reading your files",
-            "Sill is going through your folders for the first time. This takes a moment and \
-             happens once.",
-        ),
-        Missing::Absent => (
-            "Turn on file search",
-            "Sill is not indexing any folders. Choose this to start, and it will read the ones \
-             you work in.",
-        ),
+        // One clause each: the row is read in passing, and the footer names the step.
+        Missing::Indexing => ("Reading your files", "A first pass through your folders"),
+        Missing::Absent => ("Turn on file search", "Sill is not reading any folders yet"),
         Missing::Asleep => (
             "Start file search",
-            "Everything is installed but not running, so there is nothing to search. Choose \
-             this to start it.",
+            "Everything is installed but not running",
         ),
     };
     let mut row = built(
@@ -466,16 +458,11 @@ mod tests {
         assert_eq!(indexing.mode, "file-setup");
         assert_eq!(indexing.group, "Files");
         assert_eq!(indexing.title, "Reading your files");
-        assert_eq!(
-            indexing.subtitle,
-            "Sill is going through your folders for the first time. This takes a moment and \
-             happens once."
-        );
+        assert_eq!(indexing.subtitle, "A first pass through your folders");
         assert_eq!(gap_row(Missing::Absent).title, "Turn on file search");
         assert_eq!(
             gap_row(Missing::Absent).subtitle,
-            "Sill is not indexing any folders. Choose this to start, and it will read the ones \
-             you work in."
+            "Sill is not reading any folders yet"
         );
         // A notice, not a result: no kind label; the footer says the step Enter takes.
         assert_eq!(indexing.kind, "");
@@ -485,8 +472,25 @@ mod tests {
         assert_eq!(gap_row(Missing::Asleep).title, "Start file search");
         assert_eq!(
             gap_row(Missing::Asleep).subtitle,
-            "Everything is installed but not running, so there is nothing to search. Choose \
-             this to start it."
+            "Everything is installed but not running"
+        );
+        // While the files are being read there is nothing to do: no Open, and Enter does
+        // nothing.
+        assert_eq!(crate::launcher::footer::open_word(Some(&indexing)), None);
+        assert_eq!(
+            crate::launcher::footer::open_word(Some(&gap_row(Missing::Absent))),
+            Some("Turn on")
+        );
+        assert_eq!(crate::launcher::footer::open_word(None), None);
+        let plain = file_row(&FileHit {
+            name: "a.txt".into(),
+            path: "C:\\a.txt".into(),
+            is_dir: false,
+            snippet: None,
+        });
+        assert_eq!(
+            crate::launcher::footer::open_word(Some(&plain)),
+            Some("Open")
         );
     }
 

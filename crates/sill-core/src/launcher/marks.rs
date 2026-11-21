@@ -268,6 +268,13 @@ impl Marks {
         })
     }
 
+    /// Whether the mark `name` is worn by a row that hands the query to something outside the
+    /// index (an address, a web search, file search): drawn on the neutral tile in full ink, as a
+    /// lettered tile is, rather than on a hue every theme shares.
+    pub fn neutral(name: &str) -> bool {
+        matches!(name, "browsers" | "websearch" | "files")
+    }
+
     /// Sill's mark `name` on its tile; a name the tables do not know is the bare slate tile.
     pub fn mark(&self, name: &str) -> Mark {
         let hue = self.hues().get(name).copied().unwrap_or(Hue::Slate);

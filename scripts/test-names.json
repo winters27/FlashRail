@@ -6546,6 +6546,7 @@
         "list::a_move_pressed_before_a_query_set_in_code_is_answered_moves_the_new_rows",
         "list::a_rows_right_edge_stays_put_when_the_list_starts_to_scroll",
         "list::a_rows_source_sits_on_a_14_px_line",
+        "list::open_is_offered_only_with_something_to_open",
         "list::page_down_scrolls_the_selection_just_into_view",
         "list::the_list_is_drawn_under_headings_and_the_section_keys_step_through_them",
         "look::a_fonts_row_shows_a_line_in_its_own_face",

@@ -88,6 +88,17 @@ pub fn file_search_failed(why: &str) -> String {
     format!("File search failed: {why}")
 }
 
+/// The footer's word for what Enter does on the selected `row`: its own verb where "Open"
+/// would not say it, "Open" for any other; none with no row selected, and none on the notice
+/// that the files are being read, where Enter has nothing to do.
+pub fn open_word(row: Option<&crate::launcher::rows::Row>) -> Option<&'static str> {
+    let row = row?;
+    if row.mode == "file-setup" && row.verb.is_none() {
+        return None;
+    }
+    Some(row.verb.unwrap_or("Open"))
+}
+
 /// What the status line says while a launch is under way.
 pub fn opening(title: &str) -> String {
     format!("Opening {title}")

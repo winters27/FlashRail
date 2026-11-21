@@ -71,6 +71,8 @@ pub const META_SIZE: f32 = 12.0;
 pub const META_LINE: f32 = 14.0;
 /// The tile a row's first letter is drawn on, and its corners.
 pub const TILE: f32 = 26.0;
+/// How far a row's tile sits below the row's middle, onto the title's cap middle.
+pub const TILE_DROP: f32 = 2.0;
 pub const TILE_RADIUS: f32 = 5.0;
 /// A lettered tile's letter, a mark's drawing on its tile, an emoji or glyph, and the equals
 /// sign of a calculator answer.
@@ -97,6 +99,9 @@ pub const CAP_HEIGHT: f32 = 18.0;
 pub const CAP_INSET: f32 = 5.0;
 pub const CAP_SIZE: f32 = 11.0;
 pub const CAP_SYMBOL_SIZE: f32 = 14.0;
+/// A mark that sits on the baseline, drawn larger still and lifted onto the key's middle.
+pub const CAP_LOW_SIZE: f32 = 17.0;
+pub const CAP_LOW_LIFT: f32 = 4.0;
 pub const CAP_GAP: f32 = 8.0;
 /// The update row's dot, and its gap from the label.
 pub const DOT: f32 = 7.0;
@@ -118,6 +123,9 @@ pub const CHIN_INSET: f32 = 8.0;
 pub const CONTROL_HEIGHT: f32 = 30.0;
 pub const CONTROL_RADIUS: f32 = 8.0;
 pub const CONTROL_INSET: f32 = 8.0;
+/// How far the Actions box reaches past the footer's inset: to the rows' edge, where the action
+/// panel's edge is.
+pub const ACTIONS_REACH: f32 = CHIN_INSET - LIST_INSET;
 pub const MENU_MARK: f32 = 20.0;
 /// The update pill's inset and corners.
 pub const PILL_INSET: f32 = 12.0;
@@ -2219,6 +2227,10 @@ impl LauncherView {
         let Some(row) = self.rows.get(self.selected) else {
             return;
         };
+        // The notice that the files are being read has nothing for Enter to do.
+        if footer::open_word(Some(row)).is_none() {
+            return;
+        }
         let applies =
             sill_core::launcher::rows::enter(row) == sill_core::launcher::rows::Enter::ApplyUpdates;
         if applies {
@@ -2866,6 +2878,7 @@ pub fn keycap_on(
         && text
             .chars()
             .all(|c| ('\u{2190}'..='\u{23ff}').contains(&c) || c.is_ascii_punctuation());
+    let low = symbol && matches!(text.as_ref(), "," | "." | "_");
     div()
         .flex_none()
         .min_w(px(CAP_WIDTH))
@@ -2911,12 +2924,25 @@ pub fn keycap_on(
                     edge(colours.keycap_shade, 0., -1.),
                 ]),
         )
-        .text_size(px(if symbol { CAP_SYMBOL_SIZE } else { CAP_SIZE }))
+        .text_size(px(if low {
+            CAP_LOW_SIZE
+        } else if symbol {
+            CAP_SYMBOL_SIZE
+        } else {
+            CAP_SIZE
+        }))
         .when(symbol, |this| this.line_height(px(CAP_HEIGHT)))
         .font_weight(FontWeight::MEDIUM)
         .text_color(colours.tile_text)
         .whitespace_nowrap()
-        .child(text)
+        // A mark that sits on the baseline (the comma) is lifted so its ink, not its line, is
+        // on the key's middle.
+        .child(
+            div()
+                .relative()
+                .when(low, |this| this.top(px(-CAP_LOW_LIFT)))
+                .child(text),
+        )
 }
 
 /// A lettered tile.
@@ -3014,9 +3040,12 @@ impl LauncherView {
     /// The icon slot of the row at `index`, asking for a file's icon the first time it is drawn.
     fn icon_slot(&mut self, index: usize, cx: &mut Context<Self>) -> gpui_kit::Div {
         let colours = self.colours;
+        // Moved down off the row's middle onto the title's cap middle, which sits below it.
         let slot = div()
             .size(px(TILE))
             .flex_none()
+            .relative()
+            .top(px(TILE_DROP))
             .rounded(px(TILE_RADIUS))
             .overflow_hidden();
         match self.rows[index].icon.clone() {
@@ -3044,11 +3073,27 @@ impl LauncherView {
             Icon::Tile(name) => {
                 let mark = self.icons.tables.mark(&name);
                 // White on the tile's hue, a light line on a mid-tone ground on every theme:
-                // drawn a weight up, so it does not break into dots.
-                let drawing = (!mark.path.is_empty()).then(|| {
-                    self.icons
-                        .line(mark.path, TILE_GLYPH as u32, (255, 255, 255, 1.0), true)
-                });
+                // drawn a weight up, so it does not break into dots. A row handing the query on
+                // wears the neutral tile, its glyph in the words' full ink.
+                let neutral = sill_core::launcher::marks::Marks::neutral(&name);
+                let ink = if neutral {
+                    let rgba = colours.text.to_rgb();
+                    (
+                        (rgba.r * 255.0) as u8,
+                        (rgba.g * 255.0) as u8,
+                        (rgba.b * 255.0) as u8,
+                        rgba.a,
+                    )
+                } else {
+                    (255, 255, 255, 1.0)
+                };
+                let drawing = (!mark.path.is_empty())
+                    .then(|| self.icons.line(mark.path, TILE_GLYPH as u32, ink, true));
+                let ground = if neutral {
+                    colours.tile
+                } else {
+                    crate::ui::theme::tile_hue(mark.hue, colours.light)
+                };
                 slot.child(
                     div()
                         .size_full()
@@ -3056,7 +3101,7 @@ impl LauncherView {
                         .items_center()
                         .justify_center()
                         .rounded(px(TILE_RADIUS))
-                        .bg(crate::ui::theme::tile_hue(mark.hue, colours.light))
+                        .bg(ground)
                         .shadow(bevel(colours))
                         .when_some(drawing, |this, drawing| {
                             this.child(img(drawing).size(px(TILE_GLYPH)))
@@ -3183,6 +3228,13 @@ impl LauncherView {
         );
         let face = &self.face;
         let stacked = row.update && self.updating.stacked();
+        // The source and kind, a step brighter on the selected row's fill, where the plain
+        // secondary ink falls under 4.5:1 on the dark themes.
+        let secondary = if selected {
+            colours.text_2
+        } else {
+            colours.meta
+        };
         let title = div()
             .flex_shrink(1.)
             .min_w_0()
@@ -3248,7 +3300,7 @@ impl LauncherView {
                 .whitespace_nowrap()
                 .text_size(px(META_SIZE))
                 .line_height(px(META_LINE))
-                .text_color(colours.meta)
+                .text_color(secondary)
                 .child(row.source.clone());
             if row.keep_tail {
                 text.text_ellipsis_start()
@@ -3264,7 +3316,7 @@ impl LauncherView {
                 .items_center()
                 .whitespace_nowrap()
                 .text_size(px(META_SIZE))
-                .text_color(colours.meta)
+                .text_color(secondary)
                 .when(row.update, |this| {
                     this.child(
                         div()
@@ -4016,7 +4068,8 @@ impl LauncherView {
         let colours = self.colours;
         // The Actions trigger stays lit while its panel is open, as the Sill button does while
         // its menu is: one way of showing "open" for both triggers in the footer.
-        let held = id == "footer-actions" && self.panel.is_some();
+        let actions = id == "footer-actions";
+        let held = actions && self.panel.is_some();
         let (fill, ink) = self.lit(id, held, cx);
         let element = div()
             .id(id)
@@ -4024,6 +4077,12 @@ impl LauncherView {
             .flex_none()
             .h(px(CONTROL_HEIGHT))
             .px(px(CONTROL_INSET))
+            // The Actions box runs on past the footer's inset to the action panel's edge, its
+            // words and key where they were.
+            .when(actions, |this| {
+                this.pr(px(CONTROL_INSET + ACTIONS_REACH))
+                    .mr(px(-ACTIONS_REACH))
+            })
             .flex()
             .items_center()
             .gap(px(CHIN_INSET))
@@ -4073,22 +4132,21 @@ impl LauncherView {
             .update_pill_shown()
             .cloned()
             .map(|pill| self.update_pill(pill, cx));
-        // A failed search left nothing to open, so Open is not offered.
-        // Its word is the selected row's own where "Open" would not say what Enter does.
-        let verb = self
-            .rows
-            .get(self.selected)
-            .and_then(|row| row.verb)
-            .unwrap_or("Open");
-        let open_row = self.search_failed.is_none().then(|| {
-            self.segment(
-                "footer-open",
-                verb,
-                vec!["\u{21b5}".to_string()],
-                |view, cx| view.open_selected(cx),
-                cx,
-            )
-        });
+        // Open is offered only with something Enter can do: not after a failed search, with no
+        // row, or on the notice that the files are being read. Its word is the selected row's
+        // own where "Open" would not say what Enter does.
+        let verb = footer::open_word(self.rows.get(self.selected));
+        let open_row = verb
+            .filter(|_| self.search_failed.is_none())
+            .map(|verb| {
+                self.segment(
+                    "footer-open",
+                    verb,
+                    vec!["\u{21b5}".to_string()],
+                    |view, cx| view.open_selected(cx),
+                    cx,
+                )
+            });
         let actions_segment = (!self.actions.is_empty()).then(|| {
             let caps = footer::keycaps(&footer::actions_chord(&self.keys.navigation));
             self.segment(
@@ -4411,8 +4469,9 @@ impl LauncherView {
                 }),
             )
             .child(Scaled::new(
+                // Its right edge on the rows' edge, so its keys end on the footer's keys.
                 self.popover("action-panel", across)
-                    .right(px(MENU_EDGE))
+                    .right(px(LIST_INSET))
                     .bottom(px(MENU_ABOVE - motion.lowered))
                     .opacity(motion.opacity)
                     .max_h(px(tallest))
@@ -4476,7 +4535,8 @@ impl LauncherView {
             } else {
                 colours.text
             };
-            let ink = glaze::mixed(colours.tile_text, chosen_ink, lit);
+            // Its words in the words' full ink, as the action panel's entries are.
+            let ink = glaze::mixed(colours.text, chosen_ink, lit);
             let fill = glaze::mixed(colours.selected.opacity(0.0), colours.selected, lit);
             self.menu_fills.push(fill);
             let glyph = self.popover_glyph(

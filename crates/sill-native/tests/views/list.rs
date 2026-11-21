@@ -286,6 +286,41 @@ fn a_rows_right_edge_stays_put_when_the_list_starts_to_scroll(cx: &mut TestAppCo
     );
 }
 
+/// The footer offers Open only with something for Enter to do: not with no row, and not on the
+/// notice that the files are being read, where Enter asks nothing of the brain.
+#[gpui::test]
+fn open_is_offered_only_with_something_to_open(cx: &mut TestAppContext) {
+    use sill_core::launcher::elsewhere::gap_row;
+    let drawn = |launcher: &mut Launcher, named: &'static str| {
+        launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
+        launcher.cx.debug_bounds(named).is_some()
+    };
+    let mut launcher = crate::open(cx, Vec::new());
+    assert!(
+        !drawn(&mut launcher, "footer-open"),
+        "Open is offered with no row"
+    );
+    let brain = launcher.brain.clone();
+    brain.set_rows(vec![gap_row(sill_core::files::Missing::Indexing)]);
+    launcher.typed("f");
+    assert_eq!(launcher.ids(), ["sill:file-search"]);
+    assert!(
+        !drawn(&mut launcher, "footer-open"),
+        "Open is offered while the files are being read"
+    );
+    launcher.pressed("enter");
+    assert!(
+        !launcher
+            .calls()
+            .iter()
+            .any(|call| matches!(call, BrainCall::Open(..))),
+        "Enter on the reading notice asked the brain to open it"
+    );
+    brain.set_rows(vec![gap_row(sill_core::files::Missing::Absent)]);
+    launcher.typed("i");
+    assert!(drawn(&mut launcher, "footer-open"), "Turn on is not offered");
+}
+
 /// A search that fails shows why in place of the list: no row of the query before it stays on
 /// screen or takes Enter or a move, and the footer offers nothing to open. The next search that
 /// answers draws its rows again.
