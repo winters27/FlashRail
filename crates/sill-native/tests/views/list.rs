@@ -57,6 +57,27 @@ fn the_list_is_drawn_under_headings_and_the_section_keys_step_through_them(
     assert_eq!(launcher.selected(), 0);
 }
 
+/// A row's source is set on a 14 px line, as v0.4.8's `.source` was, not GPUI's default of
+/// about 1.6 times its size.
+#[gpui::test]
+fn a_rows_source_sits_on_a_14_px_line(cx: &mut TestAppContext) {
+    let mut launcher = open(
+        cx,
+        vec![row(
+            "app",
+            "Notepad",
+            "C:\\Windows\\notepad.exe",
+            "Application",
+        )],
+    );
+    launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
+    let source = launcher
+        .cx
+        .debug_bounds("source-0")
+        .expect("the row's source");
+    assert_eq!(f32::from(source.size.height), 14.0, "the source's line");
+}
+
 #[gpui::test]
 fn page_down_scrolls_the_selection_just_into_view(cx: &mut TestAppContext) {
     let rows = (0..30)

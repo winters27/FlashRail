@@ -2628,11 +2628,19 @@ impl LauncherView {
                         self.reduce_motion,
                     )))
                 .bg(fill),
+            // With less motion asked for, the whole track at 0.4, still (v0.4.8's
+            // `prefers-reduced-motion` rule).
+            None if self.reduce_motion => div()
+                .debug_selector(|| "update-bar-piece".to_string())
+                .absolute()
+                .top_0()
+                .left_0()
+                .h_full()
+                .w(px(UPDATE_BAR_WIDTH))
+                .bg(fill.opacity(0.4)),
             None => {
                 let width = UPDATE_BAR_WIDTH * 0.4;
-                let left = if self.reduce_motion {
-                    0.0
-                } else {
+                let left = {
                     let now = cx.background_executor().now();
                     let since = now.duration_since(self.updating_since.unwrap_or(now));
                     // Each sweep eased on `--ease`, as its animation was.
@@ -2642,6 +2650,7 @@ impl LauncherView {
                     width * (-1.0 + 3.5 * p)
                 };
                 div()
+                    .debug_selector(|| "update-bar-piece".to_string())
                     .absolute()
                     .top_0()
                     .left(px(left))
@@ -2724,13 +2733,16 @@ impl LauncherView {
                 .child(alias)
         });
         let source = (!row.source.is_empty()).then(|| {
-            // It gives up its room six times faster than the title.
+            // It gives up its room six times faster than the title, on a 14 px line as v0.4.8's
+            // `.source` set it.
             let text = div()
+                .debug_selector(move || format!("source-{index}"))
                 .flex_shrink(6.)
                 .min_w_0()
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_size(px(META_SIZE))
+                .line_height(px(META_LINE))
                 .text_color(colours.meta)
                 .child(row.source.clone());
             if row.keep_tail {

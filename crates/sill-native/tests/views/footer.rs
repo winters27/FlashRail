@@ -292,6 +292,37 @@ fn the_updates_row_applies_once_shows_its_batch_and_sends_a_parked_one_to_the_st
     assert_eq!(status(&mut launcher), "");
 }
 
+/// A batch that cannot say how far it is sweeps a 40 % piece across its bar, and with less motion
+/// asked for the bar is filled across its whole track instead, still.
+#[gpui::test]
+fn with_less_motion_a_batch_with_no_figure_fills_its_whole_bar(cx: &mut TestAppContext) {
+    let brain = std::sync::Arc::new(FakeBrain::new());
+    let mut behind = row("extensions-behind", "2 extensions", "", "Updates");
+    behind.update = true;
+    brain.set_rows(vec![behind, row("app", "Notepad", "", "Application")]);
+    let mut launcher = open_over(cx, brain);
+    let bounds = |launcher: &mut Launcher, named: &'static str| {
+        launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
+        launcher.cx.debug_bounds(named)
+    };
+    launcher.pressed("enter");
+    let bar = bounds(&mut launcher, "update-bar").expect("the bar");
+    let piece = bounds(&mut launcher, "update-bar-piece").expect("the sweep");
+    assert!(
+        (f32::from(piece.size.width) - f32::from(bar.size.width) * 0.4).abs() < 0.5,
+        "the sweep is {:?} of {:?}",
+        piece.size.width,
+        bar.size.width
+    );
+    let view = launcher.view.clone();
+    launcher
+        .cx
+        .update(|_, cx| view.update(cx, |view, _| view.set_reduce_motion(true)));
+    let piece = bounds(&mut launcher, "update-bar-piece").expect("the still fill");
+    assert_eq!(piece.size.width, bar.size.width, "the fill spans the track");
+    assert_eq!(piece.left(), bar.left());
+}
+
 /// The updates row is 48 tall while it stacks its batch's line under its title, and its bar sits
 /// inside it with air under it; at rest it is a row's 40.
 #[gpui::test]

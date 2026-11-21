@@ -239,10 +239,14 @@ impl Updating {
         }
     }
 
-    /// The second line's words.
+    /// The second line's words: while a batch runs, its line, or "Updating" until it has one.
     pub fn under(&self) -> &str {
         if self.running {
-            &self.line
+            if self.line.is_empty() {
+                "Updating"
+            } else {
+                &self.line
+            }
         } else {
             &self.outcome
         }
@@ -360,6 +364,11 @@ mod tests {
         );
         assert_eq!(row.pressed(), Press::Apply);
         assert!(row.running && row.stacked());
+        assert_eq!(
+            row.under(),
+            "Updating",
+            "the line before the batch's first word, as v0.4.8's `working.line || \"Updating\"`"
+        );
         assert_eq!(row.pressed(), Press::Nothing);
         row.refused();
         assert!(!row.running, "a refused press left the row running");
