@@ -124,6 +124,18 @@ pub fn tops(lines: &[Line]) -> (Vec<f32>, f32) {
     (tops, y + INSET)
 }
 
+/// The row drawn `y` down the list's content (the scroll included): none over a heading, the
+/// insets, or past the last line.
+pub fn row_at(lines: &[Line], y: f32) -> Option<usize> {
+    let (tops, _) = tops(lines);
+    let at = tops.iter().rposition(|top| *top <= y)?;
+    if y < tops[at] + height(lines, at) {
+        lines[at].row()
+    } else {
+        None
+    }
+}
+
 /// The ranked index of the first row of each section, in the order the list draws them.
 fn starts(lines: &[Line]) -> Vec<usize> {
     let mut starts = Vec::new();
@@ -305,6 +317,31 @@ mod tests {
         assert_eq!(drawn_at(&lines, 1), 1);
         stacked(&mut lines, None);
         assert_eq!(lines, vec![Line::Row(0), Line::Row(1), Line::Row(2)]);
+    }
+
+    /// A point down the content names the row drawn there: none in the inset above the first
+    /// line, over a heading, or past the last line; a stacked row's whole height is its own.
+    #[test]
+    fn a_point_down_the_list_names_the_row_drawn_there() {
+        let lines = vec![
+            Line::Heading("Apps".into()),
+            Line::Row(0),
+            Line::Stacked(1),
+            Line::Row(2),
+        ];
+        let first = INSET + HEADING_FIRST;
+        assert_eq!(row_at(&lines, 0.0), None, "the inset");
+        assert_eq!(row_at(&lines, INSET + 1.0), None, "the heading");
+        assert_eq!(row_at(&lines, first), Some(0));
+        assert_eq!(row_at(&lines, first + ROW - 0.5), Some(0));
+        assert_eq!(row_at(&lines, first + ROW), Some(1));
+        assert_eq!(row_at(&lines, first + ROW + STACKED - 0.5), Some(1));
+        assert_eq!(row_at(&lines, first + ROW + STACKED), Some(2));
+        assert_eq!(
+            row_at(&lines, first + 2.0 * ROW + STACKED),
+            None,
+            "past the end"
+        );
     }
 
     #[test]

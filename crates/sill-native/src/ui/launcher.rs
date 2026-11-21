@@ -373,10 +373,15 @@ pub struct LauncherView {
     /// The theme's chroma wash as last drawn, and the theme, strength and size it was drawn
     /// for.
     wash: Option<(WashFor, Option<Arc<gpui_kit::Image>>)>,
-    /// The 120 ms state changes; the row and the footer control under the pointer.
+    /// The 120 ms state changes; the row the pointer last moved over and the footer control
+    /// under it; whether the pointer is over the list, whatever the last input was, and the row
+    /// under it as this frame draws it; and each row's fill as drawn.
     tweens: crate::ui::motion::Tweens,
     pointer_row: Option<usize>,
     pointer_on: Option<&'static str>,
+    pointer_in_list: bool,
+    under_pointer: Option<usize>,
+    fills: std::collections::HashMap<usize, Hsla>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -549,6 +554,9 @@ impl LauncherView {
             tweens: Default::default(),
             pointer_row: None,
             pointer_on: None,
+            pointer_in_list: false,
+            under_pointer: None,
+            fills: Default::default(),
             _subscriptions: vec![changed, composed],
         };
         view.read_keys(cx);
@@ -1520,6 +1528,37 @@ impl LauncherView {
     /// The row the pointer last moved over, while it has not left the list.
     pub fn pointer_row(&self) -> Option<usize> {
         self.pointer_row
+    }
+
+    /// The row under the pointer in the last frame drawn.
+    pub fn under_pointer(&self) -> Option<usize> {
+        self.under_pointer
+    }
+
+    /// The fill the row at `index` was drawn in last, if it was drawn.
+    pub fn row_fill(&self, index: usize) -> Option<Hsla> {
+        self.fills.get(&index).copied()
+    }
+
+    /// The row under the pointer, from where the pointer is and the list's fixed geometry,
+    /// whatever the last input was: a key leaves the row lit, as a stylesheet's `:hover` stays,
+    /// and a keyboard scroll lights the row it brings under a still pointer. None while a
+    /// popover is open over the list (its scrim takes the pointer) or the list is not drawn.
+    fn row_under_pointer(&self, window: &Window) -> Option<usize> {
+        if !self.pointer_in_list
+            || self.menu.is_some()
+            || self.panel.is_some()
+            || self.not_drawn.is_some()
+        {
+            return None;
+        }
+        let at = window.mouse_position();
+        let (x, y) = (f32::from(at.x), f32::from(at.y) - SEARCH_HEIGHT - 1.0);
+        let width = f32::from(window.viewport_size().width);
+        if x < LIST_INSET || x >= width - LIST_INSET || y < 0.0 || y >= self.viewport {
+            return None;
+        }
+        list::row_at(&self.lines, y + self.scroll_top)
     }
 
     /// Whether a state change was still moving in the last frame drawn.
@@ -2681,11 +2720,13 @@ impl LauncherView {
         let row = &self.rows[index];
         let fill = self.tweens.colour(
             &format!("row:{}", row.id),
-            // The row the pointer last moved over keeps `--fill-2` while the pointer is
-            // elsewhere (a keyboard scroll moved it off); the row under the pointer itself is
-            // `--fill-1`, which wins as v0.4.8's `:hover` rule did.
+            // The row under the pointer is `--fill-1`, which wins as v0.4.8's `:hover` rule
+            // did; the row the pointer last moved over keeps `--fill-2` while the pointer is
+            // elsewhere (a keyboard scroll moved it off). Each eases in and out.
             if selected {
                 colours.selected
+            } else if self.under_pointer == Some(index) {
+                colours.hover
             } else if self.pointer_row == Some(index) {
                 colours.tile
             } else {
@@ -2694,6 +2735,7 @@ impl LauncherView {
             now,
             reduced,
         );
+        self.fills.insert(index, fill);
         let catch = self.tweens.colour(
             &format!("catch:{}", row.id),
             colours.catch.opacity(if selected { 1.0 } else { 0.0 }),
@@ -2790,9 +2832,6 @@ impl LauncherView {
             // out over 120 ms.
             .bg(fill)
             .shadow(vec![edge(catch, 0., 1.)])
-            .when(!selected, |this| {
-                this.hover(|style| style.bg(colours.hover))
-            })
             .on_mouse_move(
                 cx.listener(move |view, _: &gpui_kit::MouseMoveEvent, _, cx| {
                     guard("the pointer moving over a row", || {
@@ -3032,6 +3071,8 @@ impl LauncherView {
             self.scroll_top = list::wheeled(&self.lines, self.scroll_top, 0.0, viewport);
             self.reveal();
         }
+        self.under_pointer = self.row_under_pointer(window);
+        self.fills.clear();
         let lines = self.list(cx);
         let colours = self.colours;
         let nothing = self.rows.is_empty() && self.answering.is_none();
@@ -3187,12 +3228,17 @@ impl LauncherView {
                     .on_scroll(cx.listener(|view, event: &ScrollEvent, _, cx| {
                         guard("the list's wheel", || view.wheeled(event, cx))
                     }))
-                    // Leaving the list forgets the row the pointer last moved over.
+                    // Whether the pointer is over the list, kept through keys (GPUI's own hover
+                    // turns off at any key); leaving it forgets the row the pointer last moved
+                    // over.
+                    .hover_listener_mode(gpui_kit::HoverListenerMode::InputModalityIndependent)
                     .on_hover(cx.listener(|view, over: &bool, _, cx| {
-                        guard("the pointer leaving the list", || {
-                            if !*over && view.pointer_row.take().is_some() {
-                                cx.notify();
+                        guard("the pointer over the list", || {
+                            view.pointer_in_list = *over;
+                            if !*over {
+                                view.pointer_row = None;
                             }
+                            cx.notify();
                         })
                     }))
                     .when_some(pane, |this, (named, headline, hint)| {
@@ -3296,16 +3342,19 @@ impl LauncherView {
         element: gpui_kit::Stateful<gpui_kit::Div>,
         cx: &mut Context<Self>,
     ) -> gpui_kit::Stateful<gpui_kit::Div> {
-        element.on_hover(cx.listener(move |view, over: &bool, _, cx| {
-            guard("the pointer over the footer", || {
-                if *over {
-                    view.pointer_on = Some(id);
-                } else if view.pointer_on == Some(id) {
-                    view.pointer_on = None;
-                }
-                cx.notify();
-            })
-        }))
+        // Kept through keys, as a stylesheet's `:hover` is.
+        element
+            .hover_listener_mode(gpui_kit::HoverListenerMode::InputModalityIndependent)
+            .on_hover(cx.listener(move |view, over: &bool, _, cx| {
+                guard("the pointer over the footer", || {
+                    if *over {
+                        view.pointer_on = Some(id);
+                    } else if view.pointer_on == Some(id) {
+                        view.pointer_on = None;
+                    }
+                    cx.notify();
+                })
+            }))
     }
 
     fn segment(
