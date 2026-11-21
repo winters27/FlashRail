@@ -40,6 +40,8 @@ pub struct Row {
     pub answer: bool,
     /// The row that offers the extensions' updates: a line under it and a dot beside its label.
     pub update: bool,
+    /// The footer's word for what Enter does on it, where "Open" would not say it.
+    pub verb: Option<&'static str>,
 }
 
 /// The row for `result`.
@@ -71,6 +73,7 @@ pub fn row(result: &SearchResult) -> Row {
         keep_tail: keeps_tail(&result.mode),
         answer: result.mode == "answer",
         update: result.mode == "extensions-behind",
+        verb: None,
     }
 }
 

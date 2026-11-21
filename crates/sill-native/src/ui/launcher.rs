@@ -2738,9 +2738,11 @@ impl LauncherView {
             ),
             Icon::Tile(name) => {
                 let mark = self.icons.tables.mark(&name);
+                // White on the tile's hue, a light line on a mid-tone ground on every theme:
+                // drawn a weight up, so it does not break into dots.
                 let drawing = (!mark.path.is_empty()).then(|| {
                     self.icons
-                        .mark(mark.path, TILE_GLYPH as u32, (255, 255, 255, 1.0))
+                        .line(mark.path, TILE_GLYPH as u32, (255, 255, 255, 1.0), true)
                 });
                 slot.child(
                     div()
@@ -3584,10 +3586,16 @@ impl LauncherView {
             .cloned()
             .map(|pill| self.update_pill(pill, cx));
         // A failed search left nothing to open, so Open is not offered.
+        // Its word is the selected row's own where "Open" would not say what Enter does.
+        let verb = self
+            .rows
+            .get(self.selected)
+            .and_then(|row| row.verb)
+            .unwrap_or("Open");
         let open_row = self.search_failed.is_none().then(|| {
             self.segment(
                 "footer-open",
-                "Open",
+                verb,
                 vec!["\u{21b5}".to_string()],
                 |view, cx| view.open_selected(cx),
                 cx,

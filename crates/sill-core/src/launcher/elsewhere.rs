@@ -159,7 +159,7 @@ pub fn gap_row(why: Missing) -> Row {
              this to start it.",
         ),
     };
-    built(
+    let mut row = built(
         "sill:file-search".into(),
         "sill",
         "Files",
@@ -169,7 +169,16 @@ pub fn gap_row(why: Missing) -> Row {
         String::new(),
         None,
         Some("files"),
-    )
+    );
+    // A notice with a step to take, not a result: no kind label, and the footer names the
+    // step Enter takes.
+    row.kind = String::new();
+    row.verb = match why {
+        Missing::Indexing => None,
+        Missing::Absent => Some("Turn on"),
+        Missing::Asleep => Some("Start"),
+    };
+    row
 }
 
 /// `rows` with each title's letters that `query` matches marked, as the index marks its own
@@ -468,6 +477,11 @@ mod tests {
             "Sill is not indexing any folders. Choose this to start, and it will read the ones \
              you work in."
         );
+        // A notice, not a result: no kind label; the footer says the step Enter takes.
+        assert_eq!(indexing.kind, "");
+        assert_eq!(indexing.verb, None);
+        assert_eq!(gap_row(Missing::Absent).verb, Some("Turn on"));
+        assert_eq!(gap_row(Missing::Asleep).verb, Some("Start"));
         assert_eq!(gap_row(Missing::Asleep).title, "Start file search");
         assert_eq!(
             gap_row(Missing::Asleep).subtitle,
