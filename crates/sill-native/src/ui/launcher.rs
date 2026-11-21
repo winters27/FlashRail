@@ -358,11 +358,13 @@ pub struct LauncherView {
     updating: Updating,
     updating_since: Option<std::time::Instant>,
     /// The tooltip: what the pointer rests on, and whether it has rested there long enough;
-    /// each rest's number, so a rest the pointer left before its time shows nothing; and where
-    /// each element with a tooltip was last drawn.
+    /// each rest's number, so a rest the pointer left before its time shows nothing; where each
+    /// element with a tooltip is drawn, filled as this frame paints; and what the last frame
+    /// painted of them.
     hint: Option<Hint>,
     hint_rests: u64,
     hint_at: std::rc::Rc<std::cell::RefCell<Vec<(HintOn, gpui_kit::Bounds<gpui_kit::Pixels>)>>>,
+    hint_drawn: Vec<(HintOn, gpui_kit::Bounds<gpui_kit::Pixels>)>,
     /// Who would answer a question, as the brain last said: no chip until it answers, nor
     /// after an answer that failed; and whether the pointer is over the chip.
     asker: Option<chip::Asker>,
@@ -546,6 +548,7 @@ impl LauncherView {
             hint: None,
             hint_rests: 0,
             hint_at: Default::default(),
+            hint_drawn: Vec::new(),
             asker: None,
             chip_lit: false,
             look: sill_core::presenter::Look::of(&Default::default()),
@@ -864,8 +867,7 @@ impl LauncherView {
         use sill_core::launcher::hint;
         let (on, text) = self.hint_shown()?;
         let around = self
-            .hint_at
-            .borrow()
+            .hint_drawn
             .iter()
             .find(|(drawn, _)| *drawn == on)
             .map(|(_, bounds)| *bounds)?;
@@ -3052,6 +3054,22 @@ impl LauncherView {
     /// The launcher's frame: the search row, the line under it, and the list or its empty state.
     fn draw(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui_kit::Div {
         self.tweens.begin();
+        // A tooltip whose element the last frame did not paint goes with it (a leave never
+        // comes for an element that is gone), its rest too; this frame's paint fills the list
+        // again.
+        self.hint_drawn = std::mem::take(&mut *self.hint_at.borrow_mut());
+        let painted = |on: HintOn, drawn: &[(HintOn, gpui_kit::Bounds<gpui_kit::Pixels>)]| {
+            drawn.iter().any(|(at, _)| *at == on)
+        };
+        if self
+            .hint
+            .is_some_and(|hint| !painted(hint.on, &self.hint_drawn))
+        {
+            self.hint = None;
+        }
+        if self.chip_lit && !painted(HintOn::Chip, &self.hint_drawn) {
+            self.chip_lit = false;
+        }
         // The extension-updates row is drawn taller while it says something under its title.
         let stacked = self
             .updating

@@ -109,6 +109,44 @@ fn the_updates_lines_tooltip_shows_after_a_rest_and_goes_on_leaving_or_pressing(
     assert_eq!(tooltip(&mut launcher), None, "a press kept it");
 }
 
+/// The tooltip goes with the line it describes: rows that change with no key and no pointer
+/// move (the index read again) take the updates row away, and with it the tooltip, though no
+/// leave ever came for the line.
+#[gpui::test]
+fn the_tooltip_goes_when_its_line_is_no_longer_drawn(cx: &mut TestAppContext) {
+    let mut launcher = failed_batch(cx);
+    let line = launcher
+        .cx
+        .debug_bounds("update-line")
+        .expect("the updates row's second line");
+    launcher
+        .cx
+        .simulate_mouse_move(line.center(), None, Modifiers::none());
+    later(&mut launcher, 220);
+    assert!(tooltip(&mut launcher).is_some(), "the tooltip is not shown");
+    launcher
+        .brain
+        .set_rows(vec![row("app", "Notepad", "", "Application")]);
+    let view = launcher.view.clone();
+    launcher
+        .cx
+        .update(|_, cx| view.update(cx, |view, cx| view.index_changed(cx)));
+    launcher.cx.run_until_parked();
+    assert_eq!(
+        launcher.ids(),
+        ["app:Notepad"],
+        "the updates row is still drawn"
+    );
+    // One frame drawn without the line, then the next sees it gone.
+    tooltip(&mut launcher);
+    assert_eq!(
+        tooltip(&mut launcher),
+        None,
+        "the tooltip stayed over rows it does not describe"
+    );
+    assert!(launcher.cx.debug_bounds("tooltip").is_none());
+}
+
 /// A rest the pointer leaves before its time shows nothing, even once its time has passed; a
 /// rest begun again counts from its own start, not the first one's.
 #[gpui::test]
