@@ -6535,6 +6535,7 @@
         "list::page_down_scrolls_the_selection_just_into_view",
         "list::the_list_is_drawn_under_headings_and_the_section_keys_step_through_them",
         "look::a_themes_wash_and_the_face_follow_the_look",
+        "look::the_answer_takes_the_querys_display_face_and_each_run_its_tracking",
         "motion::a_change_in_a_launcher_behind_another_window_runs_to_its_end",
         "motion::a_menu_entrys_fill_eases_as_the_choice_moves",
         "motion::a_rows_fill_eases_as_the_selection_moves",

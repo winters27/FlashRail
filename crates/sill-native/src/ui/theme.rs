@@ -416,7 +416,8 @@ pub fn typeface(font: sill_core::preferences::InterfaceFont, loaded: Loaded) -> 
     }
 }
 
-/// `face`'s features with H5's letter spacing of `em` ems added: what GPUI's text style takes
+/// `face`'s features with a letter spacing of `em` ems added, the feature the vendored
+/// DirectWrite layer turns into character spacing: what GPUI's text style takes
 /// to track a run tighter (negative) or looser.
 pub fn tracked(face: &Typeface, em: f32) -> gpui_kit::FontFeatures {
     let mut features = face.features.0.as_ref().clone();

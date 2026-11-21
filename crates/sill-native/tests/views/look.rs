@@ -76,3 +76,67 @@ fn a_themes_wash_and_the_face_follow_the_look(cx: &mut TestAppContext) {
         .read_with(launcher.cx, |view, _| view.face().clone());
     assert_eq!(face.display.as_ref(), "Segoe UI Variable Display");
 }
+
+/// With Windows' own face, the field and an answer's title (and its `=`) take its display cut
+/// while the rows' words take the text cut; the field and the answer's title are painted
+/// tracked a hundredth of an em tighter, an alias chip two hundredths looser, as the stylesheet
+/// sets them.
+#[gpui::test]
+fn the_answer_takes_the_querys_display_face_and_each_run_its_tracking(cx: &mut TestAppContext) {
+    use sill_native::ui::launcher::{TRACK_MICRO, TRACK_TIGHT};
+    let mut answer = crate::row("answer", "4", "2 + 2", "Answer");
+    answer.answer = true;
+    answer.icon = sill_core::launcher::marks::Icon::Equals;
+    let mut aliased = crate::row("app", "Firefox", "", "Application");
+    aliased.alias = Some("ff".into());
+    let mut launcher = open(cx, vec![answer, aliased]);
+    restyled(
+        &mut launcher,
+        Appearance {
+            font: InterfaceFont::System,
+            ..Appearance::default()
+        },
+    );
+    let painted = |launcher: &mut Launcher, name: &str| {
+        launcher
+            .view
+            .read_with(launcher.cx, |view, _| view.painted_in(name))
+            .unwrap_or_else(|| panic!("no {name} painted"))
+    };
+    // The letter-spacing feature as the vendored DirectWrite layer reads it.
+    let face = typeface(InterfaceFont::System, Loaded::default());
+    let spacing = |em: f32| {
+        sill_native::ui::theme::tracked(&face, em)
+            .0
+            .last()
+            .cloned()
+            .expect("a spacing feature")
+    };
+    let field = painted(&mut launcher, "field");
+    let title = painted(&mut launcher, "answer-title");
+    let chip = painted(&mut launcher, "alias-chip");
+    assert_eq!(field.family.as_ref(), "Segoe UI Variable Display");
+    assert_eq!(
+        title.family.as_ref(),
+        "Segoe UI Variable Display",
+        "the answer's title is not in the query's display face"
+    );
+    // The rows' words take the window's face (the app's root sets it; this test window has
+    // GPUI's own), never the display cut.
+    assert_ne!(chip.family.as_ref(), "Segoe UI Variable Display");
+    assert!(
+        field.features.contains(&spacing(TRACK_TIGHT)),
+        "the field: {:?}",
+        field.features
+    );
+    assert!(
+        title.features.contains(&spacing(TRACK_TIGHT)),
+        "the answer: {:?}",
+        title.features
+    );
+    assert!(
+        chip.features.contains(&spacing(TRACK_MICRO)),
+        "the alias: {:?}",
+        chip.features
+    );
+}

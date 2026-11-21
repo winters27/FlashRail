@@ -386,7 +386,41 @@ pub struct LauncherView {
     fills: std::collections::HashMap<usize, Hsla>,
     /// Each Sill menu entry's fill as drawn, in order, while the menu is drawn.
     menu_fills: Vec<Hsla>,
+    /// The face and features a few runs of words were painted in last: the field's, an
+    /// answer's title, an alias chip's, keyed by name.
+    styles: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<&'static str, Painted>>>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// The face a run of words was painted in: its family and its OpenType features, the letter
+/// spacing among them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Painted {
+    pub family: SharedString,
+    pub features: Vec<(String, u32)>,
+}
+
+/// A point that takes no room and notes, as it is painted, the face the words around it take.
+fn style_probe(
+    name: &'static str,
+    styles: &std::rc::Rc<std::cell::RefCell<std::collections::HashMap<&'static str, Painted>>>,
+) -> gpui_kit::Canvas<()> {
+    let styles = styles.clone();
+    gpui_kit::canvas(
+        move |_, window, _| {
+            let style = window.text_style();
+            styles.borrow_mut().insert(
+                name,
+                Painted {
+                    family: style.font_family.clone(),
+                    features: style.font_features.0.as_ref().clone(),
+                },
+            );
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .size_0()
 }
 
 /// What a chroma wash was drawn for: the theme, its strength in thousandths, and the window's
@@ -563,6 +597,7 @@ impl LauncherView {
             under_pointer: None,
             fills: Default::default(),
             menu_fills: Vec::new(),
+            styles: Default::default(),
             _subscriptions: vec![changed, composed],
         };
         view.read_keys(cx);
@@ -1538,6 +1573,12 @@ impl LauncherView {
     /// The row under the pointer in the last frame drawn.
     pub fn under_pointer(&self) -> Option<usize> {
         self.under_pointer
+    }
+
+    /// The face the run of words `name` was painted in last: `field`, `answer-title`,
+    /// `alias-chip`.
+    pub fn painted_in(&self, name: &str) -> Option<Painted> {
+        self.styles.borrow().get(name).cloned()
     }
 
     /// The fill the Sill menu's entry `at` was drawn in last, if the menu was drawn.
@@ -2611,6 +2652,7 @@ impl LauncherView {
                     .items_center()
                     .justify_center()
                     .text_size(px(EQUALS_SIZE))
+                    .font_family(self.face.display.clone())
                     .text_color(colours.meta)
                     .child("="),
             ),
@@ -2761,9 +2803,12 @@ impl LauncherView {
             .whitespace_nowrap()
             .text_ellipsis()
             .text_size(px(if row.answer { QUERY_SIZE } else { TITLE_SIZE }))
-            // An answer's title is set at the query's size, tracked as the query is.
+            // An answer's title is set at the query's size, in the query's display face,
+            // tracked as the query is.
             .when(row.answer, |this| {
-                this.font_features(crate::ui::theme::tracked(face, TRACK_TIGHT))
+                this.font_family(face.display.clone())
+                    .font_features(crate::ui::theme::tracked(face, TRACK_TIGHT))
+                    .child(style_probe("answer-title", &self.styles))
             })
             .line_height(px(TITLE_LINE))
             .font_weight(FontWeight::MEDIUM)
@@ -2782,6 +2827,7 @@ impl LauncherView {
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(colours.accent_bright)
                 .whitespace_nowrap()
+                .child(style_probe("alias-chip", &self.styles))
                 .child(alias)
         });
         let source = (!row.source.is_empty()).then(|| {
@@ -3234,6 +3280,7 @@ impl LauncherView {
                             .font_features(crate::ui::theme::tracked(&face, TRACK_TIGHT))
                             .text_size(px(QUERY_SIZE))
                             .text_color(colours.text)
+                            .child(style_probe("field", &self.styles))
                             .child(Input::new(&self.field)),
                     )
                     .children(asker),
