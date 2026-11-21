@@ -201,8 +201,16 @@ pub const DUTIES: &[Duty] = &[
     ("private mode", private_mode),
     ("index", index),
     ("reads", reads),
+    ("memory", memory),
     ("link", link),
 ];
+
+/// The watch on Windows' memory notifications, which trims the caches when memory runs low.
+fn memory(core: &'static Core, _prefs: &Preferences) {
+    if let Err(e) = crate::resources::watch_pressure(core) {
+        crate::say!("the memory-pressure watch was not started: {e}");
+    }
+}
 
 /// Runs every duty, in order, with the preferences as they are now.
 pub(crate) fn run(core: &'static Core) {

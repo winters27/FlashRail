@@ -154,7 +154,10 @@ pub trait Brain: Send + Sync + 'static {
 
 /// The size and look a set of appearance preferences gives the launcher.
 pub fn appearance_of(appearance: &Appearance) -> (LauncherSize, Look) {
-    (flashrail_core::launcher_size(appearance), Look::of(appearance))
+    (
+        flashrail_core::launcher_size(appearance),
+        Look::of(appearance),
+    )
 }
 
 /// Where a summon's update checks ask.
@@ -292,14 +295,16 @@ impl Brain for CoreBrain {
         let core = self.0;
         let then = std::sync::Arc::new(Mutex::new(Some(then)));
         let after = then.clone();
-        let started = core
-            .threads
-            .spawn("flashrail-start", flashrail_core::threads::Writes::No, move |_| {
+        let started = core.threads.spawn(
+            "flashrail-start",
+            flashrail_core::threads::Writes::No,
+            move |_| {
                 core.start();
                 if let Some(then) = after.lock().unwrap_or_else(|p| p.into_inner()).take() {
                     then();
                 }
-            });
+            },
+        );
         if let Err(err) = started {
             flashrail_core::say!("the brain's background work could not be started: {err}");
             if let Some(then) = then.lock().unwrap_or_else(|p| p.into_inner()).take() {
@@ -316,7 +321,9 @@ impl Brain for CoreBrain {
 
     fn search(&self, query: String) -> Answer<Result<Vec<Row>, String>> {
         let core = self.0;
-        let work = core.run(flashrail_core::commands::search::search_commands(core, query));
+        let work = core.run(flashrail_core::commands::search::search_commands(
+            core, query,
+        ));
         Box::pin(async move {
             match work.await {
                 Ok(Some(found)) => found.map(|results| {
@@ -451,7 +458,9 @@ impl Brain for CoreBrain {
     fn press_hotkey(&self, accelerator: String) {
         let core = self.0;
         drop(core.run(async move {
-            if let Err(why) = flashrail_core::commands::settings::press_hotkey(core, accelerator).await {
+            if let Err(why) =
+                flashrail_core::commands::settings::press_hotkey(core, accelerator).await
+            {
                 flashrail_core::say!("a hotkey pressed in the launcher did not run: {why}");
             }
         }));
@@ -460,7 +469,8 @@ impl Brain for CoreBrain {
     fn open_settings(&self, section: Option<String>) {
         let core = self.0;
         drop(core.run(async move {
-            if let Err(why) = flashrail_core::commands::settings::open_settings(core, section).await {
+            if let Err(why) = flashrail_core::commands::settings::open_settings(core, section).await
+            {
                 flashrail_core::say!("the settings did not open: {why}");
             }
         }));
@@ -509,8 +519,10 @@ impl Brain for CoreBrain {
             match asked {
                 SummonEndpoints::Real => {
                     flashrail_core::commands::update::check_for_update(core, false).await;
-                    flashrail_core::commands::extension_updates::check_extension_updates(core, false)
-                        .await;
+                    flashrail_core::commands::extension_updates::check_extension_updates(
+                        core, false,
+                    )
+                    .await;
                 }
                 SummonEndpoints::Test { update, store } => {
                     if let Some(update) = update {
@@ -521,7 +533,8 @@ impl Brain for CoreBrain {
                             index: &index,
                             listings: &listings,
                         };
-                        flashrail_core::commands::extension_updates::check_at(core, at, false).await;
+                        flashrail_core::commands::extension_updates::check_at(core, at, false)
+                            .await;
                     }
                 }
             }
@@ -556,9 +569,8 @@ impl Brain for CoreBrain {
         let core = self.0;
         // It reads the folder named: off the UI thread, off the runtime's workers, one read per
         // folder, on a thread a quit does not wait for.
-        let work = core.run(flashrail_core::commands::search::complete_path_off_the_workers(
-            core, typed,
-        ));
+        let work =
+            core.run(flashrail_core::commands::search::complete_path_off_the_workers(core, typed));
         Box::pin(async move { work.await.ok().flatten().flatten() })
     }
 
@@ -622,7 +634,10 @@ impl Brain for CoreBrain {
         let work = core.run(async move {
             flashrail_core::commands::search::file_preview(core, path, asked_at)
                 .await
-                .map(|look| look.as_ref().and_then(flashrail_core::launcher::preview::seen))
+                .map(|look| {
+                    look.as_ref()
+                        .and_then(flashrail_core::launcher::preview::seen)
+                })
         });
         Box::pin(async move {
             work.await
@@ -637,11 +652,26 @@ impl Brain for CoreBrain {
     }
 
     fn forwarded(&self, from_a_second_launch: bool, argv: Vec<String>) {
+        if asks_for_memory(&argv) {
+            // Off the UI thread: the readout walks the address space and each heap under its lock.
+            let core = self.0;
+            core.threads
+                .handle()
+                .spawn_blocking(move || flashrail_core::resources::say_readout(&core.resources));
+            return;
+        }
         let asked = flashrail_core::outside::arrived(self.0, &argv);
         if from_a_second_launch && !asked {
             flashrail_core::summon::toggle_main(self.0, Instant::now());
         }
     }
+}
+
+/// Whether a forwarded command line asks for the memory readout rather than a summon.
+pub fn asks_for_memory(argv: &[String]) -> bool {
+    argv.iter()
+        .skip(1)
+        .any(|a| a == flashrail_supervisor::flags::MEMORY)
 }
 
 /// One call [`FakeBrain`] saw.

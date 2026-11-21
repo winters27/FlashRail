@@ -60,6 +60,29 @@ pub fn launcher_options(launcher: LauncherSize, cx: &App) -> WindowOptions {
     }
 }
 
+/// The launcher's file icons and marks, as the brain's memory registry sees them: what they
+/// hold is counted by the view as it draws, and a trim is handed to the UI thread, where the
+/// view lets go (so it answers as freeing nothing itself).
+struct LauncherImages {
+    held: Arc<std::sync::atomic::AtomicUsize>,
+    send: crate::shell::Sender,
+}
+
+impl flashrail_core::resources::Resource for LauncherImages {
+    fn name(&self) -> &'static str {
+        "launcher images"
+    }
+    fn bytes(&self) -> usize {
+        self.held.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    fn trim(&self, level: flashrail_core::resources::Trim) -> flashrail_core::resources::Trimmed {
+        if level >= flashrail_core::resources::Trim::Pressure {
+            self.send.send(crate::shell::Command::Trim(level));
+        }
+        flashrail_core::resources::Trimmed::Freed(0)
+    }
+}
+
 /// The launcher's window, made and dressed: its handle, its view and its HWND.
 pub struct Opened {
     pub window: AnyWindowHandle,
@@ -94,6 +117,12 @@ pub fn open_launcher(
         return Err("GPUI's window has no Win32 handle".to_string());
     }
     launcher::set_current(&view, cx);
+    if let Some(core) = core {
+        core.resources.register(Arc::new(LauncherImages {
+            held: view.read(cx).images_held(),
+            send: send.clone(),
+        }));
+    }
     let mine = hwnd;
     intercept_keys(&view, move |window| hwnd_of(window) == Some(mine), cx);
     // Alt+F4, or WM_CLOSE from another program, puts the launcher away

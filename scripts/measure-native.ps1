@@ -36,8 +36,31 @@
   Summons and the shown-idle reading bring the launcher up in front: they are skipped with
   -Hidden.
 
+  Memory is read per state: hidden after the start, hidden again after the summons, and shown with
+  the caret blinking. Each hidden reading is taken twice (a working set refills and trims), and
+  each state also reads the app's GPU memory (the GPU Process Memory counters, dedicated and
+  shared) and asks the app for its own readout (`flashrail.exe --memory`, forwarded like a summon),
+  whose lines name the owners of what it holds.
+
 .PARAMETER Bin
   The folder holding flashrail.exe and flashrail-app.exe. Defaults to target\release.
+
+.PARAMETER Data
+  The measured instance's data folder. Defaults to target\tmp\<Instance>-data; give one outside
+  target when a build's disk prune could clean target during the run.
+
+.PARAMETER HiddenSettleSeconds
+  How long the launcher is left hidden after the summons before the second hidden reading, so the
+  app's own hidden trim has run.
+
+.PARAMETER Readout
+  Asks the app for its own memory readout in each state. A build without the readout takes
+  `--memory` as a second launch and shows the launcher, so this is asked for, never assumed.
+
+.PARAMETER IndexHome
+  Leaves the preferences at their defaults, so the file index covers the home folder as it does
+  for a person, instead of one empty folder. The person's own files can then wake a watch at rest,
+  which is reported rather than failed.
 
 .PARAMETER SelfCheck
   Runs the meter's own checks and nothing else.
@@ -58,6 +81,10 @@ param(
     [int]$SampleSeconds = 20,
     [int]$Quits = 20,
     [int]$Summons = 20,
+    [string]$Data,
+    [int]$HiddenSettleSeconds = 40,
+    [switch]$Readout,
+    [switch]$IndexHome,
     [switch]$Hidden,
     [switch]$SelfCheck,
     [switch]$Baseline,
@@ -217,6 +244,19 @@ public static class Meter {
         return ((double)after - before) / (1 << 20);
     }
 
+    [DllImport("kernel32.dll")] static extern bool GetProcessHandleCount(IntPtr h, out uint count);
+    [DllImport("user32.dll")] static extern uint GetGuiResources(IntPtr h, uint flags);
+
+    /// Kernel handles, GDI objects and USER objects the process holds.
+    public static uint[] Handles(int pid) {
+        IntPtr h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+        if (h == IntPtr.Zero) return new uint[] { 0, 0, 0 };
+        uint kernel; GetProcessHandleCount(h, out kernel);
+        uint gdi = GetGuiResources(h, 0), user = GetGuiResources(h, 1);
+        CloseHandle(h);
+        return new uint[] { kernel, gdi, user };
+    }
+
     /// Visible top-level windows of `pid` titled `title`.
     public static int VisibleWindows(int pid, string title) {
         int n = 0;
@@ -337,6 +377,38 @@ function Stop-Pair($Pair) {
     return $Pair.Sup.ExitCode
 }
 
+# A process's GPU memory in MB, dedicated and shared, summed over its adapters: the GPU Process
+# Memory counters Task Manager's GPU columns read. Zero for a process with no device.
+function Get-GpuMemory([int]$Id) {
+    $dedicated = 0.0; $shared = 0.0
+    $paths = "\GPU Process Memory(pid_$($Id)_*)\Dedicated Usage", "\GPU Process Memory(pid_$($Id)_*)\Shared Usage"
+    foreach ($s in (Get-Counter $paths -ErrorAction SilentlyContinue).CounterSamples) {
+        if ($s.Path -match 'dedicated usage$') { $dedicated += $s.CookedValue } else { $shared += $s.CookedValue }
+    }
+    return [pscustomobject]@{ DedicatedMB = $dedicated / 1MB; SharedMB = $shared / 1MB }
+}
+
+# The app's own readout of what it holds: `flashrail.exe --memory` is forwarded to it, and it writes
+# lines starting `memory:` to its log. Gives those lines, or none from a build that has no readout.
+function Get-Readout {
+    $seen = (Read-Lines $appLog).Count
+    $peer = Start-Exe $supExe @('--memory')
+    $null = $peer.WaitForExit(10000)
+    $w = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($w.Elapsed.TotalSeconds -lt 5) {
+        $lines = @(Read-Lines $appLog | Select-Object -Skip $seen | Where-Object { $_ -match '^\S+ memory: ' })
+        if ($lines | Where-Object { $_ -match 'memory: end' }) { return @($lines | Where-Object { $_ -notmatch 'memory: end' } | ForEach-Object { $_ -replace '^\S+ ', '' }) }
+        Start-Sleep -Milliseconds 50
+    }
+    return @()
+}
+
+function Write-Readout([string[]]$Lines, [string]$When) {
+    if (-not $Lines.Count) { Write-Output "measure-native: the app gave no memory readout $When"; return }
+    Write-Output "measure-native: the app's readout, $($When):"
+    foreach ($l in $Lines) { Write-Output "  $l" }
+}
+
 # Cycles and private memory of every process of the tree and every thread of each, over $Seconds.
 function Measure-Idle([int]$Top, [int]$Seconds, [double]$Rate) {
     $procs = @(Get-Tree $Top)
@@ -357,6 +429,8 @@ function Measure-Idle([int]$Top, [int]$Seconds, [double]$Rate) {
     $rows = foreach ($p in $procs) {
         $id = $p.ProcessId
         $mem = [Meter]::Memory($id)
+        $gpu = Get-GpuMemory $id
+        $held = [Meter]::Handles($id)
         $mine = @($threads | Where-Object Pid -eq $id | Sort-Object Created)
         $main = $mine | Select-Object -First 1
         $named = foreach ($t in $mine) {
@@ -369,6 +443,9 @@ function Measure-Idle([int]$Top, [int]$Seconds, [double]$Rate) {
             Cycles = $p1[$id] - $p0[$id]
             Core = ($p1[$id] - $p0[$id]) / ($Rate * $elapsed)
             PrivateMB = $mem[0] / 1MB; CommitMB = $mem[1] / 1MB
+            GpuDedicatedMB = $gpu.DedicatedMB; GpuSharedMB = $gpu.SharedMB
+            ThreadCount = $mine.Count
+            KernelHandles = $held[0]; GdiObjects = $held[1]; UserObjects = $held[2]
             Threads = @($named)
         }
     }
@@ -378,7 +455,7 @@ function Measure-Idle([int]$Top, [int]$Seconds, [double]$Rate) {
 function Write-Idle($Reading, [string]$When) {
     Write-Output ("measure-native: idle, {0}, over {1:N1} s:" -f $When, $Reading.Seconds)
     foreach ($p in $Reading.Processes) {
-        Write-Output ("  {0} pid {1}: {2:N0} cycles, {3:P4} of a core, private {4:N1} MB, commit {5:N1} MB" -f $p.Name, $p.Pid, $p.Cycles, $p.Core, $p.PrivateMB, $p.CommitMB)
+        Write-Output ("  {0} pid {1}: {2:N0} cycles, {3:P4} of a core, private {4:N1} MB, commit {5:N1} MB, GPU dedicated {6:N1} MB, shared {7:N1} MB, {8} threads, handles {9} kernel, {10} GDI, {11} USER" -f $p.Name, $p.Pid, $p.Cycles, $p.Core, $p.PrivateMB, $p.CommitMB, $p.GpuDedicatedMB, $p.GpuSharedMB, $p.ThreadCount, $p.KernelHandles, $p.GdiObjects, $p.UserObjects)
         foreach ($t in $p.Threads | Where-Object { $_.Cycles -gt 0 -or $_.Name -in 'main', 'VSyncProvider', 'relay', 'acks', 'flashrail-link-in', 'flashrail-link-out' }) {
             Write-Output ("    {0}: {1:N0} cycles ({2:P5}), {3} context switches" -f $t.Name, $t.Cycles, $t.Core, $t.Switches)
         }
@@ -404,7 +481,7 @@ $appExe = Join-Path $Bin 'flashrail-app.exe'
 foreach ($e in $supExe, $appExe) { if (-not (Test-Path $e)) { Fail "no $e" } }
 $supExe = (Resolve-Path $supExe).Path
 $appExe = (Resolve-Path $appExe).Path
-$data = Join-Path $root "target\tmp\$Instance-data"
+$data = if ($Data) { $Data } else { Join-Path $root "target\tmp\$Instance-data" }
 $appLog = Join-Path $data 'flashrail.log'
 $supLog = Join-Path $data 'supervisor.log'
 
@@ -418,7 +495,7 @@ $null = New-Item -ItemType Directory -Force $data
 # at rest is the pair at rest, not the person's own files changing under a watch.
 $watched = Join-Path $data 'watched'
 $null = New-Item -ItemType Directory -Force $watched
-$prefs = @{ files = @{ roots = @($watched) } } | ConvertTo-Json -Depth 4 -Compress
+$prefs = if ($IndexHome) { '{}' } else { @{ files = @{ roots = @($watched) } } | ConvertTo-Json -Depth 4 -Compress }
 Set-Content -Path (Join-Path $data 'preferences.json') -Value $prefs -NoNewline
 
 $result = [ordered]@{ bin = $Bin; coreGcyclesPerSecond = $rate / 1e9 }
@@ -486,12 +563,17 @@ try {
         $loops = @($reading.Processes | ForEach-Object { $_.Threads } | Where-Object Name -eq 'notify-rs windows loop')
         if (-not $loops.Count) { throw 'no notify-rs windows loop thread was read, so the watchers at rest went unchecked' }
         foreach ($t in $loops) {
+            if ($t.Switches -ne 0 -and $IndexHome) { Write-Output ("measure-native: a notify-rs windows loop switched {0} times: the home folder changed under its watch" -f $t.Switches); continue }
             if ($t.Switches -ne 0) { throw ("a notify-rs windows loop switched {0} times in {1:N1} s hidden: its wait has a timeout again, or a watched folder changed during the reading" -f $t.Switches, $reading.Seconds) }
         }
         Write-Output ("measure-native: at rest: {0} notify-rs windows loop threads, 0 context switches each" -f $loops.Count)
         foreach ($t in $reading.Processes | ForEach-Object { $_.Threads } | Where-Object { $_.Name -match 'nvwgf2um|igd|amdx' -and $_.Switches -gt 0 }) {
             Write-Output ("measure-native: at rest, the accepted floor: the graphics driver's {0}: {1:N0} cycles ({2:P5}), {3} context switches" -f $t.Name, $t.Cycles, $t.Core, $t.Switches)
         }
+    }
+    if ($Readout) {
+        $result.hiddenReadout = Get-Readout
+        Write-Readout $result.hiddenReadout 'hidden after the start'
     }
 
     if (-not $Hidden) {
@@ -520,10 +602,32 @@ try {
         Write-Output ("measure-native: summon, second launch started to the window visible over {0}: min {1:N1}, median {2:N1}, max {3:N1} ms" -f $result.summonExternalMs.n, $result.summonExternalMs.min, $result.summonExternalMs.median, $result.summonExternalMs.max)
         Write-Output ("measure-native: app private working set after summon 1: {0:N1} MB, after summon {1}: {2:N1} MB" -f $memory[0], $Summons, $memory[-1])
 
-        # Idle, shown: summoned, left alone past the caret's timeout, read once.
+        # Hidden again after the summons, once the app's own hidden trim has had time to run.
+        Start-Sleep -Seconds $HiddenSettleSeconds
+        $afterA = Measure-Idle $pair.Sup.Id $SampleSeconds $rate
+        Write-Idle $afterA "hidden after $Summons summons, first"
+        $afterB = Measure-Idle $pair.Sup.Id $SampleSeconds $rate
+        Write-Idle $afterB "hidden after $Summons summons, second"
+        $result.hiddenAfterSummons = @($afterA, $afterB)
+        if ($Readout) {
+            $result.hiddenAfterSummonsReadout = Get-Readout
+            Write-Readout $result.hiddenAfterSummonsReadout "hidden after $Summons summons"
+        }
+
+        # Idle, shown with the caret blinking: read at once, inside the caret's timeout (Windows
+        # stops a caret blinking 5 s after the last key by default).
         $peer = Start-Exe $supExe
         $null = Wait-Until $visible 10 'the launcher shows for the shown-idle reading'
         $null = $peer.WaitForExit(10000)
+        $blinking = Measure-Idle $pair.Sup.Id 4 $rate
+        Write-Idle $blinking 'shown, the caret blinking'
+        $result.shownBlinking = $blinking
+        if ($Readout) {
+            $result.shownReadout = Get-Readout
+            Write-Readout $result.shownReadout 'shown'
+        }
+
+        # Idle, shown: left alone past the caret's timeout, read once.
         Start-Sleep -Seconds 6
         $shown = Measure-Idle $pair.Sup.Id $SampleSeconds $rate
         $still = & $visible

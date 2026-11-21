@@ -9,13 +9,6 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use gpui_kit::base::input::{Input, InputEvent, InputState};
-use gpui_kit::{
-    div, img, point, prelude::*, px, AnyElement, BoxShadow, ClickEvent, Context, Entity,
-    EntityInputHandler, FocusHandle, Focusable, FontWeight, HighlightStyle, Hsla, KeystrokeEvent,
-    MouseButton, MouseDownEvent, ObjectFit, Role, ScrollEvent, SharedString, StyledText,
-    Subscription, Window,
-};
 use flashrail_core::launcher::chip;
 use flashrail_core::launcher::elsewhere;
 use flashrail_core::launcher::enter::Follow;
@@ -28,6 +21,13 @@ use flashrail_core::launcher::panel::{self, PanelKey};
 use flashrail_core::launcher::preview;
 use flashrail_core::launcher::rows::{moved, selection_after, Row};
 use flashrail_core::navigation::Move;
+use gpui_kit::base::input::{Input, InputEvent, InputState};
+use gpui_kit::{
+    div, img, point, prelude::*, px, AnyElement, BoxShadow, ClickEvent, Context, Entity,
+    EntityInputHandler, FocusHandle, Focusable, FontWeight, HighlightStyle, Hsla, KeystrokeEvent,
+    MouseButton, MouseDownEvent, ObjectFit, Role, ScrollEvent, SharedString, StyledText,
+    Subscription, Window,
+};
 
 use crate::shell::{Command, Sender};
 use crate::ui::brain::{Brain, KeyPrefs};
@@ -367,6 +367,8 @@ pub struct LauncherView {
     /// The pointer chose the selection, so it is not scrolled into view.
     pointer_selected: bool,
     icons: Icons,
+    /// What the icons and marks hold, for the memory registry, which reads it from any thread.
+    images_held: Arc<std::sync::atomic::AtomicUsize>,
     /// The status line's words: what the last thing done came to, or why it did not.
     status: String,
     /// Why the search for the query showing failed: drawn in place of the list, which holds
@@ -710,6 +712,7 @@ impl LauncherView {
             viewport: 0.0,
             pointer_selected: false,
             icons: Icons::default(),
+            images_held: Arc::default(),
             status: String::new(),
             search_failed: None,
             not_drawn: None,
@@ -912,7 +915,11 @@ impl LauncherView {
     }
 
     /// Where an update stands changed.
-    pub fn set_update(&mut self, progress: &flashrail_core::update::Progress, cx: &mut Context<Self>) {
+    pub fn set_update(
+        &mut self,
+        progress: &flashrail_core::update::Progress,
+        cx: &mut Context<Self>,
+    ) {
         self.update = footer::update_pill(progress);
         cx.notify();
     }
@@ -1318,7 +1325,11 @@ impl LauncherView {
     /// A summon that asked for more than the launcher: what it opens is named in place of the
     /// list when the native launcher does not draw it yet, and a command run by its id that is
     /// launched says on the status line what it did, or why it could not.
-    pub fn summoned_for(&mut self, request: &flashrail_core::presenter::Summon, cx: &mut Context<Self>) {
+    pub fn summoned_for(
+        &mut self,
+        request: &flashrail_core::presenter::Summon,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(headline) = flashrail_core::launcher::enter::summoned(request) {
             self.refused(headline, cx);
             return;
@@ -1519,6 +1530,41 @@ impl LauncherView {
             image.remove_asset(cx);
         }
         cx.notify();
+    }
+
+    /// What the icons and marks hold, as the memory registry reads it.
+    pub fn images_held(&self) -> Arc<std::sync::atomic::AtomicUsize> {
+        self.images_held.clone()
+    }
+
+    fn count_images(&self) {
+        self.images_held.store(
+            self.icons.file_bytes() + self.icons.mark_bytes(),
+            std::sync::atomic::Ordering::Relaxed,
+        );
+    }
+
+    /// A memory trim reached the launcher. While it is hidden or in the tray everything stays:
+    /// the next summon's first frame draws these rows and marks at once, and an icon let go
+    /// would come back as a lettered tile and then jump. Under memory pressure, a hidden
+    /// launcher lets every file icon and mark go, from GPUI's image cache and atlas too; each is
+    /// asked for or drawn again as it is next needed.
+    pub fn trim(
+        &mut self,
+        level: flashrail_core::resources::Trim,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if level < flashrail_core::resources::Trim::Pressure || self.up {
+            return;
+        }
+        for image in self.icons.forget_all() {
+            if let Some(render) = image.clone().get_render_image(window, cx) {
+                cx.drop_image(render, Some(window));
+            }
+            image.remove_asset(cx);
+        }
+        self.count_images();
     }
 
     /// The file preview strip follows the selection: a file row selected in the list is looked
@@ -2114,8 +2160,10 @@ impl LauncherView {
                                     view.status = said;
                                     cx.notify();
                                 }
-                                None => view
-                                    .refused(flashrail_core::launcher::enter::not_drawn("AI Chat"), cx),
+                                None => view.refused(
+                                    flashrail_core::launcher::enter::not_drawn("AI Chat"),
+                                    cx,
+                                ),
                             },
                         });
                     })
@@ -2342,8 +2390,8 @@ impl LauncherView {
         if footer::open_word(Some(row)).is_none() {
             return;
         }
-        let applies =
-            flashrail_core::launcher::rows::enter(row) == flashrail_core::launcher::rows::Enter::ApplyUpdates;
+        let applies = flashrail_core::launcher::rows::enter(row)
+            == flashrail_core::launcher::rows::Enter::ApplyUpdates;
         if applies {
             match self.updating.pressed() {
                 Press::Nothing => return,
@@ -2355,7 +2403,9 @@ impl LauncherView {
                 Press::Apply => cx.notify(),
             }
         }
-        if flashrail_core::launcher::rows::enter(row) == flashrail_core::launcher::rows::Enter::Launch {
+        if flashrail_core::launcher::rows::enter(row)
+            == flashrail_core::launcher::rows::Enter::Launch
+        {
             self.status = footer::opening(&row.title);
             cx.notify();
         }
@@ -3768,7 +3818,11 @@ impl LauncherView {
 
 impl Render for LauncherView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        guard("the launcher's render", || self.draw(window, cx))
+        guard("the launcher's render", || {
+            let drawn = self.draw(window, cx);
+            self.count_images();
+            drawn
+        })
     }
 }
 
@@ -3903,7 +3957,9 @@ impl LauncherView {
                 )
             });
         // The mark over an empty list, in the text's ink and drawn faint.
-        let empty_mark = self.icons.mark(MARK_32, EMPTY_MARK as u32, fill_of(colours.text));
+        let empty_mark = self
+            .icons
+            .mark(MARK_32, EMPTY_MARK as u32, fill_of(colours.text));
         let chin = self.chin(cx);
         // A popover that opened or closed since the last frame starts its transition here,
         // and asks for frames until it is done.
@@ -4872,7 +4928,9 @@ impl LauncherView {
                 .debug_selector(|| "flashrail-menu-surface".to_string())
                 // A press on the menu's own padding is not a press beside it.
                 .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                    guard("a press on the Flashrail menu's edge", || cx.stop_propagation())
+                    guard("a press on the Flashrail menu's edge", || {
+                        cx.stop_propagation()
+                    })
                 })
                 .children(entries)
                 .children(self.popover_light(across, menu_height())),

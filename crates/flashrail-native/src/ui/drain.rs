@@ -17,9 +17,9 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui_kit::{AnyWindowHandle, App, AsyncApp, Entity, Task, Window};
 use flashrail_core::launcher::place;
 use flashrail_core::presenter::{Dismiss, LauncherSize, Look, Summon};
+use gpui_kit::{AnyWindowHandle, App, AsyncApp, Entity, Task, Window};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, IsWindow, ShowWindow, SW_HIDE, SW_SHOW,
@@ -290,6 +290,11 @@ fn apply(driver: &mut Driver, presenter: &mut Presenter, command: Command, cx: &
             None => flashrail_core::say!("the tray menu has no window to open from"),
         },
         Command::Job(job) => job(),
+        Command::Trim(level) => {
+            with_view(presenter, cx, |view, window, cx| {
+                view.trim(level, window, cx)
+            });
+        }
         Command::Dialog(request, answer) => {
             crate::ui::dialog::ask(presenter.core, presenter.hwnd, request, answer)
         }

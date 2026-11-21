@@ -102,6 +102,50 @@ impl Icons {
         forgotten
     }
 
+    /// What the kept file icons hold: each PNG's bytes, and the decoded copy GPUI keeps of it
+    /// (width x height x 4, from the PNG's header).
+    pub fn file_bytes(&self) -> usize {
+        self.files
+            .values()
+            .flatten()
+            .map(|image| image.bytes().len() + decoded_png(image.bytes()))
+            .sum()
+    }
+
+    /// What the marks hold: each drawing's SVG text, and GPUI's decoded copy at its size.
+    pub fn mark_bytes(&self) -> usize {
+        let svg = |image: &Arc<Image>, size: u32| image.bytes().len() + (size * size * 4) as usize;
+        self.marks
+            .iter()
+            .map(|((_, size, _, _), image)| svg(image, *size))
+            .chain(
+                self.ai_marks
+                    .iter()
+                    .map(|((_, size, _), image)| svg(image, *size)),
+            )
+            .sum()
+    }
+
+    /// Lets every file icon and mark go, handing back the images GPUI still holds for them.
+    /// The containers are replaced, not cleared, so their room goes too.
+    pub fn forget_all(&mut self) -> Vec<Arc<Image>> {
+        let files = std::mem::take(&mut self.files);
+        self.order = VecDeque::new();
+        let marks = std::mem::take(&mut self.marks);
+        let ai_marks = std::mem::take(&mut self.ai_marks);
+        files
+            .into_values()
+            .flatten()
+            .chain(marks.into_values())
+            .chain(ai_marks.into_values())
+            .collect()
+    }
+
+    /// How many marks are kept now.
+    pub fn marks_kept(&self) -> usize {
+        self.marks.len() + self.ai_marks.len()
+    }
+
     /// How many file icons are kept now.
     pub fn len(&self) -> usize {
         self.files.len()
@@ -180,6 +224,16 @@ impl Icons {
             })
             .clone()
     }
+}
+
+/// The bytes a PNG decodes to, from its header's width and height: zero for anything else.
+pub fn decoded_png(png: &[u8]) -> usize {
+    if png.len() < 24 || &png[1..4] != b"PNG" || &png[12..16] != b"IHDR" {
+        return 0;
+    }
+    let width = u32::from_be_bytes([png[16], png[17], png[18], png[19]]) as usize;
+    let height = u32::from_be_bytes([png[20], png[21], png[22], png[23]]) as usize;
+    width * height * 4
 }
 
 #[cfg(test)]

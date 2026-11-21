@@ -1,0 +1,913 @@
+//! What Flashrail holds in memory, who holds it, and how each holder lets go.
+//!
+//! Every cache and pool implements [`Resource`] and is registered with the brain's one
+//! [`Registry`], which a trim walks and the readout lists. The readout also reads the process
+//! itself, because most of a native app's memory is not in any cache: [`resident`] splits the
+//! private working set by what holds each page (the heaps, thread stacks, each module's own
+//! pages, mapped files, everything else privately allocated), and [`Counting`], the app's
+//! allocator, says how much of the heap Rust holds live.
+//!
+//! `flashrail.exe --memory` asks a running Flashrail to write the readout to its log; the lines
+//! start `memory:`, and the last says `memory: end`.
+
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+/// How hard a trim asks an owner to let go, lightest first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Trim {
+    /// The launcher has been hidden a while: what only a shown window draws may go.
+    Hidden,
+    /// Flashrail has been in the tray a long while: what is quick to make again may go.
+    Background,
+    /// Windows says memory is low: everything that can be made again goes.
+    Pressure,
+    /// Memory is nearly gone: everything an owner can give up goes, whatever it costs later.
+    Critical,
+}
+
+impl Trim {
+    pub fn name(self) -> &'static str {
+        match self {
+            Trim::Hidden => "hidden",
+            Trim::Background => "background",
+            Trim::Pressure => "pressure",
+            Trim::Critical => "critical",
+        }
+    }
+}
+
+/// What a trim did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Trimmed {
+    /// Let go of this many bytes (zero when there was nothing to let go at that level).
+    Freed(usize),
+    /// The owner was busy (its lock held by work in flight); the registry asks again.
+    Busy,
+}
+
+/// A cache or pool the registry can read and trim.
+///
+/// `bytes` must not wait: it is read by the readout and by tests on any thread, so an owner
+/// whose lock is held answers what it last knew, or zero. `trim` must not wait either: a held
+/// lock is [`Trimmed::Busy`], and the registry asks again at its next retry.
+pub trait Resource: Send + Sync {
+    fn name(&self) -> &'static str;
+    fn bytes(&self) -> usize;
+    fn trim(&self, level: Trim) -> Trimmed;
+}
+
+struct Held {
+    resource: Arc<dyn Resource>,
+    /// The highest trim this owner was busy for, asked again by [`Registry::retry`].
+    pending: Option<Trim>,
+}
+
+/// Every owner, in the order registered.
+#[derive(Default)]
+pub struct Registry {
+    held: Mutex<Vec<Held>>,
+}
+
+impl Registry {
+    /// Registers an owner, in place of one registered before under the same name (a window
+    /// made again registers its owners again).
+    pub fn register(&self, resource: Arc<dyn Resource>) {
+        let mut held = self.lock();
+        held.retain(|h| h.resource.name() != resource.name());
+        held.push(Held {
+            resource,
+            pending: None,
+        });
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<Held>> {
+        self.held.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Trims every owner at `level`. Gives what each freed; an owner that was busy is remembered
+    /// at the highest level it missed and left out.
+    pub fn trim(&self, level: Trim) -> Vec<(&'static str, usize)> {
+        let mut freed = Vec::new();
+        for held in self.lock().iter_mut() {
+            match held.resource.trim(level) {
+                Trimmed::Freed(bytes) => {
+                    if held.pending.is_some_and(|missed| missed <= level) {
+                        held.pending = None;
+                    }
+                    freed.push((held.resource.name(), bytes));
+                }
+                Trimmed::Busy => held.pending = held.pending.max(Some(level)),
+            }
+        }
+        freed
+    }
+
+    /// Asks every owner that was busy again, at the level it missed.
+    pub fn retry(&self) -> Vec<(&'static str, usize)> {
+        let mut freed = Vec::new();
+        for held in self.lock().iter_mut() {
+            let Some(level) = held.pending else { continue };
+            if let Trimmed::Freed(bytes) = held.resource.trim(level) {
+                held.pending = None;
+                freed.push((held.resource.name(), bytes));
+            }
+        }
+        freed
+    }
+
+    /// How many owners still wait for a trim they were busy for.
+    pub fn pending(&self) -> usize {
+        self.lock()
+            .iter()
+            .filter(|held| held.pending.is_some())
+            .count()
+    }
+
+    /// Every owner and what it holds, the largest first.
+    pub fn owners(&self) -> Vec<(&'static str, usize)> {
+        let mut owners: Vec<_> = self
+            .lock()
+            .iter()
+            .map(|held| (held.resource.name(), held.resource.bytes()))
+            .collect();
+        owners.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+        owners
+    }
+
+    /// What every owner holds together.
+    pub fn total(&self) -> usize {
+        self.lock().iter().map(|held| held.resource.bytes()).sum()
+    }
+
+    /// One line naming the largest owners, for the log.
+    pub fn line(&self, top: usize) -> String {
+        let owners = self.owners();
+        let named: Vec<String> = owners
+            .iter()
+            .take(top)
+            .map(|(name, bytes)| format!("{name} {}", mb(*bytes)))
+            .collect();
+        format!(
+            "owners {} in {} ({})",
+            mb(owners.iter().map(|o| o.1).sum()),
+            owners.len(),
+            named.join(", ")
+        )
+    }
+}
+
+/// The file index: what every file search answers from, at the first key typed.
+struct FileIndex(&'static crate::core::Core);
+
+impl Resource for FileIndex {
+    fn name(&self) -> &'static str {
+        "file index"
+    }
+    fn bytes(&self) -> usize {
+        self.0.catalog.inner.load().bytes()
+    }
+    /// Kept at every level: a search reads it on the first key, and making it again is a walk
+    /// of every root or a read of the whole saved index.
+    fn trim(&self, _level: Trim) -> Trimmed {
+        Trimmed::Freed(0)
+    }
+}
+
+/// The icons extracted for rows, also kept in the data folder.
+struct RowIcons(&'static crate::core::Core);
+
+impl Resource for RowIcons {
+    fn name(&self) -> &'static str {
+        "row icons"
+    }
+    fn bytes(&self) -> usize {
+        self.0.icons.bytes()
+    }
+    /// Kept while hidden or in the tray, since the next summon's rows ask for them at once;
+    /// let go under pressure, after writing them to the file the next run reads.
+    fn trim(&self, level: Trim) -> Trimmed {
+        if level < Trim::Pressure {
+            return Trimmed::Freed(0);
+        }
+        self.0.icons.forget().map_or(Trimmed::Busy, Trimmed::Freed)
+    }
+}
+
+/// Registers the brain's own owners with its registry.
+pub(crate) fn register_core(core: &'static crate::core::Core) {
+    core.resources.register(Arc::new(FileIndex(core)));
+    core.resources.register(Arc::new(RowIcons(core)));
+}
+
+// ---- the triggers --------------------------------------------------------------------------------
+
+/// How long the launcher stays hidden before what only a shown window draws is let go.
+pub const HIDDEN_AFTER: std::time::Duration = std::time::Duration::from_secs(30);
+/// How long the launcher stays hidden before Flashrail counts as living in the tray.
+pub const BACKGROUND_AFTER: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+/// How soon an owner that was busy at a trim is asked again.
+pub const RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The trims a hide schedules, each at its time after the hide: one deadline each, and nothing
+/// after the last.
+pub fn rest_schedule() -> [(std::time::Duration, Trim); 2] {
+    [
+        (HIDDEN_AFTER, Trim::Hidden),
+        (BACKGROUND_AFTER, Trim::Background),
+    ]
+}
+
+/// The next trim of a rest begun `since_hidden` ago, and how long until it: `None` once the last
+/// has run, so a launcher left hidden has nothing scheduled.
+pub fn next_rest_trim(since_hidden: std::time::Duration) -> Option<(std::time::Duration, Trim)> {
+    rest_schedule()
+        .into_iter()
+        .find(|(at, _)| *at > since_hidden)
+        .map(|(at, level)| (at - since_hidden, level))
+}
+
+/// The rest in progress: the task waiting for the next deadline, ended by a summon.
+#[derive(Default)]
+pub struct Rest {
+    waiting: Mutex<Option<tokio::task::AbortHandle>>,
+}
+
+impl Rest {
+    fn replace(&self, next: Option<tokio::task::AbortHandle>) {
+        let mut waiting = self.waiting.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(old) = std::mem::replace(&mut *waiting, next) {
+            old.abort();
+        }
+    }
+
+    /// Whether a deadline is waiting.
+    pub fn waiting(&self) -> bool {
+        self.waiting
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .is_some_and(|task| !task.is_finished())
+    }
+}
+
+/// The launcher was hidden: the rest's trims are scheduled, each a deadline that wakes once.
+pub fn hidden(core: &'static crate::core::Core) {
+    let task = core.threads.handle().spawn(async move {
+        let began = tokio::time::Instant::now();
+        while let Some((wait, level)) = next_rest_trim(began.elapsed()) {
+            tokio::time::sleep(wait).await;
+            // A view of Flashrail's drawn in another window is still being looked at.
+            if !core.shell.anything_visible() {
+                trim(core, level);
+            }
+        }
+    });
+    core.rest.replace(Some(task.abort_handle()));
+}
+
+/// The launcher is coming up: the rest ends, and nothing it scheduled runs.
+pub fn shown(core: &'static crate::core::Core) {
+    core.rest.replace(None);
+}
+
+/// Trims every owner at `level`, asks a busy one again shortly, and logs what went.
+pub fn trim(core: &'static crate::core::Core, level: Trim) {
+    let before = process().private_working_set;
+    let mut freed = core.resources.retry();
+    freed.extend(core.resources.trim(level));
+    let total: usize = freed.iter().map(|f| f.1).sum();
+    let named: Vec<String> = freed
+        .iter()
+        .filter(|f| f.1 > 0)
+        .map(|(name, bytes)| format!("{name} {}", mb(*bytes)))
+        .collect();
+    crate::say!(
+        "memory: trimmed {}: {} let go ({}); private working set {} before; {}",
+        level.name(),
+        mb(total),
+        if named.is_empty() {
+            "nothing".to_string()
+        } else {
+            named.join(", ")
+        },
+        mb(before),
+        core.resources.line(5)
+    );
+    if core.resources.pending() > 0 {
+        core.threads.handle().spawn(async move {
+            tokio::time::sleep(RETRY_AFTER).await;
+            let again = core.resources.retry();
+            if !again.is_empty() {
+                crate::say!("memory: a busy owner let go at the retry: {again:?}");
+            }
+        });
+    }
+}
+
+/// Watches Windows' memory notifications on a thread of its own: Low trims at Pressure (at
+/// Critical when nearly all memory is in use), then the watch waits for High before it listens
+/// for Low again. Both handles are level-triggered, so waiting on Low while it is still
+/// signalled would spin.
+pub fn watch_pressure(core: &'static crate::core::Core) -> std::io::Result<()> {
+    use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
+    use windows::Win32::System::Memory::{
+        CreateMemoryResourceNotification, HighMemoryResourceNotification,
+        LowMemoryResourceNotification,
+    };
+    use windows::Win32::System::Threading::{
+        CreateEventW, SetEvent, WaitForMultipleObjects, INFINITE,
+    };
+
+    struct Owned(HANDLE);
+    // SAFETY: a kernel handle may be waited on and closed from any thread.
+    unsafe impl Send for Owned {}
+    impl Drop for Owned {
+        fn drop(&mut self) {
+            // SAFETY: a handle this owns, closed once.
+            let _ = unsafe { CloseHandle(self.0) };
+        }
+    }
+    // SAFETY: plain creations; each handle is owned by an `Owned` from here.
+    // SAFETY: a kernel handle may be signalled from any thread.
+    unsafe impl Sync for Owned {}
+    // SAFETY: plain creations; each handle is owned by an `Owned` from here.
+    let (low, high, wake) = unsafe {
+        (
+            Owned(CreateMemoryResourceNotification(
+                LowMemoryResourceNotification,
+            )?),
+            Owned(CreateMemoryResourceNotification(
+                HighMemoryResourceNotification,
+            )?),
+            Arc::new(Owned(CreateEventW(None, true, false, None)?)),
+        )
+    };
+    fn watch(
+        low: Owned,
+        high: Owned,
+        wake: Arc<Owned>,
+        stop: crate::threads::Stop,
+        core: &'static crate::core::Core,
+    ) {
+        let raised = wake.clone();
+        stop.on_raise(move || {
+            // SAFETY: the event is kept alive by this closure's own reference.
+            let _ = unsafe { SetEvent(raised.0) };
+        });
+        let mut low_now = false;
+        while !stop.requested() {
+            let watched = if low_now { high.0 } else { low.0 };
+            // SAFETY: two live handles this thread holds.
+            let woke = unsafe { WaitForMultipleObjects(&[watched, wake.0], false, INFINITE) };
+            if woke != WAIT_OBJECT_0 || stop.requested() {
+                break;
+            }
+            low_now = !low_now;
+            if low_now {
+                trim(core, pressure_level());
+            }
+        }
+    }
+    core.threads.spawn(
+        "flashrail-memory-pressure",
+        crate::threads::Writes::No,
+        move |stop| watch(low, high, wake, stop, core),
+    )
+}
+
+/// Pressure, or Critical when nine tenths of physical memory or more is in use.
+fn pressure_level() -> Trim {
+    use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut status = MEMORYSTATUSEX {
+        dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: an owned, sized out-parameter.
+    let read = unsafe { GlobalMemoryStatusEx(&mut status) }.is_ok();
+    if read && status.dwMemoryLoad >= 90 {
+        Trim::Critical
+    } else {
+        Trim::Pressure
+    }
+}
+
+/// Bytes as megabytes with one decimal, the unit every readout line uses.
+pub fn mb(bytes: usize) -> String {
+    format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+}
+
+// ---- the allocator ------------------------------------------------------------------------------
+
+static LIVE: AtomicUsize = AtomicUsize::new(0);
+static BLOCKS: AtomicUsize = AtomicUsize::new(0);
+static MADE: AtomicUsize = AtomicUsize::new(0);
+static PEAK: AtomicUsize = AtomicUsize::new(0);
+
+/// The system allocator, counting what is live. The app and the memory tests install it with
+/// `#[global_allocator]`; it costs two relaxed atomic adds per allocation.
+pub struct Counting;
+
+// SAFETY: every call is passed to `System` unchanged; the counters only observe it.
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: the caller's contract, passed on.
+        let p = unsafe { System.alloc(layout) };
+        if !p.is_null() {
+            grew(layout.size());
+            BLOCKS.fetch_add(1, Ordering::Relaxed);
+        }
+        p
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: the caller's contract, passed on.
+        let p = unsafe { System.alloc_zeroed(layout) };
+        if !p.is_null() {
+            grew(layout.size());
+            BLOCKS.fetch_add(1, Ordering::Relaxed);
+        }
+        p
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // SAFETY: the caller's contract, passed on.
+        unsafe { System.dealloc(ptr, layout) };
+        LIVE.fetch_sub(layout.size(), Ordering::Relaxed);
+        BLOCKS.fetch_sub(1, Ordering::Relaxed);
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        // SAFETY: the caller's contract, passed on.
+        let p = unsafe { System.realloc(ptr, layout, new_size) };
+        if !p.is_null() {
+            grew(new_size);
+            LIVE.fetch_sub(layout.size(), Ordering::Relaxed);
+        }
+        p
+    }
+}
+
+/// An allocation of `size` bytes was made: counted, and the peak moved past it if it passes.
+fn grew(size: usize) {
+    let now = LIVE.fetch_add(size, Ordering::Relaxed) + size;
+    MADE.fetch_add(1, Ordering::Relaxed);
+    if now > PEAK.load(Ordering::Relaxed) {
+        PEAK.fetch_max(now, Ordering::Relaxed);
+    }
+}
+
+/// The most Rust has held live at once since the last [`reset_peak`].
+pub fn peak() -> usize {
+    PEAK.load(Ordering::Relaxed)
+}
+
+/// Starts the peak again from what is live now, for a test measuring one step's peak.
+pub fn reset_peak() {
+    PEAK.store(LIVE.load(Ordering::Relaxed), Ordering::Relaxed);
+}
+
+/// What Rust holds on the heap now, by [`Counting`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Live {
+    pub bytes: usize,
+    pub blocks: usize,
+    /// Allocations made since the start, reallocations included: what a test counts to say
+    /// nothing was allocated.
+    pub made: usize,
+}
+
+/// What Rust holds live, or `None` where [`Counting`] is not the allocator: a counter that
+/// reads zero would pass every budget, so a process that never counted says so.
+pub fn live() -> Option<Live> {
+    let made = MADE.load(Ordering::Relaxed);
+    (made > 0).then(|| Live {
+        bytes: LIVE.load(Ordering::Relaxed),
+        blocks: BLOCKS.load(Ordering::Relaxed),
+        made,
+    })
+}
+
+// ---- the process ---------------------------------------------------------------------------------
+
+/// The process's own figures, as Task Manager reads them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Process {
+    /// Task Manager's "Memory": the pages only this process uses, in RAM now.
+    pub private_working_set: usize,
+    /// Committed private memory, resident or not: the leak signal.
+    pub commit: usize,
+    pub working_set: usize,
+    pub kernel_handles: u32,
+    pub gdi_objects: u32,
+    pub user_objects: u32,
+}
+
+pub fn process() -> Process {
+    use windows::Win32::System::ProcessStatus::{
+        GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX2,
+    };
+    use windows::Win32::System::Threading::{
+        GetCurrentProcess, GetGuiResources, GetProcessHandleCount, GR_GDIOBJECTS, GR_USEROBJECTS,
+    };
+    let mut counters = PROCESS_MEMORY_COUNTERS_EX2 {
+        cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32,
+        ..Default::default()
+    };
+    let mut handles = 0u32;
+    // SAFETY: the pseudo-handle needs no closing; both out-parameters are owned and sized.
+    unsafe {
+        let me = GetCurrentProcess();
+        let _ = GetProcessMemoryInfo(
+            me,
+            &mut counters as *mut PROCESS_MEMORY_COUNTERS_EX2 as *mut PROCESS_MEMORY_COUNTERS,
+            counters.cb,
+        );
+        let _ = GetProcessHandleCount(me, &mut handles);
+        Process {
+            private_working_set: counters.PrivateWorkingSetSize,
+            commit: counters.PrivateUsage,
+            working_set: counters.WorkingSetSize,
+            kernel_handles: handles,
+            gdi_objects: GetGuiResources(me, GR_GDIOBJECTS),
+            user_objects: GetGuiResources(me, GR_USEROBJECTS),
+        }
+    }
+}
+
+/// The private working set, split by what holds each page.
+#[derive(Clone, Debug, Default)]
+pub struct Resident {
+    /// Pages of the heaps' own regions and of their large blocks.
+    pub heap: usize,
+    /// Pages of thread stacks (an allocation with a guard page in it), and how many stacks.
+    pub stacks: usize,
+    pub stack_count: usize,
+    /// Each module's private pages (data it wrote, relocations), the largest first.
+    pub images: Vec<(String, usize)>,
+    pub mapped: usize,
+    /// Every other private allocation: graphics drivers, DirectWrite, and anything that asks
+    /// Windows for memory directly. The largest few by address.
+    pub other: usize,
+    pub others: Vec<(usize, usize)>,
+    /// Each heap: committed bytes and the bytes its busy blocks hold.
+    pub heaps: Vec<(usize, usize)>,
+    /// Every private page, by `QueryWorkingSet`: equal to the sum above.
+    pub total: usize,
+}
+
+const PAGE: usize = 4096;
+
+/// Walks the working set and the address space. Takes every heap's lock in turn while it reads
+/// that heap, so it runs off the UI thread, and only when asked.
+pub fn resident() -> Resident {
+    use std::collections::{BTreeMap, HashSet};
+    use windows::Win32::System::Memory::{
+        GetProcessHeaps, HeapLock, HeapUnlock, HeapWalk, VirtualQuery, MEMORY_BASIC_INFORMATION,
+        MEM_COMMIT, MEM_IMAGE, MEM_MAPPED, MEM_PRIVATE, PAGE_GUARD, PROCESS_HEAP_ENTRY,
+    };
+    use windows::Win32::System::ProcessStatus::QueryWorkingSet;
+    use windows::Win32::System::Threading::GetCurrentProcess;
+
+    const HEAP_REGION: u16 = 0x1;
+    const HEAP_BUSY: u16 = 0x4;
+    let query = |at: usize| -> Option<MEMORY_BASIC_INFORMATION> {
+        let mut info = MEMORY_BASIC_INFORMATION::default();
+        // SAFETY: an owned out-parameter of the size given.
+        let n = unsafe {
+            VirtualQuery(
+                Some(at as *const _),
+                &mut info,
+                std::mem::size_of::<MEMORY_BASIC_INFORMATION>(),
+            )
+        };
+        (n != 0).then_some(info)
+    };
+
+    // The private pages, sorted: `QueryWorkingSet` lists every page, its low bits flags (bit 8
+    // shared) and the rest its address.
+    let mut words: Vec<usize> = vec![0; 1 << 16];
+    loop {
+        // SAFETY: the buffer is owned and its size in bytes is passed with it.
+        let ok = unsafe {
+            QueryWorkingSet(
+                GetCurrentProcess(),
+                words.as_mut_ptr() as *mut _,
+                (words.len() * std::mem::size_of::<usize>()) as u32,
+            )
+        };
+        let count = words[0];
+        if ok.is_ok() && count < words.len() {
+            words.truncate(count + 1);
+            break;
+        }
+        words = vec![0; (count.max(words.len()) + 4096) * 2];
+    }
+    let mut pages: Vec<usize> = words[1..]
+        .iter()
+        .filter(|w| (*w >> 8) & 1 == 0)
+        .map(|w| w & !(PAGE - 1))
+        .collect();
+    pages.sort_unstable();
+    let resident_in = |from: usize, to: usize| -> usize {
+        let a = pages.partition_point(|p| *p < from);
+        let b = pages.partition_point(|p| *p < to);
+        (b - a) * PAGE
+    };
+
+    // Each heap's allocations: its regions, and the separate allocation a large block gets.
+    let mut heap_bases: HashSet<usize> = HashSet::new();
+    let mut heaps = Vec::new();
+    let mut handles = vec![windows::Win32::Foundation::HANDLE::default(); 64];
+    // SAFETY: the slice is owned; the count says how many it filled.
+    let n = unsafe { GetProcessHeaps(&mut handles) } as usize;
+    handles.truncate(n.min(64));
+    // Nothing is allocated while a heap's lock is held: another thread holding the process
+    // heap's lock while it waits on that heap would never be answered. So the list of region
+    // starts has its room made first, and a walk that fills it stops listing.
+    let mut big: Vec<usize> = Vec::with_capacity(1 << 16);
+    for heap in handles {
+        let (mut committed, mut busy) = (0usize, 0usize);
+        // SAFETY: a heap this process owns; the walk's entry is owned and zeroed to start, and
+        // the lock is released on every path below.
+        unsafe {
+            if HeapLock(heap).is_err() {
+                continue;
+            }
+            let mut entry = PROCESS_HEAP_ENTRY::default();
+            while HeapWalk(heap, &mut entry).is_ok() {
+                let room = big.len() < big.capacity();
+                if entry.wFlags & HEAP_REGION != 0 {
+                    committed += entry.Anonymous.Region.dwCommittedSize as usize;
+                    if room {
+                        big.push(entry.lpData as usize);
+                    }
+                } else if entry.wFlags & HEAP_BUSY != 0 {
+                    busy += entry.cbData as usize;
+                    if entry.cbData as usize >= 64 * 1024 {
+                        committed += entry.cbData as usize;
+                        if room {
+                            big.push(entry.lpData as usize);
+                        }
+                    }
+                }
+            }
+            let _ = HeapUnlock(heap);
+        }
+        heaps.push((committed, busy));
+    }
+    for at in big {
+        if let Some(info) = query(at) {
+            heap_bases.insert(info.AllocationBase as usize);
+        }
+    }
+
+    // Every committed region, by the allocation it belongs to.
+    struct Allocation {
+        kind: u32,
+        guard: bool,
+        resident: usize,
+    }
+    let mut allocations: BTreeMap<usize, Allocation> = BTreeMap::new();
+    let mut at = 0usize;
+    while let Some(info) = query(at) {
+        let base = info.BaseAddress as usize;
+        let end = base + info.RegionSize;
+        if info.State == MEM_COMMIT {
+            let entry = allocations
+                .entry(info.AllocationBase as usize)
+                .or_insert(Allocation {
+                    kind: info.Type.0,
+                    guard: false,
+                    resident: 0,
+                });
+            entry.guard |= info.Protect.0 & PAGE_GUARD.0 != 0;
+            entry.resident += resident_in(base, end);
+        }
+        if end <= at {
+            break;
+        }
+        at = end;
+    }
+
+    let mut out = Resident {
+        heaps,
+        total: pages.len() * PAGE,
+        ..Default::default()
+    };
+    let mut images: BTreeMap<String, usize> = BTreeMap::new();
+    for (base, allocation) in allocations {
+        if allocation.resident == 0 {
+            continue;
+        }
+        if allocation.kind == MEM_IMAGE.0 {
+            *images.entry(module_name(base)).or_default() += allocation.resident;
+        } else if allocation.kind == MEM_MAPPED.0 {
+            out.mapped += allocation.resident;
+        } else if allocation.kind == MEM_PRIVATE.0 && heap_bases.contains(&base) {
+            out.heap += allocation.resident;
+        } else if allocation.kind == MEM_PRIVATE.0 && allocation.guard {
+            out.stacks += allocation.resident;
+            out.stack_count += 1;
+        } else {
+            out.other += allocation.resident;
+            out.others.push((base, allocation.resident));
+        }
+    }
+    out.images = images.into_iter().collect();
+    out.images.sort_by(|a, b| b.1.cmp(&a.1));
+    out.others.sort_by(|a, b| b.1.cmp(&a.1));
+    out
+}
+
+/// The file name of the module loaded at `base`.
+fn module_name(base: usize) -> String {
+    use windows::Win32::Foundation::HMODULE;
+    use windows::Win32::System::LibraryLoader::GetModuleFileNameW;
+    let mut name = [0u16; 260];
+    // SAFETY: `base` is the allocation base of an image region, which is its module handle.
+    let n = unsafe { GetModuleFileNameW(Some(HMODULE(base as *mut _)), &mut name) } as usize;
+    let path = String::from_utf16_lossy(&name[..n]);
+    match path.rsplit(['\\', '/']).next() {
+        Some(file) if !file.is_empty() => file.to_string(),
+        _ => format!("image at {base:#x}"),
+    }
+}
+
+/// The readout's lines: the process, what Rust holds, the private pages by holder, and every
+/// registered owner. The last line is `end`.
+pub fn readout(registry: &Registry) -> Vec<String> {
+    let p = process();
+    let r = resident();
+    let mut lines = vec![format!(
+        "private working set {}, commit {}, working set {}; handles {} kernel, {} GDI, {} USER",
+        mb(p.private_working_set),
+        mb(p.commit),
+        mb(p.working_set),
+        p.kernel_handles,
+        p.gdi_objects,
+        p.user_objects
+    )];
+    lines.push(match live() {
+        Some(live) => format!(
+            "rust heap {} live in {} blocks ({} made since the start)",
+            mb(live.bytes),
+            live.blocks,
+            live.made
+        ),
+        None => "rust heap not counted (the counting allocator is not installed)".to_string(),
+    });
+    let heaps: Vec<String> = r
+        .heaps
+        .iter()
+        .map(|(committed, busy)| format!("{} committed, {} busy", mb(*committed), mb(*busy)))
+        .collect();
+    lines.push(format!("heaps {}: {}", r.heaps.len(), heaps.join("; ")));
+    lines.push(format!(
+        "private pages {}: heap {}, stacks {} ({}), modules {}, mapped {}, other {}",
+        mb(r.total),
+        mb(r.heap),
+        mb(r.stacks),
+        r.stack_count,
+        mb(r.images.iter().map(|i| i.1).sum()),
+        mb(r.mapped),
+        mb(r.other)
+    ));
+    let modules: Vec<String> = r
+        .images
+        .iter()
+        .take(12)
+        .map(|(name, bytes)| format!("{name} {}", mb(*bytes)))
+        .collect();
+    lines.push(format!("modules' own pages: {}", modules.join(", ")));
+    let others: Vec<String> = r
+        .others
+        .iter()
+        .take(12)
+        .map(|(base, bytes)| format!("{base:#x} {}", mb(*bytes)))
+        .collect();
+    lines.push(format!(
+        "other private allocations, largest: {}",
+        others.join(", ")
+    ));
+    for (name, bytes) in registry.owners() {
+        lines.push(format!("owner {name} {}", mb(bytes)));
+    }
+    lines.push("end".to_string());
+    lines
+}
+
+/// Writes the readout to the log, each line starting `memory:`.
+pub fn say_readout(registry: &Registry) {
+    for line in readout(registry) {
+        crate::say!("memory: {line}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+
+    struct Owner {
+        name: &'static str,
+        bytes: AtomicUsize,
+        busy: AtomicBool,
+        asked: Mutex<Vec<Trim>>,
+    }
+
+    impl Owner {
+        fn new(name: &'static str, bytes: usize) -> Arc<Owner> {
+            Arc::new(Owner {
+                name,
+                bytes: AtomicUsize::new(bytes),
+                busy: AtomicBool::new(false),
+                asked: Mutex::new(Vec::new()),
+            })
+        }
+    }
+
+    impl Resource for Owner {
+        fn name(&self) -> &'static str {
+            self.name
+        }
+        fn bytes(&self) -> usize {
+            self.bytes.load(Ordering::SeqCst)
+        }
+        fn trim(&self, level: Trim) -> Trimmed {
+            self.asked.lock().unwrap().push(level);
+            if self.busy.load(Ordering::SeqCst) {
+                return Trimmed::Busy;
+            }
+            Trimmed::Freed(self.bytes.swap(0, Ordering::SeqCst))
+        }
+    }
+
+    /// The owners are listed largest first, and a trim reaches each one.
+    #[test]
+    fn owners_are_listed_largest_first_and_each_is_trimmed() {
+        let registry = Registry::default();
+        let (small, large) = (Owner::new("small", 10), Owner::new("large", 1000));
+        registry.register(small.clone());
+        registry.register(large.clone());
+        assert_eq!(registry.owners(), vec![("large", 1000), ("small", 10)]);
+        assert_eq!(registry.total(), 1010);
+        assert_eq!(
+            registry.trim(Trim::Hidden),
+            vec![("small", 10), ("large", 1000)]
+        );
+        assert_eq!(registry.total(), 0);
+    }
+
+    /// A busy owner is asked again at the highest level it missed, and only until it answers.
+    #[test]
+    fn a_busy_owner_is_asked_again_at_the_highest_level_it_missed() {
+        let registry = Registry::default();
+        let owner = Owner::new("busy", 50);
+        registry.register(owner.clone());
+        owner.busy.store(true, Ordering::SeqCst);
+        assert!(registry.trim(Trim::Pressure).is_empty());
+        assert!(registry.trim(Trim::Hidden).is_empty());
+        assert_eq!(registry.pending(), 1);
+        owner.busy.store(false, Ordering::SeqCst);
+        assert_eq!(registry.retry(), vec![("busy", 50)]);
+        assert_eq!(registry.pending(), 0);
+        assert!(registry.retry().is_empty());
+        assert_eq!(
+            *owner.asked.lock().unwrap(),
+            vec![Trim::Pressure, Trim::Hidden, Trim::Pressure]
+        );
+    }
+
+    /// The private pages split by holder add up to the private pages Windows lists, and the
+    /// split finds this thread's stack and the test binary's own module.
+    #[test]
+    fn the_private_pages_split_by_holder_add_up() {
+        let r = resident();
+        let parts =
+            r.heap + r.stacks + r.images.iter().map(|i| i.1).sum::<usize>() + r.mapped + r.other;
+        assert!(r.total > 0, "QueryWorkingSet listed no private page");
+        // Another test thread can free a region between the working set's listing and the
+        // address walk, so the parts may fall a little short; never over, which a page counted
+        // twice would be.
+        assert!(
+            parts <= r.total && parts * 100 >= r.total * 95,
+            "{parts} of {r:?}"
+        );
+        assert!(r.stack_count >= 1 && r.stacks > 0, "{r:?}");
+        assert!(r.heap > 0, "no heap page was found: {r:?}");
+        assert!(!r.heaps.is_empty());
+    }
+
+    /// The process's own figures read something, so a budget over them cannot pass on zero.
+    #[test]
+    fn the_process_figures_are_read() {
+        let p = process();
+        assert!(
+            p.private_working_set > 0 && p.commit >= p.private_working_set / 2,
+            "{p:?}"
+        );
+        assert!(p.kernel_handles > 0, "{p:?}");
+    }
+}

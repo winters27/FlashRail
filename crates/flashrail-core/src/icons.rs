@@ -132,6 +132,35 @@ impl Icons {
         icon
     }
 
+    /// What the remembered icons hold: each path and its PNG as base64 text. Zero while the
+    /// lock is held elsewhere, which is never for long (an extraction is a millisecond).
+    pub fn bytes(&self) -> usize {
+        let Ok(cache) = self.cache.try_lock() else {
+            return 0;
+        };
+        let per = std::mem::size_of::<(String, Entry)>();
+        cache.entries.capacity() * per
+            + cache
+                .entries
+                .iter()
+                .map(|(path, entry)| {
+                    path.capacity() + entry.icon.as_ref().map_or(0, String::capacity)
+                })
+                .sum::<usize>()
+    }
+
+    /// Lets go of every remembered icon, after writing what changed to the file the next run
+    /// reads. A later ask extracts again (a millisecond each). `None` while the lock is held.
+    pub fn forget(&self) -> Option<usize> {
+        // Busy is asked first, so the save below never waits behind an extraction.
+        drop(self.cache.try_lock().ok()?);
+        self.save();
+        let held = self.bytes();
+        let mut cache = self.cache.try_lock().ok()?;
+        cache.entries = HashMap::new();
+        Some(held)
+    }
+
     /// Reads what the last run extracted.
     ///
     /// Silent about everything: a cache that cannot be read is a slower first

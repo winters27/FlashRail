@@ -8,6 +8,10 @@ use std::ffi::OsString;
 
 use flashrail_supervisor::{code, flags, program, self_exit};
 
+/// The system allocator, counting what Rust holds live, for the memory readout and its budgets.
+#[global_allocator]
+static ALLOCATOR: flashrail_core::resources::Counting = flashrail_core::resources::Counting;
+
 fn main() {
     let args: Vec<OsString> = std::env::args_os().collect();
     if args.iter().skip(1).any(|a| a == flags::MCP) {

@@ -79,6 +79,8 @@ pub mod flags {
     pub const MCP: &str = "--mcp";
     /// Not a lifecycle flag: quit a running Flashrail and wait for it to go.
     pub const QUIT: &str = "--quit";
+    /// Not a lifecycle flag: a running Flashrail writes its memory readout to its log.
+    pub const MEMORY: &str = "--memory";
 }
 
 /// The app's exit codes. Every code but `QUIT` and `RESTART` is abnormal.

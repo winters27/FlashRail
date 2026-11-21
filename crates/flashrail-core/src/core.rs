@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 
 use crate::bus::Bus;
 use crate::com::ON_UI_THREAD;
-use crate::helper::{AsyncHelper, Helper, Spec, SpawnError};
+use crate::helper::{AsyncHelper, Helper, SpawnError, Spec};
 use crate::job::{Job, SessionJob};
 use crate::paths::Paths;
 use crate::platform::Platform;
@@ -46,7 +46,9 @@ pub struct Config {
 
 impl std::fmt::Debug for Config {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Config").field("paths", &self.paths).finish_non_exhaustive()
+        f.debug_struct("Config")
+            .field("paths", &self.paths)
+            .finish_non_exhaustive()
     }
 }
 
@@ -184,6 +186,10 @@ pub struct Core {
     pub running_scripts: crate::commands::scripts::Running,
     /// What the start does that reaches the machine itself.
     pub startup: Arc<dyn Startup>,
+    /// Every cache and pool, by name, with what each holds and how each lets go.
+    pub resources: crate::resources::Registry,
+    /// The trims a hide scheduled, ended by the next summon.
+    pub rest: crate::resources::Rest,
     /// The watch on the folders applications install into, once the start has begun it.
     pub installs: OnceLock<crate::apps_watch::AppWatcher>,
     /// The preferences as `build` read them, for a start that finds them busy; taken by the start.
@@ -339,6 +345,8 @@ impl Core {
             hotkeys: crate::hotkey_host::Host::default(),
             running_scripts: crate::commands::scripts::Running::new(),
             startup: config.startup,
+            resources: crate::resources::Registry::default(),
+            rest: crate::resources::Rest::default(),
             installs: OnceLock::new(),
             started_with: std::sync::Mutex::new(Some(read)),
             session_job: OnceLock::new(),
@@ -346,7 +354,9 @@ impl Core {
             stopping: AtomicBool::new(false),
             stopped: OnceLock::new(),
         };
-        Ok(Box::leak(Box::new(core)))
+        let core: &'static Core = Box::leak(Box::new(core));
+        crate::resources::register_core(core);
+        Ok(core)
     }
 
     /// Starts the background work. Runs once; a second call does nothing.

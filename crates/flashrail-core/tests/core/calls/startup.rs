@@ -54,6 +54,7 @@ fn run() {
             "private mode",
             "index",
             "reads",
+            "memory",
             "link",
         ]
     );

@@ -567,7 +567,11 @@ impl Launcher {
 
     /// Lets go of the capture's hold, if one is taken.
     pub(crate) fn release_capture(&self) {
-        let hold = self.capture.lock().unwrap_or_else(|p| p.into_inner()).take();
+        let hold = self
+            .capture
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take();
         drop(hold);
     }
 }
@@ -639,7 +643,11 @@ impl DismissOnBlur {
 
     /// Whether anything holds the launcher on screen.
     pub fn held(&self) -> bool {
-        !self.holds.lock().unwrap_or_else(|p| p.into_inner()).is_empty()
+        !self
+            .holds
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_empty()
     }
 
     /// Whether losing focus right now should dismiss the launcher.
@@ -677,6 +685,9 @@ pub fn show(core: &'static Core) {
     // Before anything, so what is measured is what somebody waited for rather
     // than what was left after the parts that were easy to instrument.
     core.timings.summon_began();
+
+    // The rest a hide began is over: none of its trims runs while the launcher is up.
+    crate::resources::shown(core);
 
     // Before the window is placed, because placing by the active window needs
     // the window that was active a moment ago.
@@ -849,6 +860,8 @@ pub fn went_away(core: &'static Core) {
     // Arms a timer rather than letting go now: coming straight back is the
     // ordinary way this is used, and that path must stay free.
     crate::sleep::sleep_soon(core);
+    // And the caches' own trims, each a deadline of its own after this hide.
+    crate::resources::hidden(core);
 
     save_icons(core);
 }
@@ -919,7 +932,10 @@ mod tests {
     fn a_handle_lends_its_hwnd_and_refuses_none() {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-        let lent = super::Handle(0x1234).window_handle().expect("a handle").as_raw();
+        let lent = super::Handle(0x1234)
+            .window_handle()
+            .expect("a handle")
+            .as_raw();
         let RawWindowHandle::Win32(win32) = lent else {
             panic!("not a Win32 handle: {lent:?}");
         };
@@ -1038,7 +1054,10 @@ mod dismissal {
         let blur = DismissOnBlur::new(true, false);
         assert!(blur.dismisses());
         let hold = blur.hold(Holder::Capture);
-        assert!(!blur.dismisses(), "the overlay taking focus is not clicking away");
+        assert!(
+            !blur.dismisses(),
+            "the overlay taking focus is not clicking away"
+        );
         drop(hold);
         assert!(blur.dismisses());
     }

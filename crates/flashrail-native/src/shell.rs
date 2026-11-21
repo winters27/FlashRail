@@ -52,6 +52,8 @@ pub enum Command {
     ),
     /// Quit, and when `restart`, ask to be started again.
     Quit { restart: bool },
+    /// Let go of what the launcher holds that this trim level gives up.
+    Trim(flashrail_core::resources::Trim),
 }
 
 impl std::fmt::Debug for Command {
@@ -69,6 +71,7 @@ impl std::fmt::Debug for Command {
             Command::Job(_) => f.write_str("Job"),
             Command::Dialog(request, _) => write!(f, "Dialog({request:?})"),
             Command::Quit { restart } => write!(f, "Quit {{ restart: {restart} }}"),
+            Command::Trim(level) => write!(f, "Trim({level:?})"),
         }
     }
 }

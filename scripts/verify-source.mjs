@@ -1227,6 +1227,11 @@ else if (Number(css[1]) !== Number(rust[1])) {
     // pipe ends are inheritable, and a pipe name must be unique per process.
     "helper.rs": ["COUNT", "SPAWN_LOCK"],
 
+    // The counting allocator's counters: a `#[global_allocator]` is the
+    // process's, it runs before any core exists and inside every allocation,
+    // so what it counts can live nowhere but beside it.
+    "resources.rs": ["BLOCKS", "LIVE", "MADE", "PEAK"],
+
     /*
      * Known violations, inherited rather than introduced. Each is a
      * short-lived cache that belongs on a service: the audit lists them under

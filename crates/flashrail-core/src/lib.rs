@@ -87,6 +87,7 @@ pub mod reads;
 pub mod real_platform;
 pub mod recycle_bin;
 pub mod registry;
+pub mod resources;
 pub mod scripts;
 pub mod secrets;
 pub mod selection;
