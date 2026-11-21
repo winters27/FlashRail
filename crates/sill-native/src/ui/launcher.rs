@@ -3142,12 +3142,8 @@ impl LauncherView {
         } else if self.updating_since.is_none() {
             self.updating_since = Some(now);
         }
-        // Only while it is in front: a hidden launcher asks for no frames.
-        if self.updating.running
-            && self.updating.far.is_none()
-            && !self.reduce_motion
-            && window.is_window_active()
-        {
+        // Only while the launcher is up, in front or not: a hidden launcher asks for no frames.
+        if self.updating.running && self.updating.far.is_none() && !self.reduce_motion && self.up {
             window.request_animation_frame();
         }
         self.menu_last = menu_drawn.as_ref().map(|drawn| drawn.shown);
@@ -3305,9 +3301,10 @@ impl LauncherView {
             .children(action_panel)
             // Over everything, and taking no press.
             .children(tooltip);
-        // What moved this frame asks for the next; nothing animates in a window not in front.
+        // What moved this frame asks for the next while the launcher is up, in front or not: a
+        // change started in a window left on screen behind another runs to its end.
         self.tweens.end();
-        if self.tweens.moving && window.is_window_active() {
+        if self.tweens.moving && self.up {
             window.request_animation_frame();
         }
         root
