@@ -204,6 +204,9 @@ pub const FONT_SAMPLE: &str = "Sphinx of black quartz, judge my vow";
 pub const FONT_SAMPLE_SIZE: f32 = 13.0;
 pub const FONT_SAMPLE_LINE: f32 = 17.0;
 pub const FONT_SAMPLE_GAP: f32 = 8.0;
+/// How far below the row's middle the sample's box sits: a 17 px line centred on a 40 px row
+/// puts its baseline about 3 px above the title's.
+pub const FONT_SAMPLE_DROP: f32 = 3.0;
 pub const PREVIEW_PICTURE_RADIUS: f32 = 5.0;
 
 /// A picture the file preview strip drew is let go from GPUI's image cache and every window's
@@ -1548,7 +1551,9 @@ impl LauncherView {
                     .font_features(gpui_kit::FontFeatures::default())
                     .text_size(px(preview::TEXT_SIZE))
                     .line_height(px(preview::TEXT_LINE))
-                    .text_color(colours.meta)
+                    // A step brighter than the rows' secondary words: thin 10 px strokes read
+                    // lighter than their ink.
+                    .text_color(colours.text_2)
                     .children(lines.iter().take(fit).map(|line| {
                         div()
                             .flex_none()
@@ -1574,7 +1579,8 @@ impl LauncherView {
         };
         Some(
             glaze::face(
-                colours.glaze.card,
+                // The popovers' face, a step above the selection fill it covers on every theme.
+                colours.glaze.menu,
                 ROW_RADIUS,
                 div()
                     .absolute()
@@ -3275,11 +3281,14 @@ impl LauncherView {
                 .child(alias)
         });
         // A font's row shows a line set in the face it names: centred rather than on the title's
-        // baseline, so a face with unusual metrics is cut by the row instead of sizing it.
+        // baseline, so a face with unusual metrics is cut by the row instead of sizing it, then
+        // moved down onto about the title's baseline.
         let sample = (row.mode == "font").then(|| {
             div()
                 .debug_selector(move || format!("sample-{index}"))
                 .self_center()
+                .relative()
+                .top(px(FONT_SAMPLE_DROP))
                 .flex_shrink(1.)
                 .min_w_0()
                 .ml(px(FONT_SAMPLE_GAP))
@@ -3290,7 +3299,7 @@ impl LauncherView {
                 .font_features(gpui_kit::FontFeatures::default())
                 .text_size(px(FONT_SAMPLE_SIZE))
                 .line_height(px(FONT_SAMPLE_LINE))
-                .text_color(colours.meta)
+                .text_color(secondary)
                 .child(style_probe("font-sample", &self.styles))
                 .child(FONT_SAMPLE)
         });

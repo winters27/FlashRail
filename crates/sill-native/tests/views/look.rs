@@ -142,7 +142,8 @@ fn the_answer_takes_the_querys_display_face_and_each_run_its_tracking(cx: &mut T
 }
 
 /// A font's row shows a line set in the face its title names, centred on the row whatever the
-/// face's metrics, after the title; no other row shows one.
+/// face's metrics and then moved down onto about the title's baseline, after the title; no other
+/// row shows one.
 #[gpui::test]
 fn a_fonts_row_shows_a_line_in_its_own_face(cx: &mut TestAppContext) {
     let font = crate::row("font", "Consolas", "Installed font", "Font");
@@ -177,8 +178,8 @@ fn a_fonts_row_shows_a_line_in_its_own_face(cx: &mut TestAppContext) {
     let middle =
         |b: gpui::Bounds<gpui::Pixels>| f32::from(b.origin.y) + f32::from(b.size.height) / 2.0;
     assert!(
-        (middle(sample) - middle(row)).abs() <= 0.5,
-        "the sample is off the row's middle: {} against {}",
+        (middle(sample) - middle(row) - sill_native::ui::launcher::FONT_SAMPLE_DROP).abs() <= 0.5,
+        "the sample is not just under the row's middle: {} against {}",
         middle(sample),
         middle(row)
     );
