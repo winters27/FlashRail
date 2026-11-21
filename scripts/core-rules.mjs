@@ -199,8 +199,8 @@ export const PENDING = [];
 export const ABANDONABLE = [
   { file: "crates/flashrail-core/src/ai/mcp/link.rs", count: 1, call: "the MCP bridge's read of its standard input, which returns only when the client writes or closes it; the bridge is a process of its own with no core" },
   { file: "crates/flashrail-core/src/catalog.rs", count: 1, call: "is_dir on a network root, which waits for SMB to give up" },
-  { file: "crates/flashrail-core/src/commands/search.rs", count: 1, call: "a read of somebody's folder or file (Tab's completion, the preview strip), which waits for SMB to give up on a share that does not answer" },
   { file: "crates/flashrail-core/src/explorer.rs", count: 1, call: "a COM read of the Explorer window in front, which waits on Explorer while it is stuck" },
+  { file: "crates/flashrail-core/src/reads.rs", count: 1, call: "a read of somebody's folder or file (Tab's completion, the preview strip), one per path, which waits for SMB to give up on a share that does not answer" },
   { file: "crates/flashrail-core/src/system.rs", count: 1, call: "SetSuspendState, which returns when the machine wakes" },
   { file: "crates/flashrail-native/src/ui/dialog.rs", count: 1, call: "a modal dialog, which returns when the person answers it" },
 ];

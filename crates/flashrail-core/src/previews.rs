@@ -146,38 +146,45 @@ impl Previews {
     /// or a file whose bytes are still in somebody's cloud. None of those are
     /// errors and none of them deserve a message.
     pub fn of_file(&self, path: &str) -> Option<Look> {
-        self.of_file_with(path, |path| look_at(std::path::Path::new(path)))
+        if let Some(already) = self.kept(path) {
+            return already;
+        }
+        let asked_at = self.generation();
+        let found = look_at(std::path::Path::new(path));
+        self.keep(path, asked_at, &found);
+        found
     }
 
-    /// [`Self::of_file`] with the read given, so a case can hold a read while a forget comes.
-    fn of_file_with(&self, path: &str, read: impl FnOnce(&str) -> Option<Look>) -> Option<Look> {
-        use std::sync::atomic::Ordering;
-        if let Ok(kept) = self.files.lock() {
-            if let Some(already) = kept.get(path) {
-                return already.clone();
-            }
+    /// How many forgets there have been. Read where a look is asked for, on the thread that
+    /// also forgets, and handed to [`Self::keep`] with what the read found.
+    pub fn generation(&self) -> u64 {
+        self.forgets.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// The look already found for `path`, if one is kept; `Some(None)` for a file known to
+    /// have nothing to show.
+    pub fn kept(&self, path: &str) -> Option<Option<Look>> {
+        self.files.lock().ok()?.get(path).cloned()
+    }
+
+    /// Keeps what a read of `path` found, unless a forget came after it was asked for at
+    /// `asked_at`: whoever asked has gone, and keeping the look would hold somebody's file in
+    /// a hidden launcher.
+    pub fn keep(&self, path: &str, asked_at: u64, found: &Option<Look>) {
+        let Ok(mut kept) = self.files.lock() else {
+            return;
+        };
+        // Compared under the lock a forget moves the count under, so a forget always wins.
+        if self.generation() != asked_at {
+            return;
         }
-
-        let before = self.forgets.load(Ordering::SeqCst);
-        let found = read(path);
-
-        if let Ok(mut kept) = self.files.lock() {
-            // A forget came while the file was read: whoever asked has gone, and keeping the
-            // look would hold somebody's file in a hidden launcher.
-            if self.forgets.load(Ordering::SeqCst) != before {
-                return found;
-            }
-            // Bounded the same crude way, and for the same reason: the list
-            // closes in seconds and takes the whole lot with it, so an eviction
-            // policy would be machinery for a case that does not arise.
-            if kept.len() >= KEPT_FILES {
-                kept.clear();
-            }
-
-            kept.insert(path.to_string(), found.clone());
+        // Bounded the same crude way, and for the same reason: the list
+        // closes in seconds and takes the whole lot with it, so an eviction
+        // policy would be machinery for a case that does not arise.
+        if kept.len() >= KEPT_FILES {
+            kept.clear();
         }
-
-        found
+        kept.insert(path.to_string(), found.clone());
     }
 
     /// Drops every look inside a file.
@@ -249,7 +256,7 @@ impl Previews {
 /// glance at, for a file they only moved the cursor past. The rule is
 /// `icons::wants_recall`, which is the same rule the icon path uses, asked of
 /// metadata this already has rather than fetched a second time.
-fn look_at(path: &std::path::Path) -> Option<Look> {
+pub(crate) fn look_at(path: &std::path::Path) -> Option<Look> {
     look_unless(path, is_elsewhere)
 }
 
@@ -414,27 +421,22 @@ fn base64_of(bytes: &[u8]) -> String {
 mod tests {
     use super::*;
 
-    /// A read still running when the files are forgotten (a hide) keeps nothing: the next
-    /// look at the file reads it again rather than finding the old one held while hidden.
+    /// A look asked for before a forget (a hide) is not kept, whenever its read ends: the
+    /// next look at the file reads it again rather than finding the old one held while hidden.
     #[test]
-    fn a_read_finished_after_a_forget_keeps_nothing() {
+    fn a_look_asked_for_before_a_forget_is_not_kept() {
         let previews = Previews::new();
-        let look = Look {
+        let look = Some(Look {
             kind: "text",
             body: "a line".into(),
             more: false,
-        };
-        let found = previews.of_file_with("C:\\a.txt", |_| {
-            previews.forget_files();
-            Some(look.clone())
         });
-        assert_eq!(found, Some(look.clone()), "the asker got nothing");
-        let mut read_again = false;
-        previews.of_file_with("C:\\a.txt", |_| {
-            read_again = true;
-            None
-        });
-        assert!(read_again, "the look read before the forget was kept");
+        let asked_at = previews.generation();
+        previews.forget_files();
+        previews.keep("C:\\a.txt", asked_at, &look);
+        assert_eq!(previews.kept("C:\\a.txt"), None, "the look asked for before the forget was kept");
+        previews.keep("C:\\a.txt", previews.generation(), &look);
+        assert_eq!(previews.kept("C:\\a.txt"), Some(look), "a look asked for since was not kept");
     }
 
     /// The eight bytes that make a file a PNG, and a little after them.

@@ -3573,17 +3573,20 @@
         "commands::extensions::what_they_cost::a_reading_goes_to_the_extension_it_came_from",
         "commands::extensions::what_they_cost::every_running_command_of_one_extension_is_kept",
         "commands::extensions::what_they_cost::the_window_is_handed_milliseconds",
-        "commands::search::tests::a_quit_does_not_wait_on_a_stuck_read",
-        "commands::search::tests::a_read_that_never_answers_gives_up_at_its_bound",
         "commands::search::tests::a_tab_row_carries_something_the_action_can_read_back",
         "commands::search::tests::a_tab_says_its_address",
         "commands::search::tests::a_tab_the_browser_would_not_name_still_writes_a_row",
         "commands::search::tests::an_empty_list_is_just_the_suggestions",
-        "commands::search::tests::blocking_work_leaves_the_workers_free",
         "commands::search::tests::everything_strong_means_the_suggestions_go_last",
         "commands::search::tests::neither_list_is_reordered_within_itself",
         "commands::search::tests::nothing_is_lost_whatever_the_mix",
         "commands::search::tests::results_found_by_name_keep_the_top",
+        "commands::search::tests::stuck_reads::a_preview_asked_for_before_a_forget_is_not_kept",
+        "commands::search::tests::stuck_reads::a_quit_does_not_wait_on_a_stuck_completion",
+        "commands::search::tests::stuck_reads::a_quit_does_not_wait_on_a_stuck_preview",
+        "commands::search::tests::stuck_reads::a_slow_completion_is_applied",
+        "commands::search::tests::stuck_reads::a_stuck_completion_leaves_the_worker_free_and_reads_its_folder_once",
+        "commands::search::tests::stuck_reads::a_stuck_preview_leaves_the_worker_free_and_reads_its_file_once",
         "commands::search::tests::when_the_index_only_half_recognised_the_query_the_named_result_leads",
         "commands::search::tests::with_nothing_to_add_nothing_moves",
         "commands::settings::placing_the_settings_window::a_window_too_big_keeps_its_title_bar_on_screen",
@@ -4578,9 +4581,9 @@
         "previews::tests::a_file_with_nothing_to_show_is_not_opened_twice",
         "previews::tests::a_kind_that_can_never_show_anything_is_not_opened",
         "previews::tests::a_long_text_file_is_cut_rather_than_read_whole",
+        "previews::tests::a_look_asked_for_before_a_forget_is_not_kept",
         "previews::tests::a_picture_becomes_a_data_uri",
         "previews::tests::a_picture_too_big_to_send_is_not_sent",
-        "previews::tests::a_read_finished_after_a_forget_keeps_nothing",
         "previews::tests::a_text_file_becomes_its_first_lines",
         "previews::tests::something_that_is_neither_shows_nothing",
         "previews::tests::the_cache_is_bounded",
@@ -4696,6 +4699,10 @@
         "reach::tests::files::something_that_is_not_there_says_so",
         "reach::tests::files::the_answer_is_where_the_path_lands_not_how_it_was_written",
         "reach::tests::files::walking_out_with_dot_dot_lands_outside_and_has_to_ask",
+        "reads::tests::a_read_that_panics_answers_nothing",
+        "reads::tests::an_ask_given_up_leaves_its_read_to_the_next",
+        "reads::tests::asks_for_a_path_in_flight_share_its_read",
+        "reads::tests::the_quit_ends_the_wait_and_refuses_reads",
         "real_platform::tests::the_tray_mark_follows_the_taskbar",
         "recycle_bin::tests::a_size_is_said_in_the_unit_somebody_would_use",
         "recycle_bin::tests::an_empty_bin_says_so_rather_than_reporting_nothing",
@@ -6923,6 +6930,26 @@
       "binary": "flashrail-core/lib/flashrail_core",
       "name": "launcher::marks::tests::the_light_mark_the_launcher_keeps_is_its_flat_inking",
       "reason": "the old mark was a PNG inked per theme; the mark is now one vector path inked by the theme where it is drawn"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "commands::search::tests::a_quit_does_not_wait_on_a_stuck_read",
+      "reason": "the reads of a path are held by one shared read per path with no time bound, and the forget count is taken where a look is asked for"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "commands::search::tests::a_read_that_never_answers_gives_up_at_its_bound",
+      "reason": "the reads of a path are held by one shared read per path with no time bound, and the forget count is taken where a look is asked for"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "commands::search::tests::blocking_work_leaves_the_workers_free",
+      "reason": "the reads of a path are held by one shared read per path with no time bound, and the forget count is taken where a look is asked for"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "previews::tests::a_read_finished_after_a_forget_keeps_nothing",
+      "reason": "the reads of a path are held by one shared read per path with no time bound, and the forget count is taken where a look is asked for"
     }
   ]
 }

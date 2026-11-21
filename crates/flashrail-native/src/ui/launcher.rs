@@ -2004,8 +2004,9 @@ impl LauncherView {
         match keys::tab_does(&self.query(cx)) {
             keys::TabDoes::Nothing => {}
             // One completion per text: a Tab for the text being completed asks nothing more
-            // while the folder is read (a share can take up to the read's bound); a Tab for
-            // other text asks at once, and only the answer for what the field holds applies.
+            // while the folder is read (a share can take as long as SMB does, and the answer
+            // still applies when it comes); a Tab for other text asks at once, and only the
+            // answer for what the field holds applies.
             keys::TabDoes::Complete(typed) if self.completing.as_ref() == Some(&typed) => {}
             keys::TabDoes::Complete(typed) => {
                 self.completing = Some(typed.clone());

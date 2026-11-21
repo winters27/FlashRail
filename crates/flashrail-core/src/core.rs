@@ -85,6 +85,10 @@ pub struct Core {
     pub notes: crate::notes::Notes,
     /// The window pictures and file looks the switcher and the launcher have shown.
     pub previews: crate::previews::Previews,
+    /// The folder reads Tab's completion has in flight, one per folder.
+    pub folder_reads: crate::reads::Reads<Vec<String>>,
+    /// The file reads the preview strip has in flight, one per file.
+    pub file_reads: crate::reads::Reads<Option<crate::previews::Look>>,
     /// The emoji corpus, built the first time a search reaches for it.
     pub emoji: crate::emoji::Emoji,
     /// Which search is the newest, so an overtaken one stops before its slow sources.
@@ -264,12 +268,15 @@ impl Core {
         let ledger = crate::ai::ledger::Ledger::new();
         ledger.load(config.paths.data_dir());
         let file_index = config.paths.data_dir().join("file-index.bin");
+        let threads = Threads::new()?;
         let core = Core {
             paths: config.paths,
             bus: Bus::new(),
             shell,
             platform,
-            threads: Threads::new()?,
+            folder_reads: crate::reads::Reads::new(threads.quitting()),
+            file_reads: crate::reads::Reads::new(threads.quitting()),
+            threads,
             prefs,
             fresh_records: crate::state::Fresh::new(crate::windowing::FRESH_FOR),
             fresh_volume: crate::state::Fresh::new(crate::app_volume::FRESH_FOR),

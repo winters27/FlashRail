@@ -650,28 +650,41 @@ pub fn forget_previews(core: &'static crate::core::Core) {
 /// never for the list: arrowing through twenty results must not open twenty of
 /// somebody's files. `None` when there is nothing worth showing, which is most
 /// files and is not an error.
+///
+/// `asked_at` is the previews' [`generation`](crate::previews::Previews::generation) where
+/// the look was asked for, on the thread that also forgets: a forget after it keeps nothing.
 pub async fn file_preview(
     core: &'static crate::core::Core,
     path: String,
+    asked_at: u64,
 ) -> Result<Option<crate::previews::Look>, String> {
-    /*
-     * Off the workers, because this opens somebody's file: eight kilobytes for
-     * anything that is not a picture, and up to two megabytes and a base64 for
-     * one that is. Bounded, because the file can be on a share that does not
-     * answer: past the bound, or once the quit is raised, there is nothing to
-     * show.
-     *
-     * The state is fetched inside rather than borrowed from a `State`
-     * parameter, for the reason `window_preview` gives: a borrow cannot cross
-     * onto another thread and a handle can.
-     */
-    Ok(
-        bounded_read(core.threads.quitting(), READ_WITHIN, move || {
-            core.previews.of_file(&path)
-        })
-        .await
-        .flatten(),
-    )
+    Ok(file_preview_with(&core.previews, &core.file_reads, path, asked_at, |path| {
+        crate::previews::look_at(std::path::Path::new(path))
+    })
+    .await)
+}
+
+/// [`file_preview`] with the file's read given, so a case can hand it one that never answers.
+///
+/// Off the workers, because this opens somebody's file: eight kilobytes for anything that is
+/// not a picture, and up to two megabytes and a base64 for one that is. One read per file at a
+/// time, because the file can be on a share that does not answer: a return to that file waits
+/// on the read already in flight, and the answer is used whenever it comes.
+pub(crate) async fn file_preview_with(
+    previews: &crate::previews::Previews,
+    reads: &crate::reads::Reads<Option<crate::previews::Look>>,
+    path: String,
+    asked_at: u64,
+    read: impl FnOnce(&str) -> Option<crate::previews::Look> + Send + 'static,
+) -> Option<crate::previews::Look> {
+    if let Some(kept) = previews.kept(&path) {
+        return kept;
+    }
+    let key = path.to_lowercase();
+    let reading = path.clone();
+    let found = reads.of(&key, move || read(&reading)).await?;
+    previews.keep(&path, asked_at, &found);
+    found
 }
 
 /// Drops every look inside a file.
@@ -1753,48 +1766,30 @@ pub fn complete_path(typed: String) -> Option<String> {
     crate::complete::complete(&typed)
 }
 
-/// How long a read of somebody's folder or file is waited for before it answers nothing: a
-/// share that does not answer (a mapped drive letter is one too) holds the read for SMB's
-/// whole timeout, tens of seconds, and nothing can wake it.
-pub const READ_WITHIN: std::time::Duration = std::time::Duration::from_secs(2);
-
-/// [`complete_path`], read through [`bounded_read`]: nothing past [`READ_WITHIN`] or once
-/// `quitting` is raised.
+/// [`complete_path`] with the folder read off the runtime's workers, one read per folder at a
+/// time: a share that does not answer (a mapped drive letter can be one) holds the read for
+/// SMB's whole timeout, and every Tab into that folder meanwhile waits on the same read. A slow
+/// share's answer is used whenever it comes; a quit ends the wait with nothing.
 pub async fn complete_path_off_the_workers(
+    core: &'static crate::core::Core,
     typed: String,
-    quitting: crate::threads::Stop,
 ) -> Option<String> {
-    complete_path_through(quitting, move || complete_path(typed)).await
+    complete_path_with(&core.folder_reads, typed, crate::complete::inside).await
 }
 
-/// The completion with its folder read given, so a case can hand it one that never answers.
-async fn complete_path_through(
-    quitting: crate::threads::Stop,
-    read: impl FnOnce() -> Option<String> + Send + 'static,
+/// [`complete_path_off_the_workers`] with the folder's read given, so a case can hand it one
+/// that never answers.
+pub(crate) async fn complete_path_with(
+    reads: &crate::reads::Reads<Vec<String>>,
+    typed: String,
+    read: impl FnOnce(&str) -> Vec<String> + Send + 'static,
 ) -> Option<String> {
-    bounded_read(quitting, READ_WITHIN, read).await.flatten()
-}
-
-/// `read`, which may wait in the kernel for as long as a share takes, on a thread a quit does
-/// not wait for; its answer waited for on the blocking pool, so no runtime worker waits, until
-/// `within` has passed or `quitting` is raised. Every path is read this way, local ones too:
-/// a drive letter can be a share, and one thread per read costs nothing next to the read.
-pub async fn bounded_read<T: Send + 'static>(
-    quitting: crate::threads::Stop,
-    within: std::time::Duration,
-    read: impl FnOnce() -> T + Send + 'static,
-) -> Option<T> {
-    let asked = crate::threads::abandonable(&quitting, "flashrail-read", read).ok()?;
-    off_the_workers(move || asked.wait(&quitting, Some(within)))
-        .await
-        .flatten()
-}
-
-/// `work`, which may block, run on the blocking pool so the runtime's workers go on.
-async fn off_the_workers<T: Send + 'static>(
-    work: impl FnOnce() -> T + Send + 'static,
-) -> Option<T> {
-    tokio::task::spawn_blocking(work).await.ok()
+    let typing = crate::complete::split(typed.trim())?;
+    let folder = typing.folder.to_string();
+    let names = reads
+        .of(&folder.to_lowercase(), move || read(&folder))
+        .await?;
+    crate::complete::finish(&typing, &names)
 }
 
 /// What is stopping file search from answering, if anything.
@@ -1991,89 +1986,230 @@ mod tests {
     use super::{splice_suggestions, TabRow};
     use crate::registry::{CommandRecord, MatchClass, RankedCommand};
 
-    /// Work that blocks, run off the workers, leaves a runtime of one worker free: a task
-    /// started after it finishes while the blocking work still waits.
-    #[test]
-    fn blocking_work_leaves_the_workers_free() {
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
-            .build()
-            .expect("a runtime");
-        let (release, wait) = std::sync::mpsc::channel::<()>();
-        runtime.block_on(async move {
-            let blocked = tokio::spawn(super::off_the_workers(move || {
-                wait.recv_timeout(std::time::Duration::from_secs(10)).ok();
-                7
-            }));
-            // Give the blocking work its start before asking the one worker for more; timed by
-            // the clock, not the runtime's timers, which a blocked worker would not drive.
-            std::thread::sleep(std::time::Duration::from_millis(50));
-            let started = std::time::Instant::now();
-            assert_eq!(tokio::spawn(async { 1 }).await.expect("joined"), 1);
+    /// Reads of somebody's paths through the two entry points, Tab's completion and the
+    /// preview strip, handed a read that waits until it is let go (a share gone quiet).
+    mod stuck_reads {
+        use crate::previews::{Look, Previews};
+        use crate::reads::Reads;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{mpsc, Arc, Mutex};
+        use std::time::{Duration, Instant};
+
+        /// A read that counts its starts and waits for a let-go.
+        #[derive(Clone)]
+        struct Gate {
+            started: Arc<AtomicUsize>,
+            wait: Arc<Mutex<mpsc::Receiver<()>>>,
+        }
+
+        impl Gate {
+            fn new() -> (Gate, mpsc::Sender<()>) {
+                let (go, wait) = mpsc::channel();
+                let gate = Gate {
+                    started: Arc::default(),
+                    wait: Arc::new(Mutex::new(wait)),
+                };
+                (gate, go)
+            }
+
+            fn pass<T>(&self, answer: T) -> T {
+                self.started.fetch_add(1, Ordering::SeqCst);
+                let _ = self.wait.lock().expect("the gate").recv();
+                answer
+            }
+
+            fn started(&self) -> usize {
+                self.started.load(Ordering::SeqCst)
+            }
+        }
+
+        fn one_worker() -> tokio::runtime::Runtime {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .enable_all()
+                .build()
+                .expect("a runtime")
+        }
+
+        fn tab(
+            reads: &Arc<Reads<Vec<String>>>,
+            typed: &str,
+            gate: &Gate,
+        ) -> impl std::future::Future<Output = Option<String>> + Send + 'static {
+            let (reads, gate, typed) = (Arc::clone(reads), gate.clone(), typed.to_string());
+            async move {
+                super::super::complete_path_with(&reads, typed, move |_| {
+                    gate.pass(vec!["Documents\\".to_string()])
+                })
+                .await
+            }
+        }
+
+        fn look() -> Option<Look> {
+            Some(Look {
+                kind: "text",
+                body: "a line".into(),
+                more: false,
+            })
+        }
+
+        fn preview(
+            previews: &Arc<Previews>,
+            reads: &Arc<Reads<Option<Look>>>,
+            asked_at: u64,
+            gate: &Gate,
+        ) -> impl std::future::Future<Output = Option<Look>> + Send + 'static {
+            let (previews, reads, gate) = (Arc::clone(previews), Arc::clone(reads), gate.clone());
+            async move {
+                super::super::file_preview_with(
+                    &previews,
+                    &reads,
+                    "\\\\nas\\share\\notes.txt".to_string(),
+                    asked_at,
+                    move |_| gate.pass(look()),
+                )
+                .await
+            }
+        }
+
+        /// Lets every read go after `after`, so a case that blocks its only worker ends red
+        /// instead of hanging.
+        fn let_go_after(go: &mpsc::Sender<()>, after: Duration) {
+            let go = go.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(after);
+                for _ in 0..8 {
+                    let _ = go.send(());
+                }
+            });
+        }
+
+        /// How long a task started now waits for the runtime's one worker, by the wall clock:
+        /// a blocked worker does not drive the runtime's timers.
+        fn worker_wait(runtime: &tokio::runtime::Runtime) -> Duration {
+            let asked = Instant::now();
+            runtime.block_on(runtime.spawn(async { 1 })).expect("joined");
+            asked.elapsed()
+        }
+
+        /// Two Tabs into a folder whose read is stuck, on a runtime of one worker: the worker
+        /// stays free, the folder is read once, and both answer once it does.
+        #[test]
+        fn a_stuck_completion_leaves_the_worker_free_and_reads_its_folder_once() {
+            let reads = Arc::new(Reads::new(crate::threads::Stop::default()));
+            let (gate, go) = Gate::new();
+            let runtime = one_worker();
+            let first = runtime.spawn(tab(&reads, "\\\\nas\\share\\Do", &gate));
+            let second = runtime.spawn(tab(&reads, "\\\\NAS\\share\\Doc", &gate));
+            std::thread::sleep(Duration::from_millis(100));
+            let_go_after(&go, Duration::from_secs(2));
+            let waited = worker_wait(&runtime);
+            assert!(waited < Duration::from_secs(1), "a task waited {waited:?} behind the read");
+            assert_eq!(gate.started(), 1, "a second Tab into the folder read it again");
+            go.send(()).expect("the read waits");
+            let finished = Some("\\\\nas\\share\\Documents\\".to_string());
+            assert_eq!(runtime.block_on(first).expect("joined"), finished);
+            assert_eq!(
+                runtime.block_on(second).expect("joined"),
+                Some("\\\\NAS\\share\\Documents\\".to_string())
+            );
+        }
+
+        /// A folder read that answers after a long wait (a share waking its disks) completes the
+        /// path: nothing gives up on it.
+        #[test]
+        fn a_slow_completion_is_applied() {
+            let reads = Arc::new(Reads::new(crate::threads::Stop::default()));
+            let (gate, go) = Gate::new();
+            let runtime = one_worker();
+            let asked = runtime.spawn(tab(&reads, "C:\\Do", &gate));
+            let_go_after(&go, Duration::from_millis(300));
+            assert_eq!(
+                runtime.block_on(asked).expect("joined"),
+                Some("C:\\Documents\\".to_string())
+            );
+        }
+
+        /// A quit while a Tab's folder read is stuck returns at once and leaves no worker.
+        #[test]
+        fn a_quit_does_not_wait_on_a_stuck_completion() {
+            let threads = crate::threads::Threads::new().expect("the threads");
+            let reads = Arc::new(Reads::new(threads.quitting()));
+            let (gate, go) = Gate::new();
+            let asked = threads.handle().spawn(tab(&reads, "\\\\nas\\share\\Do", &gate));
+            std::thread::sleep(Duration::from_millis(100));
+            let_go_after(&go, Duration::from_secs(3));
+            let started = Instant::now();
+            let report = threads.stop_all(started + Duration::from_secs(2));
             assert!(
-                started.elapsed() < std::time::Duration::from_secs(2),
-                "a task waited {:?} behind work that blocks",
+                started.elapsed() < Duration::from_secs(1),
+                "the quit waited {:?} on the read",
                 started.elapsed()
             );
-            release.send(()).expect("still waiting");
-            assert_eq!(blocked.await.expect("joined"), Some(7));
-        });
-    }
+            assert_eq!(report.workers_left, 0, "a worker was left behind");
+            drop(asked);
+        }
 
-    /// A read that never answers (a share gone quiet), on a runtime of one worker: the worker
-    /// stays free, and the read answers nothing once its bound has passed.
-    #[test]
-    fn a_read_that_never_answers_gives_up_at_its_bound() {
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
-            .build()
-            .expect("a runtime");
-        let (_keep, wait) = std::sync::mpsc::channel::<()>();
-        runtime.block_on(async move {
-            let started = std::time::Instant::now();
-            let read = tokio::spawn(super::bounded_read(
-                crate::threads::Stop::default(),
-                std::time::Duration::from_millis(200),
-                move || wait.recv().ok(),
-            ));
-            std::thread::sleep(std::time::Duration::from_millis(50));
-            let asked = std::time::Instant::now();
-            assert_eq!(tokio::spawn(async { 1 }).await.expect("joined"), 1);
-            assert!(
-                asked.elapsed() < std::time::Duration::from_secs(1),
-                "a task waited {:?} behind the read",
-                asked.elapsed()
-            );
-            assert_eq!(read.await.expect("joined"), None);
-            let took = started.elapsed();
-            assert!(
-                took >= std::time::Duration::from_millis(200)
-                    && took < std::time::Duration::from_secs(2),
-                "the read gave up after {took:?}"
-            );
-        });
-    }
+        /// Two asks for a file whose read is stuck (a return to it after arrowing away), on a
+        /// runtime of one worker: the worker stays free, the file is read once, and both
+        /// answer once it is.
+        #[test]
+        fn a_stuck_preview_leaves_the_worker_free_and_reads_its_file_once() {
+            let previews = Arc::new(Previews::new());
+            let reads = Arc::new(Reads::new(crate::threads::Stop::default()));
+            let (gate, go) = Gate::new();
+            let runtime = one_worker();
+            let first = runtime.spawn(preview(&previews, &reads, 0, &gate));
+            std::thread::sleep(Duration::from_millis(30));
+            first.abort();
+            let second = runtime.spawn(preview(&previews, &reads, 0, &gate));
+            std::thread::sleep(Duration::from_millis(100));
+            let_go_after(&go, Duration::from_secs(2));
+            let waited = worker_wait(&runtime);
+            assert!(waited < Duration::from_secs(1), "a task waited {waited:?} behind the read");
+            assert_eq!(gate.started(), 1, "a return to the file read it again");
+            go.send(()).expect("the read waits");
+            assert_eq!(runtime.block_on(second).expect("joined"), look());
+            assert_eq!(previews.kept("\\\\nas\\share\\notes.txt"), Some(look()));
+        }
 
-    /// A quit while a read is stuck in the kernel returns at once and leaves no runtime worker
-    /// behind: the read's thread is not the runtime's, and its wait ends as the quit is raised.
-    #[test]
-    fn a_quit_does_not_wait_on_a_stuck_read() {
-        let threads = crate::threads::Threads::new().expect("the threads");
-        let (_keep, wait) = std::sync::mpsc::channel::<()>();
-        let read = threads.handle().spawn(super::complete_path_through(
-            threads.quitting(),
-            move || wait.recv().ok().map(|()| String::new()),
-        ));
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        let started = std::time::Instant::now();
-        let report = threads.stop_all(started + std::time::Duration::from_secs(2));
-        assert!(
-            started.elapsed() < std::time::Duration::from_secs(1),
-            "the quit waited {:?} on the read",
-            started.elapsed()
-        );
-        assert_eq!(report.workers_left, 0, "a worker was left behind");
-        drop(read);
+        /// A quit while a preview's read is stuck returns at once and leaves no worker.
+        #[test]
+        fn a_quit_does_not_wait_on_a_stuck_preview() {
+            let threads = crate::threads::Threads::new().expect("the threads");
+            let previews = Arc::new(Previews::new());
+            let reads = Arc::new(Reads::new(threads.quitting()));
+            let (gate, go) = Gate::new();
+            let asked = threads.handle().spawn(preview(&previews, &reads, 0, &gate));
+            std::thread::sleep(Duration::from_millis(100));
+            let_go_after(&go, Duration::from_secs(3));
+            let started = Instant::now();
+            let report = threads.stop_all(started + Duration::from_secs(2));
+            assert!(
+                started.elapsed() < Duration::from_secs(1),
+                "the quit waited {:?} on the read",
+                started.elapsed()
+            );
+            assert_eq!(report.workers_left, 0, "a worker was left behind");
+            drop(asked);
+        }
+
+        /// A look asked for before a forget (the launcher hid while the read waited) reaches the
+        /// asker but is not kept, however late the read ends.
+        #[test]
+        fn a_preview_asked_for_before_a_forget_is_not_kept() {
+            let previews = Arc::new(Previews::new());
+            let reads = Arc::new(Reads::new(crate::threads::Stop::default()));
+            let (gate, go) = Gate::new();
+            let runtime = one_worker();
+            let asked_at = previews.generation();
+            let asked = runtime.spawn(preview(&previews, &reads, asked_at, &gate));
+            std::thread::sleep(Duration::from_millis(50));
+            previews.forget_files();
+            go.send(()).expect("the read waits");
+            assert_eq!(runtime.block_on(asked).expect("joined"), look());
+            assert_eq!(previews.kept("\\\\nas\\share\\notes.txt"), None, "the look was kept while hidden");
+        }
     }
 
     /// A row's entrypoint is read back by the action that runs it.

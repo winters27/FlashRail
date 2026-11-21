@@ -546,11 +546,10 @@ impl Brain for CoreBrain {
 
     fn complete_path(&self, typed: String) -> Answer<Option<String>> {
         let core = self.0;
-        // It reads the folder named: off the UI thread, off the runtime's workers, and on a
-        // thread a quit does not wait for.
+        // It reads the folder named: off the UI thread, off the runtime's workers, one read per
+        // folder, on a thread a quit does not wait for.
         let work = core.run(flashrail_core::commands::search::complete_path_off_the_workers(
-            typed,
-            core.threads.quitting(),
+            core, typed,
         ));
         Box::pin(async move { work.await.ok().flatten().flatten() })
     }
@@ -609,8 +608,11 @@ impl Brain for CoreBrain {
 
     fn file_preview(&self, path: String) -> Answer<Result<Option<Seen>, String>> {
         let core = self.0;
+        // Read here, on the thread that also forgets, so a hide between this ask and its read
+        // keeps nothing.
+        let asked_at = core.previews.generation();
         let work = core.run(async move {
-            flashrail_core::commands::search::file_preview(core, path)
+            flashrail_core::commands::search::file_preview(core, path, asked_at)
                 .await
                 .map(|look| look.as_ref().and_then(flashrail_core::launcher::preview::seen))
         });

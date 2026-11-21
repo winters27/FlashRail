@@ -83,6 +83,7 @@ pub mod qr;
 pub mod quicklinks;
 pub mod radios;
 pub mod reach;
+pub mod reads;
 pub mod real_platform;
 pub mod recycle_bin;
 pub mod registry;

@@ -51,17 +51,20 @@ fn file_preview() {
     let path = file.to_string_lossy().into_owned();
     let runtime = core.threads.handle();
 
+    let asked_at = core.previews.generation();
     let look = runtime
-        .block_on(search::file_preview(core, path.clone()))
+        .block_on(search::file_preview(core, path.clone(), asked_at))
         .expect("the look ran")
         .expect("a text file has a look");
     assert_eq!((look.kind, look.body.as_str()), ("text", "milk\neggs\n"));
 
     std::fs::write(&file, "bread\n").expect("the file changes");
-    let kept = runtime.block_on(search::file_preview(core, path.clone())).expect("ran");
+    let kept = runtime.block_on(search::file_preview(core, path.clone(), asked_at)).expect("ran");
     assert_eq!(kept.map(|look| look.body).as_deref(), Some("milk\neggs\n"), "kept until forgotten");
     search::forget_file_previews(core);
-    let fresh = runtime.block_on(search::file_preview(core, path)).expect("ran");
+    let fresh = runtime
+        .block_on(search::file_preview(core, path, core.previews.generation()))
+        .expect("ran");
     assert_eq!(fresh.map(|look| look.body).as_deref(), Some("bread\n"));
 }
 
