@@ -15,6 +15,25 @@
 //! One kind of thread is outside the register on purpose: a call nothing can
 //! interrupt, started by [`abandonable`]. Its answer is waited for on a
 //! registered thread, whose wait ends when its stop is raised.
+//!
+//! # The blocking pool and who uses it
+//!
+//! The runtime has [`RUNTIME_WORKERS`] workers and at most [`BLOCKING_THREADS`]
+//! blocking threads, and a `block_in_place` takes its replacement worker from
+//! that same pool. So no one kind of work may hold more than its share of it:
+//! anything that can wait without bound, or runs on every keystroke, goes
+//! through a [`Lane`] of its own, and the lanes together hold at most 14
+//! threads.
+//!
+//! | User | Worst wait | Bound |
+//! | --- | --- | --- |
+//! | Extension bridge calls (`exthost::api`: the clipboard, a confirmation) | unbounded: another program's clipboard lock, a person | its lane, 8 |
+//! | Everything's answers and file contents (`commands::search`) | 2 s (Everything's own timeout); a slow disk | `Lanes::files`, 2, an overtaken search skipped |
+//! | Browser history and bookmarks (`commands::search`) | a copy of a history file | `Lanes::browsers`, 1, an overtaken search skipped |
+//! | The window list, processes, audio sessions (`commands::search`) | an enumeration, milliseconds | `Lanes::windows`, `processes`, `audio`, 1 each |
+//! | `Core::wait` on a worker, the selection's capture and paste, Explorer's folder (`core`, `bindings`: `block_in_place`) | `explorer::PATIENCE` | one replacement worker each, while the lanes leave 50 free |
+//! | Icons, previews, captures, file actions, saves (`commands::system`, `actions`, `summon`, `state`, `startup`, `sleep`, `lib`) | a millisecond to a file's length; each asked by a person's action, not per keystroke | the pool's cap |
+//! | Reads of a path or a browser window that can hang | a share's or a browser's timeout, or never | off the pool: [`abandonable`] threads through `reads` |
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -27,6 +46,89 @@ use tokio::runtime::{Handle, Runtime};
 pub const RUNTIME_WORKERS: usize = 4;
 /// The most threads blocking work runs on at once.
 pub const BLOCKING_THREADS: usize = 64;
+
+/// A bounded share of the blocking pool for one kind of work: at most `width` of its jobs run at
+/// once, and the rest wait for a place without holding a thread. A place is held until its job
+/// ends, even when whoever asked stopped waiting.
+#[derive(Clone)]
+pub struct Lane {
+    name: &'static str,
+    places: Arc<tokio::sync::Semaphore>,
+}
+
+impl Lane {
+    pub fn new(name: &'static str, width: usize) -> Lane {
+        Lane {
+            name,
+            places: Arc::new(tokio::sync::Semaphore::new(width)),
+        }
+    }
+
+    /// Runs `work` on the blocking pool once a place is free.
+    pub async fn run<T, F>(&self, work: F) -> Result<T, String>
+    where
+        T: Send + 'static,
+        F: FnOnce() -> T + Send + 'static,
+    {
+        self.run_if(|| true, work)
+            .await
+            .unwrap_or_else(|| Err(format!("the {} work was not wanted", self.name)))
+    }
+
+    /// Runs `work` as [`Lane::run`] does, unless `wanted` says, once a place is free, that its
+    /// answer is no longer wanted (a keystroke that was overtaken while it waited): then `None`.
+    pub async fn run_if<T, F>(
+        &self,
+        wanted: impl Fn() -> bool,
+        work: F,
+    ) -> Option<Result<T, String>>
+    where
+        T: Send + 'static,
+        F: FnOnce() -> T + Send + 'static,
+    {
+        let place = match self.places.clone().acquire_owned().await {
+            Ok(place) => place,
+            Err(_) => return Some(Err(format!("the {} lane is closed", self.name))),
+        };
+        if !wanted() {
+            return None;
+        }
+        let name = self.name;
+        Some(
+            tokio::task::spawn_blocking(move || {
+                let _place = place;
+                work()
+            })
+            .await
+            .map_err(|err| format!("the {name} work did not finish: {err}")),
+        )
+    }
+}
+
+/// The lanes of the work a search asks for on every keystroke, one per kind, so whatever one of
+/// them waits on, the others and the rest of the pool go on.
+pub struct Lanes {
+    /// Everything's answers and file contents.
+    pub files: Lane,
+    /// Browser history and bookmarks.
+    pub browsers: Lane,
+    pub windows: Lane,
+    pub processes: Lane,
+    /// The audio engine's sessions.
+    pub audio: Lane,
+}
+
+impl Lanes {
+    fn new() -> Lanes {
+        Lanes {
+            files: Lane::new("file search", 2),
+            browsers: Lane::new("browser search", 1),
+            windows: Lane::new("window list", 1),
+            processes: Lane::new("process list", 1),
+            audio: Lane::new("audio sessions", 1),
+        }
+    }
+}
 
 /// The name every runtime worker carries, so a thread list says whose it is.
 pub const WORKER_NAME: &str = "flashrail-core-worker";
@@ -143,6 +245,8 @@ pub struct Threads {
     runtime: Mutex<Option<Runtime>>,
     handle: Handle,
     workers: Arc<AtomicUsize>,
+    /// The per-keystroke search work's shares of the blocking pool.
+    pub lanes: Lanes,
 }
 
 impl Threads {
@@ -178,6 +282,7 @@ impl Threads {
             runtime: Mutex::new(Some(runtime)),
             handle,
             workers,
+            lanes: Lanes::new(),
         })
     }
 

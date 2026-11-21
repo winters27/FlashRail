@@ -6219,6 +6219,7 @@
         "shell_map::the_row_count_resizes_the_launcher",
         "shell_map::the_summon_key_toggles_with_its_press_time",
         "shell_map::the_switcher_key_summons_the_switcher",
+        "threads::a_lane_runs_its_width_and_skips_what_is_not_wanted",
         "threads::a_panicking_thread_ends_alone_and_counts_as_stopped",
         "threads::a_quit_does_not_wait_for_an_abandoned_call",
         "threads::a_registered_thread_carries_its_name_and_is_listed_until_it_ends",
@@ -6227,7 +6228,8 @@
         "threads::a_writer_that_ignores_its_stop_is_reported_at_the_deadline",
         "threads::an_abandoned_call_answers_its_waiter_in_time_or_not_at_all",
         "threads::nothing_starts_once_the_stop_began",
-        "threads::runtime_workers_are_named_counted_and_stopped"
+        "threads::runtime_workers_are_named_counted_and_stopped",
+        "threads::the_blocking_pool_holds_at_most_its_cap"
       ]
     },
     "flashrail-core/test/expander": {
@@ -6270,6 +6272,7 @@
         "reading_the_clipboard_returns_raycasts_shape",
         "runs_a_raycast_extension_end_to_end",
         "storage_is_scoped_per_extension",
+        "stuck_bridge_calls_leave_the_blocking_pool_to_search",
         "the_built_index_carries_preferences_through_to_the_record",
         "the_methods_the_host_calls_are_all_answered",
         "the_view_gate_stub_answers_everything_rust_answers",

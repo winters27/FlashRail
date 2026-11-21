@@ -207,3 +207,109 @@ fn runtime_workers_are_named_counted_and_stopped() {
     }
     assert_eq!(threads.workers(), 0, "workers left after the stop: {report:?}");
 }
+
+/// Blocking jobs held at a gate, counted as they enter and leave.
+#[derive(Default)]
+struct Gate {
+    open: std::sync::Mutex<bool>,
+    opened: std::sync::Condvar,
+    inside: std::sync::atomic::AtomicUsize,
+    most: std::sync::atomic::AtomicUsize,
+}
+
+impl Gate {
+    fn hold(&self) {
+        use std::sync::atomic::Ordering::SeqCst;
+        let now = self.inside.fetch_add(1, SeqCst) + 1;
+        self.most.fetch_max(now, SeqCst);
+        let mut open = self.open.lock().unwrap();
+        while !*open {
+            let (still, timed) = self
+                .opened
+                .wait_timeout(open, Duration::from_secs(20))
+                .unwrap();
+            open = still;
+            if timed.timed_out() {
+                break;
+            }
+        }
+        drop(open);
+        self.inside.fetch_sub(1, SeqCst);
+    }
+
+    fn release(&self) {
+        *self.open.lock().unwrap() = true;
+        self.opened.notify_all();
+    }
+
+    /// Waits until `n` are inside and stay so a moment, and gives how many came in at most.
+    fn settled_at(&self, n: usize) -> usize {
+        use std::sync::atomic::Ordering::SeqCst;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while self.inside.load(SeqCst) < n && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        self.most.load(SeqCst)
+    }
+}
+
+/// The blocking pool runs at most `BLOCKING_THREADS` jobs at once: 80 asked, 64 run.
+#[test]
+fn the_blocking_pool_holds_at_most_its_cap() {
+    let threads = Threads::new().expect("a runtime");
+    let gate = std::sync::Arc::new(Gate::default());
+    let jobs: Vec<_> = (0..80)
+        .map(|_| {
+            let gate = gate.clone();
+            threads.handle().spawn_blocking(move || gate.hold())
+        })
+        .collect();
+    let most = gate.settled_at(flashrail_core::threads::BLOCKING_THREADS);
+    gate.release();
+    threads.handle().block_on(async {
+        for job in jobs {
+            job.await.expect("a job");
+        }
+    });
+    assert_eq!(most, flashrail_core::threads::BLOCKING_THREADS, "blocking jobs at once");
+}
+
+/// A lane runs at most its width at once, and a job whose answer is no longer wanted by the time
+/// its turn comes does not run.
+#[test]
+fn a_lane_runs_its_width_and_skips_what_is_not_wanted() {
+    use flashrail_core::threads::Lane;
+    let threads = Threads::new().expect("a runtime");
+    let lane = Lane::new("a test", 2);
+    let gate = std::sync::Arc::new(Gate::default());
+    let jobs: Vec<_> = (0..6)
+        .map(|_| {
+            let (lane, gate) = (lane.clone(), gate.clone());
+            threads
+                .handle()
+                .spawn(async move { lane.run(move || gate.hold()).await })
+        })
+        .collect();
+    let most = gate.settled_at(2);
+    let ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let unwanted = {
+        let (lane, ran) = (lane.clone(), ran.clone());
+        threads.handle().spawn(async move {
+            lane.run_if(
+                || false,
+                move || ran.store(true, std::sync::atomic::Ordering::SeqCst),
+            )
+            .await
+        })
+    };
+    gate.release();
+    let skipped = threads.handle().block_on(async {
+        for job in jobs {
+            job.await.expect("a job").expect("it ran");
+        }
+        unwanted.await.expect("the unwanted job")
+    });
+    assert_eq!(most, 2, "jobs of a lane of two at once");
+    assert!(skipped.is_none() && !ran.load(std::sync::atomic::Ordering::SeqCst));
+}

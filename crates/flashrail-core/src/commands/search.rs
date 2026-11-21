@@ -770,10 +770,13 @@ pub async fn search_app_volume(
     // Blocking: a COM apartment and an enumeration of the audio engine. The
     // core goes in rather than a borrow, because the reading happens on a
     // thread that outlives this call.
-    let sessions =
-        tokio::task::spawn_blocking(move || crate::app_volume::sessions(&core.fresh_volume))
-            .await
-            .unwrap_or_default();
+    let sessions = core
+        .threads
+        .lanes
+        .audio
+        .run(move || crate::app_volume::sessions(&core.fresh_volume))
+        .await
+        .unwrap_or_default();
 
     let records: Vec<registry::CommandRecord> = sessions
         .into_iter()
@@ -843,10 +846,13 @@ pub async fn search_processes(
     // Blocking: an enumeration of every process on the machine. The core goes
     // in rather than a borrow, because the reading happens on a thread that
     // outlives this call.
-    let running =
-        tokio::task::spawn_blocking(move || crate::processes::listed(&core.fresh_processes))
-            .await
-            .unwrap_or_default();
+    let running = core
+        .threads
+        .lanes
+        .processes
+        .run(move || crate::processes::listed(&core.fresh_processes))
+        .await
+        .unwrap_or_default();
 
     let records: Vec<registry::CommandRecord> = running
         .into_iter()
@@ -984,7 +990,11 @@ pub async fn search_windows(
 
     // Blocking: enumeration is synchronous Win32 and touches every top-level
     // window on the desktop.
-    let records = tokio::task::spawn_blocking(windowing::records)
+    let records = core
+        .threads
+        .lanes
+        .windows
+        .run(windowing::records)
         .await
         .unwrap_or_default();
 
@@ -1254,6 +1264,7 @@ async fn matching_pages(
     scratch: std::path::PathBuf,
     searching: &crate::state::Searching,
     token: u64,
+    lane: &crate::threads::Lane,
 ) -> Result<Vec<browsers::Hit>, String> {
     let query = query.to_string();
 
@@ -1280,10 +1291,15 @@ async fn matching_pages(
         bookmarks: settings.bookmarks,
     };
 
-    // Reads and copies files, so it never runs on an async worker.
-    tokio::task::spawn_blocking(move || browsers::search(&query, wanted, want, &scratch))
-        .await
-        .map_err(|err| format!("browser search failed: {err}"))
+    // Reads and copies files, so it never runs on an async worker; one at a time, and a search
+    // overtaken while it waited for its turn reads nothing.
+    lane.run_if(
+        || searching.is_current(token),
+        move || browsers::search(&query, wanted, want, &scratch),
+    )
+    .await
+    .unwrap_or(Ok(Vec::new()))
+    .map_err(|err| format!("browser search failed: {err}"))
 }
 
 /// Everything the index does not hold, in one answer.
@@ -1506,7 +1522,15 @@ pub async fn search_elsewhere(
         },
         async {
             let _timing = clock.timing("browser pages");
-            matching_pages(&query, browser_settings, scratch, searching, token).await
+            matching_pages(
+                &query,
+                browser_settings,
+                scratch,
+                searching,
+                token,
+                &core.threads.lanes.browsers,
+            )
+            .await
         },
         async {
             let _timing = clock.timing("browser tabs");
@@ -1603,17 +1627,25 @@ async fn matching_files(
             let claim = searching.claim(token);
             let paths: Vec<String> = ours.iter().map(|hit| hit.path.clone()).collect();
 
-            let found = tokio::task::spawn_blocking(move || {
-                crate::content::matching(
-                    &paths,
-                    &needle,
-                    bounds,
-                    |path, most| crate::content::head_of(path, most),
-                    || claim.still_wanted(),
+            let found = core
+                .threads
+                .lanes
+                .files
+                .run_if(
+                    || searching.is_current(token),
+                    move || {
+                        crate::content::matching(
+                            &paths,
+                            &needle,
+                            bounds,
+                            |path, most| crate::content::head_of(path, most),
+                            || claim.still_wanted(),
+                        )
+                    },
                 )
-            })
-            .await
-            .map_err(|err| format!("looking inside those files failed: {err}"))?;
+                .await
+                .unwrap_or(Ok(Vec::new()))
+                .map_err(|err| format!("looking inside those files failed: {err}"))?;
 
             /*
              * In the order the content search found them, which is the order
@@ -1649,18 +1681,26 @@ async fn matching_files(
     // Then a whole-volume indexer, when one is running. It sees the rest of
     // the machine, which our index deliberately does not.
     let scoped = files::scope(&query, &settings.only_in);
-    let theirs = tokio::task::spawn_blocking(move || {
-        files::search_with(
-            core,
-            &scoped,
-            wanted,
-            settings.match_path,
-            settings.match_case,
-            settings.regex,
+    let theirs = core
+        .threads
+        .lanes
+        .files
+        .run_if(
+            || searching.is_current(token),
+            move || {
+                files::search_with(
+                    core,
+                    &scoped,
+                    wanted,
+                    settings.match_path,
+                    settings.match_case,
+                    settings.regex,
+                )
+            },
         )
-    })
-    .await
-    .unwrap_or_default();
+        .await
+        .and_then(Result::ok)
+        .unwrap_or_default();
 
     Ok(merge(ours, theirs, wanted))
 }

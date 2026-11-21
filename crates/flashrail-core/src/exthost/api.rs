@@ -165,7 +165,13 @@ pub struct ApiLayer {
     visible and a test can drive it with timings of its own.
     */
     timings: crate::timing::Timings,
+    /// The bridge calls' share of the blocking pool: every one can wait without bound, so at
+    /// most eight run at once whatever the extensions ask.
+    lane: crate::threads::Lane,
 }
+
+/// How many bridge calls run at once.
+pub const BRIDGE_CALLS_AT_ONCE: usize = 8;
 
 /// The host of an address, or a word for what kind it is.
 ///
@@ -212,6 +218,7 @@ impl ApiLayer {
             storage,
             permits,
             timings,
+            lane: crate::threads::Lane::new("extension bridge", BRIDGE_CALLS_AT_ONCE),
         }
     }
 
@@ -523,7 +530,8 @@ impl ApiLayer {
     /// a single system-wide resource held under a lock by whoever last wrote
     /// to it, and a confirmation waits for a person. Doing either inline would
     /// stall a Tokio worker, and with enough sessions that starves the runtime
-    /// that is also driving search.
+    /// that is also driving search. Through a lane of [`BRIDGE_CALLS_AT_ONCE`], so stuck calls
+    /// never hold more of the blocking pool than that.
     async fn blocking<T, F>(&self, work: F) -> Result<T, RpcError>
     where
         T: Send + 'static,
@@ -531,7 +539,8 @@ impl ApiLayer {
     {
         let bridge = self.bridge.clone();
 
-        tokio::task::spawn_blocking(move || work(bridge.as_ref()))
+        self.lane
+            .run(move || work(bridge.as_ref()))
             .await
             .map_err(|err| RpcError::internal(format!("that call did not finish: {err}")))?
             .map_err(RpcError::internal)

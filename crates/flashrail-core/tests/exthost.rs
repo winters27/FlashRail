@@ -181,6 +181,35 @@ struct StubBridge {
     answer: bool,
     /// What is highlighted in the window the launcher came up over.
     selection: Option<String>,
+    /// Where a clipboard read waits, as one does while another program holds the clipboard.
+    stuck: Option<Arc<Stuck>>,
+}
+
+/// Clipboard reads held until released, counted as they enter and leave.
+#[derive(Default)]
+struct Stuck {
+    open: Mutex<bool>,
+    opened: std::sync::Condvar,
+    inside: std::sync::atomic::AtomicUsize,
+    most: std::sync::atomic::AtomicUsize,
+}
+
+impl Stuck {
+    fn hold(&self) {
+        use std::sync::atomic::Ordering::SeqCst;
+        let now = self.inside.fetch_add(1, SeqCst) + 1;
+        self.most.fetch_max(now, SeqCst);
+        let mut open = self.open.lock().unwrap();
+        while !*open {
+            let (still, timed) = self.opened.wait_timeout(open, Duration::from_secs(20)).unwrap();
+            open = still;
+            if timed.timed_out() {
+                break;
+            }
+        }
+        drop(open);
+        self.inside.fetch_sub(1, SeqCst);
+    }
 }
 
 impl StubBridge {
@@ -190,6 +219,7 @@ impl StubBridge {
             holds: Some("already on the clipboard".to_string()),
             answer: true,
             selection: Some("what was highlighted".to_string()),
+            stuck: None,
         })
     }
 
@@ -205,6 +235,9 @@ impl Bridge for StubBridge {
     }
 
     fn clipboard_read(&self) -> Result<Clip, String> {
+        if let Some(stuck) = &self.stuck {
+            stuck.hold();
+        }
         Ok(Clip {
             text: self.holds.clone(),
             ..Clip::default()
@@ -293,6 +326,73 @@ async fn unknown_api_methods_are_reported_not_defaulted() {
         "the error names the missing method, got: {}",
         err.message
     );
+}
+
+/// Sixty-four clipboard reads stuck behind another program's lock hold eight blocking threads,
+/// not sixty-four: on the real runtime, a file search's blocking work still answers at once.
+#[test]
+fn stuck_bridge_calls_leave_the_blocking_pool_to_search() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let threads = flashrail_core::threads::Threads::new().expect("a runtime");
+    let stuck = Arc::new(Stuck::default());
+    let bridge = Arc::new(StubBridge {
+        asked: Mutex::new(Asked::default()),
+        holds: None,
+        answer: true,
+        selection: None,
+        stuck: Some(stuck.clone()),
+    });
+    let (tx, _events) = mpsc::unbounded_channel();
+    let api = Arc::new(ApiLayer::new(
+        tx,
+        bridge,
+        Arc::new(Storage::memory().expect("in-memory store")),
+        Arc::new(AllowAll),
+        flashrail_core::timing::Timings::new(),
+    ));
+    let calls: Vec<_> = (0..64)
+        .map(|_| {
+            let api = api.clone();
+            threads.handle().spawn(async move {
+                api.dispatch("s1", "ext", "Clipboard/readContent", &json!({}))
+                    .await
+            })
+        })
+        .collect();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while stuck.inside.load(SeqCst) < flashrail_core::exthost::api::BRIDGE_CALLS_AT_ONCE
+        && std::time::Instant::now() < deadline
+    {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    let asked = std::time::Instant::now();
+    let searched = threads.handle().block_on(async {
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            threads.lanes.files.run(|| "the file search's answer"),
+        )
+        .await
+    });
+    let took = asked.elapsed();
+    *stuck.open.lock().unwrap() = true;
+    stuck.opened.notify_all();
+    threads.handle().block_on(async {
+        for call in calls {
+            call.await.expect("a call").expect("it answered");
+        }
+    });
+    assert_eq!(
+        stuck.most.load(SeqCst),
+        flashrail_core::exthost::api::BRIDGE_CALLS_AT_ONCE,
+        "bridge calls at once"
+    );
+    assert_eq!(
+        searched.map(|answer| answer.ok()),
+        Ok(Some("the file search's answer")),
+        "a search waited behind the stuck calls ({took:?})"
+    );
+    assert!(took < Duration::from_millis(500), "the search took {took:?}");
 }
 
 #[tokio::test]
@@ -733,6 +833,7 @@ async fn nothing_selected_reads_as_empty_rather_than_as_a_failure() {
         holds: None,
         answer: true,
         selection: None,
+        stuck: None,
     });
     let storage = Arc::new(Storage::memory().expect("in-memory store"));
     let layer = Arc::new(ApiLayer::new(
