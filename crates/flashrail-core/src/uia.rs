@@ -127,6 +127,9 @@ pub struct Tab {
     pub title: String,
     /// Already the tab in front in its own window.
     pub active: bool,
+    /// Its address, read from the window's address field for the tab in front; `None` for
+    /// every other tab, whose address the strip does not give.
+    pub address: Option<String>,
     /// What the browser calls this element, for finding it again.
     ///
     /// Empty when the browser would not say, which is not fatal: the position
@@ -370,9 +373,10 @@ mod windows_impl {
     };
     use windows::Win32::UI::Accessibility::{
         CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationElement,
-        IUIAutomationSelectionItemPattern, TreeScope_Children, UIA_ControlTypePropertyId,
-        UIA_DocumentControlTypeId, UIA_NamePropertyId, UIA_SelectionItemPatternId,
-        UIA_TabItemControlTypeId,
+        IUIAutomationSelectionItemPattern, IUIAutomationValuePattern, TreeScope_Children,
+        UIA_ControlTypePropertyId, UIA_DocumentControlTypeId, UIA_EditControlTypeId,
+        UIA_NamePropertyId, UIA_SelectionItemPatternId, UIA_TabItemControlTypeId,
+        UIA_ValuePatternId,
     };
 
     /// What every element in a walk is asked for, in one go.
@@ -588,6 +592,67 @@ mod windows_impl {
         }
     }
 
+    /// What the address field of a browser window holds: the address of the tab in front.
+    ///
+    /// The first edit field above the page, breadth first, bounded as [`tab_items`] is. A
+    /// browser's address field is the one edit in its toolbar; a page's own fields are under
+    /// its document, which is never walked. Read on every window, because the tab strip
+    /// names a tab and does not give its address. `None` when there is no such field or it
+    /// is empty.
+    fn address_of(
+        automation: &IUIAutomation,
+        asking: &IUIAutomationCacheRequest,
+        root: &IUIAutomationElement,
+    ) -> Option<String> {
+        // SAFETY: as `tab_items`; the value pattern is queried from a live element and
+        // released by Drop.
+        unsafe {
+            let anything = automation.CreateTrueCondition().ok()?;
+            let mut level = vec![root.clone()];
+            let mut seen = 0usize;
+            for _ in 0..TAB_STRIP_DEPTH {
+                let mut next = Vec::new();
+                for parent in &level {
+                    let Ok(children) =
+                        parent.FindAllBuildCache(TreeScope_Children, &anything, asking)
+                    else {
+                        continue;
+                    };
+                    for at in 0..children.Length().unwrap_or(0) {
+                        let Ok(one) = children.GetElement(at) else {
+                            continue;
+                        };
+                        seen += 1;
+                        let kind = control_type(&one);
+                        if kind == UIA_EditControlTypeId.0 {
+                            let value = one
+                                .GetCurrentPatternAs::<IUIAutomationValuePattern>(
+                                    UIA_ValuePatternId,
+                                )
+                                .ok()?
+                                .CurrentValue()
+                                .ok()?
+                                .to_string();
+                            let value = value.trim();
+                            return (!value.is_empty()).then(|| value.to_string());
+                        }
+                        if kind != UIA_DocumentControlTypeId.0 {
+                            next.push(one);
+                        }
+                        if seen >= ELEMENT_BUDGET {
+                            return None;
+                        }
+                    }
+                }
+                if next.is_empty() {
+                    return None;
+                }
+                level = next;
+            }
+            None
+        }
+    }
+
     /// Whether a tab is the one in front of its own window.
     fn is_selected(element: &IUIAutomationElement) -> bool {
         // SAFETY: the pattern is queried from a live element and released by
@@ -630,23 +695,29 @@ mod windows_impl {
                         Err(_) => continue,
                     };
 
-                    for (index, item) in tab_items(&automation, &asking, &root)
-                        .into_iter()
-                        .enumerate()
-                    {
+                    let items = tab_items(&automation, &asking, &root);
+                    let front = if items.is_empty() {
+                        None
+                    } else {
+                        address_of(&automation, &asking, &root)
+                    };
+
+                    for (index, item) in items.into_iter().enumerate() {
                         let title = name_of(&item);
 
                         if title.is_empty() {
                             continue;
                         }
 
+                        let active = is_selected(&item);
                         out.push(Tab {
+                            address: front.clone().filter(|_| active),
                             browser: open.browser.clone(),
                             program: open.program.clone(),
                             window: open.window,
                             index,
                             title,
-                            active: is_selected(&item),
+                            active,
                             key: runtime_id(&item).unwrap_or_default(),
                         });
                     }
@@ -878,6 +949,7 @@ mod tests {
             index,
             title: title.to_string(),
             active: false,
+            address: None,
             key: format!("42.7.{index}"),
         }
     }

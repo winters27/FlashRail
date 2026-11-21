@@ -219,8 +219,8 @@ pub fn page_row(hit: &Hit) -> Row {
 }
 
 /// A tab a browser has open: `id`, `title`, the browser's name and program, its address when
-/// it is known, and where it is. The address is its subtitle; the browser's name is its kind
-/// already, so a tab whose address is not known says nothing after its title.
+/// it is known, and where it is. The address is its subtitle, or, not known, the browser's
+/// name.
 pub fn tab_row(
     id: &str,
     title: &str,
@@ -234,7 +234,7 @@ pub fn tab_row(
         "browser-tab",
         browser,
         title.to_string(),
-        address.unwrap_or_default().to_string(),
+        address.unwrap_or(browser).to_string(),
         "browser-tab",
         entrypoint.to_string(),
         program.map(str::to_string),
@@ -529,6 +529,9 @@ mod tests {
             ("browser-tab", "where")
         );
         assert_eq!(tab.group, "Open Tabs");
-        assert_eq!(tab_row("t", "Inbox", "Edge", None, None, "w").subtitle, "");
+        assert_eq!(
+            tab_row("t", "Inbox", "Edge", None, None, "w").subtitle,
+            "Edge"
+        );
     }
 }

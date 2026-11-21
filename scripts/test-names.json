@@ -3314,6 +3314,7 @@
         "browsers::tests::a_fresh_orphan_is_given_its_grace",
         "browsers::tests::a_log_is_kept_with_the_database_it_belongs_to",
         "browsers::tests::a_log_with_no_database_left_is_swept_too",
+        "browsers::tests::a_title_gets_the_one_address_its_own_browser_remembers",
         "browsers::tests::an_orphaned_copy_is_swept",
         "browsers::tests::chromium_bookmark_file::a_bookmark_inside_a_folder_is_found",
         "browsers::tests::chromium_bookmark_file::a_file_that_is_not_there_is_not_an_error",
@@ -3574,7 +3575,7 @@
         "commands::extensions::what_they_cost::every_running_command_of_one_extension_is_kept",
         "commands::extensions::what_they_cost::the_window_is_handed_milliseconds",
         "commands::search::tests::a_tab_row_carries_something_the_action_can_read_back",
-        "commands::search::tests::a_tab_says_its_address",
+        "commands::search::tests::a_tab_says_its_address_whatever_the_query_found",
         "commands::search::tests::a_tab_the_browser_would_not_name_still_writes_a_row",
         "commands::search::tests::an_empty_list_is_just_the_suggestions",
         "commands::search::tests::everything_strong_means_the_suggestions_go_last",
@@ -6954,6 +6955,11 @@
       "binary": "flashrail-core/lib/flashrail_core",
       "name": "previews::tests::a_read_finished_after_a_forget_keeps_nothing",
       "reason": "the reads of a path are held by one shared read per path with no time bound, and the forget count is taken where a look is asked for"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "commands::search::tests::a_tab_says_its_address",
+      "reason": "a tab says its address whatever the query found: the case was renamed for what it now holds"
     }
   ]
 }

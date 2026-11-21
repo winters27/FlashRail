@@ -1321,6 +1321,10 @@ pub struct TabRow {
     program: Option<String>,
     /// Already the tab in front of its own window.
     active: bool,
+    /// Its address: the window's address field for the tab in front; for another tab, the one
+    /// page its browser remembers under its title, when exactly one does. Never taken from what
+    /// the query found, so the row says the same whatever was typed.
+    address: Option<String>,
     /// Everything the action needs to find this tab again. See `uia::Where`.
     entrypoint: String,
 }
@@ -1335,20 +1339,13 @@ impl Elsewhere {
 
     fn found_rows(&self) -> Vec<crate::launcher::rows::Row> {
         use crate::launcher::elsewhere::{file_row, page_row};
-        // A tab's address, from the page the browser remembers under the same title among the
-        // pages found: the tab strip names a tab, it does not give its address.
         let tabs = self.tabs.iter().map(|tab| {
-            let address = self
-                .pages
-                .iter()
-                .find(|page| page.title == tab.title)
-                .map(|page| page.url.as_str());
             crate::launcher::elsewhere::tab_row(
                 &tab.id,
                 &tab.title,
                 &tab.browser,
                 tab.program.as_deref(),
-                address,
+                tab.address.as_deref(),
                 &tab.entrypoint,
             )
         });
@@ -1383,6 +1380,7 @@ impl From<crate::uia::Tab> for TabRow {
             browser: tab.browser,
             program: tab.program,
             active: tab.active,
+            address: tab.address,
             entrypoint: located.to_entrypoint(),
         }
     }
@@ -1497,6 +1495,8 @@ pub async fn search_elsewhere(
     // The same settings answer two questions here, so each half takes its own
     // copy rather than one borrowing while the other moves.
     let tab_settings = browser_settings.clone();
+    let history = browser_settings.history;
+    let titles_scratch = scratch.clone();
     let (files, pages, tabs) = tokio::join!(
         async {
             let _timing = clock.timing("files");
@@ -1512,11 +1512,40 @@ pub async fn search_elsewhere(
         },
     );
 
+    let mut tabs = tabs?;
+    // After the pages, whose search has just made each history copy this reads.
+    if history && tabs.iter().any(|tab| tab.address.is_none()) && searching.is_current(token) {
+        let asked: Vec<(String, String)> = tabs
+            .iter()
+            .filter(|tab| tab.address.is_none())
+            .map(|tab| (tab.browser.clone(), tab.title.clone()))
+            .collect();
+        let found = tokio::task::spawn_blocking(move || {
+            crate::browsers::addresses_by_title(&asked, &titles_scratch)
+        })
+        .await
+        .unwrap_or_default();
+        remembered_addresses(&mut tabs, &found);
+    }
+
     Ok(Elsewhere {
         files: files?,
         pages: pages?,
-        tabs: tabs?,
+        tabs,
     })
+}
+
+/// Each tab with no address yet given the one its browser remembers under its title, from
+/// `found` (by browser, then title).
+fn remembered_addresses(
+    tabs: &mut [TabRow],
+    found: &std::collections::HashMap<(String, String), String>,
+) {
+    for tab in tabs.iter_mut().filter(|tab| tab.address.is_none()) {
+        tab.address = found
+            .get(&(tab.browser.clone(), tab.title.clone()))
+            .cloned();
+    }
 }
 
 /// Files matching a query, from Flashrail's index and from Everything.
@@ -2235,6 +2264,7 @@ mod tests {
                 index: 9,
                 title: title.to_string(),
                 active: true,
+                address: None,
                 key: "42.16190184.4.0.0.753".to_string(),
             };
 
@@ -2249,46 +2279,71 @@ mod tests {
         }
     }
 
-    /// An open tab's row says its address, read from the page the browser remembers under
-    /// the same title; a tab whose page was not found says nothing after its title.
+    /// An open tab's row says its address: the front tab's from its window's address field,
+    /// another tab's from the one page its browser remembers under its title. The pages the
+    /// query found are never used, so the row says the same whatever was typed; a tab whose
+    /// address is not known says its browser's name.
     #[test]
-    fn a_tab_says_its_address() {
-        let tab = |title: &str| {
+    fn a_tab_says_its_address_whatever_the_query_found() {
+        let tab = |title: &str, front: Option<&str>| {
             TabRow::from(crate::uia::Tab {
                 browser: "Edge".to_string(),
                 program: None,
                 window: 7,
                 index: 0,
                 title: title.to_string(),
-                active: true,
+                active: front.is_some(),
+                address: front.map(str::to_string),
                 key: String::new(),
             })
         };
+        let mut tabs = vec![
+            tab("Board", Some("https://board.example/")),
+            tab("Inbox", None),
+            tab("Drafts", None),
+        ];
+        let remembered = std::collections::HashMap::from([
+            (
+                ("Edge".to_string(), "Inbox".to_string()),
+                "https://mail.example.com/inbox".to_string(),
+            ),
+            (
+                ("Edge".to_string(), "Board".to_string()),
+                "https://elsewhere.example/".to_string(),
+            ),
+        ]);
+        super::remembered_addresses(&mut tabs, &remembered);
         let found = super::Elsewhere {
             files: Vec::new(),
+            // What the query found, under the same title as a tab with no address.
             pages: vec![crate::browsers::Hit {
-                title: "Inbox".to_string(),
-                url: "https://mail.example.com/inbox".to_string(),
+                title: "Drafts".to_string(),
+                url: "https://other.example/drafts".to_string(),
                 browser: "Edge".to_string(),
                 bookmark: false,
                 visits: 3,
                 icon: None,
             }],
-            tabs: vec![tab("Inbox"), tab("Drafts")],
+            tabs,
         };
-        let rows = found.rows("");
-        let said: Vec<(&str, &str, &str)> = rows
-            .iter()
-            .filter(|row| row.mode == "browser-tab")
-            .map(|row| (row.title.as_str(), row.subtitle.as_str(), row.kind.as_str()))
-            .collect();
+        let said = |query: &str| -> Vec<(String, String)> {
+            found
+                .rows(query)
+                .into_iter()
+                .filter(|row| row.mode == "browser-tab")
+                .map(|row| (row.title, row.subtitle))
+                .collect()
+        };
+        let words = |title: &str, subtitle: &str| (title.to_string(), subtitle.to_string());
         assert_eq!(
-            said,
+            said(""),
             [
-                ("Inbox", "https://mail.example.com/inbox", "Edge"),
-                ("Drafts", "", "Edge")
+                words("Board", "https://board.example/"),
+                words("Inbox", "https://mail.example.com/inbox"),
+                words("Drafts", "Edge"),
             ]
         );
+        assert_eq!(said("dra"), said(""), "the words changed with the query");
     }
 
     /// A tab with no identifier still produces a readable row.
@@ -2305,6 +2360,7 @@ mod tests {
             index: 0,
             title: "Inbox".to_string(),
             active: false,
+            address: None,
             key: String::new(),
         };
 
