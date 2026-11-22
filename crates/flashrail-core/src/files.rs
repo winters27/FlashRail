@@ -236,6 +236,19 @@ pub fn search_with(
     match_case: bool,
     regex: bool,
 ) -> Vec<FileHit> {
+    search_while(core, query, limit, (match_path, match_case, regex), &|| true)
+}
+
+/// [`search_with`] for a keystroke: `matching` is the match settings (path, case, regex), and
+/// the wait for Everything ends with nothing as soon as `still_wanted` says the keystroke was
+/// overtaken, so the newest keystroke never waits behind a stale one.
+pub fn search_while(
+    core: &'static crate::core::Core,
+    query: &str,
+    limit: usize,
+    matching: (bool, bool, bool),
+    still_wanted: &dyn Fn() -> bool,
+) -> Vec<FileHit> {
     let query = query.trim();
     if query.is_empty() {
         return Vec::new();
@@ -244,7 +257,7 @@ pub fn search_with(
     // answers included, by the scope the index is wanted for now.
     let left_out = core.catalog.wanted.load().folded();
     not_left_out(
-        everything(core, query, limit, match_path, match_case, regex),
+        everything(core, query, limit, matching, still_wanted),
         &left_out,
     )
 }
@@ -259,9 +272,8 @@ fn everything(
     core: &'static crate::core::Core,
     query: &str,
     limit: usize,
-    match_path: bool,
-    match_case: bool,
-    regex: bool,
+    (match_path, match_case, regex): (bool, bool, bool),
+    still_wanted: &dyn Fn() -> bool,
 ) -> Vec<FileHit> {
     // Direct IPC first: no process, no bundled DLL.
     #[cfg(windows)]
@@ -285,13 +297,21 @@ fn everything(
         // Any answer is final, including an empty one. See
         // `search_newest_answered` for why an empty answer is not a reason to
         // ask the command-line client the same question.
-        answered_or_client(ipc::search_newest_answered(core, query, limit, flags), || {
-            search_via_client(core, query, limit, match_case, regex)
-        })
+        answered_or_client(
+            ipc::search_newest_answered_while(core, query, limit, flags, still_wanted),
+            || {
+                if still_wanted() {
+                    search_via_client(core, query, limit, match_case, regex)
+                } else {
+                    Vec::new()
+                }
+            },
+        )
     }
 
     #[cfg(not(windows))]
     {
+        let _ = still_wanted;
         search_via_client(core, query, limit, match_case, regex)
     }
 }

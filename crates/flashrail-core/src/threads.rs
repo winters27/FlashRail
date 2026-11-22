@@ -28,7 +28,8 @@
 //! | User | Worst wait | Bound |
 //! | --- | --- | --- |
 //! | Extension bridge calls (`exthost::api`: the clipboard, a confirmation) | unbounded: another program's clipboard lock, a person | its lane, 8 |
-//! | Everything's answers and file contents (`commands::search`) | 2 s (Everything's own timeout); a slow disk | `Lanes::files`, 2, an overtaken search skipped |
+//! | Everything's answers (`commands::search`) | 2 s (Everything's own timeout), ended at once when the keystroke is overtaken | `Lanes::files`, 1, an overtaken search skipped |
+//! | File contents (`commands::search`) | a slow disk | `Lanes::contents`, 1, an overtaken search skipped |
 //! | Browser history and bookmarks (`commands::search`) | a copy of a history file | `Lanes::browsers`, 1, an overtaken search skipped |
 //! | The window list, processes, audio sessions (`commands::search`) | an enumeration, milliseconds | `Lanes::windows`, `processes`, `audio`, 1 each |
 //! | `Core::wait` on a worker, the selection's capture and paste, Explorer's folder (`core`, `bindings`: `block_in_place`) | `explorer::PATIENCE` | one replacement worker each, while the lanes leave 50 free |
@@ -108,8 +109,10 @@ impl Lane {
 /// The lanes of the work a search asks for on every keystroke, one per kind, so whatever one of
 /// them waits on, the others and the rest of the pool go on.
 pub struct Lanes {
-    /// Everything's answers and file contents.
+    /// Everything's answers.
     pub files: Lane,
+    /// What is inside files, for a `content:` search.
+    pub contents: Lane,
     /// Browser history and bookmarks.
     pub browsers: Lane,
     pub windows: Lane,
@@ -121,7 +124,8 @@ pub struct Lanes {
 impl Lanes {
     fn new() -> Lanes {
         Lanes {
-            files: Lane::new("file search", 2),
+            files: Lane::new("file search", 1),
+            contents: Lane::new("file contents", 1),
             browsers: Lane::new("browser search", 1),
             windows: Lane::new("window list", 1),
             processes: Lane::new("process list", 1),

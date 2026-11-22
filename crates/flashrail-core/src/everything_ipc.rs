@@ -170,7 +170,20 @@ pub fn search_newest_answered(
     limit: usize,
     flags: u32,
 ) -> Option<Vec<FileHit>> {
-    ask_answered(core, query, limit, flags, true)
+    search_newest_answered_while(core, query, limit, flags, &|| true)
+}
+
+/// [`search_newest_answered`], whose wait for the answer ends, with nothing, as soon as
+/// `still_wanted` says the keystroke was overtaken: a newer keystroke never waits behind a
+/// stale one's answer, and the worker has already dropped the stale question.
+pub fn search_newest_answered_while(
+    core: &'static crate::core::Core,
+    query: &str,
+    limit: usize,
+    flags: u32,
+    still_wanted: &dyn Fn() -> bool,
+) -> Option<Vec<FileHit>> {
+    ask_answered(core, query, limit, flags, true, still_wanted)
 }
 
 fn ask(
@@ -180,7 +193,31 @@ fn ask(
     flags: u32,
     supersedable: bool,
 ) -> Vec<FileHit> {
-    ask_answered(core, query, limit, flags, supersedable).unwrap_or_default()
+    ask_answered(core, query, limit, flags, supersedable, &|| true).unwrap_or_default()
+}
+
+/// How long a caller waits for Everything's answer.
+const PATIENCE: std::time::Duration = std::time::Duration::from_millis(2000);
+
+/// The answer on `reply`, waited for [`PATIENCE`] at most and in short slices, ending with
+/// nothing as soon as `still_wanted` says no.
+fn answer_while(
+    reply: &mpsc::Receiver<Vec<FileHit>>,
+    still_wanted: &dyn Fn() -> bool,
+) -> Vec<FileHit> {
+    let slice = std::time::Duration::from_millis(25);
+    let until = std::time::Instant::now() + PATIENCE;
+    loop {
+        let left = until.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() || !still_wanted() {
+            return Vec::new();
+        }
+        match reply.recv_timeout(left.min(slice)) {
+            Ok(found) => return found,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Vec::new(),
+        }
+    }
 }
 
 fn ask_answered(
@@ -189,6 +226,7 @@ fn ask_answered(
     limit: usize,
     flags: u32,
     supersedable: bool,
+    still_wanted: &dyn Fn() -> bool,
 ) -> Option<Vec<FileHit>> {
     let query = query.trim();
     if query.is_empty() {
@@ -210,11 +248,7 @@ fn ask_answered(
     // Bounded so a wedged Everything cannot hang a keystroke. A timeout is an
     // answer of nothing rather than an absence: Everything is there, and the
     // client would wait on the same wedged window.
-    Some(
-        reply_rx
-            .recv_timeout(std::time::Duration::from_millis(2000))
-            .unwrap_or_default(),
-    )
+    Some(answer_while(&reply_rx, still_wanted))
 }
 
 /// Whether Everything is running and answering.
@@ -527,6 +561,31 @@ fn parse_list(bytes: &[u8]) -> Vec<FileHit> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A wait for Everything's answer ends as soon as its keystroke is overtaken, and an
+    /// answer that comes is taken whole.
+    #[test]
+    fn a_wait_for_an_answer_ends_when_its_keystroke_is_overtaken() {
+        let (_keep, reply) = mpsc::channel::<Vec<FileHit>>();
+        let overtaken = std::time::Instant::now() + std::time::Duration::from_millis(100);
+        let asked = std::time::Instant::now();
+        let found = answer_while(&reply, &|| std::time::Instant::now() < overtaken);
+        assert!(found.is_empty());
+        assert!(
+            asked.elapsed() < std::time::Duration::from_millis(400),
+            "an overtaken keystroke waited {:?}",
+            asked.elapsed()
+        );
+        let (send, reply) = mpsc::channel::<Vec<FileHit>>();
+        send.send(vec![FileHit {
+            name: "a".into(),
+            path: "C:\\a".into(),
+            is_dir: false,
+            snippet: None,
+        }])
+        .expect("the answer");
+        assert_eq!(answer_while(&reply, &|| true).len(), 1);
+    }
 
     /// A keystroke, which may be superseded.
     fn job(query: &str) -> (Job, mpsc::Receiver<Vec<FileHit>>) {

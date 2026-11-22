@@ -1716,7 +1716,7 @@ async fn matching_files(
             let found = core
                 .threads
                 .lanes
-                .files
+                .contents
                 .run_if(
                     || searching.is_current(token),
                     move || {
@@ -1773,14 +1773,15 @@ async fn matching_files(
         .files
         .run_if(
             || searching.is_current(token),
+            // Its wait ends once this keystroke is overtaken, so its place in the lane goes to
+            // the newer one at once rather than after Everything's answer.
             move || {
-                files::search_with(
+                files::search_while(
                     core,
                     &scoped,
                     wanted,
-                    settings.match_path,
-                    settings.match_case,
-                    settings.regex,
+                    (settings.match_path, settings.match_case, settings.regex),
+                    &|| core.searching.is_current(token),
                 )
             },
         )
