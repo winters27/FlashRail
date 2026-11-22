@@ -162,6 +162,15 @@ impl Folded {
 /// `k` and so leave out a folder NTFS holds as a different name; `/` read as `\`, no trailing
 /// separator. The one name comparison every rule of what is left out uses.
 pub fn folded(path: &str) -> String {
+    // Most paths are ASCII: one allocation, folded in place, as fast as the walk needs it
+    // (this runs for every folder a walk meets).
+    if path.is_ascii() {
+        let mut text = path.replace('/', "\\");
+        text.make_ascii_uppercase();
+        let kept = text.trim_end_matches('\\').len();
+        text.truncate(kept);
+        return text;
+    }
     let units: Vec<u16> = path
         .encode_utf16()
         .map(|unit| match unit {
