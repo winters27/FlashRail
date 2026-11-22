@@ -866,16 +866,28 @@ impl FileSearch {
     /// What the index covers: [`Self::indexed_roots`], less the excluded folders, expanded now
     /// and written in every spelling the walk can meet each by (`catalog::spellings`). A folder
     /// naming a variable that is not set leaves nothing out.
+    ///
+    /// Asks the disk (each root once, each excluded folder once), so it runs off the runtime's
+    /// workers and never under the preferences' lock.
     pub fn indexed_scope(&self) -> crate::catalog::Scope {
         let roots = self.indexed_roots();
+        let resolved = crate::catalog::resolved_roots(&roots);
         let excluded = self
             .excluded_folders
             .iter()
             .map(|folder| folder.trim())
             .filter(|folder| !folder.is_empty())
-            .flat_map(|folder| crate::catalog::spellings(&crate::catalog::expand(folder), &roots))
+            .flat_map(|folder| {
+                crate::catalog::spellings_among(&crate::catalog::expand(folder), &resolved)
+            })
             .collect();
         crate::catalog::Scope { roots, excluded }
+    }
+
+    /// Whether what decides the index's scope is written differently: its roots or its
+    /// excluded folders, as text, which asks nothing of the disk.
+    pub fn scope_text_differs(&self, other: &Self) -> bool {
+        self.roots != other.roots || self.excluded_folders != other.excluded_folders
     }
 }
 
@@ -1540,17 +1552,25 @@ pub struct Redo {
 
 impl Redo {
     /// What has to happen for the new preferences to be true.
+    ///
+    /// The file index's scope is compared as the preference's text first and resolved against
+    /// the disk only when that differs, so a save that changes something else (an appearance
+    /// slider) asks nothing of the disk; [`Redo::asks_the_disk`] says when it will.
     pub fn between(previous: &Preferences, next: &Preferences) -> Self {
-        let roots = next.files.indexed_scope();
-
         Self {
             sources: previous.sources.scanned() != next.sources.scanned(),
             // The timeout is read when a script is run, so changing it is not
             // a reason to walk the folders again.
             scripts: previous.scripts.enabled != next.scripts.enabled
                 || previous.scripts.folders != next.scripts.folders,
-            file_roots: (previous.files.indexed_scope() != roots).then_some(roots),
+            file_roots: Self::asks_the_disk(previous, next).then(|| next.files.indexed_scope()),
         }
+    }
+
+    /// Whether [`Redo::between`] resolves the file index's scope against the disk: only when
+    /// the roots or the excluded folders are written differently.
+    pub fn asks_the_disk(previous: &Preferences, next: &Preferences) -> bool {
+        previous.files.scope_text_differs(&next.files)
     }
 
     /// Whether anything at all has to be redone.

@@ -310,8 +310,13 @@ const ELEMENT_BUDGET: usize = 4000;
 /// and the field is how one is found here anyway.
 const CONTROLS_PER_WINDOW: usize = 400;
 
+/// The longest a press waits for the window it presses in: finding the control again and
+/// pressing it, each call under the client's wait (`uia`'s, the process's). Past it the press
+/// is said to be not answering, and the press's own thread invokes nothing ([`press_until`]).
+pub const PRESS_WAIT: std::time::Duration = std::time::Duration::from_millis(2500);
+
 #[cfg(windows)]
-pub use windows_impl::{press, read};
+pub use windows_impl::{press, press_until, read};
 
 #[cfg(all(windows, test))]
 pub(crate) use windows_impl::switched_on;
@@ -326,8 +331,11 @@ mod windows_impl {
         IUIAutomation, IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationInvokePattern,
         IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern, TreeScope_Children,
         UIA_ControlTypePropertyId, UIA_InvokePatternId, UIA_IsEnabledPropertyId,
-        UIA_NamePropertyId, UIA_SelectionItemPatternId, UIA_TogglePatternId,
+        UIA_NamePropertyId, UIA_SelectionItemPatternId, UIA_TogglePatternId, UIA_E_TIMEOUT,
     };
+
+    /// What a walk says when a call ran out of the client's wait.
+    const NOT_ANSWERING: &str = "that window is not answering";
 
     /// What every element in the walk is asked for, in one go.
     ///
@@ -437,17 +445,21 @@ mod windows_impl {
     /// that could order itself differently from the first, which is a way of
     /// pressing the wrong control. It never leaves this module: [`read`] drops
     /// every one of them before it returns.
+    ///
+    /// A call that runs out of the client's wait ends the walk with an error: the window
+    /// is not answering, and each further parent would cost the same wait again.
     fn walk(
         automation: &IUIAutomation,
         asking: &IUIAutomationCacheRequest,
         root: &IUIAutomationElement,
         window: isize,
-    ) -> Vec<(Control, IUIAutomationElement)> {
+    ) -> Result<Vec<(Control, IUIAutomationElement)>, String> {
+        let timed_out = windows::core::HRESULT(UIA_E_TIMEOUT as i32);
         // SAFETY: everything below comes from the automation object passed in
         // and releases on Drop.
         unsafe {
             let Ok(anything) = automation.CreateTrueCondition() else {
-                return Vec::new();
+                return Ok(Vec::new());
             };
 
             let mut found: Vec<(Control, IUIAutomationElement)> = Vec::new();
@@ -467,11 +479,14 @@ mod windows_impl {
                      * the 43 milliseconds a tab read took. Batching a level
                      * with the properties already attached took that to 34.
                      */
-                    let Ok(children) =
-                        parent.FindAllBuildCache(TreeScope_Children, &anything, asking)
-                    else {
-                        continue;
-                    };
+                    let children =
+                        match parent.FindAllBuildCache(TreeScope_Children, &anything, asking) {
+                            Ok(children) => children,
+                            Err(err) if err.code() == timed_out => {
+                                return Err(NOT_ANSWERING.to_string())
+                            }
+                            Err(_) => continue,
+                        };
 
                     for at in 0..children.Length().unwrap_or(0) {
                         let Ok(one) = children.GetElement(at) else {
@@ -500,7 +515,7 @@ mod windows_impl {
                                     ));
 
                                     if found.len() >= CONTROLS_PER_WINDOW {
-                                        return found;
+                                        return Ok(found);
                                     }
                                 }
                             }
@@ -524,7 +539,7 @@ mod windows_impl {
                         }
 
                         if seen >= ELEMENT_BUDGET {
-                            return found;
+                            return Ok(found);
                         }
                     }
                 }
@@ -536,7 +551,7 @@ mod windows_impl {
                 level = next;
             }
 
-            found
+            Ok(found)
         }
     }
 
@@ -564,19 +579,19 @@ mod windows_impl {
             // SAFETY: every interface below comes from the call above it and
             // releases on Drop before COM is torn down.
             unsafe {
-                // The tab read's client, with its short timeouts: a window that has stopped
-                // answering costs a second, not UI Automation's own 20 s a call.
-                let automation: IUIAutomation = crate::uia::client()?.cast()?;
+                // The tab read's client, with its timeouts: a window that has stopped
+                // answering costs one call's wait, not UI Automation's own 20 s a call.
+                let automation: IUIAutomation =
+                    crate::uia::client()?.cast()?;
                 let asking = asking_for(&automation)?;
                 let root = automation.ElementFromHandle(HWND(window as *mut _))?;
 
-                Ok(walk(&automation, &asking, &root, window)
-                    .into_iter()
-                    .map(|(control, _)| control)
-                    .collect())
+                Ok(walk(&automation, &asking, &root, window).map(|found| {
+                    found.into_iter().map(|(control, _)| control).collect()
+                }))
             }
         })
-        .map_err(|err| format!("that window would not answer: {err}"))
+        .map_err(|err| format!("that window would not answer: {err}"))?
     }
 
     /// Presses one control, having found it again.
@@ -587,21 +602,35 @@ mod windows_impl {
     /// second-best answer to "which button", so there is no fallback.
     pub fn press(want: &Spot) -> Result<(), String> {
         refuse_our_own(want.window)?;
+        press_until(want, &crate::uia::Deadline::after(super::PRESS_WAIT))
+    }
+
+    /// [`press`], invoking only while `until` allows: a press whose wait was given up does
+    /// nothing in somebody else's window seconds later.
+    pub fn press_until(want: &Spot, until: &crate::uia::Deadline) -> Result<(), String> {
+        refuse_our_own(want.window)?;
 
         crate::uia::with_com(|| {
             // SAFETY: as `read`.
             unsafe {
-                // The tab read's client, with its short timeouts: a window that has stopped
-                // answering costs a second, not UI Automation's own 20 s a call.
-                let automation: IUIAutomation = crate::uia::client()?.cast()?;
+                // The tab read's client, with its timeouts: a window that has stopped
+                // answering costs one call's wait, not UI Automation's own 20 s a call.
+                let automation: IUIAutomation =
+                    crate::uia::client()?.cast()?;
                 let asking = asking_for(&automation)?;
                 let root = automation.ElementFromHandle(HWND(want.window as *mut _))?;
-                let found = walk(&automation, &asking, &root, want.window);
+                let found = match walk(&automation, &asking, &root, want.window) {
+                    Ok(found) => found,
+                    Err(said) => return Ok(Err(said)),
+                };
 
                 let Some(at) = super::pick(&described(&found), want) else {
                     return Ok(Err(format!("{} is not in that window any more", want.name)));
                 };
 
+                if !until.allows() {
+                    return Ok(Err(NOT_ANSWERING.to_string()));
+                }
                 Ok(invoke(&found[at].1, &want.name))
             }
         })
@@ -670,12 +699,13 @@ mod windows_impl {
         crate::uia::with_com(|| {
             // SAFETY: as `read`.
             unsafe {
-                // The tab read's client, with its short timeouts: a window that has stopped
-                // answering costs a second, not UI Automation's own 20 s a call.
-                let automation: IUIAutomation = crate::uia::client()?.cast()?;
+                let automation: IUIAutomation =
+                    crate::uia::client()?.cast()?;
                 let asking = asking_for(&automation)?;
                 let root = automation.ElementFromHandle(HWND(want.window as *mut _))?;
-                let found = walk(&automation, &asking, &root, want.window);
+                let Ok(found) = walk(&automation, &asking, &root, want.window) else {
+                    return Ok(None);
+                };
 
                 let Some(at) = super::pick(&described(&found), want) else {
                     return Ok(None);
@@ -701,6 +731,11 @@ pub fn read(_window: isize) -> Result<Vec<Control>, String> {
 
 #[cfg(not(windows))]
 pub fn press(_want: &Spot) -> Result<(), String> {
+    Err("pressing a control is a Windows feature".to_string())
+}
+
+#[cfg(not(windows))]
+pub fn press_until(_want: &Spot, _until: &crate::uia::Deadline) -> Result<(), String> {
     Err("pressing a control is a Windows feature".to_string())
 }
 

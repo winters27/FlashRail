@@ -1492,7 +1492,11 @@ pub async fn late_tabs(
     let tabs = if open.is_empty() {
         Vec::new()
     } else {
-        ranked_tabs(core.open_tabs.landed(&open).await, &query, &settings)
+        ranked_tabs(
+            core.open_tabs.landed(&open, &vouch(core, &settings)).await,
+            &query,
+            &settings,
+        )
     };
     Ok(Elsewhere {
         files: Vec::new(),
@@ -1516,15 +1520,14 @@ fn vouch(
     }
     let scratch = crate::state::data_dir(core).join("browser-copies");
     let handle = tokio::runtime::Handle::current();
+    // A copy older than this summon may lack the page in front: a miss asks a fresh one.
+    let since = core.open_tabs.summon_began();
     std::sync::Arc::new(move |browser: &str, forms: &[String]| {
         let (browser, forms, scratch) = (browser.to_string(), forms.to_vec(), scratch.clone());
         handle
-            .block_on(
-                core.threads
-                    .lanes
-                    .browsers
-                    .run(move || browsers::visited(&browser, &forms, &scratch)),
-            )
+            .block_on(core.threads.lanes.browsers.run(move || {
+                browsers::visited(&browser, &forms, &scratch, since, &core.history_renewals)
+            }))
             .unwrap_or(false)
     })
 }
@@ -1690,8 +1693,11 @@ async fn matching_files(
     // index is wanted for now.
     let left_out = core.catalog.wanted.load().folded();
     let ours = if catalog::operators(&query).1.asked_for_nothing() {
-        let lately = files::not_left_out(
-            files::from_recent(&traces, query.trim(), wanted, &settings.only_in),
+        let lately = files::from_recent(
+            &traces,
+            query.trim(),
+            wanted,
+            &settings.only_in,
             &left_out,
         );
         blend(ours, lately, query.trim(), wanted)
@@ -1767,29 +1773,43 @@ async fn matching_files(
     // Then a whole-volume indexer, when one is running. It sees the rest of
     // the machine, which our index deliberately does not.
     let scoped = files::scope(&query, &settings.only_in);
-    let theirs = core
-        .threads
+    let theirs = files_from_everything(
+        core,
+        token,
+        scoped,
+        wanted,
+        (settings.match_path, settings.match_case, settings.regex),
+    )
+    .await;
+
+    Ok(merge(ours, theirs, wanted))
+}
+
+/// What a whole-volume indexer answers the keystroke `token` asked `scoped`, `wanted` hits at
+/// most, with the match settings `matching` (path, case, regex): through `Lanes::files`, and
+/// nothing once the keystroke is overtaken, its wait included, so its place in the lane goes
+/// to the newer keystroke at once rather than after Everything's answer.
+pub async fn files_from_everything(
+    core: &'static crate::core::Core,
+    token: u64,
+    scoped: String,
+    wanted: usize,
+    matching: (bool, bool, bool),
+) -> Vec<files::FileHit> {
+    core.threads
         .lanes
         .files
         .run_if(
-            || searching.is_current(token),
-            // Its wait ends once this keystroke is overtaken, so its place in the lane goes to
-            // the newer one at once rather than after Everything's answer.
+            || core.searching.is_current(token),
             move || {
-                files::search_while(
-                    core,
-                    &scoped,
-                    wanted,
-                    (settings.match_path, settings.match_case, settings.regex),
-                    &|| core.searching.is_current(token),
-                )
+                files::search_while(core, &scoped, wanted, matching, &|| {
+                    core.searching.is_current(token)
+                })
             },
         )
         .await
         .and_then(Result::ok)
-        .unwrap_or_default();
-
-    Ok(merge(ours, theirs, wanted))
+        .unwrap_or_default()
 }
 
 /// Two ranked lists of files made into one ranking.
@@ -2007,7 +2027,7 @@ pub async fn start_file_search(core: &'static crate::core::Core) -> Result<Strin
          * lives and where it can be described honestly.
          */
         Some(files::Missing::Absent) => {
-            let roots = {
+            let files = {
                 let mut prefs = state.inner.lock().await;
                 prefs.files.enabled = true;
                 prefs.files.index = true;
@@ -2016,8 +2036,12 @@ pub async fn start_file_search(core: &'static crate::core::Core) -> Result<Strin
                     .save(&state.path)
                     .map_err(|err| format!("Could not save: {err}"))?;
 
-                prefs.files.indexed_scope()
+                prefs.files.clone()
             };
+            // Resolved against the disk off the preferences' lock and the runtime's workers.
+            let roots = tokio::task::spawn_blocking(move || files.indexed_scope())
+                .await
+                .map_err(|err| format!("Could not read the folders: {err}"))?;
 
             catalog.rebuild(&core.threads, roots);
             Ok("Reading your files. This happens once.".to_string())
@@ -2094,7 +2118,11 @@ pub async fn index_folder(
         prefs.files.clone()
     };
 
-    let indexed = roots.indexed_scope();
+    // Resolved against the disk on the blocking pool, not on a runtime worker.
+    let listed = roots.roots.clone();
+    let indexed = tokio::task::spawn_blocking(move || roots.indexed_scope())
+        .await
+        .map_err(|err| format!("Could not read the folders: {err}"))?;
 
     // The watcher follows the folders. Without this it kept watching whatever
     // the list held at startup, so a folder added here was walked once and
@@ -2103,7 +2131,7 @@ pub async fn index_folder(
     watching.re_root(&core.threads, catalog.clone(), indexed.clone());
     catalog.rebuild(&core.threads, indexed);
 
-    Ok(roots.roots)
+    Ok(listed)
 }
 
 /// Opens a file or folder in its default application.

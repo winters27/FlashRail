@@ -101,6 +101,23 @@ fn a_script_folder_asks_for_a_walk() {
     assert!(Redo::between(&after, &off).scripts);
 }
 
+/// A save that changes nothing of the file index's scope asks nothing of the disk; one that
+/// writes a root or an excluded folder differently does.
+#[test]
+fn only_a_changed_scope_asks_the_disk() {
+    let before = Preferences::default();
+    let mut slid = before.clone();
+    slid.appearance.glass_strength = before.appearance.glass_strength + 0.1;
+    assert!(!Redo::asks_the_disk(&before, &slid));
+    assert!(Redo::between(&before, &slid).file_roots.is_none());
+    let mut rooted = before.clone();
+    rooted.files.roots.push("C:/somewhere".to_string());
+    assert!(Redo::asks_the_disk(&before, &rooted));
+    let mut excluded = before.clone();
+    excluded.files.excluded_folders.push(r"D:\x".to_string());
+    assert!(Redo::asks_the_disk(&before, &excluded));
+}
+
 #[test]
 fn a_typed_root_asks_for_a_rebuild_and_says_which_folders() {
     let mut before = Preferences::default();

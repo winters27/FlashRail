@@ -28,7 +28,7 @@
 //! group cuts the work to **4.4% of the corpus on average and 27% at worst**,
 //! which is a few milliseconds.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -157,11 +157,45 @@ impl Folded {
     }
 }
 
-fn folded(path: &str) -> String {
-    path.replace('/', "\\")
-        .to_lowercase()
-        .trim_end_matches('\\')
-        .to_string()
+/// `path` folded as NTFS compares names: each UTF-16 unit through the system's upcase table
+/// (`RtlUpcaseUnicodeChar`), not Unicode's case rules, which would fold the Kelvin sign into a
+/// `k` and so leave out a folder NTFS holds as a different name; `/` read as `\`, no trailing
+/// separator. The one name comparison every rule of what is left out uses.
+pub fn folded(path: &str) -> String {
+    let units: Vec<u16> = path
+        .encode_utf16()
+        .map(|unit| match unit {
+            0x2F => 0x5C,
+            0x61..=0x7A => unit - 0x20,
+            0..=0x7F => unit,
+            _ => upcase(unit),
+        })
+        .collect();
+    let text = String::from_utf16_lossy(&units);
+    text.trim_end_matches('\\').to_string()
+}
+
+#[cfg(windows)]
+fn upcase(unit: u16) -> u16 {
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn RtlUpcaseUnicodeChar(unit: u16) -> u16;
+    }
+    // SAFETY: a pure function of one value.
+    unsafe { RtlUpcaseUnicodeChar(unit) }
+}
+
+#[cfg(not(windows))]
+fn upcase(unit: u16) -> u16 {
+    char::from_u32(u32::from(unit))
+        .and_then(|one| {
+            let mut upper = one.to_uppercase();
+            match (upper.next(), upper.next()) {
+                (Some(only), None) if (only as u32) <= 0xFFFF => Some(only as u16),
+                _ => None,
+            }
+        })
+        .unwrap_or(unit)
 }
 
 /// Whether the folded `path` is the folded `folder` or lies below it.
@@ -208,6 +242,26 @@ pub fn expand(text: &str) -> String {
 /// folder spelled through that root. Drives of other kinds are not asked, so a share that does
 /// not answer holds nothing up.
 pub fn spellings(folder: &str, roots: &[PathBuf]) -> Vec<PathBuf> {
+    spellings_among(folder, &resolved_roots(roots))
+}
+
+/// Each root as written, with the spelling its links resolve to when it is on a fixed drive:
+/// what [`spellings_among`] reads, resolved once per scope rather than once per excluded folder.
+pub fn resolved_roots(roots: &[PathBuf]) -> Vec<(String, Option<String>)> {
+    roots
+        .iter()
+        .filter_map(|root| root.to_str())
+        .map(|root| {
+            (
+                root.to_string(),
+                on_a_fixed_drive(&lexical(root)).map(|(_, last)| last),
+            )
+        })
+        .collect()
+}
+
+/// [`spellings`] against roots already resolved ([`resolved_roots`]).
+pub fn spellings_among(folder: &str, roots: &[(String, Option<String>)]) -> Vec<PathBuf> {
     let plain = lexical(folder);
     let mut out = vec![plain.clone()];
     let mut add = |spelling: String| {
@@ -224,17 +278,16 @@ pub fn spellings(folder: &str, roots: &[PathBuf]) -> Vec<PathBuf> {
         add(last.clone());
     }
     if let Some((_, last)) = on_disk {
-        for root in roots.iter().filter_map(|root| root.to_str()) {
-            let Some((_, root_last)) = on_a_fixed_drive(&lexical(root)) else {
+        for (root, root_last) in roots {
+            let Some(root_last) = root_last else {
                 continue;
             };
-            let (folded_last, folded_root) = (folded(&last), folded(&root_last));
+            let (folded_last, folded_root) = (folded(&last), folded(root_last));
             if within(&folded_last, &folded_root) && !folded(root).eq(&folded_root) {
-                add(format!(
-                    "{}{}",
-                    root.trim_end_matches(['\\', '/']),
-                    &last[root_last.trim_end_matches('\\').len()..]
-                ));
+                let Some(rest) = last.get(root_last.trim_end_matches('\\').len()..) else {
+                    continue;
+                };
+                add(format!("{}{rest}", root.trim_end_matches(['\\', '/'])));
             }
         }
     }
@@ -284,10 +337,32 @@ fn lexical(text: &str) -> String {
     }
 }
 
-/// The long name and the link-resolved name of `folder`, when it is on a fixed drive and
-/// exists.
+/// The long name and the link-resolved name of `folder`, when it is on a fixed drive: of the
+/// folder itself when it exists, and otherwise of its longest ancestor that exists with the
+/// rest of the path after it, so a folder excluded before it is made (`%TEMP%\Scratch`, TEMP in
+/// its 8.3 form) is still met by the long name it will be walked under.
 #[cfg(windows)]
 fn on_a_fixed_drive(folder: &str) -> Option<(String, String)> {
+    let mut at = folder.trim_end_matches('\\');
+    let mut rest = String::new();
+    loop {
+        if let Some((long, last)) = existing_on_a_fixed_drive(at) {
+            let join = |base: &str| format!("{}{rest}", base.trim_end_matches('\\'));
+            return Some((join(&long), join(&last)));
+        }
+        let cut = at.rfind('\\')?;
+        // Never past the drive.
+        if cut < 3 {
+            return None;
+        }
+        rest = format!("{}{rest}", &at[cut..]);
+        at = &at[..cut];
+    }
+}
+
+/// [`on_a_fixed_drive`] of a folder that exists.
+#[cfg(windows)]
+fn existing_on_a_fixed_drive(folder: &str) -> Option<(String, String)> {
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::Storage::FileSystem::{
@@ -780,9 +855,12 @@ pub fn worth_indexing_within(path: &Path, roots: &[PathBuf], excluded: &[PathBuf
     // spelled. Checking the whole path instead made the watcher disagree:
     // every file under that root contains `AppData`, so nothing in a folder
     // somebody had deliberately added was ever noticed changing.
-    let below = roots
-        .iter()
-        .find_map(|root| path.strip_prefix(root).ok())
+    //
+    // By the deepest root that holds it, whose walk is the one that meets it: a root inside a
+    // noise folder of another root (`%LOCALAPPDATA%\Temp\work` beside a home folder) is
+    // judged from itself, not from the outer root, whose path to it crosses `AppData`.
+    let below = root_of(roots, path)
+        .and_then(|root| path.strip_prefix(root).ok())
         .unwrap_or(path);
 
     !Folded::new(roots, excluded).excludes(path)
@@ -1117,7 +1195,10 @@ impl Catalog {
     /// the full walk applies (the ignore files of each folder above it, hidden entries, the
     /// noise names, the exclusions, a drive root's system folders, links never followed)
     /// judges the folder itself as well as what is in it: one the full walk would not enter
-    /// adds nothing. `stop` raised during that walk patches nothing.
+    /// adds nothing. A file that arrived is judged the same way, by the walk of its root along
+    /// to its own folder ([`walker_beside`]), so a file the full walk would not yield adds
+    /// nothing either. Each path by the deepest root holding it ([`root_of`]); one under no
+    /// root adds nothing. `stop` raised during these walks patches nothing.
     pub fn apply_within(
         &self,
         added: &[PathBuf],
@@ -1242,6 +1323,18 @@ impl Catalog {
             entries.push(slot);
         };
 
+        // The roots wanted now, or, for a scope that names none, the ones this was walked from.
+        let roots = if scope.roots.is_empty() {
+            &self.roots
+        } else {
+            &scope.roots
+        };
+        // Files that arrived, by the root whose walk meets them: the folders down to each one's
+        // own folder, and the files, all as `patch_key` folds them. Each is admitted below only
+        // when that root's walk yields it.
+        let mut arrived_files: HashMap<PathBuf, (HashSet<String>, HashSet<String>)> =
+            HashMap::new();
+
         for path in added {
             let Some(text) = path.to_str() else {
                 continue;
@@ -1271,22 +1364,32 @@ impl Catalog {
             let is_dir = md.as_ref().is_some_and(|md| md.is_dir());
 
             if !is_dir {
-                let facts = md.as_ref().map(facts).unwrap_or_default();
-                if let Some(slot) = push_after(&mut arena, split, path, false, facts) {
-                    place(slot, &arena, &mut entries, &mut buckets);
-                    pushed.insert(key(text));
+                // A file is judged as a folder is, by the walk of its root: the hidden test, the
+                // ignore files above it, the noise names, the exclusions and a drive root's
+                // system folders all decide it, so a file reported inside a folder the walk
+                // never enters (`.idea`, an ignored `out`, `$Recycle.Bin`) adds nothing.
+                let Some(root) = root_of(roots, path) else {
+                    continue;
+                };
+                let Some(file) = patch_key(path) else {
+                    continue;
+                };
+                let (folders, files) = arrived_files.entry(root.clone()).or_default();
+                let mut folder = path.parent();
+                while let Some(at) = folder.filter(|at| at.starts_with(root) && *at != root) {
+                    let Some(at_key) = patch_key(at) else {
+                        break;
+                    };
+                    if !folders.insert(at_key) {
+                        break;
+                    }
+                    folder = at.parent();
                 }
+                files.insert(file);
                 continue;
             }
             // A folder that arrived arrived with what is in it, judged as the walk judges it.
-            // The roots wanted now, or, for a scope that names none, the ones this was walked
-            // from.
-            let roots = if scope.roots.is_empty() {
-                &self.roots
-            } else {
-                &scope.roots
-            };
-            let Some(root) = roots.iter().find(|root| path.starts_with(root)) else {
+            let Some(root) = root_of(roots, path) else {
                 continue;
             };
             let mut admitted = false;
@@ -1334,6 +1437,32 @@ impl Catalog {
                 }
             }
             // A walk the quit cut short is not what the folder holds.
+            if stop.requested() {
+                return None;
+            }
+        }
+
+        // The files, one walk per root: it reads each folder on the way to the files once, and
+        // yields exactly the files the root's whole walk would. One the walk does not yield
+        // (refused, or gone since it was reported) adds nothing.
+        for (root, (folders, files)) in arrived_files {
+            let walk = walker_beside(&root, folders, files.clone(), scope.folded(), stop.clone());
+            for found in walk.flatten() {
+                if found.file_type().is_some_and(|kind| kind.is_dir()) {
+                    continue;
+                }
+                let at = found.path();
+                let Some(at_key) = patch_key(at) else {
+                    continue;
+                };
+                if !files.contains(&at_key) || !pushed.insert(at_key) {
+                    continue;
+                }
+                let facts = found.metadata().as_ref().map(facts).unwrap_or_default();
+                if let Some(slot) = push_after(&mut arena, split, at, false, facts) {
+                    place(slot, &arena, &mut entries, &mut buckets);
+                }
+            }
             if stop.requested() {
                 return None;
             }
@@ -1775,7 +1904,7 @@ fn now() -> u32 {
 /// when `from` is a root, the system folders directly in it. Sequential, so a folder is listed
 /// before what is in it.
 fn walker(from: &Path, left_out: Folded, quitting: Stop, is_root: bool) -> ignore::Walk {
-    walker_of(from, left_out, quitting, is_root, None)
+    walker_of(from, left_out, quitting, is_root, Along::All)
 }
 
 /// [`walker`] of the root `root`, entering only `target`'s ancestors on the way to it, then
@@ -1783,7 +1912,74 @@ fn walker(from: &Path, left_out: Folded, quitting: Stop, is_root: bool) -> ignor
 /// including the ignore files above it, which a walk starting at `target` never reads (a
 /// walk's start is never filtered).
 fn walker_along(root: &Path, target: &Path, left_out: Folded, quitting: Stop) -> ignore::Walk {
-    walker_of(root, left_out, quitting, true, Some(target.to_path_buf()))
+    walker_of(
+        root,
+        left_out,
+        quitting,
+        true,
+        Along::Into(target.to_path_buf()),
+    )
+}
+
+/// [`walker`] of the root `root`, entering only the folders in `folders` (each given with
+/// every ancestor below `root`) and yielding, beside them, only the entries in `named`: each
+/// is yielded exactly when the root's whole walk would yield it. Paths are compared as
+/// [`patch_key`] folds them.
+fn walker_beside(
+    root: &Path,
+    folders: HashSet<String>,
+    named: HashSet<String>,
+    left_out: Folded,
+    quitting: Stop,
+) -> ignore::Walk {
+    walker_of(root, left_out, quitting, true, Along::Beside(folders, named))
+}
+
+/// A path as a patch compares it: `/` as `\`, ASCII case folded, as [`same_path`] compares.
+fn patch_key(path: &Path) -> Option<String> {
+    path.to_str()
+        .map(|text| text.replace('/', "\\").to_ascii_lowercase())
+}
+
+/// Which part of a root a walk enters.
+enum Along {
+    /// All of it.
+    All,
+    /// The path's ancestors, then the path and everything below it.
+    Into(PathBuf),
+    /// The folders named, then, of what is in them, only the entries named (both by
+    /// [`patch_key`]).
+    Beside(HashSet<String>, HashSet<String>),
+}
+
+/// The root of `roots` whose walk meets `path`: the deepest one holding it. Once roots nest,
+/// only the innermost root's walk can reach a path whose outer root skips a folder between
+/// them (an exclusion, a noise name, a hidden folder), so an outer root's rules must never
+/// judge it.
+pub fn root_of<'a>(roots: &'a [PathBuf], path: &Path) -> Option<&'a PathBuf> {
+    roots
+        .iter()
+        .filter(|root| path.starts_with(root))
+        .max_by_key(|root| root.components().count())
+}
+
+/// Whether the walk of `scope` enters `folder`: the walk of its root, along to it, yields it
+/// as a folder. A root is entered. A watch whose folder the walk does not enter (a hidden
+/// folder, one an ignore file names, a drive root's system folder) holds nothing the index
+/// holds, so changes it lost cost nothing.
+pub fn walk_enters(scope: &Scope, folder: &Path) -> bool {
+    let Some(root) = root_of(&scope.roots, folder) else {
+        return false;
+    };
+    if root.as_path() == folder {
+        return true;
+    }
+    for found in walker_along(root, folder, scope.folded(), Stop::default()).flatten() {
+        if found.path() == folder {
+            return found.file_type().is_some_and(|kind| kind.is_dir());
+        }
+    }
+    false
 }
 
 fn walker_of(
@@ -1791,7 +1987,7 @@ fn walker_of(
     left_out: Folded,
     quitting: Stop,
     is_root: bool,
-    along: Option<PathBuf>,
+    along: Along,
 ) -> ignore::Walk {
     let mut walker = ignore::WalkBuilder::new(from);
     walker
@@ -1808,10 +2004,21 @@ fn walker_of(
             if quitting.requested() {
                 return false;
             }
-            if let Some(target) = &along {
-                let at = entry.path();
-                if !target.starts_with(at) && !at.starts_with(target) {
-                    return false;
+            match &along {
+                Along::All => {}
+                Along::Into(target) => {
+                    let at = entry.path();
+                    if !target.starts_with(at) && !at.starts_with(target) {
+                        return false;
+                    }
+                }
+                Along::Beside(folders, named) => {
+                    let Some(at) = patch_key(entry.path()) else {
+                        return false;
+                    };
+                    if !folders.contains(&at) && !named.contains(&at) {
+                        return false;
+                    }
                 }
             }
             let Some(name) = entry.file_name().to_str() else {
@@ -2977,18 +3184,38 @@ mod tests {
         );
     }
 
+    /// [`catalog`] of files written in a temp folder that is its root, so a patch's walk can
+    /// judge what arrives there: each name is a file in that folder.
+    fn catalog_on_disk(names: &[&str]) -> (tempfile::TempDir, Catalog) {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let paths: Vec<String> = names
+            .iter()
+            .map(|name| {
+                let path = dir.path().join(name);
+                std::fs::write(&path, b"x").expect("a file");
+                path.to_str().expect("a text path").to_string()
+            })
+            .collect();
+        let listed: Vec<(&str, bool)> = paths.iter().map(|path| (path.as_str(), false)).collect();
+        let mut built = catalog(&listed);
+        built.roots = vec![dir.path().to_path_buf()];
+        (dir, built)
+    }
+
     #[test]
     fn an_added_file_can_be_found() {
-        let one = catalog(&[(r"C:\work\a.txt", false)]);
+        let (dir, one) = catalog_on_disk(&["a.txt"]);
         assert!(one.search("ledger", 10, &[]).is_empty());
+        let ledger = dir.path().join("ledger.txt");
+        std::fs::write(&ledger, b"x").expect("a file");
 
         let two = one
-            .apply(&[PathBuf::from(r"C:\work\ledger.txt")], &[])
+            .apply(std::slice::from_ref(&ledger), &[])
             .expect("a file was added");
 
         let found = two.search("ledger", 10, &[]);
         assert_eq!(found.len(), 1, "the added file is not searchable");
-        assert_eq!(found[0].path, r"C:\work\ledger.txt");
+        assert_eq!(found[0].path, ledger.to_str().expect("a text path"));
         assert_eq!(two.len(), 2);
     }
 
@@ -3032,13 +3259,11 @@ mod tests {
     /// filesystems. Indexing it again would show it twice.
     #[test]
     fn adding_a_file_that_is_already_there_does_not_list_it_twice() {
-        let one = catalog(&[(r"C:\work\ledger.txt", false)]);
+        let (dir, one) = catalog_on_disk(&["ledger.txt"]);
+        std::fs::write(dir.path().join("new.txt"), b"x").expect("a file");
         let two = one
             .apply(
-                &[
-                    PathBuf::from(r"C:\work\ledger.txt"),
-                    PathBuf::from(r"C:\work\new.txt"),
-                ],
+                &[dir.path().join("ledger.txt"), dir.path().join("new.txt")],
                 &[],
             )
             .expect("something was added");
@@ -3054,12 +3279,10 @@ mod tests {
     /// it, leaving the index saying a file is gone while it sits on disk.
     #[test]
     fn a_file_removed_and_added_in_one_batch_is_still_indexed() {
-        let one = catalog(&[(r"C:\work\ledger.txt", false)]);
+        let (dir, one) = catalog_on_disk(&["ledger.txt"]);
+        let ledger = dir.path().join("ledger.txt");
         let two = one
-            .apply(
-                &[PathBuf::from(r"C:\work\ledger.txt")],
-                &[PathBuf::from(r"C:\work\ledger.txt")],
-            )
+            .apply(std::slice::from_ref(&ledger), std::slice::from_ref(&ledger))
             .expect("a delete and a write");
 
         assert_eq!(
@@ -3074,12 +3297,11 @@ mod tests {
     /// strike out the entry the create just made.
     #[test]
     fn a_rename_in_one_batch_keeps_the_new_name() {
-        let one = catalog(&[(r"C:\work\before.txt", false)]);
+        let (dir, one) = catalog_on_disk(&["before.txt"]);
+        let (before, after) = (dir.path().join("before.txt"), dir.path().join("after.txt"));
+        std::fs::rename(&before, &after).expect("renamed");
         let two = one
-            .apply(
-                &[PathBuf::from(r"C:\work\after.txt")],
-                &[PathBuf::from(r"C:\work\before.txt")],
-            )
+            .apply(&[after], &[before])
             .expect("a rename");
 
         assert!(
@@ -3383,6 +3605,215 @@ mod tests {
             .collect();
         found.sort();
         assert_eq!(found, [r"\kept", r"\kept\inside.txt"]);
+    }
+
+    /// A file that arrives is judged as the walk judges it, in the batch a watcher sends (a
+    /// folder and its files together): a file in an ignored folder, in a hidden folder the walk
+    /// never entered, one with the hidden attribute, and one in a drive root's `$Recycle.Bin`
+    /// add nothing; a file the walk yields, in the root or in a folder it holds, is added.
+    #[test]
+    #[cfg(windows)]
+    fn an_arrived_file_the_walk_would_not_yield_adds_nothing() {
+        let root = tempfile::tempdir().expect("temp dir");
+        let root = root.path();
+        let scope = Scope::roots(vec![root.to_path_buf()]);
+        std::fs::write(root.join(".ignore"), "out/\n").unwrap();
+        std::fs::create_dir_all(root.join(".idea")).unwrap();
+        std::fs::create_dir_all(root.join("kept dir")).unwrap();
+        let walked = Catalog::build_within(&scope, &Stop::default());
+
+        let out = root.join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(out.join("bundle.js"), b"x").unwrap();
+        std::fs::write(root.join(r".idea\workspace.xml"), b"x").unwrap();
+        let hidden = root.join("~$report.docx");
+        std::fs::write(&hidden, b"x").unwrap();
+        // SAFETY: the path is a live wide string for the call.
+        unsafe {
+            windows::Win32::Storage::FileSystem::SetFileAttributesW(
+                &windows::core::HSTRING::from(hidden.as_path()),
+                windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_HIDDEN,
+            )
+            .expect("the file hidden");
+        }
+        let bin = root.join(r"$Recycle.Bin\S-1");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("$Rx.txt"), b"x").unwrap();
+        std::fs::write(root.join("kept.txt"), b"x").unwrap();
+        std::fs::write(root.join(r"kept dir\inside.txt"), b"x").unwrap();
+
+        let arrived: Vec<PathBuf> = [
+            "out",
+            r"out\bundle.js",
+            r".idea\workspace.xml",
+            "~$report.docx",
+            "$Recycle.Bin",
+            r"$Recycle.Bin\S-1",
+            r"$Recycle.Bin\S-1\$Rx.txt",
+            "kept.txt",
+            r"kept dir\inside.txt",
+        ]
+        .iter()
+        .map(|path| root.join(path))
+        .collect();
+        let patched = walked
+            .apply_within(&arrived, &[], &scope, &Stop::default())
+            .expect("a patch");
+        let mut found: Vec<String> = patched
+            .entries
+            .iter()
+            .filter(|slot| slot.live)
+            .map(|slot| patched.path(slot).to_string())
+            .filter_map(|path| Some(path.strip_prefix(root.to_str()?)?.to_string()))
+            .collect();
+        found.sort();
+        assert_eq!(
+            found,
+            [r"\kept dir", r"\kept dir\inside.txt", r"\kept.txt"],
+            "a file the walk would not yield was added"
+        );
+    }
+
+    /// A path is judged by the deepest root holding it, listed after the outer one: a root
+    /// inside an excluded folder of another, and a root inside a noise folder of another, each
+    /// get the folder and the file made in them, from the patch and the watcher's filter.
+    #[test]
+    fn a_path_is_judged_by_the_deepest_root_holding_it() {
+        let home = tempfile::tempdir().expect("temp dir");
+        let home = home.path();
+        let keep = home.join(r"Phone dumps\Keep");
+        let work = home.join(r"AppData\Temp\work");
+        std::fs::create_dir_all(&keep).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+        for (inner, excluded) in [
+            (keep.clone(), vec![home.join("Phone dumps")]),
+            (work.clone(), Vec::new()),
+        ] {
+            let scope = Scope {
+                roots: vec![home.to_path_buf(), inner.clone()],
+                excluded,
+            };
+            let walked = Catalog::build_within(&scope, &Stop::default());
+            let folder = inner.join("new folder");
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("a.txt"), b"x").unwrap();
+            std::fs::write(inner.join("b.txt"), b"x").unwrap();
+            let arrived = vec![folder.clone(), folder.join("a.txt"), inner.join("b.txt")];
+            for path in &arrived {
+                assert!(
+                    worth_indexing_within(path, &scope.roots, &scope.excluded),
+                    "the watcher's filter dropped {}",
+                    path.display()
+                );
+            }
+            let patched = walked
+                .apply_within(&arrived, &[], &scope, &Stop::default())
+                .expect("a patch");
+            let mut found: Vec<String> = patched
+                .entries
+                .iter()
+                .filter(|slot| slot.live)
+                .map(|slot| patched.path(slot).to_string())
+                .filter_map(|path| Some(path.strip_prefix(inner.to_str()?)?.to_string()))
+                .collect();
+            found.sort();
+            assert_eq!(
+                found,
+                [r"\b.txt", r"\new folder", r"\new folder\a.txt"],
+                "a change in {} was judged by the outer root",
+                inner.display()
+            );
+        }
+    }
+
+    /// Whether the walk enters a folder is the walk's own answer: a hidden folder, one an
+    /// ignore file names, a noise name and a drive root's system folder are not entered; a
+    /// plain folder and a root are.
+    #[test]
+    fn the_walk_enters_only_what_it_walks() {
+        let root = tempfile::tempdir().expect("temp dir");
+        let root = root.path();
+        std::fs::write(root.join(".ignore"), "out/\n").unwrap();
+        for folder in [".hidden stuff", "out", "node_modules", "$Recycle.Bin", "plain"] {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        let scope = Scope::roots(vec![root.to_path_buf()]);
+        for folder in [".hidden stuff", "out", "node_modules", "$Recycle.Bin"] {
+            assert!(!walk_enters(&scope, &root.join(folder)), "{folder} was entered");
+        }
+        assert!(walk_enters(&scope, &root.join("plain")));
+        assert!(walk_enters(&scope, root));
+        assert!(!walk_enters(&scope, Path::new(r"C:\not under the root")));
+    }
+
+    /// Names are compared as NTFS compares them, by the upcase table: a folder spelled with the
+    /// Kelvin sign is not the one spelled with a `k`, while a name differing only in case,
+    /// accented letters included, is the same folder.
+    #[test]
+    fn an_exclusion_compares_names_as_ntfs_does() {
+        let scope = Scope {
+            roots: Vec::new(),
+            excluded: vec![PathBuf::from(r"C:\Users\me\Work"), PathBuf::from(r"C:\Users\me\Café")],
+        };
+        assert!(scope.excludes(Path::new(r"c:\users\ME\WORK\a.txt")));
+        assert!(scope.excludes(Path::new(r"C:\Users\me\CAFÉ\a.txt")));
+        assert!(
+            !scope.excludes(Path::new("C:\\Users\\me\\Wor\u{212A}\\a.txt")),
+            "a folder NTFS holds as another name was left out"
+        );
+    }
+
+    /// A folder excluded before it exists, written through an 8.3 name of a folder above it, is
+    /// met by the long name the walk will meet it by once it is made.
+    #[test]
+    #[cfg(windows)]
+    fn an_excluded_folder_not_made_yet_is_met_by_its_long_name() {
+        use windows::Win32::Storage::FileSystem::GetShortPathNameW;
+        let dir = tempfile::tempdir().expect("temp dir");
+        let long = dir.path().join("A folder with a long name");
+        std::fs::create_dir_all(&long).unwrap();
+        let wide: Vec<u16> = long.to_str().unwrap().encode_utf16().chain([0]).collect();
+        let mut buffer = vec![0u16; 1024];
+        // SAFETY: a wide path and a buffer of its own length.
+        let length = unsafe {
+            GetShortPathNameW(windows::core::PCWSTR(wide.as_ptr()), Some(&mut buffer))
+        } as usize;
+        let short = String::from_utf16_lossy(&buffer[..length]);
+        if length == 0 || short.eq_ignore_ascii_case(long.to_str().unwrap()) {
+            println!("this volume keeps no 8.3 names; nothing to compare");
+            return;
+        }
+        let excluded = format!(r"{short}\Scratch");
+        let found = spellings(&excluded, &[]);
+        let wanted = long.join("Scratch");
+        assert!(
+            found
+                .iter()
+                .any(|one| one.to_str().unwrap().eq_ignore_ascii_case(wanted.to_str().unwrap())),
+            "{found:?} does not hold {}",
+            wanted.display()
+        );
+    }
+
+    /// What judging a watch that lost changes costs on this machine's home folder, against the
+    /// walk such a loss cost before. Ignored: it reads the person's home folder.
+    ///
+    /// ```text
+    /// cargo test --lib catalog::tests::what_judging_a_lost_watch_costs_here -- --ignored --nocapture
+    /// ```
+    #[test]
+    #[ignore]
+    fn what_judging_a_lost_watch_costs_here() {
+        let home = PathBuf::from(std::env::var("USERPROFILE").expect("a home folder"));
+        let scope = Scope::roots(vec![home.clone()]);
+        for (folder, _) in watches_within(&home, &folders_in(&home), &[]).into_iter().skip(1) {
+            let at = std::time::Instant::now();
+            let entered = walk_enters(&scope, &folder);
+            println!("{:<40} entered {entered:<5} judged in {:?}", folder.display(), at.elapsed());
+        }
+        let at = std::time::Instant::now();
+        let walked = Catalog::build_within(&scope, &Stop::default());
+        println!("the walk a loss cost before: {} entries in {:?}", walked.len(), at.elapsed());
     }
 
     /// A folder holding more than a patch walks asks for the walk instead, and a quit raised

@@ -279,6 +279,12 @@ pub struct CatalogState {
     /// What a case runs between a patch reading the index and storing the patched one.
     #[cfg(test)]
     pub(crate) between_load_and_store: Arc<std::sync::Mutex<Option<Box<dyn Fn() + Send>>>>,
+    /// How many walks were started, for a case that says a change costs none.
+    #[cfg(test)]
+    pub(crate) walks: Arc<std::sync::atomic::AtomicUsize>,
+    /// How many watches the walk does not enter lost changes, which cost nothing.
+    #[cfg(test)]
+    pub(crate) skipped_losses: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl CatalogState {
@@ -303,9 +309,11 @@ impl CatalogState {
     ///
     /// **A patch and a walk never overwrite each other.** While a walk runs, a patch only asks
     /// it to go again (the repeat reads the disk, the change included); otherwise the patched
-    /// index is swapped in only if the index it was made from is still the one held, and asks
-    /// for a walk when it is not. A quit raised during an arrived folder's walk (`stop`) patches
-    /// nothing.
+    /// index is swapped in only if the index it was made from is still the one held. When it is
+    /// not, a walk running then is asked to go again, and with none running the patch is made
+    /// once more on the index stored ([`CatalogState::patch_once`]); a walk is asked for only
+    /// when that one is overtaken too. A quit raised during an arrived folder's walk (`stop`)
+    /// patches nothing.
     pub(crate) fn patch(&self, threads: &'static Threads, changed: Vec<PathBuf>, stop: &Stop) {
         use std::sync::atomic::Ordering;
 
@@ -345,25 +353,61 @@ impl CatalogState {
             return;
         }
 
+        // Twice at most: an index stored while the first patch was made is patched in turn.
+        for attempt in 0..2 {
+            if self.patch_once(threads, &added, &removed, &scope, stop, attempt == 0) {
+                return;
+            }
+        }
+        crate::say!("file index: it changed while each patch was made; walking again");
+        self.walk(threads);
+    }
+
+    /// One patch of the index held now; answers whether it is done, and no when another index
+    /// was stored while it was made. Then, when a walk is running, it only asks that walk to
+    /// go again; otherwise the patch is made again on the index stored (`patch` does), since a
+    /// patch of the paths is right whatever stored it: a walk that began after the change
+    /// already holds what it adds and lacks what it removes, and an index read from the last
+    /// run is brought up to date.
+    fn patch_once(
+        &self,
+        threads: &'static Threads,
+        added: &[PathBuf],
+        removed: &[PathBuf],
+        scope: &crate::catalog::Scope,
+        stop: &Stop,
+        first: bool,
+    ) -> bool {
+        use std::sync::atomic::Ordering;
+
         let holding = self.inner.load_full();
         #[cfg(test)]
-        if let Some(seam) = self
-            .between_load_and_store
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .as_ref()
-        {
-            seam();
+        if first {
+            if let Some(seam) = self
+                .between_load_and_store
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .as_ref()
+            {
+                seam();
+            }
         }
+        #[cfg(not(test))]
+        let _ = first;
 
-        match holding.apply_within(&added, &removed, &scope, stop) {
+        match holding.apply_within(added, removed, scope, stop) {
             Some(patched) => {
                 let saved = Arc::new(patched);
                 let before = self.inner.compare_and_swap(&holding, Arc::clone(&saved));
                 if !Arc::ptr_eq(&before, &holding) {
-                    crate::say!("file index: it changed while a patch was made; walking again");
-                    self.walk(threads);
-                    return;
+                    if self.building.load(Ordering::Acquire) {
+                        crate::say!(
+                            "file index: a walk stored its index while a patch was made; it goes again"
+                        );
+                        self.again.store(true, Ordering::Release);
+                        return true;
+                    }
+                    return false;
                 }
                 crate::say!(
                     "file index: {} added, {} gone, {} entries",
@@ -389,6 +433,7 @@ impl CatalogState {
                 }
             }
         }
+        true
     }
 
     /// Rebuilds in the background, unless a rebuild is already running.
@@ -429,6 +474,8 @@ impl CatalogState {
             self.again.store(true, Ordering::Release);
             return;
         }
+        #[cfg(test)]
+        self.walks.fetch_add(1, Ordering::AcqRel);
 
         let inner = self.inner.clone();
         let building = self.building.clone();
@@ -699,6 +746,8 @@ impl CatalogWatcher {
         // batch it ends walks what is wanted again instead of patching what was reported.
         let lost = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let losing = lost.clone();
+        #[cfg(test)]
+        let skipped_losses = state.skipped_losses.clone();
 
         let mut watcher =
             notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
@@ -706,6 +755,20 @@ impl CatalogWatcher {
                 let Ok(event) = event else { return };
 
                 if event.need_rescan() {
+                    // The rescan names the watch that lost changes. A watch whose folder the
+                    // walk does not enter (a hidden folder in a root, one an ignore file names,
+                    // a drive root's `$Recycle.Bin`) lost only changes the index never holds,
+                    // so it costs nothing: no walk.
+                    if !event.paths.is_empty()
+                        && !event
+                            .paths
+                            .iter()
+                            .any(|folder| crate::catalog::walk_enters(&watched, folder))
+                    {
+                        #[cfg(test)]
+                        skipped_losses.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                        return;
+                    }
                     losing.store(true, std::sync::atomic::Ordering::Release);
                     let _ = tx.send(event.paths);
                     return;
@@ -1062,14 +1125,14 @@ pub struct Searching(Arc<std::sync::atomic::AtomicU64>);
 
 impl Searching {
     /// Claims the newest search, and hands back the token to check against.
-    pub(crate) fn begin(&self) -> u64 {
+    pub fn begin(&self) -> u64 {
         self.0
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
             .wrapping_add(1)
     }
 
     /// Whether this is still the search anybody is waiting for.
-    pub(crate) fn is_current(&self, token: u64) -> bool {
+    pub fn is_current(&self, token: u64) -> bool {
         self.0.load(std::sync::atomic::Ordering::Relaxed) == token
     }
 
@@ -1365,6 +1428,108 @@ mod tests {
         state.patch(threads, vec![file], &Stop::default());
         assert!(Arc::ptr_eq(&state.inner.load_full(), &walked), "a patch stored during a walk");
         assert!(state.again.load(Ordering::Acquire));
+    }
+
+    /// A patch overtaken by an index stored while no walk runs (a walk that ended in between)
+    /// is made again on that index: the change is in it, and no walk is started for it.
+    #[test]
+    fn a_patch_overtaken_by_a_finished_walk_is_made_on_its_index() {
+        use crate::catalog::Scope;
+        let threads: &'static Threads = Box::leak(Box::new(Threads::new().expect("threads")));
+        let dir = tempfile::tempdir().expect("a temp folder");
+        let file = dir.path().join("arrived.txt");
+        std::fs::write(&file, "").expect("a file");
+        let state = CatalogState::default();
+        state.want(Scope::roots(vec![dir.path().to_path_buf()]));
+        let walked = Arc::new(crate::catalog::Catalog::default());
+        {
+            let (inner, walked) = (Arc::clone(&state.inner), Arc::clone(&walked));
+            *state.between_load_and_store.lock().unwrap() = Some(Box::new(move || {
+                inner.store(Arc::clone(&walked));
+            }));
+        }
+        state.patch(threads, vec![file], &Stop::default());
+        assert_eq!(
+            state.walks.load(Ordering::Acquire),
+            0,
+            "a walk was started for a change the stored index could take"
+        );
+        assert!(!state.again.load(Ordering::Acquire));
+        let held = state.inner.load_full();
+        assert!(!Arc::ptr_eq(&held, &walked), "the patch was dropped");
+        assert_eq!(held.search("arrived", 5, &[]).len(), 1, "the change is not held");
+    }
+
+    /// Changes lost by a watch whose folder the walk does not enter (a hidden folder in a root,
+    /// its buffer overflowed by a burst of 3,000 files in a folder inside it) cost no walk; a
+    /// change after them is still patched in.
+    #[test]
+    fn a_skipped_folder_that_loses_changes_costs_no_walk() {
+        use crate::catalog::Scope;
+        let threads: &'static Threads = Box::leak(Box::new(Threads::new().expect("threads")));
+        let dir = tempfile::tempdir().expect("a temp folder");
+        let root = dir.path().join("root");
+        // The burst a level down, so only the skipped folder's own watch fills: the root's
+        // watch would see each write as a change to the skipped folder's write time.
+        let skipped = root.join(r".hidden stuff\deeper");
+        std::fs::create_dir_all(&skipped).expect("a skipped folder");
+        let state = CatalogState::default();
+        state.rebuild(threads, Scope::roots(vec![root.clone()]));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while state.building.load(Ordering::Acquire) {
+            assert!(std::time::Instant::now() < deadline, "the first walk never ended");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let walks = state.walks.load(Ordering::Acquire);
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let held = std::sync::Mutex::new(held);
+        let first = AtomicBool::new(true);
+        let watcher = CatalogWatcher::start_holding(
+            threads,
+            state.clone(),
+            Scope::roots(vec![root.clone()]),
+            move || {
+                if first.swap(false, Ordering::SeqCst) {
+                    let _ = held
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .recv_timeout(std::time::Duration::from_secs(20));
+                }
+            },
+        )
+        .expect("the root is watched");
+        std::fs::write(skipped.join("first.txt"), "").expect("a file");
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        for n in 0..3000 {
+            std::fs::write(skipped.join(format!("a file with a long name {n:05}.txt")), "")
+                .expect("a file");
+        }
+        let _ = release.send(());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while state.skipped_losses.load(Ordering::Acquire) == 0 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the burst lost no changes, so this case proves nothing"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        std::fs::write(root.join("the needle written after.txt"), "").expect("the needle");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while state
+            .inner
+            .load()
+            .search("needle written after", 5, &[])
+            .is_empty()
+        {
+            assert!(std::time::Instant::now() < deadline, "the change after was lost");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert_eq!(
+            state.walks.load(Ordering::Acquire),
+            walks,
+            "changes lost in a folder the index skips walked the index"
+        );
+        drop(watcher);
     }
 
     /// A burst that overflows the watch's buffer (the watch's thread held while 3,000 files are

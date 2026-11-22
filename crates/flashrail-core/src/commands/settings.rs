@@ -317,7 +317,17 @@ pub async fn set_preferences(
     // restart. Compared rather than applied unconditionally: a scan is a
     // PowerShell round trip and every shortcut on the machine, and the
     // appearance slider must not pay for it.
-    let redo = preferences::Redo::between(&previous, &prefs);
+    //
+    // Resolving a changed scope asks the disk (a root on a disk that has spun down can take
+    // seconds), so it runs on the blocking pool, never on a runtime worker.
+    let redo = if preferences::Redo::asks_the_disk(&previous, &prefs) {
+        let (before, after) = (previous.clone(), prefs.clone());
+        tokio::task::spawn_blocking(move || preferences::Redo::between(&before, &after))
+            .await
+            .map_err(|err| format!("the new folders could not be read: {err}"))?
+    } else {
+        preferences::Redo::between(&previous, &prefs)
+    };
 
     if redo.sources {
         crate::reload_index(core);

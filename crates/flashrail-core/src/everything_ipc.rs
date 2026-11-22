@@ -19,9 +19,10 @@
 
 #![cfg(windows)]
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -87,14 +88,39 @@ struct Query2 {
 
 thread_local! {
     /// Filled by the window procedure, drained by the query that is waiting.
-    static REPLY: RefCell<Option<Vec<FileHit>>> = const { RefCell::new(None) };
+    static REPLY: RefCell<Option<Page>> = const { RefCell::new(None) };
+    /// The `dwData` the query in progress asked Everything to answer with: a reply carrying
+    /// another (a query given up before this one, answering late) is not taken for this one's.
+    static WAITING_FOR: Cell<usize> = const { Cell::new(0) };
+    /// The last `dwData` a query on this thread asked for.
+    static LAST_ASKED: Cell<usize> = const { Cell::new(0) };
+}
+
+/// The first `dwData` a query asks to be answered with, clear of Everything's own message
+/// numbers.
+const FIRST_REPLY_ID: usize = 0x1_0000;
+
+/// One page of Everything's answer: the hits from an offset, and how many there are in all.
+#[derive(Debug, Clone, Default)]
+pub struct Page {
+    pub hits: Vec<FileHit>,
+    pub total: usize,
 }
 
 /// One query waiting for the single worker thread.
-///
-/// The `bool` is whether this query may be thrown away when a newer one
-/// arrives. See [`newest`].
-type Job = (String, usize, u32, bool, Sender<Vec<FileHit>>);
+struct Job {
+    query: String,
+    offset: usize,
+    limit: usize,
+    flags: u32,
+    /// For a keystroke, which may be thrown away when a newer one arrives ([`newest`]) or
+    /// given up while it is answered: its place in the order keystrokes were sent.
+    keystroke: Option<u64>,
+    reply: Sender<Page>,
+}
+
+/// Everything's own window class.
+const EVERYTHING_CLASS: &str = "EVERYTHING_TASKBAR_NOTIFICATION";
 
 /// The channel into the thread that owns the reply window, held by the core.
 ///
@@ -104,11 +130,26 @@ type Job = (String, usize, u32, bool, Sender<Vec<FileHit>>);
 #[derive(Default)]
 pub struct Everything {
     queries: OnceLock<Option<Sender<Job>>>,
+    /// How many keystroke queries were sent: the worker gives up the one it is answering
+    /// once a later one is sent.
+    keystrokes: Arc<AtomicU64>,
+    /// The window class asked: Everything's, or a stand-in's a case names.
+    class: OnceLock<String>,
 }
 
 impl Everything {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Asks the window of class `class` instead of Everything's, for a case that stands in
+    /// for Everything; only before the first search.
+    pub fn answering_as(&self, class: &str) {
+        let _ = self.class.set(class.to_string());
+    }
+
+    fn class(&self) -> &str {
+        self.class.get().map_or(EVERYTHING_CLASS, String::as_str)
     }
 }
 
@@ -183,7 +224,32 @@ pub fn search_newest_answered_while(
     flags: u32,
     still_wanted: &dyn Fn() -> bool,
 ) -> Option<Vec<FileHit>> {
-    ask_answered(core, query, limit, flags, true, still_wanted)
+    page_newest_answered_while(core, query, 0, limit, flags, still_wanted).map(|page| page.hits)
+}
+
+/// [`search_newest_answered_while`] of the page of `limit` hits that starts at `offset`, with
+/// how many hits there are in all.
+pub fn page_newest_answered_while(
+    core: &'static crate::core::Core,
+    query: &str,
+    offset: usize,
+    limit: usize,
+    flags: u32,
+    still_wanted: &dyn Fn() -> bool,
+) -> Option<Page> {
+    ask_answered(core, query, offset, limit, flags, true, still_wanted)
+}
+
+/// [`search_with`] of the page of `limit` hits that starts at `offset`, with how many hits
+/// there are in all; `None` when Everything could not be asked.
+pub fn page_with(
+    core: &'static crate::core::Core,
+    query: &str,
+    offset: usize,
+    limit: usize,
+    flags: u32,
+) -> Option<Page> {
+    ask_answered(core, query, offset, limit, flags, false, &|| true)
 }
 
 fn ask(
@@ -193,7 +259,9 @@ fn ask(
     flags: u32,
     supersedable: bool,
 ) -> Vec<FileHit> {
-    ask_answered(core, query, limit, flags, supersedable, &|| true).unwrap_or_default()
+    ask_answered(core, query, 0, limit, flags, supersedable, &|| true)
+        .unwrap_or_default()
+        .hits
 }
 
 /// How long a caller waits for Everything's answer.
@@ -201,21 +269,18 @@ const PATIENCE: std::time::Duration = std::time::Duration::from_millis(2000);
 
 /// The answer on `reply`, waited for [`PATIENCE`] at most and in short slices, ending with
 /// nothing as soon as `still_wanted` says no.
-fn answer_while(
-    reply: &mpsc::Receiver<Vec<FileHit>>,
-    still_wanted: &dyn Fn() -> bool,
-) -> Vec<FileHit> {
+fn answer_while(reply: &mpsc::Receiver<Page>, still_wanted: &dyn Fn() -> bool) -> Page {
     let slice = std::time::Duration::from_millis(25);
     let until = std::time::Instant::now() + PATIENCE;
     loop {
         let left = until.saturating_duration_since(std::time::Instant::now());
         if left.is_zero() || !still_wanted() {
-            return Vec::new();
+            return Page::default();
         }
         match reply.recv_timeout(left.min(slice)) {
             Ok(found) => return found,
             Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Err(mpsc::RecvTimeoutError::Disconnected) => return Vec::new(),
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Page::default(),
         }
     }
 }
@@ -223,14 +288,15 @@ fn answer_while(
 fn ask_answered(
     core: &'static crate::core::Core,
     query: &str,
+    offset: usize,
     limit: usize,
     flags: u32,
     supersedable: bool,
     still_wanted: &dyn Fn() -> bool,
-) -> Option<Vec<FileHit>> {
+) -> Option<Page> {
     let query = query.trim();
     if query.is_empty() {
-        return Some(Vec::new());
+        return Some(Page::default());
     }
 
     // Not running: the one case a caller with a fallback should use it.
@@ -241,8 +307,21 @@ fn ask_answered(
         .as_ref()?;
 
     let (reply_tx, reply_rx) = mpsc::channel();
+    let keystroke = supersedable.then(|| {
+        core.everything
+            .keystrokes
+            .fetch_add(1, Ordering::AcqRel)
+            .wrapping_add(1)
+    });
     sender
-        .send((query.to_string(), limit, flags, supersedable, reply_tx))
+        .send(Job {
+            query: query.to_string(),
+            offset,
+            limit,
+            flags,
+            keystroke,
+            reply: reply_tx,
+        })
         .ok()?;
 
     // Bounded so a wedged Everything cannot hang a keystroke. A timeout is an
@@ -253,12 +332,13 @@ fn ask_answered(
 
 /// Whether Everything is running and answering.
 pub fn available() -> bool {
-    everything_window().is_some()
+    everything_window(EVERYTHING_CLASS).is_some()
 }
 
-fn everything_window() -> Option<HWND> {
-    // SAFETY: both arguments are static wide literals.
-    let hwnd = unsafe { FindWindowW(w!("EVERYTHING_TASKBAR_NOTIFICATION"), PCWSTR::null()) };
+fn everything_window(class: &str) -> Option<HWND> {
+    let class: Vec<u16> = class.encode_utf16().chain(std::iter::once(0)).collect();
+    // SAFETY: the class name is a live wide string for the call.
+    let hwnd = unsafe { FindWindowW(PCWSTR(class.as_ptr()), PCWSTR::null()) };
     hwnd.ok().filter(|h| !h.is_invalid())
 }
 
@@ -267,10 +347,12 @@ fn everything_window() -> Option<HWND> {
 /// In the core's register. A quit wakes its wait with a query nobody is owed
 /// an answer to, and the window goes with the thread.
 fn start_worker(core: &'static crate::core::Core) -> Option<Sender<Job>> {
-    everything_window()?;
+    let class = core.everything.class().to_string();
+    everything_window(&class)?;
 
     let (tx, rx) = mpsc::channel::<Job>();
     let wake = tx.clone();
+    let keystrokes = Arc::clone(&core.everything.keystrokes);
 
     let started = core.threads.spawn(
         "flashrail-everything",
@@ -278,7 +360,14 @@ fn start_worker(core: &'static crate::core::Core) -> Option<Sender<Job>> {
         move |stop| {
             stop.on_raise(move || {
                 let (nobody, _) = mpsc::channel();
-                let _ = wake.send((String::new(), 0, 0, true, nobody));
+                let _ = wake.send(Job {
+                    query: String::new(),
+                    offset: 0,
+                    limit: 0,
+                    flags: 0,
+                    keystroke: Some(u64::MAX),
+                    reply: nobody,
+                });
             });
 
             let Some(window) = create_reply_window() else {
@@ -288,13 +377,27 @@ fn start_worker(core: &'static crate::core::Core) -> Option<Sender<Job>> {
             trace!("reply window {:?}", window.0);
 
             while let Ok(job) = rx.recv() {
-                let (query, limit, flags, _, reply) = newest(job, &rx);
+                let job = newest(job, &rx);
                 if stop.requested() {
-                    let _ = reply.send(Vec::new());
+                    let _ = job.reply.send(Page::default());
                     return;
                 }
-                let hits = run_query(window, &query, limit, flags);
-                let _ = reply.send(hits);
+                // A keystroke's question is given up once a later keystroke's is sent: only
+                // the newest is shown, and it would otherwise wait behind this one's answer.
+                let overtaken = || {
+                    job.keystroke
+                        .is_some_and(|sent| keystrokes.load(Ordering::Acquire) > sent)
+                };
+                let page = run_query(
+                    window,
+                    &class,
+                    &job.query,
+                    job.offset,
+                    job.limit,
+                    job.flags,
+                    &overtaken,
+                );
+                let _ = job.reply.send(page);
             }
         },
     );
@@ -327,10 +430,10 @@ fn newest(mut job: Job, rx: &Receiver<Job>) -> Job {
     // Only a keystroke may be thrown away. A caller that is not typing asked a
     // question of its own and is owed an answer, and this worker is shared by
     // everything, so it runs and whatever is queued behind it waits its turn.
-    while job.3 {
+    while job.keystroke.is_some() {
         let Ok(newer) = rx.try_recv() else { break };
 
-        let _ = job.4.send(Vec::new());
+        let _ = job.reply.send(Page::default());
         job = newer;
     }
 
@@ -373,19 +476,39 @@ fn create_reply_window() -> Option<HWND> {
     }
 }
 
-/// Sends one query and pumps messages until the reply lands.
-fn run_query(reply_window: HWND, query: &str, limit: usize, flags: u32) -> Vec<FileHit> {
-    let Some(everything) = everything_window() else {
-        return Vec::new();
+/// Sends one query and pumps messages until the reply lands, or `overtaken` says it is no
+/// longer wanted.
+///
+/// Each query asks to be answered with a `dwData` of its own, so a reply to one given up
+/// earlier, arriving during this one's wait, is not taken for this one's.
+fn run_query(
+    reply_window: HWND,
+    class: &str,
+    query: &str,
+    offset: usize,
+    limit: usize,
+    flags: u32,
+    overtaken: &dyn Fn() -> bool,
+) -> Page {
+    let Some(everything) = everything_window(class) else {
+        return Page::default();
     };
 
     let search: Vec<u16> = query.encode_utf16().chain(std::iter::once(0)).collect();
+    let id = LAST_ASKED.with(|last| {
+        let next = match last.get() {
+            before if (FIRST_REPLY_ID..u32::MAX as usize).contains(&before) => before + 1,
+            _ => FIRST_REPLY_ID,
+        };
+        last.set(next);
+        next
+    });
 
     let header = Query2 {
         reply_hwnd: reply_window.0 as u32,
-        reply_copydata_message: EVERYTHING_IPC_COPYDATA_QUERY2W as u32,
+        reply_copydata_message: id as u32,
         search_flags: flags,
-        offset: 0,
+        offset: offset as u32,
         max_results: limit as u32,
         request_flags: REQUEST_FULL_PATH_AND_FILE_NAME,
         sort_type: SORT_NAME_ASCENDING,
@@ -411,6 +534,7 @@ fn run_query(reply_window: HWND, query: &str, limit: usize, flags: u32) -> Vec<F
     };
 
     REPLY.with(|r| *r.borrow_mut() = None);
+    WAITING_FOR.with(|waiting| waiting.set(id));
 
     // SAFETY: the payload outlives the call, which is synchronous.
     let accepted = unsafe {
@@ -430,27 +554,36 @@ fn run_query(reply_window: HWND, query: &str, limit: usize, flags: u32) -> Vec<F
     );
 
     if accepted.0 == 0 {
-        return Vec::new();
+        WAITING_FOR.with(|waiting| waiting.set(0));
+        return Page::default();
     }
 
-    pump_until_reply()
+    let page = pump_until_reply(overtaken);
+    WAITING_FOR.with(|waiting| waiting.set(0));
+    page
 }
 
-/// Runs the message loop until the window procedure has stored a reply.
+/// Runs the message loop until the window procedure has stored a reply, or `overtaken` says
+/// the question is no longer wanted.
 ///
 /// Everything answers with its own `WM_COPYDATA`, which only arrives once this
 /// thread dispatches messages.
-fn pump_until_reply() -> Vec<FileHit> {
+fn pump_until_reply(overtaken: &dyn Fn() -> bool) -> Page {
     let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
 
     loop {
-        if let Some(hits) = REPLY.with(|r| r.borrow_mut().take()) {
-            return hits;
+        if let Some(page) = REPLY.with(|r| r.borrow_mut().take()) {
+            return page;
         }
 
         if std::time::Instant::now() >= deadline {
             trace!("timed out waiting for a reply");
-            return Vec::new();
+            return Page::default();
+        }
+
+        if overtaken() {
+            trace!("given up for a newer keystroke");
+            return Page::default();
         }
 
         /*
@@ -486,11 +619,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             if cds.is_null() { 0 } else { (*cds).dw_data },
             if cds.is_null() { 0 } else { (*cds).cb_data }
         );
-        if !cds.is_null() && (*cds).dw_data == EVERYTHING_IPC_COPYDATA_QUERY2W {
+        let waiting = WAITING_FOR.with(Cell::get);
+        if !cds.is_null() && waiting != 0 && (*cds).dw_data == waiting {
             let bytes =
                 std::slice::from_raw_parts((*cds).lp_data as *const u8, (*cds).cb_data as usize);
-            let hits = parse_list(bytes);
-            REPLY.with(|r| *r.borrow_mut() = Some(hits));
+            let page = parse_list(bytes);
+            REPLY.with(|r| *r.borrow_mut() = Some(page));
+            return LRESULT(1);
+        }
+        // A reply to a question given up earlier: taken, and dropped.
+        if !cds.is_null() && (*cds).dw_data >= FIRST_REPLY_ID {
             return LRESULT(1);
         }
     }
@@ -503,7 +641,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
 /// Layout: a five-DWORD header, then one `{flags, data_offset}` pair per item,
 /// then the item data. Each requested field is stored at `data_offset` as a
 /// length in characters followed by that many UTF-16 units plus a terminator.
-fn parse_list(bytes: &[u8]) -> Vec<FileHit> {
+fn parse_list(bytes: &[u8]) -> Page {
     let dword = |at: usize| -> Option<u32> {
         let slice = bytes.get(at..at + 4)?;
         Some(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
@@ -511,8 +649,8 @@ fn parse_list(bytes: &[u8]) -> Vec<FileHit> {
 
     // totitems, numitems, offset, request_flags, sort_type
     const HEADER: usize = 5 * 4;
-    let Some(count) = dword(4) else {
-        return Vec::new();
+    let (Some(total), Some(count)) = (dword(0), dword(4)) else {
+        return Page::default();
     };
 
     let mut out = Vec::with_capacity(count as usize);
@@ -555,7 +693,10 @@ fn parse_list(bytes: &[u8]) -> Vec<FileHit> {
         });
     }
 
-    out
+    Page {
+        hits: out,
+        total: total as usize,
+    }
 }
 
 #[cfg(test)]
@@ -566,37 +707,53 @@ mod tests {
     /// answer that comes is taken whole.
     #[test]
     fn a_wait_for_an_answer_ends_when_its_keystroke_is_overtaken() {
-        let (_keep, reply) = mpsc::channel::<Vec<FileHit>>();
+        let (_keep, reply) = mpsc::channel::<Page>();
         let overtaken = std::time::Instant::now() + std::time::Duration::from_millis(100);
         let asked = std::time::Instant::now();
         let found = answer_while(&reply, &|| std::time::Instant::now() < overtaken);
-        assert!(found.is_empty());
+        assert!(found.hits.is_empty());
         assert!(
             asked.elapsed() < std::time::Duration::from_millis(400),
             "an overtaken keystroke waited {:?}",
             asked.elapsed()
         );
-        let (send, reply) = mpsc::channel::<Vec<FileHit>>();
-        send.send(vec![FileHit {
-            name: "a".into(),
-            path: "C:\\a".into(),
-            is_dir: false,
-            snippet: None,
-        }])
+        let (send, reply) = mpsc::channel::<Page>();
+        send.send(Page {
+            hits: vec![FileHit {
+                name: "a".into(),
+                path: "C:\\a".into(),
+                is_dir: false,
+                snippet: None,
+            }],
+            total: 1,
+        })
         .expect("the answer");
-        assert_eq!(answer_while(&reply, &|| true).len(), 1);
+        assert_eq!(answer_while(&reply, &|| true).hits.len(), 1);
+    }
+
+    fn a_job(query: &str, keystroke: Option<u64>) -> (Job, mpsc::Receiver<Page>) {
+        let (reply, rx) = mpsc::channel();
+        (
+            Job {
+                query: query.to_string(),
+                offset: 0,
+                limit: 10,
+                flags: 0,
+                keystroke,
+                reply,
+            },
+            rx,
+        )
     }
 
     /// A keystroke, which may be superseded.
-    fn job(query: &str) -> (Job, mpsc::Receiver<Vec<FileHit>>) {
-        let (tx, rx) = mpsc::channel();
-        ((query.to_string(), 10, 0, true, tx), rx)
+    fn job(query: &str) -> (Job, mpsc::Receiver<Page>) {
+        a_job(query, Some(1))
     }
 
     /// Somebody who is not typing, and is owed an answer.
-    fn asked(query: &str) -> (Job, mpsc::Receiver<Vec<FileHit>>) {
-        let (tx, rx) = mpsc::channel();
-        ((query.to_string(), 10, 0, false, tx), rx)
+    fn asked(query: &str) -> (Job, mpsc::Receiver<Page>) {
+        a_job(query, None)
     }
 
     /// Eight keystrokes queued, one search run.
@@ -615,7 +772,7 @@ mod tests {
         }
 
         let first = rx.recv().expect("something was queued");
-        let (query, _, _, _, _) = newest(first, &rx);
+        let query = newest(first, &rx).query;
 
         assert_eq!(query, "clipb", "the newest query is the one that runs");
 
@@ -623,7 +780,7 @@ mod tests {
         // its two-second timeout.
         for (n, reply) in waiting.iter().take(4).enumerate() {
             assert_eq!(
-                reply.try_recv().map(|hits| hits.len()),
+                reply.try_recv().map(|page| page.hits.len()),
                 Ok(0),
                 "the caller of keystroke {n} was left waiting"
             );
@@ -638,9 +795,9 @@ mod tests {
         let (one, reply) = job("clipboard");
         tx.send(one).expect("queued");
 
-        let (query, _, _, _, keep) = newest(rx.recv().expect("queued"), &rx);
+        let kept = newest(rx.recv().expect("queued"), &rx);
 
-        assert_eq!(query, "clipboard");
+        assert_eq!(kept.query, "clipboard");
         assert!(
             reply.try_recv().is_err(),
             "it was answered before it ran, so the search never happened"
@@ -648,7 +805,8 @@ mod tests {
 
         // The sender that came back is the live one, and answering it reaches
         // the caller.
-        keep.send(Vec::new())
+        kept.reply
+            .send(Page::default())
             .expect("the reply channel is still open");
         assert!(reply.try_recv().is_ok());
     }
@@ -672,7 +830,7 @@ mod tests {
         let (other, _theirs) = asked("*.rs");
         tx.send(other).expect("queued");
 
-        let (query, _, _, _, _) = newest(rx.recv().expect("queued"), &rx);
+        let query = newest(rx.recv().expect("queued"), &rx).query;
 
         assert_eq!(
             query, "*.md",

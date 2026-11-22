@@ -99,6 +99,10 @@ fend-core = "1.5.8"
 clipboard-master = "4.0.0"
 arboard = "3.6.1"
 rusqlite = { version = "0.40.2", features = ["bundled"] }
+# An address bar's text as a browser's history stores it (percent-encoding, punycode), for the
+# one trust rule of a tab's address. The version already in the lock, through reqwest; nothing
+# at rest.
+url = "2.5.8"
 arc-swap = "1.9.2"
 async-trait = "0.1.92"
 emojis = "0.9.0"

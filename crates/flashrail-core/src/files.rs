@@ -256,10 +256,7 @@ pub fn search_while(
     // A folder left out of Flashrail's index is left out of every file source, Everything's
     // answers included, by the scope the index is wanted for now.
     let left_out = core.catalog.wanted.load().folded();
-    not_left_out(
-        everything(core, query, limit, matching, still_wanted),
-        &left_out,
-    )
+    everything(core, query, limit, matching, still_wanted, &left_out)
 }
 
 /// `hits` less those inside a folder `left_out` leaves out ([`crate::catalog::Scope::excludes`]).
@@ -268,13 +265,75 @@ pub fn not_left_out(mut hits: Vec<FileHit>, left_out: &crate::catalog::Folded) -
     hits
 }
 
+/// The most pages of `limit` hits asked of a source to fill `limit` with hits an exclusion
+/// leaves. Four, so a query whose first pages all fall in an excluded folder (a phone backup
+/// of a quarter of a million hashed names, `WinSxS`) still answers from the rest, and a
+/// keystroke asks a few pages at most.
+pub const PAGES: usize = 4;
+
+/// Up to `limit` hits that `left_out` keeps, asked of a source a page at a time: `page`
+/// answers the page of `limit` hits from an offset, with how many there are in all, or `None`
+/// when the source could not be asked. The filter is applied before the limit, never after
+/// it: hits are asked for from the next offset until `limit` survive, the source has no more,
+/// or [`PAGES`] pages were asked. `None` when the first page could not be asked.
+pub fn survivors(
+    limit: usize,
+    left_out: &crate::catalog::Folded,
+    mut page: impl FnMut(usize) -> Option<Page>,
+) -> Option<Vec<FileHit>> {
+    let mut kept = Vec::new();
+    let mut offset = 0;
+    for asked in 0..PAGES {
+        let Some(one) = page(offset) else {
+            if asked == 0 {
+                return None;
+            }
+            break;
+        };
+        let came = one.hits.len();
+        kept.extend(not_left_out(one.hits, left_out));
+        offset += came;
+        if kept.len() >= limit || came < limit || offset >= one.total {
+            break;
+        }
+    }
+    kept.truncate(limit);
+    Some(kept)
+}
+
+/// One page of a source's answer: its hits from an offset, and how many there are in all.
+#[cfg(windows)]
+pub use crate::everything_ipc::Page;
+
+/// One page of a source's answer: its hits from an offset, and how many there are in all.
+#[cfg(not(windows))]
+#[derive(Debug, Clone, Default)]
+pub struct Page {
+    pub hits: Vec<FileHit>,
+    pub total: usize,
+}
+
 fn everything(
     core: &'static crate::core::Core,
     query: &str,
     limit: usize,
     (match_path, match_case, regex): (bool, bool, bool),
     still_wanted: &dyn Fn() -> bool,
+    left_out: &crate::catalog::Folded,
 ) -> Vec<FileHit> {
+    // The command-line client's pages: it does not say how many there are in all, so a page
+    // shorter than asked is the last.
+    let client_pages = |offset: usize| {
+        let hits = search_via_client(core, query, offset, limit, match_case, regex);
+        Some(Page {
+            total: if hits.len() < limit {
+                offset + hits.len()
+            } else {
+                usize::MAX
+            },
+            hits,
+        })
+    };
     // Direct IPC first: no process, no bundled DLL.
     #[cfg(windows)]
     {
@@ -298,10 +357,12 @@ fn everything(
         // `search_newest_answered` for why an empty answer is not a reason to
         // ask the command-line client the same question.
         answered_or_client(
-            ipc::search_newest_answered_while(core, query, limit, flags, still_wanted),
+            survivors(limit, left_out, |offset| {
+                ipc::page_newest_answered_while(core, query, offset, limit, flags, still_wanted)
+            }),
             || {
                 if still_wanted() {
-                    search_via_client(core, query, limit, match_case, regex)
+                    survivors(limit, left_out, client_pages).unwrap_or_default()
                 } else {
                     Vec::new()
                 }
@@ -311,8 +372,8 @@ fn everything(
 
     #[cfg(not(windows))]
     {
-        let _ = still_wanted;
-        search_via_client(core, query, limit, match_case, regex)
+        let _ = (still_wanted, match_path);
+        survivors(limit, left_out, client_pages).unwrap_or_default()
     }
 }
 
@@ -346,6 +407,7 @@ const CLIENT_PATIENCE: std::time::Duration = std::time::Duration::from_millis(15
 fn search_via_client(
     core: &'static crate::core::Core,
     query: &str,
+    offset: usize,
     limit: usize,
     match_case: bool,
     regex: bool,
@@ -357,6 +419,9 @@ fn search_via_client(
     let mut command = crate::helper::Spec::new(client);
     command
         .args([
+            // The page from `offset`.
+            "-offset",
+            &offset.to_string(),
             "-n",
             &limit.to_string(),
             // Ask for the full path, and for the attributes that identify a
@@ -543,11 +608,15 @@ fn strip_extension<'a>(name: &'a str, extension: &str) -> Option<&'a str> {
 /// is what keeps this a listing rather than three hundred file reads. A
 /// shortcut whose target has since been deleted is dropped rather than offered:
 /// a row that cannot be opened is worse than one that is not there.
+///
+/// A target inside a folder `left_out` leaves out is skipped before the cut, as a deleted one
+/// is, so `limit` is filled from the shortcuts that remain.
 pub fn from_recent(
     traces: &[Trace],
     query: &str,
     limit: usize,
     only_in: &[String],
+    left_out: &crate::catalog::Folded,
 ) -> Vec<FileHit> {
     let query = query.trim();
     if query.is_empty() || limit == 0 {
@@ -581,7 +650,9 @@ pub fn from_recent(
             continue;
         };
 
-        if !crate::catalog::inside_any(&target, only_in) {
+        if !crate::catalog::inside_any(&target, only_in)
+            || left_out.excludes(std::path::Path::new(&target))
+        {
             continue;
         }
 
@@ -652,8 +723,93 @@ mod asking_the_client {
 #[cfg(test)]
 mod tests {
     use super::{
-        from_recent, looks_like_attributes, parse_line, strip_extension, traces, verdict, Missing,
+        from_recent, looks_like_attributes, parse_line, strip_extension, survivors, traces,
+        verdict, Missing, Page,
     };
+    use crate::catalog::Folded;
+
+    /// A source whose first page of hits all lie in an excluded folder, and whose next page
+    /// holds three outside it, answers those three: the filter is applied before the limit.
+    #[test]
+    fn hits_left_out_are_made_up_from_the_next_page() {
+        let scope = crate::catalog::Scope {
+            roots: Vec::new(),
+            excluded: vec![r"C:\Users\me\Apple\MobileSync".into()],
+        };
+        let limit = 10;
+        let outside = [r"C:\Users\me\a.db", r"C:\Users\me\b.db", r"D:\c.db"];
+        let mut asked = Vec::new();
+        let kept = survivors(limit, &scope.folded(), |offset| {
+            asked.push(offset);
+            let hits: Vec<_> = (0..limit)
+                .map(|n| match (offset, n) {
+                    (10, 2) => outside[0].to_string(),
+                    (10, 5) => outside[1].to_string(),
+                    (10, 9) => outside[2].to_string(),
+                    _ => format!(r"C:\Users\me\Apple\MobileSync\Backup\{offset}-{n}.db"),
+                })
+                .map(|path| parse_line(&path).expect("a hit"))
+                .collect();
+            Some(Page {
+                hits: if offset < 20 { hits } else { Vec::new() },
+                total: 20,
+            })
+        })
+        .expect("answered");
+        let kept: Vec<String> = kept.into_iter().map(|hit| hit.path).collect();
+        assert_eq!(kept, outside, "the hits after the left-out page were not asked for");
+        assert_eq!(asked, [0, 10], "asked past what the source holds");
+        let mut pages = 0;
+        assert!(
+            survivors(limit, &scope.folded(), |_| {
+                pages += 1;
+                Some(Page {
+                    hits: (0..limit)
+                        .map(|n| parse_line(&format!(r"C:\Users\me\Apple\MobileSync\{n}")).expect("a hit"))
+                        .collect(),
+                    total: 1_000_000,
+                })
+            })
+            .expect("answered")
+            .is_empty()
+        );
+        assert_eq!(pages, super::PAGES, "a source never left was asked without end");
+        assert!(survivors(limit, &scope.folded(), |_| None).is_none());
+    }
+
+    /// A Recent shortcut inside an excluded folder is passed over before the cut, so the
+    /// limit is filled from the shortcuts outside it.
+    #[test]
+    fn recent_files_left_out_are_passed_over_before_the_cut() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let left = dir.path().join("left out");
+        std::fs::create_dir(&left).expect("a folder");
+        let recent = dir.path().join("recent");
+        std::fs::create_dir(&recent).expect("a folder");
+        for (folder, name) in [(&left, "budget a.xlsx"), (&left, "budget b.xlsx")] {
+            let real = folder.join(name);
+            std::fs::write(&real, b"x").expect("write");
+            std::fs::write(
+                recent.join(format!("{name}.lnk")),
+                a_shortcut_to(&real.to_string_lossy()),
+            )
+            .expect("write");
+        }
+        let kept = dir.path().join("budget kept.xlsx");
+        std::fs::write(&kept, b"x").expect("write");
+        std::fs::write(
+            recent.join("budget kept.xlsx.lnk"),
+            a_shortcut_to(&kept.to_string_lossy()),
+        )
+        .expect("write");
+        let scope = crate::catalog::Scope {
+            roots: Vec::new(),
+            excluded: vec![left.clone()],
+        };
+        let found = from_recent(&traces(&recent, 10), "budget", 2, &[], &scope.folded());
+        let found: Vec<String> = found.into_iter().map(|hit| hit.path).collect();
+        assert_eq!(found, [kept.to_string_lossy().to_string()]);
+    }
 
     /// An answer from Everything or the Recent folder inside an excluded folder is dropped; one
     /// inside a root the person named in that folder, or outside it, is kept.
@@ -868,7 +1024,7 @@ mod tests {
         )
         .expect("write");
 
-        let found = from_recent(&traces(&recent, 10), "budget", 5, &[]);
+        let found = from_recent(&traces(&recent, 10), "budget", 5, &[], &Folded::default());
 
         assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!(found[0].name, "budget.xlsx");
@@ -894,7 +1050,7 @@ mod tests {
         .expect("write");
 
         assert!(
-            from_recent(&traces(&recent, 10), "deleted", 5, &[]).is_empty(),
+            from_recent(&traces(&recent, 10), "deleted", 5, &[], &Folded::default()).is_empty(),
             "a row that cannot be opened was offered"
         );
     }
@@ -927,7 +1083,8 @@ mod tests {
                 &listing,
                 "budget",
                 5,
-                &[elsewhere.to_string_lossy().into_owned()]
+                &[elsewhere.to_string_lossy().into_owned()],
+                &Folded::default()
             )
             .len(),
             1,
@@ -939,7 +1096,8 @@ mod tests {
                 &listing,
                 "budget",
                 5,
-                &[dir.path().join("nowhere").to_string_lossy().into_owned()]
+                &[dir.path().join("nowhere").to_string_lossy().into_owned()],
+                &Folded::default()
             )
             .is_empty(),
             "a file outside the only folder asked for was offered anyway"

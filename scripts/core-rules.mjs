@@ -197,6 +197,7 @@ export const PENDING = [];
  * wake belongs here: anything a stop can reach runs on a registered thread.
  */
 export const ABANDONABLE = [
+  { file: "crates/flashrail-core/src/actions/mod.rs", count: 1, call: "a press of a control in somebody else's window over UI Automation, which waits on a program that has stopped answering; the press's own thread invokes nothing past its deadline" },
   { file: "crates/flashrail-core/src/ai/mcp/link.rs", count: 1, call: "the MCP bridge's read of its standard input, which returns only when the client writes or closes it; the bridge is a process of its own with no core" },
   { file: "crates/flashrail-core/src/catalog.rs", count: 1, call: "is_dir on a network root, which waits for SMB to give up" },
   { file: "crates/flashrail-core/src/explorer.rs", count: 1, call: "a COM read of the Explorer window in front, which waits on Explorer while it is stuck" },
@@ -258,6 +259,31 @@ export function comRules(files) {
           `names ${hit[0]}, which only ${COM} may; make the object with crate::com::create, which refuses on the UI thread`,
         ),
       );
+    }
+  }
+  return found;
+}
+
+const UIA = "crates/flashrail-core/src/uia.rs";
+const MAKES_UIA = /\bCUIAutomation8?\b/g;
+
+/**
+ * Every UI Automation client outside a test is made in `uia::client`, which sets its
+ * connection and transaction timeouts: `CUIAutomation` and `CUIAutomation8` are named
+ * nowhere else in the brain's and the app's code but an import, so no read, switch or press
+ * can reach a browser with UI Automation's own 20 s a call.
+ */
+export function uiaClientRules(files) {
+  const found = [];
+  for (const { path, text } of files) {
+    if (!/^crates\/flashrail-(core|native)\/src\//.test(path)) continue;
+    const lexed = code(withoutTestItems(text));
+    const body = path === UIA ? fnBody(lexed, "client") : null;
+    for (const hit of lexed.matchAll(MAKES_UIA)) {
+      if (body && hit.index > body[0] && hit.index < body[1]) continue;
+      const statement = lexed.lastIndexOf(";", hit.index);
+      if (/^\s*(?:pub(?:\([^)]*\))?\s+)?use\b/.test(lexed.slice(statement + 1, hit.index))) continue;
+      found.push(problem(path, lineOf(text, hit.index), `names ${hit[0]} outside uia::client; make the client with crate::uia::client, which sets its timeouts`));
     }
   }
   return found;
@@ -821,6 +847,7 @@ export function coreProblems() {
   found.push(...webviewCrates(brain.map((path) => ({ path, text: readText(path) }))));
   found.push(...abandonRules([...brain, ...app].map((path) => ({ path, text: readText(path) }))));
   found.push(...comRules([...brain, ...app].map((path) => ({ path, text: readText(path) }))));
+  found.push(...uiaClientRules([...brain, ...app].map((path) => ({ path, text: readText(path) }))));
   found.push(...winrtRules([...brain, ...app].map((path) => ({ path, text: readText(path) }))));
   found.push(...winrtListed((path) => existsSync(join(root, path))));
   found.push(...eventRules([...brain, ...app].map((path) => ({ path, text: readText(path) })), JSON.parse(readText(EVENTS))));
@@ -869,6 +896,11 @@ export function selfTests() {
   expect("CoGetClassObject elsewhere", comRules(rs("crates/flashrail-native/src/x.rs", "CoGetClassObject(&A, CLSCTX_ALL, None)?;")), true);
   expect("CoCreateInstance imported elsewhere", comRules(rs("crates/flashrail-core/src/x.rs", "use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};")), true);
   expect("CoCreateInstance in a test", comRules(rs("crates/flashrail-core/tests/x.rs", "CoCreateInstance(&A, None, CLSCTX_ALL)")), true);
+  const madeInClient = "use windows::Win32::UI::Accessibility::{CUIAutomation8, IUIAutomation2};\npub(crate) fn client(purpose: Use) -> R {\n    let c: IUIAutomation2 = crate::com::create(&CUIAutomation8, CLSCTX_ALL)?;\n}\n";
+  expect("a UI Automation client made in uia::client", uiaClientRules(rs(UIA, madeInClient)), false);
+  expect("a UI Automation client made beside uia::client", uiaClientRules(rs(UIA, madeInClient + "fn read() { let a: IUIAutomation = crate::com::create(&CUIAutomation, CLSCTX_ALL)?; }\n")), true);
+  expect("a UI Automation client made in another file", uiaClientRules(rs("crates/flashrail-core/src/controls.rs", "use windows::Win32::UI::Accessibility::CUIAutomation8;\nfn press() { let a: IUIAutomation = crate::com::create(&CUIAutomation8, CLSCTX_ALL)?; }\n")), true);
+  expect("a UI Automation client made in a test", uiaClientRules(rs(UIA, madeInClient + "#[cfg(test)]\nmod tests { fn t() { crate::com::create(&CUIAutomation, CLSCTX_ALL); } }\n")), false);
   expect("CoCreateInstance in a comment", comRules(rs("crates/flashrail-core/src/x.rs", "// made through CoCreateInstance\nfn f() {}")), false);
   const media = "crates/flashrail-core/src/media.rs";
   const entry = [{ file: media, fn: "now_playing" }];

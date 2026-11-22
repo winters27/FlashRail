@@ -3452,7 +3452,7 @@ impl Action for PressControl {
     /// hold on one, and between the query and the Enter a program is free to
     /// have rebuilt its toolbar. A control whose identifier or whose name has
     /// moved is refused rather than pressed.
-    async fn run(&self, _ctx: &ActionCtx, object: &Object) -> Result<Outcome, String> {
+    async fn run(&self, ctx: &ActionCtx, object: &Object) -> Result<Outcome, String> {
         let want = crate::controls::Spot::parse(&object.target)
             .ok_or_else(|| format!("{} is not a control", object.title))?;
 
@@ -3460,12 +3460,24 @@ impl Action for PressControl {
          * Blocking, and it crosses into another program's process twice: once
          * to find the control again and once to press it. Never on an async
          * worker, which is the same rule the tab read follows.
+         *
+         * On a thread a quit does not wait for, waited for `PRESS_WAIT` at most: a
+         * program that has stopped answering holds no worker and no quit, and the
+         * press's own thread invokes nothing once that wait is given up.
          */
-        let pressed = tokio::task::spawn_blocking(move || crate::controls::press(&want))
-            .await
-            .map_err(|err| format!("pressing that control failed: {err}"))?;
+        let stop = ctx.core.threads.quitting();
+        let until = crate::uia::Deadline::after(crate::controls::PRESS_WAIT);
+        let pressing = crate::threads::abandonable(&stop, "flashrail-press", move || {
+            crate::controls::press_until(&want, &until)
+        })
+        .map_err(|err| format!("pressing that control failed: {err}"))?;
+        let pressed = tokio::task::spawn_blocking(move || {
+            pressing.wait(&stop, Some(crate::controls::PRESS_WAIT))
+        })
+        .await
+        .map_err(|err| format!("pressing that control failed: {err}"))?;
 
-        pressed?;
+        pressed.unwrap_or_else(|| Err("that window is not answering".to_string()))?;
 
         /*
          * Past tense and no undo, which is the honest answer.

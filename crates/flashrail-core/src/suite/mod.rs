@@ -71,5 +71,6 @@ mod real_tasks;
 mod real_terminals;
 mod registry;
 mod settings_apply_live;
+pub(crate) mod uia_provider;
 mod watch_filter;
 mod windowing;

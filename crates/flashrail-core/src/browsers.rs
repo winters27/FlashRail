@@ -414,6 +414,13 @@ pub fn readable_copy(source: &Path, into: &Path, stale_after: Duration) -> Optio
     let staging = copy.with_extension("part");
     match std::fs::copy(source, &staging) {
         Ok(_) => {
+            // Stamped with when it was made: a copy keeps its source's write time (CopyFile
+            // copies it), so without this its age would be the source's, and a source not
+            // written for a while would be copied again at every question.
+            let _ = std::fs::File::options()
+                .write(true)
+                .open(&staging)
+                .and_then(|file| file.set_modified(SystemTime::now()));
             std::fs::rename(&staging, &copy).ok()?;
 
             /*
@@ -821,35 +828,141 @@ pub fn search(query: &str, limit: usize, want: Want, scratch: &Path) -> Vec<Hit>
 /// Whether `browser`'s regular history holds one of `forms`, read from the copy the page
 /// search keeps in `scratch` (made as that search makes it, at most [`STALE_AFTER`] old):
 /// Chromium's `urls`, Firefox's `moz_places` less what it hides. Any profile of the browser
-/// counts. A page visited since the copy was taken is not there yet, and gives no.
-pub fn visited(browser: &str, forms: &[String], scratch: &Path) -> bool {
-    profiles()
+/// counts.
+///
+/// **A miss is asked again of a fresh copy** when the copy is older than `since` (the summon
+/// the question belongs to): the tab in front is usually the page opened last, which a copy
+/// taken before it cannot hold. A profile's copy is renewed so at most once a
+/// [`RENEW_AT_MOST`] (`renewals` keeps when), so a run of misses copies nothing more.
+pub fn visited(
+    browser: &str,
+    forms: &[String],
+    scratch: &Path,
+    since: SystemTime,
+    renewals: &Renewals,
+) -> bool {
+    visited_in(&profiles(), browser, forms, scratch, since, renewals)
+}
+
+/// [`visited`] over `profiles`.
+pub fn visited_in(
+    profiles: &[Profile],
+    browser: &str,
+    forms: &[String],
+    scratch: &Path,
+    since: SystemTime,
+    renewals: &Renewals,
+) -> bool {
+    profiles
         .iter()
         .filter(|profile| profile.browser == browser)
         .any(|profile| {
-            profile
-                .history
-                .as_ref()
-                .and_then(|path| readable_copy(path, scratch, STALE_AFTER))
-                .is_some_and(|copy| holds(&copy, profile.family, forms))
+            let Some(source) = profile.history.as_ref() else {
+                return false;
+            };
+            let Some(copy) = readable_copy(source, scratch, STALE_AFTER) else {
+                return false;
+            };
+            if holds(&copy, profile.family, forms) {
+                return true;
+            }
+            let older = std::fs::metadata(&copy)
+                .and_then(|meta| meta.modified())
+                .is_ok_and(|made| made < since);
+            older
+                && renewals.may_renew(source)
+                && readable_copy(source, scratch, Duration::ZERO)
+                    .is_some_and(|copy| holds(&copy, profile.family, forms))
         })
 }
 
-/// Whether the history database at `copy` holds one of `forms` as a visited address.
+/// How often one profile's history copy may be made again for a tab's address: once a minute.
+/// A copy here is 7.4 MB (Zen's `places.sqlite` and its log, 2026-11-22) and takes 20 ms.
+pub const RENEW_AT_MOST: Duration = Duration::from_secs(60);
+
+/// When each profile's history copy was last made again for a tab's address, by its source.
+/// One entry per profile asked about, at most a handful, held by the core.
+#[derive(Default)]
+pub struct Renewals(std::sync::Mutex<std::collections::HashMap<PathBuf, std::time::Instant>>);
+
+impl Renewals {
+    /// Whether `source`'s copy may be made again now; when it may, now is noted as its last.
+    pub fn may_renew(&self, source: &Path) -> bool {
+        let mut last = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        let now = std::time::Instant::now();
+        match last.get(source) {
+            Some(at) if now.duration_since(*at) < RENEW_AT_MOST => false,
+            _ => {
+                last.insert(source.to_path_buf(), now);
+                true
+            }
+        }
+    }
+}
+
+/// The host of an address in the form Firefox's `moz_places.rev_host` stores it (lower case,
+/// reversed, with a trailing `.`), which its `moz_places_hostindex` indexes; `None` for an
+/// address with no host.
+fn rev_host(address: &str) -> Option<String> {
+    let (_, rest) = address.split_once("://")?;
+    let host = rest.split(['/', '?', '#']).next()?;
+    let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
+    let host = host.split(':').next()?.to_lowercase();
+    (!host.is_empty()).then(|| format!("{}.", host.chars().rev().collect::<String>()))
+}
+
+/// Whether the history database at `copy` holds one of `forms` as a visited address, in one
+/// statement. Chromium's `urls` is indexed by `url`; Firefox's `moz_places` is not (only by
+/// `url_hash` and `rev_host`, among others), so its lookup narrows by `rev_host` first, through
+/// its index, rather than scanning the table once per form.
 fn holds(copy: &Path, family: Family, forms: &[String]) -> bool {
+    let Some((sql, values)) = lookup(family, forms) else {
+        return false;
+    };
     let Some(db) = open(copy) else {
         return false;
     };
-    let sql = match family {
-        Family::Chromium => "SELECT 1 FROM urls WHERE url = ?1 LIMIT 1",
-        Family::Firefox => "SELECT 1 FROM moz_places WHERE url = ?1 AND hidden = 0 LIMIT 1",
+    db.prepare(&sql)
+        .and_then(|mut statement| statement.exists(rusqlite::params_from_iter(values)))
+        .unwrap_or(false)
+}
+
+/// The one statement [`holds`] asks, and its values; `None` when no form can be stored.
+fn lookup(family: Family, forms: &[String]) -> Option<(String, Vec<String>)> {
+    let marks = |count: usize| vec!["?"; count].join(", ");
+    // A stored address always has a scheme, so a form with no `:` (the display form as the
+    // field shows it) can equal none and is not asked.
+    let asked: Vec<&String> = forms.iter().filter(|form| form.contains(':')).collect();
+    if asked.is_empty() {
+        return None;
+    }
+    let mut hosts: Vec<String> = asked.iter().filter_map(|form| rev_host(form)).collect();
+    hosts.sort();
+    hosts.dedup();
+    let every_form_has_a_host = asked.iter().all(|form| rev_host(form).is_some());
+    let (sql, values): (String, Vec<&String>) = match family {
+        Family::Chromium => (
+            format!("SELECT 1 FROM urls WHERE url IN ({}) LIMIT 1", marks(asked.len())),
+            asked,
+        ),
+        Family::Firefox if every_form_has_a_host => (
+            format!(
+                "SELECT 1 FROM moz_places WHERE rev_host IN ({}) AND url IN ({}) AND hidden = 0 LIMIT 1",
+                marks(hosts.len()),
+                marks(asked.len())
+            ),
+            hosts.iter().chain(asked).collect(),
+        ),
+        // An address with no host (`about:`, `data:`) cannot be narrowed: one scan for all.
+        Family::Firefox => (
+            format!(
+                "SELECT 1 FROM moz_places WHERE url IN ({}) AND hidden = 0 LIMIT 1",
+                marks(asked.len())
+            ),
+            asked,
+        ),
     };
-    let Ok(mut statement) = db.prepare(sql) else {
-        return false;
-    };
-    forms
-        .iter()
-        .any(|form| statement.exists([form]).unwrap_or(false))
+    Some((sql, values.into_iter().cloned().collect()))
 }
 
 /// Where each live profile's copy would be, whether or not it has been made.
@@ -1203,10 +1316,12 @@ mod tests {
             )
             .expect("its table");
             let db = rusqlite::Connection::open(&firefox).expect("a database");
-            db.execute_batch(
-                "CREATE TABLE moz_places (id INTEGER PRIMARY KEY, url TEXT, title TEXT, visit_count INTEGER, hidden INTEGER);
-                 INSERT INTO moz_places (url, hidden) VALUES ('https://b.example/', 0), ('https://framed.example/', 1);",
-            )
+            db.execute_batch(&format!(
+                "{PLACES}
+                 INSERT INTO moz_places (url, rev_host, hidden) VALUES
+                     ('https://b.example/', 'elpmaxe.b.', 0),
+                     ('https://framed.example/', 'elpmaxe.demarf.', 1);"
+            ))
             .expect("its table");
         }
         let forms = |text: &str| crate::uia::history_forms(text);
@@ -1226,6 +1341,143 @@ mod tests {
             Family::Chromium,
             &forms("a.example")
         ));
+    }
+
+    /// Firefox's `moz_places` with the columns and the indexes the lookup uses, as Places
+    /// declares them (`nsPlacesTables.h`, `nsPlacesIndexes.h`): no index on `url`.
+    const PLACES: &str = "CREATE TABLE moz_places (id INTEGER PRIMARY KEY, url LONGVARCHAR,
+             title LONGVARCHAR, rev_host LONGVARCHAR, visit_count INTEGER DEFAULT 0,
+             hidden INTEGER DEFAULT 0 NOT NULL, url_hash INTEGER DEFAULT 0 NOT NULL);
+         CREATE INDEX moz_places_url_hashindex ON moz_places (url_hash);
+         CREATE INDEX moz_places_hostindex ON moz_places (rev_host);
+         CREATE INDEX moz_places_visitcount ON moz_places (visit_count);";
+
+    /// Firefox's lookup of a front tab's address is one statement narrowed through the host
+    /// index, not a scan of every place per form: on 50,000 places the plan searches
+    /// `moz_places_hostindex`, and the visited address is found among them.
+    #[test]
+    fn a_firefox_address_is_looked_up_through_the_host_index() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let places = dir.path().join("places.sqlite");
+        let db = rusqlite::Connection::open(&places).expect("a database");
+        db.execute_batch(PLACES).expect("its table");
+        db.execute_batch("BEGIN").expect("one transaction");
+        {
+            let mut insert = db
+                .prepare("INSERT INTO moz_places (url, rev_host) VALUES (?1, ?2)")
+                .expect("an insert");
+            for n in 0..50_000 {
+                let host = format!("site{}.example", n % 997);
+                insert
+                    .execute([
+                        format!("https://{host}/page/{n}"),
+                        format!("{}.", host.chars().rev().collect::<String>()),
+                    ])
+                    .expect("a place");
+            }
+        }
+        db.execute_batch("COMMIT").expect("the places");
+        let forms = crate::uia::history_forms("site42.example/page/42");
+        let (sql, values) = lookup(Family::Firefox, &forms).expect("a lookup");
+        let plan: Vec<String> = db
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .expect("a plan")
+            .query_map(rusqlite::params_from_iter(&values), |row| row.get::<_, String>(3))
+            .expect("its rows")
+            .flatten()
+            .collect();
+        assert!(
+            plan.iter().any(|step| step.contains("USING INDEX moz_places_hostindex")),
+            "the lookup scans moz_places: {plan:?}"
+        );
+        drop(db);
+        assert!(holds(&places, Family::Firefox, &forms));
+        assert!(!holds(
+            &places,
+            Family::Firefox,
+            &crate::uia::history_forms("site42.example/page/43")
+        ));
+    }
+
+    /// A front tab's page newer than the profile's copy is found by making the copy again,
+    /// when the copy is older than the summon; a second miss within a minute copies nothing.
+    #[test]
+    fn a_miss_on_a_copy_older_than_the_summon_renews_it_once_a_minute() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let profile_dir = dir.path().join("profile");
+        std::fs::create_dir_all(&profile_dir).expect("a profile");
+        let source = profile_dir.join("places.sqlite");
+        let scratch = dir.path().join("copies");
+        {
+            let db = rusqlite::Connection::open(&source).expect("a database");
+            db.execute_batch(&format!(
+                "{PLACES} INSERT INTO moz_places (url, rev_host) VALUES ('https://old.example/', 'elpmaxe.dlo.');"
+            ))
+            .expect("its table");
+        }
+        let profiles = [Profile {
+            browser: "Zen".to_string(),
+            family: Family::Firefox,
+            name: "scratch".to_string(),
+            program: None,
+            history: Some(source.clone()),
+            bookmarks: None,
+        }];
+        let renewals = Renewals::default();
+        let copy = readable_copy(&source, &scratch, STALE_AFTER).expect("the first copy");
+        // A summon that began after every copy here is made, so only the minute's cap can stop a
+        // second renewal.
+        let summoned = SystemTime::now() + Duration::from_secs(3600);
+        {
+            let db = rusqlite::Connection::open(&source).expect("the source");
+            db.execute(
+                "INSERT INTO moz_places (url, rev_host) VALUES ('https://new.example/', 'elpmaxe.wen.')",
+                [],
+            )
+            .expect("a new page");
+        }
+        let forms = crate::uia::history_forms;
+        let ask = |address: &str| {
+            visited_in(&profiles, "Zen", &forms(address), &scratch, summoned, &renewals)
+        };
+        assert!(ask("new.example"), "the page newer than the copy was not found");
+        let made = std::fs::metadata(&copy).and_then(|meta| meta.modified()).expect("made");
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!ask("never.example"));
+        assert_eq!(
+            std::fs::metadata(&copy).and_then(|meta| meta.modified()).expect("made"),
+            made,
+            "a second miss inside a minute copied the history again"
+        );
+    }
+
+    /// A copy's age is its own, not its source's: a copy made of a file last written an hour
+    /// ago is fresh, and asked again within the window it is not made again.
+    #[test]
+    fn a_copy_is_as_old_as_its_making() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let source = dir.path().join("History");
+        std::fs::write(&source, b"first").expect("a source");
+        std::fs::File::options()
+            .write(true)
+            .open(&source)
+            .and_then(|file| file.set_modified(SystemTime::now() - Duration::from_secs(3600)))
+            .expect("an old write time");
+        let into = dir.path().join("copies");
+        let copy = readable_copy(&source, &into, STALE_AFTER).expect("a copy");
+        std::fs::write(&source, b"second").expect("written again");
+        std::fs::File::options()
+            .write(true)
+            .open(&source)
+            .and_then(|file| file.set_modified(SystemTime::now() - Duration::from_secs(3600)))
+            .expect("an old write time");
+        let again = readable_copy(&source, &into, STALE_AFTER).expect("the copy");
+        assert_eq!(again, copy);
+        assert_eq!(
+            std::fs::read(&again).expect("the copy"),
+            b"first",
+            "a fresh copy was made again because its source is old"
+        );
     }
 
     /// A directory of this test's own, named after the test using it.

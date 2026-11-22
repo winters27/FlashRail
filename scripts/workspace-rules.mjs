@@ -416,6 +416,8 @@ const TEST_ONLY = new Set([
   "crates/flashrail-supervisor/src/bin/flashrail-fake-app.rs",
   // Under `src/` and compiled only for tests: `lib.rs` declares `#[cfg(test)] mod suite;`.
   "crates/flashrail-core/src/suite/real_tasks.rs",
+  // The same, and it runs the test binary again as the out-of-process UI Automation provider.
+  "crates/flashrail-core/src/suite/uia_provider.rs",
 ]);
 /**
  * Sites still to be converted, each `{ file, rule, until }` with `rule` "exit"

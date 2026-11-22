@@ -1233,8 +1233,9 @@ else if (Number(css[1]) !== Number(rust[1])) {
     "resources.rs": ["BLOCKS", "LIVE", "MADE", "PEAK"],
 
     // A test's turn: the cases that read a window of the test process's own over UI
-    // Automation take turns, since one case's window sleeping in UI Automation ran another's
-    // read out of its transaction. No core holds it.
+    // Automation's client-side proxies take turns, since beside each other they lose their tabs
+    // at times with no window hung. No core holds it; the provider cases, out of process, do
+    // not take it.
     "uia.rs": ["ONE_WINDOW_AT_A_TIME"],
 
     /*

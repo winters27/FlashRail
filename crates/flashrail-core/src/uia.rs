@@ -108,7 +108,9 @@ pub(crate) fn front_address(field: Option<&str>, selected: usize) -> Option<Stri
 
 /// The spellings a browser's history can hold an address field's text under: as it is, and,
 /// for the display form a field shows without its scheme, with `https://` and `http://`, each
-/// also with `www.`; every one with and without a trailing `/`.
+/// also with `www.`; each of those also as a URL parser writes it, which is how the histories
+/// store it (`de.wikipedia.org/wiki/München` is held as `.../wiki/M%C3%BCnchen`, an
+/// international host in punycode); every one with and without a trailing `/`.
 pub fn history_forms(address: &str) -> Vec<String> {
     let address = address.trim();
     let mut bases = vec![address.to_string()];
@@ -120,13 +122,27 @@ pub fn history_forms(address: &str) -> Vec<String> {
             }
         }
     }
+    let written: Vec<String> = bases
+        .iter()
+        .filter(|base| base.contains("://"))
+        .filter_map(|base| url::Url::parse(base).ok().map(|url| url.to_string()))
+        .collect();
+    for one in written {
+        if !bases.contains(&one) {
+            bases.push(one);
+        }
+    }
     let mut forms = Vec::new();
     for base in bases {
         let other = match base.strip_suffix('/') {
             Some(bare) => bare.to_string(),
             None => format!("{base}/"),
         };
-        forms.extend([base, other]);
+        for form in [base, other] {
+            if !forms.contains(&form) {
+                forms.push(form);
+            }
+        }
     }
     forms
 }
@@ -408,12 +424,26 @@ const ELEMENT_BUDGET: usize = 2000;
 const TABS_PER_WINDOW: usize = 300;
 
 /// How long UI Automation waits for a browser to answer a connection (the first message to a
-/// window) and one call, in milliseconds, against its own 2 s and 20 s. Reading Zen's tabs
-/// the first time, which wakes Firefox's accessibility engine, took 374 ms in all; a Chromium
-/// strip, 35 to 43 ms. A browser that does not answer within these is treated as having no
-/// tabs for this summon.
+/// window), in milliseconds, against its own 2 s. Reading Zen's tabs the first time, which
+/// wakes Firefox's accessibility engine, took 374 ms in all; a Chromium strip, 35 to 43 ms.
 const CONNECTION_TIMEOUT_MS: u32 = 1000;
-const TRANSACTION_TIMEOUT_MS: u32 = 500;
+
+/// How long one call waits, against UI Automation's own 20 s: 2 s. No keystroke waits on a tab
+/// read past [`FIRST_WAIT`] whatever this is (a read that outlives it answers late), so a short
+/// wait would buy nothing and would only decide how much load on the machine loses a browser's
+/// tabs. A read's call that runs out is tried once more before the read gives none.
+///
+/// **One value for every client in the process.** UI Automation keeps its timeouts per process,
+/// not per client: a client made with 500 ms set them for a client made before it with 2 s
+/// (both read back 500, and a 700 ms call through the first then ran out at 525 ms; measured
+/// 2026-11-22). So a switch or a press cannot have a shorter wait than a read; what bounds the
+/// wait a person sees is [`SWITCH_WAIT`] and `controls::PRESS_WAIT`, with their deadlines.
+const TRANSACTION_TIMEOUT_MS: u32 = 2000;
+
+/// The longest one read of a window walks, whatever each call costs: a browser that answers
+/// every call slowly but within its wait gives no tabs past this, rather than holding its
+/// late answer past [`LATE_WAIT`].
+const READ_DEADLINE: std::time::Duration = std::time::Duration::from_secs(8);
 
 /// The longest the keystroke that starts a window's read waits for it, so the tabs of a
 /// browser that answers come in the same answer as the files: a Chromium strip read in 35 to
@@ -422,33 +452,58 @@ const TRANSACTION_TIMEOUT_MS: u32 = 500;
 /// wait at all.
 const FIRST_WAIT: std::time::Duration = std::time::Duration::from_millis(150);
 
-/// The longest a late answer waits for the reads still in flight: the connection, a call per
-/// level walked, and the history's lookup, with room.
+/// The longest a late answer waits for the reads still in flight: a read walks for
+/// [`READ_DEADLINE`] at most (one call per parent element walked, each under its transaction
+/// wait), then the history's lookup, with room.
 const LATE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// How many levels below the strip's the address field is still looked for, and how many
-/// elements at most down there: Edge has the field at the strip's own level (read 2026-11-21),
-/// so a window with no field at all (a web app's window, a popup, DevTools) costs about what
-/// its strip walk costs.
-const FIELD_BELOW_STRIP: usize = 2;
+/// elements at most down there: the largest gap measured, plus one. Measured 2026-11-22 on
+/// scratch instances (their own profiles): Edge has its omnibox (`OmniboxViewViews`) at the
+/// tab items' own level, the eighth, a gap of none; Zen, in its default layout, has its tabs at
+/// the fifth level and exposes no edit field at all within twelve (its address box is a combo
+/// box with no edit while unfocused), so it gives no gap and no address. A window with no field
+/// (a web app's window, a popup, DevTools) costs about what its strip walk costs.
+const FIELD_BELOW_STRIP: usize = 1;
 const FIELD_BUDGET: usize = 200;
 
 /// The longest a switch to a tab waits for its browser: the connection, the strip walk and the
-/// selection, each under the client's timeouts.
+/// selection, each under the client's timeouts. The switch's own thread honours it too
+/// ([`Deadline`]): past it, the tab is not selected and the browser not brought forward.
 const SWITCH_WAIT: std::time::Duration = std::time::Duration::from_millis(2500);
+
+/// The moment past which work that was given up must not act: an abandoned wait does not stop
+/// its thread, so a thread with a side effect to make (select a tab, bring a window forward,
+/// press a control) asks this immediately before making it.
+#[derive(Debug, Clone, Copy)]
+pub struct Deadline(std::time::Instant);
+
+impl Deadline {
+    /// `wait` from now.
+    pub fn after(wait: std::time::Duration) -> Self {
+        Self(std::time::Instant::now() + wait)
+    }
+
+    /// Whether it is not yet past.
+    pub fn allows(&self) -> bool {
+        std::time::Instant::now() < self.0
+    }
+}
 
 /// The open tabs of the browser windows, read once per summon and kept for it.
 ///
-/// Each window is read on a thread of its own that a quit does not wait for, one read in
-/// flight per window and summon however many keystrokes ask ([`crate::reads::Reads`], keyed by
-/// both), so a browser that has stopped answering holds a thread per summon at most, for its
-/// bounded calls, and stalls no search and no quit: only the keystroke that starts a read waits
-/// for it, [`FIRST_WAIT`] at most. What a read finds is kept until the summon ends: the next
-/// keystroke ranks the same tabs without crossing into the browser again. A read begun in an
-/// earlier summon answers nobody in a later one. A hide forgets everything, so nothing is held
-/// at rest.
+/// Each window is read on a thread of its own that a quit does not wait for, **one read in
+/// flight per window across summons** however many keystrokes and summons ask
+/// ([`crate::reads::Reads`], keyed by the window): a browser that has stopped answering holds
+/// one thread, for its bounded calls, and stalls no search and no quit, and a slow one is never
+/// read twice at once (its interface thread serves UI Automation one call at a time). Only the
+/// keystroke that starts a read waits for it, [`FIRST_WAIT`] at most. What a read finds is kept
+/// until the summon ends: the next keystroke ranks the same tabs without crossing into the
+/// browser again. Answers are by summon: a read begun in an earlier summon answers nobody in a
+/// later one, and once it lands the later summon's late answer reads the window again
+/// ([`OpenTabs::landed`]). A hide forgets everything, so nothing is held at rest.
 pub struct OpenTabs {
-    reads: crate::reads::Reads<Arc<Vec<Tab>>>,
+    reads: crate::reads::Reads<(u64, Arc<Vec<Tab>>)>,
     switches: crate::reads::Reads<Result<(), String>>,
     held: Arc<std::sync::Mutex<Held>>,
     reader: Reader,
@@ -458,21 +513,31 @@ pub struct OpenTabs {
 /// What reads one window's tabs.
 pub type Reader = Arc<dyn Fn(&Open) -> Vec<Tab> + Send + Sync>;
 
-/// What brings one tab to the front.
-pub type Switcher = Arc<dyn Fn(&Where) -> Result<(), String> + Send + Sync>;
+/// What brings one tab to the front, acting only while its [`Deadline`] allows.
+pub type Switcher = Arc<dyn Fn(&Where, &Deadline) -> Result<(), String> + Send + Sync>;
 
-/// What this summon has read, by window, and which summon it is.
-#[derive(Default)]
+/// What this summon has read, by window, which summon it is, and when it began.
 struct Held {
     summon: u64,
+    began: std::time::SystemTime,
     tabs: std::collections::HashMap<isize, Arc<Vec<Tab>>>,
+}
+
+impl Default for Held {
+    fn default() -> Self {
+        Self {
+            summon: 0,
+            began: std::time::SystemTime::now(),
+            tabs: std::collections::HashMap::new(),
+        }
+    }
 }
 
 impl OpenTabs {
     /// Reads with [`read_window`] and switches with [`activate`], every wait ending once
     /// `quitting` is raised.
     pub fn new(quitting: crate::threads::Stop) -> Self {
-        Self::reading_with(quitting, Arc::new(read_window), Arc::new(activate))
+        Self::reading_with(quitting, Arc::new(read_window), Arc::new(activate_until))
     }
 
     /// Reads with `reader` and switches with `switcher`, for a case that stands in for a
@@ -498,7 +563,10 @@ impl OpenTabs {
     pub async fn switch(&self, want: &Where) -> Result<(), String> {
         let (switcher, one) = (Arc::clone(&self.switcher), want.clone());
         let key = want.to_entrypoint();
-        let switching = self.switches.of(&key, move || switcher(&one));
+        // The same moment the wait below ends at: a switch still running then selects nothing
+        // and brings nothing forward, so the answer "not answering" stays true.
+        let until = Deadline::after(SWITCH_WAIT);
+        let switching = self.switches.of(&key, move || switcher(&one, &until));
         match tokio::time::timeout(SWITCH_WAIT, switching).await {
             Ok(Some(done)) => done,
             Ok(None) => Err("Flashrail is stopping".to_string()),
@@ -510,7 +578,14 @@ impl OpenTabs {
     pub fn forget(&self) {
         let mut held = self.held.lock().unwrap_or_else(|p| p.into_inner());
         held.summon += 1;
+        held.began = std::time::SystemTime::now();
         held.tabs = std::collections::HashMap::new();
+    }
+
+    /// When the summon held now began (or the last one ended): a browser history copy older
+    /// than this may lack a page opened in it.
+    pub fn summon_began(&self) -> std::time::SystemTime {
+        self.held.lock().unwrap_or_else(|p| p.into_inner()).began
     }
 
     /// How many windows are being read now.
@@ -544,20 +619,35 @@ impl OpenTabs {
         }
     }
 
-    /// The tabs of `windows` once every read of this summon still in flight for them has
-    /// landed, [`LATE_WAIT`] at most: everything this summon holds for them then.
-    pub async fn landed(&self, windows: &[Open]) -> Vec<Tab> {
+    /// The tabs of `windows` once every read for them has landed, [`LATE_WAIT`] at most:
+    /// everything this summon holds for them then. A window whose read in flight began in an
+    /// earlier summon is read again for this one once that read leaves (its answer dropped),
+    /// so there is still one read per window at a time.
+    pub async fn landed(&self, windows: &[Open], vouch: &Vouch) -> Vec<Tab> {
         let waits = windows.iter().map(|open| async move {
-            let summon = match self.holding(open.window) {
-                Ok(tabs) => return tabs,
-                Err(summon) => summon,
+            let landing = async {
+                let summon = match self.holding(open.window) {
+                    Ok(tabs) => return tabs,
+                    Err(summon) => summon,
+                };
+                if let Some((of, tabs)) = self.reads.running(&read_key(open.window)).await {
+                    if of == summon {
+                        return tabs;
+                    }
+                }
+                match self.holding(open.window) {
+                    Ok(tabs) => return tabs,
+                    Err(now) if now != summon => return Arc::default(),
+                    Err(_) => {}
+                }
+                match self.read(open, vouch, summon).await {
+                    Some((of, tabs)) if of == summon => tabs,
+                    _ => Arc::default(),
+                }
             };
-            let key = read_key(summon, open.window);
-            let running = self.reads.running(&key);
-            match tokio::time::timeout(LATE_WAIT, running).await {
-                Ok(Some(tabs)) => tabs,
-                _ => Arc::default(),
-            }
+            tokio::time::timeout(LATE_WAIT, landing)
+                .await
+                .unwrap_or_default()
         });
         futures_util::future::join_all(waits)
             .await
@@ -581,25 +671,41 @@ impl OpenTabs {
             Ok(tabs) => return (tabs, false),
             Err(summon) => summon,
         };
-        let key = read_key(summon, open.window);
-        if self.reads.is_running(&key) {
+        // A read in flight, this summon's or an earlier one's, is not waited for and not
+        // joined by a second: its tabs, or this summon's read after it, come late.
+        if self.reads.is_running(&read_key(open.window)) {
             return (Arc::default(), true);
         }
+        match tokio::time::timeout(FIRST_WAIT, self.read(open, vouch, summon)).await {
+            Ok(Some((of, tabs))) if of == summon => (tabs, false),
+            Ok(Some(_)) | Err(_) => (Arc::default(), true),
+            Ok(None) => (Arc::default(), false),
+        }
+    }
+
+    /// The read of `open` for `summon`, or the read already in flight for that window, which
+    /// answers the summon it began in.
+    fn read(
+        &self,
+        open: &Open,
+        vouch: &Vouch,
+        summon: u64,
+    ) -> impl std::future::Future<Output = Option<(u64, Arc<Vec<Tab>>)>> + '_ {
         let (reader, vouch, one) = (Arc::clone(&self.reader), Arc::clone(vouch), open.clone());
         let held = Arc::clone(&self.held);
-        let read = self.reads.of(&key, move || {
-            let tabs = Arc::new(vouched(reader(&one), &vouch));
-            // Kept by the read itself, so a search that stopped waiting still finds it.
-            let mut held = held.lock().unwrap_or_else(|p| p.into_inner());
-            if held.summon == summon {
-                held.tabs.insert(one.window, Arc::clone(&tabs));
-            }
-            tabs
-        });
-        match tokio::time::timeout(FIRST_WAIT, read).await {
-            Ok(Some(tabs)) => (tabs, false),
-            Ok(None) => (Arc::default(), false),
-            Err(_) => (Arc::default(), true),
+        let key = read_key(open.window);
+        async move {
+            self.reads
+                .of(&key, move || {
+                    let tabs = Arc::new(vouched(reader(&one), &vouch));
+                    // Kept by the read itself, so a search that stopped waiting still finds it.
+                    let mut held = held.lock().unwrap_or_else(|p| p.into_inner());
+                    if held.summon == summon {
+                        held.tabs.insert(one.window, Arc::clone(&tabs));
+                    }
+                    (summon, tabs)
+                })
+                .await
         }
     }
 }
@@ -612,14 +718,14 @@ pub struct Asked {
     pub late: bool,
 }
 
-/// A read's key in the table: the summon it belongs to and the window, so a read of an
-/// earlier summon is never joined by a later one.
-fn read_key(summon: u64, window: isize) -> String {
-    format!("{summon}:{window}")
+/// A read's key in the table: the window, so one window is read once at a time whichever
+/// summon asks; the summon a read belongs to travels with its answer.
+fn read_key(window: isize) -> String {
+    window.to_string()
 }
 
 #[cfg(windows)]
-pub use windows_impl::{activate, read, read_window};
+pub use windows_impl::{activate, activate_until, read, read_window};
 
 /// The plumbing, for the other thing in this codebase that talks to UI
 /// Automation.
@@ -640,8 +746,9 @@ pub(crate) use windows_impl::{cost, dump};
 #[cfg(windows)]
 mod windows_impl {
     use super::{
-        Tab, Where, CONNECTION_TIMEOUT_MS, ELEMENT_BUDGET, FIELD_BELOW_STRIP, FIELD_BUDGET,
-        TABS_PER_WINDOW, TAB_STRIP_DEPTH, TRANSACTION_TIMEOUT_MS,
+        Deadline, Tab, Where, CONNECTION_TIMEOUT_MS, ELEMENT_BUDGET, FIELD_BELOW_STRIP,
+        FIELD_BUDGET, READ_DEADLINE, TABS_PER_WINDOW, TRANSACTION_TIMEOUT_MS,
+        TAB_STRIP_DEPTH,
     };
     use crate::browsers::Family;
 
@@ -654,8 +761,6 @@ mod windows_impl {
         SafeArrayDestroy, SafeArrayGetElement, SafeArrayGetLBound, SafeArrayGetUBound,
     };
     use windows::Win32::System::Variant::{VariantClear, VT_BOOL, VT_BSTR};
-    #[cfg(test)]
-    use windows::Win32::UI::Accessibility::CUIAutomation;
     use windows::Win32::UI::Accessibility::{
         CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationCacheRequest,
         IUIAutomationElement, IUIAutomationSelectionItemPattern, TreeScope_Children,
@@ -813,14 +918,15 @@ mod windows_impl {
         asking: &IUIAutomationCacheRequest,
         root: &IUIAutomationElement,
     ) -> Vec<IUIAutomationElement> {
-        walk(automation, asking, root, None).tabs
+        walk(automation, asking, root, None, &Deadline::after(READ_DEADLINE)).tabs
     }
 
     /// What a walk of one window found.
     struct Walked {
         tabs: Vec<IUIAutomationElement>,
         field: Option<IUIAutomationElement>,
-        /// A call ran out of the client's transaction: the browser is not answering.
+        /// A call ran out of the client's transaction, or the walk ran out of its time: the
+        /// browser is not answering.
         timed_out: bool,
     }
 
@@ -832,12 +938,15 @@ mod windows_impl {
     /// costs no crossing; below the strip's level it is looked for [`FIELD_BELOW_STRIP`]
     /// levels and [`FIELD_BUDGET`] elements at most, never through a page and never past the
     /// budget. A call that times out ends the walk and says so: the browser is not answering,
-    /// and every further call would wait as long.
+    /// and every further call would wait as long. So does reaching `until`: one call is made
+    /// per parent element walked, so a browser answering each call slowly but within its wait
+    /// would otherwise hold the read for as many calls as it has parents.
     fn walk(
         automation: &IUIAutomation,
         asking: &IUIAutomationCacheRequest,
         root: &IUIAutomationElement,
         address: Option<Family>,
+        until: &Deadline,
     ) -> Walked {
         let mut walked = Walked {
             tabs: Vec::new(),
@@ -861,6 +970,10 @@ mod windows_impl {
                 let mut next = Vec::new();
 
                 for parent in &level {
+                    if !until.allows() {
+                        walked.timed_out = true;
+                        return walked;
+                    }
                     /*
                      * A whole level of children in one crossing.
                      *
@@ -1010,7 +1123,9 @@ mod windows_impl {
         windows.iter().flat_map(read_window).collect()
     }
 
-    /// The client a window's read uses, with its short timeouts set. Called with COM up.
+    /// The client every UI Automation call in Flashrail is made through, with the connection and
+    /// transaction timeouts set (they are the process's, [`TRANSACTION_TIMEOUT_MS`]). The only
+    /// place one is made. Called with COM up.
     pub(crate) fn client() -> windows::core::Result<IUIAutomation2> {
         // SAFETY: made and configured on the calling thread, released by Drop.
         unsafe {
@@ -1025,11 +1140,13 @@ mod windows_impl {
     /// ([`super::front_address`]).
     ///
     /// The client is `CUIAutomation8`, whose connection and transaction timeouts are set
-    /// short ([`CONNECTION_TIMEOUT_MS`], [`TRANSACTION_TIMEOUT_MS`]), and every fact of a tab
-    /// comes with the walk's own requests, so a browser that has stopped answering costs the
-    /// connection's wait or one call's, not UI Automation's own 20 s per call. A walk that
-    /// timed out gives no tabs.
+    /// ([`CONNECTION_TIMEOUT_MS`], [`TRANSACTION_TIMEOUT_MS`]), and every fact of a tab comes
+    /// with the walk's own requests, so a browser that has stopped answering costs the
+    /// connection's wait or two calls' (a call that runs out is tried once more), not UI
+    /// Automation's own 20 s per call; the walk ends at [`READ_DEADLINE`] whatever its calls
+    /// cost. A walk that timed out twice gives no tabs: a partial strip is not answered.
     pub fn read_window(open: &super::Open) -> Vec<Tab> {
+        let until = Deadline::after(READ_DEADLINE);
         with_com(|| {
             // SAFETY: every interface below comes from the call above it and
             // releases on Drop before COM is torn down.
@@ -1043,7 +1160,12 @@ mod windows_impl {
                     return Ok(out);
                 };
 
-                let walked = walk(&automation, &asking, &root, Some(open.family));
+                let mut walked = walk(&automation, &asking, &root, Some(open.family), &until);
+                if walked.timed_out && until.allows() {
+                    // One call ran out: under load a browser can be slow once, and losing its
+                    // tabs for the summon is worse than a second try.
+                    walked = walk(&automation, &asking, &root, Some(open.family), &until);
+                }
                 if walked.timed_out {
                     return Ok(out);
                 }
@@ -1088,18 +1210,26 @@ mod windows_impl {
     /// was listed is no longer there: this returns an error saying so, because
     /// activating the wrong tab is worse than activating none.
     ///
-    /// With [`client`]'s short timeouts, as a read; [`super::OpenTabs::switch`] runs it on a
-    /// thread of its own.
+    /// With [`client`]'s timeouts, as a read; [`super::OpenTabs::switch`]
+    /// runs it on a thread of its own. Past `until` (the switch's wait given up) it selects no
+    /// tab and brings no window forward: it asks after the walk, before the selection and
+    /// before the focus.
     pub fn activate(want: &Where) -> Result<(), String> {
+        activate_until(want, &Deadline::after(super::SWITCH_WAIT))
+    }
+
+    /// [`activate`], acting only while `until` allows.
+    pub fn activate_until(want: &Where, until: &Deadline) -> Result<(), String> {
+        let late =|| "that browser is not answering".to_string();
         with_com(|| {
             // SAFETY: as `read`.
             unsafe {
                 let automation: IUIAutomation = client()?.cast()?;
                 let asking = asking_for(&automation)?;
                 let root = automation.ElementFromHandle(HWND(want.window as *mut _))?;
-                let walked = walk(&automation, &asking, &root, None);
-                if walked.timed_out {
-                    return Ok(Err("that browser is not answering".to_string()));
+                let walked = walk(&automation, &asking, &root, None, until);
+                if walked.timed_out || !until.allows() {
+                    return Ok(Err(late()));
                 }
                 let items = walked.tabs;
 
@@ -1119,6 +1249,9 @@ mod windows_impl {
                     .GetCurrentPattern(UIA_SelectionItemPatternId)?
                     .cast::<IUIAutomationSelectionItemPattern>()?;
 
+                if !until.allows() {
+                    return Ok(Err(late()));
+                }
                 pattern.Select()?;
                 Ok(Ok(()))
             }
@@ -1127,6 +1260,9 @@ mod windows_impl {
         .and_then(|()| {
             // The tab is in front of its window; the window may be behind
             // three others. Both halves or the row did nothing visible.
+            if !until.allows() {
+                return Err(late());
+            }
             crate::windowing::focus(want.window)
         })
     }
@@ -1149,7 +1285,7 @@ mod windows_impl {
             // SAFETY: as `read`.
             unsafe {
                 let at = Instant::now();
-                let automation: IUIAutomation = crate::com::create(&CUIAutomation, CLSCTX_ALL)?;
+                let automation: IUIAutomation = client()?.cast()?;
                 let asking = asking_for(&automation)?;
                 out.push_str(&format!("  client stood up   {:?}\n", at.elapsed()));
 
@@ -1221,7 +1357,7 @@ mod windows_impl {
         let _ = with_com(|| {
             // SAFETY: as `read`.
             unsafe {
-                let automation: IUIAutomation = crate::com::create(&CUIAutomation, CLSCTX_ALL)?;
+                let automation: IUIAutomation = client()?.cast()?;
                 let asking = asking_for(&automation)?;
                 let root = automation.ElementFromHandle(HWND(handle as *mut _))?;
 
@@ -1243,12 +1379,23 @@ mod windows_impl {
                                 continue;
                             };
 
+                            // The level, counted as the walk counts it: the window's children
+                            // are level 1.
                             out.push_str(&format!(
-                                "{}type {} name {:?}",
+                                "{}L{} type {} name {:?}",
                                 "  ".repeat(at + 1),
+                                at + 1,
                                 control_type(&one),
                                 name_of(&one)
                             ));
+
+                            if control_type(&one) == UIA_EditControlTypeId.0 {
+                                out.push_str(&format!(
+                                    " id {:?} class {:?}",
+                                    cached_text(one.CachedAutomationId()),
+                                    cached_text(one.CachedClassName()),
+                                ));
+                            }
 
                             if control_type(&one) == UIA_TabItemControlTypeId.0 {
                                 out.push_str(&format!(
@@ -1298,6 +1445,11 @@ pub fn read_window(_open: &Open) -> Vec<Tab> {
 
 #[cfg(not(windows))]
 pub fn activate(_want: &Where) -> Result<(), String> {
+    Err("browser tabs are a Windows feature".to_string())
+}
+
+#[cfg(not(windows))]
+pub fn activate_until(_want: &Where, _until: &Deadline) -> Result<(), String> {
     Err("browser tabs are a Windows feature".to_string())
 }
 
@@ -1659,6 +1811,18 @@ mod tests {
             history_forms("https://a.example/"),
             ["https://a.example/", "https://a.example"]
         );
+        // As the histories store an address with international characters: percent-encoded,
+        // and the host in punycode.
+        let forms = history_forms("de.wikipedia.org/wiki/München");
+        assert!(
+            forms.iter().any(|form| form == "https://de.wikipedia.org/wiki/M%C3%BCnchen"),
+            "{forms:?}"
+        );
+        let forms = history_forms("https://bücher.example/");
+        assert!(
+            forms.iter().any(|form| form == "https://xn--bcher-kva.example/"),
+            "{forms:?}"
+        );
     }
 
     /// The tab in front keeps its address only when the browser's history holds it: a private
@@ -1755,7 +1919,7 @@ mod tests {
         let tabs = Arc::new(OpenTabs::reading_with(
             threads.quitting(),
             standing_in,
-            Arc::new(|_: &Where| Ok(())),
+            Arc::new(|_: &Where, _: &Deadline| Ok(())),
         ));
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
@@ -1804,9 +1968,9 @@ mod tests {
 
         // The late answer comes once the stuck browser answers, and is kept for the summon.
         let landing = {
-            let tabs = Arc::clone(&tabs);
+            let (tabs, vouch) = (Arc::clone(&tabs), Arc::clone(&vouch));
             let both = both.clone();
-            runtime.spawn(async move { tabs.landed(&both).await })
+            runtime.spawn(async move { tabs.landed(&both, &vouch).await })
         };
         std::thread::sleep(Duration::from_millis(50));
         let_stuck_go.store(true, Ordering::SeqCst);
@@ -1827,8 +1991,8 @@ mod tests {
         let stuck = [open(2)];
         assert!(runtime.block_on(tabs.of(&stuck, &vouch)).late);
         let waiting = {
-            let tabs = Arc::clone(&tabs);
-            runtime.spawn(async move { tabs.landed(&stuck).await })
+            let (tabs, vouch) = (Arc::clone(&tabs), Arc::clone(&vouch));
+            runtime.spawn(async move { tabs.landed(&stuck, &vouch).await })
         };
         std::thread::sleep(Duration::from_millis(50));
         let raised = Instant::now();
@@ -1842,8 +2006,10 @@ mod tests {
         let_stuck_go.store(true, Ordering::SeqCst);
     }
 
-    /// A read begun in one summon answers nobody in the next: the next summon's ask reads the
-    /// window again, its late answer is that second read's, and the summon then holds it.
+    /// A read begun in one summon answers nobody in the next, and is never read beside: the
+    /// next summon's ask starts no second read of the window while the first is in flight;
+    /// once the first lands (its answer dropped) the late answer reads the window again, gives
+    /// that second read's tabs, and the summon then holds them.
     #[test]
     fn a_read_begun_in_an_earlier_summon_answers_nobody_in_a_later_one() {
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -1867,7 +2033,7 @@ mod tests {
         let tabs = Arc::new(OpenTabs::reading_with(
             threads.quitting(),
             reader,
-            Arc::new(|_: &Where| Ok(())),
+            Arc::new(|_: &Where, _: &Deadline| Ok(())),
         ));
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
@@ -1886,15 +2052,17 @@ mod tests {
         tabs.forget();
         assert!(runtime.block_on(tabs.of(&window, &vouch)).late);
         assert_eq!(
-            reads.load(Ordering::SeqCst),
-            2,
-            "the later summon joined the earlier read"
+            (reads.load(Ordering::SeqCst), tabs.in_flight()),
+            (1, 1),
+            "the later summon read the window beside the earlier read"
         );
         let landing = {
-            let tabs = Arc::clone(&tabs);
+            let (tabs, vouch) = (Arc::clone(&tabs), Arc::clone(&vouch));
             let window = window.clone();
-            runtime.spawn(async move { tabs.landed(&window).await })
+            runtime.spawn(async move { tabs.landed(&window, &vouch).await })
         };
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert_eq!(tabs.in_flight(), 1, "a late answer read beside the read in flight");
         std::thread::sleep(std::time::Duration::from_millis(50));
         go.store(true, Ordering::SeqCst);
         let titles =
@@ -1912,22 +2080,37 @@ mod tests {
     }
 
     /// A switch to a tab of a browser that has stopped answering says so within its wait,
-    /// holding no runtime worker, and a second switch to the same tab starts nothing more.
+    /// holding no runtime worker, and a second switch to the same tab starts nothing more;
+    /// the switch's thread, answering after that, selects nothing and brings nothing forward.
     #[test]
     fn a_switch_to_a_browser_that_does_not_answer_says_so() {
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
         use std::time::{Duration, Instant};
-        let (started, go) = (
+        let (started, go, acted, ended) = (
+            Arc::new(AtomicUsize::new(0)),
+            Arc::new(AtomicBool::new(false)),
             Arc::new(AtomicUsize::new(0)),
             Arc::new(AtomicBool::new(false)),
         );
         let switcher: Switcher = {
-            let (started, go) = (Arc::clone(&started), Arc::clone(&go));
-            Arc::new(move |_: &Where| {
+            let (started, go, acted, ended) = (
+                Arc::clone(&started),
+                Arc::clone(&go),
+                Arc::clone(&acted),
+                Arc::clone(&ended),
+            );
+            Arc::new(move |_: &Where, until: &Deadline| {
                 started.fetch_add(1, Ordering::SeqCst);
                 while !go.load(Ordering::SeqCst) {
                     std::thread::sleep(Duration::from_millis(5));
                 }
+                // As `activate`: the selection, then the focus, each only while allowed.
+                for _ in ["selected", "focused"] {
+                    if until.allows() {
+                        acted.fetch_add(1, Ordering::SeqCst);
+                    }
+                }
+                ended.store(true, Ordering::SeqCst);
                 Ok(())
             })
         };
@@ -1947,7 +2130,7 @@ mod tests {
         // fails on its time rather than hanging the suite.
         let letting_go = Arc::clone(&go);
         std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_secs(8));
+            std::thread::sleep(Duration::from_secs(6));
             letting_go.store(true, Ordering::SeqCst);
         });
         for _ in 0..2 {
@@ -1961,6 +2144,16 @@ mod tests {
             );
         }
         assert_eq!(started.load(Ordering::SeqCst), 1, "a second switch started");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !ended.load(Ordering::SeqCst) {
+            assert!(Instant::now() < deadline, "the switch's thread never ended");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            acted.load(Ordering::SeqCst),
+            0,
+            "a switch given up selected the tab or brought the browser forward"
+        );
     }
 
     /// A window of the case's own: a tab control, a decoy edit field before the address
@@ -1975,14 +2168,12 @@ mod tests {
             GetModuleHandleW, GetProcAddress, LoadLibraryW,
         };
         use windows::Win32::UI::WindowsAndMessaging::{
-            CallWindowProcW, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClassInfoW,
-            GetMessageW, GetParent, GetWindowLongPtrW, PostMessageW, PostQuitMessage,
-            RegisterClassW, SendMessageW, SetWindowLongPtrW, GWLP_USERDATA, GWLP_WNDPROC, MSG,
-            WINDOW_EX_STYLE, WM_CLOSE, WM_DESTROY, WNDCLASSW, WNDPROC, WS_CHILD, WS_EX_NOACTIVATE,
-            WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
+            CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClassInfoW, GetMessageW,
+            PostMessageW, PostQuitMessage, RegisterClassW, SendMessageW, MSG, WINDOW_EX_STYLE,
+            WM_CLOSE, WM_DESTROY, WNDCLASSW, WS_CHILD, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+            WS_POPUP, WS_VISIBLE,
         };
 
-        const WM_GETOBJECT: u32 = 0x003D;
         const TCM_SETCURSEL: u32 = 0x1300 + 12;
         const TCM_INSERTITEMW: u32 = 0x1300 + 62;
         const TCIF_TEXT: u32 = 1;
@@ -1998,19 +2189,7 @@ mod tests {
             param: isize,
         }
 
-        /// What the frame's user data says: the frame never answers UI Automation, or its first
-        /// tab control stops answering once the connection is made.
-        const FRAME_HUNG: isize = 1;
-        const TABS_HUNG: isize = 2;
-
         extern "system" fn frame(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-            // A browser whose interface thread is stuck: it never answers UI Automation. The
-            // window's own user data says so, set by the case that wants it.
-            // SAFETY: a read of this window's own user data.
-            let hung = unsafe { GetWindowLongPtrW(window, GWLP_USERDATA) } == FRAME_HUNG;
-            if message == WM_GETOBJECT && hung {
-                std::thread::sleep(std::time::Duration::from_secs(4));
-            }
             if message == WM_DESTROY {
                 // SAFETY: called on the thread whose loop it ends.
                 unsafe { PostQuitMessage(0) };
@@ -2018,22 +2197,6 @@ mod tests {
             }
             // SAFETY: the window procedure's own arguments, handed on.
             unsafe { DefWindowProcW(window, message, w, l) }
-        }
-
-        /// The first tab control's procedure, in front of its own (kept in its user data): it
-        /// sleeps 2 s on every message UI Automation sends it while its frame says so.
-        extern "system" fn tabs(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-            // SAFETY: reads of this window's and its parent's user data; the stored value is
-            // the procedure this one replaced.
-            unsafe {
-                let parent = GetParent(window).unwrap_or_default();
-                let asked = message == WM_GETOBJECT || (0x1300..0x1400).contains(&message);
-                if asked && GetWindowLongPtrW(parent, GWLP_USERDATA) == TABS_HUNG {
-                    std::thread::sleep(std::time::Duration::from_secs(2));
-                }
-                let own: WNDPROC = std::mem::transmute(GetWindowLongPtrW(window, GWLP_USERDATA));
-                CallWindowProcW(own, window, message, w, l)
-            }
         }
 
         extern "system" fn pane(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -2168,10 +2331,7 @@ mod tests {
                         );
                     };
                     let pane = |inside: HWND| child(w!("FlashrailTabsPane"), w!(""), inside, 60);
-                    let first = strip(parent, 0);
-                    // The first strip answers through `tabs` once its frame says it is hung.
-                    let own = SetWindowLongPtrW(first, GWLP_WNDPROC, tabs as usize as isize);
-                    SetWindowLongPtrW(first, GWLP_USERDATA, own);
+                    strip(parent, 0);
                     match layout {
                         Layout::Strips(count) => {
                             for more in 1..count {
@@ -2236,23 +2396,31 @@ mod tests {
             closed(window, thread);
         }
 
-        /// The read's client waits 1 s for a connection and 500 ms for a call, not UI
-        /// Automation's own 2 s and 20 s.
+        /// Every client waits 1 s for a connection and 2 s for a call, not UI Automation's own
+        /// 2 s and 20 s.
         #[test]
         fn the_reads_client_waits_briefly() {
-            let (connection, transaction) = crate::uia::with_com(|| {
-                let client = crate::uia::client()?;
-                // SAFETY: two reads from a live client.
-                unsafe { Ok((client.ConnectionTimeout()?, client.TransactionTimeout()?)) }
+            // Two at once, as a read and a switch can be: the timeouts are the process's, so
+            // each reads back the one value.
+            let waits = crate::uia::with_com(|| {
+                let (one, two) = (crate::uia::client()?, crate::uia::client()?);
+                // SAFETY: reads from live clients.
+                unsafe {
+                    Ok([
+                        (one.ConnectionTimeout()?, one.TransactionTimeout()?),
+                        (two.ConnectionTimeout()?, two.TransactionTimeout()?),
+                    ])
+                }
             })
-            .expect("a client");
-            assert_eq!((connection, transaction), (1000, 500));
+            .expect("two clients");
+            assert_eq!(waits, [(1000, 2000), (1000, 2000)]);
         }
 
-        /// Held by each case that reads a window of its own: a read of one of this process's
-        /// windows ran out of its 500 ms transaction while another case's window slept in UI
-        /// Automation (each passed alone), so these cases take turns. Flashrail never reads a
-        /// window of its own process.
+        /// Held by each case that reads a window of this test process's own. Those reads go
+        /// through UI Automation's client-side proxies for this process's own windows, which
+        /// Flashrail never reads, and beside each other they still lose their tabs at times
+        /// with no window hung (2026-11-22: one in five runs gave a far-field case no tabs once
+        /// the guard was taken away). The provider cases, in processes of their own, need none.
         static ONE_WINDOW_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
         fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
@@ -2300,67 +2468,193 @@ mod tests {
             closed(window, thread);
         }
 
-        /// Sets what the frame's user data says about answering.
-        fn hang(window: isize, how: isize) {
-            // SAFETY: the user data of a window this case made, read by its procedures.
-            unsafe { SetWindowLongPtrW(HWND(window as *mut _), GWLP_USERDATA, how) };
-        }
+        // ---- against a server-side provider in a process of its own ----
+        //
+        // A stand-in built from a common control is served by UI Automation's client-side
+        // proxy, so a hang in its window procedure never reaches the client's transaction
+        // timeout. These read a provider in another process: a call that sleeps there is a
+        // provider that stopped answering, as a stuck browser is.
 
-        /// The bound on a read of a window that does not answer: the client's 1 s connection
-        /// with room, under UI Automation's own 2 s.
+        use crate::suite::uia_provider::{stood_up, Layout as Tree, Mode};
+
+        /// The bound on a read of a window that does not answer its connection: the client's
+        /// 1 s connection with room, under UI Automation's own 2 s.
         const GIVEN_UP: std::time::Duration = std::time::Duration::from_millis(1600);
 
-        /// A window that never answers UI Automation is given up, and its read returns no
+        /// The bound on a read whose calls stop answering after the connection: the connection,
+        /// then a call's 2 s wait twice (the read tries once more), with room; far under UI
+        /// Automation's own 20 s a call.
+        const GIVEN_UP_AFTER_CONNECTING: std::time::Duration = std::time::Duration::from_millis(5500);
+
+        fn read_timed(window: isize) -> (Vec<crate::uia::Tab>, std::time::Duration) {
+            let asked = std::time::Instant::now();
+            let tabs = read_window(&open(window));
+            (tabs, asked.elapsed())
+        }
+
+        fn titles(tabs: &[crate::uia::Tab]) -> Vec<String> {
+            tabs.iter().map(|tab| tab.title.clone()).collect()
+        }
+
+        /// A window that never answers the connection is given up, and its read returns no
         /// tabs rather than waiting on it.
         #[test]
         fn a_window_that_does_not_answer_is_given_up_quickly() {
-            let _one = one_at_a_time();
-            let (window, thread) = shown(Layout::Strips(1));
-            hang(window, FRAME_HUNG);
-            let asked = std::time::Instant::now();
-            let tabs = read_window(&open(window));
-            let took = asked.elapsed();
-            hang(window, 0);
+            let provider = stood_up(Tree::Strip, Mode::NoConnection);
+            let (tabs, took) = read_timed(provider.window);
             assert!(tabs.is_empty());
             assert!(took < GIVEN_UP, "the read took {took:?}");
-            closed(window, thread);
         }
 
-        /// A window that answers the connection and then stops answering for its strip is
-        /// given up within one call's wait, its read returning no tabs.
+        /// A provider that answers the connection and then stops answering is given up within
+        /// the read's transaction waits, its read returning no tabs: the client's transaction
+        /// timeout is what ends each call.
         #[test]
         fn a_window_that_stops_answering_after_the_connection_is_given_up_quickly() {
-            let _one = one_at_a_time();
-            let (window, thread) = shown(Layout::Strips(1));
-            hang(window, TABS_HUNG);
-            let asked = std::time::Instant::now();
-            let tabs = read_window(&open(window));
-            let took = asked.elapsed();
-            hang(window, 0);
+            let provider = stood_up(Tree::Strip, Mode::StopsAfterConnect);
+            let (tabs, took) = read_timed(provider.window);
             assert!(tabs.is_empty(), "{tabs:?}");
-            assert!(took < GIVEN_UP, "the read took {took:?}");
-            closed(window, thread);
+            assert!(took < GIVEN_UP_AFTER_CONNECTING, "the read took {took:?}");
+        }
+
+        /// One browser that stopped answering does not cost another its tabs: a healthy
+        /// provider read at the same moment as a hung one answers its three tabs at once.
+        #[test]
+        fn a_hung_browser_does_not_slow_a_healthy_one_read_beside_it() {
+            let hung = stood_up(Tree::Strip, Mode::StopsAfterConnect);
+            let healthy = stood_up(Tree::Strip, Mode::Healthy);
+            // Warm: the first connection to a new process costs more than a read does.
+            assert_eq!(titles(&read_window(&open(healthy.window))), ["one", "two", "three"]);
+            let stuck = hung.window;
+            let beside = std::thread::spawn(move || read_window(&open(stuck)));
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            let (tabs, took) = read_timed(healthy.window);
+            assert_eq!(titles(&tabs), ["one", "two", "three"]);
+            assert!(
+                took < std::time::Duration::from_millis(300),
+                "a healthy browser read beside a hung one took {took:?}"
+            );
+            assert!(beside.join().expect("the hung read ends").is_empty());
+        }
+
+        /// A browser slow by 700 ms on each call, under load, answers its tabs late rather than
+        /// none: a read's call waits 2 s.
+        #[test]
+        fn a_slow_browser_answers_its_tabs_late_rather_than_none() {
+            let provider = stood_up(Tree::Strip, Mode::Slow);
+            // The connection to a new process is paid by a first read, answered at once.
+            assert_eq!(titles(&read_window(&open(provider.window))), ["one", "two", "three"]);
+            provider.arm();
+            let (tabs, took) = read_timed(provider.window);
+            assert_eq!(titles(&tabs), ["one", "two", "three"], "after {took:?}");
+            assert!(took >= crate::suite::uia_provider::SLOW, "the provider was not slow");
+        }
+
+        /// A browser slow once (a call past its 2 s wait, under load) is read again inside the
+        /// same read, and its tabs come rather than none for the summon.
+        #[test]
+        fn a_browser_slow_once_is_read_again() {
+            let provider = stood_up(Tree::Strip, Mode::SlowOnce);
+            assert_eq!(titles(&read_window(&open(provider.window))), ["one", "two", "three"]);
+            provider.arm();
+            let (tabs, took) = read_timed(provider.window);
+            assert_eq!(titles(&tabs), ["one", "two", "three"], "after {took:?}");
+        }
+
+        /// A read whose every call answers, slowly, still ends at its deadline: twenty panes at
+        /// 700 ms a call give no tabs at 8 s, not after the 28 s their calls would take.
+        #[test]
+        fn a_read_ends_at_its_deadline_however_its_calls_answer() {
+            let provider = stood_up(Tree::ManyPanes, Mode::Slow);
+            assert!(read_window(&open(provider.window)).is_empty());
+            provider.arm();
+            let (tabs, took) = read_timed(provider.window);
+            assert!(tabs.is_empty());
+            assert!(
+                took < super::super::READ_DEADLINE + std::time::Duration::from_millis(1500),
+                "the read walked for {took:?}"
+            );
+        }
+
+        /// A timed-out walk answers no partial strip: two strips at one level, the second's
+        /// children never answering, give no tabs, not the first strip's three.
+        #[test]
+        fn a_strip_that_stops_answering_gives_no_partial_answer() {
+            let provider = stood_up(Tree::TwoStripsSecondHung, Mode::Healthy);
+            let (tabs, took) = read_timed(provider.window);
+            assert!(tabs.is_empty(), "a partial strip was answered: {:?}", titles(&tabs));
+            assert!(took < GIVEN_UP_AFTER_CONNECTING, "the read took {took:?}");
         }
 
         /// A switch to a tab of a window that does not answer fails within the client's
         /// connection wait.
         #[test]
         fn a_switch_in_a_window_that_does_not_answer_fails_quickly() {
-            let _one = one_at_a_time();
-            let (window, thread) = shown(Layout::Strips(1));
-            hang(window, FRAME_HUNG);
+            let provider = stood_up(Tree::Strip, Mode::NoConnection);
             let asked = std::time::Instant::now();
             let switched = super::super::activate(&crate::uia::Where {
-                window,
+                window: provider.window,
                 index: 1,
                 title: "two".to_string(),
                 key: String::new(),
             });
             let took = asked.elapsed();
-            hang(window, 0);
             assert!(switched.is_err());
             assert!(took < GIVEN_UP, "the switch took {took:?}");
-            closed(window, thread);
+        }
+
+        /// The controls walk ends at the first call that runs out: three panes whose children
+        /// never answer cost one call's 2 s wait, not one per pane, and say so.
+        #[test]
+        fn a_controls_walk_ends_at_the_first_call_that_runs_out() {
+            let provider = stood_up(Tree::HungPanes, Mode::Healthy);
+            // The first connection to a new process costs more than the calls timed here: a
+            // first read, which the provider answers whole, pays it; a second, answered whole
+            // too, is what a read costs without a wait.
+            assert_eq!(crate::controls::read(provider.window).map(|found| found.len()), Ok(3));
+            let asked = std::time::Instant::now();
+            assert_eq!(crate::controls::read(provider.window).map(|found| found.len()), Ok(3));
+            let answered = asked.elapsed();
+            provider.arm();
+            let asked = std::time::Instant::now();
+            let read = crate::controls::read(provider.window);
+            let took = asked.elapsed();
+            assert_eq!(read.map(|found| found.len()), Err("that window is not answering".to_string()));
+            // One call's 2 s wait past an answered read; one per pane would be 6 s.
+            assert!(
+                took < answered + std::time::Duration::from_millis(3500),
+                "the walk went on past a call that ran out: {took:?}, against {answered:?} answered"
+            );
+        }
+
+        /// A press whose wait has been given up invokes nothing; one still in time presses.
+        #[test]
+        fn a_press_given_up_presses_nothing() {
+            use windows::Win32::UI::WindowsAndMessaging::GetWindowTextW;
+            let provider = stood_up(Tree::Button, Mode::Healthy);
+            let title = || {
+                let mut text = [0u16; 64];
+                // SAFETY: a buffer of its own length, for a window the case made.
+                let length = unsafe { GetWindowTextW(HWND(provider.window as *mut _), &mut text) };
+                String::from_utf16_lossy(&text[..length.max(0) as usize])
+            };
+            let controls = crate::controls::read(provider.window).expect("the window answers");
+            let button = controls
+                .iter()
+                .find(|control| control.name == "Press me")
+                .expect("the button is read")
+                .spotted();
+            let past = crate::uia::Deadline::after(std::time::Duration::ZERO);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            assert!(crate::controls::press_until(&button, &past).is_err());
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            assert_ne!(title(), "pressed", "a press given up invoked the button");
+            crate::controls::press(&button).expect("a press in time");
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while title() != "pressed" {
+                assert!(std::time::Instant::now() < deadline, "a press in time did nothing");
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
         }
     }
 }
