@@ -157,7 +157,8 @@ measured by `scripts/measure-native.ps1` on a release build, under a test
 instance of its own whose file index is one empty folder. Its rows are kept in
 this table and under `native` in `scripts/benchmarks.json`, and are not on the
 published page or in `docs/measurements` until the native app replaces the
-Tauri one.
+Tauri one. The script reads each budget from those rows and fails the run when a
+reading is over it; `-SelfCheck` proves a reading over each budget is named.
 
 | What | Measured | Budget | Checked by |
 | --- | --- | --- | --- |

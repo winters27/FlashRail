@@ -310,6 +310,88 @@ function Test-Meter {
     return $rate
 }
 
+# ---- the budgets --------------------------------------------------------------------------------
+
+# Each native row's budget, in the words docs/budgets.md gives it, by the row's id. The numbers are
+# read from scripts/benchmarks.json, never typed here, so a budget changed there is the one checked.
+function Read-Budgets([string]$Path) {
+    $by = @{}
+    foreach ($row in (Get-Content -Raw $Path | ConvertFrom-Json).native.rows) { $by[$row.id] = $row.budget }
+    return $by
+}
+
+# The number written before `$Unit` in a budget's words ("0.1 % of one core", "0 switches, 2 MB",
+# "4,000 ms"), with its thousands commas out.
+function Get-Limit([hashtable]$Budgets, [string]$Id, [string]$Unit) {
+    if (-not $Budgets.ContainsKey($Id)) { throw "scripts/benchmarks.json has no native row $Id" }
+    if ($Budgets[$Id] -notmatch ('(?<n>[\d,]*\.?\d+)\s*' + [regex]::Escape($Unit))) { throw "the budget '$($Budgets[$Id])' of $Id has no number in $Unit" }
+    return [double]($Matches.n -replace ',', '')
+}
+
+# The readings a run took, as the five native rows are measured: the app's share of a core hidden
+# (percent), the watches' and the supervisor's context switches, the supervisor's private memory,
+# the cold start and the summon medians. A reading of $null was not taken in this run.
+function Get-Readings($Result, [bool]$HomeIndexed) {
+    $hidden = @($Result.hidden)
+    $named = { param($name) @($hidden | ForEach-Object { $_.Processes } | Where-Object Name -eq $name) }
+    $switches = { param($threads) (@($threads | Where-Object { $null -ne $_.Switches }) | Measure-Object Switches -Sum).Sum }
+    $loops = @($hidden | ForEach-Object { $_.Processes } | ForEach-Object { $_.Threads } | Where-Object Name -eq 'notify-rs windows loop')
+    $sup = & $named 'flashrail.exe'
+    $app = & $named 'flashrail-app.exe'
+    return @{
+        AppCorePercent      = ($app | ForEach-Object { $_.Core * 100 } | Measure-Object -Maximum).Maximum
+        NotifySwitches      = $(if ($HomeIndexed) { $null } else { & $switches $loops })
+        SupervisorSwitches  = ($sup | ForEach-Object { & $switches $_.Threads } | Measure-Object -Maximum).Maximum
+        SupervisorPrivateMB = ($sup | ForEach-Object PrivateMB | Measure-Object -Maximum).Maximum
+        ColdMedianMs        = $Result.coldMs.median
+        SummonMedianMs      = $Result.summonOwnMs.median
+    }
+}
+
+# What is over its budget: one line for each reading above the number its row gives, none when
+# every reading is within.
+function Test-Budgets([hashtable]$Reading, [hashtable]$Budgets) {
+    $rows = @(
+        @{ Id = 'native-app-at-rest'; Key = 'AppCorePercent'; Unit = '%'; What = '% of one core, the app hidden' },
+        @{ Id = 'native-watches-at-rest'; Key = 'NotifySwitches'; Unit = 'switches'; What = 'context switches on the notify loops' },
+        @{ Id = 'native-supervisor-at-rest'; Key = 'SupervisorSwitches'; Unit = 'switches'; What = 'context switches in the supervisor' },
+        @{ Id = 'native-supervisor-at-rest'; Key = 'SupervisorPrivateMB'; Unit = 'MB'; What = 'MB private in the supervisor' },
+        @{ Id = 'native-cold-start'; Key = 'ColdMedianMs'; Unit = 'ms'; What = 'ms cold start, the median' },
+        @{ Id = 'native-summon'; Key = 'SummonMedianMs'; Unit = 'ms'; What = 'ms summon, the median' }
+    )
+    $over = @()
+    foreach ($row in $rows) {
+        $limit = Get-Limit $Budgets $row.Id $row.Unit
+        $read = $Reading[$row.Key]
+        if ($null -ne $read -and $read -gt $limit) { $over += ("{0}: {1:N3} {2}, over its budget of {3}" -f $row.Id, $read, $row.What, $Budgets[$row.Id]) }
+    }
+    return $over
+}
+
+# The budget check's own check: readings under every budget pass, and each reading taken over its
+# own budget is named, so a check that has stopped comparing cannot pass a run.
+function Test-BudgetCheck([hashtable]$Budgets) {
+    $limits = @{
+        AppCorePercent = Get-Limit $Budgets 'native-app-at-rest' '%'
+        NotifySwitches = Get-Limit $Budgets 'native-watches-at-rest' 'switches'
+        SupervisorSwitches = Get-Limit $Budgets 'native-supervisor-at-rest' 'switches'
+        SupervisorPrivateMB = Get-Limit $Budgets 'native-supervisor-at-rest' 'MB'
+        ColdMedianMs = Get-Limit $Budgets 'native-cold-start' 'ms'
+        SummonMedianMs = Get-Limit $Budgets 'native-summon' 'ms'
+    }
+    $within = @{}
+    foreach ($key in $limits.Keys) { $within[$key] = $limits[$key] }
+    $held = Test-Budgets $within $Budgets
+    if ($held.Count) { Fail "self-check: readings at their budgets were called over: $($held -join '; ')" }
+    foreach ($key in $limits.Keys) {
+        $over = $within.Clone()
+        $over[$key] = $limits[$key] + [math]::Max(1, $limits[$key])
+        $named = Test-Budgets $over $Budgets
+        if ($named.Count -ne 1) { Fail "self-check: a $key reading over its budget was not named once: $($named -join '; ')" }
+    }
+    Write-Host "measure-native: self-check ok: a reading over any of the $($limits.Count) budgets is named, and readings at them pass"
+}
+
 # ---- processes ----------------------------------------------------------------------------------
 
 # Every process under `pid` by ParentProcessId, and `pid` itself, with its image path. A process
@@ -472,6 +554,8 @@ function Write-Idle($Reading, [string]$When) {
 # ---- the run ------------------------------------------------------------------------------------
 
 $rate = Test-Meter
+$budgets = Read-Budgets (Join-Path $root 'scripts\benchmarks.json')
+Test-BudgetCheck $budgets
 if ($SelfCheck) { Write-Output 'measure-native: self-check passed'; exit 0 }
 
 if ($Baseline) {
@@ -659,6 +743,12 @@ try {
     }
     $code = Stop-Pair $pair
     if ($code -ne 0) { throw "the measured pair's supervisor exited $code" }
+
+    # Every reading against the budget its row gives in scripts/benchmarks.json.
+    $over = @(Test-Budgets (Get-Readings $result ([bool]$IndexHome)) $budgets)
+    foreach ($line in $over) { Write-Output "measure-native: OVER BUDGET $line" }
+    if ($over.Count) { throw "$($over.Count) reading(s) over their budgets" }
+    Write-Output 'measure-native: every reading is within its budget'
 } finally {
     foreach ($p in $started) { foreach ($x in $p.Sup, $p.App) { if (-not $x.HasExited) { $x.Kill() } } }
     $left = @(Get-CimInstance Win32_Process -Property ProcessId, ExecutablePath | Where-Object { $_.ExecutablePath -in $supExe, $appExe })

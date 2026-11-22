@@ -6938,6 +6938,13 @@
     }
   },
   "format": 1,
+  "needs": {
+    "flashrail-native/test/real_window": {
+      "ime::the_japanese_imes_commit_enter_opens_nothing": "the Japanese input method",
+      "ime::the_korean_imes_commit_enter_opens_the_row": "the Korean input method",
+      "ime::the_pinyin_imes_commit_enter_opens_nothing": "the Chinese (Pinyin) input method"
+    }
+  },
   "noTestsYet": {},
   "outsideBaseline": [
     {

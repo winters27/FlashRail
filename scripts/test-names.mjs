@@ -97,6 +97,44 @@ export function waitingProblems(current, waiting) {
   return out;
 }
 
+/**
+ * Names the record's `needs` lists (`{ binary: { name: "what it needs" } }`) that the build does
+ * not run: a stale entry would keep a name out of the run count that is not even there.
+ */
+export function needsProblems(needs, current) {
+  const out = [];
+  for (const key of Object.keys(needs || {}).sort()) {
+    for (const name of Object.keys(needs[key]).sort()) {
+      if (!current[key] || !current[key].run.includes(name)) out.push(`needs: ${key}: ${name} is not a name this build runs`);
+    }
+  }
+  return out;
+}
+
+/**
+ * The run count, and the run names kept out of it because they need something this machine may
+ * lack (an input method, say): such a name passes by skipping where the thing is missing, so
+ * counting it as run would say more than the run saw.
+ */
+export function counts(current, needs) {
+  let run = 0;
+  const needing = [];
+  for (const key of Object.keys(current).sort()) {
+    const apart = (needs || {})[key] || {};
+    for (const name of current[key].run) {
+      if (Object.hasOwn(apart, name)) needing.push({ binary: key, name, what: apart[name] });
+      else run++;
+    }
+  }
+  return { run, needing };
+}
+
+/** The words that say what is counted apart, or none. */
+export function apartWords(needing) {
+  if (!needing.length) return '';
+  return `test-names: ${needing.length} more are listed but need something this machine may lack, and are not counted as run: ${needing.map((n) => `${n.name} (needs ${n.what})`).join(', ')}`;
+}
+
 /** The new record an update writes, or the reason it refuses. */
 export function planUpdate(record, current, reason) {
   const dropped = drops(record.binaries, current);
@@ -130,6 +168,14 @@ function selfTest() {
       return r.record && r.record.retired.length === 1 && r.record.retired[0].name === 'c' && r.record.retired[0].reason === 'why';
     })()],
     ['an update that only adds needs no reason', 'record' in planUpdate({ binaries: rec, retired: [] }, { ...same, 'p/test/u': { run: ['e'], ignored: [] } }, null)],
+    ['a name that needs something is counted apart from the run', (() => {
+      const c = counts(same, { 'p/lib/p': { b: 'an IME' } });
+      return c.run === 2 && c.needing.length === 1 && c.needing[0].name === 'b' && c.needing[0].what === 'an IME';
+    })()],
+    ['with nothing needed every run name counts', counts(same, {}).run === 3 && counts(same, undefined).needing.length === 0],
+    ['a needs entry the build does not run fails', needsProblems({ 'p/lib/p': { gone: 'an IME' } }, same).length === 1],
+    ['a needs entry the build runs is accepted', needsProblems({ 'p/lib/p': { b: 'an IME' } }, same).length === 0],
+    ['what is counted apart is named in the words', apartWords(counts(same, { 'p/lib/p': { b: 'an IME' } }).needing).includes('b (needs an IME)')],
   ];
   let bad = 0;
   for (const [name, ok] of cases) {
@@ -268,7 +314,12 @@ if (problems.length) {
   fail(`${problems.length} package(s) recorded with no tests now have tests`);
 }
 
-const runCount = Object.values(current).reduce((s, v) => s + v.run.length, 0);
+const needProblems = needsProblems(record.needs, current);
+if (needProblems.length) {
+  for (const p of needProblems) console.error(`  ${p}`);
+  fail(`${needProblems.length} entr(ies) of "needs" in scripts/test-names.json name a test this build does not run`);
+}
+const { run: runCount, needing } = counts(current, record.needs);
 const ignoredCount = Object.values(current).reduce((s, v) => s + v.ignored.length, 0);
 
 if (update) {
@@ -276,6 +327,7 @@ if (update) {
   if (planned.error) fail(planned.error);
   writeFileSync(RECORD, JSON.stringify(sorted(planned.record), null, 2) + '\n');
   console.log(`test-names: wrote ${Object.keys(current).length} binaries, ${runCount} run and ${ignoredCount} ignored, to scripts/test-names.json`);
+  if (needing.length) console.log(apartWords(needing));
   process.exit(0);
 }
 
@@ -285,3 +337,4 @@ if (differences.length) {
   fail(`${differences.length} difference(s) from scripts/test-names.json; if the change is meant, run node scripts/test-names.mjs --update (with --reason "<why>" when anything is dropped)`);
 }
 console.log(`test-names: ${Object.keys(current).length} binaries, ${runCount} run and ${ignoredCount} ignored, as recorded`);
+if (needing.length) console.log(apartWords(needing));
