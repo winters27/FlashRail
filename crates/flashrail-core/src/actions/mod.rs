@@ -147,7 +147,9 @@ pub fn builtins() -> ActionRegistry {
         core.into_iter()
             .chain(transforms())
             .chain(std::iter::once(Box::new(SwitchToTab) as Box<dyn Action>))
-            .chain(std::iter::once(Box::new(PressControl) as Box<dyn Action>))
+            .chain(std::iter::once(press_control_with(
+                crate::controls::press_until,
+            )))
             .chain(window_actions())
             .collect(),
     )
@@ -3412,7 +3414,21 @@ impl Action for SwitchToTab {
 /// control's name would be a row offering to put the word "Save" on the
 /// clipboard, and anything that read a control's *contents* is the half of
 /// `P8-04` that was refused rather than built. See [`crate::controls`].
-struct PressControl;
+struct PressControl {
+    /// What finds the control again and presses it, given the moment past which it must press
+    /// nothing: [`crate::controls::press_until`], or a stand-in a case drives
+    /// ([`press_control_with`]).
+    press: PressFn,
+}
+
+/// A press: finds a control again and invokes it only while its deadline allows.
+pub type PressFn = fn(&crate::controls::Spot, &crate::uia::Deadline) -> Result<(), String>;
+
+/// The press action over `press` instead of UI Automation: the seam that lets a case make a
+/// press outlive `controls::PRESS_WAIT`, which no real call can (each is bounded underneath).
+pub fn press_control_with(press: PressFn) -> Box<dyn Action> {
+    Box::new(PressControl { press })
+}
 
 #[async_trait]
 impl Action for PressControl {
@@ -3467,8 +3483,9 @@ impl Action for PressControl {
          */
         let stop = ctx.core.threads.quitting();
         let until = crate::uia::Deadline::after(crate::controls::PRESS_WAIT);
+        let press = self.press;
         let pressing = crate::threads::abandonable(&stop, "flashrail-press", move || {
-            crate::controls::press_until(&want, &until)
+            press(&want, &until)
         })
         .map_err(|err| format!("pressing that control failed: {err}"))?;
         let pressed = tokio::task::spawn_blocking(move || {

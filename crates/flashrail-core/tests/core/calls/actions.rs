@@ -6,6 +6,7 @@ pub mod extension;
 pub mod mcp;
 pub mod note;
 pub mod open;
+pub mod press;
 pub mod row;
 
 use flashrail_core::action::ActionCtx;

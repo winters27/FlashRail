@@ -5835,6 +5835,7 @@
         "calls::actions::open::open_url",
         "calls::actions::open::search_web",
         "calls::actions::open_extension_command",
+        "calls::actions::press::a_press_that_outlives_its_wait_is_answered_at_the_bound_and_presses_nothing_after",
         "calls::actions::row::run",
         "calls::actions::row::run_favourite",
         "calls::actions::row::run_opens_settings",
