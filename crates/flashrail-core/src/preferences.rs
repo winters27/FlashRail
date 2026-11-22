@@ -827,6 +827,15 @@ pub struct FileSearch {
     /// A file with no such key gets [`EXCLUDED_BY_DEFAULT`]; an empty list is a choice and
     /// stays empty, so a default taken off stays off.
     pub excluded_folders: Vec<String>,
+    /// The default exclusions this file has been given, once each, as written in
+    /// [`EXCLUDED_BY_DEFAULT`].
+    ///
+    /// A default is added to `excluded_folders` only while it is not in this list, then
+    /// recorded here, so a default a person takes off never comes back, however many versions
+    /// later add defaults of their own. The list only grows: removing an entry from
+    /// `excluded_folders` needs no record of its own, which is why this shape was chosen over a
+    /// separate `removedDefaults` list that every removal would have to remember to write.
+    pub default_exclusions_given: Vec<String>,
     /// Whether to index anything at all.
     ///
     /// Separate from `enabled` because the two costs are different. Turning
@@ -897,11 +906,39 @@ impl FileSearch {
 /// 358,391 entries). Apple Devices keeps its backups in the first, iTunes in the second, and
 /// Windows shows a linked phone's own storage in the third, each file fetched from the phone as
 /// it is read.
+///
+/// After the device folders come the machine's own: Windows' component store, installer cache,
+/// servicing and update download folders, the recycle bin and system volume information, and
+/// what an upgrade leaves behind. Nobody searches them by name and they hold hundreds of
+/// thousands of entries. They are written from `%SystemRoot%` and `%SystemDrive%` so they hold
+/// on any system drive letter.
+///
+/// A list that only grows at the end: [`FIRST_DEFAULTS`] were given before there was a record,
+/// and each later migration gives the slice it appends.
 pub const EXCLUDED_BY_DEFAULT: &[&str] = &[
     r"%USERPROFILE%\Apple\MobileSync",
     r"%APPDATA%\Apple Computer\MobileSync",
     r"%USERPROFILE%\CrossDevice",
+    r"%SystemRoot%\WinSxS",
+    r"%SystemRoot%\Installer",
+    r"%SystemRoot%\assembly",
+    r"%SystemRoot%\servicing",
+    r"%SystemRoot%\SoftwareDistribution",
+    r"%SystemDrive%\$Recycle.Bin",
+    r"%SystemDrive%\System Volume Information",
+    r"%SystemDrive%\Windows.old",
+    r"%SystemDrive%\$Windows.~BT",
+    r"%SystemDrive%\$Windows.~WS",
+    r"%SystemDrive%\ESD",
+    r"%SystemDrive%\$WinREAgent",
+    r"%SystemDrive%\$SysReset",
+    r"%SystemDrive%\$GetCurrent",
+    r"%SystemDrive%\Windows10Upgrade",
 ];
+
+/// How many of [`EXCLUDED_BY_DEFAULT`] a file with no `defaultExclusionsGiven` was already
+/// given: the device folders, which every file written before the record held.
+pub const FIRST_DEFAULTS: usize = 3;
 
 /// Where the person using this keeps their own files.
 fn home() -> Option<std::path::PathBuf> {
@@ -1244,6 +1281,10 @@ impl Default for FileSearch {
                 .iter()
                 .map(|folder| (*folder).to_string())
                 .collect(),
+            default_exclusions_given: EXCLUDED_BY_DEFAULT
+                .iter()
+                .map(|folder| (*folder).to_string())
+                .collect(),
             index: true,
         }
     }
@@ -1469,7 +1510,7 @@ pub fn path(data_dir: &Path) -> PathBuf {
 /// unsealed on the way in, and both happen to the `Value` rather than to the
 /// struct so that a key never exists in plain text on disk.
 pub(crate) const SCHEMA: crate::json_store::Schema = crate::json_store::Schema {
-    version: 2,
+    version: 3,
     shape: crate::json_store::Shape::Beside,
     layout: crate::json_store::Layout::Readable,
     unreadable: crate::json_store::Unreadable::KeepAside,
@@ -1478,11 +1519,90 @@ pub(crate) const SCHEMA: crate::json_store::Schema = crate::json_store::Schema {
 
 /// The changes a stored file takes on its way to the current schema, ordered by the version
 /// that carries each. A later one joins the end, and `SCHEMA.version` becomes its `to`.
-pub(crate) const MIGRATIONS: &[crate::json_store::Migration] = &[crate::json_store::Migration {
-    to: 2,
-    what: "visibleRows 10 (the old default) is now 9, so the launcher opens at 750 x 475",
-    apply: ten_rows_became_nine,
-}];
+pub(crate) const MIGRATIONS: &[crate::json_store::Migration] = &[
+    crate::json_store::Migration {
+        to: 2,
+        what: "visibleRows 10 (the old default) is now 9, so the launcher opens at 750 x 475",
+        apply: ten_rows_became_nine,
+    },
+    crate::json_store::Migration {
+        to: 3,
+        what: "the machine's own system folders join the default excluded folders",
+        apply: machine_folders_given,
+    },
+];
+
+/// Schema 3: [`EXCLUDED_BY_DEFAULT`] past [`FIRST_DEFAULTS`] reach a file written before them.
+fn machine_folders_given(payload: &mut serde_json::Value) -> bool {
+    give_exclusions(payload, &EXCLUDED_BY_DEFAULT[FIRST_DEFAULTS..])
+}
+
+/// Gives a stored file the default exclusions in `newly` that it has not been given before, once.
+///
+/// What the file has been given is its `defaultExclusionsGiven`; with none, the first defaults,
+/// which every file written before the record was given (its own list, or the defaults a missing
+/// list meant). A default is added to the list unless that list already holds it
+/// (any case) and is recorded either way, so a default taken off is never added again. A file
+/// with no `excludedFolders` keeps meaning "the defaults" and only gets the record.
+fn give_exclusions(payload: &mut serde_json::Value, newly: &[&str]) -> bool {
+    let Some(files) = payload
+        .get_mut("files")
+        .and_then(serde_json::Value::as_object_mut)
+    else {
+        return false;
+    };
+    let mut given: Vec<String> = match files.get("defaultExclusionsGiven") {
+        Some(listed) => listed
+            .as_array()
+            .map(|listed| {
+                listed
+                    .iter()
+                    .filter_map(|folder| folder.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        None => EXCLUDED_BY_DEFAULT[..FIRST_DEFAULTS]
+            .iter()
+            .map(|folder| (*folder).to_string())
+            .collect(),
+    };
+    let mut changed = false;
+    let mut excluded = files
+        .get("excludedFolders")
+        .and_then(serde_json::Value::as_array)
+        .cloned();
+    for folder in newly {
+        if given.iter().any(|known| known.eq_ignore_ascii_case(folder)) {
+            continue;
+        }
+        given.push((*folder).to_string());
+        changed = true;
+        if let Some(excluded) = excluded.as_mut() {
+            let held = excluded.iter().any(|known| {
+                known
+                    .as_str()
+                    .is_some_and(|known| known.eq_ignore_ascii_case(folder))
+            });
+            if !held {
+                excluded.push(serde_json::Value::from(*folder));
+            }
+        }
+    }
+    if !changed {
+        return false;
+    }
+    if let Some(excluded) = excluded {
+        files.insert(
+            "excludedFolders".to_string(),
+            serde_json::Value::Array(excluded),
+        );
+    }
+    files.insert(
+        "defaultExclusionsGiven".to_string(),
+        serde_json::Value::from(given),
+    );
+    true
+}
 
 /// Schema 2: the default launcher went from ten rows to nine, and the file is written whole,
 /// so every file written before holds the old default as if it were chosen. A stored 10 is
@@ -1716,6 +1836,195 @@ mod tests {
         let versions: Vec<u32> = MIGRATIONS.iter().map(|m| m.to).collect();
         assert!(versions.windows(2).all(|pair| pair[0] < pair[1]), "{versions:?}");
         assert_eq!(versions.last().copied(), Some(SCHEMA.version));
+    }
+
+    /// A fresh preferences file holds every default, and has been given every one.
+    #[test]
+    fn a_fresh_file_has_the_machine_folders_excluded() {
+        let fresh = Preferences::default();
+        assert_eq!(fresh.files.excluded_folders, EXCLUDED_BY_DEFAULT);
+        assert_eq!(fresh.files.default_exclusions_given, EXCLUDED_BY_DEFAULT);
+        assert_eq!(
+            Preferences::load(&std::path::PathBuf::from(r"Z:\no\such\preferences.json"))
+                .files
+                .excluded_folders,
+            EXCLUDED_BY_DEFAULT
+        );
+        let kin = [
+            r"%SystemRoot%\WinSxS",
+            r"%SystemRoot%\Installer",
+            r"%SystemRoot%\assembly",
+            r"%SystemRoot%\servicing",
+            r"%SystemRoot%\SoftwareDistribution",
+            r"%SystemDrive%\$Recycle.Bin",
+            r"%SystemDrive%\System Volume Information",
+            r"%SystemDrive%\Windows.old",
+            r"%SystemDrive%\$Windows.~BT",
+            r"%SystemDrive%\$Windows.~WS",
+            r"%SystemDrive%\ESD",
+            r"%SystemDrive%\$WinREAgent",
+            r"%SystemDrive%\$SysReset",
+            r"%SystemDrive%\$GetCurrent",
+            r"%SystemDrive%\Windows10Upgrade",
+        ];
+        for folder in kin {
+            assert!(
+                fresh.files.excluded_folders.iter().any(|held| held == folder),
+                "{folder} is not a default"
+            );
+        }
+        assert_eq!(
+            &EXCLUDED_BY_DEFAULT[..FIRST_DEFAULTS],
+            &[
+                r"%USERPROFILE%\Apple\MobileSync",
+                r"%APPDATA%\Apple Computer\MobileSync",
+                r"%USERPROFILE%\CrossDevice",
+            ]
+        );
+    }
+
+    /// A file written at schema 2 gains the machine folders once, after its own entries and in
+    /// its own order; the schema it is written at is the new one.
+    #[test]
+    fn an_older_file_gains_the_machine_folders_once() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let file = dir.path().join("preferences.json");
+        std::fs::write(
+            &file,
+            r#"{"version":2,"files":{"excludedFolders":["D:\\Mine","%USERPROFILE%\\CrossDevice"]}}"#,
+        )
+        .expect("writes");
+        let moved = Preferences::load(&file);
+        let mut want = vec![
+            r"D:\Mine".to_string(),
+            r"%USERPROFILE%\CrossDevice".to_string(),
+        ];
+        want.extend(
+            EXCLUDED_BY_DEFAULT[FIRST_DEFAULTS..]
+                .iter()
+                .map(|folder| (*folder).to_string()),
+        );
+        assert_eq!(moved.files.excluded_folders, want);
+        assert_eq!(moved.files.default_exclusions_given, EXCLUDED_BY_DEFAULT);
+
+        moved.save(&file).expect("saves");
+        let saved: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&file).expect("reads")).expect("parses");
+        assert_eq!(saved["version"], SCHEMA.version);
+        let again = Preferences::load(&file);
+        assert_eq!(again.files.excluded_folders, want, "given a second time");
+
+        // Written at the new schema and then edited: the migration does not run at all.
+        std::fs::write(
+            &file,
+            r#"{"version":3,"files":{"excludedFolders":["D:\\Mine"],"defaultExclusionsGiven":[]}}"#,
+        )
+        .expect("writes");
+        assert_eq!(
+            Preferences::load(&file).files.excluded_folders,
+            vec![r"D:\Mine".to_string()]
+        );
+
+        // A file that never named its excluded folders keeps meaning the defaults.
+        std::fs::write(&file, r#"{"version":2,"files":{"enabled":true}}"#).expect("writes");
+        let bare = Preferences::load(&file);
+        assert_eq!(bare.files.excluded_folders, EXCLUDED_BY_DEFAULT);
+        assert_eq!(bare.files.default_exclusions_given, EXCLUDED_BY_DEFAULT);
+    }
+
+    /// A default a person took off stays off: the device folder removed before the machine
+    /// folders existed, a machine folder removed after they were given, and a default a later
+    /// version adds, which arrives while the removed ones do not.
+    #[test]
+    fn a_default_taken_off_never_comes_back() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let file = dir.path().join("preferences.json");
+        std::fs::write(
+            &file,
+            r#"{"version":2,"files":{"excludedFolders":["%APPDATA%\\Apple Computer\\MobileSync"]}}"#,
+        )
+        .expect("writes");
+        let moved = Preferences::load(&file);
+        let held = |prefs: &Preferences, folder: &str| {
+            prefs.files.excluded_folders.iter().any(|known| known == folder)
+        };
+        assert!(
+            !held(&moved, r"%USERPROFILE%\CrossDevice"),
+            "a device folder taken off before the record came back"
+        );
+        assert!(held(&moved, r"%SystemRoot%\WinSxS"));
+
+        let mut mine = moved;
+        mine.files
+            .excluded_folders
+            .retain(|folder| folder != r"%SystemRoot%\WinSxS");
+        mine.save(&file).expect("saves");
+
+        let reloaded = Preferences::load(&file);
+        assert!(!held(&reloaded, r"%SystemRoot%\WinSxS"), "taken off, back on load");
+
+        // A later version that appends one default, run over the file as saved.
+        let mut stored: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&file).expect("reads")).expect("parses");
+        assert!(give_exclusions(&mut stored, &[r"%SystemDrive%\Later"]));
+        let later: Preferences = serde_json::from_value(stored.clone()).expect("reads");
+        assert!(held(&later, r"%SystemDrive%\Later"));
+        assert!(!held(&later, r"%SystemRoot%\WinSxS"));
+        assert!(!held(&later, r"%USERPROFILE%\CrossDevice"));
+        assert!(
+            !give_exclusions(&mut stored, &[r"%SystemDrive%\Later"]),
+            "a default given twice"
+        );
+        let rerun: Preferences = serde_json::from_value(stored).expect("reads");
+        assert_eq!(rerun.files.excluded_folders, later.files.excluded_folders);
+
+        // The default list a person edited at the current schema is never given anything.
+        let mut edited = Preferences::default();
+        edited.files.excluded_folders.clear();
+        edited.save(&file).expect("saves");
+        assert!(Preferences::load(&file).files.excluded_folders.is_empty());
+    }
+
+    /// The machine folders exclude what is under them as written, on whatever drive the
+    /// variables name, and not a folder that only begins with the same letters.
+    #[test]
+    fn the_machine_folders_leave_their_files_out() {
+        let scope = Preferences::default().files.indexed_scope();
+        let root = std::env::var("SystemRoot").expect("a system root");
+        let drive = std::env::var("SystemDrive").expect("a system drive");
+        for inside in [
+            format!(r"{root}\WinSxS\amd64_x\file.dll"),
+            format!(r"{root}\Installer\{{guid}}\a.msi"),
+            format!(r"{root}\assembly\GAC"),
+            format!(r"{root}\servicing\Packages"),
+            format!(r"{root}\SoftwareDistribution\Download\x"),
+            format!(r"{drive}\$Recycle.Bin\S-1-5\$R1"),
+            format!(r"{drive}\System Volume Information\x"),
+            format!(r"{drive}\Windows.old\Users"),
+            format!(r"{drive}\$Windows.~BT\Sources"),
+            format!(r"{drive}\$Windows.~WS\x"),
+            format!(r"{drive}\ESD\Windows"),
+            format!(r"{drive}\$WinREAgent\x"),
+            format!(r"{drive}\$SysReset\x"),
+            format!(r"{drive}\$GetCurrent\x"),
+            format!(r"{drive}\Windows10Upgrade\x"),
+        ] {
+            assert!(
+                scope.excludes(std::path::Path::new(&inside)),
+                "{inside} is searched"
+            );
+        }
+        for outside in [
+            format!(r"{root}\WinSxSOther\x"),
+            format!(r"{root}\System32\cmd.exe"),
+            format!(r"{drive}\Windows.older\x"),
+            format!(r"{drive}\Users\x"),
+        ] {
+            assert!(
+                !scope.excludes(std::path::Path::new(&outside)),
+                "{outside} is left out"
+            );
+        }
     }
 
     /// Both clipboard bounds survive a write and a read.

@@ -128,7 +128,42 @@
     "excludedFolders": [
       "%USERPROFILE%\\Apple\\MobileSync",
       "%APPDATA%\\Apple Computer\\MobileSync",
-      "%USERPROFILE%\\CrossDevice"
+      "%USERPROFILE%\\CrossDevice",
+      "%SystemRoot%\\WinSxS",
+      "%SystemRoot%\\Installer",
+      "%SystemRoot%\\assembly",
+      "%SystemRoot%\\servicing",
+      "%SystemRoot%\\SoftwareDistribution",
+      "%SystemDrive%\\$Recycle.Bin",
+      "%SystemDrive%\\System Volume Information",
+      "%SystemDrive%\\Windows.old",
+      "%SystemDrive%\\$Windows.~BT",
+      "%SystemDrive%\\$Windows.~WS",
+      "%SystemDrive%\\ESD",
+      "%SystemDrive%\\$WinREAgent",
+      "%SystemDrive%\\$SysReset",
+      "%SystemDrive%\\$GetCurrent",
+      "%SystemDrive%\\Windows10Upgrade"
+    ],
+    "defaultExclusionsGiven": [
+      "%USERPROFILE%\\Apple\\MobileSync",
+      "%APPDATA%\\Apple Computer\\MobileSync",
+      "%USERPROFILE%\\CrossDevice",
+      "%SystemRoot%\\WinSxS",
+      "%SystemRoot%\\Installer",
+      "%SystemRoot%\\assembly",
+      "%SystemRoot%\\servicing",
+      "%SystemRoot%\\SoftwareDistribution",
+      "%SystemDrive%\\$Recycle.Bin",
+      "%SystemDrive%\\System Volume Information",
+      "%SystemDrive%\\Windows.old",
+      "%SystemDrive%\\$Windows.~BT",
+      "%SystemDrive%\\$Windows.~WS",
+      "%SystemDrive%\\ESD",
+      "%SystemDrive%\\$WinREAgent",
+      "%SystemDrive%\\$SysReset",
+      "%SystemDrive%\\$GetCurrent",
+      "%SystemDrive%\\Windows10Upgrade"
     ],
     "index": true
   },
@@ -198,5 +233,5 @@
     "servers": []
   },
   "layouts": [],
-  "version": 2
+  "version": 3
 }
