@@ -207,13 +207,16 @@ pub async fn open(core: &'static Core, row: Row, query: String) -> Result<Opened
             }
         }
         // Conversations opens only once something has been asked.
-        Enter::View(_)
+        Enter::View(view) => {
             if row.id == "flashrail:conversations"
-                && crate::commands::ai::ai_conversations(core).is_empty() =>
-        {
-            Ok(Opened::said(NOTHING_ASKED, Follow::Nothing))
+                && crate::commands::ai::ai_conversations(core).is_empty()
+            {
+                // Chosen all the same, so it is counted as any chosen row is.
+                count(core, &row, &query, true).await;
+                return Ok(Opened::said(NOTHING_ASKED, Follow::Nothing));
+            }
+            Ok(Opened::not_drawn(&capitalised(view)))
         }
-        Enter::View(view) => Ok(Opened::not_drawn(&capitalised(view))),
         Enter::Launch => launch(core, row, query).await,
     }
 }

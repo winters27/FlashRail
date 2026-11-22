@@ -55,6 +55,16 @@ fn open() {
         (nothing.message.as_str(), nothing.follow),
         ("Nothing has been asked yet.", Follow::Nothing)
     );
+    assert_eq!(
+        built
+            .core
+            .registry
+            .ranking()
+            .frecency
+            .count("flashrail:conversations"),
+        1,
+        "Enter on Conversations with nothing asked was not counted as a use"
+    );
     built.core.chat.begin("what is the time", 0);
     let asked = run(conversations()).expect("Conversations failed");
     assert_eq!(
