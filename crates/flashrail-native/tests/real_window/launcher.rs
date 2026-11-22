@@ -2054,11 +2054,18 @@ async fn at_rest(test: &Case, cx: &mut AsyncApp) -> (usize, flashrail_core::reso
     };
     let started = Instant::now();
     let mut last = flashrail_core::resources::process();
+    // Every reading, so a count that never settles is reported as one still moving. Its buffer is
+    // live through every sample of the least, the first included, so it is reserved whole before
+    // the first sample: a buffer that grew with the number of samples (12 bytes each, doubling at
+    // 16, 32, 64), or one made after the first sample, put its own bytes into the reading of a
+    // settle that restarted the least and out of the reading of one that did not. A half-second
+    // pause bounds the loop to 121 samples inside the minute, and the guard keeps it inside the
+    // buffer whatever the pause does.
+    let mut readings = Vec::with_capacity(256);
+    readings.push(handles(&last));
     let mut least = live();
     let mut held = 0;
-    // Every reading, so a count that never settles is reported as one still moving.
-    let mut readings = vec![handles(&last)];
-    while held < 10 && started.elapsed() < Duration::from_secs(60) {
+    while held < 10 && started.elapsed() < Duration::from_secs(60) && readings.len() < 256 {
         pause(cx, 500).await;
         let now = flashrail_core::resources::process();
         readings.push(handles(&now));
@@ -2101,7 +2108,8 @@ fn icon_census(cx: &mut AsyncApp) -> (usize, usize, usize) {
 /// OS's and the GPU driver's, left out).
 ///
 /// **The warm-up is named.** Eighteen summons, then until a summon whose row icons were all
-/// answered (a failed icon is asked again at every summon until it is): the summon timings keep the
+/// answered and no read of the icon table in flight (a failed icon is asked again at every summon
+/// until it is): the summon timings keep the
 /// last twenty summons (48 bytes each, their buffer reaching its full 32 at the seventeenth),
 /// the threads the start left (the TLS stack's crypt32 worker, the GPU driver's own) end or
 /// settle, and a row icon whose extraction failed (it can, under load) is answered at a later
@@ -2171,7 +2179,15 @@ async fn twenty_summons_and_hides(test: &Case, cx: &mut AsyncApp) {
                     round < 48,
                     "a row icon still failed at the 48th summon"
                 );
-                unsettled || !failed
+                // An extraction that fails is answered with no icon now, never an error, so the
+                // flag alone never sees one: the icon table's reads must also all be done and
+                // the view must wait for no icon.
+                let (_, asking, retrying) = icon_census(cx);
+                unsettled
+                    || (!failed
+                        && asking == 0
+                        && retrying == 0
+                        && test.core.icon_reads.in_flight() == 0)
             }
             None => false,
             Some(at) => (round - at) % 6 == 0,
@@ -2201,8 +2217,21 @@ async fn twenty_summons_and_hides(test: &Case, cx: &mut AsyncApp) {
         readings.push(reading);
         if attributing {
             snapshots.push((round, crate::notes::snapshot()));
+            if let Some(one) = readings.last() {
+                println!(
+                    "reading after summon {round}: {} windows of this process: {:?}",
+                    one.windows.len(),
+                    one.windows
+                );
+            }
         }
-        kept += live().saturating_sub(before);
+        let after = live();
+        if attributing {
+            println!(
+                "accounting after summon {round}: least {bytes}, live before {before}, live after {after}, kept so far {kept}"
+            );
+        }
+        kept += after.saturating_sub(before);
         if baseline.is_none() {
             baseline = Some(round);
             if tracing {
