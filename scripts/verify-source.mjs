@@ -5661,9 +5661,10 @@ if (tracked.status !== 0) {
  * `ShowWindow`, `SetWindowPos`, `SetForegroundWindow` and a sent
  * `WM_DPICHANGED` all call back into GPUI's own window procedure, and GPUI
  * drops those callbacks while an update holds the app. The drain runs between
- * updates, so in the app these calls live in the drain and in the tray menu's
- * own window; the brain's placement, which makes them too, is called only by
- * the drain. A popup menu's modal loop is the tray menu's window's, never the
+ * updates, so in the app these calls live in the drain, in the compact
+ * launcher's fold (a task the drain starts, stepping between updates as the
+ * drain does) and in the tray menu's own window; the brain's placement, which
+ * makes them too, is called only by the drain. A popup menu's modal loop is the tray menu's window's, never the
  * drain's. Nothing in the app changes the window's background appearance or
  * the theme's mode behind `ui/theme.rs`, which would paint over the backdrop,
  * and nothing activates the launcher through GPUI, which would place and show
@@ -5676,7 +5677,11 @@ if (tracked.status !== 0) {
 {
   const NATIVE_SRC = `${NATIVE_CRATE}/src`;
   const RUN = pin(`${NATIVE_SRC}/lib.rs`);
-  const BETWEEN_UPDATES = [pin(`${NATIVE_SRC}/ui/drain.rs`), pin(`${NATIVE_SRC}/ui/tray_menu.rs`)];
+  const BETWEEN_UPDATES = [
+    pin(`${NATIVE_SRC}/ui/drain.rs`),
+    pin(`${NATIVE_SRC}/ui/fold.rs`),
+    pin(`${NATIVE_SRC}/ui/tray_menu.rs`),
+  ];
   const REENTRANT = /\b(ShowWindow|SetWindowPos|SetForegroundWindow|force_foreground|restore_foreground|TrackPopupMenu|WM_DPICHANGED)\b/g;
   const NEVER = /\b(set_background_appearance|sync_system_appearance|activate_window)\b|Theme::change\b|Theme::global_mut\b/g;
   const HOVER_STYLE = /\.(?:group_)?hover\s*\(|\bInteractiveElement::hover\b|\bhover_style\b/g;
@@ -5815,7 +5820,7 @@ if (tracked.status !== 0) {
  * went.
  */
 {
-  const PINS_EXPECTED = 45;
+  const PINS_EXPECTED = 46;
   const RETIRED = [
     "the renderer-exemption rule (`suspend` asks `may_suspend`): the renderer timer it guarded " +
       "left sleep.rs with the webview, and whatever draws the dictation panel keeps it painted",
