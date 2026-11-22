@@ -39,6 +39,12 @@ fn main() {
     }
     // Step 1.
     let ident = identity();
+    if let Err(why) = flashrail_supervisor::retired_variables(ident.install, &|k| {
+        std::env::var(k).ok()
+    }) {
+        eprintln!("flashrail: {why}");
+        flashrail_supervisor::self_exit(flashrail_supervisor::code::REFUSED)
+    }
     let th = Thresholds::resolve(ident.install, &|k| std::env::var(k).ok());
     match flags::before_the_claim(&args) {
         Some(flags::QUIT) => peer::quit(&ident, &th, &args),

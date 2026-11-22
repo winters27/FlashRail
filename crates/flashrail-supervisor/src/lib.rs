@@ -199,6 +199,27 @@ pub fn identity() -> Identity {
     })
 }
 
+/// Why a development copy must not start: the variable the app was named by before it was
+/// renamed is set and its replacement is not, so a scripted run would go on to use the person's
+/// own data folder and not its test instance, with nothing to say so. An installed copy never
+/// read it, so it is not asked.
+pub fn retired_variables(
+    install: Install,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<(), String> {
+    if install.installed() {
+        return Ok(());
+    }
+    if env("SILL_TEST_INSTANCE").is_some() && env("FLASHRAIL_TEST_INSTANCE").is_none() {
+        return Err(
+            "SILL_TEST_INSTANCE is no longer read: set FLASHRAIL_TEST_INSTANCE (a name, or \
+             name;folder) to start a test instance"
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
 /// The install folders, each normalised through its final path when it exists.
 #[derive(Clone, Debug, Default)]
 pub struct Candidates {
@@ -702,6 +723,27 @@ mod tests {
             identity_from(None, &candidates(), &folders(), &bare).data_dir,
             Path::new(r"C:\Temp\flashrail-test-x")
         );
+    }
+
+    /// The test instance's old name set alone is refused in a development copy, naming the new
+    /// one, and silently honoured nowhere: with the new name set too, or in an installed copy,
+    /// nothing is said.
+    #[test]
+    fn the_old_test_instance_variable_alone_refuses_a_development_start() {
+        let old = env_of(&[("SILL_TEST_INSTANCE", "case-1")]);
+        let both = env_of(&[
+            ("SILL_TEST_INSTANCE", "case-1"),
+            ("FLASHRAIL_TEST_INSTANCE", "case-1"),
+        ]);
+        let new = env_of(&[("FLASHRAIL_TEST_INSTANCE", "case-1")]);
+        let why = retired_variables(Install::Development, &old).expect_err("refused");
+        assert!(why.contains("FLASHRAIL_TEST_INSTANCE"), "{why}");
+        assert!(why.contains("SILL_TEST_INSTANCE"), "{why}");
+        assert_eq!(retired_variables(Install::DevInstall, &old), Ok(()));
+        assert_eq!(retired_variables(Install::Shipped, &old), Ok(()));
+        assert_eq!(retired_variables(Install::Development, &both), Ok(()));
+        assert_eq!(retired_variables(Install::Development, &new), Ok(()));
+        assert_eq!(retired_variables(Install::Development, &env_of(&[])), Ok(()));
     }
 
     #[test]

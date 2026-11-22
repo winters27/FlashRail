@@ -30,9 +30,26 @@ fn main() {
         PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"));
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("cargo sets OUT_DIR"));
     println!("cargo:rerun-if-changed=build.rs");
+    retired_variables();
     resources(&manifest_dir, &out_dir);
     fonts(&out_dir);
     delay_directml();
+}
+
+/// The two build variables the app was named by before it was renamed. Set, they would be read
+/// by nothing: a build meant to need its fonts would draw without them, and one meant to need
+/// the built index would run without it. So the build stops and names the variable to use.
+fn retired_variables() {
+    for (old, new) in [
+        ("SILL_FONT", "FLASHRAIL_FONT"),
+        ("SILL_BUILT_INDEX", "FLASHRAIL_BUILT_INDEX"),
+    ] {
+        println!("cargo:rerun-if-env-changed={old}");
+        assert!(
+            env::var_os(old).is_none(),
+            "{old} is no longer read: set {new} instead"
+        );
+    }
 }
 
 /// The app loads `DirectML.dll` only when something first calls into it, never at its start.
