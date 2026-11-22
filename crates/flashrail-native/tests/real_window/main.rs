@@ -221,6 +221,10 @@ const CASES: &[(&str, fn())] = &[
         crash::a_panic_in_a_case_leaves_a_backtrace_and_a_dump,
     ),
     (
+        "crash::a_panic_after_a_caught_one_leaves_a_dump_of_its_own",
+        crash::a_panic_after_a_caught_one_leaves_a_dump_of_its_own,
+    ),
+    (
         "hold::the_banner_is_kept_out_of_every_capture",
         hold::the_banner_is_kept_out_of_every_capture,
     ),
@@ -340,6 +344,7 @@ fn main() {
     let failed: Vec<&str> = [
         ("the cycle gate's judgement", gate::self_check as fn()),
         ("the allocation notes", notes::self_check),
+        ("the shot folder's guard", launcher::removed_check),
         ("the handle census", handles_hold),
         ("the handle trace's decoder", handles::tracing::decode_check),
         ("the kernel's handle trace", trace_in_a_process_of_its_own),

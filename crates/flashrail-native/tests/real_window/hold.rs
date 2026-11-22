@@ -593,6 +593,8 @@ fn drawn(width: i32, height: i32) -> crate::shot::Picture {
             },
             ..Default::default()
         };
+        // The bitmap is taken out of the context first: GetDIBits wants it selected into none.
+        SelectObject(memory, previous);
         GetDIBits(
             memory,
             bitmap,
@@ -602,7 +604,6 @@ fn drawn(width: i32, height: i32) -> crate::shot::Picture {
             &mut info,
             DIB_RGB_COLORS,
         );
-        SelectObject(memory, previous);
         let _ = DeleteObject(bitmap.into());
         let _ = DeleteDC(memory);
         ReleaseDC(None, screen);

@@ -106,6 +106,7 @@ pub const CHILDREN: &[(&str, u32)] = &[
     (crate::ime::PINYIN.case, 0),
     (crate::steps::CHILD, 0),
     (crate::crash::CHILD, 0xc000_0409),
+    (crate::crash::CHILD_AFTER_CAUGHT, 0xc000_0409),
     ("a_screen_narrower_than_the_launcher_holds_it_whole", 0),
 ];
 
@@ -122,6 +123,9 @@ pub fn run_child_for_pid(case: &str) -> u32 {
         .find(|(name, _)| *name == case)
         .expect("a child case");
     let exe = std::env::current_exe().expect("the test's own path");
+    // A shots child makes files it removes at its end; one that panics is aborted first.
+    let _shot_files = matches!(case, "shots" | "shots_light" | "shots_oilslick")
+        .then(shot_files_guard);
     // This process takes the foreground first, so it can hand it to the child by name: a case
     // that waits for the launcher to be in front then waits on its own window, never on
     // whatever program the person (or the build) last had in front.
@@ -164,16 +168,25 @@ pub fn run_child_for_pid(case: &str) -> u32 {
     // loop cannot unwind) with 0xc0000409 after printing its message and backtrace above this
     // line and writing its dump.
     let aborted = status.code() == Some(0xc000_0409_u32 as i32);
+    let dumps = crate::crash::dumps_left_by(case, child.id());
     let left = if aborted {
-        let (dump, _) = crate::crash::left_by(case, child.id());
-        if dump.exists() {
-            format!("; its dump is {}", dump.display())
-        } else {
+        if dumps.is_empty() {
             "; it wrote no dump".to_string()
+        } else {
+            let named: Vec<String> = dumps.iter().map(|dump| dump.display().to_string()).collect();
+            format!("; its dumps are {}", named.join(", "))
         }
     } else {
         String::new()
     };
+    // A child that exited as it should and still left a dump had a panic that was caught.
+    if !aborted && status.code() == Some(*code as i32) && !dumps.is_empty() {
+        let named: Vec<String> = dumps.iter().map(|dump| dump.display().to_string()).collect();
+        println!(
+            "{case} exited as expected, and left the dump of a panic it caught: {}",
+            named.join(", ")
+        );
+    }
     assert_eq!(
         status.code(),
         Some(*code as i32),
@@ -839,6 +852,37 @@ fn shot_files_removed() {
     let _ = std::fs::remove_dir_all(shot_dir());
 }
 
+/// Removes a folder when it is dropped, however the code holding it ends: a failed assertion
+/// unwinds through it, where a call at the end of the case never runs.
+pub struct Removed(pub PathBuf);
+
+impl Drop for Removed {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Held by the parent for a shots child, whose own panic aborts it before it can clean up: the
+/// folder `shot_files` made goes when the parent's run of the case ends, a failure included.
+pub fn shot_files_guard() -> Removed {
+    Removed(shot_dir())
+}
+
+/// The guard, checked on every run without a window: a panic through it leaves no folder.
+pub fn removed_check() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("removed-check");
+    std::fs::create_dir_all(dir.join("Reports")).expect("a folder to remove");
+    std::fs::write(dir.join("Quarterly report.pdf"), b"%PDF-1.4\n").expect("a file");
+    let unwound = std::panic::catch_unwind(|| {
+        let _guard = Removed(dir.clone());
+        panic!("a case that fails");
+    });
+    let left = dir.exists();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(unwound.is_err(), "the check's own panic did not unwind");
+    assert!(!left, "the guard left {} after a panic", dir.display());
+}
+
 /// The query the scripted brain finds previewed files for, and those files: a text and a
 /// picture.
 const PREVIEWED: &str = "plan";
@@ -1192,6 +1236,7 @@ pub fn child(case: &str) {
                 "shots_oilslick" => shots(&test, cx, "oilslick").await,
                 crate::steps::CHILD => crate::steps::steps_twice(&test, cx).await,
                 crate::crash::CHILD => crate::crash::a_frame_that_panics_on_purpose(),
+                crate::crash::CHILD_AFTER_CAUGHT => crate::crash::a_caught_panic_then_an_abort(),
                 ime if crate::ime::probe(ime).is_some() => {
                     let probe = crate::ime::probe(ime).expect("the probe");
                     crate::ime::commit_enter(probe, &test, cx).await
