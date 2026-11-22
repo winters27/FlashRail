@@ -401,6 +401,17 @@ const TRANSACTION_TIMEOUT_MS: u32 = 500;
 /// the rest of the summon.
 const TABS_WAIT: std::time::Duration = std::time::Duration::from_millis(2000);
 
+/// How many levels below the strip's the address field is still looked for, and how many
+/// elements at most down there: Edge has the field at the strip's own level (read 2026-11-21),
+/// so a window with no field at all (a web app's window, a popup, DevTools) costs about what
+/// its strip walk costs.
+const FIELD_BELOW_STRIP: usize = 2;
+const FIELD_BUDGET: usize = 200;
+
+/// The longest a switch to a tab waits for its browser: the connection, the strip walk and the
+/// selection, each under the client's timeouts.
+const SWITCH_WAIT: std::time::Duration = std::time::Duration::from_millis(2500);
+
 /// The open tabs of the browser windows, read once per summon and kept for it.
 ///
 /// Each window is read on a thread of its own that a quit does not wait for, one read in
@@ -411,12 +422,17 @@ const TABS_WAIT: std::time::Duration = std::time::Duration::from_millis(2000);
 /// everything, so nothing is held at rest.
 pub struct OpenTabs {
     reads: crate::reads::Reads<Arc<Vec<Tab>>>,
+    switches: crate::reads::Reads<Result<(), String>>,
     held: Arc<std::sync::Mutex<Held>>,
     reader: Reader,
+    switcher: Switcher,
 }
 
 /// What reads one window's tabs.
 pub type Reader = Arc<dyn Fn(&Open) -> Vec<Tab> + Send + Sync>;
+
+/// What brings one tab to the front.
+pub type Switcher = Arc<dyn Fn(&Where) -> Result<(), String> + Send + Sync>;
 
 /// What this summon has read, by window, and which summon it is.
 #[derive(Default)]
@@ -426,17 +442,40 @@ struct Held {
 }
 
 impl OpenTabs {
-    /// Reads with [`read_window`], every wait ending once `quitting` is raised.
+    /// Reads with [`read_window`] and switches with [`activate`], every wait ending once
+    /// `quitting` is raised.
     pub fn new(quitting: crate::threads::Stop) -> Self {
-        Self::reading_with(quitting, Arc::new(read_window))
+        Self::reading_with(quitting, Arc::new(read_window), Arc::new(activate))
     }
 
-    /// Reads with `reader`, for a case that stands in for a browser.
-    pub fn reading_with(quitting: crate::threads::Stop, reader: Reader) -> Self {
+    /// Reads with `reader` and switches with `switcher`, for a case that stands in for a
+    /// browser.
+    pub fn reading_with(
+        quitting: crate::threads::Stop,
+        reader: Reader,
+        switcher: Switcher,
+    ) -> Self {
         Self {
-            reads: crate::reads::Reads::new(quitting),
+            reads: crate::reads::Reads::new(quitting.clone()),
+            switches: crate::reads::Reads::new(quitting),
             held: Arc::default(),
             reader,
+            switcher,
+        }
+    }
+
+    /// Brings the tab `want` describes to the front, on a thread of its own a quit does not
+    /// wait for (one in flight per tab however often it is asked), so a browser that has
+    /// stopped answering holds no runtime worker: past [`SWITCH_WAIT`] it is said to be not
+    /// answering.
+    pub async fn switch(&self, want: &Where) -> Result<(), String> {
+        let (switcher, one) = (Arc::clone(&self.switcher), want.clone());
+        let key = want.to_entrypoint();
+        let switching = self.switches.of(&key, move || switcher(&one));
+        match tokio::time::timeout(SWITCH_WAIT, switching).await {
+            Ok(Some(done)) => done,
+            Ok(None) => Err("Flashrail is stopping".to_string()),
+            Err(_) => Err("that browser is not answering".to_string()),
         }
     }
 
@@ -513,16 +552,16 @@ pub use windows_impl::{activate, read, read_window};
 /// exists to stop. The rules in the note at the top of this file are the rules
 /// over there too, and sharing the code is what keeps that true.
 #[cfg(windows)]
-pub(crate) use windows_impl::{control_type, name_of, runtime_id, with_com};
+pub(crate) use windows_impl::{client, control_type, name_of, runtime_id, with_com};
 
 #[cfg(all(windows, test))]
-pub(crate) use windows_impl::{client, cost, dump};
+pub(crate) use windows_impl::{cost, dump};
 
 #[cfg(windows)]
 mod windows_impl {
     use super::{
-        Tab, Where, CONNECTION_TIMEOUT_MS, ELEMENT_BUDGET, TABS_PER_WINDOW, TAB_STRIP_DEPTH,
-        TRANSACTION_TIMEOUT_MS,
+        Tab, Where, CONNECTION_TIMEOUT_MS, ELEMENT_BUDGET, FIELD_BELOW_STRIP, FIELD_BUDGET,
+        TABS_PER_WINDOW, TAB_STRIP_DEPTH, TRANSACTION_TIMEOUT_MS,
     };
     use crate::browsers::Family;
 
@@ -534,13 +573,16 @@ mod windows_impl {
     use windows::Win32::System::Ole::{
         SafeArrayDestroy, SafeArrayGetElement, SafeArrayGetLBound, SafeArrayGetUBound,
     };
+    use windows::Win32::System::Variant::{VariantClear, VT_BOOL, VT_BSTR};
+    #[cfg(test)]
+    use windows::Win32::UI::Accessibility::CUIAutomation;
     use windows::Win32::UI::Accessibility::{
-        CUIAutomation, CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationCacheRequest,
-        IUIAutomationElement, IUIAutomationSelectionItemPattern, IUIAutomationValuePattern,
-        TreeScope_Children, UIA_AutomationIdPropertyId, UIA_ClassNamePropertyId,
-        UIA_ControlTypePropertyId, UIA_DocumentControlTypeId, UIA_EditControlTypeId,
-        UIA_HasKeyboardFocusPropertyId, UIA_NamePropertyId, UIA_SelectionItemPatternId,
-        UIA_TabItemControlTypeId, UIA_ValuePatternId, UIA_E_TIMEOUT,
+        CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationCacheRequest,
+        IUIAutomationElement, IUIAutomationSelectionItemPattern, TreeScope_Children,
+        UIA_AutomationIdPropertyId, UIA_ClassNamePropertyId, UIA_ControlTypePropertyId,
+        UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_HasKeyboardFocusPropertyId,
+        UIA_NamePropertyId, UIA_SelectionItemIsSelectedPropertyId, UIA_SelectionItemPatternId,
+        UIA_TabItemControlTypeId, UIA_ValueValuePropertyId, UIA_E_TIMEOUT, UIA_PROPERTY_ID,
     };
 
     /// What every element in a walk is asked for, in one go.
@@ -561,11 +603,15 @@ mod windows_impl {
             let request = automation.CreateCacheRequest()?;
             request.AddProperty(UIA_ControlTypePropertyId)?;
             request.AddProperty(UIA_NamePropertyId)?;
-            // Which edit field is the address field, and whether it has the keyboard, at no
-            // crossing of their own.
+            // Which edit field is the address field, what it holds and whether it has the
+            // keyboard, and which tab is selected, at no crossing of their own: once the walk
+            // has ended, nothing in a read crosses into the browser again, so a browser that
+            // stops answering after its strip holds the read for one transaction at most.
             request.AddProperty(UIA_ClassNamePropertyId)?;
             request.AddProperty(UIA_AutomationIdPropertyId)?;
             request.AddProperty(UIA_HasKeyboardFocusPropertyId)?;
+            request.AddProperty(UIA_ValueValuePropertyId)?;
+            request.AddProperty(UIA_SelectionItemIsSelectedPropertyId)?;
             Ok(request)
         }
     }
@@ -682,12 +728,21 @@ mod windows_impl {
     /// Bounded three ways beyond that: a depth, an element budget, and a tab
     /// count. See the module note for why a read on a keystroke is the one
     /// place a tree walk has to be able to say "enough".
+    #[cfg(test)]
     fn tab_items(
         automation: &IUIAutomation,
         asking: &IUIAutomationCacheRequest,
         root: &IUIAutomationElement,
     ) -> Vec<IUIAutomationElement> {
-        walk(automation, asking, root, None).0
+        walk(automation, asking, root, None).tabs
+    }
+
+    /// What a walk of one window found.
+    struct Walked {
+        tabs: Vec<IUIAutomationElement>,
+        field: Option<IUIAutomationElement>,
+        /// A call ran out of the client's transaction: the browser is not answering.
+        timed_out: bool,
     }
 
     /// The tab items under a window as [`tab_items`] finds them, and, when `address` names the
@@ -695,32 +750,36 @@ mod windows_impl {
     ///
     /// The field is looked for at the levels the strip walk passes anyway (Edge has both at
     /// the eighth level), from the properties each element already came with, so finding it
-    /// costs no crossing; the walk goes on below the strip's level only while the field is
-    /// still unfound, never through a page and never past the budget. A call that times out
-    /// ends the walk: the browser is not answering, and every further call would wait as long.
+    /// costs no crossing; below the strip's level it is looked for [`FIELD_BELOW_STRIP`]
+    /// levels and [`FIELD_BUDGET`] elements at most, never through a page and never past the
+    /// budget. A call that times out ends the walk and says so: the browser is not answering,
+    /// and every further call would wait as long.
     fn walk(
         automation: &IUIAutomation,
         asking: &IUIAutomationCacheRequest,
         root: &IUIAutomationElement,
         address: Option<Family>,
-    ) -> (Vec<IUIAutomationElement>, Option<IUIAutomationElement>) {
-        let mut field = None;
+    ) -> Walked {
+        let mut walked = Walked {
+            tabs: Vec::new(),
+            field: None,
+            timed_out: false,
+        };
         // SAFETY: everything below comes from the automation object passed in
         // and releases on Drop.
         unsafe {
             let Ok(anything) = automation.CreateTrueCondition() else {
-                return (Vec::new(), None);
+                return walked;
             };
 
-            let mut found = Vec::new();
             let mut level = vec![root.clone()];
-            let mut seen = 0usize;
+            let (mut seen, mut below) = (0usize, 0usize);
+            // The level whose children were the strip's tabs, once they were found.
+            let mut strip_at: Option<usize> = None;
             let timed_out = windows::core::HRESULT(UIA_E_TIMEOUT as i32);
 
-            for _ in 0..TAB_STRIP_DEPTH {
+            for depth in 0..TAB_STRIP_DEPTH {
                 let mut next = Vec::new();
-                // Tabs come from one level only: a level below the strip is somebody else's.
-                let strip_found = !found.is_empty();
 
                 for parent in &level {
                     /*
@@ -738,7 +797,10 @@ mod windows_impl {
                     let children =
                         match parent.FindAllBuildCache(TreeScope_Children, &anything, asking) {
                             Ok(children) => children,
-                            Err(err) if err.code() == timed_out => return (found, field),
+                            Err(err) if err.code() == timed_out => {
+                                walked.timed_out = true;
+                                return walked;
+                            }
                             Err(_) => continue,
                         };
 
@@ -750,16 +812,21 @@ mod windows_impl {
                         };
 
                         seen += 1;
+                        if strip_at.is_some() {
+                            below += 1;
+                        }
 
-                        let kind = control_type(&one);
+                        let kind = cached_kind(&one);
 
                         if kind == UIA_TabItemControlTypeId.0 {
-                            if !strip_found && found.len() < TABS_PER_WINDOW {
-                                found.push(one);
+                            // Tabs come from one level only: a level below the strip is
+                            // somebody else's.
+                            if strip_at.is_none() && walked.tabs.len() < TABS_PER_WINDOW {
+                                walked.tabs.push(one);
                             }
                         } else if kind != UIA_DocumentControlTypeId.0 {
                             if kind == UIA_EditControlTypeId.0
-                                && field.is_none()
+                                && walked.field.is_none()
                                 && address.is_some_and(|family| {
                                     super::is_address_field(
                                         family,
@@ -768,7 +835,7 @@ mod windows_impl {
                                     )
                                 })
                             {
-                                field = Some(one.clone());
+                                walked.field = Some(one.clone());
                             }
                             // A document is a page. Everything else is
                             // furniture, and furniture is what a strip is
@@ -776,13 +843,18 @@ mod windows_impl {
                             next.push(one);
                         }
 
-                        if seen >= ELEMENT_BUDGET {
-                            return (found, field);
+                        if seen >= ELEMENT_BUDGET || below >= FIELD_BUDGET {
+                            return walked;
                         }
                     }
                 }
 
-                let done = !found.is_empty() && (address.is_none() || field.is_some());
+                if strip_at.is_none() && !walked.tabs.is_empty() {
+                    strip_at = Some(depth);
+                }
+                let done = strip_at.is_some_and(|at| {
+                    address.is_none() || walked.field.is_some() || depth >= at + FIELD_BELOW_STRIP
+                });
                 if done || next.is_empty() {
                     break;
                 }
@@ -790,7 +862,7 @@ mod windows_impl {
                 level = next;
             }
 
-            (found, field)
+            walked
         }
     }
 
@@ -798,38 +870,58 @@ mod windows_impl {
         text.map(|text| text.to_string()).unwrap_or_default()
     }
 
-    /// What a window's address field holds and whether it has the keyboard; `None` when the
-    /// value cannot be read.
-    fn field_of(element: &IUIAutomationElement) -> Option<super::Field> {
-        // SAFETY: the value pattern is queried from a live element and released by Drop.
+    /// An element's kind as its walk brought it, with no crossing of its own.
+    fn cached_kind(element: &IUIAutomationElement) -> i32 {
+        // SAFETY: reads one cached property from a live element.
+        unsafe { element.CachedControlType().map(|it| it.0).unwrap_or(0) }
+    }
+
+    /// An element's name as its walk brought it, with no crossing of its own.
+    fn cached_name(element: &IUIAutomationElement) -> String {
+        // SAFETY: reads one cached property from a live element.
+        cached_text(unsafe { element.CachedName() })
+    }
+
+    /// A text property the walk's request brought, read with no crossing of its own; `None`
+    /// when it did not come as text.
+    fn cached_string(element: &IUIAutomationElement, id: UIA_PROPERTY_ID) -> Option<String> {
+        // SAFETY: the variant comes from the element and is cleared before it goes; its text
+        // is read only when its type says it holds text.
         unsafe {
-            let value = element
-                .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
-                .ok()?
-                .CurrentValue()
-                .ok()?
-                .to_string();
-            let focused = element
-                .CachedHasKeyboardFocus()
-                .or_else(|_| element.CurrentHasKeyboardFocus())
-                .is_ok_and(|it| it.as_bool());
-            Some(super::Field { value, focused })
+            let mut value = element.GetCachedPropertyValue(id).ok()?;
+            let text = (value.Anonymous.Anonymous.vt == VT_BSTR)
+                .then(|| value.Anonymous.Anonymous.Anonymous.bstrVal.to_string());
+            let _ = VariantClear(&mut value);
+            text
         }
     }
 
-    /// Whether a tab is the one in front of its own window.
-    fn is_selected(element: &IUIAutomationElement) -> bool {
-        // SAFETY: the pattern is queried from a live element and released by
-        // Drop; a tab item that has no selection pattern returns an error
-        // rather than a null, which is what the `ok()` covers.
+    /// A yes-or-no property the walk's request brought, read with no crossing of its own;
+    /// no when it did not come.
+    fn cached_bool(element: &IUIAutomationElement, id: UIA_PROPERTY_ID) -> bool {
+        // SAFETY: as `cached_string`, the flag read only when the type says it holds one.
         unsafe {
-            element
-                .GetCurrentPattern(UIA_SelectionItemPatternId)
-                .ok()
-                .and_then(|pattern| pattern.cast::<IUIAutomationSelectionItemPattern>().ok())
-                .and_then(|selection| selection.CurrentIsSelected().ok())
-                .is_some_and(|it| it.as_bool())
+            let Ok(mut value) = element.GetCachedPropertyValue(id) else {
+                return false;
+            };
+            let on = value.Anonymous.Anonymous.vt == VT_BOOL
+                && value.Anonymous.Anonymous.Anonymous.boolVal.0 != 0;
+            let _ = VariantClear(&mut value);
+            on
         }
+    }
+
+    /// What a window's address field holds and whether it has the keyboard, as the walk
+    /// brought them; `None` when the value did not come.
+    fn field_of(element: &IUIAutomationElement) -> Option<super::Field> {
+        let value = cached_string(element, UIA_ValueValuePropertyId)?;
+        let focused = cached_bool(element, UIA_HasKeyboardFocusPropertyId);
+        Some(super::Field { value, focused })
+    }
+
+    /// Whether a tab is the one in front of its own window, as the walk brought it.
+    fn is_selected(element: &IUIAutomationElement) -> bool {
+        cached_bool(element, UIA_SelectionItemIsSelectedPropertyId)
     }
 
     /// The open tabs of the given browser windows, one [`read_window`] each, for the probes.
@@ -856,8 +948,10 @@ mod windows_impl {
     /// ([`super::front_address`]).
     ///
     /// The client is `CUIAutomation8`, whose connection and transaction timeouts are set
-    /// short ([`CONNECTION_TIMEOUT_MS`], [`TRANSACTION_TIMEOUT_MS`]), so a browser that has
-    /// stopped answering costs about a second, not UI Automation's own 20 s per call.
+    /// short ([`CONNECTION_TIMEOUT_MS`], [`TRANSACTION_TIMEOUT_MS`]), and every fact of a tab
+    /// comes with the walk's own requests, so a browser that has stopped answering costs the
+    /// connection's wait or one call's, not UI Automation's own 20 s per call. A walk that
+    /// timed out gives no tabs.
     pub fn read_window(open: &super::Open) -> Vec<Tab> {
         with_com(|| {
             // SAFETY: every interface below comes from the call above it and
@@ -874,9 +968,13 @@ mod windows_impl {
 
                 // A private window's field is never looked for, so its text is never read.
                 let wanted = (!open.private).then_some(open.family);
-                let (items, field) = walk(&automation, &asking, &root, wanted);
+                let walked = walk(&automation, &asking, &root, wanted);
+                if walked.timed_out {
+                    return Ok(out);
+                }
+                let items = walked.tabs;
                 let selected: Vec<bool> = items.iter().map(is_selected).collect();
-                let field = field.as_ref().and_then(field_of);
+                let field = walked.field.as_ref().and_then(field_of);
                 let front = super::front_address(
                     field.as_ref(),
                     selected.iter().filter(|it| **it).count(),
@@ -884,7 +982,7 @@ mod windows_impl {
                 );
 
                 for (index, (item, active)) in items.into_iter().zip(selected).enumerate() {
-                    let title = name_of(&item);
+                    let title = cached_name(&item);
 
                     if title.is_empty() {
                         continue;
@@ -914,20 +1012,27 @@ mod windows_impl {
     /// at. See [`super::pick`] for why, and for what happens when the tab that
     /// was listed is no longer there: this returns an error saying so, because
     /// activating the wrong tab is worse than activating none.
+    ///
+    /// With [`client`]'s short timeouts, as a read; [`super::OpenTabs::switch`] runs it on a
+    /// thread of its own.
     pub fn activate(want: &Where) -> Result<(), String> {
         with_com(|| {
             // SAFETY: as `read`.
             unsafe {
-                let automation: IUIAutomation = crate::com::create(&CUIAutomation, CLSCTX_ALL)?;
+                let automation: IUIAutomation = client()?.cast()?;
                 let asking = asking_for(&automation)?;
                 let root = automation.ElementFromHandle(HWND(want.window as *mut _))?;
-                let items = tab_items(&automation, &asking, &root);
+                let walked = walk(&automation, &asking, &root, None);
+                if walked.timed_out {
+                    return Ok(Err("that browser is not answering".to_string()));
+                }
+                let items = walked.tabs;
 
                 let strip: Vec<super::Found> = items
                     .iter()
                     .map(|item| super::Found {
                         key: runtime_id(item).unwrap_or_default(),
-                        title: name_of(item),
+                        title: cached_name(item),
                     })
                     .collect();
 
@@ -1552,7 +1657,11 @@ mod tests {
             })
         };
         let threads = crate::threads::Threads::new().expect("the threads");
-        let tabs = Arc::new(OpenTabs::reading_with(threads.quitting(), standing_in));
+        let tabs = Arc::new(OpenTabs::reading_with(
+            threads.quitting(),
+            standing_in,
+            Arc::new(|_: &Where| Ok(())),
+        ));
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()
@@ -1619,6 +1728,58 @@ mod tests {
         let_stuck_go.store(true, Ordering::SeqCst);
     }
 
+    /// A switch to a tab of a browser that has stopped answering says so within its wait,
+    /// holding no runtime worker, and a second switch to the same tab starts nothing more.
+    #[test]
+    fn a_switch_to_a_browser_that_does_not_answer_says_so() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::time::{Duration, Instant};
+        let (started, go) = (
+            Arc::new(AtomicUsize::new(0)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let switcher: Switcher = {
+            let (started, go) = (Arc::clone(&started), Arc::clone(&go));
+            Arc::new(move |_: &Where| {
+                started.fetch_add(1, Ordering::SeqCst);
+                while !go.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Ok(())
+            })
+        };
+        let threads = crate::threads::Threads::new().expect("the threads");
+        let tabs = OpenTabs::reading_with(
+            threads.quitting(),
+            Arc::new(|_: &Open| Vec::new()),
+            switcher,
+        );
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        let want = tab(1, "Mail").located();
+        // Let go well after both switches gave up, so a switch made inline on the worker
+        // fails on its time rather than hanging the suite.
+        let letting_go = Arc::clone(&go);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(8));
+            letting_go.store(true, Ordering::SeqCst);
+        });
+        for _ in 0..2 {
+            let asked = Instant::now();
+            let said = runtime.block_on(tabs.switch(&want));
+            assert_eq!(said, Err("that browser is not answering".to_string()));
+            assert!(
+                asked.elapsed() < SWITCH_WAIT + Duration::from_millis(500),
+                "the switch waited {:?}",
+                asked.elapsed()
+            );
+        }
+        assert_eq!(started.load(Ordering::SeqCst), 1, "a second switch started");
+    }
+
     /// A window of the case's own: a tab control, a decoy edit field before the address
     /// field, and the address field under Chromium's class name.
     #[cfg(windows)]
@@ -1631,10 +1792,11 @@ mod tests {
             GetModuleHandleW, GetProcAddress, LoadLibraryW,
         };
         use windows::Win32::UI::WindowsAndMessaging::{
-            CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClassInfoW, GetMessageW,
-            GetWindowLongPtrW, PostMessageW, PostQuitMessage, RegisterClassW, SendMessageW,
-            SetWindowLongPtrW, GWLP_USERDATA, MSG, WINDOW_EX_STYLE, WM_CLOSE, WM_DESTROY,
-            WNDCLASSW, WS_CHILD, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
+            CallWindowProcW, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClassInfoW,
+            GetMessageW, GetParent, GetWindowLongPtrW, PostMessageW, PostQuitMessage,
+            RegisterClassW, SendMessageW, SetWindowLongPtrW, GWLP_USERDATA, GWLP_WNDPROC, MSG,
+            WINDOW_EX_STYLE, WM_CLOSE, WM_DESTROY, WNDCLASSW, WNDPROC, WS_CHILD, WS_EX_NOACTIVATE,
+            WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
         };
 
         const WM_GETOBJECT: u32 = 0x003D;
@@ -1653,11 +1815,16 @@ mod tests {
             param: isize,
         }
 
+        /// What the frame's user data says: the frame never answers UI Automation, or its first
+        /// tab control stops answering once the connection is made.
+        const FRAME_HUNG: isize = 1;
+        const TABS_HUNG: isize = 2;
+
         extern "system" fn frame(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
             // A browser whose interface thread is stuck: it never answers UI Automation. The
             // window's own user data says so, set by the case that wants it.
             // SAFETY: a read of this window's own user data.
-            let hung = unsafe { GetWindowLongPtrW(window, GWLP_USERDATA) } != 0;
+            let hung = unsafe { GetWindowLongPtrW(window, GWLP_USERDATA) } == FRAME_HUNG;
             if message == WM_GETOBJECT && hung {
                 std::thread::sleep(std::time::Duration::from_secs(4));
             }
@@ -1666,6 +1833,27 @@ mod tests {
                 unsafe { PostQuitMessage(0) };
                 return LRESULT(0);
             }
+            // SAFETY: the window procedure's own arguments, handed on.
+            unsafe { DefWindowProcW(window, message, w, l) }
+        }
+
+        /// The first tab control's procedure, in front of its own (kept in its user data): it
+        /// sleeps 2 s on every message UI Automation sends it while its frame says so.
+        extern "system" fn tabs(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+            // SAFETY: reads of this window's and its parent's user data; the stored value is
+            // the procedure this one replaced.
+            unsafe {
+                let parent = GetParent(window).unwrap_or_default();
+                let asked = message == WM_GETOBJECT || (0x1300..0x1400).contains(&message);
+                if asked && GetWindowLongPtrW(parent, GWLP_USERDATA) == TABS_HUNG {
+                    std::thread::sleep(std::time::Duration::from_secs(2));
+                }
+                let own: WNDPROC = std::mem::transmute(GetWindowLongPtrW(window, GWLP_USERDATA));
+                CallWindowProcW(own, window, message, w, l)
+            }
+        }
+
+        extern "system" fn pane(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
             // SAFETY: the window procedure's own arguments, handed on.
             unsafe { DefWindowProcW(window, message, w, l) }
         }
@@ -1699,13 +1887,34 @@ mod tests {
                         ..Default::default()
                     };
                     RegisterClassW(&frame_class);
+                    let pane_class = WNDCLASSW {
+                        lpfnWndProc: Some(pane),
+                        hInstance: module.into(),
+                        lpszClassName: w!("FlashrailTabsPane"),
+                        ..Default::default()
+                    };
+                    RegisterClassW(&pane_class);
                 }
             });
         }
 
-        /// Makes the window off screen, on a thread of its own that answers its messages, with
-        /// `strips` tab controls of three tabs each, the second selected; answers its handle.
-        fn shown(strips: usize) -> (isize, std::thread::JoinHandle<()>) {
+        /// How the case's window is laid out below its frame.
+        #[derive(Clone, Copy, PartialEq)]
+        enum Layout {
+            /// That many tab controls side by side, then a decoy edit field and the address
+            /// field beside them.
+            Strips(usize),
+            /// One tab control, and beside it a pane holding a second tab control (its tabs a
+            /// level below the first's) and a pane holding the address field (a level below).
+            Nested,
+            /// One tab control, and the address field three levels below its tabs.
+            Deep,
+        }
+
+        /// Makes the window off screen, on a thread of its own that answers its messages, laid
+        /// out as `layout` says, every tab control with three tabs, the second selected;
+        /// answers its handle.
+        fn shown(layout: Layout) -> (isize, std::thread::JoinHandle<()>) {
             classes();
             let (send, made) = std::sync::mpsc::channel();
             let thread = std::thread::spawn(move || {
@@ -1744,8 +1953,8 @@ mod tests {
                         None,
                     )
                     .expect("the frame");
-                    for strip in 0..strips {
-                        let tabs = child(w!("SysTabControl32"), w!(""), parent, 30 * strip as i32);
+                    let strip = |inside: HWND, y: i32| {
+                        let made = child(w!("SysTabControl32"), w!(""), inside, y);
                         for (at, name) in ["one", "two", "three"].iter().enumerate() {
                             let mut text: Vec<u16> = name.encode_utf16().chain([0]).collect();
                             let item = TabItem {
@@ -1758,21 +1967,44 @@ mod tests {
                                 param: 0,
                             };
                             SendMessageW(
-                                tabs,
+                                made,
                                 TCM_INSERTITEMW,
                                 Some(WPARAM(at)),
                                 Some(LPARAM(&item as *const TabItem as isize)),
                             );
                         }
-                        SendMessageW(tabs, TCM_SETCURSEL, Some(WPARAM(1)), None);
+                        SendMessageW(made, TCM_SETCURSEL, Some(WPARAM(1)), None);
+                        made
+                    };
+                    let field = |inside: HWND| {
+                        child(
+                            w!("OmniboxViewViews"),
+                            w!("https://example.test/page"),
+                            inside,
+                            130,
+                        );
+                    };
+                    let pane = |inside: HWND| child(w!("FlashrailTabsPane"), w!(""), inside, 60);
+                    let first = strip(parent, 0);
+                    // The first strip answers through `tabs` once its frame says it is hung.
+                    let own = SetWindowLongPtrW(first, GWLP_WNDPROC, tabs as usize as isize);
+                    SetWindowLongPtrW(first, GWLP_USERDATA, own);
+                    match layout {
+                        Layout::Strips(count) => {
+                            for more in 1..count {
+                                strip(parent, 30 * more as i32);
+                            }
+                            child(w!("EDIT"), w!("a decoy field"), parent, 100);
+                            field(parent);
+                        }
+                        Layout::Nested => {
+                            child(w!("EDIT"), w!("a decoy field"), parent, 100);
+                            let beside = pane(parent);
+                            strip(beside, 0);
+                            field(pane(beside));
+                        }
+                        Layout::Deep => field(pane(pane(pane(pane(parent))))),
                     }
-                    child(w!("EDIT"), w!("a decoy field"), parent, 100);
-                    child(
-                        w!("OmniboxViewViews"),
-                        w!("https://example.test/page"),
-                        parent,
-                        130,
-                    );
                     send.send(parent.0 as isize).expect("the case waits");
                     let mut message = MSG::default();
                     while GetMessageW(&mut message, None, 0, 0).as_bool() {
@@ -1806,33 +2038,10 @@ mod tests {
         /// nor any tab when two are selected.
         #[test]
         fn the_address_comes_from_the_field_its_class_names() {
-            let (window, thread) = shown(1);
-            // A read that found nothing ran out of its 500 ms transaction under a loaded
-            // machine (seen twice beside other builds): what this case judges is the choice,
-            // so it reads again, at most three times.
-            let mut tabs = read_window(&open(window, false));
-            for _ in 0..2 {
-                if !tabs.is_empty() {
-                    break;
-                }
-                tabs = read_window(&open(window, false));
-            }
-            let said: Vec<(String, bool, Option<String>)> = tabs
-                .iter()
-                .map(|tab| (tab.title.clone(), tab.active, tab.address.clone()))
-                .collect();
-            assert_eq!(
-                said,
-                [
-                    ("one".to_string(), false, None),
-                    (
-                        "two".to_string(),
-                        true,
-                        Some("https://example.test/page".to_string())
-                    ),
-                    ("three".to_string(), false, None),
-                ]
-            );
+            let _one = one_at_a_time();
+            let (window, thread) = shown(Layout::Strips(1));
+            let tabs = read_window(&open(window, false));
+            assert_eq!(said(&tabs), the_three_tabs(true));
             assert!(
                 read_window(&open(window, true))
                     .iter()
@@ -1841,7 +2050,7 @@ mod tests {
             );
             closed(window, thread);
 
-            let (window, thread) = shown(2);
+            let (window, thread) = shown(Layout::Strips(2));
             let tabs = read_window(&open(window, false));
             assert_eq!(tabs.iter().filter(|tab| tab.active).count(), 2);
             assert!(
@@ -1864,25 +2073,123 @@ mod tests {
             assert_eq!((connection, transaction), (1000, 500));
         }
 
+        /// Held by each case that reads a window of its own: a read of one of this process's
+        /// windows ran out of its 500 ms transaction while another case's window slept in UI
+        /// Automation (each passed alone), so these cases take turns. Flashrail never reads a
+        /// window of its own process.
+        static ONE_WINDOW_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+        fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+            ONE_WINDOW_AT_A_TIME
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+        }
+
+        fn said(tabs: &[crate::uia::Tab]) -> Vec<(String, bool, Option<String>)> {
+            tabs.iter()
+                .map(|tab| (tab.title.clone(), tab.active, tab.address.clone()))
+                .collect()
+        }
+
+        /// The case's three tabs, the second in front with the field's text when `addressed`.
+        fn the_three_tabs(addressed: bool) -> Vec<(String, bool, Option<String>)> {
+            vec![
+                ("one".to_string(), false, None),
+                (
+                    "two".to_string(),
+                    true,
+                    addressed.then(|| "https://example.test/page".to_string()),
+                ),
+                ("three".to_string(), false, None),
+            ]
+        }
+
+        /// A second strip whose tabs sit a level below the first's adds none of them, and the
+        /// field found a level below the strip still gives the front tab its address.
+        #[test]
+        fn tabs_below_the_strip_are_not_the_strips() {
+            let _one = one_at_a_time();
+            let (window, thread) = shown(Layout::Nested);
+            assert_eq!(
+                said(&read_window(&open(window, false))),
+                the_three_tabs(true)
+            );
+            closed(window, thread);
+        }
+
+        /// A field three levels below the strip is past the field's bound: the tabs are read
+        /// and none gets an address.
+        #[test]
+        fn a_field_far_below_the_strip_is_not_looked_for() {
+            let _one = one_at_a_time();
+            let (window, thread) = shown(Layout::Deep);
+            assert_eq!(
+                said(&read_window(&open(window, false))),
+                the_three_tabs(false)
+            );
+            closed(window, thread);
+        }
+
+        /// Sets what the frame's user data says about answering.
+        fn hang(window: isize, how: isize) {
+            // SAFETY: the user data of a window this case made, read by its procedures.
+            unsafe { SetWindowLongPtrW(HWND(window as *mut _), GWLP_USERDATA, how) };
+        }
+
+        /// The bound on a read of a window that does not answer: the client's 1 s connection
+        /// with room, under UI Automation's own 2 s.
+        const GIVEN_UP: std::time::Duration = std::time::Duration::from_millis(1600);
+
         /// A window that never answers UI Automation is given up, and its read returns no
         /// tabs rather than waiting on it.
         #[test]
         fn a_window_that_does_not_answer_is_given_up_quickly() {
-            let (window, thread) = shown(1);
-            let hang = |on: bool| {
-                // SAFETY: the user data of a window this case made, read by its procedure.
-                unsafe { SetWindowLongPtrW(HWND(window as *mut _), GWLP_USERDATA, on as isize) };
-            };
-            hang(true);
+            let _one = one_at_a_time();
+            let (window, thread) = shown(Layout::Strips(1));
+            hang(window, FRAME_HUNG);
             let asked = std::time::Instant::now();
             let tabs = read_window(&open(window, false));
             let took = asked.elapsed();
-            hang(false);
+            hang(window, 0);
             assert!(tabs.is_empty());
-            assert!(
-                took < std::time::Duration::from_secs(5),
-                "the read took {took:?}"
-            );
+            assert!(took < GIVEN_UP, "the read took {took:?}");
+            closed(window, thread);
+        }
+
+        /// A window that answers the connection and then stops answering for its strip is
+        /// given up within one call's wait, its read returning no tabs.
+        #[test]
+        fn a_window_that_stops_answering_after_the_connection_is_given_up_quickly() {
+            let _one = one_at_a_time();
+            let (window, thread) = shown(Layout::Strips(1));
+            hang(window, TABS_HUNG);
+            let asked = std::time::Instant::now();
+            let tabs = read_window(&open(window, false));
+            let took = asked.elapsed();
+            hang(window, 0);
+            assert!(tabs.is_empty(), "{tabs:?}");
+            assert!(took < GIVEN_UP, "the read took {took:?}");
+            closed(window, thread);
+        }
+
+        /// A switch to a tab of a window that does not answer fails within the client's
+        /// connection wait.
+        #[test]
+        fn a_switch_in_a_window_that_does_not_answer_fails_quickly() {
+            let _one = one_at_a_time();
+            let (window, thread) = shown(Layout::Strips(1));
+            hang(window, FRAME_HUNG);
+            let asked = std::time::Instant::now();
+            let switched = super::super::activate(&crate::uia::Where {
+                window,
+                index: 1,
+                title: "two".to_string(),
+                key: String::new(),
+            });
+            let took = asked.elapsed();
+            hang(window, 0);
+            assert!(switched.is_err());
+            assert!(took < GIVEN_UP, "the switch took {took:?}");
             closed(window, thread);
         }
     }

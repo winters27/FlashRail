@@ -3394,11 +3394,13 @@ impl Action for SwitchToTab {
     ///
     /// See `uia::pick`. The row carries a description of a tab, not a hold on
     /// one, and between the query and the Enter the strip can have changed.
-    async fn run(&self, _ctx: &ActionCtx, object: &Object) -> Result<Outcome, String> {
+    async fn run(&self, ctx: &ActionCtx, object: &Object) -> Result<Outcome, String> {
         let want = crate::uia::Where::parse(&object.target)
             .ok_or_else(|| format!("{} is not a tab", object.title))?;
 
-        crate::uia::activate(&want)?;
+        // Off the runtime's workers, bounded: a browser that has stopped answering holds no
+        // search and no quit.
+        ctx.core.open_tabs.switch(&want).await?;
         Ok(Outcome::done(format!("Switched to {}", object.title)))
     }
 }

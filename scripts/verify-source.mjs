@@ -1232,6 +1232,11 @@ else if (Number(css[1]) !== Number(rust[1])) {
     // so what it counts can live nowhere but beside it.
     "resources.rs": ["BLOCKS", "LIVE", "MADE", "PEAK"],
 
+    // A test's turn: the cases that read a window of the test process's own over UI
+    // Automation take turns, since one case's window sleeping in UI Automation ran another's
+    // read out of its transaction. No core holds it.
+    "uia.rs": ["ONE_WINDOW_AT_A_TIME"],
+
     /*
      * Known violations, inherited rather than introduced. Each is a
      * short-lived cache that belongs on a service: the audit lists them under
