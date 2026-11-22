@@ -87,8 +87,12 @@ pub trait Brain: Send + Sync + 'static {
     /// The root search's rows for `query`.
     fn search(&self, query: String) -> Answer<Result<Vec<Row>, String>>;
     /// The files, open tabs and remembered pages found outside the index for `query`, as rows
-    /// in that order.
-    fn elsewhere(&self, query: String) -> Answer<Result<Vec<Row>, String>>;
+    /// in that order, and whether a browser's tabs are still being read (`late_tabs` then
+    /// gives them).
+    fn elsewhere(&self, query: String) -> Answer<Result<FoundElsewhere, String>>;
+    /// The open tabs for `query` once the reads `elsewhere` left out have landed: every tab
+    /// rows for the view to put in place of the tab rows it shows.
+    fn late_tabs(&self, query: String) -> Answer<Vec<Row>>;
     /// The offers for what was typed: open it as an address, open it as a path, search the web
     /// for it, each only where it applies.
     fn offers(&self, typed: String) -> Answer<Vec<Row>>;
@@ -152,6 +156,14 @@ pub trait Brain: Send + Sync + 'static {
     /// a second launch that asked for nothing brings the launcher up. Returns
     /// once it has been handed on.
     fn forwarded(&self, from_a_second_launch: bool, argv: Vec<String>);
+}
+
+/// What the search outside the index answered.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FoundElsewhere {
+    pub rows: Vec<Row>,
+    /// A browser's tabs are still being read: `late_tabs` gives them once they land.
+    pub tabs_late: bool,
 }
 
 /// The size and look a set of appearance preferences gives the launcher.
@@ -336,7 +348,7 @@ impl Brain for CoreBrain {
         })
     }
 
-    fn elsewhere(&self, query: String) -> Answer<Result<Vec<Row>, String>> {
+    fn elsewhere(&self, query: String) -> Answer<Result<FoundElsewhere, String>> {
         let core = self.0;
         let work = core.run(flashrail_core::commands::search::search_elsewhere(
             core,
@@ -344,8 +356,25 @@ impl Brain for CoreBrain {
         ));
         Box::pin(async move {
             match work.await {
-                Ok(Some(found)) => found.map(|found| found.rows(&query)),
+                Ok(Some(found)) => found.map(|found| FoundElsewhere {
+                    rows: found.rows(&query),
+                    tabs_late: found.tabs_late,
+                }),
                 _ => Err(STOPPING.to_string()),
+            }
+        })
+    }
+
+    fn late_tabs(&self, query: String) -> Answer<Vec<Row>> {
+        let core = self.0;
+        let work = core.run(flashrail_core::commands::search::late_tabs(
+            core,
+            query.clone(),
+        ));
+        Box::pin(async move {
+            match work.await {
+                Ok(Some(Ok(found))) => found.rows(&query),
+                _ => Vec::new(),
             }
         })
     }
@@ -707,6 +736,7 @@ pub enum BrainCall {
     Shutdown,
     Search(String),
     Elsewhere(String),
+    LateTabs(String),
     Offers(String),
     FileSearchGap,
     UpdateProgress,
@@ -744,6 +774,7 @@ pub struct FakeBrain {
     rows: Mutex<Vec<Row>>,
     failing: Mutex<Option<String>>,
     found: Mutex<Result<Vec<Row>, String>>,
+    late: Mutex<Option<Vec<Row>>>,
     offered: Mutex<Vec<Row>>,
     gap: Mutex<Option<Row>>,
     update: Mutex<flashrail_core::update::Progress>,
@@ -775,6 +806,7 @@ impl Default for FakeBrain {
             rows: Mutex::new(Vec::new()),
             failing: Mutex::new(None),
             found: Mutex::new(Ok(Vec::new())),
+            late: Mutex::new(None),
             offered: Mutex::new(Vec::new()),
             gap: Mutex::new(None),
             update: Mutex::new(flashrail_core::update::Progress::Unknown),
@@ -843,6 +875,12 @@ impl FakeBrain {
         *self.found.lock().unwrap_or_else(|p| p.into_inner()) = found;
         *self.offered.lock().unwrap_or_else(|p| p.into_inner()) = offered;
         *self.gap.lock().unwrap_or_else(|p| p.into_inner()) = gap;
+    }
+
+    /// The tab rows `late_tabs` answers from now on, and every search outside the index then
+    /// says its tabs are late; `None` for neither.
+    pub fn set_late_tabs(&self, tabs: Option<Vec<Row>>) {
+        *self.late.lock().unwrap_or_else(|p| p.into_inner()) = tabs;
     }
 
     /// Where an update stands, as `update_progress` answers from now on.
@@ -1034,10 +1072,28 @@ impl Brain for FakeBrain {
         Box::pin(std::future::ready(Ok(rows)))
     }
 
-    fn elsewhere(&self, query: String) -> Answer<Result<Vec<Row>, String>> {
+    fn elsewhere(&self, query: String) -> Answer<Result<FoundElsewhere, String>> {
         self.record(BrainCall::Elsewhere(query));
         let found = self.found.lock().unwrap_or_else(|p| p.into_inner()).clone();
-        Box::pin(std::future::ready(found))
+        let tabs_late = self
+            .late
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_some();
+        Box::pin(std::future::ready(
+            found.map(|rows| FoundElsewhere { rows, tabs_late }),
+        ))
+    }
+
+    fn late_tabs(&self, query: String) -> Answer<Vec<Row>> {
+        self.record(BrainCall::LateTabs(query));
+        let late = self
+            .late
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+            .unwrap_or_default();
+        Box::pin(std::future::ready(late))
     }
 
     fn offers(&self, typed: String) -> Answer<Vec<Row>> {

@@ -1327,6 +1327,9 @@ pub struct Elsewhere {
     pub pages: Vec<browsers::Hit>,
     /// Tabs the running browsers have open right now.
     pub tabs: Vec<TabRow>,
+    /// A browser's tabs are still being read: they come as an answer of their own, from
+    /// [`late_tabs`].
+    pub tabs_late: bool,
 }
 
 /// One open tab, as a row.
@@ -1424,45 +1427,79 @@ impl From<crate::uia::Tab> for TabRow {
 /// something the launcher enumerates anyway, so a machine with no browser open
 /// spends one filter over a list it already has and never touches UI
 /// Automation at all.
+///
+/// Answers whether a window's read is still out: only the keystroke that starts a read waits
+/// for it, a moment at most, so nothing else this search finds waits on a browser.
 async fn matching_tabs(
     core: &'static crate::core::Core,
     query: &str,
     settings: crate::preferences::Browsers,
     searching: &crate::state::Searching,
     token: u64,
-) -> Result<Vec<TabRow>, String> {
-    if !settings.tabs {
-        return Ok(Vec::new());
-    }
-
-    let mut families = vec![crate::browsers::Family::Chromium];
-
-    // Firefox separately, because reading one switches that browser's
-    // accessibility engine on and it stays on. See `preferences::Browsers`.
-    if settings.tabs_firefox {
-        families.push(crate::browsers::Family::Firefox);
-    }
-
-    let open = crate::uia::browser_windows(&crate::windowing::list(), &families);
-
+) -> Result<(Vec<TabRow>, bool), String> {
+    let open = tab_windows(&settings);
     if open.is_empty() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), false));
     }
 
     // Checked here rather than earlier because the check above is the cheap
     // one and this is the expensive one: past this line the read crosses into
     // another program's process, once per window.
     if !searching.is_current(token) {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), false));
     }
 
     // Read once a summon, each window on a thread of its own (`uia::OpenTabs`); every later
     // keystroke ranks what was read.
-    let tabs = core.open_tabs.of(&open, &vouch(core, &settings)).await;
-    Ok(crate::uia::rank(tabs, query, settings.max_results as usize)
+    let asked = core.open_tabs.of(&open, &vouch(core, &settings)).await;
+    Ok((ranked_tabs(asked.tabs, query, &settings), asked.late))
+}
+
+/// The browser windows whose tabs the settings ask for: none when tabs are off. Firefox's
+/// separately, because reading one switches that browser's accessibility engine on and it
+/// stays on (`preferences::Browsers`).
+fn tab_windows(settings: &crate::preferences::Browsers) -> Vec<crate::uia::Open> {
+    if !settings.tabs {
+        return Vec::new();
+    }
+    let mut families = vec![crate::browsers::Family::Chromium];
+    if settings.tabs_firefox {
+        families.push(crate::browsers::Family::Firefox);
+    }
+    crate::uia::browser_windows(&crate::windowing::list(), &families)
+}
+
+fn ranked_tabs(
+    tabs: Vec<crate::uia::Tab>,
+    query: &str,
+    settings: &crate::preferences::Browsers,
+) -> Vec<TabRow> {
+    crate::uia::rank(tabs, query, settings.max_results as usize)
         .into_iter()
         .map(TabRow::from)
-        .collect())
+        .collect()
+}
+
+/// The tabs for `query` once the reads [`search_elsewhere`] left out have landed: every tab
+/// this summon then holds, ranked as its own were, for the window to put in place of the ones
+/// it showed. Waits on no worker; nothing when no browser window is asked for.
+pub async fn late_tabs(
+    core: &'static crate::core::Core,
+    query: String,
+) -> Result<Elsewhere, String> {
+    let settings = core.prefs.inner.lock().await.browsers.clone();
+    let open = tab_windows(&settings);
+    let tabs = if open.is_empty() {
+        Vec::new()
+    } else {
+        ranked_tabs(core.open_tabs.landed(&open).await, &query, &settings)
+    };
+    Ok(Elsewhere {
+        files: Vec::new(),
+        pages: Vec::new(),
+        tabs,
+        tabs_late: false,
+    })
 }
 
 /// What decides whether a tab's address is shown: the browser's regular history, read from
@@ -1578,10 +1615,12 @@ pub async fn search_elsewhere(
         },
     );
 
+    let (tabs, tabs_late) = tabs?;
     Ok(Elsewhere {
         files: files?,
         pages: pages?,
-        tabs: tabs?,
+        tabs,
+        tabs_late,
     })
 }
 
@@ -2430,6 +2469,7 @@ mod tests {
                 visits: 3,
                 icon: None,
             }],
+            tabs_late: false,
             tabs,
         };
         let said = |query: &str| -> Vec<(String, String)> {

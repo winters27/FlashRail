@@ -2452,7 +2452,12 @@ impl LauncherView {
                         return None;
                     }
                     match found {
-                        Ok(found) => view.show_below(found, cx),
+                        Ok(found) => {
+                            view.show_below(found.rows, cx);
+                            if found.tabs_late {
+                                view.take_late_tabs(id, query.clone(), cx);
+                            }
+                        }
                         Err(why) => {
                             view.status = footer::file_search_failed(&why);
                             cx.notify();
@@ -2467,6 +2472,33 @@ impl LauncherView {
                     if current(view) {
                         view.show_below(offers, cx);
                     }
+                });
+            })
+            .await
+        })
+        .detach();
+    }
+
+    /// The tabs of a browser read that search `id` left out, put where tabs go among the rows
+    /// on screen once they land, while it is still the latest; nothing else waits for them.
+    fn take_late_tabs(&mut self, id: u64, query: String, cx: &mut Context<Self>) {
+        let late = self.brain.late_tabs(query);
+        cx.spawn(async move |view, cx| {
+            polled("the tabs read late", async move {
+                let tabs = late.await;
+                let _ = view.update(cx, |view, cx| {
+                    if view.searched != id || tabs.is_empty() {
+                        return;
+                    }
+                    let rows = flashrail_core::launcher::elsewhere::with_late_tabs(
+                        view.rows.clone(),
+                        tabs,
+                    );
+                    view.show(
+                        flashrail_core::launcher::rows::one_per_id(rows),
+                        view.showing.clone(),
+                        cx,
+                    );
                 });
             })
             .await

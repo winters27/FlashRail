@@ -60,13 +60,41 @@ impl<T: Clone + Send + Sync + 'static> Reads<T> {
         self.open.lock().unwrap_or_else(|p| p.into_inner()).len()
     }
 
+    /// Whether a read for `key` is in flight now.
+    pub fn is_running(&self, key: &str) -> bool {
+        self.open
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .contains_key(key)
+    }
+
+    /// What the read in flight for `key` answers, starting none: `None` when none is in flight,
+    /// once the quit is raised, or if it panicked.
+    pub async fn running(&self, key: &str) -> Option<T> {
+        let answer = self
+            .open
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(key)
+            .cloned()?;
+        self.answered(answer).await
+    }
+
+    async fn answered(&self, mut answer: watch::Receiver<Option<T>>) -> Option<T> {
+        let mut quit = self.quit.clone();
+        tokio::select! {
+            got = answer.wait_for(Option::is_some) => got.ok().and_then(|found| found.clone()),
+            _ = quit.wait_for(|raised| *raised) => None,
+        }
+    }
+
     /// What `read` answers for the path `key` names, from the read already in flight for that
     /// key if there is one; `None` once the quit is raised, or if the read panicked.
     ///
     /// `key` is the path as given: two folders can differ only in case (WSL, a case-sensitive
     /// NTFS folder), so two spellings of one folder cost two reads.
     pub async fn of(&self, key: &str, read: impl FnOnce() -> T + Send + 'static) -> Option<T> {
-        let mut answer = {
+        let answer = {
             let mut open = self.open.lock().unwrap_or_else(|p| p.into_inner());
             match open.get(key) {
                 Some(answer) => answer.clone(),
@@ -95,11 +123,7 @@ impl<T: Clone + Send + Sync + 'static> Reads<T> {
                 }
             }
         };
-        let mut quit = self.quit.clone();
-        tokio::select! {
-            got = answer.wait_for(Option::is_some) => got.ok().and_then(|found| found.clone()),
-            _ = quit.wait_for(|raised| *raised) => None,
-        }
+        self.answered(answer).await
     }
 }
 

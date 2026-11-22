@@ -25,7 +25,7 @@ use flashrail_core::presenter::{
 };
 use flashrail_native::link::In;
 use flashrail_native::shell::NativeShell;
-use flashrail_native::ui::brain::{Answer, Brain, CoreBrain, KeyPrefs};
+use flashrail_native::ui::brain::{Answer, Brain, CoreBrain, FoundElsewhere, KeyPrefs};
 use flashrail_native::ui::launcher::current;
 use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
@@ -581,7 +581,7 @@ impl Brain for Counting {
     }
     // A case's rows are its own and the person's files and browser history stay unread; the
     // shots' scripted queries get files, tabs, pages and offers as the core makes them.
-    fn elsewhere(&self, query: String) -> Answer<Result<Vec<Row>, String>> {
+    fn elsewhere(&self, query: String) -> Answer<Result<FoundElsewhere, String>> {
         let rows = if self.scripted && query == ELSEWHERE {
             elsewhere_rows()
         } else if self.scripted && query == PREVIEWED {
@@ -589,7 +589,13 @@ impl Brain for Counting {
         } else {
             Vec::new()
         };
-        Box::pin(std::future::ready(Ok(rows)))
+        Box::pin(std::future::ready(Ok(FoundElsewhere {
+            rows,
+            tabs_late: false,
+        })))
+    }
+    fn late_tabs(&self, _query: String) -> Answer<Vec<Row>> {
+        Box::pin(std::future::ready(Vec::new()))
     }
     fn offers(&self, typed: String) -> Answer<Vec<Row>> {
         let rows = if self.scripted && OFFERED.contains(&typed.as_str()) {

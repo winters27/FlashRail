@@ -75,6 +75,36 @@ fn the_file_search_row_comes_with_the_commands_and_the_rest_after_120_ms(cx: &mu
     );
 }
 
+/// A browser whose tabs are still being read holds nothing up: the files, pages and offers come
+/// as they do, and the tabs are asked for after and drawn where tabs go, below the files and
+/// above the pages.
+#[gpui::test]
+fn tabs_read_late_come_after_and_go_where_tabs_go(cx: &mut TestAppContext) {
+    let found = vec![
+        row("file", "fire.txt", "C:\\fire.txt", "File"),
+        row("browser", "Fire safety", "Edge", "History"),
+    ];
+    let brain = brain(Ok(found));
+    brain.set_late_tabs(Some(vec![row("browser-tab", "Fire map", "Edge", "Edge")]));
+    let mut launcher = open_over(cx, brain);
+    launcher.typed("f");
+    later(&mut launcher, 120);
+    assert!(launcher
+        .calls()
+        .contains(&BrainCall::LateTabs("f".into())));
+    assert_eq!(
+        launcher.ids(),
+        [
+            "app:Firefox",
+            "file-setup:Reading your files",
+            "file:fire.txt",
+            "browser-tab:Fire map",
+            "browser:Fire safety",
+            "websearch:Search for f"
+        ]
+    );
+}
+
 #[gpui::test]
 fn a_blank_query_gets_only_its_commands(cx: &mut TestAppContext) {
     let mut launcher = open_over(cx, brain(Ok(Vec::new())));

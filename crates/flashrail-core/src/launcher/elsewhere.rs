@@ -242,6 +242,25 @@ pub fn tab_row(
     )
 }
 
+/// `rows` with the tabs a late read gave (`late`, every tab the summon now holds) in place of
+/// the tab rows they hold, where tabs go: after the files, before the remembered pages and the
+/// offers.
+pub fn with_late_tabs(rows: Vec<Row>, late: Vec<Row>) -> Vec<Row> {
+    let after_the_tabs = |row: &Row| {
+        row.id.starts_with("browser:")
+            || row.id.starts_with("websearch:")
+            || row.id == "url:typed"
+            || row.id == "file:typed"
+    };
+    let mut rows: Vec<Row> = rows
+        .into_iter()
+        .filter(|row| !row.id.starts_with("browser-tab:"))
+        .collect();
+    let at = rows.iter().position(after_the_tabs).unwrap_or(rows.len());
+    rows.splice(at..at, late);
+    rows
+}
+
 /// The offers for `typed`, in order: open it as an address, open it as a path, search the web
 /// for it with `engine`, the engine's name (when web search is on). `browser` is the default
 /// browser's program, whose mark the address and web rows wear.
@@ -319,6 +338,41 @@ mod tests {
         assert!(matched(vec![file("Quarterly report.pdf")], "  ")[0]
             .matched
             .is_empty());
+    }
+
+    /// Tabs read late take the place of the tab rows on screen, after the files and before the
+    /// remembered pages and the offers; with neither below, they go last.
+    #[test]
+    fn tabs_read_late_go_where_tabs_go() {
+        let file = file_row(&FileHit {
+            name: "a.txt".into(),
+            path: "C:\\a.txt".into(),
+            is_dir: false,
+            snippet: None,
+        });
+        let tab = |title: &str| tab_row(&format!("browser-tab:1:{title}"), title, "Edge", None, None, "1:0::x");
+        let page = page_row(&Hit {
+            title: "A page".into(),
+            url: "https://a.example/".into(),
+            browser: "Edge".into(),
+            bookmark: false,
+            visits: 1,
+            icon: None,
+        });
+        let web = offers("a", Some("Google"), None);
+        let ids = |rows: Vec<Row>| rows.into_iter().map(|row| row.id).collect::<Vec<_>>();
+        let mut on_screen = vec![file.clone(), tab("Old"), page.clone()];
+        on_screen.extend(web.clone());
+        let mut wanted = vec![file.id.clone(), tab("Mail").id, tab("Old").id, page.id.clone()];
+        wanted.extend(web.iter().map(|row| row.id.clone()));
+        assert_eq!(
+            ids(with_late_tabs(on_screen, vec![tab("Mail"), tab("Old")])),
+            wanted
+        );
+        assert_eq!(
+            ids(with_late_tabs(vec![file.clone()], vec![tab("Mail")])),
+            [file.id, tab("Mail").id]
+        );
     }
 
     #[test]

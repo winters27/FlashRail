@@ -415,10 +415,16 @@ const TABS_PER_WINDOW: usize = 300;
 const CONNECTION_TIMEOUT_MS: u32 = 1000;
 const TRANSACTION_TIMEOUT_MS: u32 = 500;
 
-/// The longest a search waits for one window's tabs: both timeouts and room for the calls
-/// between. A read that outlives it goes on, on its own thread, and what it finds is kept for
-/// the rest of the summon.
-const TABS_WAIT: std::time::Duration = std::time::Duration::from_millis(2000);
+/// The longest the keystroke that starts a window's read waits for it, so the tabs of a
+/// browser that answers come in the same answer as the files: a Chromium strip read in 35 to
+/// 43 ms here. A read that outlives it goes on, on its own thread; its tabs come later, as an
+/// answer of their own ([`OpenTabs::landed`]). A keystroke that finds a read in flight does not
+/// wait at all.
+const FIRST_WAIT: std::time::Duration = std::time::Duration::from_millis(150);
+
+/// The longest a late answer waits for the reads still in flight: the connection, a call per
+/// level walked, and the history's lookup, with room.
+const LATE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// How many levels below the strip's the address field is still looked for, and how many
 /// elements at most down there: Edge has the field at the strip's own level (read 2026-11-21),
@@ -434,11 +440,13 @@ const SWITCH_WAIT: std::time::Duration = std::time::Duration::from_millis(2500);
 /// The open tabs of the browser windows, read once per summon and kept for it.
 ///
 /// Each window is read on a thread of its own that a quit does not wait for, one read in
-/// flight per window however many keystrokes ask ([`crate::reads::Reads`], keyed by the
-/// window), so a browser that has stopped answering holds at most one thread, stalls no search
-/// past [`TABS_WAIT`] and no quit at all. What a read finds is kept until the summon ends: the
-/// next keystroke ranks the same tabs without crossing into the browser again. A hide forgets
-/// everything, so nothing is held at rest.
+/// flight per window and summon however many keystrokes ask ([`crate::reads::Reads`], keyed by
+/// both), so a browser that has stopped answering holds a thread per summon at most, for its
+/// bounded calls, and stalls no search and no quit: only the keystroke that starts a read waits
+/// for it, [`FIRST_WAIT`] at most. What a read finds is kept until the summon ends: the next
+/// keystroke ranks the same tabs without crossing into the browser again. A read begun in an
+/// earlier summon answers nobody in a later one. A hide forgets everything, so nothing is held
+/// at rest.
 pub struct OpenTabs {
     reads: crate::reads::Reads<Arc<Vec<Tab>>>,
     switches: crate::reads::Reads<Result<(), String>>,
@@ -519,30 +527,66 @@ impl OpenTabs {
             .len()
     }
 
-    /// The tabs of `windows`, in their order, each window from what this summon already read
-    /// or from one read of it; a window that does not answer within [`TABS_WAIT`] gives none.
-    /// The read keeps each address only where `vouch` finds it in that browser's history
-    /// ([`vouched`]).
-    pub async fn of(&self, windows: &[Open], vouch: &Vouch) -> Vec<Tab> {
+    /// The tabs of `windows` this summon holds, in their order; each other window's read is
+    /// started, and waited for [`FIRST_WAIT`] at most, by the ask that starts it, or found in
+    /// flight and not waited for. `late` when a read is still out: its tabs come with
+    /// [`OpenTabs::landed`]. The read keeps each address only where `vouch` finds it in that
+    /// browser's history ([`vouched`]).
+    pub async fn of(&self, windows: &[Open], vouch: &Vouch) -> Asked {
         let asks = windows.iter().map(|open| self.of_window(open, vouch));
-        futures_util::future::join_all(asks)
+        let answers = futures_util::future::join_all(asks).await;
+        Asked {
+            late: answers.iter().any(|(_, late)| *late),
+            tabs: answers
+                .iter()
+                .flat_map(|(tabs, _)| tabs.iter().cloned())
+                .collect(),
+        }
+    }
+
+    /// The tabs of `windows` once every read of this summon still in flight for them has
+    /// landed, [`LATE_WAIT`] at most: everything this summon holds for them then.
+    pub async fn landed(&self, windows: &[Open]) -> Vec<Tab> {
+        let waits = windows.iter().map(|open| async move {
+            let summon = match self.holding(open.window) {
+                Ok(tabs) => return tabs,
+                Err(summon) => summon,
+            };
+            let key = read_key(summon, open.window);
+            let running = self.reads.running(&key);
+            match tokio::time::timeout(LATE_WAIT, running).await {
+                Ok(Some(tabs)) => tabs,
+                _ => Arc::default(),
+            }
+        });
+        futures_util::future::join_all(waits)
             .await
             .iter()
             .flat_map(|tabs| tabs.iter().cloned())
             .collect()
     }
 
-    async fn of_window(&self, open: &Open, vouch: &Vouch) -> Arc<Vec<Tab>> {
-        let summon = {
-            let held = self.held.lock().unwrap_or_else(|p| p.into_inner());
-            if let Some(tabs) = held.tabs.get(&open.window) {
-                return Arc::clone(tabs);
-            }
-            held.summon
+    /// What this summon holds for `window`, or the summon it is when it holds nothing.
+    fn holding(&self, window: isize) -> Result<Arc<Vec<Tab>>, u64> {
+        let held = self.held.lock().unwrap_or_else(|p| p.into_inner());
+        match held.tabs.get(&window) {
+            Some(tabs) => Ok(Arc::clone(tabs)),
+            None => Err(held.summon),
+        }
+    }
+
+    /// A window's tabs, and whether its read is still out.
+    async fn of_window(&self, open: &Open, vouch: &Vouch) -> (Arc<Vec<Tab>>, bool) {
+        let summon = match self.holding(open.window) {
+            Ok(tabs) => return (tabs, false),
+            Err(summon) => summon,
         };
+        let key = read_key(summon, open.window);
+        if self.reads.is_running(&key) {
+            return (Arc::default(), true);
+        }
         let (reader, vouch, one) = (Arc::clone(&self.reader), Arc::clone(vouch), open.clone());
         let held = Arc::clone(&self.held);
-        let key = open.window.to_string();
         let read = self.reads.of(&key, move || {
             let tabs = Arc::new(vouched(reader(&one), &vouch));
             // Kept by the read itself, so a search that stopped waiting still finds it.
@@ -552,11 +596,26 @@ impl OpenTabs {
             }
             tabs
         });
-        match tokio::time::timeout(TABS_WAIT, read).await {
-            Ok(Some(tabs)) => tabs,
-            _ => Arc::default(),
+        match tokio::time::timeout(FIRST_WAIT, read).await {
+            Ok(Some(tabs)) => (tabs, false),
+            Ok(None) => (Arc::default(), false),
+            Err(_) => (Arc::default(), true),
         }
     }
+}
+
+/// What a search's ask for tabs found.
+#[derive(Debug, Default)]
+pub struct Asked {
+    pub tabs: Vec<Tab>,
+    /// A read of this summon is still out: its tabs come with [`OpenTabs::landed`].
+    pub late: bool,
+}
+
+/// A read's key in the table: the summon it belongs to and the window, so a read of an
+/// earlier summon is never joined by a later one.
+fn read_key(summon: u64, window: isize) -> String {
+    format!("{summon}:{window}")
 }
 
 #[cfg(windows)]
@@ -1662,9 +1721,10 @@ mod tests {
         ));
     }
 
-    /// Each window is read once a summon however many searches ask, a summon's end lets go of
-    /// what was read, a browser that does not answer holds a search no longer than the wait
-    /// and starts no second read, and a quit ends every wait at once.
+    /// Each window is read once a summon however many searches ask; only the search that
+    /// starts a read waits for it, a moment at most, and a later one not at all; the stuck
+    /// browser's tabs come in a late answer once it answers; a summon's end lets go of what was
+    /// read, and a quit ends every wait at once.
     #[test]
     fn tabs_are_read_once_a_summon_and_a_stuck_browser_holds_nothing_up() {
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -1710,46 +1770,65 @@ mod tests {
         };
         let both = [open(1), open(2)];
         let vouch: Vouch = Arc::new(|_: &str, _: &[String]| true);
+        // The stand-in's tab carries its window's number as its place.
+        let windows =
+            |asked: &Asked| -> Vec<usize> { asked.tabs.iter().map(|tab| tab.index).collect() };
 
+        // The keystroke that starts the reads waits for them a moment and no longer: the quick
+        // window's tab now, the stuck one's later.
         let asked = Instant::now();
         let first = runtime.block_on(tabs.of(&both, &vouch));
-        assert_eq!(
-            first.len(),
-            1,
-            "the quick window's tab, and none from the stuck one"
-        );
         assert!(
-            asked.elapsed() < TABS_WAIT + Duration::from_secs(1),
-            "a search waited {:?} on a browser that does not answer",
+            asked.elapsed() < FIRST_WAIT + Duration::from_millis(150),
+            "the first search waited {:?} on a browser that does not answer",
             asked.elapsed()
         );
+        assert_eq!((windows(&first), first.late), (vec![1], true));
+        // A keystroke that finds the read in flight does not wait for it at all.
+        let asked = Instant::now();
         let second = runtime.block_on(tabs.of(&both, &vouch));
-        assert_eq!(second.len(), 1);
+        assert!(
+            asked.elapsed() < Duration::from_millis(100),
+            "a later search waited {:?} on the read in flight",
+            asked.elapsed()
+        );
+        assert_eq!((windows(&second), second.late), (vec![1], true));
         assert_eq!(
-            quick_reads.load(Ordering::SeqCst),
-            1,
+            (
+                quick_reads.load(Ordering::SeqCst),
+                stuck_reads.load(Ordering::SeqCst)
+            ),
+            (1, 1),
             "a second search read again"
         );
+
+        // The late answer comes once the stuck browser answers, and is kept for the summon.
+        let landing = {
+            let tabs = Arc::clone(&tabs);
+            let both = both.clone();
+            runtime.spawn(async move { tabs.landed(&both).await })
+        };
+        std::thread::sleep(Duration::from_millis(50));
+        let_stuck_go.store(true, Ordering::SeqCst);
+        let landed = runtime.block_on(landing).expect("joined");
         assert_eq!(
-            stuck_reads.load(Ordering::SeqCst),
-            1,
-            "a second read of the stuck one"
+            landed.iter().map(|tab| tab.index).collect::<Vec<_>>(),
+            [1, 2]
         );
-        assert_eq!(tabs.in_flight(), 1);
+        let third = runtime.block_on(tabs.of(&both, &vouch));
+        assert_eq!((windows(&third), third.late), (vec![1, 2], false));
+        assert_eq!(stuck_reads.load(Ordering::SeqCst), 1);
 
         tabs.forget();
         assert_eq!(tabs.held(), 0, "a summon's end kept its tabs");
-        runtime.block_on(tabs.of(&both[..1], &vouch));
-        assert_eq!(
-            quick_reads.load(Ordering::SeqCst),
-            2,
-            "the next summon did not read again"
-        );
 
+        // A quit ends a late answer's wait at once.
+        let_stuck_go.store(false, Ordering::SeqCst);
+        let stuck = [open(2)];
+        assert!(runtime.block_on(tabs.of(&stuck, &vouch)).late);
         let waiting = {
-            let (tabs, vouch) = (Arc::clone(&tabs), Arc::clone(&vouch));
-            let stuck = [open(2)];
-            runtime.spawn(async move { tabs.of(&stuck, &vouch).await })
+            let tabs = Arc::clone(&tabs);
+            runtime.spawn(async move { tabs.landed(&stuck).await })
         };
         std::thread::sleep(Duration::from_millis(50));
         let raised = Instant::now();
@@ -1761,6 +1840,75 @@ mod tests {
             raised.elapsed()
         );
         let_stuck_go.store(true, Ordering::SeqCst);
+    }
+
+    /// A read begun in one summon answers nobody in the next: the next summon's ask reads the
+    /// window again, its late answer is that second read's, and the summon then holds it.
+    #[test]
+    fn a_read_begun_in_an_earlier_summon_answers_nobody_in_a_later_one() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let (reads, go) = (
+            Arc::new(AtomicUsize::new(0)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let reader: Reader = {
+            let (reads, go) = (Arc::clone(&reads), Arc::clone(&go));
+            Arc::new(move |open: &Open| {
+                let read = reads.fetch_add(1, Ordering::SeqCst) + 1;
+                while !go.load(Ordering::SeqCst) {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                let mut one = tab(0, &format!("read {read}"));
+                one.window = open.window;
+                vec![one]
+            })
+        };
+        let threads = crate::threads::Threads::new().expect("the threads");
+        let tabs = Arc::new(OpenTabs::reading_with(
+            threads.quitting(),
+            reader,
+            Arc::new(|_: &Where| Ok(())),
+        ));
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        let window = [Open {
+            window: 7,
+            browser: "Zen".to_string(),
+            family: Family::Firefox,
+            program: None,
+        }];
+        let vouch: Vouch = Arc::new(|_: &str, _: &[String]| true);
+
+        assert!(runtime.block_on(tabs.of(&window, &vouch)).late);
+        tabs.forget();
+        assert!(runtime.block_on(tabs.of(&window, &vouch)).late);
+        assert_eq!(
+            reads.load(Ordering::SeqCst),
+            2,
+            "the later summon joined the earlier read"
+        );
+        let landing = {
+            let tabs = Arc::clone(&tabs);
+            let window = window.clone();
+            runtime.spawn(async move { tabs.landed(&window).await })
+        };
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        go.store(true, Ordering::SeqCst);
+        let titles =
+            |tabs: Vec<Tab>| -> Vec<String> { tabs.into_iter().map(|tab| tab.title).collect() };
+        assert_eq!(
+            titles(runtime.block_on(landing).expect("joined")),
+            ["read 2"]
+        );
+        let again = runtime.block_on(tabs.of(&window, &vouch));
+        assert_eq!(
+            (titles(again.tabs), again.late),
+            (vec!["read 2".to_string()], false)
+        );
+        assert_eq!(reads.load(Ordering::SeqCst), 2, "the summon read again");
     }
 
     /// A switch to a tab of a browser that has stopped answering says so within its wait,
