@@ -1469,12 +1469,37 @@ pub fn path(data_dir: &Path) -> PathBuf {
 /// unsealed on the way in, and both happen to the `Value` rather than to the
 /// struct so that a key never exists in plain text on disk.
 pub(crate) const SCHEMA: crate::json_store::Schema = crate::json_store::Schema {
-    version: 1,
+    version: 2,
     shape: crate::json_store::Shape::Beside,
     layout: crate::json_store::Layout::Readable,
     unreadable: crate::json_store::Unreadable::KeepAside,
     what: "preferences",
 };
+
+/// The changes a stored file takes on its way to the current schema, ordered by the version
+/// that carries each. A later one joins the end, and `SCHEMA.version` becomes its `to`.
+pub(crate) const MIGRATIONS: &[crate::json_store::Migration] = &[crate::json_store::Migration {
+    to: 2,
+    what: "visibleRows 10 (the old default) is now 9, so the launcher opens at 750 x 475",
+    apply: ten_rows_became_nine,
+}];
+
+/// Schema 2: the default launcher went from ten rows to nine, and the file is written whole,
+/// so every file written before holds the old default as if it were chosen. A stored 10 is
+/// moved to 9 once; any other count is the person's and stays.
+fn ten_rows_became_nine(payload: &mut serde_json::Value) -> bool {
+    let Some(rows) = payload
+        .get_mut("appearance")
+        .and_then(|appearance| appearance.get_mut("visibleRows"))
+    else {
+        return false;
+    };
+    if rows.as_u64() != Some(10) {
+        return false;
+    }
+    *rows = serde_json::Value::from(9);
+    true
+}
 
 impl Preferences {
     /// Reads preferences, falling back to defaults.
@@ -1485,7 +1510,7 @@ impl Preferences {
     /// the next settings change cannot write the defaults over every setting
     /// and every sealed key with no way back.
     pub fn load(path: &Path) -> Self {
-        crate::json_store::load_with(path, &SCHEMA, unseal_secrets)
+        crate::json_store::load_migrating(path, &SCHEMA, MIGRATIONS, unseal_secrets)
     }
 
     /// Writes preferences immediately.
@@ -1638,6 +1663,59 @@ mod tests {
             odd.appearance.visible_rows, 7,
             "the rest of the section is kept"
         );
+    }
+
+    /// A file written at schema 1 with the old default of ten rows opens at nine and is
+    /// written at the new schema; a count the person chose stays; a file already at the
+    /// new schema is not touched again, a ten in it being a choice.
+    #[test]
+    fn a_stored_ten_rows_becomes_nine_once() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let file = dir.path().join("preferences.json");
+        let write = |version: u32, rows: u32| {
+            std::fs::write(
+                &file,
+                format!(r#"{{"version":{version},"appearance":{{"visibleRows":{rows}}}}}"#),
+            )
+            .expect("writes");
+        };
+
+        write(1, 10);
+        let moved = Preferences::load(&file);
+        assert_eq!(moved.appearance.visible_rows, 9);
+        assert_eq!(moved.appearance.window_height(), 475.0);
+        moved.save(&file).expect("saves");
+        let text = std::fs::read_to_string(&file).expect("reads");
+        let saved: serde_json::Value = serde_json::from_str(&text).expect("parses");
+        assert_eq!(saved["version"], SCHEMA.version, "written at the new schema");
+        assert_eq!(saved["appearance"]["visibleRows"], 9);
+
+        write(1, 7);
+        assert_eq!(Preferences::load(&file).appearance.visible_rows, 7);
+
+        // No version at all is version zero: older than the change, so it moves too.
+        std::fs::write(&file, r#"{"appearance":{"visibleRows":10}}"#).expect("writes");
+        assert_eq!(Preferences::load(&file).appearance.visible_rows, 9);
+
+        write(2, 10);
+        assert_eq!(
+            Preferences::load(&file).appearance.visible_rows,
+            10,
+            "a file already migrated is not touched again"
+        );
+        // The migrated file, loaded a second time, stays where the first load left it.
+        let again = Preferences::load(&file);
+        again.save(&file).expect("saves");
+        assert_eq!(Preferences::load(&file).appearance.visible_rows, 10);
+    }
+
+    /// Migrations are an ordered list a later change joins at the end: ascending, none past
+    /// the schema, the last the schema's own version.
+    #[test]
+    fn the_migrations_are_ordered_and_end_at_the_schema() {
+        let versions: Vec<u32> = MIGRATIONS.iter().map(|m| m.to).collect();
+        assert!(versions.windows(2).all(|pair| pair[0] < pair[1]), "{versions:?}");
+        assert_eq!(versions.last().copied(), Some(SCHEMA.version));
     }
 
     /// Both clipboard bounds survive a write and a read.

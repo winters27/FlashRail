@@ -124,6 +124,33 @@ pub fn load_with<T: DeserializeOwned + Default>(
     schema: &Schema,
     unseal: impl FnOnce(&mut Value),
 ) -> T {
+    load_migrating(path, schema, &[], unseal)
+}
+
+/// One change to a stored document that serde cannot absorb: a default that moved, a value
+/// whose meaning changed. It runs once for a file written before `to`, and the version the
+/// next save writes keeps it from running again.
+#[derive(Clone, Copy)]
+pub struct Migration {
+    /// The schema version that carries this change: a file below it is migrated.
+    pub to: u32,
+    /// What the change does, in the words the log says it in.
+    pub what: &'static str,
+    /// Rewrites the payload; answers whether it changed anything.
+    pub apply: fn(&mut Value) -> bool,
+}
+
+/// Reads a store, migrating a document older than the schema first.
+///
+/// `migrations` is ordered by `to`, ascending; each one a file's version is below runs, in
+/// order, before the document is read. A change is logged. The file on disk is not rewritten
+/// here: the next save writes the migrated document at the schema's version.
+pub fn load_migrating<T: DeserializeOwned + Default>(
+    path: &Path,
+    schema: &Schema,
+    migrations: &[Migration],
+    unseal: impl FnOnce(&mut Value),
+) -> T {
     let Ok(text) = std::fs::read_to_string(path) else {
         return T::default();
     };
@@ -161,6 +188,17 @@ pub fn load_with<T: DeserializeOwned + Default>(
                 schema.version
             ),
         );
+    }
+
+    for migration in migrations.iter().filter(|m| m.to > version) {
+        if (migration.apply)(&mut payload) {
+            crate::say!(
+                "{} migrated from version {version} to {}: {}",
+                schema.what,
+                migration.to,
+                migration.what
+            );
+        }
     }
 
     unseal(&mut payload);
