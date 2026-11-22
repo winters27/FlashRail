@@ -310,6 +310,10 @@ fn main() {
             return;
         }
     }
+    if args.as_slice() == ["--trace-check"] {
+        handles::tracing::self_check();
+        return;
+    }
     // What a killed run left loaded, unloaded; `native-real` runs this before and after the
     // suite.
     if args.iter().any(|a| a == "--layouts-restore") {
@@ -337,6 +341,8 @@ fn main() {
         ("the cycle gate's judgement", gate::self_check as fn()),
         ("the allocation notes", notes::self_check),
         ("the handle census", handles_hold),
+        ("the handle trace's decoder", handles::tracing::decode_check),
+        ("the kernel's handle trace", trace_in_a_process_of_its_own),
     ]
     .into_iter()
     .filter(|(_, check)| std::panic::catch_unwind(check).is_err())
@@ -415,6 +421,21 @@ fn handles_hold() {
     let _ = thread.join();
     // SAFETY: the event made above.
     let _ = unsafe { windows::Win32::Foundation::CloseHandle(event) };
+}
+
+/// The kernel's handle trace, checked in a process of its own: once on, tracing makes a bad
+/// handle anywhere in the process fatal, so it never runs in this one.
+fn trace_in_a_process_of_its_own() {
+    let exe = std::env::current_exe().expect("this executable");
+    // The person's streams: what it read (frames, or the lack of them) and why it failed reach
+    // this run's output.
+    let mut spec = flashrail_core::helper::Spec::person(exe.as_os_str());
+    spec.arg("--trace-check");
+    let status = flashrail_core::helper::spawn_person(&spec)
+        .expect("the trace check starts")
+        .wait()
+        .expect("the trace check runs");
+    assert!(status.success(), "the kernel's handle trace check exited {status}");
 }
 
 /// The filter, checked on every run before any case: a filtered run that took every case would
