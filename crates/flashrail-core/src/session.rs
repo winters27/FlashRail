@@ -70,23 +70,41 @@ impl crate::bus::Event for SystemSettingChanged {
 }
 
 /// The system settings as last read, so a broadcast that changed none of them
-/// is not news.
+/// is not news; and the number of the message Windows broadcasts when Explorer starts again,
+/// registered by name once the window is watched.
 #[derive(Default)]
-pub struct Seen(Mutex<Option<SystemSettings>>);
+pub struct Seen {
+    settings: Mutex<Option<SystemSettings>>,
+    taskbar_created: std::sync::atomic::AtomicU32,
+}
 
 impl Seen {
     /// Records `now`, answering whether it differs from what was recorded
     /// before. The first reading is recorded and answers false: nothing was
     /// drawn with another value.
     pub fn changed(&self, now: SystemSettings) -> bool {
-        let mut seen = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        let mut seen = self.settings.lock().unwrap_or_else(|p| p.into_inner());
         let before = seen.replace(now);
         before.is_some_and(|before| before != now)
     }
 
     /// The last reading, if any was taken.
     pub fn current(&self) -> Option<SystemSettings> {
-        *self.0.lock().unwrap_or_else(|p| p.into_inner())
+        *self.settings.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Records the number `TaskbarCreated` was registered as.
+    #[cfg(windows)]
+    fn registered(&self, message: u32) {
+        self.taskbar_created
+            .store(message, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Whether `message` is Explorer starting again: never the null message, which a window that
+    /// registered nothing would otherwise match.
+    #[cfg(windows)]
+    fn is_taskbar_created(&self, message: u32) -> bool {
+        message != 0 && message == self.taskbar_created.load(std::sync::atomic::Ordering::Relaxed)
     }
 }
 
@@ -131,13 +149,21 @@ mod windows_impl {
     };
     use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetCaretBlinkTime, SystemParametersInfoW, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND,
-        SPI_GETCARETTIMEOUT, SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
-        WM_DISPLAYCHANGE, WM_DPICHANGED, WM_POWERBROADCAST, WM_SETTINGCHANGE,
-        WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK,
+        GetCaretBlinkTime, RegisterWindowMessageW, SystemParametersInfoW, PBT_APMRESUMEAUTOMATIC,
+        PBT_APMRESUMESUSPEND, SPI_GETCARETTIMEOUT, SPI_GETCLIENTAREAANIMATION,
+        SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_POWERBROADCAST,
+        WM_SETTINGCHANGE, WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK,
     };
 
     use super::{SystemSettingChanged, SystemSettings};
+
+    /// The message Windows broadcasts to every top-level window when Explorer starts again and
+    /// makes the notification area new: registered by name, once, as the window is watched.
+    fn register_taskbar_created(core: &Core) {
+        // SAFETY: a NUL-terminated name that outlives the call.
+        let message = unsafe { RegisterWindowMessageW(windows::core::w!("TaskbarCreated")) };
+        core.system_settings.registered(message);
+    }
 
     pub(super) fn read() -> SystemSettings {
         let mut animation = windows::core::BOOL(1);
@@ -205,6 +231,7 @@ mod windows_impl {
         }
         // What a later broadcast is compared with.
         core.system_settings.changed(read());
+        register_taskbar_created(core);
 
         /*
          * Unlocking, as well as waking.
@@ -227,7 +254,8 @@ mod windows_impl {
 
     /// Runs before the window's own procedure, for every message it gets.
     ///
-    /// **Three messages are looked at and everything else is handed straight on.**
+    /// **A few messages are looked at (the settings, the display and scale, power and session
+    /// changes, and Explorer starting again) and everything else is handed straight on.**
     /// This sits in front of the launcher's whole message stream, including
     /// every paint and every keystroke, so anything it did per message it would
     /// do thousands of times a second.
@@ -241,6 +269,15 @@ mod windows_impl {
     ) -> LRESULT {
         // SAFETY: the arguments are the ones Windows handed in, unchanged.
         let next = || unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
+
+        // Explorer started again: the tray's icon is added again at the size it had, and the
+        // mark is asked for again at the size the new notification area has.
+        // SAFETY: as below, the address of a `&'static Core`.
+        let core: &'static Core = unsafe { &*(data as *const Core) };
+        if core.system_settings.is_taskbar_created(message) {
+            core.platform.follow_taskbar();
+            return next();
+        }
 
         let woke = match message {
             WM_SETTINGCHANGE => {

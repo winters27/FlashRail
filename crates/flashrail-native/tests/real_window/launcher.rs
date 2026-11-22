@@ -251,15 +251,16 @@ fn scripted_row(id: &str, title: &str, source: &str, kind: &str, matched: &[usiz
     let mode = id.split(':').next().unwrap_or_default().to_string();
     // `kind` is where the row came from, as the brain's results carry it; the words drawn are
     // the core's own for that.
+    let group = flashrail_core::launcher::rows::group(None, &mode, kind);
     Row {
         id: id.to_string(),
         title: title.to_string(),
         matched: matched.to_vec(),
-        source: flashrail_core::launcher::rows::source(&mode, kind, source),
+        source: flashrail_core::launcher::rows::source(&mode, kind, source, &group),
         kind: flashrail_core::launcher::rows::kind(&mode, kind).to_string(),
         subtitle: source.to_string(),
         target: title.to_string(),
-        group: flashrail_core::launcher::rows::group(None, &mode, kind),
+        group,
         icon: flashrail_core::launcher::marks::icon_of(&mode, None, None, source, title, title),
         answer: mode == "answer",
         mode,
@@ -1544,6 +1545,15 @@ async fn summon_type_dismiss(test: &Case, cx: &mut AsyncApp) {
     toggle(test, cx).await;
     put_away(test, cx, "the launcher hides on a second press").await;
     assert_eq!(test.core.launcher.went_away_count(), 1);
+    // The tray's mark is asked to follow the taskbar's size as the launcher goes away.
+    let follows = || {
+        test.platform
+            .calls()
+            .iter()
+            .filter(|call| matches!(call, flashrail_core::platform::PlatformCall::FollowTaskbar))
+            .count()
+    };
+    assert_eq!(follows(), 1, "a hide did not ask the tray to follow the taskbar once");
     toggle(test, cx).await;
     summoned(test, cx, 1).await;
     assert_eq!(field(cx).0, "fire", "a summon cleared the query");
@@ -1554,6 +1564,7 @@ async fn summon_type_dismiss(test: &Case, cx: &mut AsyncApp) {
         2,
         "the brain's dismissal was not counted once"
     );
+    assert_eq!(follows(), 2, "the brain's dismissal did not ask the tray to follow the taskbar");
 }
 
 /// Two presses sent before the drain started show the launcher, then put it away, once each.
@@ -2045,9 +2056,12 @@ async fn at_rest(test: &Case, cx: &mut AsyncApp) -> (usize, flashrail_core::reso
     let mut last = flashrail_core::resources::process();
     let mut least = live();
     let mut held = 0;
+    // Every reading, so a count that never settles is reported as one still moving.
+    let mut readings = vec![handles(&last)];
     while held < 10 && started.elapsed() < Duration::from_secs(60) {
         pause(cx, 500).await;
         let now = flashrail_core::resources::process();
+        readings.push(handles(&now));
         if handles(&now) == handles(&last) {
             held += 1;
             least = least.min(live());
@@ -2057,6 +2071,11 @@ async fn at_rest(test: &Case, cx: &mut AsyncApp) -> (usize, flashrail_core::reso
             least = live();
         }
     }
+    assert!(
+        held >= 10,
+        "the process's handles (kernel, GDI, USER) did not hold still for five seconds within a \
+         minute; the readings, every half second: {readings:?}"
+    );
     (least, last)
 }
 

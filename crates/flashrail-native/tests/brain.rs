@@ -1,0 +1,83 @@
+//! `CoreBrain`'s asks that read somebody's paths, driven on a core built on the fakes: Tab's folder
+//! read, the preview's file read and a row's icon each reach the core's table of reads, so a share
+//! that has stopped answering leaves the runtime's workers free. The views cases run over a fake
+//! brain, which has no core to ask.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use flashrail_core::core::{Config, Core};
+use flashrail_core::paths::{Install, Paths};
+use flashrail_core::platform::{FakePlatform, ReadGate};
+use flashrail_core::presenter::FakeShell;
+use flashrail_core::startup::FakeStartup;
+use flashrail_native::ui::brain::{Brain, CoreBrain};
+
+fn core_on_the_fakes(name: &str) -> (&'static Core, Arc<FakePlatform>) {
+    let data = std::env::temp_dir().join(format!("flashrail-brain-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&data).expect("a data folder");
+    let paths = Paths::new(
+        data.clone(),
+        Install::Development,
+        &data,
+        &flashrail_core::paths::workspace_root(),
+    );
+    let platform = Arc::new(FakePlatform::new());
+    let core = Core::build(
+        Config {
+            paths,
+            startup: Arc::new(FakeStartup::new()),
+        },
+        Arc::new(FakeShell::new()),
+        platform.clone(),
+    )
+    .expect("a core on the fakes");
+    (core, platform)
+}
+
+/// Twelve asks (a Tab, a preview and an icon for each of four shares) through the brain's own
+/// methods, every read stuck: all twelve reads begin and the runtime's four workers stay free. A
+/// method that goes back to reading inline starts fewer reads through the table, or holds a
+/// worker, and the case ends red.
+#[test]
+fn the_brains_asks_that_read_paths_leave_the_runtimes_workers_free() {
+    let (core, platform) = core_on_the_fakes("reads");
+    let gate = ReadGate::shares();
+    platform.hold_reads(gate.clone());
+    let brain = CoreBrain(core);
+    let handle = core.threads.handle().clone();
+    let asks: Vec<_> = (0..4)
+        .map(|n| {
+            let tab = brain.complete_path(format!(r"\\nas{n}\share\Do"));
+            let look = brain.file_preview(format!(r"\\nas{n}\share\notes.txt"));
+            let icon = brain.icon(format!(r"\\nas{n}\share\app.exe"));
+            let handle = handle.clone();
+            std::thread::spawn(move || {
+                handle.block_on(async { (tab.await, look.await, icon.await) })
+            })
+        })
+        .collect();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while gate.begun().len() < 12 && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(gate.begun().len(), 12, "a read did not go through the core's tables");
+    // Waited for on this thread, not on the runtime, whose own timers a blocked worker stops.
+    let (done, answered) = std::sync::mpsc::channel();
+    handle.spawn(async move {
+        let _ = done.send(7);
+    });
+    assert_eq!(
+        answered.recv_timeout(Duration::from_secs(2)),
+        Ok(7),
+        "a task waited two seconds for a worker: a read holds one"
+    );
+    gate.release();
+    for ask in asks {
+        let (tab, look, icon) = ask.join().expect("an ask");
+        assert_eq!(tab, None, "a share that is not there completes nothing");
+        assert_eq!(look, Ok(None));
+        assert_eq!(icon, Ok(None));
+    }
+    core.shutdown();
+}

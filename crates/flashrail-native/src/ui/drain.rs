@@ -471,6 +471,12 @@ impl Effects<'_> {
     /// Hides the window, hands the keyboard back when `restore`, and takes
     /// the focus off the field, so its caret stops blinking while nobody sees it.
     fn hide_window(&mut self, restore: bool) {
+        // A scale change on a monitor other than the launcher's reaches no window of Flashrail's,
+        // so the tray's mark is asked to follow the taskbar's size as the launcher goes away; it
+        // compares first and changes nothing when the size and theme are the ones it wears.
+        if let Some(core) = self.presenter.core {
+            core.platform.follow_taskbar();
+        }
         let hwnd = self.presenter.hwnd;
         if hwnd == 0 {
             return;

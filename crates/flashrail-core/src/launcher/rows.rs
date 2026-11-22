@@ -46,21 +46,27 @@ pub struct Row {
 
 /// The row for `result`.
 pub fn row(result: &SearchResult) -> Row {
+    let group = group(
+        result.heading.as_deref(),
+        &result.mode,
+        &result.extension_title,
+    );
     Row {
         id: result.id.clone(),
         title: result.title.clone(),
         matched: result.matched.clone(),
-        source: source(&result.mode, &result.extension_title, &result.subtitle),
+        source: source(
+            &result.mode,
+            &result.extension_title,
+            &result.subtitle,
+            &group,
+        ),
         kind: kind(&result.mode, &result.extension_title).to_string(),
         mode: result.mode.clone(),
         subtitle: result.subtitle.clone(),
         target: result.entrypoint.clone(),
         toggle: result.toggle,
-        group: group(
-            result.heading.as_deref(),
-            &result.mode,
-            &result.extension_title,
-        ),
+        group,
         alias: result.alias.clone(),
         icon: icon_of(
             &result.mode,
@@ -284,12 +290,13 @@ pub fn enter(row: &Row) -> Enter {
 }
 
 /// The text after a row's title, where it came from: an extension's command names the
-/// extension, a setting where it lives (unless that is the heading it is filed under already), a
+/// extension, a setting where it lives (unless that is the heading it is filed under already:
+/// `group`, the one the row files under, which a recent setting under "Recents" is not), a
 /// control or a player whose it is, each with its own subtitle when that says something more;
 /// an emoji and an application say nothing; anything else says its subtitle.
-pub fn source(mode: &str, extension_title: &str, subtitle: &str) -> String {
+pub fn source(mode: &str, extension_title: &str, subtitle: &str, group: &str) -> String {
     match mode {
-        "setting" if heading_of(mode) == Some(extension_title) => subtitle.to_string(),
+        "setting" if group == extension_title => subtitle.to_string(),
         "view" | "no-view" | "setting" | "control" | "media" => joined(extension_title, subtitle),
         "emoji" | "app" => String::new(),
         _ => subtitle.to_string(),
@@ -533,26 +540,34 @@ mod tests {
     #[test]
     fn an_extension_command_names_its_extension_and_says_more_only_when_there_is_more() {
         assert_eq!(
-            source("view", "Notion", "Search pages"),
+            source("view", "Notion", "Search pages", "Extensions"),
             "Notion \u{b7} Search pages"
         );
-        assert_eq!(source("no-view", "Notion", "Notion"), "Notion");
-        assert_eq!(source("view", "Notion", ""), "Notion");
+        assert_eq!(source("no-view", "Notion", "Notion", "Extensions"), "Notion");
+        assert_eq!(source("view", "Notion", "", "Extensions"), "Notion");
     }
 
     #[test]
     fn an_application_and_an_emoji_say_nothing_after_their_title() {
         assert_eq!(
-            source("app", "Applications", "C:\\Program Files\\x.exe"),
+            source("app", "Applications", "C:\\Program Files\\x.exe", "Applications"),
             ""
         );
-        assert_eq!(source("emoji", "Emoji", "\u{1f525}"), "");
+        assert_eq!(source("emoji", "Emoji", "\u{1f525}", "Emoji"), "");
         // Where a setting lives moved here from the kind column, which says "Setting", unless
         // the heading it is filed under says it already.
-        assert_eq!(source("setting", "Windows Settings", "Display"), "Display");
         assert_eq!(
-            source("setting", "Control Panel", "Mouse"),
+            source("setting", "Windows Settings", "Display", "Windows Settings"),
+            "Display"
+        );
+        assert_eq!(
+            source("setting", "Control Panel", "Mouse", "Windows Settings"),
             "Control Panel \u{b7} Mouse"
+        );
+        // Filed under "Recents", nothing else says where it lives.
+        assert_eq!(
+            source("setting", "Windows Settings", "Display", "Recents"),
+            "Windows Settings \u{b7} Display"
         );
     }
 
@@ -688,9 +703,36 @@ mod tests {
         assert_eq!(kind("file", "Path"), "Path");
         assert_eq!(kind("browser-tab", "Firefox"), "Tab");
         assert_eq!(
-            source("setting", "Control Panel", "Mouse"),
+            source("setting", "Control Panel", "Mouse", "Windows Settings"),
             "Control Panel \u{b7} Mouse"
         );
+    }
+
+    /// A Windows setting opened recently is filed under "Recents", so nothing else on its row
+    /// says where it lives: its source does, as the one filed under its own heading does not.
+    #[test]
+    fn a_recent_setting_says_where_it_lives() {
+        let recent = crate::registry::SearchResult {
+            id: "setting:display".into(),
+            extension: "settings".into(),
+            extension_title: "Windows Settings".into(),
+            title: "Display".into(),
+            subtitle: "System".into(),
+            mode: "setting".into(),
+            entrypoint: "ms-settings:display".into(),
+            icon: None,
+            panel: None,
+            toggle: None,
+            matched: Vec::new(),
+            alias: None,
+            heading: Some("Recents".into()),
+            strong: false,
+        };
+        let shown = row(&recent);
+        assert_eq!((shown.group.as_str(), shown.source.as_str()), ("Recents", "Windows Settings \u{b7} System"));
+        let own = crate::registry::SearchResult { heading: None, ..recent };
+        let shown = row(&own);
+        assert_eq!((shown.group.as_str(), shown.source.as_str()), ("Windows Settings", "System"));
     }
 
     #[test]

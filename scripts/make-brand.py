@@ -12,10 +12,10 @@ What it writes, under `crates/flashrail-native/res/`:
 
 - `icons/icon.ico`, both exes' icon (resource 32512): the mark on a black rounded plate, flat
   silver up to 36 px (so the taskbar's 24, 30 and 36 wear one face), the metal gradient from
-  40 px up. Sizes 16, 20, 24, 28, 30, 32, 36, 40, 48, 60, 64, 72, 96, 256.
+  40 px up. Sizes 16, 20, 24, 28, 30, 32, 36, 40, 48, 60, 64, 72, 80, 96, 256.
 - `icons/tray-dark.ico` and `icons/tray-light.ico`: the tray's mark with no plate, flat white for
   a dark taskbar and flat near-black for a light one. Sizes 16, 20, 24, 28, 30, 32, 36, 40, 48,
-  64.
+  56, 64.
 - `brand/mark.path` and `brand/mark-32.path`: the launcher's flat mark as one path on a 256-unit
   box, the `icons.mark` shape, inked by the theme where it is drawn: the footer's at 20 px, the
   empty list's at 32.
@@ -75,10 +75,11 @@ PLATE = "#050506"
 PLATE_RIM = "#2a2b2f"
 
 # Every size Windows asks for from 100 to 400 %: the taskbar's 24, 30, 36, 48, 60, 72 and 96,
-# the notification area's 16, 20, 24, 28, 32, 36, 40, 48 and 64, and the shell's others. With
-# no exact match it scales the next size above down, which undoes the fitting.
-ICON_SIZES = [16, 20, 24, 28, 30, 32, 36, 40, 48, 60, 64, 72, 96, 256]
-TRAY_SIZES = [16, 20, 24, 28, 30, 32, 36, 40, 48, 64]
+# the Start menu's pins at 80 (250 %), the notification area's 16, 20, 24, 28, 32, 36, 40, 48,
+# 56 (350 %) and 64, and the shell's others. With no exact match it scales the next size above
+# down, which undoes the fitting.
+ICON_SIZES = [16, 20, 24, 28, 30, 32, 36, 40, 48, 60, 64, 72, 80, 96, 256]
+TRAY_SIZES = [16, 20, 24, 28, 30, 32, 36, 40, 48, 56, 64]
 FLAT_BELOW = 40
 SNAP_BELOW = 64
 

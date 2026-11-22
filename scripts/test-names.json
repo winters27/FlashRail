@@ -4469,6 +4469,7 @@
         "launcher::rows::tests::a_kind_is_a_word_or_the_name_of_what_it_comes_from",
         "launcher::rows::tests::a_launch_with_no_view_to_show_puts_the_launcher_away",
         "launcher::rows::tests::a_path_keeps_its_end_and_anything_else_its_start",
+        "launcher::rows::tests::a_recent_setting_says_where_it_lives",
         "launcher::rows::tests::a_repeated_id_keeps_its_first_row",
         "launcher::rows::tests::an_application_and_an_emoji_say_nothing_after_their_title",
         "launcher::rows::tests::an_empty_list_keeps_the_selection_and_a_shorter_one_clamps_it",
@@ -6181,6 +6182,7 @@
         "calls::selection::finish",
         "calls::selection::take",
         "calls::session::a_settings_broadcast_publishes_only_a_change",
+        "calls::session::taskbar_created_asks_the_tray_to_follow_the_taskbar",
         "calls::session::watch",
         "calls::shell::run",
         "calls::sleep::sleep_soon",
@@ -6604,6 +6606,12 @@
         "ui::theme_parity::the_tracking_is_v048s",
         "ui::tray_menu::tests::a_point_survives_the_message",
         "ui::tray_menu::tests::open_summons_and_quit_quits"
+      ]
+    },
+    "flashrail-native/test/brain": {
+      "ignored": [],
+      "run": [
+        "the_brains_asks_that_read_paths_leave_the_runtimes_workers_free"
       ]
     },
     "flashrail-native/test/fonts": {

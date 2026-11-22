@@ -51,6 +51,36 @@ fn watch() {
     assert!(!flashrail_core::session::watch(built.core, 0), "no window, nothing watched");
 }
 
+/// Explorer starting again broadcasts `TaskbarCreated`, the message registered by that name: the
+/// tray's mark is asked to follow the taskbar's size again, once, and no other message does.
+#[test]
+fn taskbar_created_asks_the_tray_to_follow_the_taskbar() {
+    use flashrail_core::platform::PlatformCall;
+    let follows = |built: &crate::support::Built| {
+        built
+            .platform
+            .calls()
+            .iter()
+            .filter(|call| matches!(call, PlatformCall::FollowTaskbar))
+            .count()
+    };
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let window = OwnWindow::open(200, 100);
+    assert!(flashrail_core::session::watch(built.core, window.hwnd));
+    window.send(WM_POWERBROADCAST, PBT_APMSUSPEND, 0);
+    assert_eq!(follows(&built), 0, "a message that is not the taskbar's asked the tray");
+    // SAFETY: a NUL-terminated name that outlives the call.
+    let message = unsafe {
+        windows::Win32::UI::WindowsAndMessaging::RegisterWindowMessageW(windows::core::w!(
+            "TaskbarCreated"
+        ))
+    };
+    assert!(message != 0);
+    window.send(message, 0, 0);
+    assert_eq!(follows(&built), 1, "Explorer starting again did not ask the tray to follow the taskbar");
+}
+
 const WM_SETTINGCHANGE: u32 = 0x001A;
 
 /// A settings broadcast publishes the system settings only when they read differently

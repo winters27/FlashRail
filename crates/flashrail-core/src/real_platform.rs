@@ -490,7 +490,7 @@ mod tests {
         let light = sides(include_bytes!("../../flashrail-native/res/icons/tray-light.ico"));
         assert_eq!(tray_request(false, 96), (TRAY_ON_DARK, Some((16, 16))));
         assert_eq!(tray_request(true, 144), (TRAY_ON_LIGHT, Some((24, 24))));
-        for dpi in [96, 120, 144, 168, 192, 216, 240, 288, 384] {
+        for dpi in [96, 120, 144, 168, 192, 216, 240, 288, 336, 384] {
             let (_, size) = tray_request(false, dpi);
             let (side, _) = size.expect("the notification area's size");
             assert!(

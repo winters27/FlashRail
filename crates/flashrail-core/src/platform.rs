@@ -89,9 +89,11 @@ pub trait Platform: Send + Sync {
     fn create_tray(&self, tooltip: &str) -> Result<(), PlatformError>;
     fn destroy_tray(&self);
     fn tray_exists(&self) -> bool;
-    /// The icon, if there is one, takes the mark for the taskbar's theme as it reads now: asked
-    /// on each system settings broadcast, on the UI thread. Nothing for a platform with no
-    /// taskbar.
+    /// The icon, if there is one, takes the mark for the taskbar's theme and size as they read
+    /// now: asked on each system settings broadcast, a display or scale change and Explorer
+    /// starting again, and as the launcher is put away (a scale change on a monitor other than
+    /// the launcher's reaches no window of Flashrail's), on the UI thread. Nothing for a platform
+    /// with no taskbar.
     fn follow_taskbar(&self) {}
     fn set_tray_tooltip(&self, tooltip: &str);
     fn read_run_entry(&self) -> Result<RunEntry, PlatformError>;
@@ -366,6 +368,8 @@ pub enum PlatformCall {
     CaptureWindow(isize, (i32, i32, i32, i32)),
     /// One window's controls were read.
     WindowControls(isize),
+    /// The tray's mark was asked to follow the taskbar's theme and size.
+    FollowTaskbar,
 }
 
 /// What [`FakePlatform`]'s screen covers, and the one colour it shows everywhere.
@@ -873,6 +877,10 @@ impl Platform for FakePlatform {
 
     fn memory_status(&self) -> Option<MemoryStatus> {
         *self.memory.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn follow_taskbar(&self) {
+        self.record(PlatformCall::FollowTaskbar);
     }
 
     fn read_folder(&self, folder: &str) -> Vec<String> {
