@@ -58,6 +58,51 @@ fn favorites() {
     assert_eq!(ids, ["apps:Notepad", "apps:Paint"]);
 }
 
+/// A pin hidden since, or one an excluded word matches, is left out of the bar as the root list
+/// leaves it out.
+#[test]
+fn favorites_leave_out_what_was_switched_off() {
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let core = built.core;
+    let app = |title: &str| -> flashrail_core::registry::CommandRecord {
+        serde_json::from_value(serde_json::json!({
+            "id": format!("apps:{title}"),
+            "extension": "apps",
+            "extensionTitle": "Applications",
+            "command": title,
+            "title": title,
+            "mode": "app",
+            "entrypoint": format!(r"C:\Programs\{title}.exe"),
+        }))
+        .expect("a command record")
+    };
+    core.registry.update_index(|index| {
+        for title in ["Notepad", "Paint", "Calculator", "Clock"] {
+            index.commands.push(app(title));
+        }
+    });
+    quiet(&built, |prefs| {
+        prefs.sources.pinned = ["Notepad", "Paint", "Calculator", "Clock"]
+            .map(|title| format!("apps:{title}"))
+            .to_vec();
+    });
+    let ids = |core: &'static flashrail_core::core::Core| -> Vec<String> {
+        core.threads
+            .handle()
+            .block_on(search::favorites(core))
+            .into_iter()
+            .map(|one| one.id)
+            .collect()
+    };
+    assert_eq!(ids(core).len(), 4);
+    quiet(&built, |prefs| {
+        prefs.sources.hidden = vec!["apps:Calculator".into()];
+        prefs.sources.excluded = vec!["paint".into()];
+    });
+    assert_eq!(ids(core), ["apps:Notepad", "apps:Clock"]);
+}
+
 /// No picture for an id that is no window, and none at all in private mode.
 #[test]
 fn window_preview() {

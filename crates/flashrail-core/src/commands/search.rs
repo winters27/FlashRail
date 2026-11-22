@@ -34,14 +34,28 @@ fn said_about(offer: &crate::ai::chat::Offer) -> String {
 const RECENT_ROWS: usize = 5;
 
 /// The favorites, in the order they were pinned: each pinned id the index holds now, as a
-/// result. What a compact launcher's bar draws as icons; read once a summon, and only when
-/// the bar shows them.
+/// result, less what the person switched off since (a hidden entry, or one an excluded term
+/// matches), as the root list leaves it out. What a compact launcher's bar draws as icons;
+/// read once a summon and again as the bar closes, and only when the bar shows them.
 pub async fn favorites(core: &'static crate::core::Core) -> Vec<registry::SearchResult> {
-    let pinned = core.prefs.inner.lock().await.sources.pinned.clone();
+    let (pinned, excluded, hidden) = {
+        let prefs = core.prefs.inner.lock().await;
+        (
+            prefs.sources.pinned.clone(),
+            prefs.sources.excluded.clone(),
+            prefs.sources.hidden.clone(),
+        )
+    };
+    let off = registry::Excluded {
+        terms: &excluded,
+        ids: &hidden,
+    };
     let index = core.registry.index();
     pinned
         .iter()
-        .filter_map(|id| index.everything().find(|record| record.id == *id).cloned())
+        .filter_map(|id| index.everything().find(|record| record.id == *id))
+        .filter(|record| !off.leaves_out(record))
+        .cloned()
         .map(registry::SearchResult::from_record)
         .collect()
 }

@@ -4011,6 +4011,18 @@ impl Excluded<'_> {
             ids: &[],
         }
     }
+
+    /// Whether this switches `command` off, as a search leaves it out: a term in its title or
+    /// its path, or its id among the hidden.
+    pub fn leaves_out(&self, command: &CommandRecord) -> bool {
+        let terms: Vec<String> = self
+            .terms
+            .iter()
+            .map(|t| t.trim().to_lowercase())
+            .filter(|t| !t.is_empty())
+            .collect();
+        (!terms.is_empty() && is_excluded(command, &terms)) || is_hidden(command, self.ids)
+    }
 }
 
 /// Whether this entry was switched off individually.
