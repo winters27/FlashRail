@@ -1107,16 +1107,23 @@ impl Catalog {
     /// Nothing when there is nothing to do, or when enough slots are dead that
     /// a walk should reclaim them instead.
     pub fn apply(&self, added: &[PathBuf], removed: &[PathBuf]) -> Option<Self> {
-        self.apply_within(added, removed, &Scope::default())
+        self.apply_within(added, removed, &Scope::default(), &Stop::default())
     }
 
     /// [`Catalog::apply`], walking an arrived folder without entering any folder `scope` leaves
     /// out.
+    ///
+    /// A folder that arrived is walked from its root along its own ancestors, so every rule
+    /// the full walk applies (the ignore files of each folder above it, hidden entries, the
+    /// noise names, the exclusions, a drive root's system folders, links never followed)
+    /// judges the folder itself as well as what is in it: one the full walk would not enter
+    /// adds nothing. `stop` raised during that walk patches nothing.
     pub fn apply_within(
         &self,
         added: &[PathBuf],
         removed: &[PathBuf],
         scope: &Scope,
+        stop: &Stop,
     ) -> Option<Self> {
         if (added.is_empty() && removed.is_empty()) || self.wants_compacting() {
             return None;
@@ -1257,28 +1264,53 @@ impl Catalog {
                 continue;
             }
 
-            // One question of the disk rather than two. This used to ask
-            // `is_dir()`, which is a `GetFileAttributesEx` of its own; asking
-            // for the whole metadata answers that as well as the size and the
-            // write time, so holding two more numbers costs a patch nothing.
-            let md = path.metadata().ok();
+            // One question of the disk rather than two: the metadata answers whether it is a
+            // folder as well as the size and the write time. Of the path itself, as the walk
+            // asks it: a link is an entry, never followed.
+            let md = std::fs::symlink_metadata(path).ok();
             let is_dir = md.as_ref().is_some_and(|md| md.is_dir());
-            let facts = md.as_ref().map(facts).unwrap_or_default();
-
-            let Some(slot) = push_after(&mut arena, split, path, is_dir, facts) else {
-                continue;
-            };
-            place(slot, &arena, &mut entries, &mut buckets);
-            pushed.insert(key(text));
 
             if !is_dir {
+                let facts = md.as_ref().map(facts).unwrap_or_default();
+                if let Some(slot) = push_after(&mut arena, split, path, false, facts) {
+                    place(slot, &arena, &mut entries, &mut buckets);
+                    pushed.insert(key(text));
+                }
                 continue;
             }
-            // A folder that arrived arrived with what is in it.
+            // A folder that arrived arrived with what is in it, judged as the walk judges it.
+            // The roots wanted now, or, for a scope that names none, the ones this was walked
+            // from.
+            let roots = if scope.roots.is_empty() {
+                &self.roots
+            } else {
+                &scope.roots
+            };
+            let Some(root) = roots.iter().find(|root| path.starts_with(root)) else {
+                continue;
+            };
+            let mut admitted = false;
             let mut walked_here = 0usize;
-            for found in walker(path, scope.folded(), Stop::default(), false).flatten() {
-                if found.path() == path.as_path() {
+            for found in walker_along(root, path, scope.folded(), stop.clone()).flatten() {
+                let at = found.path();
+                if at != path.as_path() && path.starts_with(at) {
+                    // One of its ancestors, walked only to reach it.
                     continue;
+                }
+                if at == path.as_path() {
+                    admitted = found.file_type().is_some_and(|kind| kind.is_dir());
+                    if !admitted {
+                        break;
+                    }
+                    let facts = found.metadata().as_ref().map(facts).unwrap_or_default();
+                    if let Some(slot) = push_after(&mut arena, split, path, true, facts) {
+                        place(slot, &arena, &mut entries, &mut buckets);
+                        pushed.insert(key(text));
+                    }
+                    continue;
+                }
+                if !admitted {
+                    break;
                 }
                 walked_here += 1;
                 if walked_here > WALKED_IN_A_PATCH {
@@ -1300,6 +1332,10 @@ impl Catalog {
                 {
                     place(slot, &arena, &mut entries, &mut buckets);
                 }
+            }
+            // A walk the quit cut short is not what the folder holds.
+            if stop.requested() {
+                return None;
             }
         }
 
@@ -1739,6 +1775,24 @@ fn now() -> u32 {
 /// when `from` is a root, the system folders directly in it. Sequential, so a folder is listed
 /// before what is in it.
 fn walker(from: &Path, left_out: Folded, quitting: Stop, is_root: bool) -> ignore::Walk {
+    walker_of(from, left_out, quitting, is_root, None)
+}
+
+/// [`walker`] of the root `root`, entering only `target`'s ancestors on the way to it, then
+/// `target` and all below it: `target` is judged by every rule the root's walk applies,
+/// including the ignore files above it, which a walk starting at `target` never reads (a
+/// walk's start is never filtered).
+fn walker_along(root: &Path, target: &Path, left_out: Folded, quitting: Stop) -> ignore::Walk {
+    walker_of(root, left_out, quitting, true, Some(target.to_path_buf()))
+}
+
+fn walker_of(
+    from: &Path,
+    left_out: Folded,
+    quitting: Stop,
+    is_root: bool,
+    along: Option<PathBuf>,
+) -> ignore::Walk {
     let mut walker = ignore::WalkBuilder::new(from);
     walker
         // The rules a developer already wrote down. Respecting them is
@@ -1753,6 +1807,12 @@ fn walker(from: &Path, left_out: Folded, quitting: Stop, is_root: bool) -> ignor
         .filter_entry(move |entry| {
             if quitting.requested() {
                 return false;
+            }
+            if let Some(target) = &along {
+                let at = entry.path();
+                if !target.starts_with(at) && !at.starts_with(target) {
+                    return false;
+                }
             }
             let Some(name) = entry.file_name().to_str() else {
                 return false;
@@ -3289,6 +3349,67 @@ mod tests {
             excluded: vec![expand(r"D:\Sales 50% off").into()],
         };
         assert!(sale.excludes(Path::new(r"d:\sales 50% off\flyer.pdf")));
+    }
+
+    /// A folder that arrives is judged as the walk judges it: one an ignore file above it
+    /// names, a hidden one, a noise name and an excluded one add nothing, and one the walk
+    /// enters arrives with what is in it.
+    #[test]
+    fn an_arrived_folder_the_walk_would_not_enter_adds_nothing() {
+        let root = tempfile::tempdir().expect("temp dir");
+        let root = root.path();
+        let scope = Scope {
+            roots: vec![root.to_path_buf()],
+            excluded: vec![root.join("Left out")],
+        };
+        let walked = Catalog::build_within(&scope, &Stop::default());
+        std::fs::write(root.join(".ignore"), "out/\n").unwrap();
+        let mut arrived = Vec::new();
+        for folder in ["out", ".idea", "node_modules", "Left out", "kept"] {
+            let path = root.join(folder);
+            std::fs::create_dir_all(&path).unwrap();
+            std::fs::write(path.join("inside.txt"), b"x").unwrap();
+            arrived.push(path);
+        }
+        let patched = walked
+            .apply_within(&arrived, &[], &scope, &Stop::default())
+            .expect("a patch");
+        let mut found: Vec<String> = patched
+            .entries
+            .iter()
+            .filter(|slot| slot.live)
+            .map(|slot| patched.path(slot).to_string())
+            .filter_map(|path| Some(path.strip_prefix(root.to_str()?)?.to_string()))
+            .collect();
+        found.sort();
+        assert_eq!(found, [r"\kept", r"\kept\inside.txt"]);
+    }
+
+    /// A folder holding more than a patch walks asks for the walk instead, and a quit raised
+    /// during an arrived folder's walk patches nothing.
+    #[test]
+    fn a_patch_gives_way_to_the_walk_for_a_big_folder_and_to_the_quit() {
+        let root = tempfile::tempdir().expect("temp dir");
+        let root = root.path();
+        let scope = Scope::roots(vec![root.to_path_buf()]);
+        let walked = Catalog::build_within(&scope, &Stop::default());
+        let big = root.join("big");
+        std::fs::create_dir_all(&big).unwrap();
+        for n in 0..=WALKED_IN_A_PATCH {
+            std::fs::write(big.join(format!("{n}.txt")), b"").unwrap();
+        }
+        assert!(walked
+            .apply_within(std::slice::from_ref(&big), &[], &scope, &Stop::default())
+            .is_none());
+        let small = root.join("small");
+        std::fs::create_dir_all(&small).unwrap();
+        std::fs::write(small.join("a.txt"), b"").unwrap();
+        let threads = crate::threads::Threads::new().expect("the threads");
+        let stop = threads.quitting();
+        threads.stop_all(std::time::Instant::now());
+        assert!(walked
+            .apply_within(std::slice::from_ref(&small), &[], &scope, &stop)
+            .is_none());
     }
 
     /// A root that is an excluded folder, or lies inside one, is walked in full, and a change

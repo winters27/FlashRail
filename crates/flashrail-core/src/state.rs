@@ -11,7 +11,7 @@ use crate::core::Core;
 use crate::exthost::ExtHost;
 use crate::preferences;
 use crate::registry::{CommandRecord, Frecency};
-use crate::threads::{Threads, Writes};
+use crate::threads::{Stop, Threads, Writes};
 
 /// Holds the extension host, if one is running.
 ///
@@ -276,6 +276,9 @@ pub struct CatalogState {
     /// them before anything is walked or watched: every walk, the one a change during a walk
     /// asks for included, and every patch read it, so none uses a request's old copy.
     pub(crate) wanted: Arc<arc_swap::ArcSwap<crate::catalog::Scope>>,
+    /// What a case runs between a patch reading the index and storing the patched one.
+    #[cfg(test)]
+    pub(crate) between_load_and_store: Arc<std::sync::Mutex<Option<Box<dyn Fn() + Send>>>>,
 }
 
 impl CatalogState {
@@ -293,43 +296,81 @@ impl CatalogState {
     /// path is asked of the disk instead. It is one `exists` per changed path,
     /// against a walk of the whole root.
     ///
-    /// Falls back to a full rebuild when the catalog says a patch is not the
-    /// right answer, which is when enough of it is dead to be worth reclaiming.
-    pub(crate) fn patch(&self, threads: &'static Threads, changed: Vec<PathBuf>) {
+    /// Falls back to a walk of what is wanted when the catalog says a patch is not the right
+    /// answer, which is when enough of it is dead to be worth reclaiming or an arrived folder
+    /// is too big; never stores a scope of its own (the wanted one may have changed since it
+    /// was read).
+    ///
+    /// **A patch and a walk never overwrite each other.** While a walk runs, a patch only asks
+    /// it to go again (the repeat reads the disk, the change included); otherwise the patched
+    /// index is swapped in only if the index it was made from is still the one held, and asks
+    /// for a walk when it is not. A quit raised during an arrived folder's walk (`stop`) patches
+    /// nothing.
+    pub(crate) fn patch(&self, threads: &'static Threads, changed: Vec<PathBuf>, stop: &Stop) {
+        use std::sync::atomic::Ordering;
+
         let scope = (*self.wanted.load_full()).clone();
         let mut added = Vec::new();
         let mut removed = Vec::new();
 
         for path in changed {
-            if path.exists() {
-                // Checked per path rather than per event. An event can name
-                // one path the index wants and one it does not, and the second
-                // has no business being indexed because the first arrived
-                // beside it.
-                if crate::catalog::worth_indexing_within(&path, &scope.roots, &scope.excluded) {
-                    added.push(path);
+            match path.try_exists() {
+                Ok(true) => {
+                    // Checked per path rather than per event. An event can name
+                    // one path the index wants and one it does not, and the second
+                    // has no business being indexed because the first arrived
+                    // beside it.
+                    if crate::catalog::worth_indexing_within(&path, &scope.roots, &scope.excluded)
+                    {
+                        added.push(path);
+                    }
                 }
-            } else {
                 // Not filtered: something the index should not have held is
                 // not in it, so removing it is a no-op, and a path that is
                 // gone cannot be asked whether it was a directory.
-                removed.push(path);
+                Ok(false) => removed.push(path),
+                // The disk would not say (a share blinking, an access rule changed): what the
+                // index holds for it stays, with whatever is under it.
+                Err(err) => crate::say!(
+                    "file index: cannot tell whether {} is there ({err}); left as it was",
+                    path.display()
+                ),
             }
         }
 
-        let holding = self.inner.load();
+        if self.building.load(Ordering::Acquire) {
+            if !added.is_empty() || !removed.is_empty() {
+                self.again.store(true, Ordering::Release);
+            }
+            return;
+        }
 
-        match holding.apply_within(&added, &removed, &scope) {
+        let holding = self.inner.load_full();
+        #[cfg(test)]
+        if let Some(seam) = self
+            .between_load_and_store
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+        {
+            seam();
+        }
+
+        match holding.apply_within(&added, &removed, &scope, stop) {
             Some(patched) => {
+                let saved = Arc::new(patched);
+                let before = self.inner.compare_and_swap(&holding, Arc::clone(&saved));
+                if !Arc::ptr_eq(&before, &holding) {
+                    crate::say!("file index: it changed while a patch was made; walking again");
+                    self.walk(threads);
+                    return;
+                }
                 crate::say!(
                     "file index: {} added, {} gone, {} entries",
                     added.len(),
                     removed.len(),
-                    patched.len()
+                    saved.len()
                 );
-
-                let saved = Arc::new(patched);
-                self.inner.store(saved.clone());
 
                 // Written out so the next start reads the patched index rather
                 // than one that predates the change. This is also where the
@@ -342,9 +383,9 @@ impl CatalogState {
             }
             None => {
                 // Either nothing to do, or the index has enough dead slots
-                // that a walk should reclaim them.
-                if !added.is_empty() || !removed.is_empty() {
-                    self.rebuild(threads, scope);
+                // that a walk should reclaim them, or the quit is up.
+                if (!added.is_empty() || !removed.is_empty()) && !stop.requested() {
+                    self.walk(threads);
                 }
             }
         }
@@ -367,9 +408,16 @@ impl CatalogState {
     /// `scope` becomes the wanted one, and every pass of the walk, a repeat included, walks
     /// whatever is wanted when it begins.
     pub(crate) fn rebuild(&self, threads: &'static Threads, scope: crate::catalog::Scope) {
+        self.want(scope);
+        self.walk(threads);
+    }
+
+    /// [`CatalogState::rebuild`] of whatever is wanted now, storing no scope: what a patch's
+    /// fallback and a lost watch ask for, since the copy they read may be older than the one
+    /// stored since.
+    pub(crate) fn walk(&self, threads: &'static Threads) {
         use std::sync::atomic::Ordering;
 
-        self.want(scope);
         if self
             .building
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
@@ -766,8 +814,7 @@ impl CatalogWatcher {
                         folders.rescan(&mut **watcher, cannot);
                     }
                     last = std::time::Instant::now();
-                    let wanted = (*state.wanted.load_full()).clone();
-                    state.rebuild(threads, wanted);
+                    state.walk(threads);
                     continue;
                 }
 
@@ -785,7 +832,7 @@ impl CatalogWatcher {
                 }
 
                 last = std::time::Instant::now();
-                state.patch(threads, changed.into_iter().collect());
+                state.patch(threads, changed.into_iter().collect(), &stop);
             }
         });
 
@@ -1239,11 +1286,85 @@ mod tests {
             roots: vec![b.clone()],
             excluded: vec![excluded.clone()],
         });
-        state.patch(threads, vec![inside]);
+        state.patch(threads, vec![inside], &Stop::default());
         assert!(
             state.inner.load().search("note", 5, &[]).is_empty(),
             "a patch added a file in a folder excluded since its watcher began"
         );
+    }
+
+    /// A patch whose batch asks for a walk walks what is wanted then and stores no scope of its
+    /// own: a newer scope stored between its read and its fallback stays wanted.
+    #[test]
+    fn a_patch_that_falls_back_to_a_walk_keeps_the_newer_scope() {
+        use crate::catalog::Scope;
+        let threads: &'static Threads = Box::leak(Box::new(Threads::new().expect("threads")));
+        let dir = tempfile::tempdir().expect("a temp folder");
+        let root = dir.path().join("root");
+        let big = root.join("big");
+        std::fs::create_dir_all(&big).expect("a folder");
+        // More than a patch walks, so the patch asks for the walk.
+        for n in 0..4100 {
+            std::fs::write(big.join(format!("{n}.txt")), "").expect("a file");
+        }
+        let state = CatalogState::default();
+        let first = Scope::roots(vec![root.clone()]);
+        let newer = Scope {
+            roots: vec![root.clone()],
+            excluded: vec![big.clone()],
+        };
+        state.want(first);
+        {
+            let (wanted, newer) = (Arc::clone(&state.wanted), newer.clone());
+            *state.between_load_and_store.lock().unwrap() = Some(Box::new(move || {
+                wanted.store(Arc::new(newer.clone()));
+            }));
+        }
+        state.patch(threads, vec![big], &Stop::default());
+        assert_eq!(*state.wanted.load_full(), newer, "the patch stored the scope it read");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while state.building.load(Ordering::Acquire) {
+            assert!(std::time::Instant::now() < deadline, "the walk never ended");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    /// A patch never overwrites an index stored while it was made: the walk's store stays and
+    /// the walk is asked to go again; and while a walk runs, a patch only asks it to.
+    #[test]
+    fn a_patch_and_a_walk_never_overwrite_each_other() {
+        use crate::catalog::Scope;
+        let threads: &'static Threads = Box::leak(Box::new(Threads::new().expect("threads")));
+        let dir = tempfile::tempdir().expect("a temp folder");
+        let file = dir.path().join("arrived.txt");
+        std::fs::write(&file, "").expect("a file");
+        let state = CatalogState::default();
+        state.want(Scope::roots(vec![dir.path().to_path_buf()]));
+        let walked = Arc::new(crate::catalog::Catalog::default());
+        {
+            let (inner, building, walked) = (
+                Arc::clone(&state.inner),
+                Arc::clone(&state.building),
+                Arc::clone(&walked),
+            );
+            // A walk that began after the patch looked, and stored its index meanwhile.
+            *state.between_load_and_store.lock().unwrap() = Some(Box::new(move || {
+                building.store(true, Ordering::Release);
+                inner.store(Arc::clone(&walked));
+            }));
+        }
+        state.patch(threads, vec![file.clone()], &Stop::default());
+        assert!(
+            Arc::ptr_eq(&state.inner.load_full(), &walked),
+            "the patch overwrote the walk's index"
+        );
+        assert!(state.again.load(Ordering::Acquire), "the walk was not asked to go again");
+
+        *state.between_load_and_store.lock().unwrap() = None;
+        state.again.store(false, Ordering::Release);
+        state.patch(threads, vec![file], &Stop::default());
+        assert!(Arc::ptr_eq(&state.inner.load_full(), &walked), "a patch stored during a walk");
+        assert!(state.again.load(Ordering::Acquire));
     }
 
     /// A burst that overflows the watch's buffer (the watch's thread held while 3,000 files are
