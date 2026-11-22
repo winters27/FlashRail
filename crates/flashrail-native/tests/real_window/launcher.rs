@@ -421,14 +421,23 @@ pub struct Counting {
     /// What a scripted brain says about the first scan: still reading, or done.
     pub reading: std::sync::atomic::AtomicBool,
     pub opened: Mutex<Vec<(String, String)>>,
-    /// Whether each summon took the keyboard, in order.
-    pub took_focus: Mutex<Vec<bool>>,
+    /// Whether the last summon took the keyboard. One value, not a record of every summon: a
+    /// record would grow inside the cycle case's own readings.
+    pub took_focus: Mutex<Option<bool>>,
     /// Who answers a question, when a case says so in place of the core's own settings.
     pub asker: Mutex<Option<flashrail_core::launcher::chip::Asker>>,
     /// Whether file search says it is off, from the next summon.
     pub gap: std::sync::atomic::AtomicBool,
     /// The favorites a case names in place of the core's pinned ones.
     pub favorites: Mutex<Option<Vec<Row>>>,
+    /// Every icon asked for fails, as a shell extraction can under load, until this many
+    /// summons have been shown: `FLASHRAIL_CYCLE_ICON_FAILS=<n>`, for the cycle case's
+    /// attribution; none fails without it.
+    pub fail_icons_until: AtomicUsize,
+    /// Set when an icon ask fails; the cycle case clears it before each summon. A failed icon
+    /// is asked again at every summon until it is answered, so the warm-up ends at a summon
+    /// whose asks all succeeded.
+    pub icon_failed_since_shown: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// The query the scripted brain finds files, tabs and pages for.
@@ -495,10 +504,7 @@ impl Brain for Counting {
         self.inner.showing();
     }
     fn shown(&self, took_focus: bool) {
-        self.took_focus
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .push(took_focus);
+        *self.took_focus.lock().unwrap_or_else(|p| p.into_inner()) = Some(took_focus);
         self.shown.fetch_add(1, Ordering::SeqCst);
         self.inner.shown(took_focus);
     }
@@ -656,7 +662,22 @@ impl Brain for Counting {
             // Asked for by the list's drawing, inside the launcher's render.
             panic!("on purpose: an icon asked for in the launcher's render that panics");
         }
-        self.inner.icon(path)
+        let failed = Arc::clone(&self.icon_failed_since_shown);
+        if self.shown.load(Ordering::SeqCst) < self.fail_icons_until.load(Ordering::SeqCst) {
+            println!("the icon of {path} fails on purpose");
+            failed.store(true, Ordering::SeqCst);
+            return Box::pin(std::future::ready(Err(
+                "on purpose: icons fail until a later summon".to_string(),
+            )));
+        }
+        let asked = self.inner.icon(path);
+        Box::pin(async move {
+            let answer = asked.await;
+            if answer.is_err() {
+                failed.store(true, Ordering::SeqCst);
+            }
+            answer
+        })
     }
     fn press_hotkey(&self, accelerator: String) {
         self.inner.press_hotkey(accelerator);
@@ -953,10 +974,17 @@ pub fn child(case: &str) {
         scripted: case != "the_brains_own_search_answers",
         reading: std::sync::atomic::AtomicBool::new(false),
         opened: Mutex::new(Vec::new()),
-        took_focus: Mutex::new(Vec::new()),
+        took_focus: Mutex::new(None),
         asker: Mutex::new(None),
         gap: std::sync::atomic::AtomicBool::new(false),
         favorites: Mutex::new(None),
+        fail_icons_until: AtomicUsize::new(
+            std::env::var("FLASHRAIL_CYCLE_ICON_FAILS")
+                .ok()
+                .and_then(|until| until.parse().ok())
+                .unwrap_or(0),
+        ),
+        icon_failed_since_shown: Arc::default(),
     });
     // The parent's window, which the parent put in front: the keyboard goes back to it at the end.
     let before = foreground();
@@ -1301,13 +1329,11 @@ pub(crate) async fn summoned(test: &Case, cx: &mut AsyncApp, painted_before: usi
         test.brain.shown.load(Ordering::SeqCst) >= summons
     })
     .await;
-    let took = test
+    let took = *test
         .brain
         .took_focus
         .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .last()
-        .copied();
+        .unwrap_or_else(|p| p.into_inner());
     assert_eq!(took, Some(true), "the summon did not take the keyboard");
     assert_eq!(
         test.core.launcher.went_away_count(),
@@ -1972,15 +1998,42 @@ async fn at_rest(test: &Case, cx: &mut AsyncApp) -> (usize, flashrail_core::reso
     (least, last)
 }
 
+/// The row icons of the launcher on screen: answered, asked and not answered yet, failed.
+fn icon_census(cx: &mut AsyncApp) -> (usize, usize, usize) {
+    let windows = cx.update(|cx| cx.windows());
+    for window in windows {
+        let read = window.update(cx, |_, _, cx| {
+            current(cx).map(|view| view.read(cx).icon_census())
+        });
+        if let Ok(Some(census)) = read {
+            return census;
+        }
+    }
+    (0, 0, 0)
+}
+
 /// Summons and hides of the real launcher, typed into each time and each hide's work run to its
-/// end (its views' release included), come back to where they began: Rust's live bytes, read at
-/// rest after the eighteenth, twenty-fourth, thirtieth and thirty-sixth, rise by no more than 512
-/// in all, the GDI and USER handles are the same after the thirty-sixth as the eighteenth, and
-/// no type of kernel handle is held more.
+/// end (its views' release included), come back to where they began: read at rest after the
+/// warm-up and every sixth summon for eighteen more, Rust's live bytes are the same at every
+/// reading, the GDI and USER handles are the same at the last as at the first, and no type of
+/// kernel handle is held more (the handles of threads that began outside Flashrail's image, the
+/// OS's and the GPU driver's, left out).
 ///
-/// The first eighteen warm what fills over them and then holds: the summon timings keep the last
-/// twenty summons (48 bytes each, their buffer reaching its full 32 at the seventeenth), and the
-/// threads the start left (the TLS stack's crypt32 worker, the GPU driver's own) end or settle.
+/// **The warm-up is named.** Eighteen summons, then until a summon whose row icons were all
+/// answered (a failed icon is asked again at every summon until it is): the summon timings keep the
+/// last twenty summons (48 bytes each, their buffer reaching its full 32 at the seventeenth),
+/// the threads the start left (the TLS stack's crypt32 worker, the GPU driver's own) end or
+/// settle, and a row icon whose extraction failed (it can, under load) is answered at a later
+/// summon and then kept by the view, and one `EtwRegistration` handle appears with the first
+/// extraction: about 630 bytes and one handle, once (attributed 2026-11-22 with icons failing
+/// until the 25th summon). The view's own icon census is read at each reading for the report.
+///
+/// Every reading is taken and printed before anything is judged ([`crate::gate::judged`]): live
+/// bytes, handle counts, kernel handles by type, the threads and the windows, and the row
+/// icons, and at the end what the allocation notes armed at the first reading still hold, by
+/// stack. `FLASHRAIL_CYCLE_TRACE_HANDLES=1` also traces kernel handles from the first reading
+/// and names the opener of each still open at the last (off by default: with tracing on, a
+/// bad handle anywhere in the process is fatal).
 async fn twenty_summons_and_hides(test: &Case, cx: &mut AsyncApp) {
     test.core
         .launcher
@@ -1988,19 +2041,29 @@ async fn twenty_summons_and_hides(test: &Case, cx: &mut AsyncApp) {
     until(cx, "the window is made", |_| launcher(test) != 0).await;
     // The fake platform keeps every call it is asked: a record of the case's, not the app's.
     test.platform.keep_no_calls();
+    let tracing = std::env::var("FLASHRAIL_CYCLE_TRACE_HANDLES").as_deref() == Ok("1");
+    // For attribution only: the first reading at the eighteenth summon whatever the icons say,
+    // so what the named warm-up waits out shows inside the readings.
+    let unsettled = std::env::var("FLASHRAIL_CYCLE_NO_SETTLE").as_deref() == Ok("1");
+    if tracing {
+        crate::handles::tracing::start();
+    }
     let live = || {
         flashrail_core::resources::live()
             .expect("the real-window suite counts its allocations")
             .bytes
     };
-    let mut series = Vec::new();
-    let mut first = None;
-    let mut last = None;
-    // The handles by type at the first reading, for the message, and the bytes they hold, which
-    // the later readings leave out.
-    let mut types = std::collections::BTreeMap::new();
+    let mut readings: Vec<crate::gate::Reading> = Vec::with_capacity(8);
+    // What the readings themselves hold, which every later reading leaves out.
     let mut kept = 0usize;
-    for round in 1..=36 {
+    let mut baseline: Option<u32> = None;
+    let mut traced = Vec::new();
+    let mut round = 0u32;
+    loop {
+        round += 1;
+        test.brain
+            .icon_failed_since_shown
+            .store(false, Ordering::SeqCst);
         let painted = test.brain.painted.load(Ordering::SeqCst);
         toggle(test, cx).await;
         summoned(test, cx, painted).await;
@@ -2012,54 +2075,69 @@ async fn twenty_summons_and_hides(test: &Case, cx: &mut AsyncApp) {
             test.core.launcher.behind_the_hide_done()
         })
         .await;
-        if round >= 18 && round % 6 == 0 {
-            let (bytes, handles) = at_rest(test, cx).await;
-            series.push(bytes - kept);
-            if round == 18 {
-                first = Some(handles);
-                let before = live();
-                types = crate::handles::by_type();
-                kept = live().saturating_sub(before);
-            } else {
-                last = Some(handles);
+        let due = match baseline {
+            None if round >= 18 => {
+                let failed = test.brain.icon_failed_since_shown.load(Ordering::SeqCst);
+                assert!(
+                    round < 48,
+                    "a row icon still failed at the 48th summon"
+                );
+                unsettled || !failed
             }
+            None => false,
+            Some(at) => (round - at) % 6 == 0,
+        };
+        if !due {
+            continue;
+        }
+        let (bytes, handles) = at_rest(test, cx).await;
+        let before = live();
+        let reading = crate::gate::Reading {
+            round,
+            bytes: bytes.saturating_sub(kept),
+            kernel: handles.kernel_handles,
+            gdi: handles.gdi_objects,
+            user: handles.user_objects,
+            by_type: crate::handles::by_type(),
+            threads: crate::handles::threads()
+                .into_iter()
+                .map(|(tid, name, own)| {
+                    let name = if name.is_empty() { format!("{tid}, unnamed") } else { name };
+                    format!("{name} ({})", if own { "Flashrail's" } else { "outside" })
+                })
+                .collect(),
+            windows: crate::census::windows(),
+            icons: icon_census(cx),
+        };
+        readings.push(reading);
+        kept += live().saturating_sub(before);
+        if baseline.is_none() {
+            baseline = Some(round);
+            if tracing {
+                traced = crate::handles::tracing::still_open();
+            }
+            crate::notes::arm();
+        } else if round - baseline.unwrap_or(round) >= 18 {
+            break;
         }
     }
-    let (at_first, at_last) = (first.expect("read at 18"), last.expect("read at 36"));
-    let counts =
-        |p: flashrail_core::resources::Process| (p.kernel_handles, p.gdi_objects, p.user_objects);
+    let (groups, dropped) = crate::notes::live();
+    let opened = if tracing {
+        crate::handles::opened_since(&traced, &crate::symbols::named)
+    } else {
+        Vec::new()
+    };
+    let (report, failed) = crate::gate::judged(&readings, crate::handles::OUTSIDE);
+    let notes = crate::notes::lines(&groups, 12);
     println!(
-        "summons 18 to 36: live {series:?} bytes; handles {:?} then {:?}",
-        counts(at_first),
-        counts(at_last)
+        "{report}allocations still live from the first reading on ({dropped} not noted):\n  {}\nkernel handles opened since and still open:\n  {}",
+        notes.join("\n  "),
+        opened.join("\n  ")
     );
-    let highest = series.iter().copied().max().unwrap_or(series[0]);
     assert!(
-        highest <= series[0] + 512,
-        "live bytes after the 18th, 24th, 30th and 36th summons: {series:?}"
-    );
-    assert_eq!(
-        (at_last.gdi_objects, at_last.user_objects),
-        (at_first.gdi_objects, at_first.user_objects),
-        "GDI and USER handles after the 18th and the 36th summon"
-    );
-    // Kernel handles: no type holds more after the 36th than after the 18th. Some fall: the
-    // RPC runtime closes the ALPC ports of bindings the start opened, and Windows' thread pool
-    // retires workers, each on an idle clock of its own minutes long; none is the launcher's.
-    // Unnamed threads (the pool's and the GPU driver's) come and go on those clocks too, so
-    // their handles are left out; every thread of Flashrail's and its runtimes has a name.
-    let after = crate::handles::by_type();
-    let grew: Vec<_> = after
-        .iter()
-        .filter(|(kind, _)| kind.as_str() != "Thread, unnamed")
-        .filter(|(kind, held)| **held > types.get(*kind).copied().unwrap_or(0))
-        .collect();
-    assert!(
-        grew.is_empty(),
-        "kernel handles {} after the 18th summon, {} after the 36th; grew by type: {grew:?} \
-         (after the 18th {types:?}, after the 36th {after:?})",
-        at_first.kernel_handles,
-        at_last.kernel_handles
+        failed.is_empty(),
+        "the cycle came back changed: {}\n{report}live allocations by stack: {notes:?}\nhandles opened: {opened:?}",
+        failed.join("; ")
     );
 }
 

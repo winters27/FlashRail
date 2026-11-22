@@ -56,6 +56,12 @@ impl Icons {
         Held::Unknown
     }
 
+    /// How many file icons are answered, asked for and not answered yet, and failed and waiting
+    /// to be asked again: what a resource gate reads to know every icon has settled.
+    pub fn census(&self) -> (usize, usize, usize) {
+        (self.files.len(), self.asking.len(), self.failed.len())
+    }
+
     /// The list changed: a path whose ask failed is asked again when it is next drawn.
     pub fn retry_failures(&mut self) {
         self.failed.clear();

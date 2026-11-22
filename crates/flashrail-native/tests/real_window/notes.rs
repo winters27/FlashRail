@@ -1,0 +1,276 @@
+//! The suite's allocator: the app's counting allocator, which while armed also notes each
+//! allocation's size and the stack that made it, so live bytes a cycle case cannot account for
+//! are named by their owner ("attribute before acting", Native_Resource_Standard).
+//!
+//! Armed with [`arm`], read with [`live`]: every allocation made since the arming and still
+//! live, grouped by its stack, largest first, each stack symbolized with dbghelp from this
+//! executable's PDB. The notes live in a fixed table outside the heap (65,536 slots), so noting
+//! moves no live byte the counting allocator reads; an allocation that finds no slot is counted
+//! as dropped, and a report says how many. [`self_check`] runs on every run of this binary.
+//!
+//! Inside the allocator nothing allocates: the stack is taken with `RtlCaptureStackBackTrace`,
+//! and a thread already inside a note (a nested allocation) is not noted again.
+
+use std::alloc::{GlobalAlloc, Layout};
+use std::cell::{Cell, UnsafeCell};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+use flashrail_core::resources::Counting;
+use windows::Win32::System::Diagnostics::Debug::RtlCaptureStackBackTrace;
+
+/// The return addresses kept per allocation, after the allocator's own frames.
+const FRAMES: usize = 20;
+const SLOTS: usize = 1 << 16;
+/// How far a note looks for a slot before it is dropped.
+const PROBES: usize = 128;
+const EMPTY: usize = 0;
+const GONE: usize = 1;
+
+#[derive(Clone, Copy)]
+struct Slot {
+    at: usize,
+    size: usize,
+    frames: [usize; FRAMES],
+}
+
+struct Table(UnsafeCell<[Slot; SLOTS]>);
+// SAFETY: every access holds `LOCK`.
+unsafe impl Sync for Table {}
+
+static TABLE: Table = Table(UnsafeCell::new(
+    [Slot {
+        at: EMPTY,
+        size: 0,
+        frames: [0; FRAMES],
+    }; SLOTS],
+));
+static LOCK: AtomicBool = AtomicBool::new(false);
+static ARMED: AtomicBool = AtomicBool::new(false);
+/// Whether the table may hold a note, so a free looks for one only then.
+static HOLDING: AtomicBool = AtomicBool::new(false);
+static DROPPED: AtomicUsize = AtomicUsize::new(0);
+
+thread_local! {
+    /// Set while this thread is inside a note, so an allocation inside it is not noted.
+    static INSIDE: Cell<bool> = const { Cell::new(false) };
+}
+
+fn locked<T>(work: impl FnOnce(&mut [Slot; SLOTS]) -> T) -> T {
+    while LOCK
+        .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+        .is_err()
+    {
+        std::hint::spin_loop();
+    }
+    // SAFETY: the lock is held.
+    let out = work(unsafe { &mut *TABLE.0.get() });
+    LOCK.store(false, Ordering::Release);
+    out
+}
+
+fn home(at: usize) -> usize {
+    (at >> 4).wrapping_mul(0x9E37_79B9_7F4A_7C15) % SLOTS
+}
+
+fn note(at: usize, size: usize) {
+    if !ARMED.load(Ordering::Relaxed) || INSIDE.with(Cell::get) {
+        return;
+    }
+    INSIDE.with(|inside| inside.set(true));
+    let mut taken = [std::ptr::null_mut::<core::ffi::c_void>(); FRAMES];
+    // SAFETY: a buffer of FRAMES pointers.
+    unsafe {
+        RtlCaptureStackBackTrace(2, &mut taken, None);
+    }
+    let frames = taken.map(|frame| frame as usize);
+    let kept = locked(|table| {
+        let start = home(at);
+        for probe in 0..PROBES {
+            let slot = &mut table[(start + probe) % SLOTS];
+            if slot.at == EMPTY || slot.at == GONE {
+                *slot = Slot { at, size, frames };
+                return true;
+            }
+        }
+        false
+    });
+    if !kept {
+        DROPPED.fetch_add(1, Ordering::Relaxed);
+    }
+    INSIDE.with(|inside| inside.set(false));
+}
+
+fn unnote(at: usize) {
+    if !HOLDING.load(Ordering::Relaxed) {
+        return;
+    }
+    locked(|table| {
+        let start = home(at);
+        for probe in 0..PROBES {
+            let slot = &mut table[(start + probe) % SLOTS];
+            if slot.at == at {
+                slot.at = GONE;
+                return;
+            }
+            if slot.at == EMPTY {
+                return;
+            }
+        }
+    });
+}
+
+/// The counting allocator, noting while armed.
+pub struct Noting;
+
+// SAFETY: every call is passed to the counting allocator unchanged; the notes only observe it.
+unsafe impl GlobalAlloc for Noting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: the caller's contract, passed on.
+        let p = unsafe { Counting.alloc(layout) };
+        if !p.is_null() {
+            note(p as usize, layout.size());
+        }
+        p
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: the caller's contract, passed on.
+        let p = unsafe { Counting.alloc_zeroed(layout) };
+        if !p.is_null() {
+            note(p as usize, layout.size());
+        }
+        p
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        unnote(ptr as usize);
+        // SAFETY: the caller's contract, passed on.
+        unsafe { Counting.dealloc(ptr, layout) };
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        // SAFETY: the caller's contract, passed on.
+        let p = unsafe { Counting.realloc(ptr, layout, new_size) };
+        if !p.is_null() {
+            unnote(ptr as usize);
+            note(p as usize, new_size);
+        }
+        p
+    }
+}
+
+/// Starts noting, from an empty table.
+pub fn arm() {
+    ARMED.store(false, Ordering::SeqCst);
+    locked(|table| {
+        for slot in table.iter_mut() {
+            slot.at = EMPTY;
+        }
+    });
+    DROPPED.store(0, Ordering::SeqCst);
+    HOLDING.store(true, Ordering::SeqCst);
+    ARMED.store(true, Ordering::SeqCst);
+}
+
+/// One group of live allocations with one stack.
+#[derive(Debug, Clone)]
+pub struct Group {
+    pub bytes: usize,
+    pub count: usize,
+    /// The stack, innermost first, past the allocator's and the standard library's own frames.
+    pub frames: Vec<String>,
+}
+
+/// What is live of what was noted since [`arm`], grouped by stack, largest first, and how many
+/// allocations found no slot; noting stops.
+pub fn live() -> (Vec<Group>, usize) {
+    ARMED.store(false, Ordering::SeqCst);
+    let mut held: Vec<Slot> = Vec::with_capacity(SLOTS);
+    locked(|table| {
+        held.extend(table.iter().filter(|slot| slot.at > GONE).copied());
+        for slot in table.iter_mut() {
+            slot.at = EMPTY;
+        }
+    });
+    HOLDING.store(false, Ordering::SeqCst);
+    let mut groups: std::collections::HashMap<[usize; FRAMES], (usize, usize)> =
+        std::collections::HashMap::new();
+    for slot in &held {
+        let entry = groups.entry(slot.frames).or_insert((0, 0));
+        entry.0 += slot.size;
+        entry.1 += 1;
+    }
+    let mut out: Vec<Group> = groups
+        .into_iter()
+        .map(|(frames, (bytes, count))| Group {
+            bytes,
+            count,
+            frames: crate::symbols::named(&frames),
+        })
+        .collect();
+    out.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.frames.cmp(&b.frames)));
+    (out, DROPPED.load(Ordering::SeqCst))
+}
+
+/// The groups as lines for a case's message: `bytes in count from frame < frame < ..`.
+pub fn lines(groups: &[Group], most: usize) -> Vec<String> {
+    groups
+        .iter()
+        .take(most)
+        .map(|group| {
+            format!(
+                "{} B in {} from {}",
+                group.bytes,
+                group.count,
+                group
+                    .frames
+                    .iter()
+                    .take(6)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(" < ")
+            )
+        })
+        .collect()
+}
+
+/// A leak this check makes on purpose, from a function of its own, must be named by it.
+#[inline(never)]
+fn the_notes_self_check_keeps_this(kept: &mut Vec<Box<[u8; 728]>>) {
+    kept.push(Box::new([7u8; 728]));
+}
+
+/// The notes see a known allocation, by its size and its maker, and miss one freed.
+pub fn self_check() {
+    let mut kept = Vec::with_capacity(1);
+    arm();
+    the_notes_self_check_keeps_this(&mut kept);
+    drop(std::hint::black_box(Box::new([1u8; 999])));
+    let (groups, dropped) = live();
+    assert_eq!(dropped, 0, "the notes' self-check dropped notes");
+    let found = groups
+        .iter()
+        .find(|group| group.bytes == 728)
+        .unwrap_or_else(|| {
+            panic!(
+                "the notes' self-check: no 728-byte group in {:?}",
+                lines(&groups, 10)
+            )
+        });
+    assert!(
+        found
+            .frames
+            .iter()
+            .any(|frame| frame.contains("the_notes_self_check_keeps_this")),
+        "the notes' self-check: the 728 bytes were not named by their maker: {:?} ({})",
+        found.frames,
+        crate::symbols::loaded_for(
+            the_notes_self_check_keeps_this as fn(&mut Vec<Box<[u8; 728]>>) as usize
+        )
+    );
+    assert!(
+        !groups.iter().any(|group| group.bytes == 999),
+        "the notes' self-check: a freed allocation was still noted"
+    );
+    drop(kept);
+}

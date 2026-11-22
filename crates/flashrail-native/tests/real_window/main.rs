@@ -13,9 +13,13 @@
 //! A case that runs GPUI runs it in a child process of this executable, started with
 //! `--child <name>`, because GPUI's loop runs once per process.
 
+mod census;
 mod crash;
 mod front;
+mod gate;
 mod handles;
+mod notes;
+mod symbols;
 mod hold;
 mod ime;
 mod launch;
@@ -25,9 +29,10 @@ mod shot;
 mod steps;
 mod uia;
 
-/// The app's counting allocator, so a child case can read Rust's live bytes as the app does.
+/// The app's counting allocator, so a child case can read Rust's live bytes as the app does,
+/// noting each allocation's stack while a case arms it ([`notes`]).
 #[global_allocator]
-static ALLOCATOR: flashrail_core::resources::Counting = flashrail_core::resources::Counting;
+static ALLOCATOR: notes::Noting = notes::Noting;
 
 /// A case that runs the child case of the same name.
 macro_rules! in_child {
@@ -315,6 +320,19 @@ fn main() {
         println!("{} tests, 0 benchmarks", listed.len());
         return;
     }
+    // The attribution tools' own checks, on every run, headless: the cycle gate's judgement,
+    // the allocation notes, and the census of this process's handles and threads.
+    // Each is run whatever the one before it said, and all that failed are named.
+    let failed: Vec<&str> = [
+        ("the cycle gate's judgement", gate::self_check as fn()),
+        ("the allocation notes", notes::self_check),
+        ("the handle census", handles_hold),
+    ]
+    .into_iter()
+    .filter(|(_, check)| std::panic::catch_unwind(check).is_err())
+    .map(|(name, _)| name)
+    .collect();
+    assert!(failed.is_empty(), "the attribution tools' self-checks failed: {}", failed.join(", "));
     if std::env::var("FLASHRAIL_REAL_WINDOW").as_deref() != Ok("1") {
         println!(
             "real_window: skipped, set FLASHRAIL_REAL_WINDOW=1 (npm run verify:native-real) to run it"
@@ -350,6 +368,43 @@ fn main() {
             not_run.join(", ")
         );
     }
+}
+
+/// The handle census, checked on every run: an Event opened is counted as one more Event, and an
+/// unnamed thread this executable starts, its handle kept, is counted as Flashrail's thread, not
+/// left out with the OS's, and listed as begun in Flashrail's image.
+fn handles_hold() {
+    let before = handles::by_type();
+    // SAFETY: an unnamed event, closed below.
+    let event = unsafe { windows::Win32::System::Threading::CreateEventW(None, true, false, None) }
+        .expect("an event");
+    let (release, wait) = std::sync::mpsc::channel::<()>();
+    let thread = std::thread::spawn(move || {
+        let _ = wait.recv();
+    });
+    let after = handles::by_type();
+    let count = |map: &std::collections::BTreeMap<String, usize>, kind: &str| {
+        map.get(kind).copied().unwrap_or(0)
+    };
+    assert_eq!(
+        count(&after, "Event"),
+        count(&before, "Event") + 1,
+        "the handle census missed an event: {before:?} then {after:?}"
+    );
+    assert_eq!(
+        count(&after, "Thread"),
+        count(&before, "Thread") + 1,
+        "the handle census left out an unnamed thread of Flashrail's: {before:?} then {after:?}"
+    );
+    let threads = handles::threads();
+    assert!(
+        threads.iter().filter(|(_, _, own)| *own).count() >= 2,
+        "the thread list did not find this executable's threads: {threads:?}"
+    );
+    let _ = release.send(());
+    let _ = thread.join();
+    // SAFETY: the event made above.
+    let _ = unsafe { windows::Win32::Foundation::CloseHandle(event) };
 }
 
 /// The filter, checked on every run before any case: a filtered run that took every case would

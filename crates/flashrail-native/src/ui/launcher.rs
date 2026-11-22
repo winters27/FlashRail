@@ -1467,6 +1467,12 @@ impl LauncherView {
         cx.notify();
     }
 
+    /// The row icons' state: answered, asked and not answered yet, failed and waiting to be
+    /// asked again ([`Icons::census`]).
+    pub fn icon_census(&self) -> (usize, usize, usize) {
+        self.icons.census()
+    }
+
     /// Whether the field has the keyboard in `window`.
     pub fn field_focused(&self, window: &Window, cx: &gpui_kit::App) -> bool {
         self.field_focus(cx).is_focused(window)
