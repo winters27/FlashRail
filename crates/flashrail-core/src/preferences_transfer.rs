@@ -282,6 +282,9 @@ pub fn to_json(prefs: &Preferences) -> Result<String, String> {
     let document = serde_json::json!({
         "flashrail": KIND,
         "format": FORMAT,
+        // The settings schema the sections below are in, which is what an import reads to
+        // know which migrations the file still needs.
+        "schema": crate::preferences::SCHEMA.version,
         // Which build wrote it, for somebody looking at a file that will not
         // import. Not read back: the format number is what decides that.
         "app": env!("CARGO_PKG_VERSION"),
@@ -329,8 +332,24 @@ pub fn from_json(text: &str) -> Result<Value, String> {
             ));
         }
 
+        // The settings schema the export was written at. An export carries it from the build
+        // that added the field; one without it was written before the schema had versions
+        // to speak of, so it is version 1, and takes every migration.
+        let schema = fields.get("schema").and_then(Value::as_u64).unwrap_or(1);
+        if schema > u64::from(crate::preferences::SCHEMA.version) {
+            return Err(format!(
+                "that file was exported by a newer Flashrail (settings version {schema}, this \
+                 build understands {}). Update Flashrail and try again.",
+                crate::preferences::SCHEMA.version
+            ));
+        }
+
         return match fields.get("preferences") {
-            Some(Value::Object(sections)) => Ok(Value::Object(sections.clone())),
+            Some(Value::Object(sections)) => {
+                let mut sections = Value::Object(sections.clone());
+                migrated(&mut sections, schema as u32);
+                Ok(sections)
+            }
             _ => Err("that export has no settings in it".to_string()),
         };
     }
@@ -359,7 +378,20 @@ pub fn from_json(text: &str) -> Result<Value, String> {
 
     let mut sections = fields.clone();
     sections.remove("version");
-    Ok(Value::Object(sections))
+    let mut sections = Value::Object(sections);
+    migrated(&mut sections, version as u32);
+    Ok(sections)
+}
+
+/// Takes the sections of a file written at settings schema `version` through the migrations
+/// the store runs on load, so an import of an older file ends where opening it would have.
+fn migrated(sections: &mut Value, version: u32) {
+    crate::json_store::migrate(
+        sections,
+        version,
+        &crate::preferences::SCHEMA,
+        crate::preferences::MIGRATIONS,
+    );
 }
 
 /// Folds what a file describes into the settings held now.
@@ -1581,6 +1613,70 @@ mod tests {
 
         let why = from_json(&store.to_string()).expect_err("a newer store file is refused");
         assert!(why.contains("newer Flashrail"), "{why}");
+    }
+
+    /// The sections an older Flashrail wrote: ten rows, and only the device folders excluded.
+    fn older_sections() -> serde_json::Value {
+        use crate::preferences::{EXCLUDED_BY_DEFAULT, FIRST_DEFAULTS};
+        serde_json::json!({
+            "appearance": { "visibleRows": 10 },
+            "files": { "excludedFolders": &EXCLUDED_BY_DEFAULT[..FIRST_DEFAULTS] },
+        })
+    }
+
+    /// What an import of an older file must end as: the migrations the store runs on load.
+    fn assert_migrated(patch: &Value, what: &str) {
+        use crate::preferences::{EXCLUDED_BY_DEFAULT, FIRST_DEFAULTS};
+        let (back, _) = apply(&Preferences::default(), patch).expect("it applies");
+        assert_eq!(back.appearance.visible_rows, 9, "{what}: ten rows became nine");
+        for folder in &EXCLUDED_BY_DEFAULT[FIRST_DEFAULTS..] {
+            assert!(
+                back.files.excluded_folders.iter().any(|held| held == folder),
+                "{what}: {folder} was not given: {:?}",
+                back.files.excluded_folders
+            );
+        }
+        assert_eq!(
+            back.files.default_exclusions_given, EXCLUDED_BY_DEFAULT,
+            "{what}: the record says what was given, so it is never given again"
+        );
+    }
+
+    /// An export from before the settings schema had migrations lands as opening that file
+    /// would have: the new default row count, and the machine folders given once.
+    #[test]
+    fn an_older_export_is_migrated_on_the_way_in() {
+        let export = serde_json::json!({
+            "flashrail": KIND,
+            "format": FORMAT,
+            "preferences": older_sections(),
+        });
+        let patch = from_json(&export.to_string()).expect("the export reads");
+        assert_migrated(&patch, "an export with no schema");
+    }
+
+    /// A `preferences.json` backup from before the migrations goes through the same list,
+    /// whether its version is 1 or missing.
+    #[test]
+    fn an_older_store_file_is_migrated_on_the_way_in() {
+        for version in [Some(1), None] {
+            let mut store = older_sections();
+            if let Some(version) = version {
+                store["version"] = serde_json::json!(version);
+            }
+            let patch = from_json(&store.to_string()).expect("the store file reads");
+            assert_migrated(&patch, &format!("a store file at {version:?}"));
+        }
+    }
+
+    /// A file already at the current schema is the person's as written: ten rows stay ten.
+    #[test]
+    fn a_current_export_is_not_migrated() {
+        let mut mine = Preferences::default();
+        mine.appearance.visible_rows = 10;
+        let patch = from_json(&to_json(&mine).expect("an export")).expect("it reads");
+        let (back, _) = apply(&Preferences::default(), &patch).expect("it applies");
+        assert_eq!(back.appearance.visible_rows, 10);
     }
 
     /// An export that leaves nothing out lands as nothing left out, not as the defaults.

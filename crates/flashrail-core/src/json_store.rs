@@ -140,6 +140,22 @@ pub struct Migration {
     pub apply: fn(&mut Value) -> bool,
 }
 
+/// Takes a payload written at `version` through every migration that carries a later one, in
+/// order, logging each that changed something. A document that is not a store file (a settings
+/// export) goes through the same list with the version it was written at.
+pub fn migrate(payload: &mut Value, version: u32, schema: &Schema, migrations: &[Migration]) {
+    for migration in migrations.iter().filter(|m| m.to > version) {
+        if (migration.apply)(payload) {
+            crate::say!(
+                "{} migrated from version {version} to {}: {}",
+                schema.what,
+                migration.to,
+                migration.what
+            );
+        }
+    }
+}
+
 /// Reads a store, migrating a document older than the schema first.
 ///
 /// `migrations` is ordered by `to`, ascending; each one a file's version is below runs, in
@@ -190,16 +206,7 @@ pub fn load_migrating<T: DeserializeOwned + Default>(
         );
     }
 
-    for migration in migrations.iter().filter(|m| m.to > version) {
-        if (migration.apply)(&mut payload) {
-            crate::say!(
-                "{} migrated from version {version} to {}: {}",
-                schema.what,
-                migration.to,
-                migration.what
-            );
-        }
-    }
+    migrate(&mut payload, version, schema, migrations);
 
     unseal(&mut payload);
 
