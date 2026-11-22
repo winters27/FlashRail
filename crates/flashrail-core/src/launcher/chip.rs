@@ -74,6 +74,15 @@ pub fn face(asker: &Asker, query: &str) -> Face {
     }
 }
 
+/// What a screen reader names the chip, a button that opens the AI settings: what it asks for
+/// while nothing is set up, else who answers.
+pub fn label(face: &Face) -> String {
+    match face {
+        Face::Unset => UNSET.to_string(),
+        Face::Ready { who, .. } => format!("AI settings, {who} answers"),
+    }
+}
+
 /// What the status line says when Tab asks a question and nobody is set up to answer, or
 /// `None` when somebody is: said where the search still is, so nothing has to be undone to get
 /// back to what was typed.
@@ -133,6 +142,11 @@ mod tests {
         assert_eq!(
             not_ready(&unset).as_deref(),
             Some("Nothing is set up to answer yet. Set one up in Settings.")
+        );
+        assert_eq!(label(&face(&unset, "hi")), "Set up AI Chat");
+        assert_eq!(
+            label(&face(&openai("gpt-5"), "")),
+            "AI settings, gpt-5 answers"
         );
         assert_eq!(not_ready(&openai("x")), None);
         assert_eq!(tooltip(&unset), "Nothing is set up to answer yet.");

@@ -140,6 +140,38 @@ pub fn progress_fraction(progress: &Progress) -> Option<f32> {
     }
 }
 
+/// How much of a bar's track the sweeping piece is, and how long each sweep takes.
+pub const SWEEP_SHARE: f32 = 0.4;
+pub const SWEEP_PERIOD_MS: u128 = 1_400;
+
+/// How opaque the whole track is drawn while the bar stands still (v0.4.8's
+/// `prefers-reduced-motion` rule).
+pub const STILL_ALPHA: f32 = 0.4;
+
+/// The bar's drawn piece on a track `track` wide: where it starts, how wide it is, and its
+/// opacity. With a figure the piece is filled that far from the left; with none it sweeps across
+/// every [`SWEEP_PERIOD_MS`], each sweep eased on `--ease`, `since` into the batch; and `still`
+/// (less motion asked for, or behind another window) draws the whole track at [`STILL_ALPHA`],
+/// which asks for no frame.
+pub fn bar_piece(
+    track: f32,
+    far: Option<f32>,
+    still: bool,
+    since: std::time::Duration,
+) -> (f32, f32, f32) {
+    match far {
+        Some(far) => (0.0, track * far.clamp(0.0, 1.0), 1.0),
+        None if still => (0.0, track, STILL_ALPHA),
+        None => {
+            let width = track * SWEEP_SHARE;
+            let p = crate::launcher::motion::ease(
+                (since.as_millis() % SWEEP_PERIOD_MS) as f32 / SWEEP_PERIOD_MS as f32,
+            );
+            (width * (-1.0 + 3.5 * p), width, 1.0)
+        }
+    }
+}
+
 /// What a press on the row does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Press {
@@ -257,6 +289,22 @@ impl Updating {
 mod tests {
     use super::*;
     use crate::store::updates::Failure;
+
+    /// A bar of 128: filled as far as it has got, still at 0.4 across the whole track when it
+    /// cannot say, and otherwise a 40 % piece that starts off the left edge and ends off the right.
+    #[test]
+    fn a_bar_is_filled_still_or_swept() {
+        use std::time::Duration;
+        let at = |far, still, ms| bar_piece(128.0, far, still, Duration::from_millis(ms));
+        assert_eq!(at(Some(0.5), false, 0), (0.0, 64.0, 1.0));
+        assert_eq!(at(Some(7.0), true, 0), (0.0, 128.0, 1.0), "a figure past one fills the track");
+        assert_eq!(at(None, true, 500), (0.0, 128.0, 0.4), "still: the whole track at 0.4");
+        let (left, width, alpha) = at(None, false, 0);
+        assert!((left + 51.2).abs() < 0.01 && (width - 51.2).abs() < 0.01 && alpha == 1.0);
+        let (left, _, _) = at(None, false, 1_399);
+        assert!(left > 120.0, "the sweep ends off the right: {left}");
+        assert_eq!(at(None, false, 1_400), at(None, false, 0), "each sweep begins again");
+    }
 
     fn applying(title: &str, done: usize, total: usize) -> Standing {
         Standing {

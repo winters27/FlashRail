@@ -18,16 +18,21 @@ pub fn switches_failed(status: &str, why: &str) -> String {
 /// What the list says in place of its rows when the search for what was typed failed: the
 /// headline, and why as a sentence of its own. No row of an earlier query is drawn under it.
 pub fn search_failed(why: &str) -> (String, String) {
-    let why = why.trim().trim_end_matches('.');
-    let mut hint: String = why.chars().take(1).flat_map(char::to_uppercase).collect();
-    hint.push_str(
-        why.get(why.chars().next().map_or(0, char::len_utf8)..)
-            .unwrap_or(""),
-    );
+    let mut hint = sentence(why.trim().trim_end_matches('.'));
     if !hint.is_empty() {
         hint.push('.');
     }
     ("Search failed".to_string(), hint)
+}
+
+/// `why` as the status line says it: the first letter capitalized, the rest as the brain wrote it.
+/// A reason the brain passes through ("could not reach the host") starts in lower case.
+pub fn sentence(why: &str) -> String {
+    let mut chars = why.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
 }
 
 /// Phosphor's regular `warning` (`@phosphor-icons/core`), on a 256-unit box: the glyph drawn in
@@ -324,6 +329,24 @@ pub fn standing(query: &str, building: bool) -> (String, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A reason passed through starts in capitals and is otherwise as it came; one already
+    /// capitalized, an empty one and one starting with a multi-byte letter are not damaged.
+    #[test]
+    fn a_pass_through_reason_starts_a_sentence() {
+        assert_eq!(
+            sentence("could not reach the host"),
+            "Could not reach the host"
+        );
+        assert_eq!(sentence("Could not open: x"), "Could not open: x");
+        assert_eq!(sentence(""), "");
+        assert_eq!(sentence("\u{e9}chec de la mise \u{e0} jour"), "\u{c9}chec de la mise \u{e0} jour");
+        assert_eq!(
+            search_failed("the index is busy.").1,
+            "The index is busy.",
+            "a failed search says its reason the same way"
+        );
+    }
 
     /// A hint is cut after each sentence, never inside one: a dotted path or a number keeps its
     /// point, and one sentence stays whole.
