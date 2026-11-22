@@ -11,7 +11,7 @@
 //! start `memory:`, and the last says `memory: end`.
 
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// How hard a trim asks an owner to let go, lightest first.
@@ -63,6 +63,11 @@ pub trait Resource: Send + Sync {
         let _ = level;
         true
     }
+    /// Memory is no longer low: a trim this owner kept for later (the launcher's images, kept
+    /// while it is up) is not wanted any more, since the reason for it has passed. Must not
+    /// wait. Also called after a retry that was in flight when memory recovered, whose own ask
+    /// may have reached the owner after the first call.
+    fn pressure_over(&self) {}
 }
 
 struct Held {
@@ -82,6 +87,15 @@ pub struct Registry {
     held: Mutex<Vec<Held>>,
     /// Whether a retry of busy owners is waiting, so a second trim does not start another.
     retrying: AtomicBool,
+    /// How many times a trim has found an owner busy: moved by trims asked fresh, never by a
+    /// retry's own asks, so a round of retries can tell that a trim came while it ran.
+    busy_marks: AtomicU64,
+    /// How many times memory has recovered ([`Registry::forget_pending`]), so a retry in flight
+    /// at the recovery can tell and tell its owner again.
+    recoveries: AtomicU64,
+    /// Whether memory has been tight since the last Pressure trim a hide ran: a tight period is
+    /// trimmed once, at its first hide.
+    tight: AtomicBool,
 }
 
 impl Registry {
@@ -115,6 +129,7 @@ impl Registry {
         level: Trim,
         resource: &Arc<dyn Resource>,
         answer: Trimmed,
+        fresh: bool,
     ) -> Option<(&'static str, usize)> {
         let mut held = self.lock();
         let now = held
@@ -133,6 +148,9 @@ impl Registry {
                 if let Some(now) = now {
                     now.pending = now.pending.max(Some(level));
                 }
+                if fresh {
+                    self.busy_marks.fetch_add(1, Ordering::SeqCst);
+                }
                 None
             }
         }
@@ -145,13 +163,14 @@ impl Registry {
             .into_iter()
             .filter_map(|resource| {
                 let answer = resource.trim(level);
-                self.note(level, &resource, answer)
+                self.note(level, &resource, answer, true)
             })
             .collect()
     }
 
     /// Asks every owner that was busy again, at the level it missed.
     pub fn retry(&self) -> Vec<(&'static str, usize)> {
+        let recovered = self.recoveries.load(Ordering::SeqCst);
         let waiting: Vec<(Arc<dyn Resource>, Trim)> = self
             .lock()
             .iter()
@@ -161,7 +180,16 @@ impl Registry {
             .into_iter()
             .filter_map(|(resource, level)| {
                 let answer = resource.trim(level);
-                self.note(level, &resource, answer)
+                // Memory recovered while this ask was on its way: the owner may have kept it
+                // after being told the reason is over, so it is told once more, and a busy
+                // answer is not remembered to ask again for.
+                if self.recoveries.load(Ordering::SeqCst) != recovered {
+                    resource.pressure_over();
+                    if answer == Trimmed::Busy {
+                        return None;
+                    }
+                }
+                self.note(level, &resource, answer, false)
             })
             .collect()
     }
@@ -184,10 +212,17 @@ impl Registry {
         }
     }
 
-    /// Forgets every trim an owner was busy for: memory is no longer low.
+    /// Forgets every trim an owner was busy for, and tells every owner so: memory is no longer
+    /// low. The next tight hide is a new tight period.
     pub fn forget_pending(&self) {
         for held in self.lock().iter_mut() {
             held.pending = None;
+        }
+        self.tight.store(false, Ordering::SeqCst);
+        self.recoveries.fetch_add(1, Ordering::SeqCst);
+        // Told with the lock let go, like every other call to an owner.
+        for resource in self.every() {
+            resource.pressure_over();
         }
     }
 
@@ -294,10 +329,12 @@ pub const RETRIES: [std::time::Duration; 5] = [
     std::time::Duration::from_secs(32),
 ];
 
-/// Asks the owners that were busy again, after each wait of [`RETRIES`], until none is: each
-/// ask on the blocking pool, since an owner's trim may write a file. Ends early when nothing is
-/// pending any more (an owner answered, or the reason passed: [`Registry::forget_pending`]).
-/// Gives how many asks it made.
+/// Asks the owners that were busy again, after each wait of [`RETRIES`]: each ask on the
+/// blocking pool, since an owner's trim may write a file. Ends early when nothing is pending any
+/// more (an owner answered, or the reason passed: [`Registry::forget_pending`]), and after the
+/// fifth ask whatever is still pending: an owner busy for the whole minute (the launcher up
+/// that long keeps its images) is not asked again here, and is asked when its use ends. Gives
+/// how many asks it made.
 pub async fn retry_busy(registry: &'static Registry) -> usize {
     let mut asks = 0;
     for wait in RETRIES {
@@ -322,15 +359,33 @@ pub async fn retry_busy(registry: &'static Registry) -> usize {
     asks
 }
 
-/// Starts [`retry_busy`] when an owner is busy and no retry waits already.
+/// Rounds of [`retry_busy`], for as long as a trim finds an owner busy while one runs: a trim
+/// that did so asked [`retry_soon`] while this round was marked running, and started nothing,
+/// so the round looks again after it has cleared its mark and goes on when one came. `between`
+/// runs after a round and before the mark is cleared.
+pub async fn keep_retrying(registry: &'static Registry, mut between: impl FnMut()) {
+    loop {
+        let marks = registry.busy_marks.load(Ordering::SeqCst);
+        retry_busy(registry).await;
+        between();
+        registry.retrying.store(false, Ordering::SeqCst);
+        if registry.pending() == 0
+            || registry.busy_marks.load(Ordering::SeqCst) == marks
+            || registry.retrying.swap(true, Ordering::SeqCst)
+        {
+            break;
+        }
+    }
+}
+
+/// Starts [`keep_retrying`] when an owner is busy and no retry waits already.
 fn retry_soon(core: &'static crate::core::Core) {
     let registry = &core.resources;
     if registry.pending() == 0 || registry.retrying.swap(true, Ordering::SeqCst) {
         return;
     }
     core.threads.handle().spawn(async move {
-        retry_busy(registry).await;
-        registry.retrying.store(false, Ordering::SeqCst);
+        keep_retrying(registry, || {}).await;
     });
 }
 
@@ -542,11 +597,20 @@ pub fn memory_tight(load_percent: u32, commit_left: u64, commit_limit: u64) -> b
 /// The launcher was put away: when memory is tight, a Pressure trim runs behind the hide, on
 /// the blocking pool, held as the hide's work so the hide is done only once it has run. One
 /// memory reading (the platform's, `GlobalMemoryStatusEx`) a hide; nothing at rest.
+///
+/// Once for each tight period: the hides after the first, while memory stays tight, trim
+/// nothing (each summon would extract and decode every icon again for the next hide to drop
+/// them). A hide that reads memory not tight, or Windows' High notification
+/// ([`Registry::forget_pending`]), ends the period.
 pub fn after_a_hide(core: &'static crate::core::Core) {
     let Some(status) = core.platform.memory_status() else {
         return;
     };
-    if memory_tight(status.load_percent, status.commit_left, status.commit_limit) {
+    if !memory_tight(status.load_percent, status.commit_left, status.commit_limit) {
+        core.resources.tight.store(false, Ordering::SeqCst);
+        return;
+    }
+    if !core.resources.tight.swap(true, Ordering::SeqCst) {
         let task = core
             .threads
             .handle()
@@ -1118,6 +1182,105 @@ mod tests {
         assert_eq!(asks, 3, "asks again before it answered");
         assert_eq!(registry.pending(), 0);
         assert_eq!(took, std::time::Duration::from_secs(2 + 4 + 8));
+    }
+
+    /// A trim that finds an owner busy while a round of retries is ending, after its last look
+    /// and before it clears its mark, is still retried: the round looks again once the mark is
+    /// clear, and asks the owner at its next wait.
+    #[test]
+    fn a_busy_owner_found_as_a_round_ends_is_still_retried() {
+        struct Once {
+            asked: AtomicUsize,
+        }
+        impl Resource for Once {
+            fn name(&self) -> &'static str {
+                "once"
+            }
+            fn bytes(&self) -> usize {
+                0
+            }
+            fn trim(&self, _level: Trim) -> Trimmed {
+                if self.asked.fetch_add(1, Ordering::SeqCst) == 0 {
+                    Trimmed::Busy
+                } else {
+                    Trimmed::Freed(5)
+                }
+            }
+        }
+        let registry: &'static Registry = Box::leak(Box::default());
+        let late = Arc::new(Once {
+            asked: AtomicUsize::new(0),
+        });
+        // A round is running: the mark is up, so a trim's `retry_soon` would start nothing.
+        registry.retrying.store(true, Ordering::SeqCst);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .expect("a runtime");
+        let mut between = 0;
+        runtime.block_on(keep_retrying(registry, || {
+            between += 1;
+            // The round has nothing pending and is about to clear its mark: an owner that
+            // registered now is asked, busy, by a trim on another thread.
+            if between == 1 {
+                registry.register(late.clone());
+                assert!(registry.trim(Trim::Pressure).is_empty());
+            }
+        }));
+        assert_eq!(between, 2, "the round did not look again after clearing its mark");
+        assert_eq!(late.asked.load(Ordering::SeqCst), 2, "the owner was never asked again");
+        assert_eq!(registry.pending(), 0);
+        assert!(!registry.retrying.load(Ordering::SeqCst), "the round left its mark up");
+    }
+
+    /// Memory recovering tells every owner so, and an ask of a retry that was on its way at the
+    /// recovery, which may reach the owner after it was told, is followed by the word again.
+    #[test]
+    fn memory_recovering_tells_every_owner_and_a_retry_in_flight_tells_its_owner_again() {
+        struct Told {
+            over: AtomicUsize,
+            registry: std::sync::OnceLock<&'static Registry>,
+            recovers: AtomicBool,
+        }
+        impl Resource for Told {
+            fn name(&self) -> &'static str {
+                "told"
+            }
+            fn bytes(&self) -> usize {
+                0
+            }
+            fn trim(&self, _level: Trim) -> Trimmed {
+                // High arrives while this ask is on its way.
+                if self.recovers.swap(false, Ordering::SeqCst) {
+                    self.registry.get().expect("the registry").forget_pending();
+                }
+                Trimmed::Busy
+            }
+            fn pressure_over(&self) {
+                self.over.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        let registry: &'static Registry = Box::leak(Box::default());
+        let owner = Arc::new(Told {
+            over: AtomicUsize::new(0),
+            registry: std::sync::OnceLock::new(),
+            recovers: AtomicBool::new(false),
+        });
+        let _ = owner.registry.set(registry);
+        registry.register(owner.clone());
+        registry.forget_pending();
+        assert_eq!(owner.over.load(Ordering::SeqCst), 1, "memory recovering told nobody");
+        assert!(registry.trim(Trim::Pressure).is_empty());
+        assert_eq!(registry.pending(), 1);
+        owner.recovers.store(true, Ordering::SeqCst);
+        registry.retry();
+        assert_eq!(
+            owner.over.load(Ordering::SeqCst),
+            3,
+            "an ask that reached the owner after the recovery was not followed by the word"
+        );
+        assert_eq!(registry.pending(), 0, "a busy answer after the recovery is asked for again");
     }
 
     /// A summon forgets the rest's trims a busy owner missed and keeps one for low memory; memory

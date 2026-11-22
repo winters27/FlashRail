@@ -301,6 +301,9 @@ fn apply(driver: &mut Driver, presenter: &mut Presenter, command: Command, cx: &
                 view.trim(level, window, cx)
             });
         }
+        Command::PressureOver => {
+            with_view(presenter, cx, |view, _, _| view.pressure_over());
+        }
         Command::Fold(open) => {
             if presenter.size.compact.is_some() {
                 let reduced = presenter.brain.system_settings().reduce_motion;

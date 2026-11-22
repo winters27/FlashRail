@@ -299,6 +299,44 @@ fn a_hide_trims_at_pressure_only_while_memory_is_tight() {
     core.shutdown();
 }
 
+/// A tight period is trimmed once, at its first hide: the hides after it, while memory stays
+/// tight, trim nothing. A hide that reads memory easy ends the period, and so does Windows'
+/// High notification; the next tight hide trims again.
+#[test]
+fn a_tight_period_is_trimmed_once() {
+    use flashrail_core::platform::MemoryStatus;
+    let _one = one_at_a_time();
+    let dir = tempfile::tempdir().expect("a temp folder");
+    let (core, _shell, platform) = core_with(dir.path());
+    core.launcher.set_release_after(Duration::from_millis(10));
+    let counted = Arc::new(Counted::default());
+    core.resources.register(counted.clone());
+    let pressed = || counted.pressed.load(std::sync::atomic::Ordering::SeqCst);
+    let hide = || {
+        flashrail_core::summon::show(core);
+        flashrail_core::summon::put_away(core);
+        settle(core);
+    };
+    platform.set_memory(Some(MemoryStatus::TIGHT));
+    hide();
+    assert_eq!(pressed(), 1, "the first hide of a tight period did not trim");
+    hide();
+    hide();
+    assert_eq!(pressed(), 1, "a later hide of the same tight period trimmed again");
+    platform.set_memory(Some(MemoryStatus::EASY));
+    hide();
+    assert_eq!(pressed(), 1, "a hide with memory easy trimmed");
+    platform.set_memory(Some(MemoryStatus::TIGHT));
+    hide();
+    assert_eq!(pressed(), 2, "a tight hide after an easy one did not trim");
+    hide();
+    assert_eq!(pressed(), 2);
+    core.resources.forget_pending();
+    hide();
+    assert_eq!(pressed(), 3, "a tight hide after Windows' High did not trim");
+    core.shutdown();
+}
+
 /// Twenty summons and hides, each hide's work run to its end (its views' release included), end
 /// where the second began: live bytes read after the second, eighth, fourteenth and twentieth
 /// rise by no more than 512 bytes in all, and the kernel handles are the same. An owner acting

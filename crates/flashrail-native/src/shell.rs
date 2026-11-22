@@ -54,6 +54,8 @@ pub enum Command {
     Quit { restart: bool },
     /// Let go of what the launcher holds that this trim level gives up.
     Trim(flashrail_core::resources::Trim),
+    /// Memory is no longer low: a trim the launcher kept for its hide is not wanted any more.
+    PressureOver,
     /// A compact launcher's field went from empty to typed (`true`) or back: open the results
     /// downward from the bar, or close them up to it.
     Fold(bool),
@@ -75,6 +77,7 @@ impl std::fmt::Debug for Command {
             Command::Dialog(request, _) => write!(f, "Dialog({request:?})"),
             Command::Quit { restart } => write!(f, "Quit {{ restart: {restart} }}"),
             Command::Trim(level) => write!(f, "Trim({level:?})"),
+            Command::PressureOver => f.write_str("PressureOver"),
             Command::Fold(open) => write!(f, "Fold({open})"),
         }
     }

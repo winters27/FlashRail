@@ -386,6 +386,23 @@ fn a_pressure_trim_while_shown_waits_for_the_hide(cx: &mut TestAppContext) {
     assert_eq!(after, (0, 0, false), "icons, marks, cached after the hide");
 }
 
+/// A trim for low memory that came while the launcher was up is dropped when memory recovers:
+/// the hide that follows keeps every icon and mark, for a pressure long over.
+#[gpui::test]
+fn a_pressure_trim_kept_for_the_hide_is_dropped_when_memory_recovers(cx: &mut TestAppContext) {
+    use flashrail_core::resources::Trim;
+    let (mut launcher, image) = drawn_icon(cx);
+    trim(&mut launcher, Trim::Pressure);
+    let view = launcher.view.clone();
+    let after = launcher.cx.update(|window, cx| {
+        view.update(cx, |view, _| view.pressure_over());
+        view.update(cx, |view, cx| view.put_away(window, cx));
+        let shown = view.read(cx);
+        (shown.icons().len(), image.is_asset_cached(cx))
+    });
+    assert_eq!(after, (1, true), "the hide let go what memory no longer asked for");
+}
+
 /// A row keeps its width whether or not the list runs past the window: the scrollbar is drawn
 /// over the rows' right padding, so the kind labels never move as it comes and goes.
 #[gpui::test]

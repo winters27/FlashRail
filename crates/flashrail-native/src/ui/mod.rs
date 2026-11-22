@@ -93,6 +93,60 @@ impl flashrail_core::resources::Resource for LauncherImages {
     fn acts_at(&self, level: flashrail_core::resources::Trim) -> bool {
         level >= flashrail_core::resources::Trim::Pressure
     }
+    /// The view's kept trim is dropped: memory recovered while the launcher was up.
+    fn pressure_over(&self) {
+        self.send.send(crate::shell::Command::PressureOver);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flashrail_core::resources::{Resource, Trim, Trimmed};
+    use std::sync::atomic::Ordering::SeqCst;
+
+    fn images(held: usize, up: bool) -> (LauncherImages, crate::shell::Receiver) {
+        let (send, queue) = crate::shell::queue();
+        let images = LauncherImages {
+            held: Arc::new(std::sync::atomic::AtomicUsize::new(held)),
+            in_use: Arc::new(std::sync::atomic::AtomicBool::new(up)),
+            send,
+        };
+        (images, queue)
+    }
+
+    fn sent(queue: &crate::shell::Receiver) -> Vec<String> {
+        std::iter::from_fn(|| queue.try_recv().ok())
+            .map(|command| format!("{command:?}"))
+            .collect()
+    }
+
+    /// While the launcher is up a trim for low memory answers busy, so the registry asks again,
+    /// and is sent to the view, which keeps it for the hide; hidden, it answers what the view
+    /// is about to let go; a rest's trim is no business of the view's and is sent nowhere.
+    #[test]
+    fn a_trim_is_busy_while_the_launcher_is_up_and_answers_what_it_holds_when_hidden() {
+        let (up, queue) = images(4096, true);
+        assert_eq!(up.trim(Trim::Pressure), Trimmed::Busy);
+        assert_eq!(sent(&queue), ["Trim(Pressure)"]);
+        assert_eq!(up.bytes(), 4096);
+        up.in_use.store(false, SeqCst);
+        assert_eq!(up.trim(Trim::Critical), Trimmed::Freed(4096));
+        assert_eq!(sent(&queue), ["Trim(Critical)"]);
+        for level in [Trim::Hidden, Trim::Background] {
+            assert_eq!(up.trim(level), Trimmed::Freed(0));
+            assert!(!up.acts_at(level));
+        }
+        assert!(sent(&queue).is_empty(), "a rest's trim reached the view");
+    }
+
+    /// Memory recovering is told to the view, which drops the trim it kept.
+    #[test]
+    fn memory_recovering_is_told_to_the_view() {
+        let (images, queue) = images(0, true);
+        images.pressure_over();
+        assert_eq!(sent(&queue), ["PressureOver"]);
+    }
 }
 
 /// The launcher's window, made and dressed: its handle, its view and its HWND.

@@ -1704,6 +1704,13 @@ impl LauncherView {
         self.count_images();
     }
 
+    /// Memory is no longer low: a trim kept for the hide is dropped, since the reason for it has
+    /// passed (twenty minutes on, the hide would otherwise empty every icon for a pressure long
+    /// over).
+    pub fn pressure_over(&mut self) {
+        self.pending_trim = None;
+    }
+
     /// The file preview strip follows the selection: a file row selected in the list is looked
     /// inside once the selection rests on it; leaving the files lets go of every look.
     fn look_at_selected(&mut self, cx: &mut Context<Self>) {
