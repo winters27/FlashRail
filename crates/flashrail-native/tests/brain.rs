@@ -13,7 +13,7 @@ use flashrail_core::presenter::FakeShell;
 use flashrail_core::startup::FakeStartup;
 use flashrail_native::ui::brain::{Brain, CoreBrain};
 
-fn core_on_the_fakes(name: &str) -> (&'static Core, Arc<FakePlatform>) {
+fn core_on_the_fakes(name: &str) -> (&'static Core, Arc<FakePlatform>, std::path::PathBuf) {
     let data = std::env::temp_dir().join(format!("flashrail-brain-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&data).expect("a data folder");
     let paths = Paths::new(
@@ -32,7 +32,7 @@ fn core_on_the_fakes(name: &str) -> (&'static Core, Arc<FakePlatform>) {
         platform.clone(),
     )
     .expect("a core on the fakes");
-    (core, platform)
+    (core, platform, data)
 }
 
 /// Twelve asks (a Tab, a preview and an icon for each of four shares) through the brain's own
@@ -41,7 +41,7 @@ fn core_on_the_fakes(name: &str) -> (&'static Core, Arc<FakePlatform>) {
 /// worker, and the case ends red.
 #[test]
 fn the_brains_asks_that_read_paths_leave_the_runtimes_workers_free() {
-    let (core, platform) = core_on_the_fakes("reads");
+    let (core, platform, data) = core_on_the_fakes("reads");
     let gate = ReadGate::shares();
     platform.hold_reads(gate.clone());
     let brain = CoreBrain(core);
@@ -80,4 +80,6 @@ fn the_brains_asks_that_read_paths_leave_the_runtimes_workers_free() {
         assert_eq!(icon, Ok(None));
     }
     core.shutdown();
+    // The data folder was made for this case alone.
+    let _ = std::fs::remove_dir_all(&data);
 }
