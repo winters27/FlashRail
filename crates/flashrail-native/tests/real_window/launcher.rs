@@ -1940,23 +1940,30 @@ async fn at_rest(test: &Case, cx: &mut AsyncApp) -> (usize, flashrail_core::reso
     let handles = |p: &flashrail_core::resources::Process| {
         (p.kernel_handles, p.gdi_objects, p.user_objects)
     };
+    // Live bytes are the least read over the steady seconds: work in flight at one reading (a
+    // log line being written, a timer's task) is gone at the next, and what stays is in all.
+    let live = || {
+        flashrail_core::resources::live()
+            .expect("the real-window suite counts its allocations")
+            .bytes
+    };
     let started = Instant::now();
     let mut last = flashrail_core::resources::process();
+    let mut least = live();
     let mut held = 0;
     while held < 10 && started.elapsed() < Duration::from_secs(60) {
         pause(cx, 500).await;
         let now = flashrail_core::resources::process();
         if handles(&now) == handles(&last) {
             held += 1;
+            least = least.min(live());
         } else {
             held = 0;
             last = now;
+            least = live();
         }
     }
-    let live = flashrail_core::resources::live()
-        .expect("the real-window suite counts its allocations")
-        .bytes;
-    (live, last)
+    (least, last)
 }
 
 /// Summons and hides of the real launcher, typed into each time and each hide's work run to its
