@@ -10,7 +10,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 /// How many icons are kept.
 ///
@@ -27,7 +27,8 @@ const CAPACITY: usize = 512;
 /// insertion order instead would throw out the icon of the app you open every
 /// day the moment you scrolled past five hundred you do not.
 struct Entry {
-    icon: Option<String>,
+    /// Shared, so a snapshot of the cache for a write copies pointers, not pictures.
+    icon: Option<Arc<str>>,
     used: u64,
     /// When the file the icon came from was last written.
     ///
@@ -49,6 +50,8 @@ struct Cache {
     clock: u64,
     /// Whether anything has changed since the last save.
     dirty: bool,
+    /// Moved on by every change, so a write that began before one does not mark the cache clean.
+    version: u64,
 }
 
 /// Icons, extracted once and remembered across runs.
@@ -69,6 +72,9 @@ pub struct Icons {
     /// Held for each write of the file, so two writers (the hide's save and a trim's) never
     /// share the staging file.
     writing: Mutex<()>,
+    /// Held across each extraction and nothing else: one at a time, and never with the cache's
+    /// lock, so a caller asking for an icon already kept never waits behind one being made.
+    extracting: Mutex<()>,
     /// Whether memory was let go since the file was read: from then on a save keeps what the
     /// file holds and memory does not, so a trim never shrinks the file to what was drawn since.
     trimmed: std::sync::atomic::AtomicBool,
@@ -80,82 +86,93 @@ impl Icons {
             cache: Mutex::new(Cache::default()),
             file,
             writing: Mutex::new(()),
+            extracting: Mutex::new(()),
             trimmed: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
+    /// The cache, its lock recovered if a panic poisoned it.
+    ///
+    /// Poisoning is recovered from rather than propagated. The map is only ever left
+    /// mid-insert, so the worst a recovered lock holds is a missing entry, which the next call
+    /// fills in; `expect` here would make one bad icon poison the cache for the life of the
+    /// process. Same reasoning as `clipboard::monitor::store`.
+    fn held(&self) -> std::sync::MutexGuard<'_, Cache> {
+        self.cache.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// A `data:` URI for the icon of a file, or `None` if it has none.
     ///
-    /// The lock is held across the extraction rather than only around the map.
-    /// Checking and inserting under separate locks lets two callers extract
-    /// the same icon at once, and concurrent GDI work can fail transiently,
-    /// which the cache would then make permanent. Serialising also avoids
-    /// doing the same work twice. Extraction is a millisecond of shell and GDI
-    /// calls, and rows ask for icons lazily, so there is nothing to gain from
-    /// overlapping it.
+    /// The file is stat-ed with no lock held, because the stat is what waits when the file is on
+    /// a share that has stopped answering. The cache's lock is held only to read and to insert,
+    /// never across the stat or an extraction. Extractions are one at a time, behind a gate of
+    /// their own: concurrent GDI work can fail transiently, which the cache would then make
+    /// permanent, and an extraction is a millisecond of shell and GDI calls on a path the stat
+    /// has just shown to be there.
     pub fn data_uri(&self, path: &str) -> Option<String> {
-        /*
-         * Poisoning is recovered from rather than propagated.
-         *
-         * The lock is held across `extract`, which is shell and GDI calls on
-         * paths that come from the disk, so it is the most likely thing in
-         * this file to panic. `expect` here meant that one bad icon poisoned
-         * the cache and **every later call panicked**, for the life of the
-         * process. `app_icon` is a synchronous command, so that is a panic on
-         * the main thread with no unwinding across the boundary: the whole
-         * launcher goes, silently.
-         *
-         * The map is only ever left mid-insert, so the worst a recovered lock
-         * holds is a missing entry, which the next call fills in. Same
-         * reasoning as `clipboard::monitor::store`.
-         */
-        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-
-        cache.clock += 1;
-        let now = cache.clock;
         let stamped = written_at(path);
+        if let Some(kept) = self.kept(path, stamped) {
+            return kept;
+        }
 
-        if let Some(entry) = cache.entries.get_mut(path) {
-            // A remembered icon is only good while the file behind it has not
-            // been written since. Zero means the file could not be stat-ed, in
-            // which case nothing can be concluded and the entry is refreshed.
-            if entry.stamped != 0 && entry.stamped == stamped {
-                entry.used = now;
-                return entry.icon.clone();
-            }
+        let _extracting = self.extracting.lock().unwrap_or_else(|e| e.into_inner());
+        // Another caller may have extracted this very icon while this one waited its turn.
+        if let Some(kept) = self.kept(path, stamped) {
+            return kept;
         }
 
         let icon = extract(path);
+        let mut cache = self.held();
+        cache.clock += 1;
+        let now = cache.clock;
         evict_if_full(&mut cache);
         cache.entries.insert(
             path.to_string(),
             Entry {
-                icon: icon.clone(),
+                icon: icon.as_deref().map(Arc::from),
                 used: now,
                 stamped,
             },
         );
         cache.dirty = true;
+        cache.version += 1;
 
         icon
+    }
+
+    /// What is remembered for `path` while the file behind it is still the one it was made from.
+    fn kept(&self, path: &str, stamped: u64) -> Option<Option<String>> {
+        let mut cache = self.held();
+        cache.clock += 1;
+        let now = cache.clock;
+        let entry = cache.entries.get_mut(path)?;
+        // A remembered icon is only good while the file behind it has not been written since.
+        // Zero means the file could not be stat-ed, in which case nothing can be concluded and
+        // the entry is refreshed.
+        if entry.stamped != 0 && entry.stamped == stamped {
+            entry.used = now;
+            return Some(entry.icon.as_deref().map(str::to_string));
+        }
+        None
     }
 
     /// Remembers `icon` for `path` as an extraction would, for the cases that cannot extract.
     #[cfg(test)]
     pub(crate) fn remember(&self, path: &str, icon: &str) {
-        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cache = self.held();
         cache.clock += 1;
         let used = cache.clock;
         evict_if_full(&mut cache);
         cache.entries.insert(
             path.to_string(),
             Entry {
-                icon: Some(icon.to_string()),
+                icon: Some(Arc::from(icon)),
                 used,
                 stamped: 1,
             },
         );
         cache.dirty = true;
+        cache.version += 1;
     }
 
     /// What the remembered icons hold: each path and its PNG as base64 text. Zero while the
@@ -174,20 +191,31 @@ impl Icons {
                 .entries
                 .iter()
                 .map(|(path, entry)| {
-                    path.capacity() + entry.icon.as_ref().map_or(0, String::capacity)
+                    // The shared text's own counts are two words before it.
+                    path.capacity() + entry.icon.as_ref().map_or(0, |icon| icon.len() + 16)
                 })
                 .sum::<usize>()
     }
 
     /// Lets go of every remembered icon, after writing what changed to the file the next run
     /// reads; the file keeps the rest, and later saves add to it. A later ask extracts again (a
-    /// millisecond each). `None` while an extraction or a write holds its lock.
+    /// millisecond each). `None` while a write holds its guard, or when an icon was made while
+    /// the write ran: it is not in the file yet, so nothing is let go and the registry asks again.
     pub fn forget(&self) -> Option<usize> {
-        // Busy is asked first, so nothing below waits behind an extraction or a write.
+        self.forget_with(|| {})
+    }
+
+    /// [`Icons::forget`] with `between` run after the write and before the cache is let go, so a
+    /// case can make an icon in that gap.
+    fn forget_with(&self, between: impl FnOnce()) -> Option<usize> {
+        // Busy is asked first, so nothing below waits behind a write.
         let _writing = self.writing.try_lock().ok()?;
-        drop(self.cache.try_lock().ok()?);
-        self.write();
+        let written = self.write();
+        between();
         let mut cache = self.cache.try_lock().ok()?;
+        if cache.version != written {
+            return None;
+        }
         let held = self.bytes_of(&cache);
         cache.entries = HashMap::new();
         self.trimmed
@@ -224,7 +252,7 @@ impl Icons {
             cache.entries.insert(
                 one.path,
                 Entry {
-                    icon: one.icon,
+                    icon: one.icon.map(Arc::from),
                     used: (read - at) as u64,
                     stamped: one.stamped,
                 },
@@ -248,16 +276,47 @@ impl Icons {
         self.write();
     }
 
-    /// The write itself, with `writing` held by the caller.
+    /// The write itself, with `writing` held by the caller. Gives the cache's version it
+    /// looked at, so a caller can tell whether anything changed since.
     ///
-    /// Written straight from the map, under its lock, through a buffered
-    /// writer: no copy of the icons and no JSON text is held beside them.
-    /// After a trim, what the file holds and memory does not is read back
-    /// first and written after memory's own, up to the capacity.
-    fn write(&self) {
+    /// Nothing is read or allocated unless something changed: the cache's lock is held only to
+    /// copy its rows (the pictures are shared text, so a pointer each), and the file is read
+    /// back, when memory was let go, and written with no lock held. After a trim, what the
+    /// file holds and memory does not is read back first and written after memory's own, up to
+    /// the capacity. The cache is marked clean only if nothing was made since the copy.
+    fn write(&self) -> u64 {
+        self.write_with(|| {})
+    }
+
+    /// [`Icons::write`] with `copied` run once the cache has been copied and its lock let go.
+    fn write_with(&self, copied: impl FnOnce()) -> u64 {
         use std::io::Write;
+        let (version, mine) = {
+            let cache = self.held();
+            if self.file.is_none() || !cache.dirty {
+                return cache.version;
+            }
+            // Newest first, so a truncated read keeps what was used most recently rather than
+            // whatever happened to sort first.
+            let mut mine: Vec<(&String, &Entry)> = cache.entries.iter().collect();
+            mine.sort_by(|a, b| b.1.used.cmp(&a.1.used));
+            // The rows borrow nothing from the cache: the paths are copied and the pictures
+            // shared, so the lock can go.
+            let mine: Vec<Snapshot> = mine
+                .into_iter()
+                .take(CAPACITY)
+                .map(|(path, entry)| Snapshot {
+                    path: path.clone(),
+                    icon: entry.icon.clone(),
+                    stamped: entry.stamped,
+                    used: entry.used,
+                })
+                .collect();
+            (cache.version, mine)
+        };
+        copied();
         let Some(file) = self.file.as_ref() else {
-            return;
+            return version;
         };
 
         let kept: Vec<Saved> = if self.trimmed.load(std::sync::atomic::Ordering::SeqCst) {
@@ -269,54 +328,57 @@ impl Icons {
             Vec::new()
         };
 
-        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-        if !cache.dirty {
-            return;
-        }
-
         // Staged and renamed, so a run that ends mid-write leaves the previous
         // file rather than half of this one.
         let beside = file.with_extension("writing");
-        let written = {
-            // Newest first, so a truncated read keeps what was used most
-            // recently rather than whatever happened to sort first.
-            let mut mine: Vec<(&String, &Entry)> = cache.entries.iter().collect();
-            mine.sort_by(|a, b| b.1.used.cmp(&a.1.used));
-            let rows: Vec<SavedRef<'_>> = mine
-                .iter()
-                .map(|(path, entry)| SavedRef {
-                    path,
-                    icon: entry.icon.as_deref(),
-                    stamped: entry.stamped,
-                    used: entry.used,
-                })
-                .chain(
-                    kept.iter()
-                        .filter(|one| !cache.entries.contains_key(&one.path))
-                        .map(|one| SavedRef {
-                            path: &one.path,
-                            icon: one.icon.as_deref(),
-                            stamped: one.stamped,
-                            used: 0,
-                        }),
-                )
-                .take(CAPACITY)
-                .collect();
-            std::fs::File::create(&beside)
-                .map(std::io::BufWriter::new)
-                .and_then(|mut out| {
-                    serde_json::to_writer(&mut out, &rows).map_err(std::io::Error::other)?;
-                    out.flush()
-                })
-                .is_ok()
-        };
+        let made: std::collections::HashSet<&str> =
+            mine.iter().map(|one| one.path.as_str()).collect();
+        let rows: Vec<SavedRef<'_>> = mine
+            .iter()
+            .map(|one| SavedRef {
+                path: &one.path,
+                icon: one.icon.as_deref(),
+                stamped: one.stamped,
+                used: one.used,
+            })
+            .chain(
+                kept.iter()
+                    .filter(|one| !made.contains(one.path.as_str()))
+                    .map(|one| SavedRef {
+                        path: &one.path,
+                        icon: one.icon.as_deref(),
+                        stamped: one.stamped,
+                        used: 0,
+                    }),
+            )
+            .take(CAPACITY)
+            .collect();
+        let written = std::fs::File::create(&beside)
+            .map(std::io::BufWriter::new)
+            .and_then(|mut out| {
+                serde_json::to_writer(&mut out, &rows).map_err(std::io::Error::other)?;
+                out.flush()
+            })
+            .is_ok();
         if written && std::fs::rename(&beside, file).is_ok() {
-            cache.dirty = false;
+            let mut cache = self.held();
+            if cache.version == version {
+                cache.dirty = false;
+            }
         }
+        version
     }
 }
 
-/// One icon as it is written: borrowed from the map or from the file read back.
+/// One cached icon as a write copied it out of the cache: its picture is shared, not copied.
+struct Snapshot {
+    path: String,
+    icon: Option<Arc<str>>,
+    stamped: u64,
+    used: u64,
+}
+
+/// One icon as it is written: borrowed from the snapshot or from the file read back.
 #[derive(serde::Serialize)]
 struct SavedRef<'a> {
     path: &'a str,
@@ -381,7 +443,7 @@ mod cache_tests {
         cache.entries.insert(
             path.to_string(),
             Entry {
-                icon: Some(path.to_string()),
+                icon: Some(Arc::from(path)),
                 used: at,
                 // The tests here are about eviction order, not staleness.
                 stamped: 1,
@@ -486,6 +548,83 @@ mod cache_tests {
         assert!(
             !file.with_extension("writing").exists(),
             "a staging file was left"
+        );
+    }
+
+    /// A trim asked while a write holds its guard lets nothing go and answers busy; once the
+    /// write is over, the trim lets go, and a save after it still keeps what the file held.
+    #[test]
+    fn a_trim_is_busy_while_a_write_holds_its_guard() {
+        let dir = tempfile::tempdir().expect("a temp folder");
+        let file = dir.path().join("icons.json");
+        let icons = Icons::new(Some(file.clone()));
+        for n in 0..3 {
+            icons.remember(&format!("old-{n}.exe"), "A");
+        }
+        icons.save();
+        let writing = icons.writing.lock().expect("the guard");
+        assert_eq!(icons.forget(), None, "a trim ran inside a write");
+        assert!(icons.bytes() > 0, "a trim let go inside a write");
+        drop(writing);
+        assert!(icons.forget().is_some_and(|freed| freed > 0));
+        icons.remember("new.exe", "B");
+        icons.save();
+        let paths = saved_paths(&file);
+        assert_eq!(paths.len(), 4, "a save after the trim lost what the file held: {paths:?}");
+        assert_eq!(paths[0], "new.exe");
+    }
+
+    /// An icon made after a write copied the cache leaves the cache dirty, so the next save
+    /// writes it.
+    #[test]
+    fn an_icon_made_during_a_write_leaves_the_cache_dirty() {
+        let dir = tempfile::tempdir().expect("a temp folder");
+        let file = dir.path().join("icons.json");
+        let icons = Icons::new(Some(file.clone()));
+        icons.remember("one.exe", "A");
+        icons.write_with(|| icons.remember("two.exe", "B"));
+        assert!(icons.held().dirty, "a write marked clean a cache that changed during it");
+        assert_eq!(saved_paths(&file), ["one.exe"]);
+        icons.save();
+        assert_eq!(saved_paths(&file), ["two.exe", "one.exe"]);
+    }
+
+    /// An icon made while a trim writes is not let go with the rest: it is not in the file yet,
+    /// so the trim answers busy and keeps it.
+    #[test]
+    fn an_icon_made_during_a_trims_write_is_not_lost() {
+        let dir = tempfile::tempdir().expect("a temp folder");
+        let file = dir.path().join("icons.json");
+        let icons = Icons::new(Some(file.clone()));
+        icons.remember("one.exe", "A");
+        assert_eq!(icons.forget_with(|| icons.remember("two.exe", "B")), None);
+        assert!(icons.bytes() > 0, "the trim let go an icon that was not in the file");
+        assert!(icons.forget().is_some(), "the trim, asked again, still found it busy");
+        assert_eq!(saved_paths(&file), ["two.exe", "one.exe"]);
+    }
+
+    /// Asking for an icon already kept does not wait behind an extraction: the extraction's
+    /// gate is not the cache's lock.
+    #[test]
+    fn a_kept_icon_is_answered_while_another_is_being_made() {
+        let dir = tempfile::tempdir().expect("a temp folder");
+        let picture = dir.path().join("one.png");
+        std::fs::write(&picture, b"not really a picture").expect("written");
+        let path = picture.to_string_lossy().to_string();
+        let icons = std::sync::Arc::new(Icons::new(None));
+        assert!(icons.data_uri(&path).is_some(), "the first ask makes it");
+        let extracting = icons.extracting.lock().expect("the gate");
+        let (answered, answer) = std::sync::mpsc::channel();
+        let asking = icons.clone();
+        let asked = path.clone();
+        std::thread::spawn(move || {
+            let _ = answered.send(asking.data_uri(&asked));
+        });
+        let got = answer.recv_timeout(std::time::Duration::from_secs(2));
+        drop(extracting);
+        assert!(
+            got.is_ok_and(|icon| icon.is_some()),
+            "an icon already kept waited for an extraction"
         );
     }
 }

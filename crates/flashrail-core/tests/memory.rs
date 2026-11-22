@@ -349,3 +349,34 @@ fn twenty_summons_and_hides_come_back_to_where_they_began() {
     assert_eq!(handles_after, handles, "kernel handles after the second and the twentieth cycle");
     core.shutdown();
 }
+
+/// After a trim, a save with nothing new to write reads nothing back: the cache is checked for
+/// changes before the file is read, so ten hides that extracted nothing allocate almost nothing
+/// each, where reading the file back and parsing it takes the file's size twice over.
+#[test]
+fn a_save_with_nothing_to_write_reads_nothing_back() {
+    let _one = one_at_a_time();
+    let dir = tempfile::tempdir().expect("a temp folder");
+    let icons = flashrail_core::icons::Icons::new(Some(dir.path().join("icons.json")));
+    for n in 0..300 {
+        let picture = dir.path().join(format!("icon-{n}.png"));
+        std::fs::write(&picture, vec![n as u8; 4000]).expect("a picture");
+        assert!(icons.data_uri(&picture.to_string_lossy()).is_some());
+    }
+    icons.save();
+    let file = dir.path().join("icons.json");
+    let size = std::fs::metadata(&file).expect("the file").len() as usize;
+    assert!(size > 1_000_000, "the file is {size} bytes");
+    assert!(icons.forget().is_some_and(|freed| freed > 0), "the trim let nothing go");
+    for hide in 0..10 {
+        let before = live();
+        resources::reset_peak();
+        icons.save();
+        let peak = resources::peak().saturating_sub(before);
+        assert!(
+            peak < 64 * 1024,
+            "hide {hide}: a save with nothing to write peaked {peak} bytes above where it began \
+             (the file is {size})"
+        );
+    }
+}
