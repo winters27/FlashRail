@@ -2227,7 +2227,7 @@ async fn twenty_summons_and_hides(test: &Case, cx: &mut AsyncApp) {
         for (bytes, count, frames) in moved.iter().take(10) {
             println!(
                 "  {bytes:+} B ({count:+} allocations) from {}",
-                frames.iter().take(5).cloned().collect::<Vec<_>>().join(" < ")
+                frames.iter().take(14).cloned().collect::<Vec<_>>().join(" < ")
             );
         }
     }
