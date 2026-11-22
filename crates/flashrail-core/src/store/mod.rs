@@ -997,6 +997,9 @@ pub struct StoreState {
     staging: std::sync::Mutex<Option<(Staging, std::time::Instant)>>,
     /// Whether the idle timer is running, so two opens do not start two.
     watching: std::sync::atomic::AtomicBool,
+    /// A test's pause between `held` reading the catalogue and saying it reached for it.
+    #[cfg(test)]
+    on_read: std::sync::Mutex<Option<std::sync::Arc<dyn Fn() + Send + Sync>>>,
 }
 
 /// Who is part-way through an install.
@@ -1069,12 +1072,28 @@ impl StoreState {
     ///
     /// Touches the clock, so a store somebody is using stays warm and a store
     /// nobody has opened for five minutes does not.
+    ///
+    /// The clock is taken before the catalogue, the order [`Self::forget_if_idle`] takes them in,
+    /// and kept across the read, so a reach is either wholly before an idle check (and the check
+    /// sees it) or wholly after the catalogue went (and finds none); never between the two.
     pub fn held(&self) -> Option<std::sync::Arc<catalog::Catalog>> {
+        let mut at = self.last_used.lock().ok()?;
         let held = self.inner.lock().ok()?.clone();
+        #[cfg(test)]
+        self.after_read();
         if held.is_some() {
-            self.touch();
+            *at = Some(std::time::Instant::now());
         }
         held
+    }
+
+    /// Runs the hook a test set between `held`'s two steps, if one is set.
+    #[cfg(test)]
+    fn after_read(&self) {
+        let hook = self.on_read.lock().ok().and_then(|hook| hook.clone());
+        if let Some(hook) = hook {
+            hook();
+        }
     }
 
     pub fn hold(&self, catalog: std::sync::Arc<catalog::Catalog>) {
@@ -1697,6 +1716,57 @@ mod tests {
             Err(Staging::Person),
             "the person still has it",
         );
+    }
+
+    /// A reach that has read the catalogue and not yet said so is not lost to an idle check that
+    /// runs between the two: the check waits for the reach, finds it just made, and lets go of
+    /// nothing, so the catalogue the reach was given is still held afterwards.
+    #[test]
+    fn an_idle_check_between_a_reach_and_its_touch_lets_go_of_nothing() {
+        use std::sync::{mpsc, Arc, Mutex};
+        let state = Arc::new(StoreState::default());
+        state.hold(Arc::new(catalog::Catalog {
+            format: catalog::FORMAT,
+            fetched_at: 1,
+            listings: Vec::new(),
+        }));
+        let long = std::time::Duration::from_secs(10 * 60);
+        let old = std::time::Instant::now()
+            .checked_sub(long)
+            .expect("a clock that has run ten minutes");
+        *state.last_used.lock().expect("clock") = Some(old);
+
+        let (read, paused) = mpsc::channel::<()>();
+        let (go, released) = mpsc::channel::<()>();
+        let released = Mutex::new(released);
+        let read = Mutex::new(read);
+        *state.on_read.lock().expect("hook") = Some(Arc::new(move || {
+            read.lock().expect("read").send(()).expect("paused");
+            released.lock().expect("go").recv().expect("released");
+        }));
+
+        let reach = {
+            let state = state.clone();
+            std::thread::spawn(move || state.held().is_some())
+        };
+        paused.recv().expect("the reach read the catalogue");
+        // Not the hook again: the check and the reach after it are not paused.
+        *state.on_read.lock().expect("hook") = None;
+        let check = {
+            let state = state.clone();
+            std::thread::spawn(move || state.forget_if_idle(IDLE_TIMEOUT))
+        };
+        // Time for the check to decide against the clock as it stood before the reach said so.
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        go.send(()).expect("the reach goes on");
+
+        assert!(reach.join().expect("reach"), "the reach was given nothing");
+        assert_eq!(
+            check.join().expect("check"),
+            None,
+            "an idle check let go of a catalogue a reach was in the middle of reaching for"
+        );
+        assert!(state.held().is_some(), "the catalogue went with the check");
     }
 
     /// The name the settings panel and the index already speak.
