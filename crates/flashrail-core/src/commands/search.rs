@@ -1619,8 +1619,15 @@ async fn matching_files(
      * worse: a `size:>1mb` that quietly listed small files from one source is a
      * filter that cannot be trusted, which is worse than one that says less.
      */
+    // A folder left out of the index is left out of file search: the Recent folder's answers
+    // inside one are dropped too (Everything's, in `files::search_with`), by the scope the
+    // index is wanted for now.
+    let left_out = core.catalog.wanted.load().folded();
     let ours = if catalog::operators(&query).1.asked_for_nothing() {
-        let lately = files::from_recent(&traces, query.trim(), wanted, &settings.only_in);
+        let lately = files::not_left_out(
+            files::from_recent(&traces, query.trim(), wanted, &settings.only_in),
+            &left_out,
+        );
         blend(ours, lately, query.trim(), wanted)
     } else {
         ours

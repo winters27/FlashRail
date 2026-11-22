@@ -135,9 +135,12 @@ fn an_excluded_folder_changed_asks_for_a_rebuild() {
 
     let redo = Redo::between(&before, &removed);
     let scope = redo.file_roots.expect("a removed exclusion rebuilds");
-    assert_eq!(
-        scope.excluded.len(),
-        before.files.indexed_scope().excluded.len() - 1
+    let gone = std::path::PathBuf::from(crate::catalog::expand(&before.files.excluded_folders[0]))
+        .join("x");
+    assert!(before.files.indexed_scope().excludes(&gone));
+    assert!(
+        !scope.excludes(&gone),
+        "the folder taken off is still left out"
     );
     let redo = Redo::between(&before, &added);
     let scope = redo.file_roots.expect("an added exclusion rebuilds");

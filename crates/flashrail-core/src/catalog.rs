@@ -79,8 +79,13 @@ pub const NOISE: &[&str] = &[
 /// What the file index covers: its roots, less the folders a person chose to leave out.
 ///
 /// The exclusions are whole folders, matched as path prefixes without regard to case, each
-/// already expanded from the preference's text (`%USERPROFILE%\Apple\MobileSync`). The walk
-/// does not enter one, the watches do not watch one, and a change inside one rebuilds nothing.
+/// already expanded from the preference's text (`%USERPROFILE%\Apple\MobileSync`) and written
+/// in every spelling a walk can meet it by ([`spellings`]). The walk does not enter one, the
+/// watches do not watch one, a change inside one rebuilds nothing, and no file source answers
+/// a file inside one.
+///
+/// **A root the person named wins**: a root that is an excluded folder, or lies inside one, is
+/// walked in full; only the exclusions below it apply to it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Scope {
     pub roots: Vec<PathBuf>,
@@ -96,51 +101,243 @@ impl Scope {
         }
     }
 
-    /// Whether `path` is one of the excluded folders or lies inside one.
+    /// Whether `path` is left out: inside an excluded folder, and not inside a root that is
+    /// that folder or lies inside it.
     pub fn excludes(&self, path: &Path) -> bool {
-        excluded_by(&self.excluded, path)
+        self.folded().excludes(path)
+    }
+
+    /// The folders folded once, for a check made per entry of a walk or per hit of a search.
+    pub fn folded(&self) -> Folded {
+        Folded::new(&self.roots, &self.excluded)
     }
 }
 
-/// Whether `path` is one of `excluded` or below one, compared as Windows compares names: without
-/// regard to case, `/` read as `\`, and only at a whole name (`C:\Foo` does not leave out
-/// `C:\Foobar`).
-pub fn excluded_by(excluded: &[PathBuf], path: &Path) -> bool {
-    if excluded.is_empty() {
-        return false;
+/// A scope's roots and excluded folders folded for comparison, as Windows compares names:
+/// without regard to case, `/` read as `\`, no trailing separator, and only at a whole name
+/// (`C:\Foo` does not leave out `C:\Foobar`).
+#[derive(Debug, Clone, Default)]
+pub struct Folded {
+    roots: Vec<String>,
+    excluded: Vec<String>,
+}
+
+impl Folded {
+    pub fn new(roots: &[PathBuf], excluded: &[PathBuf]) -> Self {
+        let fold = |paths: &[PathBuf]| -> Vec<String> {
+            paths
+                .iter()
+                .filter_map(|path| path.to_str())
+                .map(folded)
+                .filter(|path| !path.is_empty())
+                .collect()
+        };
+        Self {
+            roots: fold(roots),
+            excluded: fold(excluded),
+        }
     }
-    let Some(path) = path.to_str() else {
-        return false;
-    };
-    let path = path.replace('/', "\\").to_lowercase();
-    excluded.iter().any(|folder| {
-        let Some(folder) = folder.to_str() else {
+
+    /// See [`Scope::excludes`].
+    pub fn excludes(&self, path: &Path) -> bool {
+        if self.excluded.is_empty() {
+            return false;
+        }
+        let Some(path) = path.to_str() else {
             return false;
         };
-        let folder = folder.replace('/', "\\").to_lowercase();
-        let folder = folder.trim_end_matches('\\');
-        !folder.is_empty()
-            && path
-                .strip_prefix(folder)
-                .is_some_and(|rest| rest.is_empty() || rest.starts_with('\\'))
-    })
+        let path = folded(path);
+        self.excluded.iter().any(|folder| {
+            within(&path, folder)
+                && !self
+                    .roots
+                    .iter()
+                    .any(|root| within(&path, root) && within(root, folder))
+        })
+    }
 }
 
-/// `text` with each `%NAME%` replaced by that environment variable; `None` when one is not set,
-/// so a folder whose variable is missing leaves nothing out rather than the wrong folder.
-pub fn expand(text: &str) -> Option<String> {
+fn folded(path: &str) -> String {
+    path.replace('/', "\\")
+        .to_lowercase()
+        .trim_end_matches('\\')
+        .to_string()
+}
+
+/// Whether the folded `path` is the folded `folder` or lies below it.
+fn within(path: &str, folder: &str) -> bool {
+    path.strip_prefix(folder)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('\\'))
+}
+
+/// `text` with each `%NAME%` replaced by that environment variable, as
+/// `ExpandEnvironmentStringsW` does it: a name that is not set, or a `%` with no partner, stays
+/// as written. A folder whose variable is missing is then a relative path that matches no
+/// walked path, so it leaves nothing out; a folder whose own name holds a `%`
+/// (`D:\Sales 50% off`) is itself.
+pub fn expand(text: &str) -> String {
     let mut out = String::new();
     let mut rest = text;
     while let Some(start) = rest.find('%') {
         out.push_str(&rest[..start]);
         let after = &rest[start + 1..];
-        let end = after.find('%')?;
-        let value = std::env::var(&after[..end]).ok()?;
-        out.push_str(&value);
-        rest = &after[end + 1..];
+        let Some(end) = after.find('%') else {
+            out.push_str(&rest[start..]);
+            return out;
+        };
+        match std::env::var(&after[..end]) {
+            Ok(value) if end > 0 => {
+                out.push_str(&value);
+                rest = &after[end + 1..];
+            }
+            // Unknown: the first `%` is literal, and the second may open a name of its own.
+            _ => {
+                out.push('%');
+                rest = after;
+            }
+        }
     }
     out.push_str(rest);
-    Some(out)
+    out
+}
+
+/// Every spelling under which the walk can meet the excluded `folder` (already expanded):
+/// written plainly (separators as `\`, a run of them as one, `.` and `..` resolved, no `\\?\`);
+/// for a folder on a fixed drive that exists, also its long name (`%TEMP%` can expand to an 8.3
+/// form) and the spelling its links resolve to; and, for a root reached through a link, the
+/// folder spelled through that root. Drives of other kinds are not asked, so a share that does
+/// not answer holds nothing up.
+pub fn spellings(folder: &str, roots: &[PathBuf]) -> Vec<PathBuf> {
+    let plain = lexical(folder);
+    let mut out = vec![plain.clone()];
+    let mut add = |spelling: String| {
+        if !out
+            .iter()
+            .any(|known| known.eq_ignore_ascii_case(&spelling))
+        {
+            out.push(spelling);
+        }
+    };
+    let on_disk = on_a_fixed_drive(&plain);
+    if let Some((long, last)) = &on_disk {
+        add(long.clone());
+        add(last.clone());
+    }
+    if let Some((_, last)) = on_disk {
+        for root in roots.iter().filter_map(|root| root.to_str()) {
+            let Some((_, root_last)) = on_a_fixed_drive(&lexical(root)) else {
+                continue;
+            };
+            let (folded_last, folded_root) = (folded(&last), folded(&root_last));
+            if within(&folded_last, &folded_root) && !folded(root).eq(&folded_root) {
+                add(format!(
+                    "{}{}",
+                    root.trim_end_matches(['\\', '/']),
+                    &last[root_last.trim_end_matches('\\').len()..]
+                ));
+            }
+        }
+    }
+    out.into_iter().map(PathBuf::from).collect()
+}
+
+/// `text` as a path written plainly: `/` as `\`, `\\?\` and `\\?\UNC\` taken off, a run of
+/// separators as one (a share's leading pair kept), `.` dropped and `..` taking off the part
+/// before it, never past the drive or the share.
+fn lexical(text: &str) -> String {
+    let text = text.trim().replace('/', "\\");
+    let text = match (text.strip_prefix(r"\\?\UNC\"), text.strip_prefix(r"\\?\")) {
+        (Some(share), _) => format!(r"\\{share}"),
+        (None, Some(local)) => local.to_string(),
+        (None, None) => text,
+    };
+    let share = text.starts_with(r"\\");
+    let rooted = !share && text.starts_with('\\');
+    let mut parts: Vec<&str> = Vec::new();
+    for part in text.split('\\') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                let keep = if share {
+                    2
+                } else if parts.first().is_some_and(|first| first.ends_with(':')) {
+                    1
+                } else {
+                    0
+                };
+                if parts.len() > keep {
+                    parts.pop();
+                }
+            }
+            part => parts.push(part),
+        }
+    }
+    let joined = parts.join("\\");
+    if share {
+        format!(r"\\{joined}")
+    } else if rooted {
+        format!(r"\{joined}")
+    } else if parts.len() == 1 && joined.ends_with(':') {
+        format!(r"{joined}\")
+    } else {
+        joined
+    }
+}
+
+/// The long name and the link-resolved name of `folder`, when it is on a fixed drive and
+/// exists.
+#[cfg(windows)]
+fn on_a_fixed_drive(folder: &str) -> Option<(String, String)> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::Storage::FileSystem::{
+        CreateFileW, GetDriveTypeW, GetFinalPathNameByHandleW, GetLongPathNameW,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_NAME_NORMALIZED, FILE_SHARE_DELETE, FILE_SHARE_READ,
+        FILE_SHARE_WRITE, OPEN_EXISTING,
+    };
+    const FIXED: u32 = 3;
+    let wide = |text: &str| -> Vec<u16> { text.encode_utf16().chain([0]).collect() };
+    let bytes = folder.as_bytes();
+    if bytes.len() < 3 || bytes[1] != b':' || bytes[2] != b'\\' {
+        return None;
+    }
+    let drive = wide(&folder[..3]);
+    // SAFETY: each buffer outlives the call it is passed to; the handle is closed on every way
+    // out once opened.
+    unsafe {
+        if GetDriveTypeW(PCWSTR(drive.as_ptr())) != FIXED {
+            return None;
+        }
+        let path = wide(folder);
+        let mut buffer = vec![0u16; 1024];
+        let length = GetLongPathNameW(PCWSTR(path.as_ptr()), Some(&mut buffer)) as usize;
+        if length == 0 || length >= buffer.len() {
+            return None;
+        }
+        let long = String::from_utf16_lossy(&buffer[..length]);
+        let handle = CreateFileW(
+            PCWSTR(path.as_ptr()),
+            0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS,
+            None,
+        )
+        .ok()?;
+        let length = GetFinalPathNameByHandleW(handle, &mut buffer, FILE_NAME_NORMALIZED) as usize;
+        let _ = CloseHandle(handle);
+        if length == 0 || length >= buffer.len() {
+            return None;
+        }
+        let last = lexical(&String::from_utf16_lossy(&buffer[..length]));
+        Some((long, last))
+    }
+}
+
+#[cfg(not(windows))]
+fn on_a_fixed_drive(_folder: &str) -> Option<(String, String)> {
+    None
 }
 
 /// Directories skipped only where a drive begins.
@@ -379,17 +576,18 @@ pub fn watches(root: &Path, folders: &[PathBuf]) -> Vec<(PathBuf, bool)> {
     watches_within(root, folders, &[])
 }
 
-/// [`watches`], less the folders in `excluded`.
+/// [`watches`], less the folders in `excluded` below `root` ([`Scope::excludes`]).
 pub fn watches_within(
     root: &Path,
     folders: &[PathBuf],
     excluded: &[PathBuf],
 ) -> Vec<(PathBuf, bool)> {
+    let left_out = Folded::new(std::slice::from_ref(&root.to_path_buf()), excluded);
     let mut plan = vec![(root.to_path_buf(), false)];
     plan.extend(
         folders
             .iter()
-            .filter(|folder| !is_noise(folder) && !excluded_by(excluded, folder))
+            .filter(|folder| !is_noise(folder) && !left_out.excludes(folder))
             .map(|folder| (folder.clone(), true)),
     );
     plan
@@ -506,7 +704,7 @@ impl RootWatches {
             let _ = watcher.unwatch(path);
         }
         let folder = !is_noise(path)
-            && !excluded_by(&self.excluded, path)
+            && !Folded::new(&self.roots, &self.excluded).excludes(path)
             && std::fs::symlink_metadata(path)
                 .is_ok_and(|meta| meta.is_dir() && !meta.file_type().is_symlink());
         if !folder {
@@ -573,7 +771,7 @@ pub fn worth_indexing(path: &Path, roots: &[PathBuf]) -> bool {
     worth_indexing_within(path, roots, &[])
 }
 
-/// [`worth_indexing`], and not in or below one of `excluded` ([`Scope`]).
+/// [`worth_indexing`], and not left out by `excluded` ([`Scope::excludes`]).
 pub fn worth_indexing_within(path: &Path, roots: &[PathBuf], excluded: &[PathBuf]) -> bool {
     // Judged from the root down, exactly as the walk judges it.
     //
@@ -587,7 +785,7 @@ pub fn worth_indexing_within(path: &Path, roots: &[PathBuf], excluded: &[PathBuf
         .find_map(|root| path.strip_prefix(root).ok())
         .unwrap_or(path);
 
-    !excluded_by(excluded, path)
+    !Folded::new(roots, excluded).excludes(path)
         && !below.components().any(|part| {
             part.as_os_str()
                 .to_str()
@@ -816,7 +1014,7 @@ impl Catalog {
                 continue;
             }
 
-            for found in walker(root, scope.excluded.clone(), stop.clone(), true).flatten() {
+            for found in walker(root, scope.folded(), stop.clone(), true).flatten() {
                 let is_dir = found.file_type().is_some_and(|kind| kind.is_dir());
 
                 // The root itself is not a result.
@@ -909,15 +1107,16 @@ impl Catalog {
     /// Nothing when there is nothing to do, or when enough slots are dead that
     /// a walk should reclaim them instead.
     pub fn apply(&self, added: &[PathBuf], removed: &[PathBuf]) -> Option<Self> {
-        self.apply_within(added, removed, &[])
+        self.apply_within(added, removed, &Scope::default())
     }
 
-    /// [`Catalog::apply`], walking an arrived folder without entering any of `excluded`.
+    /// [`Catalog::apply`], walking an arrived folder without entering any folder `scope` leaves
+    /// out.
     pub fn apply_within(
         &self,
         added: &[PathBuf],
         removed: &[PathBuf],
-        excluded: &[PathBuf],
+        scope: &Scope,
     ) -> Option<Self> {
         if (added.is_empty() && removed.is_empty()) || self.wants_compacting() {
             return None;
@@ -1077,7 +1276,7 @@ impl Catalog {
             }
             // A folder that arrived arrived with what is in it.
             let mut walked_here = 0usize;
-            for found in walker(path, excluded.to_vec(), Stop::default(), false).flatten() {
+            for found in walker(path, scope.folded(), Stop::default(), false).flatten() {
                 if found.path() == path.as_path() {
                     continue;
                 }
@@ -1536,10 +1735,10 @@ fn now() -> u32 {
 }
 
 /// The walk of the folder `from` with every filter the index applies: the ignore files a
-/// developer already wrote, hidden entries, the noise names and `excluded`, and, when `from` is
-/// a root, the system folders directly in it. Sequential, so a folder is listed before what is
-/// in it.
-fn walker(from: &Path, excluded: Vec<PathBuf>, quitting: Stop, is_root: bool) -> ignore::Walk {
+/// developer already wrote, hidden entries, the noise names and what `left_out` excludes, and,
+/// when `from` is a root, the system folders directly in it. Sequential, so a folder is listed
+/// before what is in it.
+fn walker(from: &Path, left_out: Folded, quitting: Stop, is_root: bool) -> ignore::Walk {
     let mut walker = ignore::WalkBuilder::new(from);
     walker
         // The rules a developer already wrote down. Respecting them is
@@ -1564,7 +1763,7 @@ fn walker(from: &Path, excluded: Vec<PathBuf>, quitting: Stop, is_root: bool) ->
             }
             // Folders only: leaving one out leaves out all below it.
             if entry.file_type().is_some_and(|kind| kind.is_dir())
-                && excluded_by(&excluded, entry.path())
+                && left_out.excludes(entry.path())
             {
                 return false;
             }
@@ -3060,17 +3259,121 @@ mod tests {
         assert!(watched.contains(&home.join("Documents")), "{watched:?}");
     }
 
-    /// A folder written with an environment variable is the variable's folder; one whose
-    /// variable is not set is no folder at all.
+    /// A folder written with an environment variable is the variable's folder; a name that is
+    /// not set, or a `%` with no partner, stays as written, as Windows expands them.
     #[test]
     fn an_excluded_folder_expands_its_variables() {
         let profile = std::env::var("USERPROFILE").expect("a profile");
         assert_eq!(
-            expand(r"%USERPROFILE%\Apple\MobileSync").as_deref(),
-            Some(format!(r"{profile}\Apple\MobileSync").as_str())
+            expand(r"%USERPROFILE%\Apple\MobileSync"),
+            format!(r"{profile}\Apple\MobileSync")
         );
-        assert_eq!(expand(r"%FLASHRAIL_NO_SUCH_VARIABLE%\x"), None);
-        assert_eq!(expand(r"C:\plain"), Some(r"C:\plain".to_string()));
+        assert_eq!(
+            expand(r"%FLASHRAIL_NO_SUCH_VARIABLE%\x"),
+            r"%FLASHRAIL_NO_SUCH_VARIABLE%\x"
+        );
+        assert_eq!(expand(r"C:\plain"), r"C:\plain");
+        assert_eq!(expand(r"D:\Sales 50% off"), r"D:\Sales 50% off");
+        assert_eq!(expand(r"C:\a%b%c"), r"C:\a%b%c");
+        assert_eq!(
+            expand(r"C:\100%%USERPROFILE%"),
+            format!(r"C:\100%{profile}")
+        );
+        let unset = Scope {
+            roots: Vec::new(),
+            excluded: vec![expand(r"%FLASHRAIL_NO_SUCH_VARIABLE%\x").into()],
+        };
+        assert!(!unset.excludes(Path::new(r"C:\Users\me\x")));
+        let sale = Scope {
+            roots: Vec::new(),
+            excluded: vec![expand(r"D:\Sales 50% off").into()],
+        };
+        assert!(sale.excludes(Path::new(r"d:\sales 50% off\flyer.pdf")));
+    }
+
+    /// A root that is an excluded folder, or lies inside one, is walked in full, and a change
+    /// in it counts; an exclusion below it still applies.
+    #[test]
+    fn a_root_inside_an_excluded_folder_is_walked_in_full() {
+        let top = tempfile::tempdir().expect("temp dir");
+        let dumps = top.path().join("Phone dumps");
+        let keep = dumps.join("Keep");
+        for file in [r"Keep\photos\a.jpg", r"Keep\Junk\b.tmp", r"Other\c.jpg"] {
+            let path = dumps.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, b"x").unwrap();
+        }
+        let scope = Scope {
+            roots: vec![keep.clone(), top.path().to_path_buf()],
+            excluded: vec![dumps.clone(), keep.join("Junk")],
+        };
+        let walked = Catalog::build_within(&scope, &Stop::default());
+        let found: Vec<String> = walked
+            .entries
+            .iter()
+            .map(|slot| walked.path(slot).to_string())
+            .collect();
+        let has = |path: &Path| found.iter().any(|one| Path::new(one) == path);
+        assert!(has(&keep.join(r"photos\a.jpg")), "{found:?}");
+        assert!(!has(&keep.join(r"Junk\b.tmp")), "{found:?}");
+        assert!(!has(&dumps.join(r"Other\c.jpg")), "{found:?}");
+        let new = keep.join(r"photos\new.jpg");
+        assert!(worth_indexing_within(&new, &scope.roots, &scope.excluded));
+        assert!(!worth_indexing_within(
+            &dumps.join(r"Other\new.jpg"),
+            &scope.roots,
+            &scope.excluded
+        ));
+        let watched: Vec<PathBuf> = watches_within(&keep, &folders_in(&keep), &scope.excluded)
+            .into_iter()
+            .map(|(path, _)| path)
+            .collect();
+        assert!(watched.contains(&keep.join("photos")), "{watched:?}");
+        assert!(!watched.contains(&keep.join("Junk")), "{watched:?}");
+    }
+
+    /// An excluded folder is left out however it is written: a pasted `\\?\` form, doubled or
+    /// forward separators, `.` and `..`, and the 8.3 short name where the volume keeps one.
+    #[test]
+    #[cfg(windows)]
+    fn an_excluded_folder_is_met_by_every_spelling() {
+        let top = tempfile::tempdir().expect("temp dir");
+        let folder = top.path().join("Long folder name here");
+        std::fs::create_dir_all(folder.join("inside")).unwrap();
+        let plain = folder.to_str().expect("a plain path").to_string();
+        let inside = folder.join(r"inside\a.txt");
+        let parent = top.path().to_str().unwrap();
+        let mut written = vec![
+            format!(r"\\?\{plain}"),
+            plain.replace('\\', r"\\"),
+            plain.replace('\\', "/"),
+            format!(r"{parent}\.\inside\..\Long folder name here"),
+        ];
+        // SAFETY: the buffer outlives the call; a volume with no short names answers the long.
+        let short = unsafe {
+            let wide: Vec<u16> = plain.encode_utf16().chain([0]).collect();
+            let mut buffer = vec![0u16; 1024];
+            let length = windows::Win32::Storage::FileSystem::GetShortPathNameW(
+                windows::core::PCWSTR(wide.as_ptr()),
+                Some(&mut buffer),
+            ) as usize;
+            String::from_utf16_lossy(&buffer[..length])
+        };
+        if short != plain && !short.is_empty() {
+            written.push(short);
+        } else {
+            println!("this volume keeps no short names; the 8.3 spelling is not tried");
+        }
+        for text in written {
+            let scope = Scope {
+                roots: vec![top.path().to_path_buf()],
+                excluded: spellings(&text, &[top.path().to_path_buf()]),
+            };
+            assert!(
+                scope.excludes(&inside),
+                "{text:?} left nothing out: {scope:?}"
+            );
+        }
     }
 
     #[test]

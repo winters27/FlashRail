@@ -183,6 +183,31 @@ fn reading_the_roots_again_watches_what_is_there_now() {
     assert!(!folders.rescan(&mut watcher, fail), "a second read changed something");
 }
 
+/// An excluded folder made directly in a root after the watch started is reported and still
+/// not watched; a folder beside it is.
+#[test]
+fn an_excluded_folder_made_in_a_root_later_is_not_watched() {
+    let root = tempfile::tempdir().expect("a folder");
+    let mut watcher =
+        notify::recommended_watcher(|_: notify::Result<notify::Event>| {}).expect("a watcher");
+    let roots = vec![root.path().to_path_buf()];
+    let left_out = root.path().join("Phone Backups");
+    let fail = |path: &Path, err: &notify::Error| panic!("cannot watch {}: {err}", path.display());
+    let (mut folders, _) = crate::catalog::RootWatches::start(
+        &mut watcher,
+        &roots,
+        std::slice::from_ref(&left_out),
+        fail,
+    );
+    let kept = root.path().join("kept");
+    for folder in [&left_out, &kept] {
+        std::fs::create_dir(folder).expect("a folder made after the start");
+        folders.reported(&mut watcher, folder, fail);
+    }
+    assert!(!folders.covers(&left_out), "the excluded folder is watched");
+    assert!(folders.covers(&kept), "the folder beside it is not watched");
+}
+
 // ------------------------------------------------------- where it happened
 
 #[test]

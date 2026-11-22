@@ -308,6 +308,9 @@ fn reads(core: &'static Core, prefs: &Preferences) {
         );
         core.startup.watch_installs(core, install_roots(&prefs));
         let scope = prefs.files.indexed_scope();
+        // Wanted whether or not there is an index to build: every file source leaves out what
+        // it leaves out.
+        core.catalog.want(scope.clone());
         if !scope.roots.is_empty() {
             core.startup.index_files(core, scope);
         }

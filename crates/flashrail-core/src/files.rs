@@ -240,7 +240,29 @@ pub fn search_with(
     if query.is_empty() {
         return Vec::new();
     }
+    // A folder left out of Flashrail's index is left out of every file source, Everything's
+    // answers included, by the scope the index is wanted for now.
+    let left_out = core.catalog.wanted.load().folded();
+    not_left_out(
+        everything(core, query, limit, match_path, match_case, regex),
+        &left_out,
+    )
+}
 
+/// `hits` less those inside a folder `left_out` leaves out ([`crate::catalog::Scope::excludes`]).
+pub fn not_left_out(mut hits: Vec<FileHit>, left_out: &crate::catalog::Folded) -> Vec<FileHit> {
+    hits.retain(|hit| !left_out.excludes(std::path::Path::new(&hit.path)));
+    hits
+}
+
+fn everything(
+    core: &'static crate::core::Core,
+    query: &str,
+    limit: usize,
+    match_path: bool,
+    match_case: bool,
+    regex: bool,
+) -> Vec<FileHit> {
     // Direct IPC first: no process, no bundled DLL.
     #[cfg(windows)]
     {
@@ -612,6 +634,32 @@ mod tests {
     use super::{
         from_recent, looks_like_attributes, parse_line, strip_extension, traces, verdict, Missing,
     };
+
+    /// An answer from Everything or the Recent folder inside an excluded folder is dropped; one
+    /// inside a root the person named in that folder, or outside it, is kept.
+    #[test]
+    fn a_hit_inside_an_excluded_folder_is_dropped() {
+        let hits = [
+            r"C:\Users\me\Apple\MobileSync\Backup\Manifest.db",
+            r"C:\Users\me\Documents\Manifest.txt",
+            r"D:\Phone dumps\Keep\Manifest.db",
+            r"D:\Phone dumps\Other\Manifest.db",
+        ]
+        .map(|path| parse_line(path).expect("a hit"))
+        .to_vec();
+        let scope = crate::catalog::Scope {
+            roots: vec![r"C:\Users\me".into(), r"D:\Phone dumps\Keep".into()],
+            excluded: vec![r"C:\Users\me\apple\MobileSync".into(), r"D:\Phone dumps".into()],
+        };
+        let kept: Vec<String> = super::not_left_out(hits, &scope.folded())
+            .into_iter()
+            .map(|hit| hit.path)
+            .collect();
+        assert_eq!(
+            kept,
+            [r"C:\Users\me\Documents\Manifest.txt", r"D:\Phone dumps\Keep\Manifest.db"]
+        );
+    }
 
     #[test]
     fn a_bare_path_line_parses() {

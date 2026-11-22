@@ -863,20 +863,19 @@ impl FileSearch {
         home().into_iter().collect()
     }
 
-    /// What the index covers: [`Self::indexed_roots`], less the excluded folders, expanded now.
-    /// A folder naming a variable that is not set leaves nothing out.
+    /// What the index covers: [`Self::indexed_roots`], less the excluded folders, expanded now
+    /// and written in every spelling the walk can meet each by (`catalog::spellings`). A folder
+    /// naming a variable that is not set leaves nothing out.
     pub fn indexed_scope(&self) -> crate::catalog::Scope {
-        crate::catalog::Scope {
-            roots: self.indexed_roots(),
-            excluded: self
-                .excluded_folders
-                .iter()
-                .map(|folder| folder.trim())
-                .filter(|folder| !folder.is_empty())
-                .filter_map(crate::catalog::expand)
-                .map(std::path::PathBuf::from)
-                .collect(),
-        }
+        let roots = self.indexed_roots();
+        let excluded = self
+            .excluded_folders
+            .iter()
+            .map(|folder| folder.trim())
+            .filter(|folder| !folder.is_empty())
+            .flat_map(|folder| crate::catalog::spellings(&crate::catalog::expand(folder), &roots))
+            .collect();
+        crate::catalog::Scope { roots, excluded }
     }
 }
 
@@ -1841,8 +1840,8 @@ mod tests {
             .files
             .excluded_folders
             .push(r"D:\Phone dumps".to_string());
-        let text = serde_json::to_string(&chosen).expect("serialises");
-        let back: Preferences = serde_json::from_str(&text).expect("deserialises");
+        let text = serde_json::to_string(&chosen).expect("serializes");
+        let back: Preferences = serde_json::from_str(&text).expect("deserializes");
         assert_eq!(back.files.excluded_folders, chosen.files.excluded_folders);
         let scope = back.files.indexed_scope();
         let profile = std::env::var("USERPROFILE").expect("a profile");
