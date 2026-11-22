@@ -269,6 +269,116 @@ fn the_update_pill_gives_way_to_the_status_line_and_its_press_failing_says_why(
     assert_eq!(shown(&mut launcher), None, "nothing newer, nothing said");
 }
 
+/// A footer control's fill after the clock has run the 120 ms easing and a frame is drawn.
+fn lit_fill(launcher: &mut Launcher, id: &'static str) -> gpui::Rgba {
+    launcher
+        .cx
+        .executor()
+        .advance_clock(std::time::Duration::from_millis(200));
+    launcher.cx.run_until_parked();
+    launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
+    launcher
+        .view
+        .read_with(launcher.cx, |view, _| view.footer_fill(id))
+        .unwrap_or_else(|| panic!("{id} is not drawn"))
+        .to_rgb()
+}
+
+fn pointer_to(launcher: &mut Launcher, x: f32, y: f32) {
+    launcher.cx.simulate_mouse_move(
+        gpui::point(gpui::px(x), gpui::px(y)),
+        None,
+        gpui::Modifiers::none(),
+    );
+}
+
+/// The pointer rests on Open, which stops being drawn (a query nothing answers); it moves up to
+/// the field, and Open is drawn again (rows return): Open is not lit, for the pointer is not on
+/// it. A control is lit by where the pointer is over it, not by a hover that never ended.
+#[gpui::test]
+fn a_footer_control_drawn_again_away_from_the_pointer_is_not_lit(cx: &mut TestAppContext) {
+    let brain = std::sync::Arc::new(FakeBrain::new());
+    brain.set_rows(vec![row("app", "Firefox", "", "Application")]);
+    let mut launcher = open_over(cx, brain.clone());
+    for _ in 0..3 {
+        lit_fill(&mut launcher, "footer-open");
+    }
+    let resting = lit_fill(&mut launcher, "footer-open");
+    let open = launcher
+        .cx
+        .debug_bounds("footer-open")
+        .expect("Open is drawn beside a row");
+    launcher
+        .cx
+        .simulate_mouse_move(open.center(), None, gpui::Modifiers::none());
+    assert_ne!(lit_fill(&mut launcher, "footer-open"), resting, "Open is not lit under the pointer");
+    brain.set_rows(Vec::new());
+    launcher.typed("zzzz");
+    launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(launcher.cx.debug_bounds("footer-open").is_none(), "Open is drawn with no row");
+    pointer_to(&mut launcher, 40.0, 20.0);
+    launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
+    brain.set_rows(vec![row("app", "Firefox", "", "Application")]);
+    for _ in 0..3 {
+        launcher.pressed("backspace");
+    }
+    for _ in 0..3 {
+        lit_fill(&mut launcher, "footer-open");
+    }
+    assert!(launcher.cx.debug_bounds("footer-open").is_some(), "Open did not come back");
+    assert_eq!(
+        lit_fill(&mut launcher, "footer-open"),
+        resting,
+        "Open is lit with the pointer over the field"
+    );
+}
+
+/// The update pill, pressed under the pointer (the press fails and the status line takes its
+/// place), is not lit when it comes back at the next summon with the pointer moved elsewhere.
+#[gpui::test]
+fn the_update_pill_back_after_the_status_line_is_not_lit_by_a_pointer_that_left(
+    cx: &mut TestAppContext,
+) {
+    use flashrail_core::update::Progress;
+    let brain = std::sync::Arc::new(FakeBrain::new());
+    brain.set_update(Progress::Available {
+        version: "0.5.0".into(),
+        notes: None,
+    });
+    brain.set_rows(vec![row("app", "Firefox", "", "Application")]);
+    let mut launcher = open_over(cx, brain);
+    let view = launcher.view.clone();
+    launcher
+        .cx
+        .update(|_, cx| view.update(cx, |view, cx| view.draw_update_pill(true, cx)));
+    for _ in 0..3 {
+        lit_fill(&mut launcher, "update-pill");
+    }
+    let resting = lit_fill(&mut launcher, "update-pill");
+    let pill = launcher.cx.debug_bounds("update-pill").expect("the pill is drawn");
+    launcher
+        .cx
+        .simulate_mouse_move(pill.center(), None, gpui::Modifiers::none());
+    assert_ne!(lit_fill(&mut launcher, "update-pill"), resting, "the pill is not lit under the pointer");
+    launcher
+        .cx
+        .update(|_, cx| view.update(cx, |view, cx| view.press_update(cx)));
+    launcher.cx.run_until_parked();
+    assert_eq!(status(&mut launcher), "The update could not be installed: offline");
+    launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
+    pointer_to(&mut launcher, 40.0, 20.0);
+    summoned_again(&mut launcher);
+    pointer_to(&mut launcher, 41.0, 20.0);
+    for _ in 0..3 {
+        lit_fill(&mut launcher, "update-pill");
+    }
+    assert_eq!(
+        lit_fill(&mut launcher, "update-pill"),
+        resting,
+        "the pill came back lit with the pointer over the field"
+    );
+}
+
 /// The extension-updates row: Enter applies and the row shows the batch's line, Enter again
 /// while it runs does nothing, the store's install fills its bar, and once every one left asks
 /// for more an Enter is refused by name for the store, which is not in Flashrail yet.

@@ -460,7 +460,15 @@ pub struct LauncherView {
     /// under it as this frame draws it; and each row's fill as drawn.
     tweens: crate::ui::motion::Tweens,
     pointer_row: Option<usize>,
-    pointer_on: Option<&'static str>,
+    /// Where each footer control was drawn, by its id, as this frame paints, what the last frame
+    /// painted, which ids that was (so a control drawn for the first time asks for the frame
+    /// that knows where it is), and where the pointer is: a control is lit when the pointer is
+    /// inside the bounds it was last painted at, never by a hover event that a control no longer
+    /// drawn would never end.
+    footer_at: std::rc::Rc<std::cell::RefCell<Vec<(&'static str, gpui_kit::Bounds<gpui_kit::Pixels>)>>>,
+    footer_drawn: Vec<(&'static str, gpui_kit::Bounds<gpui_kit::Pixels>)>,
+    footer_last: std::rc::Rc<std::cell::RefCell<Vec<&'static str>>>,
+    mouse: gpui_kit::Point<gpui_kit::Pixels>,
     pointer_in_list: bool,
     /// Whether the pointer has moved in the window since it was summoned, and whether this
     /// frame takes it as over the window: moved since, and not gone off the window. On Windows
@@ -816,7 +824,10 @@ impl LauncherView {
             wash: None,
             tweens: Default::default(),
             pointer_row: None,
-            pointer_on: None,
+            footer_at: Default::default(),
+            footer_drawn: Vec::new(),
+            footer_last: Default::default(),
+            mouse: gpui_kit::Point::default(),
             pointer_in_list: false,
             pointer_moved: false,
             pointer_here: false,
@@ -1505,9 +1516,10 @@ impl LauncherView {
         }
         self.pointer_row = None;
         // Where GPUI last saw the pointer is where it pressed before the hide; nothing is under
-        // it until it moves again. `pointer_in_list` and `pointer_on` stay as GPUI's hover
-        // listeners left them, or those listeners would never say "over" again for a pointer
-        // they already count as over.
+        // it until it moves again. `pointer_in_list` stays as GPUI's hover listener left it, or
+        // that listener would never say "over" again for a pointer it already counts as over;
+        // the footer's controls and the chip are lit from where the pointer is, so they need
+        // nothing kept.
         self.pointer_moved = false;
         self.thumb_drag = None;
         self.track_held = None;
@@ -4477,6 +4489,9 @@ impl LauncherView {
         if self.chip_lit && !painted(HintOn::Chip, &self.hint_drawn) {
             self.chip_lit = false;
         }
+        // The footer controls the last frame painted, and where.
+        self.footer_drawn = std::mem::take(&mut *self.footer_at.borrow_mut());
+        *self.footer_last.borrow_mut() = self.footer_drawn.iter().map(|(id, _)| *id).collect();
         // The extension-updates row is drawn taller while it says something under its title.
         let stacked = self
             .updating
@@ -4516,6 +4531,19 @@ impl LauncherView {
         // the rows, which hold nothing for a key or a press to reach.
         self.swap_closing();
         self.pointer_here = self.pointer_moved && window.is_window_hovered();
+        self.mouse = window.mouse_position();
+        // The chip is lit where the pointer is over it as the last frame painted it, as the
+        // footer's controls are: a hover event the window never sent (the pointer was over it
+        // across a hide) or never ended (it went undrawn) does not leave it dark or lit.
+        if self.pointer_here {
+            let over = self
+                .hint_drawn
+                .iter()
+                .any(|(on, bounds)| *on == HintOn::Chip && bounds.contains(&self.mouse));
+            if over != self.chip_lit {
+                self.hint_hovered(HintOn::Chip, over, cx);
+            }
+        }
         self.under_pointer = self.row_under_pointer(window);
         self.fills.clear();
         self.menu_fills.clear();
@@ -4898,31 +4926,51 @@ impl LauncherView {
         (fill, words)
     }
 
-    /// Whether the pointer is over the footer control `id` and over the window.
+    /// Whether the pointer is over the footer control `id` and over the window: inside the
+    /// bounds the control was painted at in the last frame, so a control not drawn then is not
+    /// lit, and one drawn again elsewhere than the pointer is not lit by a pointer that was over
+    /// it before.
     fn pointer_over(&self, id: &'static str) -> bool {
-        self.pointer_here && self.pointer_on == Some(id)
+        self.pointer_here
+            && self
+                .footer_drawn
+                .iter()
+                .any(|(at, bounds)| *at == id && bounds.contains(&self.mouse))
     }
 
-    /// `element`, the footer control `id`, telling the view while the pointer is over it.
+    /// `element`, the footer control `id`, drawn again as the pointer enters or leaves it, and
+    /// painting where it is for [`Self::pointer_over`].
     fn pointed_at(
         &self,
         id: &'static str,
         element: gpui_kit::Stateful<gpui_kit::Div>,
         cx: &mut Context<Self>,
     ) -> gpui_kit::Stateful<gpui_kit::Div> {
+        let (at, last) = (self.footer_at.clone(), self.footer_last.clone());
         // Kept through keys, as a stylesheet's `:hover` is.
         element
+            .relative()
             .hover_listener_mode(gpui_kit::HoverListenerMode::InputModalityIndependent)
-            .on_hover(cx.listener(move |view, over: &bool, _, cx| {
-                guard("the pointer over the footer", || {
-                    if *over {
-                        view.pointer_on = Some(id);
-                    } else if view.pointer_on == Some(id) {
-                        view.pointer_on = None;
-                    }
-                    cx.notify();
-                })
+            .on_hover(cx.listener(move |_, _: &bool, _, cx| {
+                guard("the pointer over the footer", || cx.notify())
             }))
+            .child(
+                gpui_kit::canvas(
+                    move |bounds, window, _| {
+                        // A control drawn for the first time, or again after a frame without
+                        // it, is found by the frame after this one: asked for.
+                        if !last.borrow().contains(&id) {
+                            window.request_animation_frame();
+                        }
+                        at.borrow_mut().push((id, bounds));
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            )
     }
 
     fn segment(

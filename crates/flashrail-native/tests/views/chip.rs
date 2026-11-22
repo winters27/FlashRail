@@ -229,6 +229,52 @@ fn a_failed_answer_draws_no_chip_until_it_is_asked_again(cx: &mut TestAppContext
     assert!(drawn(&mut launcher, "ai-chip").is_some());
 }
 
+/// A hide with the pointer over the chip (a press on it that opens the settings) leaves GPUI
+/// counting the pointer as over it, and sends no event for a move within it at the next summon:
+/// the chip is lit, and its tooltip rests, by where the pointer is over it.
+#[gpui::test]
+fn the_chip_is_lit_by_a_pointer_that_was_over_it_across_a_hide(cx: &mut TestAppContext) {
+    let brain = std::sync::Arc::new(FakeBrain::new());
+    brain.set_ai(Ok(openai()));
+    let mut launcher = open_over(cx, brain);
+    let chip = drawn(&mut launcher, "ai-chip").expect("the chip is drawn");
+    let lit = |launcher: &mut Launcher| {
+        launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
+        launcher
+            .view
+            .read_with(launcher.cx, |view, _| view.chip_lit())
+    };
+    launcher
+        .cx
+        .simulate_mouse_move(chip.center(), None, Modifiers::none());
+    later(&mut launcher, 400);
+    assert!(lit(&mut launcher), "the chip is not lit under the pointer");
+    let view = launcher.view.clone();
+    launcher.cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.put_away(window, cx);
+            view.summoned(window, cx);
+        })
+    });
+    launcher.cx.run_until_parked();
+    // One pixel within the chip, the first move of the summon.
+    launcher.cx.simulate_mouse_move(
+        gpui::point(chip.center().x + gpui::px(1.), chip.center().y),
+        None,
+        Modifiers::none(),
+    );
+    assert!(
+        lit(&mut launcher),
+        "the chip stayed dark with the pointer moving over it"
+    );
+    later(&mut launcher, 400);
+    assert_eq!(
+        tooltip(&mut launcher).map(|(on, _)| on),
+        Some(HintOn::Chip),
+        "no tooltip rested on the chip"
+    );
+}
+
 /// The pointer resting on the chip, then gone off the window by its top edge with no move out
 /// of the chip (GPUI on Windows sends none): the chip's glass goes dark and its tooltip goes.
 /// A rest begun on the chip and ended with the pointer gone shows nothing.
