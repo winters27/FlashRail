@@ -84,19 +84,6 @@ pub struct Open {
     pub family: Family,
     /// The browser's own program, for the row's icon.
     pub program: Option<String>,
-    /// A private (InPrivate, Incognito) window, told by its title: no address is read from it.
-    pub private: bool,
-}
-
-/// Whether a browser window's title says it is private. Edge ends its titles with
-/// "[InPrivate] - Microsoft Edge" (read on Edge, 2026-11-21); Chrome says "(Incognito)", Brave
-/// "(Private)", Firefox and its kin "Private Browsing". Read anywhere in the title, so a page
-/// whose own title carries one of the words loses its address too: a lost address is the safe
-/// way to be wrong.
-pub fn is_private_title(title: &str) -> bool {
-    ["InPrivate", "Incognito", "Private Browsing", "(Private)"]
-        .iter()
-        .any(|mark| title.contains(mark))
 }
 
 /// Whether an edit field is its browser's address field, by the identity the browser gives
@@ -110,25 +97,57 @@ pub(crate) fn is_address_field(family: Family, class_name: &str, automation_id: 
     }
 }
 
-/// A window's address field, as its walk found it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Field {
-    pub value: String,
-    /// It has the keyboard: what it holds is what somebody is typing, not the page's address.
-    pub focused: bool,
+/// The address the tab in front of a window may be given: the address field's text, only when
+/// exactly one of its tabs is selected (two selected, as in a split view or a multi-selection,
+/// would give one address to both). Whether it is shown is the browser's history's to say
+/// ([`vouched`]).
+pub(crate) fn front_address(field: Option<&str>, selected: usize) -> Option<String> {
+    let value = field.filter(|_| selected == 1)?.trim();
+    (!value.is_empty()).then(|| value.to_string())
 }
 
-/// The address the tab in front of a window is given: the field's text, only when the window
-/// is not private, exactly one of its tabs is selected (two selected, as in a split view or a
-/// multi-selection, would give one address to both) and the field is not being typed in.
-pub(crate) fn front_address(
-    field: Option<&Field>,
-    selected: usize,
-    private: bool,
-) -> Option<String> {
-    let field = field.filter(|field| !private && selected == 1 && !field.focused)?;
-    let value = field.value.trim();
-    (!value.is_empty()).then(|| value.to_string())
+/// The spellings a browser's history can hold an address field's text under: as it is, and,
+/// for the display form a field shows without its scheme, with `https://` and `http://`, each
+/// also with `www.`; every one with and without a trailing `/`.
+pub fn history_forms(address: &str) -> Vec<String> {
+    let address = address.trim();
+    let mut bases = vec![address.to_string()];
+    if !address.contains("://") {
+        for scheme in ["https://", "http://"] {
+            bases.push(format!("{scheme}{address}"));
+            if !address.starts_with("www.") {
+                bases.push(format!("{scheme}www.{address}"));
+            }
+        }
+    }
+    let mut forms = Vec::new();
+    for base in bases {
+        let other = match base.strip_suffix('/') {
+            Some(bare) => bare.to_string(),
+            None => format!("{base}/"),
+        };
+        forms.extend([base, other]);
+    }
+    forms
+}
+
+/// Whether a browser's regular history holds one of an address's [`history_forms`]: the
+/// browser's name, then the forms.
+pub type Vouch = Arc<dyn Fn(&str, &[String]) -> bool + Send + Sync>;
+
+/// `tabs` with each address kept only where the browser's regular history already holds it.
+///
+/// **The one trust rule for an address.** A private or guest window writes no history, in any
+/// browser and any language, so its pages never show an address; neither does text somebody
+/// is half way through typing into the field, which is not a visited page. A private page also
+/// visited normally shows nothing the person's own history does not already hold.
+pub fn vouched(mut tabs: Vec<Tab>, vouch: &Vouch) -> Vec<Tab> {
+    for tab in &mut tabs {
+        if let Some(address) = tab.address.take() {
+            tab.address = vouch(&tab.browser, &history_forms(&address)).then_some(address);
+        }
+    }
+    tabs
 }
 
 /// Which of the open windows belong to a browser Flashrail knows.
@@ -151,7 +170,6 @@ pub fn browser_windows(windows: &[crate::windowing::Window], families: &[Family]
                 browser: browser.to_string(),
                 family,
                 program: (!window.app_path.is_empty()).then(|| window.app_path.clone()),
-                private: is_private_title(&window.title),
             })
         })
         .collect()
@@ -175,8 +193,9 @@ pub struct Tab {
     pub title: String,
     /// Already the tab in front in its own window.
     pub active: bool,
-    /// Its address, read from the window's address field for the tab in front ([`front_address`]);
-    /// `None` for every other tab, whose address the strip does not give.
+    /// Its address, read from the window's address field for the tab in front ([`front_address`])
+    /// and kept only where the browser's history holds it ([`vouched`]); `None` for every other
+    /// tab, whose address the strip does not give.
     pub address: Option<String>,
     /// What the browser calls this element, for finding it again.
     ///
@@ -502,8 +521,10 @@ impl OpenTabs {
 
     /// The tabs of `windows`, in their order, each window from what this summon already read
     /// or from one read of it; a window that does not answer within [`TABS_WAIT`] gives none.
-    pub async fn of(&self, windows: &[Open]) -> Vec<Tab> {
-        let asks = windows.iter().map(|open| self.of_window(open));
+    /// The read keeps each address only where `vouch` finds it in that browser's history
+    /// ([`vouched`]).
+    pub async fn of(&self, windows: &[Open], vouch: &Vouch) -> Vec<Tab> {
+        let asks = windows.iter().map(|open| self.of_window(open, vouch));
         futures_util::future::join_all(asks)
             .await
             .iter()
@@ -511,7 +532,7 @@ impl OpenTabs {
             .collect()
     }
 
-    async fn of_window(&self, open: &Open) -> Arc<Vec<Tab>> {
+    async fn of_window(&self, open: &Open, vouch: &Vouch) -> Arc<Vec<Tab>> {
         let summon = {
             let held = self.held.lock().unwrap_or_else(|p| p.into_inner());
             if let Some(tabs) = held.tabs.get(&open.window) {
@@ -519,11 +540,11 @@ impl OpenTabs {
             }
             held.summon
         };
-        let (reader, one) = (Arc::clone(&self.reader), open.clone());
+        let (reader, vouch, one) = (Arc::clone(&self.reader), Arc::clone(vouch), open.clone());
         let held = Arc::clone(&self.held);
         let key = open.window.to_string();
         let read = self.reads.of(&key, move || {
-            let tabs = Arc::new(reader(&one));
+            let tabs = Arc::new(vouched(reader(&one), &vouch));
             // Kept by the read itself, so a search that stopped waiting still finds it.
             let mut held = held.lock().unwrap_or_else(|p| p.into_inner());
             if held.summon == summon {
@@ -580,8 +601,8 @@ mod windows_impl {
         CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationCacheRequest,
         IUIAutomationElement, IUIAutomationSelectionItemPattern, TreeScope_Children,
         UIA_AutomationIdPropertyId, UIA_ClassNamePropertyId, UIA_ControlTypePropertyId,
-        UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_HasKeyboardFocusPropertyId,
-        UIA_NamePropertyId, UIA_SelectionItemIsSelectedPropertyId, UIA_SelectionItemPatternId,
+        UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_NamePropertyId,
+        UIA_SelectionItemIsSelectedPropertyId, UIA_SelectionItemPatternId,
         UIA_TabItemControlTypeId, UIA_ValueValuePropertyId, UIA_E_TIMEOUT, UIA_PROPERTY_ID,
     };
 
@@ -603,13 +624,12 @@ mod windows_impl {
             let request = automation.CreateCacheRequest()?;
             request.AddProperty(UIA_ControlTypePropertyId)?;
             request.AddProperty(UIA_NamePropertyId)?;
-            // Which edit field is the address field, what it holds and whether it has the
-            // keyboard, and which tab is selected, at no crossing of their own: once the walk
-            // has ended, nothing in a read crosses into the browser again, so a browser that
-            // stops answering after its strip holds the read for one transaction at most.
+            // Which edit field is the address field and what it holds, and which tab is
+            // selected, at no crossing of their own: once the walk has ended, nothing in a
+            // read crosses into the browser again, so a browser that stops answering after its
+            // strip holds the read for one transaction at most.
             request.AddProperty(UIA_ClassNamePropertyId)?;
             request.AddProperty(UIA_AutomationIdPropertyId)?;
-            request.AddProperty(UIA_HasKeyboardFocusPropertyId)?;
             request.AddProperty(UIA_ValueValuePropertyId)?;
             request.AddProperty(UIA_SelectionItemIsSelectedPropertyId)?;
             Ok(request)
@@ -911,12 +931,10 @@ mod windows_impl {
         }
     }
 
-    /// What a window's address field holds and whether it has the keyboard, as the walk
-    /// brought them; `None` when the value did not come.
-    fn field_of(element: &IUIAutomationElement) -> Option<super::Field> {
-        let value = cached_string(element, UIA_ValueValuePropertyId)?;
-        let focused = cached_bool(element, UIA_HasKeyboardFocusPropertyId);
-        Some(super::Field { value, focused })
+    /// What a window's address field holds, as the walk brought it; `None` when it did not
+    /// come.
+    fn field_of(element: &IUIAutomationElement) -> Option<String> {
+        cached_string(element, UIA_ValueValuePropertyId)
     }
 
     /// Whether a tab is the one in front of its own window, as the walk brought it.
@@ -966,19 +984,17 @@ mod windows_impl {
                     return Ok(out);
                 };
 
-                // A private window's field is never looked for, so its text is never read.
-                let wanted = (!open.private).then_some(open.family);
-                let walked = walk(&automation, &asking, &root, wanted);
+                let walked = walk(&automation, &asking, &root, Some(open.family));
                 if walked.timed_out {
                     return Ok(out);
                 }
                 let items = walked.tabs;
                 let selected: Vec<bool> = items.iter().map(is_selected).collect();
                 let field = walked.field.as_ref().and_then(field_of);
+                // What the field holds, unvouched: the history decides whether it is shown.
                 let front = super::front_address(
-                    field.as_ref(),
+                    field.as_deref(),
                     selected.iter().filter(|it| **it).count(),
-                    open.private,
                 );
 
                 for (index, (item, active)) in items.into_iter().zip(selected).enumerate() {
@@ -1550,37 +1566,80 @@ mod tests {
         assert!(browser_windows(&windows, &[]).is_empty());
     }
 
-    /// The tab in front gets the field's text only when nothing makes it doubtful: one tab
-    /// selected, the field not being typed in, the window not private.
+    /// The tab in front may be given the field's text only when it is the one tab selected.
     #[test]
-    fn the_front_tab_gets_the_field_only_when_nothing_makes_it_doubtful() {
-        let field = |value: &str, focused| Field {
-            value: value.to_string(),
-            focused,
-        };
-        let page = field("https://a.example/", false);
+    fn the_front_tab_gets_the_field_only_when_it_alone_is_selected() {
+        let page = "https://a.example/";
+        assert_eq!(front_address(Some(page), 1).as_deref(), Some(page));
         assert_eq!(
-            front_address(Some(&page), 1, false).as_deref(),
-            Some("https://a.example/")
-        );
-        assert_eq!(
-            front_address(Some(&page), 2, false),
+            front_address(Some(page), 2),
             None,
             "two selected tabs shared one"
         );
-        assert_eq!(front_address(Some(&page), 0, false), None);
+        assert_eq!(front_address(Some(page), 0), None);
+        assert_eq!(front_address(Some("  "), 1), None);
+        assert_eq!(front_address(None, 1), None);
+    }
+
+    /// A field's display form meets the history's stored address with or without its scheme,
+    /// `www.` and trailing slash; a full address meets itself with and without the slash.
+    #[test]
+    fn an_address_is_looked_up_in_every_form_the_history_holds_it() {
+        let forms = history_forms("example.com/path");
+        for stored in [
+            "https://example.com/path",
+            "http://www.example.com/path/",
+            "example.com/path",
+        ] {
+            assert!(
+                forms.iter().any(|form| form == stored),
+                "{stored}: {forms:?}"
+            );
+        }
         assert_eq!(
-            front_address(Some(&field("half typ", true)), 1, false),
-            None,
-            "the words being typed were given as the address"
+            history_forms("https://a.example/"),
+            ["https://a.example/", "https://a.example"]
+        );
+    }
+
+    /// The tab in front keeps its address only when the browser's history holds it: a private
+    /// or guest window's page and half-typed text are in no history, whatever its title says,
+    /// and a tab with no address gets none.
+    #[test]
+    fn an_address_is_shown_only_when_the_history_holds_it() {
+        let visited = "https://bank.example/statements/2026-11".to_string();
+        let vouch: Vouch = {
+            let visited = visited.clone();
+            Arc::new(move |browser: &str, forms: &[String]| {
+                browser == "Zen" && forms.contains(&visited)
+            })
+        };
+        let with = |title: &str, address: &str| {
+            let mut one = tab(0, title);
+            one.active = true;
+            one.address = Some(address.to_string());
+            one
+        };
+        let tabs = vouched(
+            vec![
+                with("Statements", "bank.example/statements/2026-11"),
+                // Chrome's Incognito window titles carry no mark (Chromium writes it only in
+                // the accessible title), so a title rule would have let this one through.
+                with(
+                    "Bank statement - Google Chrome",
+                    "https://bank.example/private",
+                ),
+                with("New Tab", "quarterly rep"),
+                tab(1, "Another"),
+            ],
+            &vouch,
         );
         assert_eq!(
-            front_address(Some(&page), 1, true),
-            None,
-            "a private window's address"
+            tabs.iter()
+                .map(|tab| tab.address.as_deref())
+                .collect::<Vec<_>>(),
+            [Some("bank.example/statements/2026-11"), None, None, None]
         );
-        assert_eq!(front_address(Some(&field("  ", false)), 1, false), None);
-        assert_eq!(front_address(None, 1, false), None);
     }
 
     #[test]
@@ -1601,30 +1660,6 @@ mod tests {
             "OmniboxViewViews",
             "searchbar-input"
         ));
-    }
-
-    #[test]
-    fn a_private_window_is_told_by_its_title() {
-        assert!(is_private_title(
-            "about:blank - [InPrivate] - Microsoft\u{200b} Edge"
-        ));
-        assert!(is_private_title("New Tab - Google Chrome (Incognito)"));
-        assert!(is_private_title("Mozilla Firefox Private Browsing"));
-        assert!(!is_private_title(
-            "about:blank - Profile 1 - Microsoft\u{200b} Edge"
-        ));
-        let mut private = window(
-            3,
-            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-        );
-        private.title = "x - [InPrivate] - Microsoft Edge".to_string();
-        let mut regular = private.clone();
-        regular.title = "x - Microsoft Edge".to_string();
-        let open = browser_windows(&[private, regular], &[Family::Chromium]);
-        assert_eq!(
-            open.iter().map(|one| one.private).collect::<Vec<_>>(),
-            [true, false]
-        );
     }
 
     /// Each window is read once a summon however many searches ask, a summon's end lets go of
@@ -1672,12 +1707,12 @@ mod tests {
             browser: "Edge".to_string(),
             family: Family::Chromium,
             program: None,
-            private: false,
         };
         let both = [open(1), open(2)];
+        let vouch: Vouch = Arc::new(|_: &str, _: &[String]| true);
 
         let asked = Instant::now();
-        let first = runtime.block_on(tabs.of(&both));
+        let first = runtime.block_on(tabs.of(&both, &vouch));
         assert_eq!(
             first.len(),
             1,
@@ -1688,7 +1723,7 @@ mod tests {
             "a search waited {:?} on a browser that does not answer",
             asked.elapsed()
         );
-        let second = runtime.block_on(tabs.of(&both));
+        let second = runtime.block_on(tabs.of(&both, &vouch));
         assert_eq!(second.len(), 1);
         assert_eq!(
             quick_reads.load(Ordering::SeqCst),
@@ -1704,7 +1739,7 @@ mod tests {
 
         tabs.forget();
         assert_eq!(tabs.held(), 0, "a summon's end kept its tabs");
-        runtime.block_on(tabs.of(&both[..1]));
+        runtime.block_on(tabs.of(&both[..1], &vouch));
         assert_eq!(
             quick_reads.load(Ordering::SeqCst),
             2,
@@ -1712,9 +1747,9 @@ mod tests {
         );
 
         let waiting = {
-            let tabs = Arc::clone(&tabs);
+            let (tabs, vouch) = (Arc::clone(&tabs), Arc::clone(&vouch));
             let stuck = [open(2)];
-            runtime.spawn(async move { tabs.of(&stuck).await })
+            runtime.spawn(async move { tabs.of(&stuck, &vouch).await })
         };
         std::thread::sleep(Duration::from_millis(50));
         let raised = Instant::now();
@@ -2023,35 +2058,28 @@ mod tests {
             thread.join().expect("the window's thread ends");
         }
 
-        fn open(window: isize, private: bool) -> Open {
+        fn open(window: isize) -> Open {
             Open {
                 window,
                 browser: "Edge".to_string(),
                 family: Family::Chromium,
                 program: None,
-                private,
             }
         }
 
-        /// The selected tab gets the address field's text, found by its class past a decoy
-        /// edit field that comes first; no other tab gets it, nor any tab of a private window,
+        /// The selected tab is given the address field's text, found by its class past a decoy
+        /// edit field that comes first (for the history to vouch for); no other tab gets it,
         /// nor any tab when two are selected.
         #[test]
         fn the_address_comes_from_the_field_its_class_names() {
             let _one = one_at_a_time();
             let (window, thread) = shown(Layout::Strips(1));
-            let tabs = read_window(&open(window, false));
+            let tabs = read_window(&open(window));
             assert_eq!(said(&tabs), the_three_tabs(true));
-            assert!(
-                read_window(&open(window, true))
-                    .iter()
-                    .all(|tab| tab.address.is_none()),
-                "a private window's tab was given its address"
-            );
             closed(window, thread);
 
             let (window, thread) = shown(Layout::Strips(2));
-            let tabs = read_window(&open(window, false));
+            let tabs = read_window(&open(window));
             assert_eq!(tabs.iter().filter(|tab| tab.active).count(), 2);
             assert!(
                 tabs.iter().all(|tab| tab.address.is_none()),
@@ -2110,10 +2138,7 @@ mod tests {
         fn tabs_below_the_strip_are_not_the_strips() {
             let _one = one_at_a_time();
             let (window, thread) = shown(Layout::Nested);
-            assert_eq!(
-                said(&read_window(&open(window, false))),
-                the_three_tabs(true)
-            );
+            assert_eq!(said(&read_window(&open(window))), the_three_tabs(true));
             closed(window, thread);
         }
 
@@ -2123,10 +2148,7 @@ mod tests {
         fn a_field_far_below_the_strip_is_not_looked_for() {
             let _one = one_at_a_time();
             let (window, thread) = shown(Layout::Deep);
-            assert_eq!(
-                said(&read_window(&open(window, false))),
-                the_three_tabs(false)
-            );
+            assert_eq!(said(&read_window(&open(window))), the_three_tabs(false));
             closed(window, thread);
         }
 
@@ -2148,7 +2170,7 @@ mod tests {
             let (window, thread) = shown(Layout::Strips(1));
             hang(window, FRAME_HUNG);
             let asked = std::time::Instant::now();
-            let tabs = read_window(&open(window, false));
+            let tabs = read_window(&open(window));
             let took = asked.elapsed();
             hang(window, 0);
             assert!(tabs.is_empty());
@@ -2164,7 +2186,7 @@ mod tests {
             let (window, thread) = shown(Layout::Strips(1));
             hang(window, TABS_HUNG);
             let asked = std::time::Instant::now();
-            let tabs = read_window(&open(window, false));
+            let tabs = read_window(&open(window));
             let took = asked.elapsed();
             hang(window, 0);
             assert!(tabs.is_empty(), "{tabs:?}");

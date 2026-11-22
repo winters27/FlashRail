@@ -818,6 +818,40 @@ pub fn search(query: &str, limit: usize, want: Want, scratch: &Path) -> Vec<Hit>
     rank(hits, query, limit)
 }
 
+/// Whether `browser`'s regular history holds one of `forms`, read from the copy the page
+/// search keeps in `scratch` (made as that search makes it, at most [`STALE_AFTER`] old):
+/// Chromium's `urls`, Firefox's `moz_places` less what it hides. Any profile of the browser
+/// counts. A page visited since the copy was taken is not there yet, and gives no.
+pub fn visited(browser: &str, forms: &[String], scratch: &Path) -> bool {
+    profiles()
+        .iter()
+        .filter(|profile| profile.browser == browser)
+        .any(|profile| {
+            profile
+                .history
+                .as_ref()
+                .and_then(|path| readable_copy(path, scratch, STALE_AFTER))
+                .is_some_and(|copy| holds(&copy, profile.family, forms))
+        })
+}
+
+/// Whether the history database at `copy` holds one of `forms` as a visited address.
+fn holds(copy: &Path, family: Family, forms: &[String]) -> bool {
+    let Some(db) = open(copy) else {
+        return false;
+    };
+    let sql = match family {
+        Family::Chromium => "SELECT 1 FROM urls WHERE url = ?1 LIMIT 1",
+        Family::Firefox => "SELECT 1 FROM moz_places WHERE url = ?1 AND hidden = 0 LIMIT 1",
+    };
+    let Ok(mut statement) = db.prepare(sql) else {
+        return false;
+    };
+    forms
+        .iter()
+        .any(|form| statement.exists([form]).unwrap_or(false))
+}
+
 /// Where each live profile's copy would be, whether or not it has been made.
 ///
 /// The same name `readable_copy` computes, and it has to stay the same name:
@@ -1153,6 +1187,46 @@ fn read_string(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A history holds an address in any of the forms asked for: Chromium's `urls`, Firefox's
+    /// `moz_places` but for what it hides; an address in neither is not visited.
+    #[test]
+    fn a_history_holds_a_visited_address_in_any_form() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let chromium = dir.path().join("History");
+        let firefox = dir.path().join("places.sqlite");
+        {
+            let db = rusqlite::Connection::open(&chromium).expect("a database");
+            db.execute_batch(
+                "CREATE TABLE urls (id INTEGER PRIMARY KEY, url TEXT, title TEXT, visit_count INTEGER);
+                 INSERT INTO urls (url) VALUES ('https://a.example/');",
+            )
+            .expect("its table");
+            let db = rusqlite::Connection::open(&firefox).expect("a database");
+            db.execute_batch(
+                "CREATE TABLE moz_places (id INTEGER PRIMARY KEY, url TEXT, title TEXT, visit_count INTEGER, hidden INTEGER);
+                 INSERT INTO moz_places (url, hidden) VALUES ('https://b.example/', 0), ('https://framed.example/', 1);",
+            )
+            .expect("its table");
+        }
+        let forms = |text: &str| crate::uia::history_forms(text);
+        assert!(holds(&chromium, Family::Chromium, &forms("a.example")));
+        assert!(!holds(&chromium, Family::Chromium, &forms("b.example")));
+        assert!(holds(
+            &firefox,
+            Family::Firefox,
+            &forms("https://b.example")
+        ));
+        assert!(
+            !holds(&firefox, Family::Firefox, &forms("framed.example")),
+            "a hidden visit counted"
+        );
+        assert!(!holds(
+            &dir.path().join("none"),
+            Family::Chromium,
+            &forms("a.example")
+        ));
+    }
 
     /// A directory of this test's own, named after the test using it.
     ///

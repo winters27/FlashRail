@@ -1458,11 +1458,38 @@ async fn matching_tabs(
 
     // Read once a summon, each window on a thread of its own (`uia::OpenTabs`); every later
     // keystroke ranks what was read.
-    let tabs = core.open_tabs.of(&open).await;
+    let tabs = core.open_tabs.of(&open, &vouch(core, &settings)).await;
     Ok(crate::uia::rank(tabs, query, settings.max_results as usize)
         .into_iter()
         .map(TabRow::from)
         .collect())
+}
+
+/// What decides whether a tab's address is shown: the browser's regular history, read from
+/// the copy the page search keeps, one lookup at a time on the page search's own lane so the
+/// two never copy one file at once; with history reading off, no address is shown.
+///
+/// Called on a tab read's own thread, which waits on the lane through the runtime's handle.
+fn vouch(
+    core: &'static crate::core::Core,
+    settings: &crate::preferences::Browsers,
+) -> crate::uia::Vouch {
+    if !settings.history {
+        return std::sync::Arc::new(|_: &str, _: &[String]| false);
+    }
+    let scratch = crate::state::data_dir(core).join("browser-copies");
+    let handle = tokio::runtime::Handle::current();
+    std::sync::Arc::new(move |browser: &str, forms: &[String]| {
+        let (browser, forms, scratch) = (browser.to_string(), forms.to_vec(), scratch.clone());
+        handle
+            .block_on(
+                core.threads
+                    .lanes
+                    .browsers
+                    .run(move || browsers::visited(&browser, &forms, &scratch)),
+            )
+            .unwrap_or(false)
+    })
 }
 
 /// Both of the slow sources, asked once and answered together.

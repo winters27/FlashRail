@@ -3312,6 +3312,7 @@
         "bounded::tests::what_is_kept_is_bounded",
         "browsers::tests::a_claimed_copy_is_kept",
         "browsers::tests::a_fresh_orphan_is_given_its_grace",
+        "browsers::tests::a_history_holds_a_visited_address_in_any_form",
         "browsers::tests::a_log_is_kept_with_the_database_it_belongs_to",
         "browsers::tests::a_log_with_no_database_left_is_swept_too",
         "browsers::tests::an_orphaned_copy_is_swept",
@@ -5495,7 +5496,6 @@
         "tts::tests::a_wav_is_recognised_and_an_error_page_is_not",
         "tts::tests::nothing_configured_still_speaks",
         "uia::tests::a_family_that_was_not_asked_for_is_not_read",
-        "uia::tests::a_private_window_is_told_by_its_title",
         "uia::tests::a_renamed_tab_is_still_the_same_tab",
         "uia::tests::a_row_carries_where_its_tab_was",
         "uia::tests::a_strip_that_emptied_activates_nothing",
@@ -5511,6 +5511,8 @@
         "uia::tests::a_window_of_tabs::the_address_comes_from_the_field_its_class_names",
         "uia::tests::a_window_of_tabs::the_reads_client_waits_briefly",
         "uia::tests::a_window_that_is_not_a_browser_is_not_read",
+        "uia::tests::an_address_is_looked_up_in_every_form_the_history_holds_it",
+        "uia::tests::an_address_is_shown_only_when_the_history_holds_it",
         "uia::tests::an_empty_query_keeps_the_browsers_own_order",
         "uia::tests::an_entrypoint_survives_the_round_trip",
         "uia::tests::nonsense_is_not_a_tab",
@@ -5520,7 +5522,7 @@
         "uia::tests::tabs_are_read_once_a_summon_and_a_stuck_browser_holds_nothing_up",
         "uia::tests::the_address_field_is_known_by_its_identity_not_its_place",
         "uia::tests::the_browsers_own_identifier_decides",
-        "uia::tests::the_front_tab_gets_the_field_only_when_nothing_makes_it_doubtful",
+        "uia::tests::the_front_tab_gets_the_field_only_when_it_alone_is_selected",
         "uia::tests::the_nearer_of_two_tabs_with_the_same_title_wins",
         "uia::tests::the_position_wins_while_it_still_holds_the_title",
         "update::tests::a_found_update_stays_found",
@@ -7051,6 +7053,16 @@
       "binary": "flashrail-core/lib/flashrail_core",
       "name": "browsers::tests::a_title_gets_the_one_address_its_own_browser_remembers",
       "reason": "the history title lookup for tab addresses is removed: a tab other than the one in front says its browser name"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "uia::tests::a_private_window_is_told_by_its_title",
+      "reason": "the private-window title rule and its case are gone: a tab address is shown only when the history holds it"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "uia::tests::the_front_tab_gets_the_field_only_when_nothing_makes_it_doubtful",
+      "reason": "the private-window title rule and its case are gone: a tab address is shown only when the history holds it"
     }
   ]
 }
