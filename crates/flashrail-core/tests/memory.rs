@@ -339,7 +339,7 @@ fn a_tight_period_is_trimmed_once() {
 
 /// Twenty summons and hides, each hide's work run to its end (its views' release included), end
 /// where the second began: live bytes read after the second, eighth, fourteenth and twentieth
-/// rise by no more than 512 bytes in all, and the kernel handles are the same. An owner acting
+/// rise by no more than 512 bytes in all, and the kernel handles are no more. An owner acting
 /// at `Hidden` makes each hide schedule a rest, and each summon ends it.
 #[test]
 fn twenty_summons_and_hides_come_back_to_where_they_began() {
@@ -384,7 +384,13 @@ fn twenty_summons_and_hides_come_back_to_where_they_began() {
         highest <= first + 512,
         "live bytes after the second, eighth, fourteenth and twentieth summons: {series:?}"
     );
-    assert_eq!(handles_after, handles, "kernel handles after the second and the twentieth cycle");
+    // No more than at the second: the total is the process's, and Windows' own thread pool ends
+    // its threads, each with its handles, on a clock of its own (a fall of 2 seen in one verify
+    // of three), so equality cannot hold (D204); a handle the cycle keeps raises it every cycle.
+    assert!(
+        handles_after <= handles,
+        "kernel handles after the second and the twentieth cycle: {handles} then {handles_after}"
+    );
     core.shutdown();
 }
 
