@@ -1452,6 +1452,15 @@ impl LauncherView {
                 field.unmark_text(window, cx);
             }
         });
+        // The field's undo history goes with the hide, its text and selection kept (setting
+        // the value clears the history and sends no change): undo never reaches back into an
+        // earlier summon's typing, and a history of every summon's typing (up to 1,000 edits,
+        // about 200 bytes each) is not kept at rest.
+        self.field.update(cx, |field, cx| {
+            let (text, selected) = (field.value().to_string(), field.selected_range());
+            field.set_value(text, window, cx);
+            field.set_selected_range(selected, cx);
+        });
         self.marked = false;
         self.composition_ended = None;
         window.blur(cx);
