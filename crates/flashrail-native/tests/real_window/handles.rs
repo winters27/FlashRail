@@ -311,6 +311,43 @@ pub fn threads() -> Vec<(u32, String, bool)> {
     }
 }
 
+/// The session's USER objects by type (window 1, menu 2, icon or cursor 3, hook 5, WinEvent hook
+/// 15, timer 16, input context 17, ...), read from `user32`'s shared handle table: the whole
+/// session's, not this process's, so only a change at the moment this process's USER count moved
+/// says whose it is. For attribution only. `gSharedInfo` is { server info, handle entries, entry
+/// size }; the server info's second word is the entry count; each entry is { head, owner, type,
+/// flags, uniqueness } (24 bytes).
+pub fn user_types() -> BTreeMap<u8, usize> {
+    use windows::core::{s, w};
+    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    let mut counts = BTreeMap::new();
+    // SAFETY: reads user32's exported table, which every GUI process has mapped read-only, within
+    // the entry count its own header gives.
+    unsafe {
+        let Ok(user32) = GetModuleHandleW(w!("user32.dll")) else {
+            return counts;
+        };
+        let Some(shared) = GetProcAddress(user32, s!("gSharedInfo")) else {
+            return counts;
+        };
+        let shared = shared as usize as *const usize;
+        let server = *shared as *const usize;
+        let list = *shared.add(1) as *const u8;
+        let size = *(shared.add(2) as *const u32) as usize;
+        if server.is_null() || list.is_null() || size < 18 {
+            return counts;
+        }
+        let entries = *server.add(1);
+        for n in 0..entries {
+            let kind = *list.add(n * size + 16);
+            if kind != 0 {
+                *counts.entry(kind).or_insert(0) += 1;
+            }
+        }
+    }
+    counts
+}
+
 /// Kernel handle tracing: once on, the kernel notes the stack of every handle this process
 /// opens and closes, so the handles opened since a moment and still open can be named by the
 /// thread that opened them and where in the code.
@@ -618,7 +655,7 @@ pub fn opened_since(before: &[tracing::Opened], frames: &dyn Fn(&[usize]) -> Vec
 }
 
 /// Where a thread that still runs began, named by dbghelp.
-fn began_in(tid: u32) -> Option<String> {
+pub fn began_in(tid: u32) -> Option<String> {
     // SAFETY: opened, asked and closed here.
     let thread = unsafe { OpenThread(THREAD_QUERY_INFORMATION, false, tid) }.ok()?;
     let at = start_of(thread);

@@ -1013,6 +1013,7 @@ pub fn child(case: &str) {
     }
     if case == "autohide_off_keeps_it_and_the_key_brings_it_forward"
         || case == "a_compact_launcher_folds_back_when_another_program_takes_the_keyboard"
+        || case == "fifty_folds_come_back_to_where_they_began"
     {
         // Read once, by the core's build.
         // SAFETY: nothing else runs in this process yet.
@@ -2353,7 +2354,10 @@ async fn fold_readings(test: &Case, cx: &mut AsyncApp, end: i32) -> Vec<(i32, i3
         }
         assert!(
             started.elapsed() < Duration::from_secs(5),
-            "the window never reached {end}: {seen:?}"
+            "the window never reached {end}: {seen:?}\nthe launcher is shown: {}; its query {:?}; the keyboard is with {}",
+            shown(test),
+            field(cx).0,
+            crate::front::holder()
         );
         pause(cx, 4).await;
     }
@@ -2697,8 +2701,11 @@ fn cpu_ms() -> u64 {
 
 /// Fifty folds open and fifty closed of the compact launcher, after a warm-up of ten, come back
 /// to where they began: read at rest before and after, Rust's live bytes are not more, the GDI
-/// and USER handles equal, no type of kernel handle held more (the cycle gate's rule), and the
-/// CPU time of a fold is printed.
+/// and USER handles equal, no type of kernel handle held more (the cycle gate's rule, with what a
+/// thread the Windows pool began between the readings holds of its own left out: see
+/// [`crate::gate::Pool`]), and the CPU time of a fold is printed. The launcher is up for over a
+/// minute, so the blur guard is off for it (`child`) and it is brought back in front when another
+/// program has taken the keyboard ([`in_front_still`]).
 async fn fifty_folds_come_back_to_where_they_began(test: &Case, cx: &mut AsyncApp) {
     use flashrail_core::launcher::{fold, place};
     test.core
@@ -2706,6 +2713,12 @@ async fn fifty_folds_come_back_to_where_they_began(test: &Case, cx: &mut AsyncAp
         .set_release_after(Duration::from_millis(200));
     until(cx, "the window is made", |_| launcher(test) != 0).await;
     test.platform.keep_no_calls();
+    let attributing = std::env::var("FLASHRAIL_CYCLE_ATTRIBUTE").as_deref() == Ok("1");
+    let phase: Arc<Mutex<&'static str>> = Arc::new(Mutex::new("start"));
+    if attributing {
+        watch_the_process(phase.clone(), cx);
+    }
+    let at = |name: &'static str| *phase.lock().unwrap_or_else(|p| p.into_inner()) = name;
     let (open_size, _) = test.brain.appearance();
     test.shell.resize_launcher(compact_size(test, false));
     pause(cx, 100).await;
@@ -2714,11 +2727,22 @@ async fn fifty_folds_come_back_to_where_they_began(test: &Case, cx: &mut AsyncAp
     let dpi = place::window_dpi(launcher(test));
     let open = place::physical(open_size, dpi).1;
     let bar = fold::bar_at(dpi, open);
+    at("warm-up");
+    if attributing {
+        crate::notes::arm();
+    }
+    // For attribution only: the kernel notes the stack of every handle opened from here on
+    // (`FLASHRAIL_CYCLE_TRACE_HANDLES=1`; with it on, a bad handle anywhere is fatal).
+    let tracing = std::env::var("FLASHRAIL_CYCLE_TRACE_HANDLES").as_deref() == Ok("1");
+    if tracing {
+        crate::handles::tracing::start();
+    }
     // The warm-up: ten folds open and closed, each waited out.
     // Each fold is asked as the field's text is set, which is what the typing does to the view
     // and leaves no edit in the field's undo history (typed edits are kept, to 1,000, until a
     // hide: that is the field's, not the fold's).
     for _ in 0..10 {
+        in_front_still(test, cx, "before a warm-up fold").await;
         on_view(cx, |view, window, cx| view.set_query("f", window, cx));
         fold_readings(test, cx, open).await;
         on_view(cx, |view, window, cx| view.set_query("", window, cx));
@@ -2731,15 +2755,21 @@ async fn fifty_folds_come_back_to_where_they_began(test: &Case, cx: &mut AsyncAp
     };
     let mut readings: Vec<crate::gate::Reading> = Vec::with_capacity(2);
     let mut kept = 0usize;
+    let mut snapshots: Vec<crate::notes::Snapshot> = Vec::new();
+    let mut traced = Vec::new();
     // What the process uses with the launcher up and nothing happening, per millisecond.
+    at("idle");
     let idle_from = cpu_ms();
     pause(cx, 3_000).await;
     let idle_rate = cpu_ms().saturating_sub(idle_from) as f64 / 3_000.0;
     for round in [0u32, 100] {
+        at(if round == 0 { "first reading" } else { "fifty folds" });
+        in_front_still(test, cx, if round == 0 { "before the first reading" } else { "before the fifty folds" }).await;
         if round == 100 {
             let cpu_before = cpu_ms();
             let began = Instant::now();
             for _ in 0..50 {
+                in_front_still(test, cx, "before a fold").await;
                 on_view(cx, |view, window, cx| view.set_query("f", window, cx));
                 fold_readings(test, cx, open).await;
                 on_view(cx, |view, window, cx| view.set_query("", window, cx));
@@ -2755,6 +2785,8 @@ async fn fifty_folds_come_back_to_where_they_began(test: &Case, cx: &mut AsyncAp
                 cpu as f64 / 100.0
             );
         }
+        at(if round == 0 { "first reading" } else { "second reading" });
+        in_front_still(test, cx, if round == 0 { "at the first reading" } else { "after the fifty folds" }).await;
         // The field lets go of the keyboard, so no caret blinks in the frame left standing: the
         // last frame's own allocations (its scene, its text layout) are the same at both readings.
         on_view(cx, |_, window, cx| window.blur(cx));
@@ -2778,51 +2810,76 @@ async fn fifty_folds_come_back_to_where_they_began(test: &Case, cx: &mut AsyncAp
             windows: crate::census::windows(),
             icons: icon_census(cx),
         });
+        if attributing {
+            snapshots.push(crate::notes::snapshot());
+        }
+        if tracing && round == 0 {
+            traced = crate::handles::tracing::still_open();
+        }
         kept += live().saturating_sub(before);
-        if round == 0 {
+        if round == 0 && !attributing {
             // From the first reading on, each allocation's stack is noted while it lives.
             crate::notes::arm();
         }
     }
-    let (groups, dropped) = crate::notes::live();
-    let notes = crate::notes::lines(&groups, 12);
-    let (report, mut failed) = crate::gate::judged(&readings, crate::handles::OUTSIDE);
-    println!(
-        "{report}allocations still live from the first reading on ({dropped} not noted):\n  {}",
-        notes.join("\n  ")
-    );
+    if let [first, .., last] = snapshots.as_slice() {
+        let moved = crate::notes::changes(first, last);
+        println!("between the two readings {} stacks hold other bytes; the smallest changes:", moved.len());
+        for (bytes, count, frames) in moved.iter().take(12) {
+            println!(
+                "  {bytes:+} B ({count:+} allocations) from {}",
+                frames.iter().take(14).cloned().collect::<Vec<_>>().join(" < ")
+            );
+        }
+    }
+    if tracing {
+        for (what, from) in [("the start", Vec::new()), ("the first reading", traced)] {
+            println!(
+                "kernel handles opened since {what} and still open:\n  {}",
+                crate::handles::opened_since(&from, &crate::symbols::named).join("\n  ")
+            );
+        }
+    }
     // No reading holds more live bytes than the first. (Each close of the results removed a
     // selected row, and accesskit_windows 0.34.0 left that row's platform node held by UI
     // Automation, 152 B a close, until vendor/accesskit.json's A1 disconnected it.)
-    // A thread of Windows' pool or the GPU driver that began between the readings brings its own
-    // handles (an event, a timer): a type may hold more of them by up to two a new outside
-    // thread, and no more.
-    if let (Some(first), Some(last)) = (readings.first(), readings.last()) {
-        let outside = |reading: &crate::gate::Reading| {
-            reading
-                .by_type
-                .get(crate::handles::OUTSIDE)
-                .copied()
-                .unwrap_or(0)
-        };
-        let new_threads = outside(last).saturating_sub(outside(first));
-        let more_of_a_type = |kind: &String, held: &usize| {
-            kind.as_str() != crate::handles::OUTSIDE
-                && *held > first.by_type.get(kind).copied().unwrap_or(0)
-        };
-        let growth: Vec<usize> = last
-            .by_type
+    //
+    // **A thread the Windows pool starts between the readings brings its own.** GPUI runs its
+    // background tasks, the fold's per-frame wait among them, on the pool, and the pool starts a
+    // thread when two tasks overlap and keeps it for a minute or more. Such a thread holds one
+    // USER object (its first call into `user32`), an event and a completion port, and the
+    // 728 bytes of `gpui::profiler::THREAD_TIMINGS`, its first task's thread-local; a reading
+    // that holds one more than the last is one more thread and nothing of the launcher's
+    // (attributed 2026-11-22 with `FLASHRAIL_CYCLE_ATTRIBUTE=1`: in every run the step came
+    // within a tick of a thread beginning in `TpCallbackMayRunLong`, whichever of the folds
+    // it was). The gate leaves out that much for each thread that began outside Flashrail's
+    // image after the first reading and lives at the last, and nothing for a reading with none.
+    let (groups, dropped) = crate::notes::live();
+    let notes = crate::notes::lines(&groups, 12);
+    // (With the attribution switch on the notes are armed from the warm-up, so they hold the
+    // state of threads that began before the first reading too, and none is left out.)
+    let own_state: usize = if attributing {
+        0
+    } else {
+        groups
             .iter()
-            .filter(|(kind, held)| more_of_a_type(kind, held))
-            .map(|(kind, held)| held - first.by_type.get(kind).copied().unwrap_or(0))
-            .collect();
-        if !growth.is_empty() && growth.iter().all(|more| *more <= 2 * new_threads) {
-            println!(
-                "{new_threads} thread(s) began outside Flashrail's image between the readings; the handle types that hold more by up to two each are theirs: {growth:?}"
-            );
-            failed.retain(|check| !check.starts_with("kernel handles grew"));
+            .filter(|group| group.frames.iter().any(|frame| frame.contains("THREAD_TIMINGS")))
+            .map(|group| group.bytes)
+            .sum()
+    };
+    let pool = match (readings.first(), readings.last()) {
+        (Some(first), Some(last)) => {
+            crate::gate::Pool::between(first, last, own_state, crate::handles::OUTSIDE)
         }
-    }
+        _ => crate::gate::Pool::default(),
+    };
+    let (report, failed) = crate::gate::judged_with(&readings, crate::handles::OUTSIDE, pool);
+    println!(
+        "{report}{} thread(s) began outside Flashrail's image after the first reading and live at the last, holding {} B of their own state\nallocations still live from the first reading on ({dropped} not noted):\n  {}",
+        pool.came,
+        pool.bytes,
+        notes.join("\n  ")
+    );
     assert!(
         failed.is_empty(),
         "fifty folds came back changed: {}\n{report}live allocations by stack: {notes:?}",
@@ -2831,6 +2888,147 @@ async fn fifty_folds_come_back_to_where_they_began(test: &Case, cx: &mut AsyncAp
     test.shell.resize_launcher(open_size);
     toggle(test, cx).await;
     put_away(test, cx, "hidden").await;
+}
+
+/// Whether the launcher folded to its bar because a window that is not Flashrail's has the
+/// keyboard (the blur guard kept it).
+fn is_away(cx: &mut AsyncApp) -> bool {
+    let windows = cx.update(|cx| cx.windows());
+    for window in windows {
+        let read = window.update(cx, |_, _, cx| current(cx).map(|view| view.read(cx).is_away()));
+        if let Ok(Some(away)) = read {
+            return away;
+        }
+    }
+    false
+}
+
+/// The launcher is shown, has the keyboard and shows its results again. A case that keeps the
+/// launcher up for over a minute finds another program take the keyboard meanwhile now and then
+/// (a RemoteApp window of the person's remote session did, 2026-11-22): the blur guard is off for
+/// it, so the launcher stays and folds to its bar, and this brings it back in front, waiting the
+/// other program out, before the case goes on. A launcher that was put away is a failure that
+/// names who took the keyboard.
+async fn in_front_still(test: &Case, cx: &mut AsyncApp, when: &str) {
+    assert!(
+        shown(test),
+        "{when}: the launcher was put away; the keyboard is with {}",
+        crate::front::holder()
+    );
+    if foreground() != launcher(test) {
+        println!(
+            "{when}: the keyboard went to {}; the launcher is brought back in front",
+            crate::front::holder()
+        );
+        in_front(launcher(test), cx).await;
+    }
+    until(cx, &format!("{when}: the launcher opens its results again"), |cx| !is_away(cx)).await;
+}
+
+/// For attribution only (`FLASHRAIL_CYCLE_ATTRIBUTE=1`): every 100 ms, what moved in the process
+/// and when, against the phase the case is in. A change in the process's GDI and USER counts and
+/// in the kernel's events and completion ports, with the session's USER objects by type at that
+/// moment; each thread that begins, with where it began, and each that ends; whether a UI
+/// Automation client is listening; and the windows that come and go.
+fn watch_the_process(phase: Arc<Mutex<&'static str>>, cx: &mut AsyncApp) {
+    let began = Instant::now();
+    let said = move || *phase.lock().unwrap_or_else(|p| p.into_inner());
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        let mut known: Vec<u32> = Vec::new();
+        let mut alive: Vec<u32> = Vec::new();
+        let mut seen = (0u32, 0u32, 0usize, 0usize);
+        let mut last_windows: Vec<String> = Vec::new();
+        let mut was_listening = false;
+        let mut last_table = crate::handles::user_types();
+        loop {
+            let process = flashrail_core::resources::process();
+            let types = crate::handles::by_type();
+            let now = (
+                process.gdi_objects,
+                process.user_objects,
+                types.get("Event").copied().unwrap_or(0),
+                types.get("IoCompletion").copied().unwrap_or(0),
+            );
+            let table = crate::handles::user_types();
+            if now != seen {
+                let moved: Vec<String> = table
+                    .keys()
+                    .chain(last_table.keys())
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .into_iter()
+                    .filter_map(|kind| {
+                        let (was, is) = (
+                            last_table.get(kind).copied().unwrap_or(0) as i64,
+                            table.get(kind).copied().unwrap_or(0) as i64,
+                        );
+                        (was != is).then(|| format!("type {kind}: {:+}", is - was))
+                    })
+                    .collect();
+                println!("the session's USER objects moved by {moved:?} since the tick before");
+                seen = now;
+                println!(
+                    "handles at {} ms, phase {:?}: GDI {}, USER {}, Event {}, IoCompletion {}",
+                    began.elapsed().as_millis(),
+                    said(),
+                    now.0,
+                    now.1,
+                    now.2,
+                    now.3
+                );
+            }
+            last_table = table;
+            let listed = crate::handles::threads();
+            let first = known.is_empty();
+            for (tid, name, own) in &listed {
+                if !known.contains(tid) {
+                    known.push(*tid);
+                    if !first {
+                        println!(
+                            "thread {tid} ({name:?}, {}) first seen at {} ms, phase {:?}, began in {:?}",
+                            if *own { "Flashrail's" } else { "outside" },
+                            began.elapsed().as_millis(),
+                            said(),
+                            crate::handles::began_in(*tid)
+                        );
+                    }
+                }
+            }
+            for gone in alive.iter().filter(|tid| !listed.iter().any(|(t, _, _)| t == *tid)) {
+                println!(
+                    "thread {gone} ended at {} ms, phase {:?}",
+                    began.elapsed().as_millis(),
+                    said()
+                );
+            }
+            alive = listed.iter().map(|(tid, _, _)| *tid).collect();
+            // SAFETY: a question with no arguments.
+            let listening =
+                unsafe { windows::Win32::UI::Accessibility::UiaClientsAreListening() }.as_bool();
+            if listening != was_listening {
+                println!(
+                    "UI Automation clients listening: {listening}, at {} ms, phase {:?}",
+                    began.elapsed().as_millis(),
+                    said()
+                );
+                was_listening = listening;
+            }
+            let windows = crate::census::windows();
+            if windows != last_windows {
+                if !last_windows.is_empty() {
+                    println!(
+                        "windows at {} ms, phase {:?}: came {:?}, went {:?}",
+                        began.elapsed().as_millis(),
+                        said(),
+                        windows.iter().filter(|w| !last_windows.contains(w)).collect::<Vec<_>>(),
+                        last_windows.iter().filter(|w| !windows.contains(w)).collect::<Vec<_>>()
+                    );
+                }
+                last_windows = windows;
+            }
+            pause(cx, 100).await;
+        }
+    })
+    .detach();
 }
 
 /// With `hotkey.selectQueryOnSummon` off, a summon leaves the query as it was, caret at its end.
