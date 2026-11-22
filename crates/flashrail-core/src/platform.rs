@@ -200,6 +200,33 @@ pub trait Platform: Send + Sync {
     /// boundary and blocks while it does, so it is called off the runtime's
     /// workers. Refused when the tree cannot be read or the window has closed.
     fn window_controls(&self, window: isize) -> Result<WindowControls, String>;
+    /// The machine's memory now, as a hide's memory check reads it; `None` when Windows will
+    /// not say.
+    fn memory_status(&self) -> Option<MemoryStatus>;
+}
+
+/// The machine's memory as [`Platform::memory_status`] reads it: how much of physical memory
+/// is in use, in percent, and the commit left and its limit, in bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MemoryStatus {
+    pub load_percent: u32,
+    pub commit_left: u64,
+    pub commit_limit: u64,
+}
+
+impl MemoryStatus {
+    /// Half of memory in use and half the commit left: not tight.
+    pub const EASY: MemoryStatus = MemoryStatus {
+        load_percent: 50,
+        commit_left: 16 << 30,
+        commit_limit: 32 << 30,
+    };
+    /// Nine tenths of memory in use: tight.
+    pub const TIGHT: MemoryStatus = MemoryStatus {
+        load_percent: 90,
+        commit_left: 16 << 30,
+        commit_limit: 32 << 30,
+    };
 }
 
 /// What [`Platform::window_controls`] read of one window.
@@ -332,6 +359,11 @@ pub struct FakePlatform {
     recording: std::sync::atomic::AtomicUsize,
     events: Mutex<Option<Receiver<PlatformEvent>>>,
     raise: Sender<PlatformEvent>,
+    /// What `memory_status` answers: not tight unless a case says otherwise, so no case reads
+    /// the machine it runs on.
+    memory: Mutex<Option<MemoryStatus>>,
+    /// Calls are not kept: a cycle gate's own record would be the growth it reads.
+    quiet: std::sync::atomic::AtomicBool,
 }
 
 impl Default for FakePlatform {
@@ -352,6 +384,8 @@ impl Default for FakePlatform {
             recording: std::sync::atomic::AtomicUsize::new(0),
             events: Mutex::new(Some(events)),
             raise,
+            memory: Mutex::new(Some(MemoryStatus::EASY)),
+            quiet: std::sync::atomic::AtomicBool::new(false),
         }
     }
 }
@@ -470,7 +504,21 @@ impl FakePlatform {
     }
 
     fn record(&self, call: PlatformCall) {
+        if self.quiet.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
         self.calls.lock().unwrap_or_else(|p| p.into_inner()).push(call);
+    }
+
+    /// Keeps no more calls from now on, for a case that counts what the core holds over many
+    /// cycles: every call kept is bytes the core does not hold.
+    pub fn keep_no_calls(&self) {
+        self.quiet.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// What `memory_status` answers from now on.
+    pub fn set_memory(&self, status: Option<MemoryStatus>) {
+        *self.memory.lock().unwrap_or_else(|p| p.into_inner()) = status;
     }
 }
 
@@ -722,5 +770,9 @@ impl Platform for FakePlatform {
             Some((front, read)) if *front == window => read.clone(),
             _ => Err("that window closed while it was being read".to_string()),
         }
+    }
+
+    fn memory_status(&self) -> Option<MemoryStatus> {
+        *self.memory.lock().unwrap_or_else(|p| p.into_inner())
     }
 }

@@ -518,6 +518,8 @@ pub struct Launcher {
     release_after_ms: AtomicU64,
     /// The newest release timer's task.
     release: Mutex<Option<tokio::task::AbortHandle>>,
+    /// The Pressure trim the last hide ran behind it, while memory was tight.
+    trim: Mutex<Option<tokio::task::AbortHandle>>,
     /// The hold a capture overlay takes while it has the keyboard.
     capture: Mutex<Option<Hold<'static>>>,
 }
@@ -580,16 +582,21 @@ impl Launcher {
         *self.release.lock().unwrap_or_else(|p| p.into_inner()) = Some(task);
     }
 
-    /// Whether what the last hide started behind it is done: the icon cache's write and the
-    /// views' release timer.
+    /// Holds `task`, a hide's Pressure trim, as that hide's work.
+    pub(crate) fn trimming(&self, task: tokio::task::AbortHandle) {
+        *self.trim.lock().unwrap_or_else(|p| p.into_inner()) = Some(task);
+    }
+
+    /// Whether what the last hide started behind it is done: the icon cache's write, the
+    /// views' release timer, and a Pressure trim when memory was tight.
     pub fn behind_the_hide_done(&self) -> bool {
-        !self.saving.load(Ordering::SeqCst)
-            && self
-                .release
-                .lock()
+        let done = |task: &Mutex<Option<tokio::task::AbortHandle>>| {
+            task.lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .as_ref()
                 .is_none_or(|task| task.is_finished())
+        };
+        !self.saving.load(Ordering::SeqCst) && done(&self.release) && done(&self.trim)
     }
 
     /// Takes the capture's hold, replacing one already taken rather than

@@ -429,6 +429,21 @@ impl Platform for RealPlatform {
             app_path: about.app_path,
         })
     }
+
+    fn memory_status(&self) -> Option<crate::platform::MemoryStatus> {
+        use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+        let mut status = MEMORYSTATUSEX {
+            dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: an owned, sized out-parameter.
+        unsafe { GlobalMemoryStatusEx(&mut status) }.ok()?;
+        Some(crate::platform::MemoryStatus {
+            load_percent: status.dwMemoryLoad,
+            commit_left: status.ullAvailPageFile,
+            commit_limit: status.ullTotalPageFile,
+        })
+    }
 }
 
 #[cfg(test)]

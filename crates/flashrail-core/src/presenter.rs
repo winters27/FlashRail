@@ -343,6 +343,8 @@ pub struct FakeShell {
     jobs: Mutex<Vec<MainJob>>,
     /// The dismissals not yet carried out: each is answered by the next [`FakeShell::run_pending`].
     put_aways: Mutex<Vec<tokio::sync::oneshot::Sender<()>>>,
+    /// Calls are not kept: a cycle gate's own record would be the growth it reads.
+    quiet: std::sync::atomic::AtomicBool,
 }
 
 impl FakeShell {
@@ -409,7 +411,16 @@ impl FakeShell {
     }
 
     fn record(&self, call: Call) {
+        if self.quiet.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
         self.calls.lock().unwrap_or_else(|p| p.into_inner()).push(call);
+    }
+
+    /// Keeps no more calls from now on, for a case that counts what the core holds over many
+    /// cycles: every call kept is about 200 bytes the core does not hold.
+    pub fn keep_no_calls(&self) {
+        self.quiet.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 }
 

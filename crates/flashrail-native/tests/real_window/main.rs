@@ -15,6 +15,7 @@
 
 mod crash;
 mod front;
+mod handles;
 mod hold;
 mod ime;
 mod launch;

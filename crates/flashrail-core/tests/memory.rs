@@ -197,7 +197,14 @@ fn a_rest_schedules_nothing_after_its_last_trim() {
     assert!(on_screen.is_empty(), "trimmed with a view on screen: {on_screen:?}");
 }
 
-fn core_in(data: &Path) -> &'static flashrail_core::core::Core {
+/// A core on fakes in `data`, with its fake shell and platform.
+fn core_with(
+    data: &Path,
+) -> (
+    &'static flashrail_core::core::Core,
+    Arc<flashrail_core::presenter::FakeShell>,
+    Arc<flashrail_core::platform::FakePlatform>,
+) {
     use flashrail_core::core::{Config, Core};
     use flashrail_core::paths::{Install, Paths};
     let paths = Paths::new(
@@ -206,70 +213,139 @@ fn core_in(data: &Path) -> &'static flashrail_core::core::Core {
         data,
         &flashrail_core::paths::workspace_root(),
     );
-    Core::build(
+    let shell = Arc::new(flashrail_core::presenter::FakeShell::new());
+    let platform = Arc::new(flashrail_core::platform::FakePlatform::new());
+    let core = Core::build(
         Config { paths, startup: Arc::new(flashrail_core::startup::FakeStartup::new()) },
-        Arc::new(flashrail_core::presenter::FakeShell::new()),
-        Arc::new(flashrail_core::platform::FakePlatform::new()),
+        shell.clone(),
+        platform.clone(),
     )
-    .expect("a core builds on the fakes")
+    .expect("a core builds on the fakes");
+    (core, shell, platform)
 }
 
-/// Waits for the icon cache's write the last hide started. Its views' release timer is left to
-/// the next summon, which disarms it, as a person coming back does; each reading waits out the
-/// last one. (Every release that runs leaves about 160 bytes live: twenty in a row grew 2.9 KB,
-/// not yet told apart from a bounded record.)
+fn core_in(data: &Path) -> &'static flashrail_core::core::Core {
+    core_with(data).0
+}
+
+/// Waits for everything the last hide started behind it to end: the icon cache's write, the
+/// views' release (its timer and the release itself), and a Pressure trim when memory was tight.
 fn settle(core: &'static flashrail_core::core::Core) {
     let deadline = Instant::now() + Duration::from_secs(10);
-    while flashrail_core::summon::saving_icons(core) {
+    while !core.launcher.behind_the_hide_done() {
         assert!(Instant::now() < deadline, "what a hide started was not done in 10 s");
         std::thread::sleep(Duration::from_millis(5));
     }
 }
 
-/// Twenty summons and hides end where the second began: live bytes within 1 %, the same kernel
-/// handles, and the rest the hide began ended by each summon.
+/// An owner that acts at `Hidden` and counts each trim at Pressure it is asked for, once it has
+/// taken `slow` over it.
+#[derive(Default)]
+struct Counted {
+    pressed: std::sync::atomic::AtomicUsize,
+    slow: Duration,
+}
+
+impl resources::Resource for Counted {
+    fn name(&self) -> &'static str {
+        "counted"
+    }
+    fn bytes(&self) -> usize {
+        0
+    }
+    fn trim(&self, level: Trim) -> resources::Trimmed {
+        if level == Trim::Pressure {
+            std::thread::sleep(self.slow);
+            self.pressed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        resources::Trimmed::Freed(0)
+    }
+    fn acts_at(&self, _: Trim) -> bool {
+        true
+    }
+}
+
+/// A hide reads the machine's memory once, through the platform: tight, it runs one trim at
+/// Pressure behind it, and the hide's work is done only once that trim has run; not tight, or
+/// unread, none.
+#[test]
+fn a_hide_trims_at_pressure_only_while_memory_is_tight() {
+    use flashrail_core::platform::MemoryStatus;
+    let _one = one_at_a_time();
+    let dir = tempfile::tempdir().expect("a temp folder");
+    let (core, _shell, platform) = core_with(dir.path());
+    core.launcher.set_release_after(Duration::from_millis(10));
+    // A trim that takes longer than the release's timer, so a hide said done before its trim
+    // has run is seen.
+    let counted = Arc::new(Counted {
+        slow: Duration::from_millis(300),
+        ..Counted::default()
+    });
+    core.resources.register(counted.clone());
+    let pressed = || counted.pressed.load(std::sync::atomic::Ordering::SeqCst);
+    let hide = || {
+        flashrail_core::summon::show(core);
+        flashrail_core::summon::put_away(core);
+        settle(core);
+    };
+    hide();
+    assert_eq!(pressed(), 0, "a hide with memory easy trimmed at Pressure");
+    platform.set_memory(Some(MemoryStatus::TIGHT));
+    hide();
+    assert_eq!(pressed(), 1, "a hide with memory tight did not trim at Pressure once");
+    platform.set_memory(None);
+    hide();
+    assert_eq!(pressed(), 1, "a hide with memory unread trimmed");
+    core.shutdown();
+}
+
+/// Twenty summons and hides, each hide's work run to its end (its views' release included), end
+/// where the second began: live bytes read after the second, eighth, fourteenth and twentieth
+/// rise by no more than 512 bytes in all, and the kernel handles are the same. An owner acting
+/// at `Hidden` makes each hide schedule a rest, and each summon ends it.
 #[test]
 fn twenty_summons_and_hides_come_back_to_where_they_began() {
     let _one = one_at_a_time();
     let dir = tempfile::tempdir().expect("a temp folder");
-    let core = core_in(dir.path());
+    let (core, shell, platform) = core_with(dir.path());
+    // The fakes keep every call they are asked, about 200 bytes each: a record of the case's,
+    // not the core's.
+    shell.keep_no_calls();
+    platform.keep_no_calls();
+    core.resources.register(Arc::new(Counted::default()));
     // The views' release, a deadline each hide arms, runs here 200 ms after the hide.
     core.launcher.set_release_after(Duration::from_millis(200));
     let cycle = || {
         flashrail_core::summon::show(core);
-        assert!(!core.rest.waiting(), "a summon left a rest's trim waiting");
+        assert!(!core.rest.waiting(), "a summon left the last hide's rest waiting");
         flashrail_core::summon::put_away(core);
-        // No owner of this core lets anything go below Pressure, so a hide schedules nothing.
-        assert!(!core.rest.waiting(), "a hide scheduled a rest no owner acts on");
+        assert!(core.rest.waiting(), "a hide scheduled no rest for an owner acting at Hidden");
         settle(core);
     };
-    // Each hide's release timer is held as a task until it runs or the next summon disarms it:
-    // each reading waits it out, and the blocking pool's ten-second keep-alive, so the threads
-    // (and their handles) a hide's writes used are gone and what is compared is what stays.
-    let after_the_hides = || {
+    // Each reading waits out the blocking pool's ten-second keep-alive, so the threads (and
+    // their handles) a hide's work used are gone and what is compared is what stays.
+    let reading = || {
         std::thread::sleep(Duration::from_secs(11));
-        assert!(core.launcher.behind_the_hide_done(), "the last hide's release is still waiting");
         (live(), resources::process().kernel_handles)
     };
     cycle();
     cycle();
-    let (bytes, handles) = after_the_hides();
-    for _ in 2..20 {
+    let (first, handles) = reading();
+    let mut series = vec![first];
+    let mut handles_after = handles;
+    for round in 3..=20 {
         cycle();
+        if round % 6 == 2 {
+            let (bytes, now) = reading();
+            series.push(bytes);
+            handles_after = now;
+        }
     }
-    let (after, handles_after) = after_the_hides();
-    let drift = after.abs_diff(bytes);
+    let highest = series.iter().copied().max().unwrap_or(first);
     assert!(
-        drift * 100 <= bytes,
-        "live bytes {bytes} after the second cycle, {after} after the twentieth"
+        highest <= first + 512,
+        "live bytes after the second, eighth, fourteenth and twentieth summons: {series:?}"
     );
     assert_eq!(handles_after, handles, "kernel handles after the second and the twentieth cycle");
-
-    flashrail_core::summon::show(core);
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while core.rest.waiting() && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    assert!(!core.rest.waiting(), "the summon did not end the rest");
     core.shutdown();
 }

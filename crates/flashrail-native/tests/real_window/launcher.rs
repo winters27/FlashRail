@@ -1928,8 +1928,9 @@ async fn a_thousand_dismissals(test: &Case, cx: &mut AsyncApp) {
 }
 
 /// Rust's live bytes (this executable counts them) and the process's handles once what the
-/// last hide started is done, the blocking pool's threads have timed out, and two readings
-/// half a second apart agree.
+/// last hide started is done (its views' release included), the blocking pool's threads have
+/// timed out, and the handles have held for five seconds: Windows' own thread pool and the
+/// GPU driver start and end worker threads, each with its handles, on clocks of their own.
 async fn at_rest(test: &Case, cx: &mut AsyncApp) -> (usize, flashrail_core::resources::Process) {
     until(cx, "what the hide started is done", |_| {
         test.core.launcher.behind_the_hide_done()
@@ -1939,14 +1940,18 @@ async fn at_rest(test: &Case, cx: &mut AsyncApp) -> (usize, flashrail_core::reso
     let handles = |p: &flashrail_core::resources::Process| {
         (p.kernel_handles, p.gdi_objects, p.user_objects)
     };
+    let started = Instant::now();
     let mut last = flashrail_core::resources::process();
-    for _ in 0..10 {
+    let mut held = 0;
+    while held < 10 && started.elapsed() < Duration::from_secs(60) {
         pause(cx, 500).await;
         let now = flashrail_core::resources::process();
         if handles(&now) == handles(&last) {
-            break;
+            held += 1;
+        } else {
+            held = 0;
+            last = now;
         }
-        last = now;
     }
     let live = flashrail_core::resources::live()
         .expect("the real-window suite counts its allocations")
@@ -1954,16 +1959,35 @@ async fn at_rest(test: &Case, cx: &mut AsyncApp) -> (usize, flashrail_core::reso
     (live, last)
 }
 
-/// Twenty summons and hides of the real launcher, typed into each time, end where the second
-/// left it: Rust's live bytes within 1 % and the kernel, GDI and USER handles the same, read at
-/// rest after the second and the twentieth.
+/// Summons and hides of the real launcher, typed into each time and each hide's work run to its
+/// end (its views' release included), come back to where they began: Rust's live bytes, read at
+/// rest after the eighteenth, twenty-fourth, thirtieth and thirty-sixth, rise by no more than 512
+/// in all, the GDI and USER handles are the same after the thirty-sixth as the eighteenth, and
+/// no type of kernel handle is held more.
+///
+/// The first eighteen warm what fills over them and then holds: the summon timings keep the last
+/// twenty summons (48 bytes each, their buffer reaching its full 32 at the seventeenth), and the
+/// threads the start left (the TLS stack's crypt32 worker, the GPU driver's own) end or settle.
 async fn twenty_summons_and_hides(test: &Case, cx: &mut AsyncApp) {
     test.core
         .launcher
         .set_release_after(Duration::from_millis(200));
     until(cx, "the window is made", |_| launcher(test) != 0).await;
-    let mut readings = Vec::new();
-    for round in 1..=20 {
+    // The fake platform keeps every call it is asked: a record of the case's, not the app's.
+    test.platform.keep_no_calls();
+    let live = || {
+        flashrail_core::resources::live()
+            .expect("the real-window suite counts its allocations")
+            .bytes
+    };
+    let mut series = Vec::new();
+    let mut first = None;
+    let mut last = None;
+    // The handles by type at the first reading, for the message, and the bytes they hold, which
+    // the later readings leave out.
+    let mut types = std::collections::BTreeMap::new();
+    let mut kept = 0usize;
+    for round in 1..=36 {
         let painted = test.brain.painted.load(Ordering::SeqCst);
         toggle(test, cx).await;
         summoned(test, cx, painted).await;
@@ -1971,33 +1995,58 @@ async fn twenty_summons_and_hides(test: &Case, cx: &mut AsyncApp) {
         until(cx, "the text reaches the field", |cx| field(cx).0.contains("fi")).await;
         toggle(test, cx).await;
         put_away(test, cx, &format!("round {round}: a second press hides it")).await;
-        if round == 2 || round == 20 {
-            readings.push(at_rest(test, cx).await);
+        until(cx, "the hide's work is done", |_| {
+            test.core.launcher.behind_the_hide_done()
+        })
+        .await;
+        if round >= 18 && round % 6 == 0 {
+            let (bytes, handles) = at_rest(test, cx).await;
+            series.push(bytes - kept);
+            if round == 18 {
+                first = Some(handles);
+                let before = live();
+                types = crate::handles::by_type();
+                kept = live().saturating_sub(before);
+            } else {
+                last = Some(handles);
+            }
         }
     }
-    let ((bytes, at_two), (after, at_twenty)) = (readings[0], readings[1]);
+    let (at_first, at_last) = (first.expect("read at 18"), last.expect("read at 36"));
+    let counts =
+        |p: flashrail_core::resources::Process| (p.kernel_handles, p.gdi_objects, p.user_objects);
     println!(
-        "twenty summons: live {bytes} then {after} bytes; handles {:?} then {:?}",
-        (at_two.kernel_handles, at_two.gdi_objects, at_two.user_objects),
-        (at_twenty.kernel_handles, at_twenty.gdi_objects, at_twenty.user_objects)
+        "summons 18 to 36: live {series:?} bytes; handles {:?} then {:?}",
+        counts(at_first),
+        counts(at_last)
     );
+    let highest = series.iter().copied().max().unwrap_or(series[0]);
     assert!(
-        after.abs_diff(bytes) * 100 <= bytes,
-        "live bytes {bytes} after the second summon, {after} after the twentieth"
+        highest <= series[0] + 512,
+        "live bytes after the 18th, 24th, 30th and 36th summons: {series:?}"
     );
     assert_eq!(
-        (at_twenty.gdi_objects, at_twenty.user_objects),
-        (at_two.gdi_objects, at_two.user_objects),
-        "GDI and USER handles after the second and the twentieth summon"
+        (at_last.gdi_objects, at_last.user_objects),
+        (at_first.gdi_objects, at_first.user_objects),
+        "GDI and USER handles after the 18th and the 36th summon"
     );
-    // Kernel handles: the first run read 626 then 629, not yet attributed (a thread pool's or
-    // the driver's, kept a while, or growth). One a summon over the 18 between would be 18;
-    // anything past 5 fails.
+    // Kernel handles: no type holds more after the 36th than after the 18th. Some fall: the
+    // RPC runtime closes the ALPC ports of bindings the start opened, and Windows' thread pool
+    // retires workers, each on an idle clock of its own minutes long; none is the launcher's.
+    // Unnamed threads (the pool's and the GPU driver's) come and go on those clocks too, so
+    // their handles are left out; every thread of Flashrail's and its runtimes has a name.
+    let after = crate::handles::by_type();
+    let grew: Vec<_> = after
+        .iter()
+        .filter(|(kind, _)| kind.as_str() != "Thread, unnamed")
+        .filter(|(kind, held)| **held > types.get(*kind).copied().unwrap_or(0))
+        .collect();
     assert!(
-        at_twenty.kernel_handles <= at_two.kernel_handles + 5,
-        "kernel handles {} after the second summon, {} after the twentieth",
-        at_two.kernel_handles,
-        at_twenty.kernel_handles
+        grew.is_empty(),
+        "kernel handles {} after the 18th summon, {} after the 36th; grew by type: {grew:?} \
+         (after the 18th {types:?}, after the 36th {after:?})",
+        at_first.kernel_handles,
+        at_last.kernel_handles
     );
 }
 
@@ -2011,15 +2060,15 @@ fn compact_size(test: &Case, favorites: bool) -> flashrail_core::presenter::Laun
 }
 
 /// The window's client height and its top edge, read every few milliseconds until it has held
-/// `end` for 100 ms: each reading as (top, height).
-async fn fold_readings(test: &Case, cx: &mut AsyncApp, end: i32) -> Vec<(i32, i32)> {
+/// `end` for 100 ms: each reading as (top, height, milliseconds since the first).
+async fn fold_readings(test: &Case, cx: &mut AsyncApp, end: i32) -> Vec<(i32, i32, u128)> {
     let started = Instant::now();
     let mut seen = Vec::new();
     let mut held_since: Option<Instant> = None;
     loop {
         let (_, top, _, _) = crate::shot::window_rect(launcher(test));
         let height = client_size(launcher(test)).1;
-        seen.push((top, height));
+        seen.push((top, height, started.elapsed().as_millis()));
         if height == end {
             let since = *held_since.get_or_insert_with(Instant::now);
             if since.elapsed() > Duration::from_millis(100) {
@@ -2051,7 +2100,11 @@ async fn a_compact_launcher_opens_downward(test: &Case, cx: &mut AsyncApp) {
     let dpi = place::window_dpi(launcher(test));
     let open = place::physical(open_size, dpi).1;
     let bar = fold::bar_at(dpi, open);
-    assert_eq!(client_size(launcher(test)).1, bar, "it came up as more than its bar");
+    assert_eq!(
+        client_size(launcher(test)).1,
+        bar,
+        "it came up as more than its bar"
+    );
     let (_, top, _, _) = crate::shot::window_rect(launcher(test));
     for (typed, end) in [(true, open), (false, bar)] {
         if typed {
@@ -2063,24 +2116,32 @@ async fn a_compact_launcher_opens_downward(test: &Case, cx: &mut AsyncApp) {
         let seen = fold_readings(test, cx, end).await;
         println!("compact fold to {end}: {seen:?}");
         assert!(
-            seen.iter().all(|(at, _)| *at == top),
+            seen.iter().all(|(at, _, _)| *at == top),
             "the top edge moved from {top}: {seen:?}"
         );
-        let heights: Vec<i32> = seen.iter().map(|(_, height)| *height).collect();
+        let heights: Vec<i32> = seen.iter().map(|(_, height, _)| *height).collect();
         assert!(
             heights
                 .windows(2)
                 .all(|two| (two[1] - two[0]) * (end - heights[0]).signum() >= 0),
             "the window turned back on its way to {end}: {heights:?}"
         );
-        let between = heights
-            .iter()
-            .filter(|height| **height != bar && **height != open)
-            .collect::<std::collections::BTreeSet<_>>()
-            .len();
+        // Eased, not jumped: a height between the two ends is drawn, and the window takes at
+        // least a frame from leaving where it was to reaching its end (the state curve holds its
+        // end from about 65 ms; a jump does it inside one reading).
+        let from = heights[0];
+        let left = seen.iter().find(|(_, height, _)| *height != from);
+        let reached = seen.iter().find(|(_, height, _)| *height == end);
+        let took = match (left, reached) {
+            (Some(left), Some(reached)) => reached.2.saturating_sub(left.2),
+            _ => 0,
+        };
         assert!(
-            between >= 2,
-            "the window jumped to {end}, {between} heights between: {heights:?}"
+            heights
+                .iter()
+                .any(|height| *height != bar && *height != open)
+                && took >= 16,
+            "the window jumped to {end} in {took} ms: {seen:?}"
         );
     }
     test.shell.resize_launcher(open_size);

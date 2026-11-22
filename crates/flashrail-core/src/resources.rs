@@ -539,25 +539,18 @@ pub fn memory_tight(load_percent: u32, commit_left: u64, commit_limit: u64) -> b
 }
 
 /// The launcher was put away: when memory is tight, a Pressure trim runs behind the hide, on
-/// the blocking pool. One `GlobalMemoryStatusEx` a hide; nothing at rest.
+/// the blocking pool, held as the hide's work so the hide is done only once it has run. One
+/// memory reading (the platform's, `GlobalMemoryStatusEx`) a hide; nothing at rest.
 pub fn after_a_hide(core: &'static crate::core::Core) {
-    use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
-    let mut status = MEMORYSTATUSEX {
-        dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
-        ..Default::default()
+    let Some(status) = core.platform.memory_status() else {
+        return;
     };
-    // SAFETY: an owned, sized out-parameter.
-    let read = unsafe { GlobalMemoryStatusEx(&mut status) }.is_ok();
-    if read
-        && memory_tight(
-            status.dwMemoryLoad,
-            status.ullAvailPageFile,
-            status.ullTotalPageFile,
-        )
-    {
-        core.threads
+    if memory_tight(status.load_percent, status.commit_left, status.commit_limit) {
+        let task = core
+            .threads
             .handle()
             .spawn_blocking(move || trim(core, Trim::Pressure));
+        core.launcher.trimming(task.abort_handle());
     }
 }
 
