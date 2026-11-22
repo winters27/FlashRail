@@ -3848,19 +3848,18 @@ mod tests {
     /// `target`.
     #[cfg(windows)]
     fn junction(link: &Path, target: &Path) {
-        let made = std::process::Command::new("cmd")
-            .arg("/C")
-            .arg("mklink")
-            .arg("/J")
-            .arg(link)
-            .arg(target)
-            .output()
+        let mut spec = crate::helper::Spec::new("cmd");
+        spec.args([
+            std::ffi::OsStr::new("/C"),
+            std::ffi::OsStr::new("mklink"),
+            std::ffi::OsStr::new("/J"),
+            link.as_os_str(),
+            target.as_os_str(),
+        ]);
+        let made = crate::helper::spawn_person(&spec)
+            .and_then(|mut child| child.wait())
             .expect("cmd runs");
-        assert!(
-            made.status.success(),
-            "mklink /J failed: {}",
-            String::from_utf8_lossy(&made.stdout)
-        );
+        assert!(made.success(), "mklink /J {} failed", link.display());
     }
 
     /// An excluded folder written through a junction leaves out the folder the junction points
