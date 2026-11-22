@@ -4,6 +4,8 @@ use flashrail_core::commands::system::{Purpose, Region};
 use flashrail_core::platform::FakeScreen;
 use flashrail_core::presenter::{Call, Window};
 
+use std::time::Duration;
+
 use crate::support::{core_in, Built};
 
 /// A core whose presenter draws the overlay, over a 4 by 2 screen starting left of the primary.
@@ -1334,4 +1336,69 @@ fn app_icon_png() {
     let png = run(&format!("{windir}\\System32\\notepad.exe")).expect("notepad has an icon");
     assert_eq!(&png[..4], &[0x89, b'P', b'N', b'G']);
     assert_eq!(run("C:\\no\\such\\program.exe"), None);
+}
+
+/// Row icons on a share that has stopped answering never reach the blocking pool: sixty-four
+/// asked for, two reads begin (one volume's places), a file search's lane and a blocking job
+/// still answer at once, a dropped ask's read is never started, and every ask that stayed
+/// answers once the reads end.
+#[test]
+fn app_icon_png_leaves_the_blocking_pool_to_search() {
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let core = built.core;
+    let gate = flashrail_core::platform::ReadGate::shares();
+    built.platform.hold_reads(gate.clone());
+    let runtime = core.threads.handle();
+    let asks: Vec<_> = (0..64)
+        .map(|n| {
+            let path = format!(r"\\nas\photos\{n}.png");
+            runtime.spawn(flashrail_core::commands::system::app_icon_png(core, path))
+        })
+        .collect();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while gate.begun().len() < flashrail_core::reads::PER_VOLUME && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(gate.begun().len(), flashrail_core::reads::PER_VOLUME, "icon reads of one share");
+    // The rows scrolled past: their asks are given up, and nothing more is read for them. The
+    // two asks whose reads began stay.
+    let begun = gate.begun();
+    let asks: Vec<_> = asks
+        .into_iter()
+        .enumerate()
+        .filter_map(|(n, ask)| {
+            if begun.contains(&format!(r"\\nas\photos\{n}.png")) {
+                Some(ask)
+            } else {
+                ask.abort();
+                None
+            }
+        })
+        .collect();
+    assert_eq!(asks.len(), flashrail_core::reads::PER_VOLUME);
+    let asked = std::time::Instant::now();
+    let searched = runtime.block_on(async {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            let lane = core.threads.lanes.files.run(|| "the file search's answer").await;
+            let blocking = runtime.spawn_blocking(|| "a blocking job").await;
+            (lane.ok(), blocking.ok())
+        })
+        .await
+    });
+    let took = asked.elapsed();
+    assert_eq!(
+        searched,
+        Ok((Some("the file search's answer"), Some("a blocking job"))),
+        "blocking work waited behind the icon asks ({took:?})"
+    );
+    assert!(took < Duration::from_millis(500), "blocking work took {took:?}");
+    assert_eq!(core.icon_reads.in_flight(), flashrail_core::reads::PER_VOLUME);
+    gate.release();
+    for ask in asks {
+        assert_eq!(runtime.block_on(ask).expect("joined"), Ok(None), "a share that is not there");
+    }
+    std::thread::sleep(Duration::from_millis(150));
+    assert_eq!(gate.begun().len(), flashrail_core::reads::PER_VOLUME, "a dropped ask was read");
 }

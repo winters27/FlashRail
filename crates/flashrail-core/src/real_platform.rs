@@ -444,6 +444,18 @@ impl Platform for RealPlatform {
             commit_limit: status.ullTotalPageFile,
         })
     }
+
+    fn read_folder(&self, folder: &str) -> Vec<String> {
+        crate::complete::inside(folder)
+    }
+
+    fn look_into(&self, path: &str) -> Option<crate::previews::Look> {
+        crate::previews::look_at(std::path::Path::new(path))
+    }
+
+    fn extract_icon(&self, icons: &crate::icons::Icons, path: &str) -> Option<String> {
+        icons.data_uri(path)
+    }
 }
 
 #[cfg(test)]

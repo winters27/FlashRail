@@ -508,8 +508,8 @@ impl Deadline {
 /// later one, and once it lands the later summon's late answer reads the window again
 /// ([`OpenTabs::landed`]). A hide forgets everything, so nothing is held at rest.
 pub struct OpenTabs {
-    reads: crate::reads::Reads<(u64, Arc<Vec<Tab>>)>,
-    switches: crate::reads::Reads<Result<(), String>>,
+    reads: crate::reads::Reads<crate::reads::Job<(u64, Arc<Vec<Tab>>)>, (u64, Arc<Vec<Tab>>)>,
+    switches: crate::reads::Reads<crate::reads::Job<Result<(), String>>, Result<(), String>>,
     held: Arc<std::sync::Mutex<Held>>,
     reader: Reader,
     switcher: Switcher,
@@ -562,8 +562,8 @@ impl OpenTabs {
         switcher: Switcher,
     ) -> Self {
         Self {
-            reads: crate::reads::Reads::new(quitting.clone()),
-            switches: crate::reads::Reads::new(quitting),
+            reads: crate::reads::Reads::jobs(quitting.clone()),
+            switches: crate::reads::Reads::jobs(quitting),
             held: Arc::default(),
             reader,
             switcher,
@@ -593,9 +593,11 @@ impl OpenTabs {
         // The same moment the wait below ends at: a switch still running then selects nothing
         // and brings nothing forward, so the answer "not answering" stays true.
         let until = Deadline::after(SWITCH_WAIT);
-        let switching = self.switches.of(&key, move || switcher(&one, &until));
+        let switching = self
+            .switches
+            .of(&key, Box::new(move || switcher(&one, &until)));
         match tokio::time::timeout(SWITCH_WAIT, switching).await {
-            Ok(Some(done)) => done,
+            Ok(Some(done)) => (*done).clone(),
             Ok(None) => Err("Flashrail is stopping".to_string()),
             Err(_) => Err("that browser is not answering".to_string()),
         }
@@ -659,9 +661,9 @@ impl OpenTabs {
                     Ok(tabs) => return tabs,
                     Err(summon) => summon,
                 };
-                if let Some((of, tabs)) = self.reads.running(&read_key(open.window)).await {
-                    if of == summon {
-                        return tabs;
+                if let Some(answer) = self.reads.running(&read_key(open.window)).await {
+                    if answer.0 == summon {
+                        return Arc::clone(&answer.1);
                     }
                 }
                 match self.holding(open.window) {
@@ -726,7 +728,7 @@ impl OpenTabs {
         let key = read_key(open.window);
         async move {
             self.reads
-                .of(&key, move || {
+                .of(&key, Box::new(move || {
                     let read = reader(&one);
                     // A Gecko window's addresses from its session file; a window none holds
                     // (Chromium's are unshared) keeps its address field, vouched.
@@ -745,8 +747,9 @@ impl OpenTabs {
                         held.tabs.insert(one.window, Arc::clone(&tabs));
                     }
                     (summon, tabs)
-                })
+                }))
                 .await
+                .map(|answer| (answer.0, Arc::clone(&answer.1)))
         }
     }
 }

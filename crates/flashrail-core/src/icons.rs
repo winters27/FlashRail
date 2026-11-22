@@ -143,17 +143,22 @@ impl Icons {
     /// What is remembered for `path` while the file behind it is still the one it was made from.
     fn kept(&self, path: &str, stamped: u64) -> Option<Option<String>> {
         let mut cache = self.held();
+        let fresh = cache
+            .entries
+            .get(path)
+            // A remembered icon is only good while the file behind it has not been written
+            // since. Zero means the file could not be stat-ed, in which case nothing can be
+            // concluded and the entry is refreshed.
+            .is_some_and(|entry| entry.stamped != 0 && entry.stamped == stamped);
+        if !fresh {
+            return None;
+        }
+        // Counted once for each answer, as the file's stamps are read back.
         cache.clock += 1;
         let now = cache.clock;
         let entry = cache.entries.get_mut(path)?;
-        // A remembered icon is only good while the file behind it has not been written since.
-        // Zero means the file could not be stat-ed, in which case nothing can be concluded and
-        // the entry is refreshed.
-        if entry.stamped != 0 && entry.stamped == stamped {
-            entry.used = now;
-            return Some(entry.icon.as_deref().map(str::to_string));
-        }
-        None
+        entry.used = now;
+        Some(entry.icon.as_deref().map(str::to_string))
     }
 
     /// Remembers `icon` for `path` as an extraction would, for the cases that cannot extract.

@@ -782,7 +782,7 @@ function enclosingParens(text) {
  * GPUI's executor panics there. Every call in the app's code of a
  * `flashrail_core` async function, named by its path, imported by name, imported
  * under another name, or reached through an imported module, sits inside the
- * argument of a `.run(` or `.wait(` call.
+ * argument of a `.run(`, `.run_cancelling(` or `.wait(` call.
  */
 export function brainFutureRules(files, asyncNames) {
   const found = [];
@@ -817,7 +817,7 @@ export function brainFutureRules(files, asyncNames) {
       const paren = hit.index + hit[0].length - 1;
       let inside = false;
       for (let up = parents.get(paren); up !== undefined && up >= 0; up = parents.get(up)) {
-        if (/(?:\.|::)\s*(?:run|wait)\s*$/.test(lexed.slice(Math.max(0, up - 16), up))) {
+        if (/(?:\.|::)\s*(?:run|run_cancelling|wait)\s*$/.test(lexed.slice(Math.max(0, up - 24), up))) {
           inside = true;
           break;
         }
@@ -1006,6 +1006,7 @@ export function selfTests() {
   const asyncs = new Set(["set_preferences", "search"]);
   const app = (text) => rs("crates/flashrail-native/src/ui.rs", text);
   expect("a brain future inside Core::run", brainFutureRules(app("fn f(core: &'static Core) { core.run(async move { flashrail_core::commands::settings::set_preferences(core, p).await }); }\n"), asyncs), false);
+  expect("a brain future inside Core::run_cancelling", brainFutureRules(app("fn f(core: &'static Core) { let w = core.run_cancelling(flashrail_core::commands::settings::set_preferences(core, p)); }\n"), asyncs), false);
   expect("a brain future inside Core::wait", brainFutureRules(app("fn f() { let a = core.wait(flashrail_core::commands::search::search(core, q)); }\n"), asyncs), false);
   expect("a brain future by its path, awaited on the executor", brainFutureRules(app("async fn f() { flashrail_core::commands::settings::set_preferences(core, p).await; }\n"), asyncs), true);
   expect("a brain future imported by name", brainFutureRules(app("use flashrail_core::commands::settings::set_preferences;\nasync fn f() { set_preferences(core, p).await; }\n"), asyncs), true);

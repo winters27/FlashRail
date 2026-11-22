@@ -135,18 +135,101 @@ fn file_preview() {
     let asked_at = core.previews.generation();
     let look = runtime
         .block_on(search::file_preview(core, path.clone(), asked_at))
-        .expect("the look ran")
-        .expect("a text file has a look");
+        .expect("the look ran");
+    let look = look.as_ref().as_ref().expect("a text file has a look");
     assert_eq!((look.kind, look.body.as_str()), ("text", "milk\neggs\n"));
 
     std::fs::write(&file, "bread\n").expect("the file changes");
     let kept = runtime.block_on(search::file_preview(core, path.clone(), asked_at)).expect("ran");
-    assert_eq!(kept.map(|look| look.body).as_deref(), Some("milk\neggs\n"), "kept until forgotten");
+    assert_eq!(
+        kept.as_ref().as_ref().map(|look| look.body.as_str()),
+        Some("milk\neggs\n"),
+        "kept until forgotten"
+    );
     search::forget_file_previews(core);
     let fresh = runtime
         .block_on(search::file_preview(core, path, core.previews.generation()))
         .expect("ran");
-    assert_eq!(fresh.map(|look| look.body).as_deref(), Some("bread\n"));
+    assert_eq!(fresh.as_ref().as_ref().map(|look| look.body.as_str()), Some("bread\n"));
+}
+
+/// A file read that waits (a share gone quiet) is asked through the core's table at the entry
+/// point: six stuck files on six volumes start six reads and leave the runtime's four workers
+/// free, a return to one of them starts none, and every ask answers once the reads end. A
+/// preview that goes back to reading inline blocks the workers and the case ends red.
+#[test]
+fn file_preview_leaves_the_workers_free_while_a_read_waits() {
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let core = built.core;
+    let gate = flashrail_core::platform::ReadGate::shares();
+    built.platform.hold_reads(gate.clone());
+    let runtime = core.threads.handle();
+    let paths: Vec<String> = (0..6).map(|n| format!(r"\\nas{n}\share\notes.txt")).collect();
+    let asks: Vec<_> = paths
+        .iter()
+        .map(|path| {
+            let path = path.clone();
+            runtime.spawn(search::file_preview(core, path, 0))
+        })
+        .collect();
+    wait_for("every read begins", || gate.begun().len() == 6);
+    assert_free(core);
+    // A return to a file whose read is stuck waits on it: nothing more is read.
+    let again = runtime.spawn(search::file_preview(core, paths[0].clone(), 0));
+    std::thread::sleep(Duration::from_millis(150));
+    assert_eq!(gate.begun().len(), 6, "a return to a file read it again");
+    gate.release();
+    for ask in asks.into_iter().chain([again]) {
+        let answered = runtime.block_on(ask).expect("joined").expect("answered");
+        // A share that is not there has nothing to show.
+        assert!(answered.is_none());
+    }
+}
+
+/// A look asked for before a forget (the launcher hid while the read waited) reaches the asker
+/// but is not kept, however late the read ends.
+#[test]
+fn a_look_asked_for_before_a_forget_is_not_kept() {
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let core = built.core;
+    let file = temp.path().join("late.txt");
+    std::fs::write(&file, "a line\n").expect("a file");
+    let path = file.to_string_lossy().into_owned();
+    let gate = flashrail_core::platform::ReadGate::new();
+    built.platform.hold_reads(gate.clone());
+    let runtime = core.threads.handle();
+    let asked_at = core.previews.generation();
+    let ask = runtime.spawn(search::file_preview(core, path.clone(), asked_at));
+    wait_for("the read begins", || gate.begun().len() == 1);
+    search::forget_file_previews(core);
+    gate.release();
+    let look = runtime.block_on(ask).expect("joined").expect("answered");
+    assert_eq!(look.as_ref().as_ref().map(|look| look.body.as_str()), Some("a line\n"));
+    assert_eq!(core.previews.kept(&path), None, "the look was kept while hidden");
+}
+
+fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !done() {
+        assert!(std::time::Instant::now() < deadline, "never: {what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// A task started now is answered at once: no read holds a runtime worker.
+fn assert_free(core: &'static flashrail_core::core::Core) {
+    // Waited for on this thread, not on the runtime, whose own timers a blocked worker stops.
+    let (done, answered) = std::sync::mpsc::channel();
+    core.threads.handle().spawn(async move {
+        let _ = done.send(7);
+    });
+    assert_eq!(
+        answered.recv_timeout(Duration::from_secs(2)),
+        Ok(7),
+        "a task waited two seconds for a worker: a read holds one"
+    );
 }
 
 /// What the page measured lands in the core's timings; an unknown name is refused.
@@ -246,6 +329,108 @@ fn complete_path() {
         search::complete_path(typed),
         Some(format!("{}\\Projects\\", temp.path().display()))
     );
+}
+
+/// Tab's folder read that waits (a share gone quiet) is asked through the core's table at the
+/// entry point: Tabs into six stuck shares start six reads and leave the runtime's four workers
+/// free, two Tabs into one share's folder start one read, and every ask answers once the reads
+/// end. A completion that goes back to reading inline blocks the workers and the case ends red.
+#[test]
+fn complete_path_off_the_workers() {
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let core = built.core;
+    let gate = flashrail_core::platform::ReadGate::shares();
+    built.platform.hold_reads(gate.clone());
+    let runtime = core.threads.handle();
+    let asks: Vec<_> = (0..6)
+        .map(|n| {
+            let typed = format!(r"\\nas{n}\share\Do");
+            runtime.spawn(search::complete_path_off_the_workers(core, typed))
+        })
+        .collect();
+    wait_for("every read begins", || gate.begun().len() == 6);
+    assert_free(core);
+    // A second Tab into a folder whose read is stuck waits on it: nothing more is read.
+    let again = runtime.spawn(search::complete_path_off_the_workers(core, r"\\nas0\share\Doc".into()));
+    std::thread::sleep(Duration::from_millis(150));
+    assert_eq!(gate.begun().len(), 6, "a second Tab into the folder read it again");
+    gate.release();
+    for ask in asks.into_iter().chain([again]) {
+        assert_eq!(runtime.block_on(ask).expect("joined"), None, "a share that is not there");
+    }
+}
+
+/// Two folders whose names differ only in case are two reads: one stuck does not hold the
+/// other's completion.
+#[test]
+fn folders_that_differ_only_in_case_are_read_apart() {
+    // WSL's folders, and an NTFS folder made case sensitive, can hold `Src` beside `src`.
+    let temp = crate::support::data_dir();
+    std::fs::create_dir_all(temp.path().join("Src").join("Alpha")).expect("a folder");
+    let built = core_in(temp.path());
+    let core = built.core;
+    let root = temp.path().display().to_string();
+    let gate = flashrail_core::platform::ReadGate::only(&format!(r"{root}\src\"));
+    built.platform.hold_reads(gate.clone());
+    let runtime = core.threads.handle();
+    let stuck = runtime.spawn(search::complete_path_off_the_workers(core, format!(r"{root}\src\Al")));
+    wait_for("the stuck read begins", || gate.begun().len() == 1);
+    let (done, answered) = std::sync::mpsc::channel();
+    runtime.spawn(async move {
+        let _ = done.send(
+            search::complete_path_off_the_workers(core, format!(r"{root}\Src\Al")).await,
+        );
+    });
+    let completed = answered
+        .recv_timeout(Duration::from_secs(5))
+        .expect("a folder spelled in another case waited on this one's read");
+    assert!(completed.as_deref().is_some_and(|text| text.ends_with(r"Alpha\")), "{completed:?}");
+    gate.release();
+    let _ = runtime.block_on(stuck);
+}
+
+/// A folder read that answers after a long wait (a share waking its disks) completes the path:
+/// nothing gives up on it.
+#[test]
+fn a_slow_completion_is_applied() {
+    let temp = crate::support::data_dir();
+    std::fs::create_dir_all(temp.path().join("Documents")).expect("a folder");
+    let built = core_in(temp.path());
+    let core = built.core;
+    let gate = flashrail_core::platform::ReadGate::new();
+    built.platform.hold_reads(gate.clone());
+    let runtime = core.threads.handle();
+    let typed = format!(r"{}\Do", temp.path().display());
+    let ask = runtime.spawn(search::complete_path_off_the_workers(core, typed));
+    wait_for("the read begins", || gate.begun().len() == 1);
+    std::thread::sleep(Duration::from_millis(300));
+    gate.release();
+    assert_eq!(
+        runtime.block_on(ask).expect("joined"),
+        Some(format!(r"{}\Documents\", temp.path().display()))
+    );
+}
+
+/// A quit while a read of a share is stuck returns at once and leaves no worker, whichever
+/// entry point asked.
+#[test]
+fn a_quit_does_not_wait_on_a_stuck_read() {
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let core = built.core;
+    let gate = flashrail_core::platform::ReadGate::shares();
+    built.platform.hold_reads(gate.clone());
+    let runtime = core.threads.handle();
+    let tab = runtime.spawn(search::complete_path_off_the_workers(core, r"\\nas\share\Do".into()));
+    let look = runtime.spawn(search::file_preview(core, r"\\nas\share\notes.txt".into(), 0));
+    wait_for("both reads begin", || gate.begun().len() == 2);
+    let began = std::time::Instant::now();
+    let report = core.shutdown();
+    assert!(began.elapsed() < Duration::from_secs(5), "the quit waited {:?}", began.elapsed());
+    assert_eq!(report.workers_left, 0, "a worker was left behind");
+    gate.release();
+    drop((tab, look));
 }
 
 /// File search switched off has nothing missing and nothing to start; the first scan is building.

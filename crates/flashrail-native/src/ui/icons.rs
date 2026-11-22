@@ -67,6 +67,11 @@ impl Icons {
         self.failed.clear();
     }
 
+    /// Every ask still waiting is given up: its rows are asked for again as they are next drawn.
+    pub fn cancel_asks(&mut self) {
+        self.asking = HashSet::new();
+    }
+
     /// Marks `path` as asked for.
     pub fn asking(&mut self, path: &str) {
         self.asking.insert(path.to_string());

@@ -477,7 +477,8 @@ impl Brain for CoreBrain {
 
     fn icon(&self, path: String) -> Answer<Result<Option<Vec<u8>>, String>> {
         let core = self.0;
-        let work = core.run(flashrail_core::commands::system::app_icon_png(core, path));
+        // Dropping the answer ends its wait, and a read still queued for it is never started.
+        let work = core.run_cancelling(flashrail_core::commands::system::app_icon_png(core, path));
         Box::pin(async move {
             work.await
                 .ok()
@@ -599,9 +600,10 @@ impl Brain for CoreBrain {
     fn complete_path(&self, typed: String) -> Answer<Option<String>> {
         let core = self.0;
         // It reads the folder named: off the UI thread, off the runtime's workers, one read per
-        // folder, on a thread a quit does not wait for.
-        let work =
-            core.run(flashrail_core::commands::search::complete_path_off_the_workers(core, typed));
+        // folder, on a thread a quit does not wait for. Dropping the answer ends its wait.
+        let work = core.run_cancelling(
+            flashrail_core::commands::search::complete_path_off_the_workers(core, typed),
+        );
         Box::pin(async move { work.await.ok().flatten().flatten() })
     }
 
@@ -662,11 +664,13 @@ impl Brain for CoreBrain {
         // Read here, on the thread that also forgets, so a hide between this ask and its read
         // keeps nothing.
         let asked_at = core.previews.generation();
-        let work = core.run(async move {
+        // Dropping the answer ends its wait, and a read still queued for it is never started.
+        let work = core.run_cancelling(async move {
             flashrail_core::commands::search::file_preview(core, path, asked_at)
                 .await
                 .map(|look| {
                     look.as_ref()
+                        .as_ref()
                         .and_then(flashrail_core::launcher::preview::seen)
                 })
         });
@@ -764,6 +768,15 @@ pub enum BrainCall {
     Forwarded(bool, Vec<String>),
 }
 
+/// The asks a [`FakeBrain`] holds until they are let go, as a share that does not answer holds
+/// the read behind them.
+#[derive(Default)]
+struct Holding {
+    previews: bool,
+    icons: bool,
+    waits: Vec<async_channel::Sender<()>>,
+}
+
 /// A [`Brain`] that records every call and answers from what it was told.
 pub struct FakeBrain {
     calls: Mutex<Vec<BrainCall>>,
@@ -791,6 +804,8 @@ pub struct FakeBrain {
     completion: Mutex<Option<String>>,
     /// While held, each completion waits here until it is let go.
     held: Mutex<Option<Vec<async_channel::Sender<()>>>>,
+    /// Which other asks wait until let go, and the channel each waiting ask holds.
+    holding: Mutex<Holding>,
     previews: Mutex<std::collections::HashMap<String, Result<Option<Seen>, String>>>,
     favorites: Mutex<Vec<Row>>,
     numeric: Mutex<bool>,
@@ -823,6 +838,7 @@ impl Default for FakeBrain {
             asker: Mutex::new(Err("this brain has no AI".to_string())),
             completion: Mutex::new(None),
             held: Mutex::new(None),
+            holding: Mutex::new(Holding::default()),
             previews: Mutex::new(std::collections::HashMap::new()),
             favorites: Mutex::new(Vec::new()),
             numeric: Mutex::new(false),
@@ -946,6 +962,61 @@ impl FakeBrain {
         for one in waiting.into_iter().flatten() {
             let _ = one.try_send(());
         }
+    }
+
+    /// How many held completions are still waited for: the view drops the answer it no longer
+    /// wants, and its wait ends.
+    pub fn waiting_completions(&self) -> usize {
+        self.held
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .flatten()
+            .filter(|one| !one.is_closed())
+            .count()
+    }
+
+    /// File previews asked from now on wait, as a file on a share that does not answer does,
+    /// until [`Self::let_asks_go`].
+    pub fn hold_previews(&self) {
+        self.holding.lock().unwrap_or_else(|p| p.into_inner()).previews = true;
+    }
+
+    /// Row icons asked from now on wait until [`Self::let_asks_go`].
+    pub fn hold_icons(&self) {
+        self.holding.lock().unwrap_or_else(|p| p.into_inner()).icons = true;
+    }
+
+    /// How many held previews and icons are still waited for.
+    pub fn waiting_asks(&self) -> usize {
+        self.holding
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .waits
+            .iter()
+            .filter(|one| !one.is_closed())
+            .count()
+    }
+
+    /// Every held preview and icon answers, and later ones answer at once.
+    pub fn let_asks_go(&self) {
+        let mut holding = self.holding.lock().unwrap_or_else(|p| p.into_inner());
+        holding.previews = false;
+        holding.icons = false;
+        for one in holding.waits.drain(..) {
+            let _ = one.try_send(());
+        }
+    }
+
+    /// The channel a held ask waits on, kept so it can be counted and let go.
+    fn held_ask(&self) -> async_channel::Receiver<()> {
+        let (go, wait) = async_channel::bounded(1);
+        self.holding
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .waits
+            .push(go);
+        wait
     }
 
     /// Which way every switch reads from now on.
@@ -1169,6 +1240,13 @@ impl Brain for FakeBrain {
             .get(&path)
             .cloned()
             .unwrap_or(Ok(None));
+        if self.holding.lock().unwrap_or_else(|p| p.into_inner()).icons {
+            let wait = self.held_ask();
+            return Box::pin(async move {
+                let _ = wait.recv().await;
+                icon
+            });
+        }
         Box::pin(std::future::ready(icon))
     }
 
@@ -1276,6 +1354,13 @@ impl Brain for FakeBrain {
             .get(&path)
             .cloned()
             .unwrap_or(Ok(None));
+        if self.holding.lock().unwrap_or_else(|p| p.into_inner()).previews {
+            let wait = self.held_ask();
+            return Box::pin(async move {
+                let _ = wait.recv().await;
+                found
+            });
+        }
         Box::pin(std::future::ready(found))
     }
 

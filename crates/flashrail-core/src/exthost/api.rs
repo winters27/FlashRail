@@ -165,13 +165,24 @@ pub struct ApiLayer {
     visible and a test can drive it with timings of its own.
     */
     timings: crate::timing::Timings,
-    /// The bridge calls' share of the blocking pool: every one can wait without bound, so at
-    /// most eight run at once whatever the extensions ask.
-    lane: crate::threads::Lane,
+    /// The bridge calls' share of the blocking pool, a lane for each kind by its worst wait:
+    /// every call can wait without bound, so each kind is held to its own width whatever the
+    /// extensions ask, and a kind that waits for a person never holds up one that does not.
+    ///
+    /// The clipboard and the selection, which wait on another program's lock.
+    clipboard_lane: crate::threads::Lane,
+    /// Opening something and listing or looking up applications, which wait on a program's start.
+    open_lane: crate::threads::Lane,
+    /// Confirmations, which wait for a person.
+    confirm_lane: crate::threads::Lane,
 }
 
-/// How many bridge calls run at once.
-pub const BRIDGE_CALLS_AT_ONCE: usize = 8;
+/// How many clipboard and selection calls run at once.
+pub const CLIPBOARD_CALLS_AT_ONCE: usize = 4;
+/// How many calls that open something or look up applications run at once.
+pub const OPEN_CALLS_AT_ONCE: usize = 3;
+/// How many confirmations are asked at once: one dialog is all a person can answer.
+pub const CONFIRMATIONS_AT_ONCE: usize = 1;
 
 /// The host of an address, or a word for what kind it is.
 ///
@@ -218,7 +229,15 @@ impl ApiLayer {
             storage,
             permits,
             timings,
-            lane: crate::threads::Lane::new("extension bridge", BRIDGE_CALLS_AT_ONCE),
+            clipboard_lane: crate::threads::Lane::new(
+                "extension clipboard",
+                CLIPBOARD_CALLS_AT_ONCE,
+            ),
+            open_lane: crate::threads::Lane::new("extension open", OPEN_CALLS_AT_ONCE),
+            confirm_lane: crate::threads::Lane::new(
+                "extension confirmation",
+                CONFIRMATIONS_AT_ONCE,
+            ),
         }
     }
 
@@ -423,25 +442,32 @@ impl ApiLayer {
             // with "method not found" in every extension that used it.
             "Clipboard/copy" => {
                 let clip = clip_from(params.get("content"), params.get("options"));
-                self.blocking(move |bridge| bridge.clipboard_write(&clip))
-                    .await?;
+                self.blocking(&self.clipboard_lane, move |bridge| {
+                    bridge.clipboard_write(&clip)
+                })
+                .await?;
                 Ok(Value::Null)
             }
 
             "Clipboard/paste" => {
                 let clip = clip_from(params.get("content"), params.get("options"));
-                self.blocking(move |bridge| bridge.clipboard_paste(&clip))
-                    .await?;
+                self.blocking(&self.clipboard_lane, move |bridge| {
+                    bridge.clipboard_paste(&clip)
+                })
+                .await?;
                 Ok(Value::Null)
             }
 
             "Clipboard/clear" => {
-                self.blocking(|bridge| bridge.clipboard_clear()).await?;
+                self.blocking(&self.clipboard_lane, |bridge| bridge.clipboard_clear())
+                    .await?;
                 Ok(Value::Null)
             }
 
             "Clipboard/readContent" => {
-                let clip = self.blocking(|bridge| bridge.clipboard_read()).await?;
+                let clip = self
+                    .blocking(&self.clipboard_lane, |bridge| bridge.clipboard_read())
+                    .await?;
                 // Shaped as Raycast's `Clipboard.ReadContent`: the keys are
                 // present and null rather than absent, because extensions
                 // destructure this rather than probing it.
@@ -472,8 +498,10 @@ impl ApiLayer {
                 // call was reached, which is all this is for.
                 crate::say!("open: {}", crate::exthost::api::host_of(&target));
 
-                self.blocking(move |bridge| bridge.open(&target, with.as_deref()))
-                    .await?;
+                self.blocking(&self.open_lane, move |bridge| {
+                    bridge.open(&target, with.as_deref())
+                })
+                .await?;
                 Ok(Value::Null)
             }
 
@@ -484,7 +512,9 @@ impl ApiLayer {
                 }
 
                 let found = self
-                    .blocking(move |bridge| bridge.default_application(&target))
+                    .blocking(&self.open_lane, move |bridge| {
+                        bridge.default_application(&target)
+                    })
                     .await?;
 
                 // Null rather than an error when nothing is registered. An
@@ -498,7 +528,9 @@ impl ApiLayer {
             }
 
             "Application/list" => {
-                let apps = self.blocking(|bridge| bridge.applications()).await?;
+                let apps = self
+                    .blocking(&self.open_lane, |bridge| bridge.applications())
+                    .await?;
                 serde_json::to_value(apps).map_err(|err| {
                     RpcError::internal(format!("could not list applications: {err}"))
                 })
@@ -506,7 +538,9 @@ impl ApiLayer {
 
             // ------------------------------------------------------------- ui
             "UI/getSelectedText" => {
-                let selected = self.blocking(|bridge| bridge.selected_text()).await?;
+                let selected = self
+                    .blocking(&self.clipboard_lane, |bridge| bridge.selected_text())
+                    .await?;
 
                 // An empty string rather than null when nothing is selected,
                 // because the call is typed as returning a string and every
@@ -516,7 +550,9 @@ impl ApiLayer {
 
             "UI/confirmAlert" => {
                 let alert = alert_from(params.get("payload").unwrap_or(params));
-                let answered = self.blocking(move |bridge| bridge.confirm(&alert)).await?;
+                let answered = self
+                    .blocking(&self.confirm_lane, move |bridge| bridge.confirm(&alert))
+                    .await?;
                 Ok(Value::Bool(answered))
             }
 
@@ -530,17 +566,20 @@ impl ApiLayer {
     /// a single system-wide resource held under a lock by whoever last wrote
     /// to it, and a confirmation waits for a person. Doing either inline would
     /// stall a Tokio worker, and with enough sessions that starves the runtime
-    /// that is also driving search. Through a lane of [`BRIDGE_CALLS_AT_ONCE`], so stuck calls
-    /// never hold more of the blocking pool than that.
-    async fn blocking<T, F>(&self, work: F) -> Result<T, RpcError>
+    /// that is also driving search. Through the lane of its kind, so stuck calls never hold more
+    /// of the blocking pool than the lane's width, and never wait behind another kind's.
+    async fn blocking<T, F>(
+        &self,
+        lane: &crate::threads::Lane,
+        work: F,
+    ) -> Result<T, RpcError>
     where
         T: Send + 'static,
         F: FnOnce(&dyn Bridge) -> Result<T, String> + Send + 'static,
     {
         let bridge = self.bridge.clone();
 
-        self.lane
-            .run(move || work(bridge.as_ref()))
+        lane.run(move || work(bridge.as_ref()))
             .await
             .map_err(|err| RpcError::internal(format!("that call did not finish: {err}")))?
             .map_err(RpcError::internal)

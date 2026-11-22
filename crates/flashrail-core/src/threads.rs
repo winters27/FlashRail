@@ -27,14 +27,17 @@
 //!
 //! | User | Worst wait | Bound |
 //! | --- | --- | --- |
-//! | Extension bridge calls (`exthost::api`: the clipboard, a confirmation) | unbounded: another program's clipboard lock, a person | its lane, 8 |
+//! | Extension confirmations (`exthost::api`: `confirmAlert`) | unbounded: a person | its lane, 1: one dialog is all a person can answer |
+//! | Extension clipboard and selection calls (`exthost::api`) | unbounded: another program's clipboard lock | its lane, 4 |
+//! | Extension `open`, default application and application list (`exthost::api`) | unbounded: a program's start | its lane, 3 |
 //! | Everything's answers (`commands::search`) | 2 s (Everything's own timeout), ended at once when the keystroke is overtaken | `Lanes::files`, 1, an overtaken search skipped |
 //! | File contents (`commands::search`) | a slow disk | `Lanes::contents`, 1, an overtaken search skipped |
 //! | Browser history and bookmarks (`commands::search`) | a copy of a history file | `Lanes::browsers`, 1, an overtaken search skipped |
 //! | The window list, processes, audio sessions (`commands::search`) | an enumeration, milliseconds | `Lanes::windows`, `processes`, `audio`, 1 each |
 //! | `Core::wait` on a worker, the selection's capture and paste, Explorer's folder (`core`, `bindings`: `block_in_place`) | `explorer::PATIENCE` | one replacement worker each, while the lanes leave 50 free |
-//! | Icons, previews, captures, file actions, saves (`commands::system`, `actions`, `summon`, `state`, `startup`, `sleep`, `lib`) | a millisecond to a file's length; each asked by a person's action, not per keystroke | the pool's cap |
-//! | Reads of a path or a browser window that can hang | a share's or a browser's timeout, or never | off the pool: [`abandonable`] threads through `reads` |
+//! | Captures, file actions, saves (`commands::system`, `actions`, `summon`, `state`, `startup`, `sleep`, `lib`) | a millisecond to a file's length; each asked by a person's action, not per keystroke | the pool's cap |
+//! | Row icons, file previews, Tab's folder reads: per keystroke or per row, and a share's file can hold them for SMB's whole timeout | a share's timeout, or never | off the pool: [`abandonable`] threads through `reads`, two to a volume, a dropped ask never started |
+//! | Reads of a browser window that can hang | a browser's timeout, or never | off the pool: [`abandonable`] threads through `reads`, one per window |
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};

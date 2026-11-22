@@ -77,6 +77,39 @@ fn reads(launcher: &Launcher) -> Vec<String> {
         .collect()
 }
 
+/// The wait for a file's look is given up when the selection moves on, and when it leaves the
+/// files: a file passed on a share that does not answer is not waited for beside the next one.
+#[gpui::test]
+fn the_wait_for_a_look_is_given_up_when_the_selection_moves_on(cx: &mut TestAppContext) {
+    let brain = std::sync::Arc::new(FakeBrain::new());
+    brain.set_rows(vec![
+        row("app", "Notepad", "C:\\Windows\\notepad.exe", "Application"),
+        file("notes.txt", NOTES),
+        file("other.txt", OTHER),
+    ]);
+    brain.hold_previews();
+    let mut launcher = open_over(cx, brain.clone());
+    redrawn(&mut launcher);
+    moved(&mut launcher, "down");
+    later(&mut launcher, 100);
+    redrawn(&mut launcher);
+    assert_eq!(reads(&launcher), vec![NOTES.to_string()]);
+    assert_eq!(brain.waiting_asks(), 1);
+    moved(&mut launcher, "down");
+    later(&mut launcher, 100);
+    redrawn(&mut launcher);
+    assert_eq!(reads(&launcher), vec![NOTES.to_string(), OTHER.to_string()]);
+    assert_eq!(
+        brain.waiting_asks(),
+        1,
+        "the wait for the file the selection left was kept beside the next one's"
+    );
+    moved(&mut launcher, "up");
+    moved(&mut launcher, "up");
+    later(&mut launcher, 100);
+    assert_eq!(brain.waiting_asks(), 0, "the selection left the files and a wait stayed");
+}
+
 /// The strip shows once the selection has rested on a file, over the list's right-hand columns,
 /// easing in on the 120 ms curve; every row and its text keep their bounds with and without it;
 /// it eases out as the selection leaves the files, which lets go of every look.

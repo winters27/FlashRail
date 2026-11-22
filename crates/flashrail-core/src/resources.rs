@@ -275,7 +275,8 @@ impl Resource for RowIcons {
 /// Registers the brain's own owners with its registry.
 pub(crate) fn register_core(core: &'static crate::core::Core) {
     core.resources.register(Arc::new(FileIndex(&core.catalog)));
-    core.resources.register(Arc::new(RowIcons(&core.icons)));
+    core.resources
+        .register(Arc::new(RowIcons(core.icons.as_ref())));
 }
 
 // ---- the triggers --------------------------------------------------------------------------------

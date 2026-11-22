@@ -82,6 +82,29 @@ fn a_completion_still_running_takes_no_second_tab(cx: &mut TestAppContext) {
     );
 }
 
+/// A Tab for other text gives up the wait for the first text's folder: of two Tabs into folders
+/// on a share that does not answer, one wait remains.
+#[gpui::test]
+fn a_tab_for_other_text_gives_up_the_wait_for_the_first(cx: &mut TestAppContext) {
+    let brain = std::sync::Arc::new(FakeBrain::new());
+    brain.set_completion(Some("\\\\nas\\share\\Documents\\"));
+    brain.hold_completions();
+    let mut launcher = open_over(cx, brain.clone());
+    launcher.typed("\\\\nas\\share\\Doc");
+    launcher.pressed("tab");
+    assert_eq!(brain.waiting_completions(), 1);
+    for _ in 0.."\\\\nas\\share\\Doc".len() {
+        launcher.pressed("backspace");
+    }
+    launcher.typed("C:\\Us");
+    launcher.pressed("tab");
+    assert_eq!(
+        brain.waiting_completions(),
+        1,
+        "the first text's wait was kept beside the second's"
+    );
+}
+
 /// A completion stuck on one text holds no Tab for another: a share that does not answer
 /// leaves Tab working on the next path typed, and the stuck one's late answer is dropped.
 #[gpui::test]

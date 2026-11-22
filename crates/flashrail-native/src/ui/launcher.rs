@@ -476,6 +476,14 @@ pub struct LauncherView {
     panel_lit: Vec<Option<std::ops::Range<usize>>>,
     /// The text whose path completion is still being worked out, if any.
     completing: Option<String>,
+    /// The wait for that completion: dropped with a Tab for other text, so what it waits on
+    /// stops being waited for.
+    completing_ask: Option<gpui_kit::Task<()>>,
+    /// The wait for the selected file's look: dropped when the selection moves on.
+    preview_ask: Option<gpui_kit::Task<()>>,
+    /// The wait for each row icon asked for and not answered yet, by path: dropped when the list
+    /// changes, so an ask for a row no longer drawn stops being waited for.
+    icon_asks: std::collections::HashMap<String, gpui_kit::Task<()>>,
     /// Each footer control's fill as last drawn, by its id.
     footer_fills: std::collections::HashMap<&'static str, Hsla>,
     /// The face and features a few runs of words were painted in last: the field's, an
@@ -817,6 +825,9 @@ impl LauncherView {
             menu_fills: Vec::new(),
             panel_lit: Vec::new(),
             completing: None,
+            completing_ask: None,
+            preview_ask: None,
+            icon_asks: Default::default(),
             footer_fills: Default::default(),
             styles: Default::default(),
             strip: Default::default(),
@@ -1484,6 +1495,10 @@ impl LauncherView {
         if self.strip.hidden() == preview::Step::Forget {
             self.brain.forget_file_previews();
         }
+        // Nothing is drawn while it is away: no look and no icon is waited for.
+        self.preview_ask = None;
+        self.icon_asks.clear();
+        self.icons.cancel_asks();
         self.strip_shown = None;
         if let Some(drawn) = self.strip_last.take().flatten() {
             let_go(drawn, window, cx);
@@ -1610,7 +1625,9 @@ impl LauncherView {
     fn ask_icon(&mut self, path: String, cx: &mut Context<Self>) {
         self.icons.asking(&path);
         let answer = self.brain.icon(path.clone());
-        cx.spawn(async move |view, cx| {
+        let asked = path.clone();
+        // Held, not detached: the list changing drops it, and the wait with it.
+        let wait = cx.spawn(async move |view, cx| {
             polled("an icon's answer", async move {
                 let icon = answer.await;
                 let _ = view.update_in(cx, |view, window, cx| {
@@ -1618,8 +1635,8 @@ impl LauncherView {
                 });
             })
             .await
-        })
-        .detach();
+        });
+        self.icon_asks.insert(asked, wait);
     }
 
     /// The brain answered the icon of `path`: it is kept, and the icons forgotten to make room
@@ -1631,6 +1648,8 @@ impl LauncherView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The ask that brought this is over; its handle is let go.
+        self.icon_asks.remove(&path);
         for image in self.icons.answered(path, icon) {
             if let Some(render) = image.clone().get_render_image(window, cx) {
                 cx.drop_image(render, Some(window));
@@ -1695,8 +1714,13 @@ impl LauncherView {
         };
         match self.strip.select(path.as_deref()) {
             preview::Step::Stay => {}
-            preview::Step::Forget => self.brain.forget_file_previews(),
+            preview::Step::Forget => {
+                self.preview_ask = None;
+                self.brain.forget_file_previews();
+            }
             preview::Step::Wait(wait) => {
+                // The selection moved: the look of the file it left is no longer waited for.
+                self.preview_ask = None;
                 cx.spawn(async move |view, cx| {
                     polled("a file preview's wait", async move {
                         cx.background_executor().timer(preview::SETTLE).await;
@@ -1715,7 +1739,9 @@ impl LauncherView {
             return;
         };
         let answer = self.brain.file_preview(path.clone());
-        cx.spawn(async move |view, cx| {
+        // Held, not detached: a new settle, or the selection leaving the file, drops it, and the
+        // wait with it.
+        self.preview_ask = Some(cx.spawn(async move |view, cx| {
             polled("a file preview's answer", async move {
                 let found = answer.await;
                 let _ = view.update(cx, |view, cx| {
@@ -1728,8 +1754,7 @@ impl LauncherView {
                 });
             })
             .await
-        })
-        .detach();
+        }));
     }
 
     /// The file preview strip, over the list's right-hand columns: what it shows easing in and
@@ -2422,7 +2447,9 @@ impl LauncherView {
             keys::TabDoes::Complete(typed) => {
                 self.completing = Some(typed.clone());
                 let answer = self.brain.complete_path(typed.clone());
-                cx.spawn(async move |view, cx| {
+                // Held, not detached: a Tab for other text drops the wait for this one's
+                // folder, which an answer for other text would be ignored from anyway.
+                self.completing_ask = Some(cx.spawn(async move |view, cx| {
                     polled("a path's completion", async move {
                         let done = answer.await;
                         let _ = view.update_in(cx, |view, window, cx| {
@@ -2435,8 +2462,7 @@ impl LauncherView {
                         });
                     })
                     .await
-                })
-                .detach();
+                }));
             }
             keys::TabDoes::Ask(_) => {
                 let answer = self.brain.ai_ready();
@@ -2708,6 +2734,10 @@ impl LauncherView {
         self.lines = list::lines(&rows);
         self.rows = rows;
         self.icons.retry_failures();
+        // An ask for a row of the list that was is given up, and asked again if the row is
+        // drawn again; a read already in flight is shared by the new ask.
+        self.icon_asks.clear();
+        self.icons.cancel_asks();
         if !same_query {
             self.scroll_top = 0.0;
         }

@@ -88,9 +88,11 @@ pub struct Core {
     /// The window pictures and file looks the switcher and the launcher have shown.
     pub previews: crate::previews::Previews,
     /// The folder reads Tab's completion has in flight, one per folder.
-    pub folder_reads: crate::reads::Reads<Vec<String>>,
+    pub folder_reads: crate::reads::Reads<String, Vec<String>>,
     /// The file reads the preview strip has in flight, one per file.
-    pub file_reads: crate::reads::Reads<Option<crate::previews::Look>>,
+    pub file_reads: crate::reads::Reads<String, Option<crate::previews::Look>>,
+    /// The icon reads the rows have in flight, one per file.
+    pub icon_reads: crate::reads::Reads<String, Option<String>>,
     /// The browser tabs this summon has read, one read in flight per window.
     pub open_tabs: crate::uia::OpenTabs,
     /// When each browser profile's history copy was last made again for a tab's address.
@@ -157,7 +159,7 @@ pub struct Core {
     /// running.
     pub clipboard_history: Option<crate::clipboard::monitor::Clipboard>,
     /// The icons extracted for rows, kept in the data folder between runs.
-    pub icons: crate::icons::Icons,
+    pub icons: Arc<crate::icons::Icons>,
     /// The question an irreversible row asked, waiting for its second press.
     pub asked: crate::system::Asked,
     /// The documents every application remembers opening, from the last reading.
@@ -203,6 +205,27 @@ pub struct Core {
     started: AtomicBool,
     stopping: AtomicBool,
     stopped: OnceLock<StopReport>,
+}
+
+/// A task on the core's runtime that is aborted when this is dropped before it ends, as
+/// [`Core::run_cancelling`] gives. Awaited, it answers as the task's `JoinHandle` does.
+pub struct Cancelling<T>(tokio::task::JoinHandle<T>);
+
+impl<T> Drop for Cancelling<T> {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+impl<T> std::future::Future for Cancelling<T> {
+    type Output = Result<T, tokio::task::JoinError>;
+
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        std::pin::Pin::new(&mut self.0).poll(cx)
+    }
 }
 
 impl Core {
@@ -270,7 +293,9 @@ impl Core {
         let dictation = crate::dictation::service::DictationService::new();
         dictation.set_settings(crate::privacy::dictation_settings(&read));
         dictation.set_paused(read.privacy.paused);
-        let icons = crate::icons::Icons::new(Some(config.paths.data_dir().join("icons.json")));
+        let icons = Arc::new(crate::icons::Icons::new(Some(
+            config.paths.data_dir().join("icons.json"),
+        )));
         // What was said before Flashrail was last closed, so the list of past
         // conversations is not empty every morning. Nothing is opened.
         let chat = crate::ai::chat::Chat::new();
@@ -279,13 +304,24 @@ impl Core {
         ledger.load(config.paths.data_dir());
         let file_index = config.paths.data_dir().join("file-index.bin");
         let threads = Threads::new()?;
+        // Each table of reads of somebody's paths reads through the platform, so an entry point
+        // that asks a table cannot read inline without going round it.
+        let (folders, files, pictures) = (platform.clone(), platform.clone(), platform.clone());
+        let extractor = icons.clone();
         let core = Core {
             paths: config.paths,
             bus: Bus::new(),
             shell,
             platform,
-            folder_reads: crate::reads::Reads::new(threads.quitting()),
-            file_reads: crate::reads::Reads::new(threads.quitting()),
+            folder_reads: crate::reads::Reads::new(threads.quitting(), move |folder: String| {
+                folders.read_folder(&folder)
+            }),
+            file_reads: crate::reads::Reads::new(threads.quitting(), move |path: String| {
+                files.look_into(&path)
+            }),
+            icon_reads: crate::reads::Reads::new(threads.quitting(), move |path: String| {
+                pictures.extract_icon(&extractor, &path)
+            }),
             open_tabs: crate::uia::OpenTabs::new(threads.quitting()),
             history_renewals: crate::browsers::Renewals::default(),
             threads,
@@ -457,6 +493,17 @@ impl Core {
             }
             Some(work.await)
         })
+    }
+
+    /// [`Core::run`], aborted if what it returns is dropped before it ends: for an ask whose
+    /// asker may move on (a keystroke, a selection), so its wait, and a read still queued for
+    /// it, go with it instead of waiting on for nobody.
+    pub fn run_cancelling<F>(&'static self, work: F) -> Cancelling<Option<F::Output>>
+    where
+        F: std::future::Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        Cancelling(self.run(work))
     }
 
     /// Runs `work` on the core's runtime and waits for its answer on this thread.

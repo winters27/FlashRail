@@ -203,6 +203,90 @@ pub trait Platform: Send + Sync {
     /// The machine's memory now, as a hide's memory check reads it; `None` when Windows will
     /// not say.
     fn memory_status(&self) -> Option<MemoryStatus>;
+    /// The names in a folder, as Tab's completion reads them: each a file name, a folder's with
+    /// a trailing separator. Blocks for as long as the disk takes (a share that does not answer
+    /// holds it for SMB's whole timeout), so it is reached only through `Core::folder_reads`.
+    fn read_folder(&self, folder: &str) -> Vec<String>;
+    /// A look inside a file, for the preview strip. Blocks as [`Platform::read_folder`] does,
+    /// so it is reached only through `Core::file_reads`.
+    fn look_into(&self, path: &str) -> Option<crate::previews::Look>;
+    /// The icon of a file as `icons` makes it, a `data:` URI. Blocks as
+    /// [`Platform::read_folder`] does, so it is reached only through `Core::icon_reads`.
+    fn extract_icon(&self, icons: &crate::icons::Icons, path: &str) -> Option<String>;
+}
+
+/// Reads held until released, counted as they begin: for a case whose reads must wait as a dead
+/// share's do. Set on a [`FakePlatform`] with [`FakePlatform::hold_reads`].
+#[derive(Default)]
+pub struct ReadGate {
+    /// Only the reads of this path wait, when set; every read begun is counted either way.
+    only: Option<String>,
+    /// Whether a read held and let go then reads the disk, or finds nothing there: a share that
+    /// is not on this machine must not be asked about for real.
+    shares: bool,
+    open: Mutex<bool>,
+    opened: std::sync::Condvar,
+    begun: Mutex<Vec<String>>,
+}
+
+impl ReadGate {
+    /// A gate that holds every read, which then reads for real once let go.
+    pub fn new() -> std::sync::Arc<ReadGate> {
+        std::sync::Arc::new(ReadGate::default())
+    }
+
+    /// A gate that holds only the reads of `path`, as given; the rest read for real at once.
+    pub fn only(path: &str) -> std::sync::Arc<ReadGate> {
+        std::sync::Arc::new(ReadGate {
+            only: Some(path.to_string()),
+            ..ReadGate::default()
+        })
+    }
+
+    /// A gate that holds every read, which then finds nothing once let go, as the paths it is
+    /// asked about are shares that are not there.
+    pub fn shares() -> std::sync::Arc<ReadGate> {
+        std::sync::Arc::new(ReadGate {
+            shares: true,
+            ..ReadGate::default()
+        })
+    }
+
+    /// Called by a read as it begins: counted, and held until [`ReadGate::release`], at most
+    /// twenty seconds so a case that never releases ends. Says whether the read then reads.
+    fn hold(&self, what: &str) -> bool {
+        self.begun
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(what.to_string());
+        if self.only.as_deref().is_some_and(|only| only != what) {
+            return true;
+        }
+        let mut open = self.open.lock().unwrap_or_else(|p| p.into_inner());
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !*open {
+            let Some(left) = until.checked_duration_since(std::time::Instant::now()) else {
+                break;
+            };
+            open = self
+                .opened
+                .wait_timeout(open, left)
+                .unwrap_or_else(|p| p.into_inner())
+                .0;
+        }
+        !self.shares
+    }
+
+    /// Lets every read go, those held and those to come.
+    pub fn release(&self) {
+        *self.open.lock().unwrap_or_else(|p| p.into_inner()) = true;
+        self.opened.notify_all();
+    }
+
+    /// The paths of the reads that have begun, in order.
+    pub fn begun(&self) -> Vec<String> {
+        self.begun.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
 }
 
 /// The machine's memory as [`Platform::memory_status`] reads it: how much of physical memory
@@ -362,6 +446,8 @@ pub struct FakePlatform {
     /// What `memory_status` answers: not tight unless a case says otherwise, so no case reads
     /// the machine it runs on.
     memory: Mutex<Option<MemoryStatus>>,
+    /// Where the reads of folders, files and icons wait, when a case holds them.
+    reading: Mutex<Option<std::sync::Arc<ReadGate>>>,
     /// Calls are not kept: a cycle gate's own record would be the growth it reads.
     quiet: std::sync::atomic::AtomicBool,
 }
@@ -385,6 +471,7 @@ impl Default for FakePlatform {
             events: Mutex::new(Some(events)),
             raise,
             memory: Mutex::new(Some(MemoryStatus::EASY)),
+            reading: Mutex::new(None),
             quiet: std::sync::atomic::AtomicBool::new(false),
         }
     }
@@ -519,6 +606,18 @@ impl FakePlatform {
     /// What `memory_status` answers from now on.
     pub fn set_memory(&self, status: Option<MemoryStatus>) {
         *self.memory.lock().unwrap_or_else(|p| p.into_inner()) = status;
+    }
+
+    /// Holds the reads of folders, files and icons at `gate` from now on, as a share that has
+    /// stopped answering holds them; the reads themselves are the real ones once let go.
+    pub fn hold_reads(&self, gate: std::sync::Arc<ReadGate>) {
+        *self.reading.lock().unwrap_or_else(|p| p.into_inner()) = Some(gate);
+    }
+
+    /// Waits where a case holds the reads, and says whether this read then reads the disk.
+    fn waiting_on(&self, what: &str) -> bool {
+        let gate = self.reading.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        gate.is_none_or(|gate| gate.hold(what))
     }
 }
 
@@ -774,5 +873,26 @@ impl Platform for FakePlatform {
 
     fn memory_status(&self) -> Option<MemoryStatus> {
         *self.memory.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn read_folder(&self, folder: &str) -> Vec<String> {
+        if !self.waiting_on(folder) {
+            return Vec::new();
+        }
+        crate::complete::inside(folder)
+    }
+
+    fn look_into(&self, path: &str) -> Option<crate::previews::Look> {
+        if !self.waiting_on(path) {
+            return None;
+        }
+        crate::previews::look_at(std::path::Path::new(path))
+    }
+
+    fn extract_icon(&self, icons: &crate::icons::Icons, path: &str) -> Option<String> {
+        if !self.waiting_on(path) {
+            return None;
+        }
+        icons.data_uri(path)
     }
 }

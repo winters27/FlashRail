@@ -183,6 +183,8 @@ struct StubBridge {
     selection: Option<String>,
     /// Where a clipboard read waits, as one does while another program holds the clipboard.
     stuck: Option<Arc<Stuck>>,
+    /// Where a confirmation waits, as one does for a person.
+    confirming: Option<Arc<Stuck>>,
 }
 
 /// Clipboard reads held until released, counted as they enter and leave.
@@ -220,6 +222,7 @@ impl StubBridge {
             answer: true,
             selection: Some("what was highlighted".to_string()),
             stuck: None,
+            confirming: None,
         })
     }
 
@@ -270,6 +273,9 @@ impl Bridge for StubBridge {
     }
 
     fn confirm(&self, alert: &Alert) -> Result<bool, String> {
+        if let Some(waiting) = &self.confirming {
+            waiting.hold();
+        }
         self.asked().confirmed.push(alert.title.clone());
         Ok(self.answer)
     }
@@ -328,7 +334,7 @@ async fn unknown_api_methods_are_reported_not_defaulted() {
     );
 }
 
-/// Sixty-four clipboard reads stuck behind another program's lock hold eight blocking threads,
+/// Sixty-four clipboard reads stuck behind another program's lock hold four blocking threads,
 /// not sixty-four: on the real runtime, a file search's blocking work still answers at once.
 #[test]
 fn stuck_bridge_calls_leave_the_blocking_pool_to_search() {
@@ -341,6 +347,7 @@ fn stuck_bridge_calls_leave_the_blocking_pool_to_search() {
         answer: true,
         selection: None,
         stuck: Some(stuck.clone()),
+        confirming: None,
     });
     let (tx, _events) = mpsc::unbounded_channel();
     let api = Arc::new(ApiLayer::new(
@@ -360,7 +367,7 @@ fn stuck_bridge_calls_leave_the_blocking_pool_to_search() {
         })
         .collect();
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while stuck.inside.load(SeqCst) < flashrail_core::exthost::api::BRIDGE_CALLS_AT_ONCE
+    while stuck.inside.load(SeqCst) < flashrail_core::exthost::api::CLIPBOARD_CALLS_AT_ONCE
         && std::time::Instant::now() < deadline
     {
         std::thread::sleep(Duration::from_millis(10));
@@ -384,7 +391,7 @@ fn stuck_bridge_calls_leave_the_blocking_pool_to_search() {
     });
     assert_eq!(
         stuck.most.load(SeqCst),
-        flashrail_core::exthost::api::BRIDGE_CALLS_AT_ONCE,
+        flashrail_core::exthost::api::CLIPBOARD_CALLS_AT_ONCE,
         "bridge calls at once"
     );
     assert_eq!(
@@ -393,6 +400,79 @@ fn stuck_bridge_calls_leave_the_blocking_pool_to_search() {
         "a search waited behind the stuck calls ({took:?})"
     );
     assert!(took < Duration::from_millis(500), "the search took {took:?}");
+}
+
+/// Eight confirmations waiting for a person hold one blocking thread, one dialog at a time, and
+/// another extension's clipboard read, selection and open still answer at once: a kind that waits
+/// for a person never holds up the quick ones.
+#[test]
+fn pending_confirmations_leave_every_other_bridge_call_answering() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let threads = flashrail_core::threads::Threads::new().expect("a runtime");
+    let waiting = Arc::new(Stuck::default());
+    let bridge = Arc::new(StubBridge {
+        asked: Mutex::new(Asked::default()),
+        holds: Some("on the clipboard".to_string()),
+        answer: true,
+        selection: Some("highlighted".to_string()),
+        stuck: None,
+        confirming: Some(waiting.clone()),
+    });
+    let (tx, _events) = mpsc::unbounded_channel();
+    let api = Arc::new(ApiLayer::new(
+        tx,
+        bridge,
+        Arc::new(Storage::memory().expect("in-memory store")),
+        Arc::new(AllowAll),
+        flashrail_core::timing::Timings::new(),
+    ));
+    let confirmations: Vec<_> = (0..8)
+        .map(|_| {
+            let api = api.clone();
+            threads.handle().spawn(async move {
+                api.dispatch("s1", "ext", "UI/confirmAlert", &json!({"title": "Sure?"}))
+                    .await
+            })
+        })
+        .collect();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while waiting.inside.load(SeqCst) < flashrail_core::exthost::api::CONFIRMATIONS_AT_ONCE
+        && std::time::Instant::now() < deadline
+    {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    let asked = std::time::Instant::now();
+    let others = threads.handle().block_on(async {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            let read = api.dispatch("s2", "other", "Clipboard/readContent", &json!({})).await;
+            let selected = api.dispatch("s2", "other", "UI/getSelectedText", &json!({})).await;
+            let open = api
+                .dispatch("s2", "other", "Application/open", &json!({"target": "https://example.com"}))
+                .await;
+            (read.is_ok(), selected.is_ok(), open.is_ok())
+        })
+        .await
+    });
+    let took = asked.elapsed();
+    *waiting.open.lock().unwrap() = true;
+    waiting.opened.notify_all();
+    threads.handle().block_on(async {
+        for confirmation in confirmations {
+            confirmation.await.expect("a call").expect("it answered");
+        }
+    });
+    assert_eq!(
+        others,
+        Ok((true, true, true)),
+        "a clipboard, selection or open call waited behind the confirmations ({took:?})"
+    );
+    assert!(took < Duration::from_millis(500), "the other calls took {took:?}");
+    assert_eq!(
+        waiting.most.load(SeqCst),
+        flashrail_core::exthost::api::CONFIRMATIONS_AT_ONCE,
+        "confirmations asked at once"
+    );
 }
 
 #[tokio::test]
@@ -834,6 +914,7 @@ async fn nothing_selected_reads_as_empty_rather_than_as_a_failure() {
         answer: true,
         selection: None,
         stuck: None,
+        confirming: None,
     });
     let storage = Arc::new(Storage::memory().expect("in-memory store"));
     let layer = Arc::new(ApiLayer::new(

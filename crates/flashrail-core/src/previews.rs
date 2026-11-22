@@ -145,6 +145,10 @@ impl Previews {
     /// executable, an archive, a picture too big to be worth sending, a folder,
     /// or a file whose bytes are still in somebody's cloud. None of those are
     /// errors and none of them deserve a message.
+    ///
+    /// Reads inline on the calling thread, so only cases call it: the launcher's reads go
+    /// through the core's file table, which keeps them off the runtime's workers.
+    #[cfg(test)]
     pub fn of_file(&self, path: &str) -> Option<Look> {
         if let Some(already) = self.kept(path) {
             return already;

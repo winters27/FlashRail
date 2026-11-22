@@ -3605,13 +3605,6 @@
         "commands::search::tests::neither_list_is_reordered_within_itself",
         "commands::search::tests::nothing_is_lost_whatever_the_mix",
         "commands::search::tests::results_found_by_name_keep_the_top",
-        "commands::search::tests::stuck_reads::a_preview_asked_for_before_a_forget_is_not_kept",
-        "commands::search::tests::stuck_reads::a_quit_does_not_wait_on_a_stuck_completion",
-        "commands::search::tests::stuck_reads::a_quit_does_not_wait_on_a_stuck_preview",
-        "commands::search::tests::stuck_reads::a_slow_completion_is_applied",
-        "commands::search::tests::stuck_reads::a_stuck_completion_leaves_the_worker_free_and_reads_its_folder_once",
-        "commands::search::tests::stuck_reads::a_stuck_preview_leaves_the_worker_free_and_reads_its_file_once",
-        "commands::search::tests::stuck_reads::folders_that_differ_only_in_case_are_read_apart",
         "commands::search::tests::when_the_index_only_half_recognised_the_query_the_named_result_leads",
         "commands::search::tests::with_nothing_to_add_nothing_moves",
         "commands::settings::placing_the_settings_window::a_window_too_big_keeps_its_title_bar_on_screen",
@@ -4759,10 +4752,16 @@
         "reach::tests::files::something_that_is_not_there_says_so",
         "reach::tests::files::the_answer_is_where_the_path_lands_not_how_it_was_written",
         "reach::tests::files::walking_out_with_dot_dot_lands_outside_and_has_to_ask",
+        "reads::tests::a_path_names_the_volume_it_is_on",
         "reads::tests::a_read_that_panics_answers_nothing",
+        "reads::tests::a_stuck_volume_does_not_hold_another",
+        "reads::tests::a_table_of_jobs_holds_no_read_for_another_key",
         "reads::tests::an_ask_given_up_leaves_its_read_to_the_next",
         "reads::tests::asks_for_a_path_in_flight_share_its_read",
+        "reads::tests::dropped_asks_leave_no_waiter_and_no_queued_read",
         "reads::tests::the_quit_ends_the_wait_and_refuses_reads",
+        "reads::tests::thirty_stuck_paths_on_one_volume_start_two_reads",
+        "reads::tests::twenty_waiters_share_one_answer",
         "real_platform::tests::the_tray_mark_follows_the_taskbar",
         "real_platform::tests::the_tray_mark_is_asked_at_a_size_its_files_hold",
         "recycle_bin::tests::a_size_is_said_in_the_unit_somebody_would_use",
@@ -5956,13 +5955,19 @@
         "calls::commands::scripts::cancel_script",
         "calls::commands::scripts::run_script",
         "calls::commands::scripts::script_arguments",
+        "calls::commands::search::a_look_asked_for_before_a_forget_is_not_kept",
+        "calls::commands::search::a_quit_does_not_wait_on_a_stuck_read",
+        "calls::commands::search::a_slow_completion_is_applied",
         "calls::commands::search::browser_profiles",
         "calls::commands::search::complete_path",
+        "calls::commands::search::complete_path_off_the_workers",
         "calls::commands::search::default_browser",
         "calls::commands::search::favorites",
         "calls::commands::search::favorites_leave_out_what_was_switched_off",
         "calls::commands::search::file_preview",
+        "calls::commands::search::file_preview_leaves_the_workers_free_while_a_read_waits",
         "calls::commands::search::file_search_missing",
+        "calls::commands::search::folders_that_differ_only_in_case_are_read_apart",
         "calls::commands::search::forget_file_previews",
         "calls::commands::search::forget_previews",
         "calls::commands::search::index_building",
@@ -6037,6 +6042,7 @@
         "calls::commands::system::after_capture",
         "calls::commands::system::app_icon",
         "calls::commands::system::app_icon_png",
+        "calls::commands::system::app_icon_png_leaves_the_blocking_pool_to_search",
         "calls::commands::system::begin_capture",
         "calls::commands::system::cancel_capture",
         "calls::commands::system::cancel_markup",
@@ -6349,6 +6355,7 @@
         "nothing_selected_reads_as_empty_rather_than_as_a_failure",
         "opening_nothing_is_an_error_rather_than_a_silent_no_op",
         "opening_with_a_named_application_passes_it_through",
+        "pending_confirmations_leave_every_other_bridge_call_answering",
         "preferences_are_always_an_object_on_the_wire",
         "reading_the_clipboard_returns_raycasts_shape",
         "runs_a_raycast_extension_end_to_end",
@@ -6721,6 +6728,7 @@
         "list::open_is_offered_only_with_something_to_open",
         "list::page_down_scrolls_the_selection_just_into_view",
         "list::the_list_is_drawn_under_headings_and_the_section_keys_step_through_them",
+        "list::the_wait_for_an_icon_is_given_up_when_the_list_changes",
         "look::a_fonts_row_shows_a_line_in_its_own_face",
         "look::a_themes_wash_and_the_face_follow_the_look",
         "look::the_answer_takes_the_querys_display_face_and_each_run_its_tracking",
@@ -6755,6 +6763,7 @@
         "pointer::a_press_dragged_off_the_flashrail_menu_runs_nothing",
         "preview::only_the_file_the_selection_rests_on_is_read",
         "preview::the_strip_lays_over_the_list_and_moves_no_row",
+        "preview::the_wait_for_a_look_is_given_up_when_the_selection_moves_on",
         "route::a_summon_names_what_is_not_drawn_and_launches_the_rest",
         "route::the_settings_chord_names_the_settings",
         "scrollbar::a_press_on_the_track_pages_toward_it",
@@ -6762,6 +6771,7 @@
         "tab::a_completion_still_running_takes_no_second_tab",
         "tab::a_question_mark_on_an_empty_field_is_the_keyboard_reference",
         "tab::a_stuck_completion_holds_no_tab_for_other_text",
+        "tab::a_tab_for_other_text_gives_up_the_wait_for_the_first",
         "tab::tab_asks_the_model_or_says_why_it_cannot",
         "tab::tab_finishes_a_path_typed"
       ]
@@ -7179,6 +7189,41 @@
       "binary": "flashrail-core/lib/flashrail_core",
       "name": "launcher::fold::tests::only_an_empty_field_shows_the_bar_alone",
       "reason": "D205: schema migration, compact fold frames, kept-window fold, keys and favorites, fold cost case"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "commands::search::tests::stuck_reads::a_preview_asked_for_before_a_forget_is_not_kept",
+      "reason": "the stuck-read cases moved from the search module to the core cases that drive the entry points"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "commands::search::tests::stuck_reads::a_quit_does_not_wait_on_a_stuck_completion",
+      "reason": "the stuck-read cases moved from the search module to the core cases that drive the entry points"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "commands::search::tests::stuck_reads::a_quit_does_not_wait_on_a_stuck_preview",
+      "reason": "the stuck-read cases moved from the search module to the core cases that drive the entry points"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "commands::search::tests::stuck_reads::a_slow_completion_is_applied",
+      "reason": "the stuck-read cases moved from the search module to the core cases that drive the entry points"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "commands::search::tests::stuck_reads::a_stuck_completion_leaves_the_worker_free_and_reads_its_folder_once",
+      "reason": "the stuck-read cases moved from the search module to the core cases that drive the entry points"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "commands::search::tests::stuck_reads::a_stuck_preview_leaves_the_worker_free_and_reads_its_file_once",
+      "reason": "the stuck-read cases moved from the search module to the core cases that drive the entry points"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "commands::search::tests::stuck_reads::folders_that_differ_only_in_case_are_read_apart",
+      "reason": "the stuck-read cases moved from the search module to the core cases that drive the entry points"
     }
   ]
 }

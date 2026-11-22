@@ -258,6 +258,47 @@ fn a_forgotten_file_icon_leaves_gpuis_image_cache_and_texture_atlas(cx: &mut Tes
     );
 }
 
+/// An ask for a row's icon that waits (the file is on a share that does not answer) is given up
+/// when the list changes, and asked again as the row is drawn again: the wait for the old list's
+/// row does not pile up beside the new one's.
+#[gpui::test]
+fn the_wait_for_an_icon_is_given_up_when_the_list_changes(cx: &mut TestAppContext) {
+    let mut file = row("app", "Notepad", "", "Application");
+    file.icon = Icon::File {
+        path: "\\\\nas\\share\\notepad.exe".into(),
+        letter: "N".into(),
+    };
+    let brain = std::sync::Arc::new(flashrail_native::ui::brain::FakeBrain::new());
+    brain.set_rows(vec![file]);
+    brain.hold_icons();
+    let mut launcher = crate::open_over(cx, brain.clone());
+    let redraw = |launcher: &mut crate::Launcher<'_>| {
+        for _ in 0..3 {
+            launcher.view.update(launcher.cx, |_, cx| cx.notify());
+            launcher.cx.run_until_parked();
+            launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+    };
+    redraw(&mut launcher);
+    assert_eq!(brain.waiting_asks(), 1, "the row's icon was not asked for");
+    launcher.typed("n");
+    redraw(&mut launcher);
+    assert_eq!(
+        brain.waiting_asks(),
+        1,
+        "the old list's wait for the icon was kept beside the new one's"
+    );
+    let asked = launcher
+        .calls()
+        .iter()
+        .filter(|call| matches!(call, flashrail_native::ui::brain::BrainCall::Icon(_)))
+        .count();
+    assert_eq!(asked, 2, "the row drawn again was not asked for again");
+    brain.let_asks_go();
+    launcher.cx.run_until_parked();
+    assert_eq!(brain.waiting_asks(), 0);
+}
+
 /// A launcher with one drawn file icon (a real PNG), its image in GPUI's cache.
 fn drawn_icon(cx: &mut TestAppContext) -> (crate::Launcher<'_>, std::sync::Arc<gpui::Image>) {
     use flashrail_native::ui::icons::Held;

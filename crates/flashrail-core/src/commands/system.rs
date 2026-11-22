@@ -63,11 +63,20 @@ pub async fn app_icon(core: &'static Core, path: String) -> Result<Option<String
 
 /// The icon for a launchable as PNG bytes, extracted where blocking is allowed: the native
 /// launcher's ask, which draws the image itself.
+///
+/// Asked for every row drawn, so never on the blocking pool: the read is the core's icon table's
+/// ([`Core::icon_reads`]), one per file and two to a volume on threads a quit does not wait for,
+/// because the file can be on a share that does not answer. The wait ends when this future is
+/// dropped, and a read still queued for it is never started.
 pub async fn app_icon_png(core: &'static Core, path: String) -> Result<Option<Vec<u8>>, String> {
-    let found = tokio::task::spawn_blocking(move || core.icons.data_uri(&path))
+    let found = core
+        .icon_reads
+        .of(&path, path.clone())
         .await
-        .map_err(|why| format!("the icon could not be read: {why}"))?;
-    Ok(found.as_deref().and_then(crate::launcher::marks::png_of))
+        .ok_or_else(|| "the icon could not be read: Flashrail is stopping".to_string())?;
+    Ok((*found)
+        .as_deref()
+        .and_then(crate::launcher::marks::png_of))
 }
 
 /// Closes Flashrail entirely.
