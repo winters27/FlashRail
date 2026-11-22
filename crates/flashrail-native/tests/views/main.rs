@@ -113,6 +113,41 @@ impl Launcher<'_> {
         })
     }
 
+    /// The solid fills painted into exactly the bounds of the element the selector names, in
+    /// the order they were painted (the last is on top), from the scene the last frame drew.
+    /// What was drawn, not what the view meant to draw.
+    pub fn painted_fills(&mut self, selector: &'static str) -> Vec<gpui::Hsla> {
+        let Some(bounds) = self.cx.debug_bounds(selector) else {
+            return Vec::new();
+        };
+        self.cx.update(|window, _| {
+            let scale = window.scale_factor();
+            let near = |a: f32, b: f32| (a - b * scale).abs() < 1.0;
+            let quads = window.painted_quads();
+            let hits: Vec<gpui::Hsla> = quads
+                .iter()
+                .filter(|quad| {
+                    near(quad.bounds.origin.x.0, f32::from(bounds.origin.x))
+                        && near(quad.bounds.origin.y.0, f32::from(bounds.origin.y))
+                        && near(quad.bounds.size.width.0, f32::from(bounds.size.width))
+                        && near(quad.bounds.size.height.0, f32::from(bounds.size.height))
+                })
+                .filter_map(|quad| quad.background.as_solid())
+                .collect();
+            if hits.is_empty() {
+                let same_size: Vec<String> = quads
+                    .iter()
+                    .filter(|quad| near(quad.bounds.size.width.0, f32::from(bounds.size.width)))
+                    .map(|quad| format!("{:?}", quad.bounds))
+                    .collect();
+                println!(
+                    "painted_fills({selector}): no quad at {bounds:?} (scale {scale}); same width: {same_size:?}"
+                );
+            }
+            hits
+        })
+    }
+
     /// Every call the brain saw.
     pub fn calls(&self) -> Vec<BrainCall> {
         self.brain.calls()

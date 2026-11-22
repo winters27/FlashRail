@@ -213,6 +213,23 @@ pub const WINDOW_RADIUS: f32 = 8.0;
 /// carries), and a preview picture's corners (`--radius-sm`).
 pub const MONO: &str = "Cascadia Mono";
 
+/// What a preview's text is set in when `--font-mono`'s first choice is missing, in order: the
+/// stylesheet's next two (a machine without Windows 11's Cascadia Mono often has the other two).
+pub const MONO_FALLBACKS: [&str; 2] = ["Cascadia Code", "Consolas"];
+
+/// The face a file preview's text is set in: [`MONO`], then [`MONO_FALLBACKS`], no features.
+pub fn mono_font() -> gpui_kit::Font {
+    gpui_kit::Font {
+        family: MONO.into(),
+        features: gpui_kit::FontFeatures::default(),
+        fallbacks: Some(gpui_kit::FontFallbacks::from_fonts(
+            MONO_FALLBACKS.iter().map(|face| face.to_string()).collect(),
+        )),
+        weight: FontWeight::NORMAL,
+        style: gpui_kit::FontStyle::Normal,
+    }
+}
+
 /// The line a font's row is shown in, at `--text-body` on `--line-body`, set apart from the
 /// title by `--space-2` beyond the row's own gap.
 pub const FONT_SAMPLE: &str = "Sphinx of black quartz, judge my vow";
@@ -1015,6 +1032,7 @@ impl LauncherView {
         cx: &mut Context<Self>,
     ) {
         self.updating.standing(standing);
+        self.sync_stacked();
         if self.query(cx).is_empty() {
             self.search(cx);
         }
@@ -1028,7 +1046,26 @@ impl LauncherView {
         cx: &mut Context<Self>,
     ) {
         self.updating.install(progress);
+        self.sync_stacked();
         cx.notify();
+    }
+
+    /// The extension-updates row drawn taller while it says something under its title: the lines
+    /// are made to match, wherever the rows or the batch change, so a move made before the next
+    /// frame lands is worked out from the heights that frame will draw.
+    fn sync_stacked(&mut self) {
+        let stacked = self
+            .updating
+            .stacked()
+            .then(|| self.rows.iter().position(|row| row.update))
+            .flatten();
+        if self.lines.iter().find_map(|line| match line {
+            Line::Stacked(at) => Some(*at),
+            _ => None,
+        }) != stacked
+        {
+            list::stacked(&mut self.lines, stacked);
+        }
     }
 
     /// The extension-updates row's batch.
@@ -1182,6 +1219,9 @@ impl LauncherView {
     fn tooltip(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         use flashrail_core::launcher::hint;
         let (on, text) = self.hint_shown()?;
+        // As v0.4.8's bubble sets it (`white-space: normal`): a break or a run of spaces in the
+        // words is one space, and the bubble wraps as one paragraph.
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
         let run = window.text_style().to_run(text.len());
         let lines = window
             .text_system()
@@ -1360,7 +1400,7 @@ impl LauncherView {
                             match said {
                                 Ok(message) if !message.is_empty() => view.status = message,
                                 Ok(_) => {}
-                                Err(why) => view.status = why,
+                                Err(why) => view.status = footer::sentence(&why),
                             }
                             cx.notify();
                         });
@@ -1451,7 +1491,7 @@ impl LauncherView {
                     match said {
                         Ok(message) if !message.is_empty() => view.status = message,
                         Ok(_) => {}
-                        Err(why) => view.status = why,
+                        Err(why) => view.status = footer::sentence(&why),
                     }
                     cx.notify();
                 });
@@ -1820,8 +1860,7 @@ impl LauncherView {
                     .overflow_hidden()
                     .flex()
                     .flex_col()
-                    .font_family(MONO)
-                    .font_features(gpui_kit::FontFeatures::default())
+                    .font(mono_font())
                     .text_size(px(preview::TEXT_SIZE))
                     .line_height(px(preview::TEXT_LINE))
                     // A step brighter than the rows' secondary words: thin 10 px strokes read
@@ -1859,7 +1898,7 @@ impl LauncherView {
                     .absolute()
                     .top(px(preview::EDGE))
                     .bottom(px(preview::EDGE))
-                    .right(px(preview::EDGE))
+                    .right(px(self.strip_right()))
                     .w(px(preview::WIDTH))
                     .rounded(px(ROW_RADIUS))
                     .shadow(self.popover_shadow()),
@@ -1874,6 +1913,17 @@ impl LauncherView {
             .child(inside)
             .into_any_element(),
         )
+    }
+
+    /// How far the strip's right edge is from the list's: its own edge, or while the scrollbar's
+    /// thumb is drawn the track's width, so the thumb is never drawn over the strip.
+    fn strip_right(&self) -> f32 {
+        let (_, content) = list::tops(&self.lines);
+        if list::thumb(self.scroll_top, self.viewport, content, CAP_HEIGHT).is_some() {
+            SCROLLBAR
+        } else {
+            preview::EDGE
+        }
     }
 
     /// How far shown the file preview strip was drawn in the last frame, while it is drawn.
@@ -2005,6 +2055,7 @@ impl LauncherView {
         let ch = f32::from(zero.width);
         let line = f32::from(zero.ascent + zero.descent).round();
         let unset = face == chip::Face::Unset;
+        let name = chip::label(&face);
         let surface = div()
             .flex_none()
             .flex()
@@ -2037,6 +2088,8 @@ impl LauncherView {
             surface,
         )
         .id("ai-chip")
+        .role(Role::Button)
+        .aria_label(name)
         .debug_selector(|| "ai-chip".to_string())
         .child(glaze.control_rim(CAPSULE, lit))
         .child(glaze.control_spec(CAPSULE, 140.0, lit))
@@ -2410,12 +2463,18 @@ impl LauncherView {
     /// popover is open over the list (its scrim takes the pointer) or the list is not drawn,
     /// and while the pointer is off the window or has not moved since the summon.
     fn row_under_pointer(&self, window: &Window) -> Option<usize> {
-        if !self.pointer_here
-            || !self.pointer_in_list
-            || self.menu.is_some()
-            || self.panel.is_some()
-            || self.not_drawn.is_some()
-        {
+        if !self.pointer_here || !self.pointer_in_list {
+            return None;
+        }
+        self.row_at_mouse(window)
+    }
+
+    /// The row the mouse is over by the list's geometry alone: the one source of which row the
+    /// pointer is on, for the row lit under it and the row it last moved over, so the two cannot
+    /// name different rows where the drawn hitboxes are snapped to device pixels and the rows'
+    /// own edges are not (125 % and 175 %).
+    fn row_at_mouse(&self, window: &Window) -> Option<usize> {
+        if self.menu.is_some() || self.panel.is_some() || self.not_drawn.is_some() {
             return None;
         }
         let at = window.mouse_position();
@@ -2425,7 +2484,7 @@ impl LauncherView {
             return None;
         }
         // The file preview strip covers the rows' right-hand columns.
-        if self.strip_shown.is_some() && x >= width - preview::EDGE - preview::WIDTH {
+        if self.strip_shown.is_some() && x >= width - self.strip_right() - preview::WIDTH {
             return None;
         }
         list::row_at(&self.lines, y + self.scroll_top)
@@ -2490,7 +2549,7 @@ impl LauncherView {
                         let asker = answer.await;
                         let _ = view.update(cx, |view, cx| match asker {
                             Err(why) => {
-                                view.status = why;
+                                view.status = footer::sentence(&why);
                                 cx.notify();
                             }
                             Ok(asker) => match chip::not_ready(&asker) {
@@ -2752,6 +2811,7 @@ impl LauncherView {
         self.selected = selection_after(held, self.selected, &rows, same_query);
         self.lines = list::lines(&rows);
         self.rows = rows;
+        self.sync_stacked();
         self.icons.retry_failures();
         // An ask for a row of the list that was is given up, and asked again if the row is
         // drawn again; a read already in flight is shared by the new ask.
@@ -2773,14 +2833,14 @@ impl LauncherView {
             self.open_when_shown = Some(running);
             return;
         }
-        let Some(row) = self.rows.get(self.selected) else {
+        let Some(row) = self.rows.get(self.selected).cloned() else {
             return;
         };
         // The notice that the files are being read has nothing for Enter to do.
-        if footer::open_word(Some(row)).is_none() {
+        if footer::open_word(Some(&row)).is_none() {
             return;
         }
-        let applies = flashrail_core::launcher::rows::enter(row)
+        let applies = flashrail_core::launcher::rows::enter(&row)
             == flashrail_core::launcher::rows::Enter::ApplyUpdates;
         if applies {
             match self.updating.pressed() {
@@ -2790,10 +2850,12 @@ impl LauncherView {
                     self.refused(flashrail_core::launcher::enter::not_drawn("The store"), cx);
                     return;
                 }
-                Press::Apply => cx.notify(),
+                Press::Apply => {
+                    self.sync_stacked();
+                    cx.notify()
+                }
             }
         }
-        let row = row.clone();
         self.opened(row, applies, cx);
     }
 
@@ -2823,11 +2885,12 @@ impl LauncherView {
                     Err(why) => {
                         flashrail_core::say!("{why}");
                         let _ = view.update(cx, |view, cx| {
-                            view.status = why;
+                            view.status = footer::sentence(&why);
                             // The batch marked running at the press never ran, or ended
                             // before it could say so: nothing else will let the row go.
                             if applies {
                                 view.updating.refused();
+                                view.sync_stacked();
                             }
                             cx.notify();
                         });
@@ -2999,7 +3062,7 @@ impl LauncherView {
                                 view.followed(follow, window, cx);
                             }
                         }
-                        Err(why) => view.status = why,
+                        Err(why) => view.status = footer::sentence(&why),
                     }
                     cx.notify();
                 });
@@ -3022,7 +3085,7 @@ impl LauncherView {
                 let _ = view.update(cx, |view, cx| {
                     view.status = match said {
                         Ok(message) => message,
-                        Err(why) => why,
+                        Err(why) => footer::sentence(&why),
                     };
                     cx.notify();
                 });
@@ -3694,6 +3757,16 @@ fn switch(
         )
 }
 
+/// What a popover and a tooltip cast in `colours`: the edge all the way round, then the drop
+/// under it ([`crate::ui::theme::POPOVER_DROP`] in the tone's strength).
+pub fn popover_shadow(colours: &RowColours) -> Vec<BoxShadow> {
+    let (down, blur, spread) = crate::ui::theme::POPOVER_DROP;
+    vec![
+        glaze::shadow(colours.menu_edge, 0., 0., 0., 1., false),
+        glaze::shadow(colours.menu_drop, 0., down, blur, spread, false),
+    ]
+}
+
 impl LauncherView {
     /// The icon slot of the row at `index`, asking for a file's icon the first time it is drawn.
     fn icon_slot(&mut self, index: usize, cx: &mut Context<Self>) -> gpui_kit::Div {
@@ -3730,6 +3803,7 @@ impl LauncherView {
                     .text_size(px(EQUALS_SIZE))
                     .font_family(self.face.display.clone())
                     .text_color(colours.meta)
+                    .child(style_probe("answer-equals", &self.styles))
                     .child("="),
             ),
             Icon::Tile(name) => {
@@ -3798,54 +3872,28 @@ impl LauncherView {
         } else {
             colours.accent
         };
-        let piece = match self.updating.far {
-            // The fill follows the install straight over 120 ms, as its width's transition did.
-            Some(far) => div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .h_full()
-                .w(px(UPDATE_BAR_WIDTH
-                    * self.tweens.linear(
-                        "update-bar",
-                        far.clamp(0.0, 1.0),
-                        cx.background_executor().now(),
-                        self.reduce_motion,
-                    )))
-                .bg(fill),
-            // With less motion asked for, the whole track at 0.4, still (v0.4.8's
-            // `prefers-reduced-motion` rule).
-            // Behind another window too: the sweep is a loop with no end, so it runs only in
-            // front.
-            None if self.reduce_motion || self.sweep_still => div()
-                .debug_selector(|| "update-bar-piece".to_string())
-                .absolute()
-                .top_0()
-                .left_0()
-                .h_full()
-                .w(px(UPDATE_BAR_WIDTH))
-                .bg(fill.opacity(0.4)),
-            None => {
-                let width = UPDATE_BAR_WIDTH * 0.4;
-                let left = {
-                    let now = cx.background_executor().now();
-                    let since = now.duration_since(self.updating_since.unwrap_or(now));
-                    // Each sweep eased on `--ease`, as its animation was.
-                    let p = flashrail_core::launcher::motion::ease(
-                        (since.as_millis() % 1_400) as f32 / 1_400.0,
-                    );
-                    width * (-1.0 + 3.5 * p)
-                };
-                div()
-                    .debug_selector(|| "update-bar-piece".to_string())
-                    .absolute()
-                    .top_0()
-                    .left(px(left))
-                    .h_full()
-                    .w(px(width))
-                    .bg(fill)
-            }
-        };
+        let now = cx.background_executor().now();
+        // The fill follows the install straight over 120 ms, as its width's transition did.
+        let far = self.updating.far.map(|far| {
+            self.tweens
+                .linear("update-bar", far.clamp(0.0, 1.0), now, self.reduce_motion)
+        });
+        // Still with less motion asked for; behind another window too, since the sweep is a loop
+        // with no end that runs only in front.
+        let (left, width, alpha) = flashrail_core::launcher::updates::bar_piece(
+            UPDATE_BAR_WIDTH,
+            far,
+            self.reduce_motion || self.sweep_still,
+            now.duration_since(self.updating_since.unwrap_or(now)),
+        );
+        let piece = div()
+            .debug_selector(|| "update-bar-piece".to_string())
+            .absolute()
+            .top_0()
+            .left(px(left))
+            .h_full()
+            .w(px(width))
+            .bg(fill.opacity(alpha));
         div()
             .debug_selector(|| "update-bar".to_string())
             .relative()
@@ -4014,16 +4062,6 @@ impl LauncherView {
             // out over 120 ms.
             .bg(fill)
             .shadow(vec![edge(catch, 0., 1.)])
-            .on_mouse_move(
-                cx.listener(move |view, _: &gpui_kit::MouseMoveEvent, _, cx| {
-                    guard("the pointer moving over a row", || {
-                        if view.pointer_row != Some(index) {
-                            view.pointer_row = Some(index);
-                            cx.notify();
-                        }
-                    })
-                }),
-            )
             .when(row.update, |this| {
                 this.border_b_1().border_color(colours.hairline)
             })
@@ -4492,19 +4530,7 @@ impl LauncherView {
         // The footer controls the last frame painted, and where.
         self.footer_drawn = std::mem::take(&mut *self.footer_at.borrow_mut());
         *self.footer_last.borrow_mut() = self.footer_drawn.iter().map(|(id, _)| *id).collect();
-        // The extension-updates row is drawn taller while it says something under its title.
-        let stacked = self
-            .updating
-            .stacked()
-            .then(|| self.rows.iter().position(|row| row.update))
-            .flatten();
-        if self.lines.iter().find_map(|line| match line {
-            Line::Stacked(at) => Some(*at),
-            _ => None,
-        }) != stacked
-        {
-            list::stacked(&mut self.lines, stacked);
-        }
+        self.sync_stacked();
         // What was said below the bar since the last frame opens the fold, or closes it.
         if self.settle(cx) && self.rows.is_empty() && self.answering.is_none() {
             self.search(cx);
@@ -4808,6 +4834,19 @@ impl LauncherView {
                         .on_scroll(cx.listener(|view, event: &ScrollEvent, _, cx| {
                             guard("the list's wheel", || view.wheeled(event, cx))
                         }))
+                        // The row the pointer moved over, worked out from the list's geometry as
+                        // the row lit under it is, and not from a row's own hitbox.
+                        .on_mouse_move(cx.listener(
+                            |view, _: &gpui_kit::MouseMoveEvent, window, cx| {
+                                guard("the pointer moving over the list", || {
+                                    let row = view.row_at_mouse(window);
+                                    if row.is_some() && view.pointer_row != row {
+                                        view.pointer_row = row;
+                                        cx.notify();
+                                    }
+                                })
+                            },
+                        ))
                         // Whether the pointer is over the list, kept through keys (GPUI's own hover
                         // turns off at any key); leaving it forgets the row the pointer last moved
                         // over.
@@ -5193,11 +5232,7 @@ impl LauncherView {
     /// What a popover and a tooltip cast: their edge all the way round (`--menu-edge`) and the
     /// small soft shadow under them.
     fn popover_shadow(&self) -> Vec<BoxShadow> {
-        let (down, blur, spread) = crate::ui::theme::POPOVER_DROP;
-        vec![
-            glaze::shadow(self.colours.menu_edge, 0., 0., 0., 1., false),
-            glaze::shadow(self.colours.menu_drop, 0., down, blur, spread, false),
-        ]
+        popover_shadow(&self.colours)
     }
 
     /// A popover entry's line glyph `path`, `size` square in a `boxed` square: in `base` ink,

@@ -774,6 +774,7 @@ pub enum BrainCall {
 struct Holding {
     previews: bool,
     icons: bool,
+    searches: bool,
     waits: Vec<async_channel::Sender<()>>,
 }
 
@@ -987,7 +988,13 @@ impl FakeBrain {
         self.holding.lock().unwrap_or_else(|p| p.into_inner()).icons = true;
     }
 
-    /// How many held previews and icons are still waited for.
+    /// Searches asked from now on wait, as one over a slow index does, until
+    /// [`Self::let_asks_go`]; each then answers what the brain was told to answer when it was asked.
+    pub fn hold_searches(&self) {
+        self.holding.lock().unwrap_or_else(|p| p.into_inner()).searches = true;
+    }
+
+    /// How many held previews, icons and searches are still waited for.
     pub fn waiting_asks(&self) -> usize {
         self.holding
             .lock()
@@ -998,11 +1005,12 @@ impl FakeBrain {
             .count()
     }
 
-    /// Every held preview and icon answers, and later ones answer at once.
+    /// Every held preview, icon and search answers, and later ones answer at once.
     pub fn let_asks_go(&self) {
         let mut holding = self.holding.lock().unwrap_or_else(|p| p.into_inner());
         holding.previews = false;
         holding.icons = false;
+        holding.searches = false;
         for one in holding.waits.drain(..) {
             let _ = one.try_send(());
         }
@@ -1138,16 +1146,23 @@ impl Brain for FakeBrain {
 
     fn search(&self, query: String) -> Answer<Result<Vec<Row>, String>> {
         self.record(BrainCall::Search(query));
-        if let Some(why) = self
+        let answer: Result<Vec<Row>, String> = match self
             .failing
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clone()
         {
-            return Box::pin(std::future::ready(Err(why)));
+            Some(why) => Err(why),
+            None => Ok(self.rows.lock().unwrap_or_else(|p| p.into_inner()).clone()),
+        };
+        if self.holding.lock().unwrap_or_else(|p| p.into_inner()).searches {
+            let wait = self.held_ask();
+            return Box::pin(async move {
+                let _ = wait.recv().await;
+                answer
+            });
         }
-        let rows = self.rows.lock().unwrap_or_else(|p| p.into_inner()).clone();
-        Box::pin(std::future::ready(Ok(rows)))
+        Box::pin(std::future::ready(answer))
     }
 
     fn elsewhere(&self, query: String) -> Answer<Result<FoundElsewhere, String>> {

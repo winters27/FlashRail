@@ -115,6 +115,12 @@ fn the_answer_takes_the_querys_display_face_and_each_run_its_tracking(cx: &mut T
     let field = painted(&mut launcher, "field");
     let title = painted(&mut launcher, "answer-title");
     let chip = painted(&mut launcher, "alias-chip");
+    let equals = painted(&mut launcher, "answer-equals");
+    assert_eq!(
+        equals.family.as_ref(),
+        "Segoe UI Variable Display",
+        "the answer's `=` tile is not in the query's display face"
+    );
     assert_eq!(field.family.as_ref(), "Segoe UI Variable Display");
     assert_eq!(
         title.family.as_ref(),

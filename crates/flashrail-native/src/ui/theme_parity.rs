@@ -905,6 +905,32 @@ fn the_colours_drawn_otherwise_are_the_ones_chosen() {
             [0.0, 0.0, 0.0, if light { 0.16 } else { 0.6 }],
         );
         assert_eq!(crate::ui::theme::POPOVER_DROP, (4.0, 12.0, -2.0));
+        // What is drawn: the shadow a popover and a tooltip are given, its second layer being the
+        // drop (4 down, 12 of blur which GPUI takes as a radius of 6, 2 drawn in) in the tone's
+        // strength, under the edge all round.
+        let layers = crate::ui::launcher::popover_shadow(&c);
+        assert_eq!(layers.len(), 2, "{name}: the edge and the drop");
+        let (edge, drop) = (&layers[0], &layers[1]);
+        same(
+            "a popover's drawn edge",
+            drawn(edge.color),
+            drawn(c.menu_edge),
+        );
+        same(
+            "a popover's drawn drop",
+            drawn(drop.color),
+            [0.0, 0.0, 0.0, if light { 0.16 } else { 0.6 }],
+        );
+        assert_eq!(
+            (
+                f32::from(drop.offset.x),
+                f32::from(drop.offset.y),
+                f32::from(drop.blur_radius),
+                f32::from(drop.spread_radius),
+            ),
+            (0.0, 4.0, 6.0, -2.0),
+            "{name}: a popover's drawn drop"
+        );
         // On the light theme a popover's rim is the accent at 0.3 (the stylesheet's 0.5), and a
         // keycap on a raised surface has a face lighter than it, white to #eceef1, with a firmer
         // shadow; on the dark themes a raised keycap is the footer's.

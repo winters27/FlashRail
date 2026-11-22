@@ -222,3 +222,70 @@ fn only_the_file_the_selection_rests_on_is_read(cx: &mut TestAppContext) {
         None
     );
 }
+
+/// While the list overflows and the scrollbar's thumb is drawn, the strip ends where the track
+/// begins, so the thumb is never drawn over it; the list's own rows still keep their bounds.
+#[gpui::test]
+fn the_strip_stops_short_of_the_scrollbar_while_its_thumb_is_drawn(cx: &mut TestAppContext) {
+    let brain = std::sync::Arc::new(FakeBrain::new());
+    let mut rows = vec![file("notes.txt", NOTES)];
+    rows.extend((0..60).map(|n| row("app", &format!("Program {n:02}"), "", "Application")));
+    brain.set_rows(rows);
+    brain.set_preview(
+        NOTES,
+        Ok(Some(Seen::Text(lines("first line\nsecond line")))),
+    );
+    let mut launcher = open_over(cx, brain);
+    redrawn(&mut launcher);
+    later(&mut launcher, 100);
+    redrawn(&mut launcher);
+    later(&mut launcher, 300);
+    redrawn(&mut launcher);
+    let strip = launcher
+        .cx
+        .debug_bounds("preview-strip")
+        .expect("the strip is not drawn");
+    let track = launcher
+        .cx
+        .debug_bounds("scroll-track")
+        .expect("the long list drew no scrollbar");
+    assert!(
+        f32::from(strip.right()) <= f32::from(track.left()),
+        "the strip ends at {:?}, over the scrollbar that begins at {:?}",
+        strip.right(),
+        track.left()
+    );
+    let width = launcher
+        .cx
+        .update(|window, _| f32::from(window.viewport_size().width));
+    assert_eq!(
+        f32::from(strip.right()),
+        width - 10.0,
+        "the strip is not at the track's edge"
+    );
+}
+
+/// A preview's text falls back through the stylesheet's own next faces when `--font-mono`'s first
+/// is missing: what is set in is what `theme.css` lists, in its order.
+#[test]
+fn a_previews_text_falls_back_through_the_stylesheets_mono_faces() {
+    let sheet = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../src/lib/theme/theme.css"
+    ))
+    .expect("the stylesheet");
+    let line = sheet
+        .lines()
+        .find(|line| line.trim_start().starts_with("--font-mono:"))
+        .expect("--font-mono");
+    let named: Vec<&str> = line
+        .split('"')
+        .enumerate()
+        .filter(|(at, _)| at % 2 == 1)
+        .map(|(_, name)| name)
+        .collect();
+    let font = flashrail_native::ui::launcher::mono_font();
+    let mut set_in = vec![font.family.to_string()];
+    set_in.extend(font.fallbacks.expect("fallbacks").fallback_list().iter().cloned());
+    assert_eq!(set_in, named, "the preview's faces are not the stylesheet's");
+}

@@ -514,3 +514,37 @@ fn a_failed_search_says_why_in_place_of_the_rows_and_opens_nothing(cx: &mut Test
         "the failure outlived an answer"
     );
 }
+
+/// A move pressed while a search runs waits for its rows; when that search fails the move has no
+/// rows to land on and is dropped, so the answer that follows draws its rows with the first one
+/// selected, not moved by a key pressed under the failure.
+#[gpui::test]
+fn a_move_pressed_under_a_failing_search_is_dropped_not_kept_for_the_next_answer(
+    cx: &mut TestAppContext,
+) {
+    let brain = std::sync::Arc::new(flashrail_native::ui::brain::FakeBrain::new());
+    brain.set_rows(vec![
+        row("app", "Alpha", "", "Application"),
+        row("app", "Beta", "", "Application"),
+        row("app", "Gamma", "", "Application"),
+    ]);
+    let mut launcher = crate::open_over(cx, brain.clone());
+    launcher.typed("a");
+    assert_eq!(launcher.ids().len(), 3);
+    brain.hold_searches();
+    brain.set_search_failing(Some("the index is being read again"));
+    launcher.typed("b");
+    assert_eq!(brain.waiting_asks(), 1, "the search is not waiting");
+    launcher.pressed("down");
+    brain.let_asks_go();
+    launcher.cx.run_until_parked();
+    assert!(launcher.ids().is_empty(), "the failure left rows on screen");
+    brain.set_search_failing(None);
+    launcher.typed("c");
+    assert_eq!(launcher.ids().len(), 3);
+    assert_eq!(
+        launcher.selected(),
+        0,
+        "a key pressed under the failing search moved the next answer's selection"
+    );
+}

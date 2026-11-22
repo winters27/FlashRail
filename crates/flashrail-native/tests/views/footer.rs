@@ -103,9 +103,10 @@ fn what_enter_came_to_stays_on_the_status_line_until_the_next_summon(cx: &mut Te
     );
     brain.set_opened(Err("could not open: no such command: app:x".to_string()));
     launcher.pressed("enter");
+    // The reason is passed through as the brain wrote it, but it starts a sentence on the line.
     assert_eq!(
         status(&mut launcher),
-        "could not open: no such command: app:x"
+        "Could not open: no such command: app:x"
     );
 }
 
@@ -205,6 +206,62 @@ fn the_flashrail_menu_takes_its_keys_and_runs_its_entry(cx: &mut TestAppContext)
             .any(|command| matches!(command, Command::Hide)),
         "Escape with the menu open closed the launcher"
     );
+}
+
+/// Every entry of the Flashrail menu that opens a settings section is named as not drawn
+/// natively, and asks the brain nothing: Settings, Appearance, Extensions and About alike.
+#[gpui::test]
+fn every_settings_entry_of_the_menu_is_named_and_asks_the_brain_nothing(
+    cx: &mut TestAppContext,
+) {
+    use flashrail_core::launcher::footer::{settings_section, MENU};
+    let brain = std::sync::Arc::new(FakeBrain::new());
+    brain.set_rows(vec![row("app", "Firefox", "", "Application")]);
+    let mut launcher = open_over(cx, brain);
+    let view = launcher.view.clone();
+    let settings: Vec<usize> = MENU
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| settings_section(entry.item).is_some())
+        .map(|(at, _)| at)
+        .collect();
+    assert_eq!(settings.len(), 4, "the entries that open a settings section");
+    for at in settings {
+        let label = MENU[at].label;
+        summoned_again(&mut launcher);
+        assert_eq!(
+            launcher
+                .view
+                .read_with(launcher.cx, |v, _| v.not_drawn().map(str::to_string)),
+            None,
+            "{label}: the summon left a view named"
+        );
+        launcher
+            .cx
+            .update(|_, cx| view.update(cx, |view, cx| view.toggle_menu(cx)));
+        if at > 0 {
+            launcher.pressed(&vec!["down"; at].join(" "));
+        }
+        assert_eq!(
+            launcher.view.read_with(launcher.cx, |v, _| v.menu()),
+            Some(at),
+            "{label}: the menu is not on it"
+        );
+        let before = launcher.calls().len();
+        launcher.pressed("enter");
+        assert_eq!(
+            launcher
+                .view
+                .read_with(launcher.cx, |v, _| v.not_drawn().map(str::to_string)),
+            Some(flashrail_core::launcher::enter::settings_not_drawn()),
+            "{label}: its settings are not named as not drawn"
+        );
+        assert_eq!(
+            launcher.calls()[before..],
+            [],
+            "{label}: the entry asked the brain for something"
+        );
+    }
 }
 
 #[gpui::test]
@@ -459,6 +516,43 @@ fn the_updates_row_applies_once_shows_its_batch_and_sends_a_parked_one_to_the_st
     assert_eq!(status(&mut launcher), "");
 }
 
+/// The updates row is stacked in the list's lines the moment its batch says something, not when
+/// the next frame is drawn, so a key held in between works out its scroll from the heights that
+/// frame will draw.
+#[gpui::test]
+fn the_updates_row_is_stacked_in_the_lines_before_any_frame_is_drawn(cx: &mut TestAppContext) {
+    use flashrail_core::launcher::list::Line;
+    use flashrail_core::store::updates::{Failure, Standing};
+    let brain = std::sync::Arc::new(FakeBrain::new());
+    let mut behind = row("extensions-behind", "2 extensions", "", "Updates");
+    behind.update = true;
+    brain.set_rows(vec![behind, row("app", "Notepad", "", "Application")]);
+    let mut launcher = open_over(cx, brain);
+    let view = launcher.view.clone();
+    let stacked = |lines: &[Line]| lines.contains(&Line::Stacked(0));
+    assert!(
+        !stacked(&launcher.view.read_with(launcher.cx, |view, _| view.lines().to_vec())),
+        "stacked at rest"
+    );
+    // Read inside the same update that says it, before anything is drawn.
+    let lines = launcher.cx.update(|_, cx| {
+        view.update(cx, |view, cx| {
+            view.extension_updates(
+                &Standing {
+                    failed: vec![Failure {
+                        title: "Git".into(),
+                        why: "npm was not found".into(),
+                    }],
+                    ..Standing::default()
+                },
+                cx,
+            );
+            view.lines().to_vec()
+        })
+    });
+    assert!(stacked(&lines), "not stacked until a frame is drawn: {lines:?}");
+}
+
 /// A batch that cannot say how far it is sweeps a 40 % piece across its bar, and with less motion
 /// asked for the bar is filled across its whole track instead, still.
 #[gpui::test]
@@ -489,6 +583,26 @@ fn with_less_motion_a_batch_with_no_figure_fills_its_whole_bar(cx: &mut TestAppC
     let piece = bounds(&mut launcher, "update-bar-piece").expect("the still fill");
     assert_eq!(piece.size.width, bar.size.width, "the fill spans the track");
     assert_eq!(piece.left(), bar.left());
+    // The drawn quad, not the view's own record of it: the track's fill at 0.4, standing still.
+    let still = launcher.painted_fills("update-bar-piece");
+    assert_eq!(
+        still.last().map(|ink| ink.a),
+        Some(0.4),
+        "the still bar is not drawn at 0.4: {still:?}"
+    );
+    // What the frames before asked for is delivered; the still bar asks for nothing more.
+    launcher
+        .cx
+        .update(|window, cx| window.simulate_next_frame(cx));
+    launcher
+        .cx
+        .executor()
+        .advance_clock(std::time::Duration::from_millis(200));
+    launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
+    let asked = launcher
+        .cx
+        .update(|window, cx| window.simulate_next_frame(cx));
+    assert_eq!(asked, 0, "the bar with less motion asked for a frame");
 }
 
 /// The test window brought in front, as a summoned launcher is.

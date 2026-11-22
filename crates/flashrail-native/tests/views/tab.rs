@@ -176,7 +176,7 @@ fn tab_asks_the_model_or_says_why_it_cannot(cx: &mut TestAppContext) {
     assert_eq!(named(&mut launcher), Some(not_drawn("AI Chat")));
     brain.set_ai(Err("the brain stopped".into()));
     launcher.pressed("tab");
-    assert_eq!(status(&mut launcher), "the brain stopped");
+    assert_eq!(status(&mut launcher), "The brain stopped");
 }
 
 /// `?` on an exactly empty field names the keyboard reference and types nothing; after any

@@ -63,6 +63,70 @@ fn the_row_the_pointer_moved_over_is_kept_until_it_leaves_the_list(cx: &mut Test
     assert_eq!(over(&mut launcher), None);
 }
 
+/// At 125 % and 175 % the rows' hitboxes are snapped to device pixels and their logical edges
+/// are not, so a pointer on a row's last device row is on the next row by one reckoning and the
+/// row before by the other. The row lit under the pointer and the row it last moved over are one
+/// row wherever the pointer is on either side of a boundary.
+#[gpui::test]
+fn the_row_lit_and_the_row_moved_over_are_one_row_at_125_percent(cx: &mut TestAppContext) {
+    one_row_lit_at(cx, 1.25);
+}
+
+/// As above, at 175 %.
+#[gpui::test]
+fn the_row_lit_and_the_row_moved_over_are_one_row_at_175_percent(cx: &mut TestAppContext) {
+    one_row_lit_at(cx, 1.75);
+}
+
+fn one_row_lit_at(cx: &mut TestAppContext, scale: f32) {
+    {
+        let mut launcher = ranked(cx);
+        launcher.cx.simulate_scale_factor_change(scale);
+        launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
+        let rows: Vec<_> = (0..3)
+            .map(|n| {
+                launcher
+                    .cx
+                    .debug_bounds(match n {
+                        0 => "row-0",
+                        1 => "row-1",
+                        _ => "row-2",
+                    })
+                    .expect("a row")
+            })
+            .collect();
+        let x = rows[0].center().x;
+        let mut crossed = 0;
+        for pair in rows.windows(2) {
+            // The boundary between two rows, and a device pixel's width each side of it.
+            let boundary = f32::from(pair[0].bottom());
+            let mut y = boundary - 2.0;
+            while y < boundary + 2.0 {
+                launcher.cx.simulate_mouse_move(
+                    point(x, px(y)),
+                    None,
+                    Modifiers::none(),
+                );
+                launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
+                let (lit, moved) = launcher.view.read_with(launcher.cx, |view, _| {
+                    (view.under_pointer(), view.pointer_row())
+                });
+                // Between two rows nothing is lit and the row last moved over is kept.
+                if lit.is_some() {
+                    assert_eq!(
+                        lit, moved,
+                        "at {scale}x, a pointer at y {y} (the boundary is {boundary}) lights row \
+                         {lit:?} and last moved over row {moved:?}"
+                    );
+                }
+                crossed += usize::from(lit.is_some());
+                y += 0.05;
+            }
+        }
+        assert!(crossed > 0, "the sweep never touched a row at {scale}x");
+    }
+}
+
 /// A row's fill drawn after the clock moved on by `ms`.
 fn fill_after(launcher: &mut Launcher, index: usize, ms: u64) -> gpui::Rgba {
     launcher
