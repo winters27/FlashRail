@@ -76,10 +76,11 @@ fn the_file_search_row_comes_with_the_commands_and_the_rest_after_120_ms(cx: &mu
 }
 
 /// A browser whose tabs are still being read holds nothing up: the files, pages and offers come
-/// as they do, and the tabs are asked for after and drawn where tabs go, below the files and
-/// above the pages.
+/// as they do, and the tabs are asked for after. **What lands late goes below what is on
+/// screen**: with every row in view, the tabs come after the last, and the page row under the
+/// pointer is where it was, at the same place, and still the one pointed at.
 #[gpui::test]
-fn tabs_read_late_come_after_and_go_where_tabs_go(cx: &mut TestAppContext) {
+fn tabs_read_late_land_below_the_rows_on_screen(cx: &mut TestAppContext) {
     let found = vec![
         row("file", "fire.txt", "C:\\fire.txt", "File"),
         row("browser", "Fire safety", "Edge", "History"),
@@ -98,11 +99,55 @@ fn tabs_read_late_come_after_and_go_where_tabs_go(cx: &mut TestAppContext) {
             "app:Firefox",
             "file-setup:Reading your files",
             "file:fire.txt",
-            "browser-tab:Fire map",
             "browser:Fire safety",
-            "websearch:Search for f"
+            "websearch:Search for f",
+            "browser-tab:Fire map",
         ]
     );
+}
+
+/// The page row under the pointer stays put when tabs land: the same row at the same bounds,
+/// still the row pointed at.
+#[gpui::test]
+fn the_row_under_the_pointer_stays_put_when_tabs_land(cx: &mut TestAppContext) {
+    let found = vec![
+        row("file", "fire.txt", "C:\\fire.txt", "File"),
+        row("browser", "Fire safety", "Edge", "History"),
+    ];
+    let brain = brain(Ok(found));
+    let mut launcher = open_over(cx, brain.clone());
+    launcher.typed("f");
+    later(&mut launcher, 120);
+    let page = |launcher: &mut Launcher| {
+        launcher
+            .ids()
+            .iter()
+            .position(|id| id == "browser:Fire safety")
+            .expect("the page row")
+    };
+    let at = page(&mut launcher);
+    let bounds = launcher
+        .cx
+        .debug_bounds(Box::leak(format!("row-{at}").into_boxed_str()))
+        .expect("the page row drawn");
+    launcher
+        .cx
+        .simulate_mouse_move(bounds.center(), None, gpui::Modifiers::none());
+    later(&mut launcher, 10);
+    // The next search's tabs come late; its rows are the same until they land.
+    brain.set_late_tabs(Some(vec![row("browser-tab", "Fire map", "Edge", "Edge")]));
+    launcher.typed(" ");
+    later(&mut launcher, 120);
+    launcher.cx.run_until_parked();
+    assert!(launcher.ids().contains(&"browser-tab:Fire map".to_string()), "no tabs landed");
+    let now = page(&mut launcher);
+    let moved = launcher
+        .cx
+        .debug_bounds(Box::leak(format!("row-{now}").into_boxed_str()))
+        .expect("the page row drawn");
+    assert_eq!(moved, bounds, "the page row moved when tabs landed");
+    let pointed = launcher.view.read_with(launcher.cx, |view, _| view.pointer_row());
+    assert_eq!(pointed, Some(now), "the row pointed at is another row");
 }
 
 #[gpui::test]

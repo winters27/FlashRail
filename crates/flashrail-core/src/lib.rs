@@ -40,6 +40,7 @@ pub mod files;
 pub mod files_ops;
 pub mod fonts;
 pub mod games;
+pub mod gecko_sessions;
 pub mod hello;
 pub mod helper;
 pub mod hooks;

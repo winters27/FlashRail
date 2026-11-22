@@ -2485,8 +2485,9 @@ impl LauncherView {
         .detach();
     }
 
-    /// The tabs of a browser read that search `id` left out, put where tabs go among the rows
-    /// on screen once they land, while it is still the latest; nothing else waits for them.
+    /// The tabs of a browser read that search `id` left out, put among the rows on screen once
+    /// they land, while it is still the latest, where nothing in view moves
+    /// ([`flashrail_core::launcher::elsewhere::landed_late_tabs`]); nothing else waits for them.
     fn take_late_tabs(&mut self, id: u64, query: String, cx: &mut Context<Self>) {
         let late = self.brain.late_tabs(query);
         cx.spawn(async move |view, cx| {
@@ -2496,15 +2497,15 @@ impl LauncherView {
                     if view.searched != id || tabs.is_empty() {
                         return;
                     }
-                    let rows = flashrail_core::launcher::elsewhere::with_late_tabs(
-                        view.rows.clone(),
+                    let Some(rows) = flashrail_core::launcher::elsewhere::landed_late_tabs(
+                        &view.rows,
                         tabs,
-                    );
-                    view.show(
-                        flashrail_core::launcher::rows::one_per_id(rows),
-                        view.showing.clone(),
-                        cx,
-                    );
+                        view.scroll_top,
+                        view.viewport,
+                    ) else {
+                        return;
+                    };
+                    view.show(rows, view.showing.clone(), cx);
                 });
             })
             .await

@@ -2452,6 +2452,7 @@ mod tests {
                 title: title.to_string(),
                 active: true,
                 address: None,
+                id: String::new(),
                 key: "42.16190184.4.0.0.753".to_string(),
             };
 
@@ -2481,6 +2482,7 @@ mod tests {
                 title: title.to_string(),
                 active: front.is_some(),
                 address: front.map(str::to_string),
+                id: String::new(),
                 key: String::new(),
             })
         };
@@ -2538,6 +2540,7 @@ mod tests {
             title: "Inbox".to_string(),
             active: false,
             address: None,
+            id: String::new(),
             key: String::new(),
         };
 

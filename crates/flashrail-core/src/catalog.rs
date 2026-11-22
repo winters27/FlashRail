@@ -650,196 +650,105 @@ pub fn changes_the_index(kind: &notify::EventKind) -> bool {
     }
 }
 
-/// The watches that cover `root` as the walk does, each a path and whether everything below it
-/// is watched: the root's own entries, and each folder directly in it with all below, but the
-/// folders the walk skips by name ([`NOISE`]). `folders` are the root's own folders, links left
-/// out, as the walk follows none, and those a person excluded. A skipped folder can change all
-/// day (`AppData` does, under a home folder) and every change in a watched tree wakes the
-/// watcher, wanted or not.
-pub fn watches(root: &Path, folders: &[PathBuf]) -> Vec<(PathBuf, bool)> {
-    watches_within(root, folders, &[])
-}
-
-/// [`watches`], less the folders in `excluded` below `root` ([`Scope::excludes`]).
-pub fn watches_within(
-    root: &Path,
-    folders: &[PathBuf],
-    excluded: &[PathBuf],
-) -> Vec<(PathBuf, bool)> {
-    let left_out = Folded::new(std::slice::from_ref(&root.to_path_buf()), excluded);
-    let mut plan = vec![(root.to_path_buf(), false)];
-    plan.extend(
-        folders
-            .iter()
-            .filter(|folder| !is_noise(folder) && !left_out.excludes(folder))
-            .map(|folder| (folder.clone(), true)),
-    );
-    plan
-}
-
-/// Whether `folder` is one the walk skips wherever it is, by its name.
-pub fn is_noise(folder: &Path) -> bool {
-    folder
-        .file_name()
-        .and_then(|name| name.to_str())
-        .is_some_and(|name| NOISE.contains(&name))
-}
-
-/// The folders directly in `root`, links and junctions left out.
-pub fn folders_in(root: &Path) -> Vec<PathBuf> {
-    std::fs::read_dir(root)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|entry| {
-            entry
-                .file_type()
-                .is_ok_and(|kind| kind.is_dir() && !kind.is_symlink())
-        })
-        .map(|entry| entry.path())
-        .collect()
-}
-
-/// The watches on a set of roots, kept as the folders in them come and go: each root's own
-/// entries, and each folder directly in it with everything below, but the noise ([`watches`]).
+/// The watches on a set of roots: each root once, with everything below it, and never a folder
+/// below a root.
 ///
-/// Shared by the file index's watch and the install watch. A folder made in a root after the
-/// start is watched once it is reported. One reported removed or renamed is let go, and watched
-/// again when a folder is there again: a deleted folder's watch dies with it, so a folder made
-/// again under the same name would otherwise go unwatched until Flashrail restarts.
+/// **An open directory handle blocks renaming, moving and recycling every folder above it** on
+/// NTFS, whatever its share mode (measured 2026-11-22: a watch on `a\b\c` failed the rename of
+/// `a` and of `b` with 5, and allowed the rename of `c` itself). So a watch on each folder in a
+/// root kept the root from being renamed while Flashrail ran. A root watched whole can be
+/// renamed and holds no handle inside it; what it reports that the walk skips (`AppData` under
+/// a home folder, a build's `target`) is dropped by its path alone in the handler
+/// ([`worth_watching`]) before anything is looked up. The folders above a root stay held by
+/// its watch: only a watch on the volume itself would free them.
+///
+/// Shared by the file index's watch and the install watch. A root removed and made again loses
+/// its watch with it; [`RootWatches::rescan`] watches it again.
 pub struct RootWatches {
     roots: Vec<PathBuf>,
-    excluded: Vec<PathBuf>,
-    covered: std::collections::HashSet<PathBuf>,
+    watched: std::collections::HashSet<PathBuf>,
 }
 
 impl RootWatches {
-    /// Watches `roots` with `watcher`, less the `excluded` folders, saying each watch that
-    /// failed through `failed`; answers the watches and how many roots got at least one.
+    /// Watches each of `roots` with everything below it, saying each watch that failed through
+    /// `failed`; answers the watches and how many roots are watched.
     pub fn start(
         watcher: &mut dyn notify::Watcher,
         roots: &[PathBuf],
-        excluded: &[PathBuf],
         mut failed: impl FnMut(&Path, &notify::Error),
     ) -> (RootWatches, usize) {
-        let mut covered = std::collections::HashSet::new();
-        let mut watching = 0;
+        let mut watched = std::collections::HashSet::new();
         for root in roots {
-            let mut watched = false;
-            for (path, below) in watches_within(root, &folders_in(root), excluded) {
-                let mode = if below {
-                    notify::RecursiveMode::Recursive
-                } else {
-                    notify::RecursiveMode::NonRecursive
-                };
-                match watcher.watch(&path, mode) {
-                    Ok(()) => {
-                        watched = true;
-                        if below {
-                            covered.insert(path);
-                        }
-                    }
-                    Err(err) => failed(&path, &err),
+            match watcher.watch(root, notify::RecursiveMode::Recursive) {
+                Ok(()) => {
+                    watched.insert(root.clone());
                 }
-            }
-            if watched {
-                watching += 1;
+                Err(err) => failed(root, &err),
             }
         }
-        let (roots, excluded) = (roots.to_vec(), excluded.to_vec());
+        let watching = watched.len();
         (
             RootWatches {
-                roots,
-                excluded,
-                covered,
+                roots: roots.to_vec(),
+                watched,
             },
             watching,
         )
     }
 
-    /// Whether `path` lies directly in one of the roots: only such a path changes the watches.
-    pub fn in_a_root(&self, path: &Path) -> bool {
-        self.roots
-            .iter()
-            .any(|root| path.parent() == Some(root.as_path()))
+    /// The folders watched: the roots whose watch was made.
+    pub fn watched(&self) -> Vec<PathBuf> {
+        let mut watched: Vec<PathBuf> = self.watched.iter().cloned().collect();
+        watched.sort();
+        watched
     }
 
-    /// Whether `path` is watched with everything below it.
-    pub fn covers(&self, path: &Path) -> bool {
-        self.covered.contains(path)
-    }
-
-    /// `path` was reported made, removed or renamed. When it lies directly in a root, a watch
-    /// on it is let go, and a folder there now that the walk enters (no link, no noise) is
-    /// watched with everything below it. Answers whether a watch was let go or made: a folder
-    /// came or went.
-    pub fn reported(
-        &mut self,
-        watcher: &mut dyn notify::Watcher,
-        path: &Path,
-        mut failed: impl FnMut(&Path, &notify::Error),
-    ) -> bool {
-        if !self.in_a_root(path) {
-            return false;
-        }
-        let let_go = self.covered.remove(path);
-        if let_go {
-            // A watch whose folder was deleted is already dead; letting it go may fail.
-            let _ = watcher.unwatch(path);
-        }
-        let folder = !is_noise(path)
-            && !Folded::new(&self.roots, &self.excluded).excludes(path)
-            && std::fs::symlink_metadata(path)
-                .is_ok_and(|meta| meta.is_dir() && !meta.file_type().is_symlink());
-        if !folder {
-            return let_go;
-        }
-        match watcher.watch(path, notify::RecursiveMode::Recursive) {
-            Ok(()) => {
-                self.covered.insert(path.to_path_buf());
-            }
-            Err(err) => failed(path, &err),
-        }
-        true
-    }
-
-    /// What is in each root now, read again after the watch lost changes (its buffer
-    /// overflowed): a folder there that is not watched is watched with everything below it, and
-    /// a watched one that is gone is let go. Answers whether a watch was made or let go.
+    /// Every root watched again after the watch lost changes (its buffer overflowed), or after
+    /// a root was removed and made again, whose watch died with it: each watch let go and made
+    /// again for what is there now. Answers whether any root is watched now that was not, or is
+    /// not that was.
     pub fn rescan(
         &mut self,
         watcher: &mut dyn notify::Watcher,
         mut failed: impl FnMut(&Path, &notify::Error),
     ) -> bool {
-        let mut wanted = std::collections::HashSet::new();
+        let before = std::mem::take(&mut self.watched);
         for root in &self.roots {
-            for (path, below) in watches_within(root, &folders_in(root), &self.excluded) {
-                if below {
-                    wanted.insert(path);
-                }
-            }
-        }
-        let gone: Vec<PathBuf> = self.covered.difference(&wanted).cloned().collect();
-        let mut changed = !gone.is_empty();
-        for path in gone {
-            self.covered.remove(&path);
             // A watch whose folder was deleted is already dead; letting it go may fail.
-            let _ = watcher.unwatch(&path);
-        }
-        for path in wanted {
-            if self.covered.contains(&path) {
-                continue;
-            }
-            match watcher.watch(&path, notify::RecursiveMode::Recursive) {
+            let _ = watcher.unwatch(root);
+            match watcher.watch(root, notify::RecursiveMode::Recursive) {
                 Ok(()) => {
-                    self.covered.insert(path);
-                    changed = true;
+                    self.watched.insert(root.clone());
                 }
-                Err(err) => failed(&path, &err),
+                Err(err) => failed(root, &err),
             }
         }
-        changed
+        before != self.watched
     }
+}
+
+/// Whether a change a root's watch reported can be one the walk meets, judged by its path
+/// alone, as the handler must before it looks anything up: below the deepest root holding it,
+/// no folder the walk skips by name ([`NOISE`]), none starting with a dot (the walk leaves out
+/// hidden entries, and a dot is how a name hides), no system folder directly in a drive root
+/// ([`SYSTEM`]), and nothing a person excluded. What passes is still judged by the walk itself
+/// before it is added (a folder hidden by its attribute, one an ignore file names).
+pub fn worth_watching(path: &Path, roots: &[PathBuf], excluded: &[PathBuf]) -> bool {
+    if !worth_indexing_within(path, roots, excluded) {
+        return false;
+    }
+    let Some(root) = root_of(roots, path) else {
+        return true;
+    };
+    let Ok(below) = path.strip_prefix(root) else {
+        return true;
+    };
+    let drive_root = root.parent().is_none();
+    !below.components().enumerate().any(|(depth, part)| {
+        part.as_os_str().to_str().is_some_and(|name| {
+            name.starts_with('.') || (drive_root && depth == 0 && SYSTEM.contains(&name))
+        })
+    })
 }
 
 /// Whether a changed path is one the index would have contained.
@@ -3541,13 +3450,16 @@ mod tests {
             worth_indexing(&inside, roots),
             "nothing excluded, the change counts"
         );
-        let folders = folders_in(home);
-        let watched: Vec<PathBuf> = watches_within(home, &folders, &scope.excluded)
-            .into_iter()
-            .map(|(path, _)| path)
-            .collect();
-        assert!(!watched.contains(&home.join("CrossDevice")), "{watched:?}");
-        assert!(watched.contains(&home.join("Documents")), "{watched:?}");
+        assert!(!worth_watching(
+            &home.join(r"CrossDevice\phone\a.jpg"),
+            roots,
+            &scope.excluded
+        ));
+        assert!(worth_watching(
+            &home.join(r"Documents\a.txt"),
+            roots,
+            &scope.excluded
+        ));
     }
 
     /// A folder written with an environment variable is the variable's folder; a name that is
@@ -3804,25 +3716,20 @@ mod tests {
         );
     }
 
-    /// What judging a watch that lost changes costs on this machine's home folder, against the
-    /// walk such a loss cost before. Ignored: it reads the person's home folder.
+    /// What a watch that lost changes costs on this machine's home folder: the root's watch is
+    /// the only one, so a loss walks the root. Ignored: it reads the person's home folder.
     ///
     /// ```text
-    /// cargo test --lib catalog::tests::what_judging_a_lost_watch_costs_here -- --ignored --nocapture
+    /// cargo test --lib catalog::tests::what_a_lost_watch_costs_here -- --ignored --nocapture
     /// ```
     #[test]
     #[ignore]
-    fn what_judging_a_lost_watch_costs_here() {
+    fn what_a_lost_watch_costs_here() {
         let home = PathBuf::from(std::env::var("USERPROFILE").expect("a home folder"));
         let scope = Scope::roots(vec![home.clone()]);
-        for (folder, _) in watches_within(&home, &folders_in(&home), &[]).into_iter().skip(1) {
-            let at = std::time::Instant::now();
-            let entered = walk_enters(&scope, &folder);
-            println!("{:<40} entered {entered:<5} judged in {:?}", folder.display(), at.elapsed());
-        }
         let at = std::time::Instant::now();
         let walked = Catalog::build_within(&scope, &Stop::default());
-        println!("the walk a loss cost before: {} entries in {:?}", walked.len(), at.elapsed());
+        println!("the walk a loss costs: {} entries in {:?}", walked.len(), at.elapsed());
     }
 
     /// A folder holding more than a patch walks asks for the walk instead, and a quit raised
@@ -3885,12 +3792,12 @@ mod tests {
             &scope.roots,
             &scope.excluded
         ));
-        let watched: Vec<PathBuf> = watches_within(&keep, &folders_in(&keep), &scope.excluded)
-            .into_iter()
-            .map(|(path, _)| path)
-            .collect();
-        assert!(watched.contains(&keep.join("photos")), "{watched:?}");
-        assert!(!watched.contains(&keep.join("Junk")), "{watched:?}");
+        assert!(worth_watching(&new, &scope.roots, &scope.excluded));
+        assert!(!worth_watching(
+            &keep.join(r"Junk\b.tmp"),
+            &scope.roots,
+            &scope.excluded
+        ));
     }
 
     /// An excluded folder is left out however it is written: a pasted `\\?\` form, doubled or

@@ -70,12 +70,8 @@ impl Pace {
 enum Seen {
     /// Something that can change what Flashrail launches appeared or went away.
     Changed,
-    /// A path directly in a root was made, removed or renamed: a folder there may have come or
-    /// gone, which changes the watches, and what an installer put in it before it was watched
-    /// is read by the rebuild it then asks for.
-    Reported(PathBuf),
-    /// The watch lost changes (a directory's buffer overflowed in a burst): every root is read
-    /// again for the folders to watch, and the index rebuilt.
+    /// The watch lost changes (a directory's buffer overflowed in a burst): every root is
+    /// watched again, and the index rebuilt.
     Lost,
     /// The watcher was dropped, or Flashrail is stopping.
     Done,
@@ -88,7 +84,7 @@ enum Seen {
 pub struct AppWatcher {
     // Behind a mutex because the core is shared across threads and a watcher
     // is only `Send`. Held here to keep the watcher alive; the waiting thread
-    // holds it weakly and locks it to keep the watches as folders come and go.
+    // holds it weakly and locks it to watch the roots again after a loss.
     _watcher: Arc<std::sync::Mutex<Box<dyn notify::Watcher + Send>>>,
     done: Sender<Seen>,
 }
@@ -131,7 +127,7 @@ impl AppWatcher {
 
         let (tx, rx) = std::sync::mpsc::channel();
         let (done, wake) = (tx.clone(), tx.clone());
-        let in_a_root = roots.clone();
+        let watched = roots.clone();
 
         let mut watcher =
             notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
@@ -151,16 +147,12 @@ impl AppWatcher {
                     return;
                 }
 
-                for path in &event.paths {
-                    if in_a_root
-                        .iter()
-                        .any(|root| path.parent() == Some(root.as_path()))
-                    {
-                        let _ = tx.send(Seen::Reported(path.clone()));
-                    }
-                }
-
-                if !event.paths.iter().any(|path| worth_reindexing(path)) {
+                // Each root is watched whole, so a build or a package cache in a folder on the
+                // Desktop reports here too: what the file index's walk skips by name is dropped
+                // by the path alone, as its own watch drops it.
+                if !event.paths.iter().any(|path| {
+                    worth_reindexing(path) && crate::catalog::worth_watching(path, &watched, &[])
+                }) {
                     return;
                 }
 
@@ -168,16 +160,15 @@ impl AppWatcher {
             })
             .ok()?;
 
-        // Each root's own entries and the folders in it, each with all below, but the folders
-        // directly in it the file index skips by name, as the file index's watch does; kept by
-        // the waiting thread as folders in a root come and go.
+        // Each root whole and nothing below it, as the file index's watch does, so a folder in
+        // a root can be renamed while Flashrail runs ([`crate::catalog::RootWatches`]).
         // A missing folder is ordinary: not every machine has a public Desktop or a pinned
         // taskbar folder.
         let cannot = |path: &Path, err: &notify::Error| {
             crate::say!("apps: cannot watch {}: {err}", path.display())
         };
         let (mut folders, watching) =
-            crate::catalog::RootWatches::start(&mut watcher, &roots, &[], cannot);
+            crate::catalog::RootWatches::start(&mut watcher, &roots, cannot);
 
         if watching == 0 {
             return None;
@@ -205,41 +196,27 @@ impl AppWatcher {
                 // scan twice.
                 let mut last = Instant::now();
 
-                // A folder that came or went directly in a root: its watch made or let go at
-                // once, so what an installer writes in it next is seen. With no path, the watch
-                // lost changes: every root is read again, and that counts as a change whatever
-                // it finds, since what was lost may be a shortcut written in a watched folder.
-                let mut keep = |path: Option<&Path>| {
+                // The watch lost changes: every root is watched again (one removed and made
+                // again lost its watch), and that counts as a change whatever it finds, since
+                // what was lost may be a shortcut written in a watched folder.
+                let mut rewatch = || {
                     let Some(watcher) = keeping.upgrade() else {
-                        return false;
+                        return;
                     };
                     let mut watcher = watcher.lock().unwrap_or_else(|e| e.into_inner());
-                    match path {
-                        Some(path) => folders.reported(&mut **watcher, path, cannot),
-                        None => {
-                            crate::say!("apps: the watch lost changes; reading the roots again");
-                            folders.rescan(&mut **watcher, cannot);
-                            true
-                        }
-                    }
+                    crate::say!("apps: the watch lost changes; watching the roots again");
+                    folders.rescan(&mut **watcher, cannot);
                 };
 
                 loop {
                     match rx.recv() {
                         Ok(Seen::Changed) => {}
-                        Ok(Seen::Reported(path)) => {
-                            if !keep(Some(&path)) {
-                                continue;
-                            }
-                        }
-                        Ok(Seen::Lost) => {
-                            keep(None);
-                        }
+                        Ok(Seen::Lost) => rewatch(),
                         Ok(Seen::Done) | Err(_) => return,
                     }
 
                     // Drain whatever else the installer is still writing.
-                    if !quiet_for(&rx, pace.settle, true, &mut keep) {
+                    if !quiet_for(&rx, pace.settle, true, &mut rewatch) {
                         return;
                     }
 
@@ -249,7 +226,7 @@ impl AppWatcher {
                     // seconds after a launch would stay invisible until
                     // something else changed.
                     if let Some(wait) = pace.quiet.checked_sub(last.elapsed()) {
-                        if !quiet_for(&rx, wait, false, &mut keep) {
+                        if !quiet_for(&rx, wait, false, &mut rewatch) {
                             return;
                         }
                     }
@@ -273,14 +250,13 @@ impl AppWatcher {
 }
 
 /// Takes changes until `span` passes, or, when `restart` is set, until `span`
-/// passes with none arriving; a reported path is handed to `keep` as it comes,
-/// and counts as a change when a folder came or went, and lost changes are
-/// handed to it as no path. Returns false when the watching is over.
+/// passes with none arriving; lost changes are handed to `rewatch` as they come,
+/// and count as a change. Returns false when the watching is over.
 fn quiet_for(
     rx: &Receiver<Seen>,
     span: Duration,
     restart: bool,
-    keep: &mut impl FnMut(Option<&Path>) -> bool,
+    rewatch: &mut impl FnMut(),
 ) -> bool {
     let mut until = Instant::now() + span;
     loop {
@@ -290,13 +266,9 @@ fn quiet_for(
                     until = Instant::now() + span;
                 }
             }
-            Ok(Seen::Reported(path)) => {
-                if keep(Some(&path)) && restart {
-                    until = Instant::now() + span;
-                }
-            }
             Ok(Seen::Lost) => {
-                if keep(None) && restart {
+                rewatch();
+                if restart {
                     until = Instant::now() + span;
                 }
             }

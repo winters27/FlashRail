@@ -209,10 +209,15 @@ pub struct Tab {
     pub title: String,
     /// Already the tab in front in its own window.
     pub active: bool,
-    /// Its address, read from the window's address field for the tab in front ([`front_address`])
-    /// and kept only where the browser's history holds it ([`vouched`]); `None` for every other
-    /// tab, whose address the strip does not give.
+    /// Its address. A Gecko window's come from its profile's session file for every tab it
+    /// holds ([`crate::gecko_sessions::addressed`]). A window no session file holds (every
+    /// Chromium window, whose session file the browser keeps unshared) has its address field's
+    /// for the tab in front ([`front_address`]), kept only where the browser's history holds it
+    /// ([`vouched`]), and `None` for every other tab, whose address the strip does not give.
     pub address: Option<String>,
+    /// What the browser's own interface calls the tab element (its UI Automation id): in Zen
+    /// the tab's sync id, which its session file keeps the tab by. Empty when there is none.
+    pub id: String,
     /// What the browser calls this element, for finding it again.
     ///
     /// Empty when the browser would not say, which is not fatal: the position
@@ -508,7 +513,14 @@ pub struct OpenTabs {
     held: Arc<std::sync::Mutex<Held>>,
     reader: Reader,
     switcher: Switcher,
+    /// The session files a Gecko window's addresses come from, held for the summon.
+    sessions: Arc<crate::gecko_sessions::Sessions>,
+    /// Where the Gecko profiles are.
+    profiles: Profiles,
 }
+
+/// The Gecko profile folders whose session files are read.
+pub type Profiles = Arc<dyn Fn() -> Vec<std::path::PathBuf> + Send + Sync>;
 
 /// What reads one window's tabs.
 pub type Reader = Arc<dyn Fn(&Open) -> Vec<Tab> + Send + Sync>;
@@ -538,10 +550,12 @@ impl OpenTabs {
     /// `quitting` is raised.
     pub fn new(quitting: crate::threads::Stop) -> Self {
         Self::reading_with(quitting, Arc::new(read_window), Arc::new(activate_until))
+            .with_profiles(Arc::new(crate::gecko_sessions::profiles_on_disk))
     }
 
     /// Reads with `reader` and switches with `switcher`, for a case that stands in for a
-    /// browser.
+    /// browser; no Gecko profile is read, so every window keeps its address field, until
+    /// [`OpenTabs::with_profiles`] names some.
     pub fn reading_with(
         quitting: crate::threads::Stop,
         reader: Reader,
@@ -553,7 +567,20 @@ impl OpenTabs {
             held: Arc::default(),
             reader,
             switcher,
+            sessions: Arc::default(),
+            profiles: Arc::new(Vec::new),
         }
+    }
+
+    /// Takes the Gecko profiles whose session files are read from `profiles`.
+    pub fn with_profiles(mut self, profiles: Profiles) -> Self {
+        self.profiles = profiles;
+        self
+    }
+
+    /// How many session files this summon holds.
+    pub fn sessions_held(&self) -> usize {
+        self.sessions.held()
     }
 
     /// Brings the tab `want` describes to the front, on a thread of its own a quit does not
@@ -580,6 +607,8 @@ impl OpenTabs {
         held.summon += 1;
         held.began = std::time::SystemTime::now();
         held.tabs = std::collections::HashMap::new();
+        drop(held);
+        self.sessions.forget();
     }
 
     /// When the summon held now began (or the last one ended): a browser history copy older
@@ -692,12 +721,24 @@ impl OpenTabs {
         summon: u64,
     ) -> impl std::future::Future<Output = Option<(u64, Arc<Vec<Tab>>)>> + '_ {
         let (reader, vouch, one) = (Arc::clone(&self.reader), Arc::clone(vouch), open.clone());
+        let (sessions, profiles) = (Arc::clone(&self.sessions), Arc::clone(&self.profiles));
         let held = Arc::clone(&self.held);
         let key = read_key(open.window);
         async move {
             self.reads
                 .of(&key, move || {
-                    let tabs = Arc::new(vouched(reader(&one), &vouch));
+                    let read = reader(&one);
+                    // A Gecko window's addresses from its session file; a window none holds
+                    // (Chromium's are unshared) keeps its address field, vouched.
+                    let saved = match one.family {
+                        Family::Firefox => sessions.of(&profiles()),
+                        Family::Chromium => Vec::new(),
+                    };
+                    let tabs = match crate::gecko_sessions::addressed(read, &saved) {
+                        Ok(tabs) => tabs,
+                        Err(tabs) => vouched(tabs, &vouch),
+                    };
+                    let tabs = Arc::new(tabs);
                     // Kept by the read itself, so a search that stopped waiting still finds it.
                     let mut held = held.lock().unwrap_or_else(|p| p.into_inner());
                     if held.summon == summon {
@@ -1187,6 +1228,7 @@ mod windows_impl {
 
                     out.push(Tab {
                         address: front.clone().filter(|_| active),
+                        id: cached_string(&item, UIA_AutomationIdPropertyId).unwrap_or_default(),
                         browser: open.browser.clone(),
                         program: open.program.clone(),
                         window: open.window,
@@ -1466,8 +1508,93 @@ mod tests {
             title: title.to_string(),
             active: false,
             address: None,
+            id: String::new(),
             key: format!("42.7.{index}"),
         }
+    }
+
+    /// A Gecko window's tabs take their addresses from the session file of a profile found on
+    /// disk, unvouched, every tab not only the one in front; a Chromium window, which no session
+    /// file holds, keeps its address field's, vouched. The summon's end lets the file go.
+    #[test]
+    fn a_gecko_window_takes_its_addresses_from_its_session_file() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let profile = dir.path().join("profile");
+        std::fs::create_dir_all(profile.join("sessionstore-backups")).expect("a profile");
+        let json = r#"{"windows":[{"tabs":[
+            {"entries":[{"url":"https://inbox.example/","title":"Inbox"}],"index":1},
+            {"entries":[{"url":"https://board.example/","title":"Board"}],"index":1}]}]}"#;
+        std::fs::write(
+            profile.join(crate::gecko_sessions::RECOVERY),
+            crate::gecko_sessions::tests::compressed(json.as_bytes()),
+        )
+        .expect("a session file");
+        let reader: Reader = Arc::new(|open: &Open| {
+            ["Inbox", "Board"]
+                .iter()
+                .enumerate()
+                .map(|(index, title)| {
+                    let mut one = tab(index, title);
+                    one.window = open.window;
+                    one.browser = open.browser.clone();
+                    one.active = index == 0;
+                    // What the address field held for the tab in front.
+                    one.address = (index == 0).then(|| "https://field.example/".to_string());
+                    one
+                })
+                .collect()
+        });
+        let threads = crate::threads::Threads::new().expect("the threads");
+        let profiles: Profiles = {
+            let profile = profile.clone();
+            Arc::new(move || vec![profile.clone()])
+        };
+        let tabs = OpenTabs::reading_with(
+            threads.quitting(),
+            reader,
+            Arc::new(|_: &Where, _: &Deadline| Ok(())),
+        )
+        .with_profiles(profiles);
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        let windows = [
+            Open {
+                window: 7,
+                browser: "Some Gecko".to_string(),
+                family: Family::Firefox,
+                program: None,
+            },
+            Open {
+                window: 8,
+                browser: "Some Chromium".to_string(),
+                family: Family::Chromium,
+                program: None,
+            },
+        ];
+        let vouch: Vouch = Arc::new(|_: &str, _: &[String]| true);
+        let asked = runtime.block_on(tabs.of(&windows, &vouch));
+        let of = |window: isize| -> Vec<Option<String>> {
+            asked
+                .tabs
+                .iter()
+                .filter(|tab| tab.window == window)
+                .map(|tab| tab.address.clone())
+                .collect()
+        };
+        assert_eq!(
+            of(7),
+            [
+                Some("https://inbox.example/".to_string()),
+                Some("https://board.example/".to_string())
+            ]
+        );
+        assert_eq!(of(8), [Some("https://field.example/".to_string()), None]);
+        assert_eq!(tabs.sessions_held(), 1);
+        tabs.forget();
+        assert_eq!(tabs.sessions_held(), 0, "the session file is held past the summon");
     }
 
     /// A strip as a provider that identifies its tabs reports it.

@@ -282,9 +282,9 @@ pub struct CatalogState {
     /// How many walks were started, for a case that says a change costs none.
     #[cfg(test)]
     pub(crate) walks: Arc<std::sync::atomic::AtomicUsize>,
-    /// How many watches the walk does not enter lost changes, which cost nothing.
+    /// Every path a patch was handed, for a case that says a change asks for none.
     #[cfg(test)]
-    pub(crate) skipped_losses: Arc<std::sync::atomic::AtomicUsize>,
+    pub(crate) patched: Arc<std::sync::Mutex<Vec<PathBuf>>>,
 }
 
 impl CatalogState {
@@ -316,6 +316,11 @@ impl CatalogState {
     /// patches nothing.
     pub(crate) fn patch(&self, threads: &'static Threads, changed: Vec<PathBuf>, stop: &Stop) {
         use std::sync::atomic::Ordering;
+        #[cfg(test)]
+        self.patched
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .extend(changed.iter().cloned());
 
         let scope = (*self.wanted.load_full()).clone();
         let mut added = Vec::new();
@@ -746,8 +751,6 @@ impl CatalogWatcher {
         // batch it ends walks what is wanted again instead of patching what was reported.
         let lost = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let losing = lost.clone();
-        #[cfg(test)]
-        let skipped_losses = state.skipped_losses.clone();
 
         let mut watcher =
             notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
@@ -755,20 +758,8 @@ impl CatalogWatcher {
                 let Ok(event) = event else { return };
 
                 if event.need_rescan() {
-                    // The rescan names the watch that lost changes. A watch whose folder the
-                    // walk does not enter (a hidden folder in a root, one an ignore file names,
-                    // a drive root's `$Recycle.Bin`) lost only changes the index never holds,
-                    // so it costs nothing: no walk.
-                    if !event.paths.is_empty()
-                        && !event
-                            .paths
-                            .iter()
-                            .any(|folder| crate::catalog::walk_enters(&watched, folder))
-                    {
-                        #[cfg(test)]
-                        skipped_losses.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-                        return;
-                    }
+                    // The rescan names the watch that lost changes, which is a root (the only
+                    // watches there are): what it lost may be anything the walk meets.
                     losing.store(true, std::sync::atomic::Ordering::Release);
                     let _ = tx.send(event.paths);
                     return;
@@ -780,12 +771,12 @@ impl CatalogWatcher {
                     return;
                 }
 
-                // Watching is recursive and the walk is not, so most of what
-                // arrives here is from directories the index deliberately skips.
-                // Left unfiltered this rebuilt eight times in seven minutes on an
-                // idle machine, because `AppData` never stops changing.
+                // Each root is watched whole, so most of what arrives here is from folders the
+                // index deliberately skips, judged by the path alone. Left unfiltered this
+                // rebuilt eight times in seven minutes on an idle machine, because `AppData`
+                // never stops changing.
                 if !event.paths.iter().any(|path| {
-                    crate::catalog::worth_indexing_within(path, &watched.roots, &watched.excluded)
+                    crate::catalog::worth_watching(path, &watched.roots, &watched.excluded)
                 }) {
                     return;
                 }
@@ -797,17 +788,17 @@ impl CatalogWatcher {
             })
             .ok()?;
 
-        // Each root's own entries and the folders in it the walk enters, each with all below:
-        // never a whole home folder, whose `AppData` changes all day.
+        // Each root whole, and nothing below it: a watch inside a root would keep the root
+        // from being renamed ([`crate::catalog::RootWatches`]).
         let cannot = |path: &std::path::Path, err: &notify::Error| {
             crate::say!("file index: cannot watch {}: {err}", path.display())
         };
         let (mut folders, _) =
-            crate::catalog::RootWatches::start(&mut watcher, &scope.roots, &scope.excluded, cannot);
+            crate::catalog::RootWatches::start(&mut watcher, &scope.roots, cannot);
         let watcher: Arc<std::sync::Mutex<Box<dyn notify::Watcher + Send>>> =
             Arc::new(std::sync::Mutex::new(Box::new(watcher)));
-        // The thread keeps the watches as folders in a root come and go, once reported; it
-        // holds the watcher weakly, so the watcher (and its sender) still go with this value.
+        // The thread watches the roots again once the watch lost changes; it holds the
+        // watcher weakly, so the watcher (and its sender) still go with this value.
         let adding = Arc::downgrade(&watcher);
 
         let started = threads.spawn("flashrail-file-watch", Writes::Yes, move |stop| {
@@ -868,8 +859,9 @@ impl CatalogWatcher {
                     }
                 }
 
-                // Lost changes: the watches are made again for what is in each root now, and
-                // everything wanted is walked, since a patch knows only what was reported.
+                // Lost changes: each root is watched again (one removed and made again lost its
+                // watch), and everything wanted is walked, since a patch knows only what was
+                // reported.
                 if lost.swap(false, Ordering::AcqRel) {
                     crate::say!("file index: the watch lost changes; walking again");
                     if let Some(watcher) = adding.upgrade() {
@@ -879,19 +871,6 @@ impl CatalogWatcher {
                     last = std::time::Instant::now();
                     state.walk(threads);
                     continue;
-                }
-
-                // A folder made, removed or renamed directly in a root: its watch is let go and
-                // made again for what is there now, before the patch reads it.
-                for path in &changed {
-                    if !folders.in_a_root(path) {
-                        continue;
-                    }
-                    let Some(watcher) = adding.upgrade() else {
-                        return;
-                    };
-                    let mut watcher = watcher.lock().unwrap_or_else(|e| e.into_inner());
-                    folders.reported(&mut **watcher, path, cannot);
                 }
 
                 last = std::time::Instant::now();
@@ -1460,19 +1439,24 @@ mod tests {
         assert_eq!(held.search("arrived", 5, &[]).len(), 1, "the change is not held");
     }
 
-    /// Changes lost by a watch whose folder the walk does not enter (a hidden folder in a root,
-    /// its buffer overflowed by a burst of 3,000 files in a folder inside it) cost no walk; a
-    /// change after them is still patched in.
+    /// The root is watched whole, so files made in the folders its walk skips (`AppData`, a
+    /// hidden folder, `node_modules`, a system folder name below a plain root is not one) reach
+    /// the handler, which drops them by their path: the only path a patch is handed is the file
+    /// written in the root after them, and no walk starts.
     #[test]
-    fn a_skipped_folder_that_loses_changes_costs_no_walk() {
+    fn changes_in_folders_the_walk_skips_are_handed_to_no_patch() {
         use crate::catalog::Scope;
         let threads: &'static Threads = Box::leak(Box::new(Threads::new().expect("threads")));
         let dir = tempfile::tempdir().expect("a temp folder");
         let root = dir.path().join("root");
-        // The burst a level down, so only the skipped folder's own watch fills: the root's
-        // watch would see each write as a change to the skipped folder's write time.
-        let skipped = root.join(r".hidden stuff\deeper");
-        std::fs::create_dir_all(&skipped).expect("a skipped folder");
+        let skipped = [
+            root.join(r"AppData\Local\cache"),
+            root.join(r".hidden stuff\deeper"),
+            root.join(r"code\node_modules\pkg"),
+        ];
+        for folder in &skipped {
+            std::fs::create_dir_all(folder).expect("a skipped folder");
+        }
         let state = CatalogState::default();
         state.rebuild(threads, Scope::roots(vec![root.clone()]));
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
@@ -1481,39 +1465,17 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         let walks = state.walks.load(Ordering::Acquire);
-        let (release, held) = std::sync::mpsc::channel::<()>();
-        let held = std::sync::Mutex::new(held);
-        let first = AtomicBool::new(true);
-        let watcher = CatalogWatcher::start_holding(
-            threads,
-            state.clone(),
-            Scope::roots(vec![root.clone()]),
-            move || {
-                if first.swap(false, Ordering::SeqCst) {
-                    let _ = held
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .recv_timeout(std::time::Duration::from_secs(20));
-                }
-            },
-        )
-        .expect("the root is watched");
-        std::fs::write(skipped.join("first.txt"), "").expect("a file");
-        std::thread::sleep(std::time::Duration::from_millis(300));
-        for n in 0..3000 {
-            std::fs::write(skipped.join(format!("a file with a long name {n:05}.txt")), "")
-                .expect("a file");
+        let watcher =
+            CatalogWatcher::start_holding(threads, state.clone(), Scope::roots(vec![root.clone()]), || {})
+                .expect("the root is watched");
+        for folder in &skipped {
+            for n in 0..50 {
+                std::fs::write(folder.join(format!("churn {n:02}.tmp")), "").expect("a file");
+            }
         }
-        let _ = release.send(());
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-        while state.skipped_losses.load(Ordering::Acquire) == 0 {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "the burst lost no changes, so this case proves nothing"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        std::fs::write(root.join("the needle written after.txt"), "").expect("the needle");
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        let needle = root.join("the needle written after.txt");
+        std::fs::write(&needle, "").expect("the needle");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         while state
             .inner
@@ -1525,9 +1487,14 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         assert_eq!(
+            *state.patched.lock().unwrap_or_else(|p| p.into_inner()),
+            vec![needle],
+            "a change in a folder the walk skips was handed to a patch"
+        );
+        assert_eq!(
             state.walks.load(Ordering::Acquire),
             walks,
-            "changes lost in a folder the index skips walked the index"
+            "a change walked the index"
         );
         drop(watcher);
     }

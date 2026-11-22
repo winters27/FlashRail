@@ -358,10 +358,10 @@ pub fn sweep(into: &Path, claimed: &[PathBuf], keep_orphans_for: Duration) {
             continue;
         }
 
-        // The write-ahead log belongs to the database beside it, so it is kept
-        // or dropped with it rather than judged on its own.
+        // The write-ahead log and the note of what the copy was made from belong to the
+        // database beside them, so they are kept or dropped with it rather than judged alone.
         if let Some(name) = path.to_str() {
-            if name.ends_with("-wal")
+            if (name.ends_with("-wal") || name.ends_with(".made"))
                 && claimed
                     .iter()
                     .any(|kept| name.starts_with(&kept.to_string_lossy().to_string()))
@@ -399,64 +399,252 @@ fn copy_path(source: &Path, into: &Path) -> PathBuf {
     ))
 }
 
+/// A copy of `source` in `into` that SQLite can open, at most `stale_after` old, or `None`.
+///
+/// **A copy is made again only when its source changed.** Once a copy is older than
+/// `stale_after`, the source's length and write time are compared with what they were when
+/// the copy was made ([`Seen`]): both the same, and the log's too, and nothing is copied (the
+/// copy is only stamped fresh). The database the same and only its write-ahead log changed
+/// (Firefox's ordinary case: pages are added to `places.sqlite-wal` and folded into the
+/// database only at a checkpoint), and only the log is copied. NTFS moves a file's write time
+/// at every write through a handle held open, whether or not it is flushed (measured
+/// 2026-11-22: four in-place writes 1.2 s apart through one open handle, the size unchanged,
+/// each read back by path with its own time), so an unchanged length and time is an
+/// unchanged file. A source that changed while it was copied (a checkpoint between the
+/// database and its log) is copied again, twice at most. What a copy was made from is kept
+/// beside it (`<copy>.made`, a few lines), so the rule holds across restarts.
 pub fn readable_copy(source: &Path, into: &Path, stale_after: Duration) -> Option<PathBuf> {
+    readable_copy_counted(source, into, stale_after).map(|(copy, _)| copy)
+}
+
+/// [`readable_copy`], and how many bytes it copied.
+pub fn readable_copy_counted(
+    source: &Path,
+    into: &Path,
+    stale_after: Duration,
+) -> Option<(PathBuf, u64)> {
     // Two browsers both call the file `History`, and every Firefox profile
     // calls it `places.sqlite`, so the name alone is not enough to tell copies
     // apart. The path they came from is.
     let copy = copy_path(source, into);
 
     if fresh_enough(&copy, stale_after) {
-        return Some(copy);
+        return Some((copy, 0));
     }
 
+    let log = with_suffix(source, "-wal");
+    let main = Seen::of(source);
+    let wal = Seen::of(&log);
+    let before = copy.is_file().then(|| Made::read(&copy)).flatten();
+    if let (Some(now), Some(before)) = (main.as_ref(), before.as_ref()) {
+        if before.main == *now {
+            let mut copied = 0;
+            if before.wal != wal {
+                // Only the log moved: the copy's database is the source's (its own log, folded
+                // in by the last read of it, held pages the source's database holds too), so
+                // the source's log applies to it whole.
+                copied = copy_sidecar(source, &copy, "-wal");
+                if Seen::of(source).as_ref() != Some(now) {
+                    return full_copy(source, &copy, into)
+                        .map(|(copy, bytes)| (copy, bytes + copied));
+                }
+                // As it was before the copy: a log that grew while it was copied is copied
+                // again next time.
+                Made {
+                    main: now.clone(),
+                    wal,
+                }
+                .write(&copy);
+            }
+            stamp(&copy);
+            return Some((copy, copied));
+        }
+    }
+
+    full_copy(source, &copy, into)
+}
+
+/// `source` and its log copied whole to `copy`, by way of a staging file renamed into place;
+/// made again when the source changed while it was copied, twice at most. Answers the copy and
+/// the bytes copied.
+fn full_copy(source: &Path, copy: &Path, into: &Path) -> Option<(PathBuf, u64)> {
     std::fs::create_dir_all(into).ok()?;
-
+    let log = with_suffix(source, "-wal");
     let staging = copy.with_extension("part");
-    match std::fs::copy(source, &staging) {
-        Ok(_) => {
-            // Stamped with when it was made: a copy keeps its source's write time (CopyFile
-            // copies it), so without this its age would be the source's, and a source not
-            // written for a while would be copied again at every question.
-            let _ = std::fs::File::options()
-                .write(true)
-                .open(&staging)
-                .and_then(|file| file.set_modified(SystemTime::now()));
-            std::fs::rename(&staging, &copy).ok()?;
+    let mut copied = 0;
+    for _ in 0..3 {
+        let main = Seen::of(source);
+        match std::fs::copy(source, &staging) {
+            Ok(bytes) => {
+                copied += bytes;
+                // Stamped with when it was made: a copy keeps its source's write time
+                // (CopyFile copies it), so without this its age would be the source's, and a
+                // source not written for a while would be copied again at every question.
+                let _ = std::fs::File::options()
+                    .write(true)
+                    .open(&staging)
+                    .and_then(|file| file.set_modified(SystemTime::now()));
+                std::fs::rename(&staging, copy).ok()?;
 
-            /*
-             * The write-ahead log comes too, when there is one.
-             *
-             * Both families keep their databases in write-ahead mode, which
-             * means the newest pages are in the log rather than in the file
-             * beside it. Copying only the database gets a view that stops at
-             * the last checkpoint, so the page somebody visited this morning
-             * is missing and the feature looks broken in exactly the case it
-             * is most wanted.
-             *
-             * It is copied second and on a best effort: a log without its
-             * database is useless, a database without its log is merely a
-             * little behind, and that is the safer of the two to end up with.
-             */
-            copy_sidecar(source, &copy, "-wal");
+                /*
+                 * The write-ahead log comes too, when there is one.
+                 *
+                 * Both families keep their databases in write-ahead mode, which
+                 * means the newest pages are in the log rather than in the file
+                 * beside it. Copying only the database gets a view that stops at
+                 * the last checkpoint, so the page somebody visited this morning
+                 * is missing and the feature looks broken in exactly the case it
+                 * is most wanted.
+                 *
+                 * It is copied second and on a best effort: a log without its
+                 * database is useless, a database without its log is merely a
+                 * little behind, and that is the safer of the two to end up with.
+                 */
+                let wal = Seen::of(&log);
+                copied += copy_sidecar(source, copy, "-wal");
 
-            Some(copy)
+                match main {
+                    Some(main) if Seen::of(source).as_ref() == Some(&main) => {
+                        Made { main, wal }.write(copy);
+                        return Some((copy.to_path_buf(), copied));
+                    }
+                    // Changed while it was copied: the database and its log may be from
+                    // either side of a checkpoint.
+                    Some(_) => Made::forget(copy),
+                    None => {
+                        Made::forget(copy);
+                        return Some((copy.to_path_buf(), copied));
+                    }
+                }
+            }
+            Err(_) => {
+                let _ = std::fs::remove_file(&staging);
+                return copy.is_file().then(|| (copy.to_path_buf(), copied));
+            }
         }
-        Err(_) => {
-            let _ = std::fs::remove_file(&staging);
-            copy.is_file().then_some(copy)
+    }
+    Some((copy.to_path_buf(), copied))
+}
+
+/// What a source file was: its length, its write time, and for a write-ahead log the 32 bytes
+/// of its header, whose salts change whenever the log starts over.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Seen {
+    len: u64,
+    written: Option<SystemTime>,
+    header: [u8; 32],
+}
+
+impl Seen {
+    fn of(path: &Path) -> Option<Seen> {
+        use std::io::Read;
+        let meta = std::fs::metadata(path).ok()?;
+        if !meta.is_file() {
+            return None;
         }
+        let mut header = [0u8; 32];
+        if path.as_os_str().to_string_lossy().ends_with("-wal") {
+            if let Ok(mut file) = std::fs::File::open(path) {
+                let _ = file.read(&mut header);
+            }
+        }
+        Some(Seen {
+            len: meta.len(),
+            written: meta.modified().ok(),
+            header,
+        })
     }
 }
 
-fn copy_sidecar(source: &Path, copy: &Path, suffix: &str) {
+/// What a copy was made from: its database and its log, as they were then. Kept beside the
+/// copy as `<copy>.made`, a line for each: length, write time in 100 ns ticks since 1601 (0
+/// when unknown), and the header in hex; a `-` line for no log.
+#[derive(Clone, Debug)]
+struct Made {
+    main: Seen,
+    wal: Option<Seen>,
+}
+
+impl Made {
+    fn path(copy: &Path) -> PathBuf {
+        with_suffix(copy, ".made")
+    }
+
+    fn read(copy: &Path) -> Option<Made> {
+        let text = std::fs::read_to_string(Self::path(copy)).ok()?;
+        let mut lines = text.lines();
+        let main = Seen::parse(lines.next()?)?;
+        let wal = match lines.next()? {
+            "-" => None,
+            line => Some(Seen::parse(line)?),
+        };
+        Some(Made { main, wal })
+    }
+
+    fn write(&self, copy: &Path) {
+        let wal = self.wal.as_ref().map_or_else(|| "-".to_string(), Seen::line);
+        let _ = std::fs::write(Self::path(copy), format!("{}\n{wal}\n", self.main.line()));
+    }
+
+    fn forget(copy: &Path) {
+        let _ = std::fs::remove_file(Self::path(copy));
+    }
+}
+
+impl Seen {
+    fn line(&self) -> String {
+        let ticks = self.written.map_or(0, |written| {
+            written
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map_or(0, |since| since.as_nanos() / 100 + 116_444_736_000_000_000)
+        });
+        let header: String = self.header.iter().map(|byte| format!("{byte:02x}")).collect();
+        format!("{} {ticks} {header}", self.len)
+    }
+
+    fn parse(line: &str) -> Option<Seen> {
+        let mut parts = line.split(' ');
+        let len = parts.next()?.parse().ok()?;
+        let ticks: u128 = parts.next()?.parse().ok()?;
+        let hex = parts.next()?;
+        let mut header = [0u8; 32];
+        if hex.len() != 64 {
+            return None;
+        }
+        for (at, byte) in header.iter_mut().enumerate() {
+            *byte = u8::from_str_radix(hex.get(at * 2..at * 2 + 2)?, 16).ok()?;
+        }
+        let written = ticks
+            .checked_sub(116_444_736_000_000_000)
+            .filter(|_| ticks != 0)
+            .map(|since| SystemTime::UNIX_EPOCH + Duration::from_nanos((since * 100) as u64));
+        Some(Seen {
+            len,
+            written,
+            header,
+        })
+    }
+}
+
+/// The copy counted as made now, so it is fresh for another [`STALE_AFTER`].
+fn stamp(copy: &Path) {
+    let _ = std::fs::File::options()
+        .write(true)
+        .open(copy)
+        .and_then(|file| file.set_modified(SystemTime::now()));
+}
+
+/// The source's sidecar (`-wal`) copied beside `copy`, or the copy's removed when the source
+/// has none; answers the bytes copied.
+fn copy_sidecar(source: &Path, copy: &Path, suffix: &str) -> u64 {
     let from = with_suffix(source, suffix);
     if !from.is_file() {
         // No log is the ordinary case for a browser that is not running.
         let _ = std::fs::remove_file(with_suffix(copy, suffix));
-        return;
+        return 0;
     }
 
-    let _ = std::fs::copy(from, with_suffix(copy, suffix));
+    std::fs::copy(from, with_suffix(copy, suffix)).unwrap_or(0)
 }
 
 /// `places.sqlite` becomes `places.sqlite-wal`, which is a suffix on the whole
@@ -1478,6 +1666,124 @@ mod tests {
             b"first",
             "a fresh copy was made again because its source is old"
         );
+    }
+
+    /// A stale copy whose source and log are as they were when it was made is not copied again:
+    /// what the copy holds stays (a mark written into it here survives), and it is fresh again.
+    #[test]
+    fn an_unchanged_source_is_not_copied_again() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let source = dir.path().join("places.sqlite");
+        std::fs::write(&source, b"the database").expect("a source");
+        std::fs::write(with_suffix(&source, "-wal"), b"the log").expect("its log");
+        let into = dir.path().join("copies");
+        let copy = readable_copy(&source, &into, STALE_AFTER).expect("a copy");
+        std::fs::write(&copy, b"marked").expect("the copy marked");
+        std::fs::File::options()
+            .write(true)
+            .open(&copy)
+            .and_then(|file| file.set_modified(SystemTime::now() - Duration::from_secs(3600)))
+            .expect("an old copy");
+        let (again, bytes) = readable_copy_counted(&source, &into, STALE_AFTER).expect("the copy");
+        assert_eq!(bytes, 0, "an unchanged source copied bytes");
+        assert_eq!(
+            std::fs::read(&again).expect("the copy"),
+            b"marked",
+            "an unchanged source was copied again"
+        );
+        assert!(fresh_enough(&again, STALE_AFTER), "the copy was not stamped fresh");
+    }
+
+    /// When only the log changed, only the log is copied: the copy's database keeps what it
+    /// holds and the copy's log is the source's new one. When the database changed, both are.
+    #[test]
+    fn only_the_log_is_copied_when_the_database_is_unchanged() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let source = dir.path().join("places.sqlite");
+        let log = with_suffix(&source, "-wal");
+        std::fs::write(&source, b"the database").expect("a source");
+        std::fs::write(&log, b"the log").expect("its log");
+        let into = dir.path().join("copies");
+        let copy = readable_copy(&source, &into, STALE_AFTER).expect("a copy");
+        std::fs::write(&copy, b"marked").expect("the copy marked");
+        std::fs::write(&log, b"the log, grown").expect("the log written");
+        let (again, bytes) = readable_copy_counted(&source, &into, Duration::ZERO).expect("the copy");
+        assert_eq!(bytes, 14, "more than the log was copied");
+        assert_eq!(
+            std::fs::read(&again).expect("the copy"),
+            b"marked",
+            "the database was copied though only its log changed"
+        );
+        assert_eq!(
+            std::fs::read(with_suffix(&again, "-wal")).expect("the copy's log"),
+            b"the log, grown"
+        );
+        std::fs::write(&source, b"the database, checkpointed").expect("the database written");
+        let third = readable_copy(&source, &into, Duration::ZERO).expect("the copy");
+        assert_eq!(
+            std::fs::read(&third).expect("the copy"),
+            b"the database, checkpointed",
+            "a changed database was not copied"
+        );
+    }
+
+    /// What the copies write while a browser browses: `FLASHRAIL_PLACES` (a scratch profile's
+    /// history, never the person's) copied as a renewal would, every `FLASHRAIL_EVERY` seconds
+    /// (60) for `FLASHRAIL_MINUTES` (10), each copy's bytes printed with the total. Ignored: it
+    /// is a measurement, and it waits for minutes.
+    ///
+    /// ```text
+    /// FLASHRAIL_PLACES=<scratch>\places.sqlite cargo test --lib browsers::tests::what_the_copies_cost_while_browsing -- --ignored --nocapture
+    /// ```
+    #[test]
+    #[ignore]
+    fn what_the_copies_cost_while_browsing() {
+        let source = PathBuf::from(std::env::var("FLASHRAIL_PLACES").expect("a history to copy"));
+        let number = |name: &str, or: u64| {
+            std::env::var(name)
+                .ok()
+                .and_then(|text| text.parse().ok())
+                .unwrap_or(or)
+        };
+        let (every, minutes) = (number("FLASHRAIL_EVERY", 60), number("FLASHRAIL_MINUTES", 10));
+        let into = tempfile::tempdir().expect("a folder");
+        let until = std::time::Instant::now() + Duration::from_secs(minutes * 60);
+        let (mut copies, mut total) = (0, 0);
+        while std::time::Instant::now() < until {
+            let (_, bytes) =
+                readable_copy_counted(&source, into.path(), Duration::ZERO).expect("a copy");
+            copies += 1;
+            total += bytes;
+            println!("copy {copies}: {bytes} bytes");
+            std::thread::sleep(Duration::from_secs(every));
+        }
+        println!("{copies} copies every {every} s for {minutes} min: {total} bytes in all");
+    }
+
+    /// The rule the copies stand on: NTFS moves a file's write time at each write through a
+    /// handle held open, unflushed and with its length unchanged, read back by path.
+    #[test]
+    #[cfg(windows)]
+    fn a_write_through_an_open_handle_moves_its_write_time() {
+        use std::io::{Seek, SeekFrom, Write};
+        let dir = tempfile::tempdir().expect("a folder");
+        let path = dir.path().join("held.sqlite");
+        std::fs::write(&path, vec![0u8; 65_536]).expect("a file");
+        let mut held = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .expect("held open");
+        let mut last = Seen::of(&path).expect("its facts");
+        for n in 0..4u64 {
+            std::thread::sleep(Duration::from_millis(50));
+            held.seek(SeekFrom::Start(100 * (n + 1))).expect("a place");
+            held.write_all(&[1, 2, 3]).expect("a write");
+            let now = Seen::of(&path).expect("its facts");
+            assert_eq!(now.len, last.len);
+            assert_ne!(now.written, last.written, "write {n} left the write time where it was");
+            last = now;
+        }
     }
 
     /// A directory of this test's own, named after the test using it.
