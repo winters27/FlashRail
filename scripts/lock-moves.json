@@ -5,6 +5,11 @@
       "name": "notify",
       "version": "8.2.0",
       "reason": "the registry copy plus hunk N1 (its Windows loop waits with no timeout), kept in vendor/notify and recorded in vendor/notify.json; the same version and dependencies"
+    },
+    {
+      "name": "accesskit_windows",
+      "version": "0.34.0",
+      "reason": "the registry copy plus hunk A1 (a removed node's platform node is disconnected from UI Automation), kept in vendor/accesskit_windows and recorded in vendor/accesskit.json; the same version and dependencies"
     }
   ],
   "renames": [

@@ -126,6 +126,7 @@ const EMBEDS = {
 const NOTICES = [
   { heading: "GPUI (gpui-pre and gpui-pre-windows in vendor/, and the gpui-pre-* crates", lines: ["Copyright 2022 - 2025 Zed Industries, Inc.", "LICENSE-APACHE-2.0.txt"] },
   { heading: "notify (notify 8.2.0 in vendor/)", lines: ["vendor/notify.json records", "its Windows loop waits with no timeout"] },
+  { heading: "accesskit_windows (accesskit_windows 0.34.0 in vendor/)", lines: ["vendor/accesskit.json records", "a removed node's platform node is disconnected from UI Automation"] },
   { heading: "gpui-kit, gpui-base and gpui-component", lines: ["GPUI Kit and GPUI Component, by Longbridge", "LICENSE-APACHE-2.0.txt"] },
   { heading: "Lucide and Feather icons, via gpui-kit-assets", lines: ["Copyright (c) 2026 Lucide Icons and Contributors", "Copyright (c) 2013-present Cole Bemis"] },
   { heading: "Every other Rust crate the native build ships", lines: ["THIRD-PARTY.txt"] },

@@ -52,3 +52,6 @@ gpui-pre-windows = { path = "vendor/gpui-pre-windows" }
 # notify, whose Windows loop waits with no timeout (vendor/notify.json, hunk N1), so the file
 # and install watches sleep at rest. lock-diff holds it to the path copy the same way.
 notify = { path = "vendor/notify" }
+# accesskit_windows, which drops the platform node it made for a selection change that names a
+# removed row (vendor/accesskit.json, hunk A1), so a selected row removed leaves nothing behind.
+accesskit_windows = { path = "vendor/accesskit_windows" }

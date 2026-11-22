@@ -9,7 +9,7 @@ Each line: crate, version | licence as the crate declares it | source.
 
 accesskit 0.24.1 | MIT OR Apache-2.0 | crates.io | https://github.com/AccessKit/accesskit
 accesskit_consumer 0.38.0 | MIT OR Apache-2.0 | crates.io | https://github.com/AccessKit/accesskit
-accesskit_windows 0.34.0 | MIT OR Apache-2.0 | crates.io | https://github.com/AccessKit/accesskit
+accesskit_windows 0.34.0 | MIT OR Apache-2.0 | vendor/ (a modified copy, see NOTICE) | https://github.com/AccessKit/accesskit
 adler2 2.0.1 | 0BSD OR MIT OR Apache-2.0 | crates.io | https://github.com/oyvindln/adler2
 aes 0.9.3 | MIT OR Apache-2.0 | crates.io | https://github.com/RustCrypto/block-ciphers
 aho-corasick 1.1.5 | Unlicense OR MIT | crates.io | https://github.com/BurntSushi/aho-corasick

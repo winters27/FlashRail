@@ -1,0 +1,63 @@
+# A1: a removed node's platform node is disconnected from UI Automation. UI Automation keeps the
+# provider of each element it has been shown (an event raised on it); accesskit_windows dropped
+# its own entry for a removed node and never said so, so each selected row removed left its
+# provider (a 152 byte COM object) held by UI Automation for the life of the window.
+# Applied by scripts/vendor-gpui.mjs in the order A1.
+
+@@@ crate=accesskit_windows file=src/util.rs
+<<<<<<< old
+        old_value: VARIANT,
+        new_value: VARIANT,
+    },
+}
+=======
+        old_value: VARIANT,
+        new_value: VARIANT,
+    },
+    // A1: tells UI Automation that the node this provider stood for is gone.
+    Disconnect {
+        element: IRawElementProviderSimple,
+    },
+}
+>>>>>>> new
+
+@@@ crate=accesskit_windows file=src/context.rs
+<<<<<<< old
+    pub(crate) fn remove_platform_node(&self, id: NodeId) {
+        let mut platform_nodes = self.platform_nodes.lock().unwrap();
+        platform_nodes.remove(&id);
+    }
+=======
+    // A1: returns the node it drops, so the caller can disconnect it from UI Automation.
+    pub(crate) fn remove_platform_node(&self, id: NodeId) -> Option<ComObject<PlatformNode>> {
+        let mut platform_nodes = self.platform_nodes.lock().unwrap();
+        platform_nodes.remove(&id)
+    }
+>>>>>>> new
+
+@@@ crate=accesskit_windows file=src/adapter.rs
+<<<<<<< old
+        self.context.remove_platform_node(node.id());
+=======
+        // A1: queued, and made when the events are raised, which is outside the tree's lock.
+        if let Some(platform_node) = self.context.remove_platform_node(node.id()) {
+            let element: IRawElementProviderSimple = platform_node.into_interface();
+            self.queue.push(QueuedEvent::Disconnect { element });
+        }
+>>>>>>> new
+
+@@@ crate=accesskit_windows file=src/adapter.rs
+<<<<<<< old
+                QueuedEvent::Simple { element, event_id } => {
+                    unsafe { UiaRaiseAutomationEvent(&element, event_id) }.unwrap();
+                }
+=======
+                QueuedEvent::Simple { element, event_id } => {
+                    unsafe { UiaRaiseAutomationEvent(&element, event_id) }.unwrap();
+                }
+                // A1: a provider UI Automation never saw has nothing to disconnect, which it
+                // answers with an error; the node is gone either way.
+                QueuedEvent::Disconnect { element } => {
+                    let _ = unsafe { UiaDisconnectProvider(&element) };
+                }
+>>>>>>> new

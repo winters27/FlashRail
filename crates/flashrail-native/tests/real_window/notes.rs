@@ -212,6 +212,57 @@ pub fn live() -> (Vec<Group>, usize) {
     (out, DROPPED.load(Ordering::SeqCst))
 }
 
+/// What is live of what was noted, by stack: bytes and count.
+pub type Snapshot = std::collections::HashMap<[usize; FRAMES], (usize, usize)>;
+
+/// [`live`] without stopping: what is held now of what was noted since [`arm`], by stack. Its
+/// own allocations are not noted (noting is paused while it reads), but they are counted, so a
+/// caller that keeps the snapshot accounts for them as it does any other reading's.
+pub fn snapshot() -> Snapshot {
+    const CHUNK: usize = 4096;
+    let was = ARMED.swap(false, Ordering::SeqCst);
+    let mut out = Snapshot::with_capacity(1 << 12);
+    let mut held: Vec<Slot> = Vec::with_capacity(CHUNK);
+    for from in (0..SLOTS).step_by(CHUNK) {
+        held.clear();
+        locked(|table| {
+            held.extend(table[from..from + CHUNK].iter().filter(|slot| slot.at > GONE).copied());
+        });
+        for slot in &held {
+            let entry = out.entry(slot.frames).or_insert((0, 0));
+            entry.0 += slot.size;
+            entry.1 += 1;
+        }
+    }
+    ARMED.store(was, Ordering::SeqCst);
+    out
+}
+
+/// The stacks whose live bytes differ between two snapshots, each as (change in bytes, change in
+/// count, frames), the smallest change first: what a reading that fell by a few bytes lost, and
+/// whose it was.
+pub fn changes(before: &Snapshot, after: &Snapshot) -> Vec<(i64, i64, Vec<String>)> {
+    let mut out: Vec<(i64, i64, Vec<String>)> = before
+        .keys()
+        .chain(after.keys())
+        .collect::<std::collections::HashSet<_>>()
+        .into_iter()
+        .filter_map(|frames| {
+            let (b, n) = before.get(frames).copied().unwrap_or((0, 0));
+            let (b2, n2) = after.get(frames).copied().unwrap_or((0, 0));
+            (b != b2).then(|| {
+                (
+                    b2 as i64 - b as i64,
+                    n2 as i64 - n as i64,
+                    crate::symbols::named(frames),
+                )
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| a.0.abs().cmp(&b.0.abs()).then_with(|| a.2.cmp(&b.2)));
+    out
+}
+
 /// The groups as lines for a case's message: `bytes in count from frame < frame < ..`.
 pub fn lines(groups: &[Group], most: usize) -> Vec<String> {
     groups

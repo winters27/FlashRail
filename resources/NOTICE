@@ -180,6 +180,21 @@ what changed: its Windows loop waits with no timeout.
 
 --------------------------------------------------------------------------
 
+accesskit_windows (accesskit_windows 0.34.0 in vendor/)
+
+accesskit_windows, by the AccessKit authors
+(https://github.com/AccessKit/accesskit), the UI Automation provider GPUI
+draws its accessibility tree through. Released under MIT OR Apache-2.0; the
+licence texts are in THIRD-PARTY.txt.
+
+It is modified for Flashrail and kept in this repository under
+vendor/accesskit_windows. vendor/accesskit.json records, by hash, the
+published files it was made from and the change; the changed files start with
+a "Modified for Flashrail" header saying what changed: a removed node's
+platform node is disconnected from UI Automation.
+
+--------------------------------------------------------------------------
+
 gpui-kit, gpui-base and gpui-component
 
 GPUI Kit and GPUI Component, by Longbridge

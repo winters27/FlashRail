@@ -299,7 +299,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     moves,
   );
 
-  for (const name of ["gpui.json", "notify.json"]) {
+  for (const name of ["gpui.json", "notify.json", "accesskit.json"]) {
     const record = join(root, "vendor", name);
     if (existsSync(record)) problems.push(...vendored(after, vendoredVersions(JSON.parse(readFileSync(record, "utf8")))));
   }

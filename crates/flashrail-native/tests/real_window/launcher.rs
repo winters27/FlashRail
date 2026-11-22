@@ -2139,6 +2139,14 @@ async fn twenty_summons_and_hides(test: &Case, cx: &mut AsyncApp) {
     let mut kept = 0usize;
     let mut baseline: Option<u32> = None;
     let mut traced = Vec::new();
+    // For attribution only: the notes are armed before the first summon, and a snapshot of them
+    // is kept at each reading (counted in `kept` like the reading), so what moved between two
+    // readings is named by its stack. `FLASHRAIL_CYCLE_ATTRIBUTE=1`.
+    let attributing = std::env::var("FLASHRAIL_CYCLE_ATTRIBUTE").as_deref() == Ok("1");
+    let mut snapshots: Vec<(u32, crate::notes::Snapshot)> = Vec::new();
+    if attributing {
+        crate::notes::arm();
+    }
     let mut round = 0u32;
     loop {
         round += 1;
@@ -2191,18 +2199,38 @@ async fn twenty_summons_and_hides(test: &Case, cx: &mut AsyncApp) {
             icons: icon_census(cx),
         };
         readings.push(reading);
+        if attributing {
+            snapshots.push((round, crate::notes::snapshot()));
+        }
         kept += live().saturating_sub(before);
         if baseline.is_none() {
             baseline = Some(round);
             if tracing {
                 traced = crate::handles::tracing::still_open();
             }
-            crate::notes::arm();
+            if !attributing {
+                crate::notes::arm();
+            }
         } else if round - baseline.unwrap_or(round) >= 18 {
             break;
         }
     }
     let (groups, dropped) = crate::notes::live();
+    for pair in snapshots.windows(2) {
+        let moved = crate::notes::changes(&pair[0].1, &pair[1].1);
+        println!(
+            "between the readings after summon {} and {} ({dropped} allocations not noted), {} stacks hold other bytes; the smallest changes:",
+            pair[0].0,
+            pair[1].0,
+            moved.len()
+        );
+        for (bytes, count, frames) in moved.iter().take(10) {
+            println!(
+                "  {bytes:+} B ({count:+} allocations) from {}",
+                frames.iter().take(5).cloned().collect::<Vec<_>>().join(" < ")
+            );
+        }
+    }
     let opened = if tracing {
         crate::handles::opened_since(&traced, &crate::symbols::named)
     } else {
@@ -2689,30 +2717,9 @@ async fn fifty_folds_come_back_to_where_they_began(test: &Case, cx: &mut AsyncAp
         "{report}allocations still live from the first reading on ({dropped} not noted):\n  {}",
         notes.join("\n  ")
     );
-    // One thing is named: accesskit_windows 0.34.0 makes a platform node (152 B) for each
-    // selected row the tree removes, as the selection's change is queued, after it has dropped
-    // that node's entry, and never drops it again. Every close of the results removes the
-    // selected row, so a fold leaves one. The series may grow by that group and no more, and
-    // the group by no more than a node a fold.
-    let nodes: usize = groups
-        .iter()
-        .filter(|group| {
-            group
-                .frames
-                .iter()
-                .any(|frame| frame.contains("enqueue_selection_changes"))
-        })
-        .map(|group| group.bytes)
-        .sum();
-    let grew = readings
-        .last()
-        .map_or(0, |last| last.bytes.saturating_sub(readings[0].bytes));
-    println!(
-        "live bytes grew by {grew}; accesskit_windows' platform nodes of removed selected rows hold {nodes} of them (152 B each, one for each of the 50 closes)"
-    );
-    if grew > 0 && grew <= nodes && nodes <= 152 * 50 {
-        failed.retain(|check| !check.starts_with("live bytes grew"));
-    }
+    // No reading holds more live bytes than the first. (Each close of the results removed a
+    // selected row, and accesskit_windows 0.34.0 left that row's platform node held by UI
+    // Automation, 152 B a close, until vendor/accesskit.json's A1 disconnected it.)
     // A thread of Windows' pool or the GPU driver that began between the readings brings its own
     // handles (an event, a timer): a type may hold more of them by up to two a new outside
     // thread, and no more.
@@ -2741,19 +2748,6 @@ async fn fifty_folds_come_back_to_where_they_began(test: &Case, cx: &mut AsyncAp
             );
             failed.retain(|check| !check.starts_with("kernel handles grew"));
         }
-    }
-    // The accessibility nodes' group in full, so what is left standing is named by its owner.
-    for group in groups
-        .iter()
-        .filter(|group| group.frames.iter().any(|frame| frame.contains("accesskit_windows")))
-        .take(1)
-    {
-        println!(
-            "the accessibility group in full, {} B in {}:\n  {}",
-            group.bytes,
-            group.count,
-            group.frames.join("\n  ")
-        );
     }
     assert!(
         failed.is_empty(),

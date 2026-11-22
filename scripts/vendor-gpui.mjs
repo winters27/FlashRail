@@ -1,7 +1,8 @@
 // The vendored crates: generated, pinned by hashes, checked.
 //
 // `vendor/gpui-pre` and `vendor/gpui-pre-windows` (recorded in `vendor/gpui.json`, hunks
-// `H*.hunks`) and `vendor/notify` (recorded in `vendor/notify.json`, hunks `N*.hunks`) are the
+// `H*.hunks`), `vendor/notify` (recorded in `vendor/notify.json`, hunks `N*.hunks`) and
+// `vendor/accesskit_windows` (recorded in `vendor/accesskit.json`, hunks `A*.hunks`) are the
 // exact `.crate` files from crates.io plus Flashrail's hunks in `vendor/hunks/`. Nothing under
 // `vendor/<crate>/` is edited by hand: change a hunk file and run this script, which rewrites
 // the trees and their records.
@@ -48,6 +49,11 @@ const SETS = [
     record: 'notify.json',
     crates: [{ name: 'notify', version: '8.2.0' }],
     order: ['N1', 'N2'],
+  },
+  {
+    record: 'accesskit.json',
+    crates: [{ name: 'accesskit_windows', version: '0.34.0' }],
+    order: ['A1'],
   },
 ];
 const recordOf = (set) => path.join(VENDOR, set.record);
@@ -348,10 +354,16 @@ async function check(set) {
   console.log(`vendor-gpui --check: the registry copies match vendor/${set.record}`);
 }
 
+// `node scripts/vendor-gpui.mjs [mode] [record]` (`--write` is the mode of no argument): with a
+// record's file name (`accesskit.json`) only that set is written or checked, so the other sets' trees keep their modification times
+// and cargo does not build them again.
 const mode = process.argv[2];
+const only = process.argv[3];
+if (only && !SETS.some((set) => set.record === only)) fail(`no set is recorded in ${only}`);
 for (const set of SETS) {
+  if (only && set.record !== only) continue;
   if (mode === '--offline') offline(set);
   else if (mode === '--check') await check(set);
-  else if (mode === undefined) await generate(set);
+  else if (mode === undefined || mode === '--write') await generate(set);
   else fail(`unknown argument ${mode}`);
 }
