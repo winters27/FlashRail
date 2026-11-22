@@ -1,4 +1,4 @@
-// Modified for Flashrail: N1. Pristine and patched hashes are in vendor/notify.json.
+// Modified for Flashrail: N1, N2. Pristine and patched hashes are in vendor/notify.json.
 #![allow(missing_docs)]
 //! Watcher implementation for Windows' directory management APIs
 //!
@@ -21,7 +21,8 @@ use std::slice;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_ACCESS_DENIED, ERROR_OPERATION_ABORTED, ERROR_SUCCESS, HANDLE,
+    CloseHandle, ERROR_ACCESS_DENIED, ERROR_NOTIFY_ENUM_DIR, ERROR_OPERATION_ABORTED,
+    ERROR_SUCCESS, HANDLE,
     INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Storage::FileSystem::{
@@ -359,8 +360,29 @@ unsafe extern "system" fn handle_event(
                 return;
             }
         }
-        ERROR_SUCCESS => {
+        ERROR_SUCCESS if _bytes_written != 0 => {
             // Success, continue to handle the event
+        }
+        // N2: a completion with no changes in it (a success of zero bytes) or one saying the
+        // system could not record them all (`ERROR_NOTIFY_ENUM_DIR`) is an overflow of the
+        // directory's buffer: changes were lost, and the buffer holds nothing to read. Said
+        // as a rescan of the directory, as the inotify and FSEvents backends say theirs, and
+        // the next read started as after any completion.
+        ERROR_SUCCESS | ERROR_NOTIFY_ENUM_DIR => {
+            let dir = request.data.dir.clone();
+            start_read(
+                &request.data,
+                request.event_handler.clone(),
+                request.handle,
+                request.action_tx,
+            );
+            if let Ok(mut handler) = request.event_handler.lock() {
+                let rescan = Event::new(EventKind::Other)
+                    .add_path(dir)
+                    .set_flag(Flag::Rescan);
+                handler.handle_event(Ok(rescan));
+            }
+            return;
         }
         _ => {
             // Some unidentified error occurred, log and unwatch the directory, then return.

@@ -99,6 +99,90 @@ fn a_folder_removed_and_made_again_in_a_root_is_watched_again() {
     );
 }
 
+/// A burst that overflows a watched folder's buffer while the watch's thread is held (Windows
+/// keeps one buffer of changes for a folder between two reads) is said as a rescan of that
+/// folder, and the watch goes on reporting what comes after.
+#[test]
+fn an_overflowed_watch_says_to_rescan_and_keeps_watching() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+    let root = tempfile::tempdir().expect("a folder");
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let held = std::sync::Mutex::new(held);
+    let first = AtomicBool::new(true);
+    let (tx, rx) = std::sync::mpsc::channel::<notify::Event>();
+    let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+        if first.swap(false, Ordering::SeqCst) {
+            let _ = held
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .recv_timeout(Duration::from_secs(20));
+        }
+        if let Ok(event) = event {
+            let _ = tx.send(event);
+        }
+    })
+    .expect("a watcher");
+    notify::Watcher::watch(&mut watcher, root.path(), notify::RecursiveMode::NonRecursive)
+        .expect("the folder is watched");
+    std::fs::write(root.path().join("first.txt"), b"").expect("a file");
+    std::thread::sleep(Duration::from_millis(300));
+    // About 88 bytes a change against the folder's 16 KB: a few hundred fit.
+    for n in 0..3000 {
+        std::fs::write(
+            root.path().join(format!("a file with a long name {n:05}.txt")),
+            b"",
+        )
+        .expect("a file");
+    }
+    let _ = release.send(());
+    let wait = |what: &dyn Fn(&notify::Event) -> bool| {
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_secs(10) {
+            if let Ok(event) = rx.recv_timeout(Duration::from_millis(200)) {
+                if what(&event) {
+                    return true;
+                }
+            }
+        }
+        false
+    };
+    let folder = root.path().to_path_buf();
+    assert!(
+        wait(&|event| event.need_rescan() && event.paths == [folder.clone()]),
+        "no rescan of the folder after its buffer overflowed"
+    );
+    while rx.recv_timeout(Duration::from_millis(300)).is_ok() {}
+    let after = root.path().join("after.txt");
+    std::fs::write(&after, b"").expect("a file after");
+    assert!(
+        wait(&|event| event.paths.contains(&after)),
+        "the watch reported nothing after the overflow"
+    );
+}
+
+/// A folder made in a root while the watch lost changes is watched once the roots are read
+/// again, and one gone is let go.
+#[test]
+fn reading_the_roots_again_watches_what_is_there_now() {
+    let root = tempfile::tempdir().expect("a folder");
+    let old = root.path().join("old");
+    std::fs::create_dir(&old).expect("a folder in it");
+    let mut watcher =
+        notify::recommended_watcher(|_: notify::Result<notify::Event>| {}).expect("a watcher");
+    let roots = vec![root.path().to_path_buf()];
+    let fail = |path: &Path, err: &notify::Error| panic!("cannot watch {}: {err}", path.display());
+    let (mut folders, _) = crate::catalog::RootWatches::start(&mut watcher, &roots, &[], fail);
+    assert!(folders.covers(&old));
+    let new = root.path().join("new");
+    std::fs::create_dir(&new).expect("a folder made unreported");
+    std::fs::remove_dir_all(&old).expect("a folder removed unreported");
+    assert!(folders.rescan(&mut watcher, fail), "nothing changed");
+    assert!(folders.covers(&new), "the folder made is not watched");
+    assert!(!folders.covers(&old), "the folder gone is still held");
+    assert!(!folders.rescan(&mut watcher, fail), "a second read changed something");
+}
+
 // ------------------------------------------------------- where it happened
 
 #[test]

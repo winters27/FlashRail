@@ -520,6 +520,44 @@ impl RootWatches {
         }
         true
     }
+
+    /// What is in each root now, read again after the watch lost changes (its buffer
+    /// overflowed): a folder there that is not watched is watched with everything below it, and
+    /// a watched one that is gone is let go. Answers whether a watch was made or let go.
+    pub fn rescan(
+        &mut self,
+        watcher: &mut dyn notify::Watcher,
+        mut failed: impl FnMut(&Path, &notify::Error),
+    ) -> bool {
+        let mut wanted = std::collections::HashSet::new();
+        for root in &self.roots {
+            for (path, below) in watches_within(root, &folders_in(root), &self.excluded) {
+                if below {
+                    wanted.insert(path);
+                }
+            }
+        }
+        let gone: Vec<PathBuf> = self.covered.difference(&wanted).cloned().collect();
+        let mut changed = !gone.is_empty();
+        for path in gone {
+            self.covered.remove(&path);
+            // A watch whose folder was deleted is already dead; letting it go may fail.
+            let _ = watcher.unwatch(&path);
+        }
+        for path in wanted {
+            if self.covered.contains(&path) {
+                continue;
+            }
+            match watcher.watch(&path, notify::RecursiveMode::Recursive) {
+                Ok(()) => {
+                    self.covered.insert(path);
+                    changed = true;
+                }
+                Err(err) => failed(&path, &err),
+            }
+        }
+        changed
+    }
 }
 
 /// Whether a changed path is one the index would have contained.

@@ -74,6 +74,9 @@ enum Seen {
     /// gone, which changes the watches, and what an installer put in it before it was watched
     /// is read by the rebuild it then asks for.
     Reported(PathBuf),
+    /// The watch lost changes (a directory's buffer overflowed in a burst): every root is read
+    /// again for the folders to watch, and the index rebuilt.
+    Lost,
     /// The watcher was dropped, or Flashrail is stopping.
     Done,
 }
@@ -110,6 +113,18 @@ impl AppWatcher {
         pace: Pace,
         reindex: impl Fn() + Send + 'static,
     ) -> Option<Self> {
+        Self::start_holding(core, roots, pace, reindex, || {})
+    }
+
+    /// [`AppWatcher::start`], with `hold` called before each event the watch reports is read:
+    /// a case holds the first to make the watch's buffer overflow behind it.
+    pub fn start_holding(
+        core: &'static crate::core::Core,
+        roots: Vec<PathBuf>,
+        pace: Pace,
+        reindex: impl Fn() + Send + 'static,
+        hold: impl Fn() + Send + 'static,
+    ) -> Option<Self> {
         if roots.is_empty() {
             return None;
         }
@@ -120,7 +135,14 @@ impl AppWatcher {
 
         let mut watcher =
             notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+                hold();
                 let Ok(event) = event else { return };
+
+                // Changes the watch could not record: what they were is read again.
+                if event.need_rescan() {
+                    let _ = tx.send(Seen::Lost);
+                    return;
+                }
 
                 // Writing to a file cannot add or remove a command. The same
                 // rule the file index uses, and for the same reason: writes
@@ -184,22 +206,34 @@ impl AppWatcher {
                 let mut last = Instant::now();
 
                 // A folder that came or went directly in a root: its watch made or let go at
-                // once, so what an installer writes in it next is seen.
-                let mut keep = |path: &Path| {
+                // once, so what an installer writes in it next is seen. With no path, the watch
+                // lost changes: every root is read again, and that counts as a change whatever
+                // it finds, since what was lost may be a shortcut written in a watched folder.
+                let mut keep = |path: Option<&Path>| {
                     let Some(watcher) = keeping.upgrade() else {
                         return false;
                     };
                     let mut watcher = watcher.lock().unwrap_or_else(|e| e.into_inner());
-                    folders.reported(&mut **watcher, path, cannot)
+                    match path {
+                        Some(path) => folders.reported(&mut **watcher, path, cannot),
+                        None => {
+                            crate::say!("apps: the watch lost changes; reading the roots again");
+                            folders.rescan(&mut **watcher, cannot);
+                            true
+                        }
+                    }
                 };
 
                 loop {
                     match rx.recv() {
                         Ok(Seen::Changed) => {}
                         Ok(Seen::Reported(path)) => {
-                            if !keep(&path) {
+                            if !keep(Some(&path)) {
                                 continue;
                             }
+                        }
+                        Ok(Seen::Lost) => {
+                            keep(None);
                         }
                         Ok(Seen::Done) | Err(_) => return,
                     }
@@ -240,13 +274,13 @@ impl AppWatcher {
 
 /// Takes changes until `span` passes, or, when `restart` is set, until `span`
 /// passes with none arriving; a reported path is handed to `keep` as it comes,
-/// and counts as a change when a folder came or went. Returns false when the
-/// watching is over.
+/// and counts as a change when a folder came or went, and lost changes are
+/// handed to it as no path. Returns false when the watching is over.
 fn quiet_for(
     rx: &Receiver<Seen>,
     span: Duration,
     restart: bool,
-    keep: &mut impl FnMut(&Path) -> bool,
+    keep: &mut impl FnMut(Option<&Path>) -> bool,
 ) -> bool {
     let mut until = Instant::now() + span;
     loop {
@@ -257,7 +291,12 @@ fn quiet_for(
                 }
             }
             Ok(Seen::Reported(path)) => {
-                if keep(&path) && restart {
+                if keep(Some(&path)) && restart {
+                    until = Instant::now() + span;
+                }
+            }
+            Ok(Seen::Lost) => {
+                if keep(None) && restart {
                     until = Instant::now() + span;
                 }
             }

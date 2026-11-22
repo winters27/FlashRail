@@ -620,6 +620,17 @@ impl CatalogWatcher {
         state: CatalogState,
         scope: crate::catalog::Scope,
     ) -> Option<Self> {
+        Self::start_holding(threads, state, scope, || {})
+    }
+
+    /// [`CatalogWatcher::start`], with `hold` called before each event the watch reports is
+    /// read: a case holds the first to make the watch's buffer overflow behind it.
+    pub(crate) fn start_holding(
+        threads: &'static Threads,
+        state: CatalogState,
+        scope: crate::catalog::Scope,
+        hold: impl Fn() + Send + 'static,
+    ) -> Option<Self> {
         // What the patches judge by: the scope wanted now, not this watcher's copy.
         state.want(scope.clone());
         if scope.roots.is_empty() {
@@ -636,10 +647,21 @@ impl CatalogWatcher {
         // this sender never keeps the channel open past it.
         let wake = Arc::new(std::sync::Mutex::new(Some(tx.clone())));
         let waker = wake.clone();
+        // Set when the watch lost changes (a directory's buffer overflowed in a burst): the
+        // batch it ends walks what is wanted again instead of patching what was reported.
+        let lost = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let losing = lost.clone();
 
         let mut watcher =
             notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+                hold();
                 let Ok(event) = event else { return };
+
+                if event.need_rescan() {
+                    losing.store(true, std::sync::atomic::Ordering::Release);
+                    let _ = tx.send(event.paths);
+                    return;
+                }
 
                 // Saving a file cannot change a list of file names, and saving
                 // files is most of what a watcher ever reports.
@@ -733,6 +755,20 @@ impl CatalogWatcher {
                     while let Ok(more) = rx.try_recv() {
                         changed.extend(more);
                     }
+                }
+
+                // Lost changes: the watches are made again for what is in each root now, and
+                // everything wanted is walked, since a patch knows only what was reported.
+                if lost.swap(false, Ordering::AcqRel) {
+                    crate::say!("file index: the watch lost changes; walking again");
+                    if let Some(watcher) = adding.upgrade() {
+                        let mut watcher = watcher.lock().unwrap_or_else(|e| e.into_inner());
+                        folders.rescan(&mut **watcher, cannot);
+                    }
+                    last = std::time::Instant::now();
+                    let wanted = (*state.wanted.load_full()).clone();
+                    state.rebuild(threads, wanted);
+                    continue;
                 }
 
                 // A folder made, removed or renamed directly in a root: its watch is let go and
@@ -1208,6 +1244,77 @@ mod tests {
             state.inner.load().search("note", 5, &[]).is_empty(),
             "a patch added a file in a folder excluded since its watcher began"
         );
+    }
+
+    /// A burst that overflows the watch's buffer (the watch's thread held while 3,000 files are
+    /// written and the files already indexed are deleted) loses its events: the watcher walks
+    /// what is wanted again, so the file written last is found and the deleted ones are gone,
+    /// though no event for either ever came.
+    #[test]
+    fn a_watch_that_lost_changes_walks_again() {
+        use crate::catalog::Scope;
+        let threads: &'static Threads = Box::leak(Box::new(Threads::new().expect("threads")));
+        let dir = tempfile::tempdir().expect("a temp folder");
+        let root = dir.path().join("root");
+        std::fs::create_dir_all(&root).expect("a root");
+        let state = CatalogState::default();
+        for n in 0..20 {
+            std::fs::write(root.join(format!("doomed {n:02}.txt")), "").expect("a file");
+        }
+        state.rebuild(threads, Scope::roots(vec![root.clone()]));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while state.building.load(Ordering::Acquire)
+            || state.inner.load().search("doomed", 50, &[]).len() != 20
+        {
+            assert!(std::time::Instant::now() < deadline, "the first walk never ended");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let held = std::sync::Mutex::new(held);
+        let first = AtomicBool::new(true);
+        let watcher = CatalogWatcher::start_holding(
+            threads,
+            state.clone(),
+            Scope::roots(vec![root.clone()]),
+            move || {
+                if first.swap(false, Ordering::SeqCst) {
+                    let _ = held
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .recv_timeout(std::time::Duration::from_secs(20));
+                }
+            },
+        )
+        .expect("the root is watched");
+        std::fs::write(root.join("first.txt"), "").expect("a file");
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        for n in 0..20 {
+            std::fs::remove_file(root.join(format!("doomed {n:02}.txt"))).expect("deleted");
+        }
+        for n in 0..3000 {
+            std::fs::write(root.join(format!("a file with a long name {n:05}.txt")), "")
+                .expect("a file");
+        }
+        std::fs::write(root.join("the needle written last.txt"), "").expect("the needle");
+        let _ = release.send(());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        loop {
+            let index = state.inner.load();
+            let found = !index.search("needle written last", 5, &[]).is_empty();
+            let doomed = index.search("doomed", 50, &[]).len();
+            if found && doomed == 0 {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "after the lost burst: the file written last found {found}, {doomed} deleted \
+                 files still held, {} entries",
+                index.len()
+            );
+            drop(index);
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        drop(watcher);
     }
 
     /// A change during a walk is remembered, not dropped.

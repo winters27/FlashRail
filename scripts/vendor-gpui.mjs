@@ -47,7 +47,7 @@ const SETS = [
   {
     record: 'notify.json',
     crates: [{ name: 'notify', version: '8.2.0' }],
-    order: ['N1'],
+    order: ['N1', 'N2'],
   },
 ];
 const recordOf = (set) => path.join(VENDOR, set.record);

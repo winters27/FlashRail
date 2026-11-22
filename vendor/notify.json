@@ -2,7 +2,8 @@
   "format": 1,
   "note": "Written by scripts/vendor-gpui.mjs. Never edit by hand.",
   "order": [
-    "N1"
+    "N1",
+    "N2"
   ],
   "crates": [
     {
@@ -58,7 +59,7 @@
         },
         "src/windows.rs": {
           "pristine": "cf53732c805266977136622371a1273eaa0bf3148f734893f393fe752c37b168",
-          "patched": "186c1f38ec179220623e6280abb4356afe0ba4dd4dbfe4b80671ccfc035772d2"
+          "patched": "97f34964da76894e6206dc3c84a4868f1ce8220d6356f5ea1ffa82a657738fcb"
         }
       }
     }
@@ -79,6 +80,22 @@
       "kind": "replace",
       "old": "        self.tx.send(Action::Configure(config, tx))?;\n        rx.recv()?\n",
       "new": "        self.tx.send(Action::Configure(config, tx))?;\n        // N1: the loop waits with no timeout, so it is woken for this as for every action.\n        self.wakeup_server();\n        rx.recv()?\n"
+    },
+    {
+      "id": "N2",
+      "crate": "notify",
+      "file": "src/windows.rs",
+      "kind": "replace",
+      "old": "    CloseHandle, ERROR_ACCESS_DENIED, ERROR_OPERATION_ABORTED, ERROR_SUCCESS, HANDLE,\n",
+      "new": "    CloseHandle, ERROR_ACCESS_DENIED, ERROR_NOTIFY_ENUM_DIR, ERROR_OPERATION_ABORTED,\n    ERROR_SUCCESS, HANDLE,\n"
+    },
+    {
+      "id": "N2",
+      "crate": "notify",
+      "file": "src/windows.rs",
+      "kind": "replace",
+      "old": "        ERROR_SUCCESS => {\n            // Success, continue to handle the event\n        }\n",
+      "new": "        ERROR_SUCCESS if _bytes_written != 0 => {\n            // Success, continue to handle the event\n        }\n        // N2: a completion with no changes in it (a success of zero bytes) or one saying the\n        // system could not record them all (`ERROR_NOTIFY_ENUM_DIR`) is an overflow of the\n        // directory's buffer: changes were lost, and the buffer holds nothing to read. Said\n        // as a rescan of the directory, as the inotify and FSEvents backends say theirs, and\n        // the next read started as after any completion.\n        ERROR_SUCCESS | ERROR_NOTIFY_ENUM_DIR => {\n            let dir = request.data.dir.clone();\n            start_read(\n                &request.data,\n                request.event_handler.clone(),\n                request.handle,\n                request.action_tx,\n            );\n            if let Ok(mut handler) = request.event_handler.lock() {\n                let rescan = Event::new(EventKind::Other)\n                    .add_path(dir)\n                    .set_flag(Flag::Rescan);\n                handler.handle_event(Ok(rescan));\n            }\n            return;\n        }\n"
     }
   ]
 }
