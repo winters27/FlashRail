@@ -15,6 +15,11 @@ use gpui_kit::{Image, ImageFormat};
 /// How many file icons are kept.
 pub const KEPT: usize = 400;
 
+/// What the kept file icons may hold between them (see [`Icons::file_bytes`]): the oldest are
+/// forgotten past this as they are past [`KEPT`], so 400 large icons do not hold what 400 small
+/// ones would.
+pub const KEPT_BYTES: usize = 32 * 1024 * 1024;
+
 /// What the cache holds for a path.
 #[derive(Clone)]
 pub enum Held {
@@ -96,9 +101,13 @@ impl Icons {
             self.order.push_back(path);
         }
         let mut forgotten = Vec::new();
-        while self.order.len() > KEPT {
+        let mut held = self.file_bytes();
+        // Past the count, or past the bytes: a few big icons hold as much as many small ones.
+        // The one just answered is never the one forgotten to make room for itself.
+        while self.order.len() > KEPT || (held > KEPT_BYTES && self.order.len() > 1) {
             if let Some(oldest) = self.order.pop_front() {
                 if let Some(Some(image)) = self.files.remove(&oldest) {
+                    held = held.saturating_sub(image.bytes().len() + decoded_png(image.bytes()));
                     forgotten.push(image);
                 }
             }
@@ -259,6 +268,35 @@ mod tests {
         assert_eq!(decoded_png(&png), 16 * 24 * 4);
         assert_eq!(decoded_png(b"<svg/>"), 0);
         assert_eq!(decoded_png(&png[..20]), 0, "a header cut short");
+    }
+
+    /// Large icons are forgotten by what they hold, not only by how many there are: 100 PNGs of
+    /// 1024 by 1024 (4 MiB decoded each) are far under [`KEPT`] and far over [`KEPT_BYTES`].
+    #[test]
+    fn large_icons_are_kept_to_a_byte_cap_as_well_as_a_count() {
+        let mut icons = Icons::default();
+        let png = |n: u8| {
+            let mut square = tiny_skia::Pixmap::new(1024, 1024).expect("a pixmap");
+            square.fill(tiny_skia::Color::from_rgba8(n, 0, 7, 255));
+            square.encode_png().expect("a PNG")
+        };
+        for n in 0..100u8 {
+            icons.answered(format!("C:\\big{n}.exe"), Ok(Some(png(n))));
+        }
+        assert!(
+            icons.file_bytes() <= KEPT_BYTES,
+            "{} bytes held past the cap of {KEPT_BYTES}",
+            icons.file_bytes()
+        );
+        assert!(icons.len() < 100 && icons.len() >= 1, "{} kept", icons.len());
+        assert!(
+            matches!(icons.held("C:\\big99.exe"), Held::Answered(Some(_))),
+            "the newest icon was forgotten"
+        );
+        assert!(
+            matches!(icons.held("C:\\big0.exe"), Held::Unknown),
+            "the oldest icon was kept"
+        );
     }
 
     /// A line drawn heavier carries an 8-unit stroke in its own ink round its fill, and is kept
