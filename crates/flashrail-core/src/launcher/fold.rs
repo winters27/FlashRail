@@ -3,7 +3,8 @@
 //! field empties or the launcher is put away.
 //!
 //! The window's top edge stays where the expanded window's would be, so opening and closing
-//! move only its foot, eased on the state curve and never past either end.
+//! move only its foot, over the state length on a curve that ends at its end and never passes
+//! it.
 
 use crate::launcher::motion;
 use crate::launcher::place::{Frame, Rect};
@@ -11,18 +12,55 @@ use crate::launcher::place::{Frame, Rect};
 /// The compact bar's height in logical pixels: the search row and the hairline under it.
 pub const BAR: f64 = 61.0;
 
-/// Whether a compact launcher shows its bar alone for what the field holds: only while the
-/// field is empty, spaces counting as typed.
-pub fn bar_only(query: &str) -> bool {
-    query.is_empty()
+/// The bar's layout, in logical pixels, as the view draws it: the row's inset at each side, the
+/// lead mark's box, the gap between the row's parts, and the box each favorite takes. The view's
+/// `SEARCH_INSET`, `LEAD_BOX`, `SEARCH_GAP` and `FAVORITE_BOX` are these.
+pub const ROW_INSET: f64 = 16.0;
+pub const LEAD_BOX: f64 = 26.0;
+pub const ROW_GAP: f64 = 12.0;
+pub const FAVORITE_BOX: f64 = 28.0;
+/// The room the AI chip may take in the bar: 22 characters of words, its mark and its insets.
+pub const CHIP_ROOM: f64 = 220.0;
+/// The least the field keeps while the favorites are drawn: its prompt in full.
+pub const FIELD_LEAST: f64 = 220.0;
+
+/// How many of `favorites` the bar draws in a window `width` wide: as many as fit beside the
+/// lead mark, the field's least and the chip's room, so the chip and the prompt are never
+/// pushed out of a bar with many pins.
+pub fn favorites_that_fit(width: f64, favorites: usize) -> usize {
+    let around = 2.0 * ROW_INSET + LEAD_BOX + FIELD_LEAST + CHIP_ROOM + 3.0 * ROW_GAP;
+    let room = (width - around).max(0.0);
+    ((room / FAVORITE_BOX).floor() as usize).min(favorites)
 }
 
-/// The client height, in physical pixels, `elapsed_ms` into a fold from `from` to `to`: on
-/// the state curve, held at `to` once the curve reaches it rather than passing it, so a
-/// window opening never grows past its full height and one closing never cuts into its bar.
+/// Whether a compact launcher shows its bar alone: while the field is empty, spaces counting
+/// as typed, and nothing is said below the bar. `below` is whether the view has something to
+/// show under it: a failed favorite's reason, a view it does not draw, a restart's notice, the
+/// update pill, an open panel. Whatever is said opens the fold; nothing is dropped.
+pub fn bar_only(query: &str, below: bool) -> bool {
+    query.is_empty() && !below
+}
+
+/// Whether a compact launcher is folded to its bar now: [`bar_only`], or put aside (`away`)
+/// by a window that is not Flashrail's while the blur guard kept it up, its text kept.
+pub fn shows_bar(query: &str, below: bool, away: bool) -> bool {
+    away || bar_only(query, below)
+}
+
+/// How far a fold has gone, from 0 to 1, `elapsed_ms` after it began: `cubic-bezier(0.33, 0.55,
+/// 0.67, 1)` over the state length, quick off the mark and settling into its end without
+/// passing it. A curve that ends at 1 and never goes above it reaches full height at the state
+/// length exactly, where the state curve passes 1 and clamped to it reached full height at 47
+/// ms and sat there; and its first step at a 60 Hz frame is under a quarter of the travel.
+pub fn along(elapsed_ms: f32) -> f32 {
+    motion::cubic_bezier(0.33, 0.55, 0.67, 1.0, elapsed_ms / motion::STATE_MS)
+}
+
+/// The client height, in physical pixels, `elapsed_ms` into a fold from `from` to `to`, along
+/// [`along`]: never past either end, one way only.
 pub fn height_at(from: i32, to: i32, elapsed_ms: f32, reduced: bool) -> i32 {
-    let along = motion::state(elapsed_ms, reduced).clamp(0.0, 1.0);
-    (from as f32 + (to - from) as f32 * along).round() as i32
+    let travelled = if reduced { 1.0 } else { along(elapsed_ms) };
+    (from as f32 + (to - from) as f32 * travelled).round() as i32
 }
 
 /// Whether a fold `elapsed_ms` old has ended: at the state curve's length, or at once with
@@ -50,10 +88,48 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_an_empty_field_shows_the_bar_alone() {
-        assert!(bar_only(""));
-        assert!(!bar_only("f"));
-        assert!(!bar_only(" "));
+    fn only_an_empty_field_with_nothing_below_shows_the_bar_alone() {
+        assert!(bar_only("", false));
+        assert!(!bar_only("f", false));
+        assert!(!bar_only(" ", false));
+        assert!(!bar_only("", true), "something said below opens the fold");
+        assert!(!bar_only("f", true));
+    }
+
+    /// A launcher put aside is the bar whatever the field holds or the view says.
+    #[test]
+    fn a_launcher_put_aside_is_folded_to_its_bar_whatever_it_holds() {
+        assert!(shows_bar("fi", true, true));
+        assert!(shows_bar("", false, true));
+        assert!(!shows_bar("fi", false, false));
+        assert!(shows_bar("", false, false));
+    }
+
+    /// The curve's end is not passed, and a frame at 60 Hz, 90 Hz or the display's own never
+    /// moves the window more than a quarter of the travel: the first frame is the longest step.
+    #[test]
+    fn the_fold_curve_ends_at_one_and_steps_under_a_quarter_at_any_display_rate() {
+        assert!(along(0.0).abs() < 1e-5);
+        assert!((along(120.0) - 1.0).abs() < 1e-5);
+        for ms in 0..=1300 {
+            let at = along(ms as f32 / 10.0);
+            assert!((0.0..=1.0).contains(&at), "{} ms drew {at}", ms as f32 / 10.0);
+        }
+        for hz in [60.0f32, 75.0, 90.0, 120.0, 144.0, 240.0] {
+            let frame = 1000.0 / hz;
+            let (mut last, mut widest, mut at) = (0.0f32, 0.0f32, frame);
+            while at < 120.0 + frame {
+                let now = along(at.min(120.0));
+                widest = widest.max(now - last);
+                last = now;
+                at += frame;
+            }
+            assert!(widest < 0.25, "{hz} Hz steps {widest} of the travel at once");
+        }
+        // It is on its way for most of the 120 ms: a quarter of the time has covered under
+        // three quarters of the travel, and the last 30 ms still moves.
+        assert!(along(30.0) < 0.75);
+        assert!(along(90.0) < 0.9999);
     }
 
     /// Opening from the bar to a 475 window and closing again: every step between the two
@@ -86,6 +162,25 @@ mod tests {
             );
             assert!(!ended(119.0, false) && ended(120.0, false));
         }
+    }
+
+    /// A bar of many pins draws the ones that fit and leaves the chip and the prompt their room:
+    /// none past the width, fewer in a narrower window, all of a few.
+    #[test]
+    fn a_bar_draws_the_favorites_that_fit() {
+        assert_eq!(favorites_that_fit(750.0, 3), 3, "a few pins all show");
+        let wide = favorites_that_fit(750.0, 40);
+        assert!(wide >= 6 && wide < 40, "{wide} of 40 at 750");
+        let drawn = 2.0 * ROW_INSET
+            + LEAD_BOX
+            + wide as f64 * FAVORITE_BOX
+            + CHIP_ROOM
+            + FIELD_LEAST
+            + 3.0 * ROW_GAP;
+        assert!(drawn <= 750.0, "{wide} pins and the rest are {drawn} wide");
+        assert!(favorites_that_fit(600.0, 40) < wide);
+        assert_eq!(favorites_that_fit(300.0, 40), 0, "no room, no pins");
+        assert_eq!(favorites_that_fit(750.0, 0), 0);
     }
 
     #[test]

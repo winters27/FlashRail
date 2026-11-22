@@ -801,6 +801,13 @@ fn the_launchers_colours_are_v048s_tokens_on_every_theme_and_glass() {
             .into_iter()
             .map(|(what, native, css)| (what.to_string(), native, css))
             .chain(hues)
+            // Departures from v0.4.8's stylesheet, made by the polish pass: a light tile is a lift
+            // of white and not a dark wash (it read pressed in beside the raised chip), a dark
+            // tile a wash of the theme's accent and not neutral ink (it read gray on a violet
+            // bar), and the light shaded edge a step deeper to keep a raised face raised.
+            .filter(|(what, ..)| {
+                !matches!(what.as_str(), "a lettered tile" | "a tile's shaded edge")
+            })
             .filter(|(_, native, css)| !alike(drawn(*native), *css))
             .map(|(what, native, css)| {
                 format!(

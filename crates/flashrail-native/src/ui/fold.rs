@@ -1,9 +1,11 @@
 //! The compact launcher's window, opened and closed from a fixed top edge.
 //!
-//! A fold is eased by a task of the UI thread's own that sizes the window at each step and
-//! ends with the fold: nothing runs while no fold does. `SetWindowPos` is called from the task,
-//! between GPUI's updates, as the drain calls it, because GPUI drops the callbacks a call made
-//! inside an update causes.
+//! A fold is stepped once per frame GPUI draws: a task of the UI thread's own waits for the
+//! frame after the last step's, sizes the window from the clock, and ends with the fold, so
+//! nothing runs while no fold does and the window changes at the display's rate. A frame that
+//! never comes (a window GPUI has stopped drawing) is outwaited by [`LATE`], so the fold still
+//! ends. `SetWindowPos` is called from the task, between GPUI's updates, as the drain calls it,
+//! because GPUI drops the callbacks a call made inside an update causes.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -11,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use flashrail_core::launcher::{fold, place};
 use flashrail_core::presenter::LauncherSize;
-use gpui_kit::AsyncApp;
+use gpui_kit::{AnyWindowHandle, AsyncApp};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{
     SetWindowPos, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER,
@@ -19,8 +21,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::shell::is_visible;
 
-/// How long a fold's task waits between two steps.
-pub const STEP: Duration = Duration::from_millis(8);
+/// How long a fold's task waits for a frame before it steps without one.
+pub const LATE: Duration = Duration::from_millis(50);
 
 /// Where the window's fold is going: its client height when it began and where it ends, in
 /// physical pixels, when it began, and whether its task is stepping it.
@@ -71,10 +73,11 @@ pub fn heights(hwnd: isize, size: LauncherSize) -> Option<(i32, i32)> {
 
 /// Folds the shown launcher `hwnd` toward its open height, or its bar, from wherever it is
 /// drawn now: a fold reversed part way runs on from there. Starts the task that steps it
-/// unless one runs.
+/// unless one runs. `window` is the launcher's GPUI window, whose frames pace the steps.
 pub fn toward(
     folding: &Shared,
     hwnd: isize,
+    window: Option<AnyWindowHandle>,
     size: LauncherSize,
     open: bool,
     reduced: bool,
@@ -103,6 +106,18 @@ pub fn toward(
     let folding = folding.clone();
     cx.spawn(async move |cx: &mut AsyncApp| {
         crate::ui::guard::polled("the launcher's fold", async move {
+            // The clock starts at the first frame the fold can draw: the frame that carries the
+            // text just typed (its rows, its icons) takes longer than the ones after it, and a
+            // fold timed from the keystroke would open its first step by all of that at once.
+            // A fold reversed while it waits keeps its own start.
+            if !reduced {
+                let asked = folding.borrow().began;
+                next_frame(window, cx).await;
+                let mut held = folding.borrow_mut();
+                if held.began == asked {
+                    held.began = Instant::now();
+                }
+            }
             loop {
                 let (height, ended) = {
                     let held = folding.borrow();
@@ -120,12 +135,39 @@ pub fn toward(
                     return;
                 }
                 size_to(hwnd, height);
-                cx.background_executor().timer(STEP).await;
+                next_frame(window, cx).await;
             }
         })
         .await
     })
     .detach();
+}
+
+/// Waits for the next frame GPUI draws in `window`, or [`LATE`] when it draws none. The frame's
+/// own callback only wakes this task: the window is sized after the frame, not inside it.
+async fn next_frame(window: Option<AnyWindowHandle>, cx: &mut AsyncApp) {
+    let (wake, woken) = async_channel::bounded::<()>(1);
+    let asked = window.is_some_and(|window| {
+        let wake = wake.clone();
+        window
+            .update(cx, move |_, window, _| {
+                window.on_next_frame(move |_, _| {
+                    crate::ui::guard::guard("the fold's frame", || {
+                        let _ = wake.try_send(());
+                    })
+                })
+            })
+            .is_ok()
+    });
+    // A frame that never comes must not hold the fold; with no window to ask, the wait is one
+    // display frame at 60 Hz.
+    let wait = if asked { LATE } else { Duration::from_millis(16) };
+    let timer = cx.background_executor().timer(wait);
+    let _late = cx.background_executor().spawn(async move {
+        timer.await;
+        let _ = wake.try_send(());
+    });
+    let _ = woken.recv().await;
 }
 
 /// Sizes `hwnd` so its client is `height` tall, its top left corner and width kept.

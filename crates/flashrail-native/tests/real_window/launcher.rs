@@ -30,7 +30,7 @@ use flashrail_native::ui::launcher::current;
 use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    VK_BACK, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_NEXT, VK_RETURN,
+    VK_BACK, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_NEXT, VK_RETURN, VK_TAB,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DestroyWindow, FindWindowW, GetForegroundWindow, IsWindow, IsWindowVisible, PostMessageW, IDOK,
@@ -61,6 +61,11 @@ pub const CHILDREN: &[(&str, u32)] = &[
     ("a_thousand_dismissals_each_run_once", 0),
     ("twenty_summons_and_hides_come_back_to_where_they_began", 0),
     ("a_compact_launcher_opens_downward_from_its_top_edge", 0),
+    (
+        "a_compact_launcher_folds_back_when_another_program_takes_the_keyboard",
+        0,
+    ),
+    ("fifty_folds_come_back_to_where_they_began", 0),
     (
         "a_launch_forwarded_while_a_quit_waits_is_left_for_the_next_app",
         flashrail_supervisor::code::QUIT,
@@ -430,6 +435,9 @@ pub struct Counting {
     pub gap: std::sync::atomic::AtomicBool,
     /// The favorites a case names in place of the core's pinned ones.
     pub favorites: Mutex<Option<Vec<Row>>>,
+    /// While set, the scripted search for [`ELSEWHERE`] answers its files and pages at once and
+    /// says its tabs come late: they arrive when this is sent to, as a browser's read does.
+    pub late_gate: Mutex<Option<async_channel::Receiver<()>>>,
     /// Every icon asked for fails, as a shell extraction can under load, until this many
     /// summons have been shown: `FLASHRAIL_CYCLE_ICON_FAILS=<n>`, for the cycle case's
     /// attribution; none fails without it.
@@ -588,8 +596,15 @@ impl Brain for Counting {
     // A case's rows are its own and the person's files and browser history stay unread; the
     // shots' scripted queries get files, tabs, pages and offers as the core makes them.
     fn elsewhere(&self, query: String) -> Answer<Result<FoundElsewhere, String>> {
+        let late = self.scripted
+            && query == ELSEWHERE
+            && self.late_gate.lock().unwrap_or_else(|p| p.into_inner()).is_some();
         let rows = if self.scripted && query == ELSEWHERE {
-            elsewhere_rows()
+            let mut rows = elsewhere_rows();
+            if late {
+                rows.retain(|row| row.mode != "browser-tab");
+            }
+            rows
         } else if self.scripted && query == PREVIEWED {
             previewed_rows()
         } else {
@@ -597,11 +612,40 @@ impl Brain for Counting {
         };
         Box::pin(std::future::ready(Ok(FoundElsewhere {
             rows,
-            tabs_late: false,
+            tabs_late: late,
         })))
     }
-    fn late_tabs(&self, _query: String) -> Answer<Vec<Row>> {
-        Box::pin(std::future::ready(Vec::new()))
+    fn late_tabs(&self, query: String) -> Answer<Vec<Row>> {
+        let gate = self
+            .late_gate
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take();
+        match gate {
+            Some(gate) if self.scripted && query == ELSEWHERE => Box::pin(async move {
+                let _ = gate.recv().await;
+                use flashrail_core::launcher::elsewhere::tab_row;
+                vec![
+                    tab_row(
+                        "browser-tab:firefox:7",
+                        "Weekly report - Team wiki",
+                        "Firefox",
+                        None,
+                        Some("https://wiki.example.com/team/weekly-report"),
+                        "firefox:7",
+                    ),
+                    tab_row(
+                        "browser-tab:firefox:9",
+                        "Report template - Drive",
+                        "Firefox",
+                        None,
+                        Some("https://drive.example.com/templates/report"),
+                        "firefox:9",
+                    ),
+                ]
+            }),
+            _ => Box::pin(std::future::ready(Vec::new())),
+        }
     }
     fn offers(&self, typed: String) -> Answer<Vec<Row>> {
         let rows = if self.scripted && OFFERED.contains(&typed.as_str()) {
@@ -640,6 +684,12 @@ impl Brain for Counting {
         // only recorded, so no case opens a real program.
         if row.mode == "answer" {
             return self.inner.open(row, query);
+        }
+        // A favorite whose target is not there any more, for the shots of what the bar says.
+        if row.id == "app:gone" {
+            return Box::pin(std::future::ready(Err(
+                "Old notes is not where it was. Pin it again from its new place.".to_string(),
+            )));
         }
         // The clipboard history is a view the launcher does not draw natively yet, as the brain
         // answers for it.
@@ -916,7 +966,9 @@ pub fn child(case: &str) {
     if !panics_on_purpose {
         crate::crash::install(case);
     }
-    if case == "autohide_off_keeps_it_and_the_key_brings_it_forward" {
+    if case == "autohide_off_keeps_it_and_the_key_brings_it_forward"
+        || case == "a_compact_launcher_folds_back_when_another_program_takes_the_keyboard"
+    {
         // Read once, by the core's build.
         // SAFETY: nothing else runs in this process yet.
         unsafe { std::env::set_var("FLASHRAIL_NO_AUTOHIDE", "1") };
@@ -978,6 +1030,7 @@ pub fn child(case: &str) {
         asker: Mutex::new(None),
         gap: std::sync::atomic::AtomicBool::new(false),
         favorites: Mutex::new(None),
+        late_gate: Mutex::new(None),
         fail_icons_until: AtomicUsize::new(
             std::env::var("FLASHRAIL_CYCLE_ICON_FAILS")
                 .ok()
@@ -1087,6 +1140,15 @@ pub fn child(case: &str) {
                 }
                 "a_compact_launcher_opens_downward_from_its_top_edge" => {
                     a_compact_launcher_opens_downward(&test, cx).await
+                }
+                "a_compact_launcher_folds_back_when_another_program_takes_the_keyboard" => {
+                    a_compact_launcher_folds_back_when_another_program_takes_the_keyboard(
+                        &test, cx,
+                    )
+                    .await
+                }
+                "fifty_folds_come_back_to_where_they_began" => {
+                    fifty_folds_come_back_to_where_they_began(&test, cx).await
                 }
                 "a_launch_forwarded_while_a_quit_waits_is_left_for_the_next_app" => {
                     forwarded_while_a_quit_waits(&test, cx).await
@@ -2197,7 +2259,10 @@ async fn a_compact_launcher_opens_downward(test: &Case, cx: &mut AsyncApp) {
         "it came up as more than its bar"
     );
     let (_, top, _, _) = crate::shot::window_rect(launcher(test));
+    judge_the_judge();
     for (typed, end) in [(true, open), (false, bar)] {
+        let from = client_size(launcher(test)).1;
+        let sampler = Heights::start(launcher(test));
         if typed {
             type_into(launcher(test), "fi");
         } else {
@@ -2205,36 +2270,477 @@ async fn a_compact_launcher_opens_downward(test: &Case, cx: &mut AsyncApp) {
             press(launcher(test), VK_BACK.0);
         }
         let seen = fold_readings(test, cx, end).await;
+        let heights = sampler.finish();
         println!("compact fold to {end}: {seen:?}");
         assert!(
             seen.iter().all(|(at, _, _)| *at == top),
             "the top edge moved from {top}: {seen:?}"
         );
-        let heights: Vec<i32> = seen.iter().map(|(_, height, _)| *height).collect();
+        // Read from a thread of its own every millisecond: several heights between the ends,
+        // none a step of more than a quarter of the travel, and at least 90 ms from leaving to
+        // reaching (the curve is 120 ms long).
+        let (report, failed) = judged_fold(&heights, from, end);
+        println!("{report}");
         assert!(
-            heights
-                .windows(2)
-                .all(|two| (two[1] - two[0]) * (end - heights[0]).signum() >= 0),
-            "the window turned back on its way to {end}: {heights:?}"
-        );
-        // Eased, not jumped: a height between the two ends is drawn, and the window takes at
-        // least a frame from leaving where it was to reaching its end (the state curve holds its
-        // end from about 65 ms; a jump does it inside one reading).
-        let from = heights[0];
-        let left = seen.iter().find(|(_, height, _)| *height != from);
-        let reached = seen.iter().find(|(_, height, _)| *height == end);
-        let took = match (left, reached) {
-            (Some(left), Some(reached)) => reached.2.saturating_sub(left.2),
-            _ => 0,
-        };
-        assert!(
-            heights
-                .iter()
-                .any(|height| *height != bar && *height != open)
-                && took >= 16,
-            "the window jumped to {end} in {took} ms: {seen:?}"
+            failed.is_empty(),
+            "the fold to {end} was not eased: {}\n{report}",
+            failed.join("; ")
         );
     }
+    test.shell.resize_launcher(open_size);
+    toggle(test, cx).await;
+    put_away(test, cx, "hidden").await;
+}
+
+/// The client heights of the window `raw`, read from a thread of its own every millisecond on a
+/// high-resolution waitable timer (a task of the case waits on the system tick, 15.6 ms, and
+/// sees no step finer than that): each as (microseconds since the first, height).
+struct Heights {
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<Vec<(u128, i32)>>>,
+}
+
+impl Heights {
+    /// Starts reading the heights of `raw`.
+    fn start(raw: isize) -> Heights {
+        use windows::Win32::Foundation::CloseHandle;
+        use windows::Win32::System::Threading::{
+            CreateWaitableTimerExW, SetWaitableTimer, WaitForSingleObject,
+        };
+        use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let ending = stop.clone();
+        let thread = std::thread::spawn(move || {
+            // CREATE_WAITABLE_TIMER_HIGH_RESOLUTION and TIMER_ALL_ACCESS.
+            // SAFETY: a timer this thread owns and closes.
+            let timer = unsafe { CreateWaitableTimerExW(None, PCWSTR::null(), 0x2, 0x1F_0003) }
+                .expect("a high-resolution timer");
+            let began = Instant::now();
+            let mut seen = Vec::with_capacity(1024);
+            while !ending.load(Ordering::SeqCst) {
+                // One millisecond, relative (negative, in 100 ns).
+                let due = -10_000i64;
+                // SAFETY: the timer is this thread's own and `due` outlives the call.
+                unsafe { SetWaitableTimer(timer, &due, 0, None, None, false) }
+                    .expect("the timer is set");
+                // SAFETY: waits on the timer above.
+                unsafe { WaitForSingleObject(timer, 100) };
+                let mut rect = windows::Win32::Foundation::RECT::default();
+                // SAFETY: a local the call only writes into; a window that has gone fails.
+                if unsafe { GetClientRect(hwnd(raw), &mut rect) }.is_ok() {
+                    seen.push((began.elapsed().as_micros(), rect.bottom - rect.top));
+                }
+            }
+            // SAFETY: the timer made above.
+            let _ = unsafe { CloseHandle(timer) };
+            seen
+        });
+        Heights {
+            stop,
+            thread: Some(thread),
+        }
+    }
+
+    /// Stops reading and answers every reading.
+    fn finish(mut self) -> Vec<(u128, i32)> {
+        self.stop.store(true, Ordering::SeqCst);
+        self.thread
+            .take()
+            .expect("the thread")
+            .join()
+            .expect("the sampler ends")
+    }
+}
+
+/// What a fold `from` to `end` drew, read at `seen`: the report, and every check that failed.
+/// Moving one way only; at least six heights strictly between the ends; no step between two
+/// heights drawn above a quarter of the travel; at least 90 ms from the first height other than
+/// `from` to the first at `end`.
+fn judged_fold(seen: &[(u128, i32)], from: i32, end: i32) -> (String, Vec<String>) {
+    let mut failed = Vec::new();
+    let sign = (end - from).signum();
+    // The heights in the order they were drawn, each once.
+    let mut drawn: Vec<(u128, i32)> = Vec::new();
+    for (at, height) in seen {
+        if drawn.last().map(|(_, last)| *last) != Some(*height) {
+            drawn.push((*at, *height));
+        }
+    }
+    let heights: Vec<i32> = drawn.iter().map(|(_, height)| *height).collect();
+    if heights.windows(2).any(|two| (two[1] - two[0]) * sign < 0) {
+        failed.push(format!("the window turned back: {heights:?}"));
+    }
+    let between = heights
+        .iter()
+        .filter(|height| (**height - from) * sign > 0 && (end - **height) * sign > 0)
+        .count();
+    if between < 6 {
+        failed.push(format!("only {between} heights between the ends"));
+    }
+    let travel = (end - from).abs();
+    let steps: Vec<i32> = heights
+        .windows(2)
+        .map(|two| (two[1] - two[0]).abs())
+        .collect();
+    let widest = steps.iter().copied().max().unwrap_or(0);
+    if widest * 4 > travel {
+        failed.push(format!(
+            "a step of {widest} px in a travel of {travel}, over a quarter"
+        ));
+    }
+    let left = drawn.iter().find(|(_, height)| *height != from);
+    let reached = drawn.iter().find(|(_, height)| *height == end);
+    let took_ms = match (left, reached) {
+        (Some(left), Some(reached)) => reached.0.saturating_sub(left.0) / 1000,
+        _ => 0,
+    };
+    if took_ms < 90 {
+        failed.push(format!("from leaving to reaching took {took_ms} ms"));
+    }
+    let report = format!(
+        "fold {from} to {end}: {} heights drawn, {between} between the ends, widest step {widest} px of {travel}, {took_ms} ms from leaving to reaching: {drawn:?}",
+        heights.len()
+    );
+    (report, failed)
+}
+
+/// The judgement is itself made to fail: a jump, the old 8 ms steps on a 15.6 ms tick, and a
+/// fold that turns back each name what is wrong, and a frame-paced one is let through.
+fn judge_the_judge() {
+    let ramp = |steps: &[(u128, i32)]| -> Vec<(u128, i32)> {
+        let mut seen = vec![(0u128, 61)];
+        seen.extend_from_slice(steps);
+        seen
+    };
+    let jump = ramp(&[(16_000, 475), (200_000, 475)]);
+    let (_, failed) = judged_fold(&jump, 61, 475);
+    assert!(failed.len() >= 3, "the judge let a jump through: {failed:?}");
+    // 61, 63, 334, 475 in 58 ms: the heights the first record of the old steps shows.
+    let stepped = ramp(&[(15_600, 63), (31_200, 334), (62_400, 475)]);
+    let (_, failed) = judged_fold(&stepped, 61, 475);
+    assert!(
+        failed.iter().any(|f| f.contains("heights between")),
+        "the judge let the 15.6 ms steps through: {failed:?}"
+    );
+    let eased = ramp(
+        &[
+            (8_000, 130),
+            (16_000, 200),
+            (24_000, 260),
+            (32_000, 315),
+            (40_000, 360),
+            (48_000, 395),
+            (56_000, 420),
+            (64_000, 440),
+            (72_000, 455),
+            (80_000, 464),
+            (96_000, 470),
+            (112_000, 474),
+            (128_000, 475),
+        ],
+    );
+    let (report, failed) = judged_fold(&eased, 61, 475);
+    assert!(failed.is_empty(), "the judge failed an eased fold: {failed:?}\n{report}");
+}
+
+/// Another program's window, made by the case: a PowerShell form with a title of its own, in its
+/// own process, so nothing in it is Flashrail's. Ended when this is dropped, so a failed case
+/// leaves none behind.
+struct Foreign {
+    child: std::process::Child,
+    window: isize,
+}
+
+impl Foreign {
+    /// Starts the form and waits for its window.
+    async fn start(cx: &mut AsyncApp) -> Foreign {
+        // CREATE_NO_WINDOW: the PowerShell console stays unseen; the form is the only window.
+        let mut spec = flashrail_core::helper::Spec::person("powershell.exe");
+        spec.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "Add-Type -AssemblyName System.Windows.Forms; \
+             $f = New-Object System.Windows.Forms.Form; \
+             $f.Text = 'Flashrail real-window: another program'; \
+             $f.StartPosition = 'Manual'; $f.Left = 60; $f.Top = 60; \
+             $f.Width = 320; $f.Height = 200; [void]$f.ShowDialog()",
+        ])
+        .stdin(flashrail_core::helper::Io::Null)
+        .stdout(flashrail_core::helper::Io::Null)
+        .stderr(flashrail_core::helper::Io::Null)
+        .creation_flags(0x0800_0000);
+        let child = flashrail_core::helper::spawn_person(&spec).expect("PowerShell starts");
+        let mut foreign = Foreign { child, window: 0 };
+        let mut found = 0isize;
+        within(cx, 30, "the other program's window is made", |_| {
+            // SAFETY: a lookup by title.
+            found = unsafe { FindWindowW(None, w!("Flashrail real-window: another program")) }
+                .map(|window| window.0 as isize)
+                .unwrap_or(0);
+            found != 0
+        })
+        .await;
+        foreign.window = found;
+        foreign
+    }
+}
+
+impl Drop for Foreign {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// With the blur guard keeping the window (`dismissOnBlur` off), a compact launcher with text
+/// folds to its bar, the text kept, when another program takes the keyboard, and opens its
+/// results again when the summon key brings it forward.
+async fn a_compact_launcher_folds_back_when_another_program_takes_the_keyboard(
+    test: &Case,
+    cx: &mut AsyncApp,
+) {
+    use flashrail_core::launcher::{fold, place};
+    until(cx, "the window is made", |_| launcher(test) != 0).await;
+    let (open_size, _) = test.brain.appearance();
+    test.shell.resize_launcher(compact_size(test, false));
+    pause(cx, 100).await;
+    toggle(test, cx).await;
+    summoned(test, cx, 0).await;
+    let dpi = place::window_dpi(launcher(test));
+    let open = place::physical(open_size, dpi).1;
+    let bar = fold::bar_at(dpi, open);
+    type_into(launcher(test), "fi");
+    fold_readings(test, cx, open).await;
+    assert_eq!(field(cx).0, "fi");
+
+    let foreign = Foreign::start(cx).await;
+    flashrail_core::summon::force_foreground(hwnd(foreign.window));
+    until(cx, "the other program is in front", |_| {
+        foreground() == foreign.window
+    })
+    .await;
+    let seen = fold_readings(test, cx, bar).await;
+    println!("the fold to the bar when the keyboard went elsewhere: {seen:?}");
+    assert!(
+        shown(test),
+        "the launcher was put away: the guard was to keep it"
+    );
+    assert_eq!(
+        field(cx).0,
+        "fi",
+        "the text went with the fold"
+    );
+    assert_eq!(client_size(launcher(test)).1, bar);
+
+    // The summon key brings it forward: the results open again over the same text.
+    toggle(test, cx).await;
+    until(cx, "the summon key brings it forward", |_| {
+        foreground() == launcher(test)
+    })
+    .await;
+    let seen = fold_readings(test, cx, open).await;
+    println!("the fold open again in front: {seen:?}");
+    assert_eq!(field(cx).0, "fi");
+    drop(foreign);
+
+    test.shell.resize_launcher(open_size);
+    toggle(test, cx).await;
+    put_away(test, cx, "hidden").await;
+}
+
+/// The process's own CPU time, kernel and user, in milliseconds.
+fn cpu_ms() -> u64 {
+    use windows::Win32::Foundation::FILETIME;
+    use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+    let (mut made, mut ended, mut kernel, mut user) = (
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+    );
+    // SAFETY: the pseudo-handle needs no closing; the four out-parameters are locals.
+    unsafe {
+        GetProcessTimes(
+            GetCurrentProcess(),
+            &mut made,
+            &mut ended,
+            &mut kernel,
+            &mut user,
+        )
+    }
+    .expect("the process times");
+    let ticks = |time: FILETIME| (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime);
+    (ticks(kernel) + ticks(user)) / 10_000
+}
+
+/// Fifty folds open and fifty closed of the compact launcher, after a warm-up of ten, come back
+/// to where they began: read at rest before and after, Rust's live bytes are not more, the GDI
+/// and USER handles equal, no type of kernel handle held more (the cycle gate's rule), and the
+/// CPU time of a fold is printed.
+async fn fifty_folds_come_back_to_where_they_began(test: &Case, cx: &mut AsyncApp) {
+    use flashrail_core::launcher::{fold, place};
+    test.core
+        .launcher
+        .set_release_after(Duration::from_millis(200));
+    until(cx, "the window is made", |_| launcher(test) != 0).await;
+    test.platform.keep_no_calls();
+    let (open_size, _) = test.brain.appearance();
+    test.shell.resize_launcher(compact_size(test, false));
+    pause(cx, 100).await;
+    toggle(test, cx).await;
+    summoned(test, cx, 0).await;
+    let dpi = place::window_dpi(launcher(test));
+    let open = place::physical(open_size, dpi).1;
+    let bar = fold::bar_at(dpi, open);
+    // The warm-up: ten folds open and closed, each waited out.
+    // Each fold is asked as the field's text is set, which is what the typing does to the view
+    // and leaves no edit in the field's undo history (typed edits are kept, to 1,000, until a
+    // hide: that is the field's, not the fold's).
+    for _ in 0..10 {
+        on_view(cx, |view, window, cx| view.set_query("f", window, cx));
+        fold_readings(test, cx, open).await;
+        on_view(cx, |view, window, cx| view.set_query("", window, cx));
+        fold_readings(test, cx, bar).await;
+    }
+    let live = || {
+        flashrail_core::resources::live()
+            .expect("the real-window suite counts its allocations")
+            .bytes
+    };
+    let mut readings: Vec<crate::gate::Reading> = Vec::with_capacity(2);
+    let mut kept = 0usize;
+    // What the process uses with the launcher up and nothing happening, per millisecond.
+    let idle_from = cpu_ms();
+    pause(cx, 3_000).await;
+    let idle_rate = cpu_ms().saturating_sub(idle_from) as f64 / 3_000.0;
+    for round in [0u32, 100] {
+        if round == 100 {
+            let cpu_before = cpu_ms();
+            let began = Instant::now();
+            for _ in 0..50 {
+                on_view(cx, |view, window, cx| view.set_query("f", window, cx));
+                fold_readings(test, cx, open).await;
+                on_view(cx, |view, window, cx| view.set_query("", window, cx));
+                fold_readings(test, cx, bar).await;
+            }
+            let took = began.elapsed();
+            let cpu = cpu_ms().saturating_sub(cpu_before);
+            let net = cpu as f64 - idle_rate * took.as_millis() as f64;
+            println!(
+                "100 folds (50 open, 50 closed) took {} ms of wall time and {cpu} ms of this process's CPU; at rest it uses {idle_rate:.3} ms of CPU a millisecond, so {:.2} ms of CPU a fold beyond it ({:.2} ms a fold with the waits between them)",
+                took.as_millis(),
+                net / 100.0,
+                cpu as f64 / 100.0
+            );
+        }
+        // The field lets go of the keyboard, so no caret blinks in the frame left standing: the
+        // last frame's own allocations (its scene, its text layout) are the same at both readings.
+        on_view(cx, |_, window, cx| window.blur(cx));
+        pause(cx, 700).await;
+        let (bytes, handles) = at_rest(test, cx).await;
+        let before = live();
+        readings.push(crate::gate::Reading {
+            round,
+            bytes: bytes.saturating_sub(kept),
+            kernel: handles.kernel_handles,
+            gdi: handles.gdi_objects,
+            user: handles.user_objects,
+            by_type: crate::handles::by_type(),
+            threads: crate::handles::threads()
+                .into_iter()
+                .map(|(tid, name, own)| {
+                    let name = if name.is_empty() { format!("{tid}, unnamed") } else { name };
+                    format!("{name} ({})", if own { "Flashrail's" } else { "outside" })
+                })
+                .collect(),
+            windows: crate::census::windows(),
+            icons: icon_census(cx),
+        });
+        kept += live().saturating_sub(before);
+        if round == 0 {
+            // From the first reading on, each allocation's stack is noted while it lives.
+            crate::notes::arm();
+        }
+    }
+    let (groups, dropped) = crate::notes::live();
+    let notes = crate::notes::lines(&groups, 12);
+    let (report, mut failed) = crate::gate::judged(&readings, crate::handles::OUTSIDE);
+    println!(
+        "{report}allocations still live from the first reading on ({dropped} not noted):\n  {}",
+        notes.join("\n  ")
+    );
+    // One thing is named: accesskit_windows 0.34.0 makes a platform node (152 B) for each
+    // selected row the tree removes, as the selection's change is queued, after it has dropped
+    // that node's entry, and never drops it again. Every close of the results removes the
+    // selected row, so a fold leaves one. The series may grow by that group and no more, and
+    // the group by no more than a node a fold.
+    let nodes: usize = groups
+        .iter()
+        .filter(|group| {
+            group
+                .frames
+                .iter()
+                .any(|frame| frame.contains("enqueue_selection_changes"))
+        })
+        .map(|group| group.bytes)
+        .sum();
+    let grew = readings
+        .last()
+        .map_or(0, |last| last.bytes.saturating_sub(readings[0].bytes));
+    println!(
+        "live bytes grew by {grew}; accesskit_windows' platform nodes of removed selected rows hold {nodes} of them (152 B each, one for each of the 50 closes)"
+    );
+    if grew > 0 && grew <= nodes && nodes <= 152 * 50 {
+        failed.retain(|check| !check.starts_with("live bytes grew"));
+    }
+    // A thread of Windows' pool or the GPU driver that began between the readings brings its own
+    // handles (an event, a timer): a type may hold more of them by up to two a new outside
+    // thread, and no more.
+    if let (Some(first), Some(last)) = (readings.first(), readings.last()) {
+        let outside = |reading: &crate::gate::Reading| {
+            reading
+                .by_type
+                .get(crate::handles::OUTSIDE)
+                .copied()
+                .unwrap_or(0)
+        };
+        let new_threads = outside(last).saturating_sub(outside(first));
+        let more_of_a_type = |kind: &String, held: &usize| {
+            kind.as_str() != crate::handles::OUTSIDE
+                && *held > first.by_type.get(kind).copied().unwrap_or(0)
+        };
+        let growth: Vec<usize> = last
+            .by_type
+            .iter()
+            .filter(|(kind, held)| more_of_a_type(kind, held))
+            .map(|(kind, held)| held - first.by_type.get(kind).copied().unwrap_or(0))
+            .collect();
+        if !growth.is_empty() && growth.iter().all(|more| *more <= 2 * new_threads) {
+            println!(
+                "{new_threads} thread(s) began outside Flashrail's image between the readings; the handle types that hold more by up to two each are theirs: {growth:?}"
+            );
+            failed.retain(|check| !check.starts_with("kernel handles grew"));
+        }
+    }
+    // The accessibility nodes' group in full, so what is left standing is named by its owner.
+    for group in groups
+        .iter()
+        .filter(|group| group.frames.iter().any(|frame| frame.contains("accesskit_windows")))
+        .take(1)
+    {
+        println!(
+            "the accessibility group in full, {} B in {}:\n  {}",
+            group.bytes,
+            group.count,
+            group.frames.join("\n  ")
+        );
+    }
+    assert!(
+        failed.is_empty(),
+        "fifty folds came back changed: {}\n{report}live allocations by stack: {notes:?}",
+        failed.join("; ")
+    );
     test.shell.resize_launcher(open_size);
     toggle(test, cx).await;
     put_away(test, cx, "hidden").await;
@@ -3270,12 +3776,164 @@ async fn shots(test: &Case, cx: &mut AsyncApp, theme: &str) {
         .await;
         pause(cx, 400).await;
         take(crate::shot::window_rect(launcher(test)), "42-compact-favorites");
+        // The keyboard on the first favorite: its ring, and its name beside it.
+        press(launcher(test), VK_TAB.0);
+        until(cx, "the keyboard is on the first favorite", |cx| {
+            cx.update(|cx| {
+                current(cx).is_some_and(|view| view.read(cx).favorite_focus() == Some(0))
+            })
+        })
+        .await;
+        pause(cx, 400).await;
+        take(
+            crate::shot::window_rect(launcher(test)),
+            "43-compact-favorite-focus",
+        );
+        press(launcher(test), VK_ESCAPE.0);
+        until(cx, "the keyboard is back in the field", |cx| {
+            cx.update(|cx| current(cx).is_some_and(|view| view.read(cx).favorite_focus().is_none()))
+        })
+        .await;
+        // What was said under the bar opens it: a favorite that is not there any more, and a
+        // view the launcher does not draw yet.
+        *test.brain.favorites.lock().unwrap() =
+            Some(vec![scripted_row("app:gone", "Old notes", "", "Application", &[])]);
+        test.shell.resize_launcher(compact_size(test, false));
+        test.shell.resize_launcher(compact_size(test, true));
+        until(cx, "the favorite is in the bar", |cx| {
+            cx.update(|cx| {
+                current(cx).is_some_and(|view| {
+                    view.read(cx)
+                        .favorites()
+                        .first()
+                        .is_some_and(|favorite| favorite.id == "app:gone")
+                })
+            })
+        })
+        .await;
+        pause(cx, 400).await;
+        on_view(cx, |view, _, cx| view.open_favorite(0, cx));
+        until(cx, "the failed favorite opens the results", |_| {
+            client_size(launcher(test)).1 == open
+        })
+        .await;
+        pause(cx, 400).await;
+        take(
+            crate::shot::window_rect(launcher(test)),
+            "44-compact-favorite-failed",
+        );
+        press(launcher(test), VK_DOWN.0);
+        until(cx, "a key closes it again", |_| client_size(launcher(test)).1 == bar).await;
+        on_view(cx, |view, _, cx| {
+            view.summoned_for(&flashrail_core::presenter::Summon::Switcher, cx)
+        });
+        until(cx, "the view's name opens the results", |_| {
+            client_size(launcher(test)).1 == open
+        })
+        .await;
+        pause(cx, 400).await;
+        take(
+            crate::shot::window_rect(launcher(test)),
+            "45-compact-view-named",
+        );
+        press(launcher(test), VK_DOWN.0);
+        until(cx, "a key closes it again", |_| client_size(launcher(test)).1 == bar).await;
         *test.brain.favorites.lock().unwrap() = None;
+        // The fold in motion: frames taken as the window grows and as it shrinks, the screen
+        // read as fast as it can be.
+        // From a thread of its own: this task is the UI thread's, and a fold waits for it.
+        let frames = |raw: isize, open_rect: (i32, i32, i32, i32)| {
+            std::thread::spawn(move || {
+                let mut seen = Vec::new();
+                let began = Instant::now();
+                while began.elapsed() < Duration::from_millis(400) {
+                    let height = client_size(raw).1;
+                    seen.push((height, crate::shot::capture(open_rect)));
+                }
+                seen
+            })
+        };
+        let keep = |seen: Vec<(i32, crate::shot::Picture)>, from: i32, end: i32, name: &str| {
+            let Some(dir) = &dir else {
+                return;
+            };
+            // The frames between the ends, one for each height, at most five.
+            let mut between: Vec<(i32, crate::shot::Picture)> = seen
+                .into_iter()
+                .filter(|(height, _)| (*height - from) * (end - *height) > 0)
+                .collect();
+            between.dedup_by_key(|(height, _)| *height);
+            let step = (between.len() / 5).max(1);
+            for (height, picture) in between.into_iter().step_by(step).take(5) {
+                crate::shot::write(
+                    &picture,
+                    &dir.join(format!("{theme}-{name}-{height}.bmp")),
+                );
+            }
+        };
+        let open_rect = {
+            on_view(cx, |view, window, cx| view.set_query("fire", window, cx));
+            until(cx, "the results are open", |cx| {
+                rows(cx).0.len() >= 4 && client_size(launcher(test)).1 == open
+            })
+            .await;
+            pause(cx, 300).await;
+            crate::shot::window_rect(launcher(test))
+        };
+        let reading = frames(launcher(test), open_rect);
+        on_view(cx, |view, window, cx| view.set_query("", window, cx));
+        while !reading.is_finished() {
+            pause(cx, 20).await;
+        }
+        keep(
+            reading.join().expect("the frames"),
+            open,
+            bar,
+            "46-compact-fold-closing",
+        );
+        until(cx, "the bar", |_| client_size(launcher(test)).1 == bar).await;
+        let reading = frames(launcher(test), open_rect);
+        on_view(cx, |view, window, cx| view.set_query("fire", window, cx));
+        while !reading.is_finished() {
+            pause(cx, 20).await;
+        }
+        keep(
+            reading.join().expect("the frames"),
+            bar,
+            open,
+            "47-compact-fold-opening",
+        );
+        until(cx, "the results are open", |_| {
+            client_size(launcher(test)).1 == open
+        })
+        .await;
+        on_view(cx, |view, window, cx| view.set_query("", window, cx));
+        until(cx, "the bar", |_| client_size(launcher(test)).1 == bar).await;
         test.shell.resize_launcher(open_size);
         until(cx, "the launcher is open again", |_| {
             client_size(launcher(test)).1 == open
         })
         .await;
+        // Tabs a browser's read gives late land below the rows on screen, which stay where
+        // they are: the list as the files and pages gave it, then with the tabs.
+        let (late_send, late_wait) = async_channel::bounded::<()>(1);
+        *test.brain.late_gate.lock().unwrap() = Some(late_wait);
+        on_view(cx, |view, window, cx| view.set_query(ELSEWHERE, window, cx));
+        until(cx, "the files and pages are drawn without the tab", |cx| {
+            let ids = rows(cx).0;
+            ids.len() >= 3 && ids.iter().all(|id| !id.contains("tab:"))
+        })
+        .await;
+        pause(cx, 500).await;
+        take(rect, "48-late-tabs-before");
+        late_send.try_send(()).expect("the late tabs are released");
+        until(cx, "the late tabs land", |cx| {
+            rows(cx).0.iter().any(|id| id == "browser-tab:firefox:9")
+        })
+        .await;
+        pause(cx, 500).await;
+        take(rect, "49-late-tabs-after");
+        on_view(cx, |view, window, cx| view.set_query("", window, cx));
     }
     shot_files_removed();
     test.shell

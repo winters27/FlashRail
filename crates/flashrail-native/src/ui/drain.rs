@@ -21,8 +21,9 @@ use flashrail_core::launcher::place;
 use flashrail_core::presenter::{Dismiss, LauncherSize, Look, Summon};
 use gpui_kit::{AnyWindowHandle, App, AsyncApp, Entity, Task, Window};
 use windows::Win32::Foundation::HWND;
+use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, IsWindow, ShowWindow, SW_HIDE, SW_SHOW,
+    GetForegroundWindow, GetWindowThreadProcessId, IsWindow, ShowWindow, SW_HIDE, SW_SHOW,
 };
 
 use crate::shell::{is_visible, Command, NativeShell, Receiver, Sender};
@@ -306,6 +307,7 @@ fn apply(driver: &mut Driver, presenter: &mut Presenter, command: Command, cx: &
                 fold::toward(
                     &presenter.folding,
                     presenter.hwnd,
+                    presenter.window,
                     presenter.size,
                     open,
                     reduced,
@@ -350,6 +352,19 @@ fn hwnd(raw: isize) -> HWND {
     HWND(raw as *mut core::ffi::c_void)
 }
 
+/// Whether `window` belongs to this process: the launcher's own dialog, its tray menu, any
+/// window Flashrail made. No window (nothing in front) belongs to nobody.
+fn is_own_window(window: HWND) -> bool {
+    if window.0.is_null() {
+        return false;
+    }
+    let mut owner = 0u32;
+    // SAFETY: a read of the window's process id into a local; a window that has gone leaves 0.
+    unsafe { GetWindowThreadProcessId(window, Some(&mut owner)) };
+    // SAFETY: takes nothing and returns this process's id.
+    owner != 0 && owner == unsafe { GetCurrentProcessId() }
+}
+
 /// The view's update, or `None` when the window has gone or GPUI cannot be updated.
 fn with_view<R>(
     presenter: &Presenter,
@@ -370,7 +385,8 @@ fn with_view<R>(
 /// bar, its top edge where the open window's goes, and its view told the open window's height.
 fn place_on(presenter: &Presenter, area: flashrail_core::placement::Area, cx: &mut AsyncApp) {
     let compact = presenter.size.compact.is_some();
-    let bar = compact && with_view(presenter, cx, |view, _, cx| view.bar_only(cx)).unwrap_or(false);
+    let bar = compact
+        && with_view(presenter, cx, |view, _, cx| view.placed_as_bar(cx)).unwrap_or(false);
     let window = presenter.window;
     let mut scale = || window.and_then(|w| w.update(cx, |_, window, _| window.scale_factor()).ok());
     let shown = bar.then_some(flashrail_core::launcher::fold::BAR);
@@ -477,6 +493,12 @@ impl Ops for Effects<'_> {
     fn summon(&mut self) {
         let presenter = &*self.presenter;
         presenter.brain.showing();
+        // The view's summon first: what it says (a restart's notice) decides whether a compact
+        // launcher is placed as its bar or open.
+        with_view(presenter, self.cx, |view, window, cx| {
+            view.summoned(window, cx);
+            window.refresh();
+        });
         let area =
             flashrail_core::placement::area_for_window(presenter.hwnd, presenter.brain.summon_on());
         match area {
@@ -485,10 +507,6 @@ impl Ops for Effects<'_> {
                 .brain
                 .placement(Some("Windows did not say where any screen is")),
         }
-        with_view(presenter, self.cx, |view, window, cx| {
-            view.summoned(window, cx);
-            window.refresh();
-        });
         // SAFETY: shows a window of this process, outside any update.
         let _ = unsafe { ShowWindow(hwnd(presenter.hwnd), SW_SHOW) };
         let took = flashrail_core::summon::force_foreground(hwnd(presenter.hwnd));
@@ -518,8 +536,19 @@ impl Ops for Effects<'_> {
     fn blur_guard(&mut self, stamp: u64) -> bool {
         let raw = self.presenter.hwnd;
         // SAFETY: takes nothing and returns a handle or null.
-        let in_front = unsafe { GetForegroundWindow() }.0 as isize == raw;
-        raw != 0 && is_visible(raw) && !in_front && self.presenter.brain.blurred(stamp)
+        let front = unsafe { GetForegroundWindow() };
+        let in_front = front.0 as isize == raw;
+        let shown = raw != 0 && is_visible(raw) && !in_front;
+        if shown && self.presenter.brain.blurred(stamp) {
+            return true;
+        }
+        // The guard kept the window: a compact launcher folds to its bar over a window of
+        // another program, and stays as it was over one of Flashrail's own (its dialog, its
+        // tray menu).
+        if shown && !is_own_window(front) {
+            with_view(self.presenter, self.cx, |view, _, cx| view.kept_away(cx));
+        }
+        false
     }
 
     fn recreate(&mut self) {

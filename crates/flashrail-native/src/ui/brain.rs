@@ -793,6 +793,7 @@ pub struct FakeBrain {
     held: Mutex<Option<Vec<async_channel::Sender<()>>>>,
     previews: Mutex<std::collections::HashMap<String, Result<Option<Seen>, String>>>,
     favorites: Mutex<Vec<Row>>,
+    numeric: Mutex<bool>,
 }
 
 impl Default for FakeBrain {
@@ -824,11 +825,17 @@ impl Default for FakeBrain {
             held: Mutex::new(None),
             previews: Mutex::new(std::collections::HashMap::new()),
             favorites: Mutex::new(Vec::new()),
+            numeric: Mutex::new(false),
         }
     }
 }
 
 impl FakeBrain {
+    /// Whether Ctrl and a digit pick a row, as the keys the next read answers from.
+    pub fn set_numeric(&self, on: bool) {
+        *self.numeric.lock().unwrap_or_else(|p| p.into_inner()) = on;
+    }
+
     /// Dismisses on blur, summons on the primary screen, default appearance, no rows.
     pub fn new() -> FakeBrain {
         FakeBrain::default()
@@ -1147,6 +1154,7 @@ impl Brain for FakeBrain {
         let navigation = flashrail_core::navigation::chords(&Default::default());
         Box::pin(std::future::ready(KeyPrefs {
             navigation,
+            numeric: *self.numeric.lock().unwrap_or_else(|p| p.into_inner()),
             page: Appearance::default().visible_rows as usize,
             ..KeyPrefs::default()
         }))

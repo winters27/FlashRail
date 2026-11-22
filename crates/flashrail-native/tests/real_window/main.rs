@@ -58,6 +58,8 @@ in_child!(
     a_thousand_dismissals_each_run_once,
     twenty_summons_and_hides_come_back_to_where_they_began,
     a_compact_launcher_opens_downward_from_its_top_edge,
+    a_compact_launcher_folds_back_when_another_program_takes_the_keyboard,
+    fifty_folds_come_back_to_where_they_began,
     a_launch_forwarded_while_a_quit_waits_is_left_for_the_next_app,
     enter_on_an_answer_copies_it,
     record_keystrokes,
@@ -140,6 +142,14 @@ const CASES: &[(&str, fn())] = &[
     (
         "launcher::a_compact_launcher_opens_downward_from_its_top_edge",
         a_compact_launcher_opens_downward_from_its_top_edge,
+    ),
+    (
+        "launcher::a_compact_launcher_folds_back_when_another_program_takes_the_keyboard",
+        a_compact_launcher_folds_back_when_another_program_takes_the_keyboard,
+    ),
+    (
+        "launcher::fifty_folds_come_back_to_where_they_began",
+        fifty_folds_come_back_to_where_they_began,
     ),
     (
         "launcher::a_launch_forwarded_while_a_quit_waits_is_left_for_the_next_app",

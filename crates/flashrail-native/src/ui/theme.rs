@@ -115,8 +115,16 @@ pub fn hairline(light: bool) -> Hsla {
 }
 
 /// The quiet fill a lettered tile sits on.
-pub fn tile_fill(light: bool) -> Hsla {
-    ink(light, 0.07)
+///
+/// On light a lift of white, so the face reads raised beside the chip's, as its lit edge says
+/// (a dark wash made it look pressed in); on dark the theme's accent at a low alpha, so a tile
+/// on a violet or teal bar is a plate of the bar's family rather than a neutral gray.
+pub fn tile_fill(p: Palette) -> Hsla {
+    if p.light {
+        hsla(0., 0., 1., 0.42)
+    } else {
+        accent(p, 0.14)
+    }
 }
 
 /// The theme's accent at `alpha`. The accent marks selection, matches, focus and affirmative
@@ -314,13 +322,13 @@ pub fn row_colours(theme: flashrail_core::preferences::Theme, glass: f32) -> Row
         },
         info_top: white(if light { 0.85 } else { 0.18 }),
         info_foot: black(if light { 0.1 } else { 0.35 }),
-        tile: tile_fill(light),
+        tile: tile_fill(p),
         tile_text: text_secondary(light),
         text_2: ink(light, 0.62),
         hover: ink(light, 0.04),
         catch: white(0.06),
         bevel_lit: white(if light { 0.8 } else { 0.1 }),
-        bevel_shade: black(if light { 0.07 } else { 0.18 }),
+        bevel_shade: black(if light { 0.10 } else { 0.18 }),
         accent: accent(p, 1.0),
         accent_bright: accent_bright(p),
         chip: ink(light, 0.07),

@@ -414,6 +414,16 @@ pub struct LauncherView {
     open_height: f32,
     /// Whether the last fold asked of the drain was open.
     fold_open: bool,
+    /// The launcher lost the keyboard to a window that is not Flashrail's while the blur guard
+    /// kept it up: its bar alone shows, its text and rows kept, until it is in front again.
+    away: bool,
+    /// What a fold that is closing the results leaves on screen until the window is the bar's
+    /// height: the rows, drawn as they were, so nothing vanishes in one frame.
+    closing: Option<Closing>,
+    /// The favorite the keyboard is on in the compact bar, while it is: the arrows walk them.
+    favorite_at: Option<usize>,
+    /// How many of the favorites the bar had room for when it was last drawn.
+    favorites_fit: usize,
     /// The favorites a compact bar draws as icons while the field is empty, as the brain last
     /// named them.
     favorites: Vec<Row>,
@@ -583,7 +593,24 @@ pub enum HintOn {
     UpdateOutcome,
     /// The AI chip.
     Chip,
+    /// The compact bar's favorite at this index.
+    Favorite(usize),
 }
+
+/// The results a closing fold keeps drawn: what the list and the foot showed when the field
+/// emptied, and when that was, so a window that never shrinks does not keep them for ever.
+struct Closing {
+    rows: Vec<Row>,
+    lines: Vec<Line>,
+    actions: Vec<panel::Entry>,
+    selected: usize,
+    scroll_top: f32,
+    showing: String,
+    since: std::time::Instant,
+}
+
+/// The longest a closing fold keeps the results drawn: the fold's own length and a few frames.
+const CLOSING_AT_MOST: std::time::Duration = std::time::Duration::from_millis(400);
 
 /// The AI chip: its text, its inset (top and foot, start, end), the gap between its parts and
 /// within who answers, and its mark.
@@ -699,6 +726,15 @@ impl LauncherView {
                 })
             },
         );
+        // In front again after another window had it: a compact launcher that folded to its bar
+        // opens its results again.
+        let activated = cx.observe_window_activation(window, |view, window, cx| {
+            guard("the window's activation", || {
+                if window.is_window_active() {
+                    view.came_back(cx);
+                }
+            })
+        });
         let update = footer::update_pill(&brain.update_progress());
         let reduce_motion = brain.system_settings().reduce_motion;
         let mut view = LauncherView {
@@ -750,6 +786,10 @@ impl LauncherView {
             compact: None,
             open_height: 0.0,
             fold_open: true,
+            away: false,
+            closing: None,
+            favorite_at: None,
+            favorites_fit: usize::MAX,
             favorites: Vec::new(),
             menu_pop: Pop::default(),
             panel_pop: Pop::default(),
@@ -786,7 +826,7 @@ impl LauncherView {
             track_held: None,
             track_presses: 0,
             sweep_still: false,
-            _subscriptions: vec![changed, composed, filtered],
+            _subscriptions: vec![changed, composed, filtered, activated],
         };
         view.read_keys(cx);
         view.read_building(cx);
@@ -993,6 +1033,11 @@ impl LauncherView {
     /// The tooltip on screen: what it describes and what it says. Nothing while the pointer is
     /// off the window.
     pub fn hint_shown(&self) -> Option<(HintOn, String)> {
+        // A favorite the keyboard is on is named at once, the pointer wherever it is.
+        if let Some(at) = self.favorite_at {
+            let text = self.hint_text(HintOn::Favorite(at));
+            return (!text.is_empty()).then_some((HintOn::Favorite(at), text));
+        }
         if !self.pointer_here {
             return None;
         }
@@ -1006,6 +1051,11 @@ impl LauncherView {
         match on {
             HintOn::UpdateOutcome => self.updating.hint().to_string(),
             HintOn::Chip => self.asker.as_ref().map(chip::tooltip).unwrap_or_default(),
+            HintOn::Favorite(at) => self
+                .favorites
+                .get(at)
+                .map(|favorite| favorite.title.clone())
+                .unwrap_or_default(),
         }
     }
 
@@ -1335,11 +1385,18 @@ impl LauncherView {
             .store(true, std::sync::atomic::Ordering::SeqCst);
         self.menu = None;
         self.not_drawn = None;
+        self.away = false;
+        self.closing = None;
+        self.favorite_at = None;
         self.read_history(cx);
         self.ask_file_search_gap(cx);
         // A favorite pinned or unpinned since the last summon is in the bar at this one.
         if self.compact.is_some_and(|compact| compact.favorites) {
             self.read_favorites(cx);
+        }
+        // A restart's notice opens the fold over an empty field: the root list under it.
+        if self.compact.is_some() && !self.bar_only(cx) && self.rows.is_empty() {
+            self.search(cx);
         }
         // Keys the preferences could not give at the start are asked for again.
         if self.keys.navigation.is_empty() {
@@ -1418,6 +1475,9 @@ impl LauncherView {
         self.not_drawn = None;
         self.hint = None;
         self.chip_lit = false;
+        self.away = false;
+        self.closing = None;
+        self.favorite_at = None;
         // Nothing moves while it is away; the next summon draws every state where it is.
         self.tweens.clear();
         // A hidden launcher holds no look inside anybody's file; the next summon looks again.
@@ -2047,6 +2107,7 @@ impl LauncherView {
         cx: &mut Context<Self>,
     ) {
         let favorites_before = self.compact.is_some_and(|compact| compact.favorites);
+        let mode_before = self.compact.is_some();
         self.compact = size.compact;
         self.open_height = size.height as f32;
         self.fold_open = !self.bar_only(cx);
@@ -2056,8 +2117,106 @@ impl LauncherView {
             }
         } else {
             self.favorites.clear();
+            self.favorite_at = None;
+        }
+        // The rows were asked for under the other mode: the empty bar holds none, and the
+        // expanded list holds the root list. A view made before its mode is set asked for the
+        // first answer under the wrong one, which this search outdates.
+        if self.compact.is_some() != mode_before {
+            self.closing = None;
+            self.search(cx);
         }
         cx.notify();
+    }
+
+    /// Whether the launcher shows its bar alone: compact, with nothing in the field and
+    /// nothing said below it, or put aside by a window that is not Flashrail's.
+    pub fn bar_only(&self, cx: &gpui_kit::App) -> bool {
+        self.compact.is_some()
+            && flashrail_core::launcher::fold::shows_bar(&self.query(cx), self.below(), self.away)
+    }
+
+    /// Whether the view has something to say under the bar: a view it does not draw, a status
+    /// line, a failed search, the update pill, an open menu or panel.
+    fn below(&self) -> bool {
+        self.not_drawn.is_some()
+            || !self.status.is_empty()
+            || self.search_failed.is_some()
+            || self.update_pill_shown().is_some()
+            || self.menu.is_some()
+            || self.panel.is_some()
+    }
+
+    /// Asks the drain to open or close the fold when what the view shows under the bar has
+    /// changed; the one place a fold is asked for. Answers whether it just opened. A close
+    /// leaves the results on screen for the fold to shrink over, and reads the favorites again,
+    /// as a pin made in this summon is in the bar when it closes.
+    fn settle(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.compact.is_none() {
+            return false;
+        }
+        let open = !self.bar_only(cx);
+        if open == self.fold_open {
+            return false;
+        }
+        self.fold_open = open;
+        self.send.send(Command::Fold(open));
+        if open {
+            self.closing = None;
+            return true;
+        }
+        if self.up && !self.rows.is_empty() {
+            self.closing = Some(Closing {
+                rows: self.rows.clone(),
+                lines: self.lines.clone(),
+                actions: self.actions.clone(),
+                selected: self.selected,
+                scroll_top: self.scroll_top,
+                showing: self.showing.clone(),
+                since: std::time::Instant::now(),
+            });
+        }
+        self.favorite_at = None;
+        if self.compact.is_some_and(|compact| compact.favorites) {
+            self.read_favorites(cx);
+        }
+        false
+    }
+
+    /// The launcher lost the keyboard to a window that is not Flashrail's and the blur guard
+    /// kept it up: a compact launcher folds back to its bar, its text kept.
+    pub fn kept_away(&mut self, cx: &mut Context<Self>) {
+        if self.compact.is_some() && !self.away {
+            self.away = true;
+            self.settle(cx);
+            cx.notify();
+        }
+    }
+
+    /// The window is in front again: a compact launcher with text opens its results again.
+    fn came_back(&mut self, cx: &mut Context<Self>) {
+        if self.away {
+            self.away = false;
+            if self.settle(cx) && self.rows.is_empty() {
+                self.search(cx);
+            }
+            cx.notify();
+        }
+    }
+
+    /// Whether the launcher was put aside by another window and has not come back.
+    pub fn is_away(&self) -> bool {
+        self.away
+    }
+
+    /// Tells the fold the placement it was given: the launcher was placed as its bar or open,
+    /// as the view stands now. Answers whether that is the bar.
+    pub fn placed_as_bar(&mut self, cx: &gpui_kit::App) -> bool {
+        let bar = self.bar_only(cx);
+        if self.compact.is_some() {
+            self.fold_open = !bar;
+        }
+        bar
     }
 
     /// The open window's height, in logical pixels, as the screen it is placed on lets it be.
@@ -2068,14 +2227,14 @@ impl LauncherView {
         }
     }
 
-    /// Whether the launcher shows its bar alone: compact, with nothing in the field.
-    pub fn bar_only(&self, cx: &gpui_kit::App) -> bool {
-        self.compact.is_some() && flashrail_core::launcher::fold::bar_only(&self.query(cx))
-    }
-
     /// The favorites the compact bar draws, and which is which.
     pub fn favorites(&self) -> &[Row] {
         &self.favorites
+    }
+
+    /// The favorite the keyboard is on in the bar, if it is on one.
+    pub fn favorite_focus(&self) -> Option<usize> {
+        self.favorite_at
     }
 
     /// Asks the brain for the favorites the bar draws.
@@ -2128,12 +2287,16 @@ impl LauncherView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Arc<gpui_kit::Image>> {
-        let size = window.viewport_size();
+        // At the size the frame is laid out at, which the wash fills: a compact launcher's
+        // window changes height at every frame of a fold while its frame holds the open height,
+        // and a wash drawn at the window's own size was worked out again at each of them.
+        let width = window.viewport_size().width;
+        let height = self.frame_height(window, cx);
         let wanted = WashFor {
             theme: self.look.theme,
             strength: (self.look.chroma_strength.clamp(0.0, 2.0) * 1000.0).round() as u32,
-            width: f32::from(size.width).round() as u32,
-            height: f32::from(size.height).round() as u32,
+            width: f32::from(width).round() as u32,
+            height: height.round() as u32,
         };
         if self.wash.as_ref().map(|(drawn, _)| *drawn) != Some(wanted) {
             if let Some((_, Some(old))) = self.wash.take() {
@@ -2229,6 +2392,13 @@ impl LauncherView {
         self.tweens.moving
     }
 
+    /// The size, in logical pixels, the chroma wash was last worked out at.
+    pub fn wash_size(&self) -> Option<(u32, u32)> {
+        self.wash
+            .as_ref()
+            .map(|(drawn, _)| (drawn.width, drawn.height))
+    }
+
     /// Whether a chroma wash is drawn now, and for which theme.
     pub fn wash_drawn(&self) -> Option<flashrail_core::preferences::Theme> {
         self.wash
@@ -2322,19 +2492,17 @@ impl LauncherView {
             self.walked = None;
         }
         if self.compact.is_some() {
-            // The results open under the bar as the person types and close up to it when the
-            // field empties; the bar alone has nothing to search for.
-            let open = !flashrail_core::launcher::fold::bar_only(&query);
-            if open != self.fold_open {
-                self.fold_open = open;
-                self.send.send(Command::Fold(open));
-            }
-            if !open {
+            // The results open under the bar as the person types, or when something is said
+            // below it, and close up to it when the field empties; the bar alone has nothing to
+            // search for, and holds no row for a key to reach. A launcher put aside keeps its
+            // rows for when it is in front again.
+            self.settle(cx);
+            if self.bar_only(cx) {
                 self.answering = None;
-                self.menu = None;
-                self.panel = None;
                 self.hint = None;
-                self.show(Vec::new(), query, cx);
+                if !self.away {
+                    self.show(Vec::new(), query, cx);
+                }
                 return;
             }
         }
@@ -2881,6 +3049,61 @@ impl LauncherView {
             .is_focused(window)
     }
 
+    /// The keyboard's walk through the compact bar's favorites, while the field is empty and
+    /// they are drawn: Tab or Right from the field goes to the first, Right and Tab on to the
+    /// next, Left and Shift+Tab back (past the first, to the field), Enter or Space opens the
+    /// one it is on, Escape goes back to the field. Any other key goes back to the field and is
+    /// routed as it would have been. `None` when the key is not the walk's.
+    fn favorite_key(&mut self, input: &KeyInput, cx: &mut Context<Self>) -> Option<bool> {
+        let shown = self.favorites.len().min(self.favorites_fit);
+        let drawn = self.compact.is_some_and(|compact| compact.favorites)
+            && shown > 0
+            && self.query(cx).is_empty()
+            && self.menu.is_none()
+            && self.panel.is_none();
+        if !drawn {
+            self.favorite_at = None;
+            return None;
+        }
+        let plain = !input.ctrl && !input.alt && !input.meta;
+        let last = shown - 1;
+        let at = match self.favorite_at {
+            None => {
+                if plain && !input.shift && matches!(input.key.as_str(), "Tab" | "Right") {
+                    self.favorite_at = Some(0);
+                    cx.notify();
+                    return Some(true);
+                }
+                return None;
+            }
+            Some(at) => at,
+        };
+        if !plain {
+            self.favorite_at = None;
+            cx.notify();
+            return None;
+        }
+        let next = match (input.key.as_str(), input.shift) {
+            ("Right", false) => Some(at.saturating_add(1).min(last)),
+            ("Tab", false) => (at < last).then_some(at + 1),
+            ("Left", false) => at.checked_sub(1),
+            ("Tab", true) => at.checked_sub(1),
+            ("Enter" | "Space", false) => {
+                self.open_favorite(at, cx);
+                return Some(true);
+            }
+            ("Escape", false) => None,
+            _ => {
+                self.favorite_at = None;
+                cx.notify();
+                return None;
+            }
+        };
+        self.favorite_at = next;
+        cx.notify();
+        Some(true)
+    }
+
     /// A keystroke in the launcher's window, before anything else sees it.
     /// Answers whether it was taken.
     pub fn key(
@@ -2893,6 +3116,16 @@ impl LauncherView {
         // A view's name drawn in place of the list gives way to any key, which is then routed
         // as it would have been.
         self.clear_not_drawn(cx);
+        // What was said under an empty compact bar goes with the next key, as a view's name
+        // does, and the fold it opened closes again.
+        if self.compact.is_some()
+            && !input.key.is_empty()
+            && !self.status.is_empty()
+            && self.query(cx).is_empty()
+        {
+            self.status.clear();
+            cx.notify();
+        }
         // Escape takes a tooltip down, whatever else it does.
         if input.key == "Escape" {
             self.hide_hint(cx);
@@ -2932,6 +3165,11 @@ impl LauncherView {
                 MenuKey::Pass => {}
             }
         }
+        // The keyboard on the bar's favorites: the arrows walk them, Enter opens, Escape goes
+        // back to the field.
+        if let Some(taken) = self.favorite_key(&input, cx) {
+            return taken;
+        }
         let state = KeyState {
             navigation: &self.keys.navigation,
             hotkeys: &self.keys.hotkeys,
@@ -2968,12 +3206,17 @@ impl LauncherView {
             Outcome::Stopped => return true,
             Outcome::Handled(action) => action,
         };
+        // The bar alone has no row on screen: no key opens, jumps to, moves among or acts on
+        // one. Back, and the walk through past queries, are not about rows.
+        let bar = self.bar_only(cx);
         match action {
+            KeyAction::Move(Move::Back) => self.send.send(Command::Hide),
+            KeyAction::Move(Move::Open | Move::Actions) | KeyAction::Jump(_) if bar => {}
             KeyAction::Move(Move::Open) => self.open_selected(cx),
             KeyAction::Move(Move::Actions) => self.open_panel(cx),
-            KeyAction::Move(Move::Back) => self.send.send(Command::Hide),
             KeyAction::Move(movement @ (Move::Previous | Move::Next))
                 if self.recalled(movement, window, cx) => {}
+            KeyAction::Move(_) if bar => {}
             // The rows on screen answer another query than the field's, whose answer starts at
             // its top: the move waits for those rows.
             KeyAction::Move(movement)
@@ -4053,6 +4296,10 @@ pub fn list_height(height: f32) -> f32 {
 /// box after another (a pitch of 28, and with the row's gap 16 before the AI chip).
 pub const FAVORITE_ICON: f32 = 20.0;
 pub const FAVORITE_RADIUS: f32 = 5.0;
+/// The corners of the ring the keyboard's place among the favorites is drawn with: the icon's
+/// corners (5) and the 2 px of room inside the ring, so the ring's inner edge is concentric
+/// with the icon's, plus the ring's own 2.
+pub const FAVORITE_RING_RADIUS: f32 = 9.0;
 pub const FAVORITE_BOX: f32 = 28.0;
 
 impl LauncherView {
@@ -4061,16 +4308,32 @@ impl LauncherView {
     /// and closes under it.
     pub fn frame_height(&self, window: &Window, cx: &gpui_kit::App) -> f32 {
         let drawn = f32::from(window.viewport_size().height);
-        if self.compact.is_some() && !self.bar_only(cx) && self.open_height > 0.0 {
+        let results = !self.bar_only(cx) || self.closing.is_some();
+        if self.compact.is_some() && results && self.open_height > 0.0 {
             self.open_height
         } else {
             drawn
         }
     }
 
+    /// Exchanges the rows, the list's lines, the actions, the selection, the scroll and the
+    /// query they answer with the copy a closing fold keeps: called before the frame's list is
+    /// built and again after the foot is, so the frame draws the copy and nothing else sees it.
+    fn swap_closing(&mut self) {
+        let Some(closing) = self.closing.as_mut() else {
+            return;
+        };
+        std::mem::swap(&mut self.rows, &mut closing.rows);
+        std::mem::swap(&mut self.lines, &mut closing.lines);
+        std::mem::swap(&mut self.actions, &mut closing.actions);
+        std::mem::swap(&mut self.selected, &mut closing.selected);
+        std::mem::swap(&mut self.scroll_top, &mut closing.scroll_top);
+        std::mem::swap(&mut self.showing, &mut closing.showing);
+    }
+
     /// The compact bar's favorites, each its icon in a box that opens it when pressed.
     fn favorite_icons(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        (0..self.favorites.len())
+        (0..self.favorites.len().min(self.favorites_fit))
             .map(|at| {
                 let icon = self.favorites[at].icon.clone();
                 let title = self.favorites[at].title.clone();
@@ -4080,24 +4343,46 @@ impl LauncherView {
                     .rounded(px(FAVORITE_RADIUS))
                     .overflow_hidden();
                 // A letter stands in for a missing icon: a face with no rim, its letter in the
-                // prompt's ink, so it does not read as a key to press.
-                let face = match icon {
-                    Icon::Letter(letter) => slot.child(
+                // prompt's ink, so it does not read as a key to press. A file whose icon cannot
+                // be had stands in the same way.
+                let colours = self.colours;
+                let letter_face = move |letter: String, slot: gpui_kit::Div| {
+                    slot.child(
                         div()
                             .size_full()
                             .flex()
                             .items_center()
                             .justify_center()
                             .rounded(px(FAVORITE_RADIUS))
-                            .bg(self.colours.tile)
+                            .bg(colours.tile)
                             .text_size(px(META_SIZE))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(self.colours.meta)
+                            .text_color(colours.meta)
                             .child(letter),
-                    ),
+                    )
+                };
+                let face = match icon {
+                    Icon::Letter(letter) => letter_face(letter, slot),
+                    Icon::File { path, letter }
+                        if matches!(
+                            self.icons.held(&path),
+                            Held::Answered(None) | Held::Failed
+                        ) =>
+                    {
+                        letter_face(letter, slot)
+                    }
                     icon => self.icon_face(icon, slot, cx),
                 };
-                div()
+                // The key's place among them is a ring in the accent, as focus is drawn.
+                let focused = self.favorite_at == Some(at);
+                // The accent reads 2.6:1 on the light bar, under a focus mark's 3:1: its deepest
+                // step there.
+                let ring = if colours.light {
+                    colours.accent_bright
+                } else {
+                    colours.accent
+                };
+                let button = div()
                     .id(("favorite", at))
                     .debug_selector(move || format!("favorite-{at}"))
                     .role(Role::Button)
@@ -4107,10 +4392,13 @@ impl LauncherView {
                     .flex()
                     .items_center()
                     .justify_center()
+                    .rounded(px(FAVORITE_RING_RADIUS))
+                    .when(focused, |this| this.border_2().border_color(ring))
                     .cursor_pointer()
                     .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
                         guard("a favorite pressed", || view.open_favorite(at, cx))
-                    }))
+                    }));
+                self.hinted(HintOn::Favorite(at), button, cx)
                     .child(face)
                     .into_any_element()
             })
@@ -4165,7 +4453,21 @@ impl LauncherView {
         {
             list::stacked(&mut self.lines, stacked);
         }
-        let bar = self.bar_only(cx);
+        // What was said below the bar since the last frame opens the fold, or closes it.
+        if self.settle(cx) && self.rows.is_empty() && self.answering.is_none() {
+            self.search(cx);
+        }
+        // A closing fold keeps its results drawn until the window is the bar's height.
+        if let Some(closing) = &self.closing {
+            let shrunk = f32::from(window.viewport_size().height)
+                <= flashrail_core::launcher::fold::BAR as f32 + 0.5;
+            if shrunk || closing.since.elapsed() >= CLOSING_AT_MOST || !self.up {
+                self.closing = None;
+            } else {
+                window.request_animation_frame();
+            }
+        }
+        let bar = self.bar_only(cx) && self.closing.is_none();
         let frame_height = self.frame_height(window, cx);
         let viewport = list_height(frame_height);
         if viewport != self.viewport {
@@ -4173,6 +4475,9 @@ impl LauncherView {
             self.scroll_top = list::wheeled(&self.lines, self.scroll_top, 0.0, viewport);
             self.reveal();
         }
+        // The results the closing fold keeps are drawn from the copy it took, in the place of
+        // the rows, which hold nothing for a key or a press to reach.
+        self.swap_closing();
         self.pointer_here = self.pointer_moved && window.is_window_hovered();
         self.under_pointer = self.row_under_pointer(window);
         self.fills.clear();
@@ -4202,8 +4507,15 @@ impl LauncherView {
         };
         // The status line comes before the words drawn in place of the list, as it is the
         // newer of the two.
+        let on_favorite = self
+            .favorite_at
+            .and_then(|at| self.favorites.get(at))
+            .map(|favorite| favorite.title.clone());
         let saying = self.up.then(|| {
-            if self.status.is_empty() {
+            // The favorite the keyboard is on is named, for a screen reader, as it is reached.
+            if on_favorite.is_some() {
+                on_favorite.clone()
+            } else if self.status.is_empty() {
                 pane.as_ref().map(|(_, headline, _)| headline.clone())
             } else {
                 Some(self.status.clone())
@@ -4232,6 +4544,7 @@ impl LauncherView {
             .icons
             .mark(MARK_32, EMPTY_MARK as u32, fill_of(colours.text));
         let chin = self.chin(cx);
+        self.swap_closing();
         // A popover that opened or closed since the last frame starts its transition here,
         // and asks for frames until it is done.
         let now = cx.background_executor().now();
@@ -4271,9 +4584,19 @@ impl LauncherView {
             .map(|drawn| self.panel_element(height, across, drawn.state, drawn.shown, cx));
         let tooltip = self.tooltip(window, cx);
         let asker = self.ai_chip(window, cx);
-        let favorites = if bar && self.compact.is_some_and(|compact| compact.favorites) {
+        // In the bar while the field is empty, and still there when something said below it
+        // opened the fold.
+        let favorites = if self.compact.is_some_and(|compact| compact.favorites)
+            && self.query(cx).is_empty()
+        {
+            // As many as fit beside the prompt and the chip.
+            self.favorites_fit = flashrail_core::launcher::fold::favorites_that_fit(
+                f64::from(window.viewport_size().width),
+                self.favorites.len(),
+            );
             self.favorite_icons(cx)
         } else {
+            self.favorite_at = None;
             Vec::new()
         };
         // While the scrollbar's thumb or track is held, every move and the release anywhere in
@@ -4653,7 +4976,10 @@ impl LauncherView {
         // row, or on the notice that the files are being read. Its word is the selected row's
         // own where "Open" would not say what Enter does.
         let verb = footer::open_word(self.rows.get(self.selected));
-        let open_row = verb.filter(|_| self.search_failed.is_none()).map(|verb| {
+        // Nothing to open or act on while the list says a view is not drawn.
+        let open_row = verb
+            .filter(|_| self.search_failed.is_none() && self.not_drawn.is_none())
+            .map(|verb| {
             self.segment(
                 "footer-open",
                 verb,
@@ -4662,7 +4988,7 @@ impl LauncherView {
                 cx,
             )
         });
-        let actions_segment = (!self.actions.is_empty()).then(|| {
+        let actions_segment = (!self.actions.is_empty() && self.not_drawn.is_none()).then(|| {
             let caps = footer::keycaps(&footer::actions_chord(&self.keys.navigation));
             self.segment(
                 "footer-actions",
