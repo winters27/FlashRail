@@ -283,8 +283,9 @@ fn apply(driver: &mut Driver, presenter: &mut Presenter, command: Command, cx: &
             }
         }
         Command::Restyle(look) => {
+            let before = presenter.look;
             presenter.look = look;
-            restyle(presenter, cx);
+            restyle(presenter, &before, cx);
         }
         Command::Refocus => {
             if presenter.hwnd != 0 && is_visible(presenter.hwnd) {
@@ -409,17 +410,36 @@ fn place_on(presenter: &Presenter, area: flashrail_core::placement::Area, cx: &m
     }
 }
 
-/// The look, applied to the window and the view.
-fn restyle(presenter: &Presenter, cx: &mut AsyncApp) {
-    let look = presenter.look;
-    if presenter.hwnd != 0 {
-        flashrail_core::summon::apply_backdrop(
-            presenter.hwnd,
-            look.backdrop,
-            look.tint_alpha,
-            look.theme,
-        );
+/// Applies the backdrop of `after` through `apply` to the window `hwnd`, when it is a window and
+/// the backdrop, its tint or the theme (which sets the tint's colour) is not what `before` had.
+/// A font or a glass strength changes nothing DWM holds, and applying clears and makes the
+/// material again. Answers whether it applied.
+fn backdrop_restyled(
+    hwnd: isize,
+    before: &Look,
+    after: &Look,
+    apply: &mut dyn FnMut(isize, flashrail_core::preferences::Backdrop, u8, flashrail_core::preferences::Theme),
+) -> bool {
+    let changed = after.backdrop != before.backdrop
+        || after.tint_alpha != before.tint_alpha
+        || after.theme != before.theme;
+    if hwnd == 0 || !changed {
+        return false;
     }
+    apply(hwnd, after.backdrop, after.tint_alpha, after.theme);
+    true
+}
+
+/// The look, applied to the window and the view; the window's backdrop only if it changed from
+/// `before`.
+fn restyle(presenter: &Presenter, before: &Look, cx: &mut AsyncApp) {
+    let look = presenter.look;
+    backdrop_restyled(
+        presenter.hwnd,
+        before,
+        &look,
+        &mut flashrail_core::summon::apply_backdrop,
+    );
     let loaded = presenter.loaded;
     cx.update(|cx| theme::apply(look, loaded, cx));
     with_view(presenter, cx, |view, _, cx| {
@@ -584,5 +604,53 @@ impl Ops for Effects<'_> {
             .take()
             .unwrap_or_else(|| "the window was not made".to_string());
         self.presenter.brain.window_failed(&why);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flashrail_core::preferences::{Appearance, Backdrop, InterfaceFont, Theme};
+
+    /// The backdrop is applied again only when it, its tint or the theme changed: a font, a glass
+    /// strength or a chroma strength leaves the material the window has, and a window not made
+    /// yet has none to apply to.
+    #[test]
+    fn a_restyle_applies_the_backdrop_only_when_the_backdrop_changed() {
+        let base = Look::of(&Appearance::default());
+        let applied = |hwnd: isize, after: Look| {
+            let mut times = 0;
+            let did = backdrop_restyled(hwnd, &base, &after, &mut |_, _, _, _| times += 1);
+            assert_eq!(did, times == 1);
+            times
+        };
+        assert_eq!(applied(1, base), 0, "the same look");
+        assert_eq!(
+            applied(1, Look { font: InterfaceFont::System, ..base }),
+            0,
+            "a font"
+        );
+        assert_eq!(
+            applied(1, Look { glass_strength: 0.3, chroma_strength: 0.2, ..base }),
+            0,
+            "a glass or a chroma strength"
+        );
+        assert_eq!(
+            applied(1, Look { tint_alpha: base.tint_alpha.wrapping_add(10), ..base }),
+            1,
+            "a tint"
+        );
+        assert_eq!(
+            applied(1, Look { theme: Theme::Oilslick, ..base }),
+            1,
+            "a theme"
+        );
+        let other = if base.backdrop == Backdrop::Acrylic { Backdrop::Blur } else { Backdrop::Acrylic };
+        assert_eq!(applied(1, Look { backdrop: other, ..base }), 1, "a backdrop");
+        assert_eq!(
+            applied(0, Look { backdrop: other, ..base }),
+            0,
+            "no window to apply to"
+        );
     }
 }
