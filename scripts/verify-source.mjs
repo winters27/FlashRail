@@ -5689,7 +5689,10 @@ if (tracked.status !== 0) {
   ];
   const REENTRANT = /\b(ShowWindow|SetWindowPos|SetForegroundWindow|force_foreground|restore_foreground|TrackPopupMenu|WM_DPICHANGED)\b/g;
   const NEVER = /\b(set_background_appearance|sync_system_appearance|activate_window)\b|Theme::change\b|Theme::global_mut\b/g;
-  const HOVER_STYLE = /\.(?:group_)?hover\s*\(|\bInteractiveElement::hover\b|\bhover_style\b/g;
+  // A word boundary before the name, not a dot: a trait-qualified or aliased call
+  // (`InteractiveElement::group_hover(div(), ..)`, `Ie::hover(..)`) is the same style, and
+  // `on_hover` stays out because `_` is a word character.
+  const HOVER_STYLE = /\b(?:group_)?hover\s*\(|\bhover_style\b/g;
 
   /** The text with every `//` comment blanked, so prose naming a call is not a call. */
   const code = (text) => text.replace(/\r\n/g, "\n").replace(/\/\/[^\n]*/g, "");
@@ -5745,10 +5748,15 @@ if (tracked.status !== 0) {
     "InteractiveElement::hover(div(), |s| s.bg(c))",
     "div().hover (|s| s.bg(c))",
     "element.hover_style = Some(style)",
+    'InteractiveElement::group_hover(div(), "g", |s| s.bg(c))',
+    "Ie::hover(div(), |s| s.bg(c))",
   ]) {
     if (launcherProblems(`${NATIVE_SRC}/ui/placed.rs`, `fn f() { ${spelling}; }`).length !== 1) {
       fail("scripts/verify-source.mjs", null, `the launcher rule no longer sees \`${spelling}\` (self-test)`);
     }
+  }
+  if (launcherProblems(`${NATIVE_SRC}/ui/placed.rs`, "fn f() { div().on_hover(|on, _, _| {}); }").length !== 0) {
+    fail("scripts/verify-source.mjs", null, "the launcher rule reads `on_hover` as a hover style (self-test)");
   }
   if (launcherProblems(`${NATIVE_SRC}/ui/launcher.rs`, "// ShowWindow is the drain's\nfn f() {}").length !== 0) {
     fail("scripts/verify-source.mjs", null, "the launcher rule reads a comment as a call (self-test)");

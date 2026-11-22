@@ -2255,8 +2255,8 @@ mod tests {
             );
         }
 
-        /// A folder read that answers after a long wait (a share waking its disks) completes the
-        /// path: nothing gives up on it.
+        /// Two folders whose names differ only in case are two reads: one stuck does not hold
+        /// the other's completion.
         #[test]
         fn folders_that_differ_only_in_case_are_read_apart() {
             // WSL's folders, and an NTFS folder made case sensitive, can hold `Src` beside `src`.
@@ -2293,6 +2293,8 @@ mod tests {
             let _ = runtime.block_on(stuck);
         }
 
+        /// A folder read that answers after a long wait (a share waking its disks) completes the
+        /// path: nothing gives up on it.
         #[test]
         fn a_slow_completion_is_applied() {
             let reads = Arc::new(Reads::new(crate::threads::Stop::default()));
