@@ -3844,6 +3844,96 @@ mod tests {
         }
     }
 
+    /// A directory junction (`mklink /J`, which needs no privilege) at `link` pointing to
+    /// `target`.
+    #[cfg(windows)]
+    fn junction(link: &Path, target: &Path) {
+        let made = std::process::Command::new("cmd")
+            .arg("/C")
+            .arg("mklink")
+            .arg("/J")
+            .arg(link)
+            .arg(target)
+            .output()
+            .expect("cmd runs");
+        assert!(
+            made.status.success(),
+            "mklink /J failed: {}",
+            String::from_utf8_lossy(&made.stdout)
+        );
+    }
+
+    /// An excluded folder written through a junction leaves out the folder the junction points
+    /// to, and the junction's own spelling too; and a junction that arrives in a root, pointing
+    /// at an excluded folder, brings nothing of it into the index, by a rebuild or by a patch.
+    #[test]
+    #[cfg(windows)]
+    fn an_excluded_folder_is_met_through_a_junction_and_a_junction_arriving_adds_nothing() {
+        let top = tempfile::tempdir().expect("temp dir");
+        let target = top.path().join("target-folder");
+        std::fs::create_dir_all(target.join("inside")).unwrap();
+        std::fs::write(target.join(r"inside\a.txt"), b"x").unwrap();
+        let link = top.path().join("through-the-link");
+        junction(&link, &target);
+        // The folder is written through the junction.
+        let scope = Scope {
+            roots: vec![top.path().to_path_buf()],
+            excluded: spellings(link.to_str().unwrap(), &[top.path().to_path_buf()]),
+        };
+        for inside in [
+            target.join(r"inside\a.txt"),
+            link.join(r"inside\a.txt"),
+        ] {
+            assert!(
+                scope.excludes(&inside),
+                "{} is not left out: {scope:?}",
+                inside.display()
+            );
+        }
+        // The folder is written plainly, and a junction to it arrives after the first walk.
+        let scope = Scope {
+            roots: vec![top.path().to_path_buf()],
+            excluded: spellings(target.to_str().unwrap(), &[top.path().to_path_buf()]),
+        };
+        std::fs::remove_dir(&link).expect("the junction is removed, not its target");
+        assert!(target.join(r"inside\a.txt").exists(), "removing the junction took its target");
+        let walked = Catalog::build_within(&scope, &Stop::default());
+        let arrived = top.path().join("arrived");
+        junction(&arrived, &target);
+        let found = |catalog: &Catalog| -> Vec<String> {
+            catalog
+                .entries
+                .iter()
+                .filter(|slot| slot.live)
+                .map(|slot| catalog.path(slot).to_string())
+                .collect()
+        };
+        let through = |paths: &[String]| {
+            paths
+                .iter()
+                .filter(|path| path.to_lowercase().ends_with("a.txt"))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(through(&found(&walked)), Vec::<String>::new(), "before the junction");
+        let rebuilt = Catalog::build_within(&scope, &Stop::default());
+        assert_eq!(
+            through(&found(&rebuilt)),
+            Vec::<String>::new(),
+            "a rebuild after the junction arrived indexed what is behind it"
+        );
+        let patched = walked
+            .apply_within(std::slice::from_ref(&arrived), &[], &scope, &Stop::default())
+            .map(|catalog| found(&catalog))
+            .unwrap_or_default();
+        assert_eq!(
+            through(&patched),
+            Vec::<String>::new(),
+            "a patch for the arriving junction indexed what is behind it"
+        );
+        let _ = std::fs::remove_dir(&arrived);
+    }
+
     #[test]
     fn walking_stays_off_most_of_the_machine() {
         // It runs while somebody is using their computer for something else.
