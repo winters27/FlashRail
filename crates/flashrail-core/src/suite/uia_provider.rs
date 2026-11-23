@@ -48,8 +48,8 @@ pub(crate) enum Layout {
     /// Two tab controls side by side, three tabs each; asking for the second's children never
     /// answers.
     TwoStripsSecondHung,
-    /// Three panes, each holding one button; once armed ([`Provider::arm`]), asking for a
-    /// pane's children never answers.
+    /// [`HUNG_PANES`] panes, each holding one button; once armed ([`Provider::arm`]), asking
+    /// for a pane's children never answers.
     HungPanes,
     /// One button, `Press me`, which sets the window's title to `pressed` when invoked.
     Button,
@@ -81,6 +81,10 @@ pub(crate) enum Mode {
 const NEVER: Duration = Duration::from_secs(25);
 /// What [`Mode::Slow`] costs a call.
 pub(crate) const SLOW: Duration = Duration::from_millis(700);
+
+/// How many panes [`Layout::HungPanes`] has. A walk that asks every one waits a full call's
+/// wait per pane, so the more there are, the further that walk's least time sits from one wait.
+pub(crate) const HUNG_PANES: usize = 6;
 
 /// A provider's window, in its helper process.
 pub(crate) struct Provider {
@@ -193,7 +197,7 @@ impl Tree {
                 strip(&mut tree, true);
             }
             Layout::HungPanes => {
-                for _ in 0..3 {
+                for _ in 0..HUNG_PANES {
                     let pane = tree.add(0, UIA_PaneControlTypeId.0, "a pane", true, false);
                     tree.add(pane, UIA_ButtonControlTypeId.0, "a button", false, true);
                 }

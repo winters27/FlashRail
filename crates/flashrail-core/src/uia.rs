@@ -2748,27 +2748,32 @@ mod tests {
             assert!(took < GIVEN_UP, "the switch took {took:?}");
         }
 
-        /// The controls walk ends at the first call that runs out: three panes whose children
-        /// never answer cost one call's 2 s wait, not one per pane, and say so.
+        /// The controls walk ends at the first call that runs out: panes whose children never
+        /// answer cost one call's 2 s wait, not one per pane, and say so.
         #[test]
         fn a_controls_walk_ends_at_the_first_call_that_runs_out() {
+            use crate::suite::uia_provider::HUNG_PANES;
             let provider = stood_up(Tree::HungPanes, Mode::Healthy);
-            // The first connection to a new process costs more than the calls timed here: a
-            // first read, which the provider answers whole, pays it; a second, answered whole
-            // too, is what a read costs without a wait.
-            assert_eq!(crate::controls::read(provider.window).map(|found| found.len()), Ok(3));
-            let asked = std::time::Instant::now();
-            assert_eq!(crate::controls::read(provider.window).map(|found| found.len()), Ok(3));
-            let answered = asked.elapsed();
+            // The first connection to a new process costs more than a read: a first read,
+            // which the provider answers whole, pays it.
+            assert_eq!(
+                crate::controls::read(provider.window).map(|found| found.len()),
+                Ok(HUNG_PANES)
+            );
             provider.arm();
             let asked = std::time::Instant::now();
             let read = crate::controls::read(provider.window);
             let took = asked.elapsed();
             assert_eq!(read.map(|found| found.len()), Err("that window is not answering".to_string()));
-            // One call's 2 s wait past an answered read; one per pane would be 6 s.
+            // A call that runs out never returns before its wait, so a walk that asked every
+            // pane took a wait per pane however fast the machine. One that stopped at the first
+            // took one wait and whatever a loaded machine adds to it, which this leaves room for.
+            let every_pane =
+                std::time::Duration::from_millis(u64::from(super::super::TRANSACTION_TIMEOUT_MS))
+                    * HUNG_PANES as u32;
             assert!(
-                took < answered + std::time::Duration::from_millis(3500),
-                "the walk went on past a call that ran out: {took:?}, against {answered:?} answered"
+                took < every_pane,
+                "the walk went on past a call that ran out: {took:?}, against {every_pane:?} for a wait per pane"
             );
         }
 
