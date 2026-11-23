@@ -93,6 +93,7 @@ const send = (m) => {
 };
 
 const inbox = [];
+const waiters = [];
 let buf = Buffer.alloc(0);
 child.stdout.on("data", (chunk) => {
   buf = Buffer.concat([buf, chunk]);
@@ -102,9 +103,31 @@ child.stdout.on("data", (chunk) => {
     inbox.push(JSON.parse(buf.subarray(4, 4 + len).toString("utf8")));
     buf = buf.subarray(4 + len);
   }
+  for (const wake of waiters.splice(0)) wake();
 });
 
-const settle = (ms) => new Promise((r) => setTimeout(r, ms));
+/**
+ * The first message `found` picks out, waited for rather than slept for: a host
+ * started on a loaded machine took longer than a fixed pause to load and draw.
+ * The deadline only turns a host that never answers into a failure.
+ */
+const waitFor = (found, label) =>
+  new Promise((done) => {
+    const deadline = setTimeout(() => {
+      assert(false, `the host answered ${label}`);
+      done(undefined);
+    }, 30000);
+    const look = () => {
+      const one = inbox.find(found);
+      if (one) {
+        clearTimeout(deadline);
+        done(one);
+      } else {
+        waiters.push(look);
+      }
+    };
+    look();
+  });
 
 send({
   jsonrpc: "2.0",
@@ -126,10 +149,14 @@ send({
   },
 });
 
-await settle(400);
-const sessionId = inbox.find((m) => m.id === 1)?.result?.session_id;
+const sessionId = (await waitFor((m) => m.id === 1, "the load"))?.result?.session_id;
 send({ jsonrpc: "2.0", id: 2, method: "Manager/ready", params: { session_id: sessionId } });
-await settle(1200);
+await waitFor(
+  (m) =>
+    m.method === "Manager/extensionMessage" &&
+    JSON.parse(m.params.payload).method === "UI/render",
+  "the first render",
+);
 
 const ops = inbox
   .filter((m) => m.method === "Manager/extensionMessage")
