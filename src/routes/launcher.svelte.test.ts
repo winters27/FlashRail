@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mount, tick, unmount } from "svelte";
 import type { Preferences } from "$lib/settings";
 
 /**
- * Room for the first mount, which compiles and renders 4,500 lines of Svelte.
+ * Room for the first mount, which renders 4,500 lines of Svelte.
  *
  * Set here rather than on the suite: the rest of the component tests draw one
  * small component and a five second ceiling is the right one for them. Still a
@@ -191,13 +192,17 @@ vi.mock("@tauri-apps/api/webviewWindow", () => ({
   }),
 }));
 
+/**
+ * The page, loaded with the file, after every mock and what they answer from
+ * exists: compiling it is most of the first case's time, and inside a case it
+ * counted against that case's timeout (past 30 s on a loaded machine).
+ */
+const Page = (await import("./+page.svelte")).default;
+
 let mounted: Record<string, unknown> | null = null;
 
 /** The page, mounted and settled, plus its search field. */
 async function launcher() {
-  const { mount, tick } = await import("svelte");
-  const Page = (await import("./+page.svelte")).default;
-
   const target = document.createElement("div");
   document.body.append(target);
 
@@ -290,7 +295,6 @@ const SIX = ["one", "two", "three", "four", "five", "six"].map((name) => ({
 
 afterEach(async () => {
   if (mounted) {
-    const { unmount } = await import("svelte");
     await unmount(mounted, { outro: false });
   }
   mounted = null;

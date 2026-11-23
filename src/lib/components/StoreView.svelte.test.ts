@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mount, tick, unmount } from "svelte";
 import type { Browse, Preparation, StoreRow } from "$lib/store";
 
 /**
@@ -98,12 +99,16 @@ const prepared: Preparation = {
   notEnforced: "",
 };
 
+/**
+ * The view, loaded with the file, after every mock and what they answer from
+ * exists: compiling it is most of the first case's time, and inside a case it
+ * counted against that case's timeout.
+ */
+const StoreView = (await import("./StoreView.svelte")).default;
+
 let mounted: { activate: () => Promise<void>; back: () => boolean } | null = null;
 
 async function shelf(rows: StoreRow[]) {
-  const { mount, tick } = await import("svelte");
-  const StoreView = (await import("./StoreView.svelte")).default;
-
   browse = {
     rows,
     categories: [],
@@ -147,7 +152,6 @@ beforeEach(() => {
 
 afterEach(async () => {
   if (mounted) {
-    const { unmount } = await import("svelte");
     await unmount(mounted, { outro: false });
   }
   mounted = null;
