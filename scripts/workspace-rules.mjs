@@ -159,7 +159,7 @@ export function oldLayout(files) {
  * nothing but a warning, and a member feature that enables a dependency makes
  * `cargo test --workspace` and a narrower run build different graphs.
  */
-export const MEMBERS = ["crates/flashrail-core", "crates/flashrail-native", "crates/flashrail-supervisor"];
+export const MEMBERS = ["crates/flashrail-core", "crates/flashrail-match", "crates/flashrail-native", "crates/flashrail-supervisor"];
 
 export function manifests({ rootToml, members, cargoConfig }) {
   const found = [];
@@ -640,7 +640,7 @@ export function selfTests() {
   expect("old layout: clean", oldLayout([{ path: "scripts/x.ps1", text: "$Exe = 'target/release/flashrail.exe'" }]), false);
 
   // The manifest rules over planted manifests.
-  const cleanRoot = '[workspace]\nresolver = "3"\nmembers = ["crates/flashrail-core", "crates/flashrail-native", "crates/flashrail-supervisor"]\n\n[workspace.package]\nversion = "1.0.0"\n';
+  const cleanRoot = `[workspace]\nresolver = "3"\nmembers = [${MEMBERS.map((one) => `"${one}"`).join(", ")}]\n\n[workspace.package]\nversion = "1.0.0"\n`;
   const member = (name, extra = "") => ({
     path: `crates/${name}/Cargo.toml`,
     text: `[package]\nname = "${name}"\nversion.workspace = true\nedition = "2021"\n\n[lib]\ndoctest = false\n${extra}`,

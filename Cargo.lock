@@ -2192,6 +2192,7 @@ dependencies = [
  "cpal",
  "emojis",
  "fend-core",
+ "flashrail-match",
  "flashrail-supervisor",
  "flate2",
  "futures-util",
@@ -2222,6 +2223,10 @@ dependencies = [
  "windows-future 0.3.2",
  "zip",
 ]
+
+[[package]]
+name = "flashrail-match"
+version = "0.4.8"
 
 [[package]]
 name = "flashrail-native"

@@ -29,6 +29,9 @@ test = false
 # Flashrail's own program and identity, shared with the supervisor; the supervisor
 # never depends on the brain.
 flashrail-supervisor = { path = "../flashrail-supervisor" }
+# The matcher, the operator parser and the exclusion rule every file source judges by, one
+# copy shared with the file index and its reference model.
+flashrail-match = { path = "../flashrail-match" }
 serde = { version = "1", features = ["derive"] }
 # preserve_order, so reformatting JSON does not reorder somebody's keys.
 # Without it a Value is backed by a BTreeMap and every round trip sorts each

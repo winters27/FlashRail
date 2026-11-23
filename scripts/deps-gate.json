@@ -1,13 +1,15 @@
 {
-  "roots": ["flashrail-core", "flashrail-native", "flashrail-supervisor"],
+  "roots": ["flashrail-core", "flashrail-match", "flashrail-native", "flashrail-supervisor"],
   "minimums": {
     "flashrail-core": 279,
+    "flashrail-match": 1,
     "flashrail-native": 502,
     "flashrail-supervisor": 33
   },
   "pending": {},
   "alsoForbidden": {
-    "flashrail-core": ["gpui", "gpui-*"]
+    "flashrail-core": ["gpui", "gpui-*"],
+    "flashrail-match": ["gpui", "gpui-*", "tokio", "tokio-*"]
   },
   "allow": []
 }

@@ -3402,29 +3402,19 @@
         "capture::tests::the_frozen_screen_survives_the_fast_png",
         "capture::tests::the_size_survives_the_trip_through_a_png",
         "catalog::tests::a_blank_folder_in_the_list_is_ignored_rather_than_matching_everything",
-        "catalog::tests::a_camel_case_hump_starts_a_word",
         "catalog::tests::a_date_narrows_to_what_changed_recently",
-        "catalog::tests::a_date_window_rolls_back_from_now",
         "catalog::tests::a_directory_says_that_it_is_one",
-        "catalog::tests::a_dot_at_the_start_of_a_name_is_not_an_extension",
         "catalog::tests::a_drive_is_recognised_however_the_root_was_written",
-        "catalog::tests::a_drive_letter_is_not_an_operator",
         "catalog::tests::a_file_removed_and_added_in_one_batch_is_still_indexed",
         "catalog::tests::a_folder_does_not_match_one_whose_name_merely_starts_the_same",
-        "catalog::tests::a_half_typed_operator_stays_in_the_query",
         "catalog::tests::a_junction_that_loops_back_is_skipped",
-        "catalog::tests::a_letter_is_filed_once_however_often_it_repeats",
         "catalog::tests::a_local_path_is_asked_directly",
         "catalog::tests::a_missing_file_is_not_a_problem",
-        "catalog::tests::a_name_is_filed_under_every_word_it_starts",
         "catalog::tests::a_patch_does_not_copy_the_walked_text",
         "catalog::tests::a_patch_gives_way_to_the_walk_for_a_big_folder_and_to_the_quit",
         "catalog::tests::a_patched_in_file_can_be_asked_about_by_size",
         "catalog::tests::a_path_is_judged_by_the_deepest_root_holding_it",
-        "catalog::tests::a_query_is_looked_up_by_its_first_letter",
         "catalog::tests::a_query_of_nothing_but_operators_is_still_a_question",
-        "catalog::tests::a_query_with_no_letters_has_no_bucket",
-        "catalog::tests::a_query_with_no_operator_in_it_is_not_even_copied",
         "catalog::tests::a_removal_matches_however_the_path_was_written",
         "catalog::tests::a_removed_file_stops_being_an_answer",
         "catalog::tests::a_rename_in_one_batch_keeps_the_new_name",
@@ -3435,7 +3425,6 @@
         "catalog::tests::a_share_that_answers_in_time_is_believed",
         "catalog::tests::a_share_that_does_not_answer_is_given_up_on",
         "catalog::tests::a_size_narrows_to_the_big_ones",
-        "catalog::tests::a_size_reads_its_comparator_and_its_unit",
         "catalog::tests::a_skipped_name_is_matched_the_way_windows_matches_names",
         "catalog::tests::a_tool_that_writes_constantly_does_not_rebuild_the_index",
         "catalog::tests::a_walk_told_to_stop_finds_nothing",
@@ -3450,14 +3439,10 @@
         "catalog::tests::an_excluded_folder_is_met_through_a_junction_and_a_junction_arriving_adds_nothing",
         "catalog::tests::an_excluded_folder_not_made_yet_is_met_by_its_long_name",
         "catalog::tests::an_exclusion_compares_names_as_ntfs_does",
-        "catalog::tests::an_extension_is_looked_up_by_the_extension_not_the_dot",
-        "catalog::tests::an_extension_is_taken_out_of_the_query",
-        "catalog::tests::an_extension_may_be_written_with_a_dot_or_as_a_list",
         "catalog::tests::an_extension_narrows_a_search_to_one_kind_of_file",
         "catalog::tests::an_index_is_kept_when_only_the_capitalisation_changed",
         "catalog::tests::an_index_saved_for_other_folders_is_not_used",
         "catalog::tests::an_operator_does_not_replace_the_folder_setting",
-        "catalog::tests::an_operator_may_come_first_or_last_or_in_the_middle",
         "catalog::tests::enough_dead_slots_ask_for_a_walk_instead",
         "catalog::tests::every_path_shares_one_allocation",
         "catalog::tests::narrowing_keeps_only_what_is_inside",
@@ -3468,7 +3453,6 @@
         "catalog::tests::nonsense_on_disk_is_ignored_rather_than_trusted",
         "catalog::tests::nothing_is_returned_past_the_limit",
         "catalog::tests::nothing_to_do_is_not_a_new_catalog",
-        "catalog::tests::parsing_an_ordinary_query_is_not_where_a_keystroke_goes",
         "catalog::tests::saving_drops_the_dead_and_what_they_held",
         "catalog::tests::searching_finds_a_file_by_its_name",
         "catalog::tests::size_and_write_time_come_back_from_the_saved_index",
@@ -3479,7 +3463,6 @@
         "catalog::tests::the_two_skip_lists_do_not_overlap",
         "catalog::tests::the_walk_and_the_watches_leave_out_the_excluded_folders",
         "catalog::tests::the_walk_enters_only_what_it_walks",
-        "catalog::tests::two_of_the_same_operator_narrow_rather_than_replace",
         "catalog::tests::walking_stays_off_most_of_the_machine",
         "catalog::tests::windows_itself_is_skipped_where_a_drive_begins",
         "clipboard::kind::tests::a_handle_or_a_sentence_with_an_at_sign_is_not",
@@ -6549,6 +6532,39 @@
         "tiled_halves_leave_no_gap_between_them_on_screen"
       ]
     },
+    "flashrail-match/lib/flashrail_match": {
+      "ignored": [],
+      "run": [
+        "filters::tests::a_date_window_rolls_back_from_now",
+        "filters::tests::a_dot_at_the_start_of_a_name_is_not_an_extension",
+        "filters::tests::a_drive_letter_is_not_an_operator",
+        "filters::tests::a_half_typed_operator_stays_in_the_query",
+        "filters::tests::a_query_with_no_operator_in_it_is_not_even_copied",
+        "filters::tests::a_size_reads_its_comparator_and_its_unit",
+        "filters::tests::an_extension_is_taken_out_of_the_query",
+        "filters::tests::an_extension_may_be_written_with_a_dot_or_as_a_list",
+        "filters::tests::an_operator_may_come_first_or_last_or_in_the_middle",
+        "filters::tests::parsing_an_ordinary_query_is_not_where_a_keystroke_goes",
+        "filters::tests::two_of_the_same_operator_narrow_rather_than_replace",
+        "matcher::tests::a_camel_case_hump_starts_a_word",
+        "matcher::tests::a_letter_is_filed_once_however_often_it_repeats",
+        "matcher::tests::a_name_is_filed_under_every_word_it_starts",
+        "matcher::tests::a_query_is_looked_up_by_its_first_letter",
+        "matcher::tests::a_query_with_no_letters_has_no_bucket",
+        "matcher::tests::an_extension_is_looked_up_by_the_extension_not_the_dot",
+        "rules::tests::excludes_file_is_read_as_the_ignore_crate_reads_it",
+        "scope::tests::scope_predicate_matches_folded"
+      ]
+    },
+    "flashrail-match/test/match_parity": {
+      "ignored": [
+        "match_parity"
+      ],
+      "run": [
+        "match_parity_on_built_in_names",
+        "moved_matcher_is_todays_text"
+      ]
+    },
     "flashrail-native/lib/flashrail_native": {
       "ignored": [],
       "run": [
@@ -7272,6 +7288,91 @@
       "binary": "flashrail-core/lib/flashrail_core",
       "name": "commands::search::tests::stuck_reads::folders_that_differ_only_in_case_are_read_apart",
       "reason": "the stuck-read cases moved from the search module to the core cases that drive the entry points"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "catalog::tests::a_camel_case_hump_starts_a_word",
+      "reason": "card F1.1: the matcher, filter and exclusion tests moved from flashrail-core to flashrail-match unchanged"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "catalog::tests::a_date_window_rolls_back_from_now",
+      "reason": "card F1.1: the matcher, filter and exclusion tests moved from flashrail-core to flashrail-match unchanged"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "catalog::tests::a_dot_at_the_start_of_a_name_is_not_an_extension",
+      "reason": "card F1.1: the matcher, filter and exclusion tests moved from flashrail-core to flashrail-match unchanged"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "catalog::tests::a_drive_letter_is_not_an_operator",
+      "reason": "card F1.1: the matcher, filter and exclusion tests moved from flashrail-core to flashrail-match unchanged"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "catalog::tests::a_half_typed_operator_stays_in_the_query",
+      "reason": "card F1.1: the matcher, filter and exclusion tests moved from flashrail-core to flashrail-match unchanged"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "catalog::tests::a_letter_is_filed_once_however_often_it_repeats",
+      "reason": "card F1.1: the matcher, filter and exclusion tests moved from flashrail-core to flashrail-match unchanged"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "catalog::tests::a_name_is_filed_under_every_word_it_starts",
+      "reason": "card F1.1: the matcher, filter and exclusion tests moved from flashrail-core to flashrail-match unchanged"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "catalog::tests::a_query_is_looked_up_by_its_first_letter",
+      "reason": "card F1.1: the matcher, filter and exclusion tests moved from flashrail-core to flashrail-match unchanged"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "catalog::tests::a_query_with_no_letters_has_no_bucket",
+      "reason": "card F1.1: the matcher, filter and exclusion tests moved from flashrail-core to flashrail-match unchanged"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "catalog::tests::a_query_with_no_operator_in_it_is_not_even_copied",
+      "reason": "card F1.1: the matcher, filter and exclusion tests moved from flashrail-core to flashrail-match unchanged"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "catalog::tests::a_size_reads_its_comparator_and_its_unit",
+      "reason": "card F1.1: the matcher, filter and exclusion tests moved from flashrail-core to flashrail-match unchanged"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "catalog::tests::an_extension_is_looked_up_by_the_extension_not_the_dot",
+      "reason": "card F1.1: the matcher, filter and exclusion tests moved from flashrail-core to flashrail-match unchanged"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "catalog::tests::an_extension_is_taken_out_of_the_query",
+      "reason": "card F1.1: the matcher, filter and exclusion tests moved from flashrail-core to flashrail-match unchanged"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "catalog::tests::an_extension_may_be_written_with_a_dot_or_as_a_list",
+      "reason": "card F1.1: the matcher, filter and exclusion tests moved from flashrail-core to flashrail-match unchanged"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "catalog::tests::an_operator_may_come_first_or_last_or_in_the_middle",
+      "reason": "card F1.1: the matcher, filter and exclusion tests moved from flashrail-core to flashrail-match unchanged"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "catalog::tests::parsing_an_ordinary_query_is_not_where_a_keystroke_goes",
+      "reason": "card F1.1: the matcher, filter and exclusion tests moved from flashrail-core to flashrail-match unchanged"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "catalog::tests::two_of_the_same_operator_narrow_rather_than_replace",
+      "reason": "card F1.1: the matcher, filter and exclusion tests moved from flashrail-core to flashrail-match unchanged"
     }
   ]
 }
