@@ -785,7 +785,7 @@ pub use windows_impl::{activate, activate_until, read, read_window};
 pub(crate) use windows_impl::{client, control_type, name_of, runtime_id, with_com};
 
 #[cfg(all(windows, test))]
-pub(crate) use windows_impl::{cost, dump};
+pub(crate) use windows_impl::{cost, dump, read_window_then};
 
 #[cfg(windows)]
 mod windows_impl {
@@ -1190,6 +1190,12 @@ mod windows_impl {
     /// Automation's own 20 s per call; the walk ends at [`READ_DEADLINE`] whatever its calls
     /// cost. A walk that timed out twice gives no tabs: a partial strip is not answered.
     pub fn read_window(open: &super::Open) -> Vec<Tab> {
+        read_window_then(open, &|| {})
+    }
+
+    /// [`read_window`], running `again` before it walks a second time after a call ran out:
+    /// the moment a case's stand-in browser, slow once, is let go.
+    pub(crate) fn read_window_then(open: &super::Open, again: &dyn Fn()) -> Vec<Tab> {
         let until = Deadline::after(READ_DEADLINE);
         with_com(|| {
             // SAFETY: every interface below comes from the call above it and
@@ -1208,6 +1214,7 @@ mod windows_impl {
                 if walked.timed_out && until.allows() {
                     // One call ran out: under load a browser can be slow once, and losing its
                     // tabs for the summon is worse than a second try.
+                    again();
                     walked = walk(&automation, &asking, &root, Some(open.family), &until);
                 }
                 if walked.timed_out {
@@ -2133,22 +2140,23 @@ mod tests {
         tabs.forget();
         assert_eq!(tabs.held(), 0, "a summon's end kept its tabs");
 
-        // A quit ends a late answer's wait at once.
+        // A quit ends a late answer's wait: one that did not hear it ends at LATE_WAIT, its own
+        // bound, counted from when it began, and never before on any machine.
         let_stuck_go.store(false, Ordering::SeqCst);
         let stuck = [open(2)];
         assert!(runtime.block_on(tabs.of(&stuck, &vouch)).late);
+        let began = Instant::now();
         let waiting = {
             let (tabs, vouch) = (Arc::clone(&tabs), Arc::clone(&vouch));
             runtime.spawn(async move { tabs.landed(&stuck, &vouch).await })
         };
         std::thread::sleep(Duration::from_millis(50));
-        let raised = Instant::now();
-        threads.stop_all(raised + Duration::from_secs(2));
+        threads.stop_all(Instant::now() + Duration::from_secs(2));
         assert!(runtime.block_on(waiting).expect("joined").is_empty());
         assert!(
-            raised.elapsed() < Duration::from_secs(1),
+            began.elapsed() < LATE_WAIT,
             "the quit waited {:?} on a browser",
-            raised.elapsed()
+            began.elapsed()
         );
         let_stuck_go.store(true, Ordering::SeqCst);
     }
@@ -2280,23 +2288,40 @@ mod tests {
             .build()
             .expect("a runtime");
         let want = tab(1, "Mail").located();
-        // Let go well after both switches gave up, so a switch made inline on the worker
-        // fails on its time rather than hanging the suite.
-        let letting_go = Arc::clone(&go);
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_secs(6));
-            letting_go.store(true, Ordering::SeqCst);
-        });
+        // The browser answers once both switches have said it did not, so each answer is heard
+        // while it still has not, on any machine. A switch that waits on its browser (made
+        // inline on the worker, say) would never answer; the browser is let go at HANG anyway,
+        // so that switch fails rather than hanging the suite. HANG is no claim about a switch's
+        // time: reaching it is a failure of its own.
+        const HANG: Duration = Duration::from_secs(30);
+        let (answered, both_answered) = std::sync::mpsc::channel::<()>();
+        let hung = Arc::new(AtomicBool::new(false));
+        let letting_go = {
+            let (go, hung) = (Arc::clone(&go), Arc::clone(&hung));
+            std::thread::spawn(move || {
+                for _ in 0..2 {
+                    if both_answered.recv_timeout(HANG).is_err() {
+                        hung.store(true, Ordering::SeqCst);
+                        break;
+                    }
+                }
+                go.store(true, Ordering::SeqCst);
+            })
+        };
         for _ in 0..2 {
             let asked = Instant::now();
             let said = runtime.block_on(tabs.switch(&want));
+            let browser_answered = ended.load(Ordering::SeqCst);
+            assert!(!hung.load(Ordering::SeqCst), "a switch was still waiting at {HANG:?}");
             assert_eq!(said, Err("that browser is not answering".to_string()));
             assert!(
-                asked.elapsed() < SWITCH_WAIT + Duration::from_millis(500),
-                "the switch waited {:?}",
+                !browser_answered,
+                "the switch waited for its browser ({:?})",
                 asked.elapsed()
             );
+            let _ = answered.send(());
         }
+        letting_go.join().expect("the browser is let go");
         assert_eq!(started.load(Ordering::SeqCst), 1, "a second switch started");
         let deadline = Instant::now() + Duration::from_secs(10);
         while !ended.load(Ordering::SeqCst) {
@@ -2631,9 +2656,13 @@ mod tests {
 
         use crate::suite::uia_provider::{stood_up, Layout as Tree, Mode};
 
-        /// The bound on a read of a window that does not answer its connection: the client's
-        /// 1 s connection with room, under UI Automation's own 2 s.
-        const GIVEN_UP: std::time::Duration = std::time::Duration::from_millis(1600);
+        /// The bound on a read or a switch of a window that does not answer its connection: the
+        /// window's own hang, the least a read that waited for the window to answer takes on any
+        /// machine. Either connection wait ends it far sooner, the client's 1 s or UI
+        /// Automation's own 2 s; which one applies is `the_reads_client_waits_briefly`'s claim
+        /// (the waits are the process's, so no read can choose another), and the 0.6 s between
+        /// 1 s and a bound under 2 s is inside what a loaded machine adds.
+        const GIVEN_UP: std::time::Duration = crate::suite::uia_provider::NEVER;
 
         /// The bound on a read whose calls stop answering after the connection: UI Automation's
         /// own 20 s a call. A read whose client's 2 s wait did not apply waits at least that for
@@ -2674,7 +2703,10 @@ mod tests {
         }
 
         /// One browser that stopped answering does not cost another its tabs: a healthy
-        /// provider read at the same moment as a hung one answers its three tabs at once.
+        /// provider read while a hung one is held in a call answers its three tabs before the
+        /// hung read gives up. That read cannot end until the held call and its second try have
+        /// each run out their 2 s wait, so a healthy read made to wait behind it would land
+        /// after it on any machine.
         #[test]
         fn a_hung_browser_does_not_slow_a_healthy_one_read_beside_it() {
             let hung = stood_up(Tree::Strip, Mode::StopsAfterConnect);
@@ -2683,12 +2715,12 @@ mod tests {
             assert_eq!(titles(&read_window(&open(healthy.window))), ["one", "two", "three"]);
             let stuck = hung.window;
             let beside = std::thread::spawn(move || read_window(&open(stuck)));
-            std::thread::sleep(std::time::Duration::from_millis(200));
+            hung.stalled();
             let (tabs, took) = read_timed(healthy.window);
             assert_eq!(titles(&tabs), ["one", "two", "three"]);
             assert!(
-                took < std::time::Duration::from_millis(300),
-                "a healthy browser read beside a hung one took {took:?}"
+                !beside.is_finished(),
+                "a healthy browser read beside a hung one waited for it to give up ({took:?})"
             );
             assert!(beside.join().expect("the hung read ends").is_empty());
         }
@@ -2707,13 +2739,27 @@ mod tests {
         }
 
         /// A browser slow once (a call past its 2 s wait, under load) is read again inside the
-        /// same read, and its tabs come rather than none for the summon.
+        /// same read, and its tabs come rather than none for the summon. The browser is let go
+        /// at the moment the read gives up on that call and tries again, not after a time, so
+        /// the first call runs out and the second try answers within its own wait.
         #[test]
         fn a_browser_slow_once_is_read_again() {
+            use std::sync::atomic::{AtomicUsize, Ordering};
             let provider = stood_up(Tree::Strip, Mode::SlowOnce);
             assert_eq!(titles(&read_window(&open(provider.window))), ["one", "two", "three"]);
             provider.arm();
-            let (tabs, took) = read_timed(provider.window);
+            let tried_again = AtomicUsize::new(0);
+            let asked = std::time::Instant::now();
+            let tabs = crate::uia::read_window_then(&open(provider.window), &|| {
+                tried_again.fetch_add(1, Ordering::SeqCst);
+                provider.release();
+            });
+            let took = asked.elapsed();
+            assert_eq!(
+                tried_again.load(Ordering::SeqCst),
+                1,
+                "the read did not try again once its slow call ran out ({tabs:?})"
+            );
             assert_eq!(titles(&tabs), ["one", "two", "three"], "after {took:?}");
         }
 

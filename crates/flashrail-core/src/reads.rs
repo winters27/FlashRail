@@ -581,14 +581,16 @@ mod tests {
         let queued = runtime.spawn(ask(&reads, "c:\\queued"));
         let also = runtime.spawn(ask(&reads, "c:\\also"));
         until("the read starts", || gate.started() >= 1);
-        let raised = std::time::Instant::now();
-        threads.stop_all(raised + Duration::from_secs(2));
+        // A wait that heard nothing until the stop gave up would end at its deadline, never
+        // before it, on any machine: the deadline is the bound.
+        let stop_by = std::time::Instant::now() + Duration::from_secs(2);
+        threads.stop_all(stop_by);
         for waiting in [stuck, queued, also] {
             assert_eq!(runtime.block_on(waiting).expect("joined"), None);
         }
         assert!(
-            raised.elapsed() < Duration::from_secs(1),
-            "the wait outlived the quit"
+            std::time::Instant::now() < stop_by,
+            "the wait outlived the quit, to the stop's deadline"
         );
         let before = gate.started();
         // Asked on a thread of its own, so a refusal that deadlocks fails here rather than

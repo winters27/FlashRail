@@ -68,11 +68,12 @@ fn a_thread_blocked_on_a_channel_is_woken_by_its_stop() {
         .expect("the thread starts");
     waiting.recv_timeout(Duration::from_secs(5)).expect("the thread ran");
 
-    let started = Instant::now();
-    let report = threads.stop_all(Instant::now() + Duration::from_secs(2));
+    // A stop that waited for its deadline ends at it, never before, on any machine.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let report = threads.stop_all(deadline);
 
     assert!(report.not_stopped.is_empty(), "{report:?}");
-    assert!(started.elapsed() < Duration::from_secs(1), "the stop waited for its deadline");
+    assert!(Instant::now() < deadline, "the stop waited for its deadline");
 }
 
 /// A quit during a call nothing can wake returns as soon as the waiter sees its stop.

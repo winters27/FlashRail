@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use windows::core::{implement, IUnknownImpl, BSTR, PCWSTR};
 use windows::Win32::Foundation::VARIANT_TRUE;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Com::SAFEARRAY;
 use windows::Win32::System::Ole::{SafeArrayCreateVector, SafeArrayPutElement};
 use windows::Win32::System::Variant::{VARIANT, VT_BOOL, VT_BSTR, VT_I4};
@@ -71,14 +71,39 @@ pub(crate) enum Mode {
     /// Once armed ([`Provider::arm`]), each ask for a tab control's or a pane's children takes
     /// 700 ms: one call of the client's, slower than 500 ms and faster than 2 s.
     Slow,
-    /// Once armed, the first ask for a tab control's children takes 3 s, past one call's wait,
-    /// and every ask after it answers at once: a browser slow once under load.
+    /// Once armed, the first ask for a tab control's children holds until the case lets it go
+    /// ([`Provider::release`]), and every ask after it answers at once: a browser slow once
+    /// under load, past one call's wait when the case lets go only after that call ran out.
     SlowOnce,
 }
 
 /// What "never answers" is: longer than any wait a client here sets, and than UI Automation's
 /// own 20 s, so the client's timeout is what ends the call.
-const NEVER: Duration = Duration::from_secs(25);
+pub(crate) const NEVER: Duration = Duration::from_secs(25);
+
+/// The longest a case waits for its provider to come up or to begin holding a call. Neither
+/// is a claim: each only turns a provider that never gets there into a failure, not a hang.
+const STAND_UP: Duration = Duration::from_secs(20);
+
+/// One of a provider's two named events: `stalled`, set by the helper when a call begins to
+/// hold, and `release`, set by the case to let a [`Mode::SlowOnce`] hold go. The case makes
+/// them before the helper starts and the helper opens the same two, so neither side can miss
+/// the other's.
+fn event(class: &str, what: &str) -> isize {
+    use windows::Win32::System::Threading::CreateEventW;
+    let name: Vec<u16> = format!("Local\\{class}.{what}")
+        .encode_utf16()
+        .chain([0])
+        .collect();
+    // SAFETY: a manual-reset event, unset, named by a string that outlives the call.
+    let made = unsafe { CreateEventW(None, true, false, PCWSTR(name.as_ptr())) };
+    made.expect("a provider's event").0 as isize
+}
+
+fn set(event: isize) {
+    // SAFETY: an event this process opened and holds until it ends.
+    let _ = unsafe { windows::Win32::System::Threading::SetEvent(HANDLE(event as *mut _)) };
+}
 /// What [`Mode::Slow`] costs a call.
 pub(crate) const SLOW: Duration = Duration::from_millis(700);
 
@@ -90,12 +115,20 @@ pub(crate) const HUNG_PANES: usize = 6;
 pub(crate) struct Provider {
     pub(crate) window: isize,
     helper: crate::helper::Helper,
+    /// Set by the helper when one of its calls begins to hold.
+    stalled: isize,
+    /// Set by the case to let a [`Mode::SlowOnce`] hold go.
+    release: isize,
 }
 
 impl Drop for Provider {
     fn drop(&mut self) {
         let _ = self.helper.kill();
         let _ = self.helper.wait();
+        for event in [self.stalled, self.release] {
+            // SAFETY: events this case made and closes once.
+            let _ = unsafe { windows::Win32::Foundation::CloseHandle(HANDLE(event as *mut _)) };
+        }
     }
 }
 
@@ -107,6 +140,7 @@ pub(crate) fn stood_up(layout: Layout, mode: Mode) -> Provider {
         .map(|since| since.as_nanos())
         .unwrap_or_default();
     let class = format!("FlashrailUiaProvider{}x{nanos}", std::process::id());
+    let (stalled, release) = (event(&class, "stalled"), event(&class, "release"));
     let mut spec = crate::helper::Spec::new(std::env::current_exe().expect("this test binary"));
     spec.args([
         "--exact",
@@ -123,7 +157,7 @@ pub(crate) fn stood_up(layout: Layout, mode: Mode) -> Provider {
     .stderr(crate::helper::Io::Null);
     let helper = crate::helper::spawn_helper(None, None, &spec).expect("the provider's helper");
     let wide: Vec<u16> = class.encode_utf16().chain([0]).collect();
-    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let deadline = std::time::Instant::now() + STAND_UP;
     loop {
         // SAFETY: the class name is a live wide string for the call.
         if let Ok(window) = unsafe { FindWindowW(PCWSTR(wide.as_ptr()), PCWSTR::null()) } {
@@ -131,6 +165,8 @@ pub(crate) fn stood_up(layout: Layout, mode: Mode) -> Provider {
                 return Provider {
                     window: window.0 as isize,
                     helper,
+                    stalled,
+                    release,
                 };
             }
         }
@@ -163,11 +199,17 @@ struct Tree {
     waits_to_be_armed: bool,
     /// Whether [`Mode::SlowOnce`] has been slow.
     slowed: std::sync::atomic::AtomicBool,
+    /// The case's events ([`event`]): set when a call begins to hold, and waited on by a
+    /// [`Mode::SlowOnce`] hold.
+    stalled: isize,
+    release: isize,
 }
 
 impl Tree {
-    fn of(window: isize, layout: Layout, mode: Mode) -> Tree {
+    fn of(window: isize, layout: Layout, mode: Mode, class: &str) -> Tree {
         let mut tree = Tree {
+            stalled: event(class, "stalled"),
+            release: event(class, "release"),
             window,
             mode,
             nodes: vec![Node {
@@ -283,12 +325,21 @@ impl Element {
                     && kind == UIA_TabControlTypeId.0
                     && !self.tree.slowed.swap(true, Ordering::SeqCst) =>
             {
-                Some(Duration::from_secs(3))
+                set(self.tree.stalled);
+                // SAFETY: the case's event, held by this process until it ends.
+                unsafe {
+                    windows::Win32::System::Threading::WaitForSingleObject(
+                        HANDLE(self.tree.release as *mut _),
+                        NEVER.as_millis() as u32,
+                    );
+                }
+                None
             }
             _ if children && armed && self.node().hangs => Some(NEVER),
             _ => None,
         };
         if let Some(stuck) = stuck {
+            set(self.tree.stalled);
             std::thread::sleep(stuck);
         }
     }
@@ -454,6 +505,24 @@ thread_local! {
 const ARM: u32 = 0x8000 + 0x51;
 
 impl Provider {
+    /// Waits until one of the provider's calls has begun to hold ([`STAND_UP`] at most).
+    pub(crate) fn stalled(&self) {
+        use windows::Win32::Foundation::WAIT_OBJECT_0;
+        // SAFETY: an event this case made and holds.
+        let waited = unsafe {
+            windows::Win32::System::Threading::WaitForSingleObject(
+                HANDLE(self.stalled as *mut _),
+                STAND_UP.as_millis() as u32,
+            )
+        };
+        assert_eq!(waited, WAIT_OBJECT_0, "the provider never began to hold a call");
+    }
+
+    /// Lets a [`Mode::SlowOnce`] hold go, and any that comes after it.
+    pub(crate) fn release(&self) {
+        set(self.release);
+    }
+
     /// From now on the layout or mode that waits for it hangs or slows: a case reads the window
     /// once, answered at once (which pays the connection to a new process), before arming it.
     pub(crate) fn arm(&self) {
@@ -537,6 +606,7 @@ fn host() {
         std::thread::sleep(Duration::from_secs(60));
         std::process::exit(0);
     });
+    let named = class.to_string();
     let class: Vec<u16> = class.encode_utf16().chain([0]).collect();
     // SAFETY: the class name outlives the window; the window is used on this thread only; the
     // apartment is the process's for as long as it runs.
@@ -566,7 +636,7 @@ fn host() {
             None,
         )
         .expect("the provider's window");
-        let tree = Arc::new(Tree::of(window.0 as isize, layout, mode));
+        let tree = Arc::new(Tree::of(window.0 as isize, layout, mode, &named));
         let root: IRawElementProviderSimple = Element {
             tree: Arc::clone(&tree),
             at: 0,
