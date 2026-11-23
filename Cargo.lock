@@ -2225,6 +2225,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "flashrail-index"
+version = "0.4.8"
+dependencies = [
+ "flashrail-match",
+]
+
+[[package]]
 name = "flashrail-match"
 version = "0.4.8"
 dependencies = [

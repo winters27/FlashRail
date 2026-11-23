@@ -1,0 +1,263 @@
+//! The seam between the engine and the operating system (design 13.3): volumes, listings,
+//! change sources, memory, power, mapping faults and storage. The engine is written over these
+//! traits only, so the fake platform in [`fake`] drives the follower, the crawls, the rebuild
+//! and the switch, and the Windows cards (F1.4, F1.5) supply only sources and listers. Win32
+//! lives only under `platform/windows/` (`verify-source`).
+
+pub mod fake;
+
+/// A unit: a volume, or a share or folder root, indexed as one.
+pub type UnitId = u32;
+
+/// A folder's identity: an NTFS file reference with its sequence number, ReFS's 128 bits, or a
+/// key the index assigned on a path-addressed unit (design 3.2).
+pub type FolderKey = u128;
+
+/// How a unit's folders are addressed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Addressing {
+    /// By key: NTFS, and ReFS after F1.5b.
+    Key,
+    /// By path: FAT, exFAT, shares.
+    Path,
+}
+
+/// Where a unit's changes come from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SourceKind {
+    Journal,
+    Watch,
+}
+
+/// One unit as derivation found it (`Volumes::derive`), never waiting on a probe.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnitInfo {
+    pub id: UnitId,
+    pub mounts: Vec<String>,
+    pub display: String,
+    pub fs: String,
+    pub fixed: bool,
+    pub addressing: Addressing,
+    pub source: SourceKind,
+    pub present: bool,
+    /// The root folder's key.
+    pub root: FolderKey,
+}
+
+pub trait Volumes {
+    /// Every unit, present or absent.
+    fn derive(&mut self) -> Vec<UnitInfo>;
+    /// Whether the unit's root handle, opened at derivation, still names the same root
+    /// (design 5.1: checked before a batch with a failed listing appends anything).
+    fn root_alive(&mut self, unit: UnitId) -> bool;
+}
+
+/// What a listing is asked for.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Target {
+    Key(FolderKey),
+    /// Unit-relative names, outermost first.
+    Path(Vec<Vec<u16>>),
+}
+
+/// What a child of a listed folder is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ChildKind {
+    File,
+    Folder,
+    /// A name surrogate: never entered.
+    Link,
+    /// A recall-on-access placeholder: never listed or opened.
+    Partial,
+}
+
+/// One child as a listing reports it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Child {
+    /// The exact name, UTF-16 units (an unpaired surrogate kept).
+    pub name: Vec<u16>,
+    pub kind: ChildKind,
+    pub kib: u32,
+    pub time: u32,
+    pub hidden: bool,
+    /// A folder's key.
+    pub key: Option<FolderKey>,
+}
+
+/// How a listing ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Outcome {
+    Listed,
+    /// 5 or 1920: a row with no children.
+    Refused,
+    /// A recall-on-access placeholder: never listed, so no children (design 3.2).
+    Partial,
+    /// 32: keep the last content, retry.
+    Busy,
+    /// Any other failure: keep the last content, retry.
+    Failed(u32),
+    /// 2, 3, 87, 303, or a vanishing unit's 21 or 1167: re-list the parent (design 5.1).
+    Gone(u32),
+}
+
+/// A listing (design 13.3): the folder's current path, its parent and name as the folder
+/// itself reports them, how it ended, and its children in any order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Listing {
+    /// The listed folder's own key, when the listing reached it.
+    pub key: Option<FolderKey>,
+    pub path: Vec<Vec<u16>>,
+    pub parent: Option<(FolderKey, Vec<u16>)>,
+    pub outcome: Outcome,
+    pub case_sensitive: bool,
+    pub children: Vec<Child>,
+}
+
+pub trait Lister {
+    /// Lists a folder. The caller takes its stamp before the call.
+    fn list(&mut self, unit: UnitId, target: &Target) -> Listing;
+    /// The bytes of a rule file (design 3.2) in a listed folder.
+    fn read(&mut self, unit: UnitId, folder: &Target, name: &[u16]) -> Option<Vec<u8>>;
+}
+
+/// Why history was lost (design revision 6 3.9.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Gap {
+    /// 1181, or the cursor below `FirstUsn`.
+    Lost,
+    /// The journal id differs from the cursor's.
+    Recreated,
+    /// The cursor is past `NextUsn`, or a covered fingerprint differs.
+    Reused,
+    /// A watch overflowed (0 bytes, 1022).
+    Overflow,
+}
+
+/// A journal position: the journal's id and the USN the index has applied up to. A
+/// journal-less source has none worth keeping and answers zeros.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Cursor {
+    pub journal: u64,
+    pub usn: u64,
+}
+
+/// What a change source answers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Change {
+    /// Folders to re-list; `true` asks for a deep re-list.
+    Folders(Vec<(Target, bool)>),
+    /// Nothing more: caught up to this cursor.
+    Caught(Cursor),
+    Gap(Gap),
+    /// No change source for now (1178, 1179, 1, 5, 50, or the unit gone).
+    Unavailable(u32),
+}
+
+/// Whether the launcher is shown, which sets how a source waits (design 5.1, 5.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Arm {
+    Hidden,
+    Shown,
+}
+
+pub trait ChangeSource {
+    /// Starts reading at a saved cursor, or at the source's end when there is none (before a
+    /// crawl, so the crawl sees everything the records after it describe).
+    fn resume(&mut self, unit: UnitId, cursor: Option<Cursor>);
+    /// Up to `budget` records' worth of folders, or why there are none.
+    fn step(&mut self, unit: UnitId, budget: usize) -> Change;
+    /// Arms the source: a journal-less root's watch call is pending when this returns.
+    fn arm(&mut self, unit: UnitId, mode: Arm);
+}
+
+/// An OS memory pressure level, where the OS keeps one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum OsLevel {
+    /// Linux PSI, `some` and `full` `avg10`.
+    Psi { some: f32, full: f32 },
+    /// macOS: the dispatch source's level, and `kern.memorystatus_level`.
+    Darwin {
+        warn: bool,
+        critical: bool,
+        status: u32,
+    },
+}
+
+/// The commit limit and what is left of it, where the commit rules apply.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Commit {
+    pub limit: u64,
+    pub available: u64,
+}
+
+/// One memory reading (design 13.3): physical memory, the commit headroom or none, an OS
+/// level or none.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Reading {
+    pub total: u64,
+    pub available: u64,
+    pub commit: Option<Commit>,
+    pub level: Option<OsLevel>,
+}
+
+pub trait MemoryProbe {
+    fn read(&self) -> Reading;
+}
+
+pub trait PowerSource {
+    /// Whether battery saver is on.
+    fn saver(&self) -> bool;
+    /// Whether it changed since the last call (on Windows, a packet on the port).
+    fn changed(&mut self) -> bool;
+}
+
+/// One mapped range registered for in-page errors (design 9).
+pub type RangeId = u32;
+
+pub trait MappingFaults {
+    fn register(&mut self, start: usize, len: usize) -> Option<RangeId>;
+    fn clear(&mut self, range: RangeId);
+    /// The range and status of the last fault, from the breadcrumb.
+    fn breadcrumb(&self) -> Option<(RangeId, u32)>;
+}
+
+/// A storage failure, as the codes the design names (design 6, 12.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StoreError {
+    /// 5: refused (a `MoveFileExW` replace over a held file).
+    Refused,
+    /// 32: a holder without delete sharing.
+    Sharing,
+    /// 33: the lock is held.
+    Locked,
+    /// 112: the disk is full.
+    Full,
+    /// 2: no such file.
+    Missing,
+    /// The process stopped here (the fake's crash point).
+    Stopped,
+}
+
+/// Storage of the data folder (design 6.1, 6.3): write, flush, replace by handle, delete, map,
+/// lock, free space. `fake::store` tears, holds, fills and stops.
+pub trait Storage {
+    /// Creates (or truncates) a file; a delete-on-close file goes when its handle closes or
+    /// the process stops.
+    fn create(&mut self, file: &str, delete_on_close: bool) -> Result<(), StoreError>;
+    fn write(&mut self, file: &str, offset: u64, bytes: &[u8]) -> Result<(), StoreError>;
+    fn flush(&mut self, file: &str) -> Result<(), StoreError>;
+    /// Replaces `to` with `from` by a handle rename with POSIX semantics: passes a holder of
+    /// `to` that shares delete, refused (32) by one that does not.
+    fn replace(&mut self, from: &str, to: &str) -> Result<(), StoreError>;
+    /// `MoveFileExW(REPLACE_EXISTING)`: refused (5) while anything holds `to`.
+    fn replace_by_move(&mut self, from: &str, to: &str) -> Result<(), StoreError>;
+    fn delete(&mut self, file: &str) -> Result<(), StoreError>;
+    /// The file's bytes as a reader maps them.
+    fn read(&self, file: &str) -> Result<Vec<u8>, StoreError>;
+    fn exists(&self, file: &str) -> bool;
+    /// Every file, sorted.
+    fn files(&self) -> Vec<String>;
+    /// Takes the data folder's lock for `owner`, a process (design 6.3).
+    fn lock(&mut self, owner: u32) -> Result<(), StoreError>;
+    fn free_space(&self) -> u64;
+}

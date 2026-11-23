@@ -1,0 +1,21 @@
+[package]
+name = "flashrail-index"
+version.workspace = true
+edition = "2021"
+license = "AGPL-3.0-only"
+description = "Flashrail's own file index: the engine and its platform seam"
+publish = false
+
+# No tokio and no GPUI, ever; Win32 only under `src/platform/windows/` (verify-source holds
+# both). Card F1.1 holds the platform traits, their fakes and the one memory state; the engine
+# itself arrives from card F1.2 on.
+
+[lib]
+doctest = false
+
+[dependencies]
+flashrail-match = { path = "../flashrail-match" }
+
+[dev-dependencies]
+# The reference model, its windows and the generator, for the harness only.
+flashrail-match = { path = "../flashrail-match", features = ["reference"] }

@@ -1,0 +1,155 @@
+//! A fake of every platform trait (design 11.2), driven by the reference harness.
+//!
+//! - [`volume`]: the disk, its units and their NTFS habits; `Volumes`.
+//! - [`lister`]: listings in a shuffled order, with operations landing between two entries.
+//! - [`journal`] and [`watch`]: the two change sources.
+//! - [`points`]: the queue of operations waiting for a named point.
+//! - [`store`]: storage that tears, holds, fills and stops.
+//! - [`clock`], [`memory`], [`power`].
+//!
+//! [`Fake`] holds them together and implements `Lister`, `ChangeSource` and `Volumes`, so an
+//! index under test takes it where the Windows platform would go.
+
+pub mod clock;
+pub mod journal;
+pub mod lister;
+pub mod memory;
+pub mod points;
+pub mod power;
+pub mod store;
+pub mod volume;
+pub mod watch;
+
+use std::collections::HashMap;
+
+use crate::platform::{Arm, Change, ChangeSource, Cursor, SourceKind, UnitId, UnitInfo, Volumes};
+use points::{Point, Points};
+use volume::Disk;
+
+/// The fake platform.
+pub struct Fake {
+    pub disk: Disk,
+    pub points: Points,
+    pub store: store::FakeStore,
+    pub clock: clock::FakeClock,
+    pub probe: memory::FakeProbe,
+    pub power: power::FakePower,
+    cursors: HashMap<UnitId, Cursor>,
+    /// Listings and record reads since the index began its batch.
+    pub listings: u32,
+    pub records: u32,
+    /// Called before every read of the disk, so the harness can record the version read.
+    pub observer: Option<Box<dyn FnMut(&Disk)>>,
+}
+
+impl Fake {
+    pub fn new(seed: u64) -> Self {
+        Self {
+            disk: Disk::new(seed),
+            points: Points::default(),
+            store: store::FakeStore::new(seed),
+            clock: clock::FakeClock::default(),
+            probe: memory::FakeProbe::new(vec![memory::windows_reading(50, 50)]),
+            power: power::FakePower::default(),
+            cursors: HashMap::new(),
+            listings: 0,
+            records: 0,
+            observer: None,
+        }
+    }
+
+    /// The index began a batch: listings and record reads count from 0 again.
+    pub fn begin_batch(&mut self) {
+        self.listings = 0;
+        self.records = 0;
+    }
+
+    /// The index reached `point`: every operation waiting there applies now.
+    pub fn reach(&mut self, point: Point) {
+        for pending in self.points.take(point) {
+            pending(&mut self.disk);
+        }
+    }
+
+    pub(crate) fn observe(&mut self) {
+        if let Some(observer) = self.observer.as_mut() {
+            observer(&self.disk);
+        }
+    }
+}
+
+impl Volumes for Fake {
+    fn derive(&mut self) -> Vec<UnitInfo> {
+        self.observe();
+        self.disk.derive()
+    }
+
+    fn root_alive(&mut self, unit: UnitId) -> bool {
+        self.disk.root_alive(unit)
+    }
+}
+
+impl ChangeSource for Fake {
+    fn resume(&mut self, unit: UnitId, cursor: Option<Cursor>) {
+        let Some(fake) = self.disk.unit(unit) else {
+            return;
+        };
+        let start = cursor.unwrap_or(Cursor {
+            journal: fake.journal.id,
+            usn: fake.journal.next,
+        });
+        self.cursors.insert(unit, start);
+    }
+
+    fn step(&mut self, unit: UnitId, budget: usize) -> Change {
+        self.observe();
+        let Some(fake) = self.disk.unit_mut(unit) else {
+            return Change::Unavailable(2);
+        };
+        if !fake.present {
+            return Change::Unavailable(21);
+        }
+        let change = match fake.source {
+            SourceKind::Journal => {
+                let journal_id = fake.journal.id;
+                let journal_next = fake.journal.next;
+                let cursor = self.cursors.entry(unit).or_insert(Cursor {
+                    journal: journal_id,
+                    usn: journal_next,
+                });
+                let before = cursor.usn;
+                let change = fake.journal.step(cursor, budget);
+                let read = if matches!(change, Change::Folders(_)) {
+                    (cursor.usn - before) as u32
+                } else {
+                    0
+                };
+                (change, read)
+            }
+            SourceKind::Watch => {
+                let before = fake.watch.records.len();
+                let change = fake.watch.step(budget);
+                let read = match &change {
+                    Change::Folders(_) => (before - fake.watch.records.len()) as u32,
+                    _ => 0,
+                };
+                (change, read)
+            }
+        };
+        let (change, read) = change;
+        for _ in 0..read {
+            let at = self.records;
+            self.records += 1;
+            self.reach(Point::AfterRecordRead(at));
+        }
+        change
+    }
+
+    fn arm(&mut self, unit: UnitId, _mode: Arm) {
+        if let Some(fake) = self.disk.unit_mut(unit) {
+            if fake.present && fake.source == SourceKind::Watch {
+                fake.watch.arm();
+            }
+        }
+    }
+}

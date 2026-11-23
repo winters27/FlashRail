@@ -1,0 +1,186 @@
+//! The fake lister (design 11.2): every listing in a shuffled order, and an operation
+//! queued inside listing k between entry j and j + 1 applied right there, so the entries
+//! already returned show the old state and the later ones the new. The order is a hidden
+//! total order drawn per listing, as an enumeration's index order is: an entry renamed from
+//! behind the cursor to ahead of it appears twice, one renamed the other way not at all.
+
+use super::points::Point;
+use super::volume::FakeNode;
+use super::Fake;
+use crate::platform::{Child, ChildKind, FolderKey, Lister, Listing, Outcome, Target, UnitId};
+
+/// Where a listing's hidden order puts a name.
+fn place(salt: u64, name: &[u16]) -> (u64, Vec<u16>) {
+    let mut hash = salt ^ 0xCBF2_9CE4_8422_2325;
+    for &unit in name {
+        let up = match unit {
+            0x61..=0x7A => unit - 0x20,
+            0..=0x7F => unit,
+            _ => flashrail_match::scope::upcase(unit),
+        };
+        hash ^= u64::from(up);
+        hash = hash.wrapping_mul(0x0100_0000_01B3);
+    }
+    (hash, name.to_vec())
+}
+
+fn child_of(node: &FakeNode) -> Child {
+    let kind = match (node.folder, node.reparse, node.recall) {
+        (false, _, _) => ChildKind::File,
+        (true, true, _) => ChildKind::Link,
+        (true, false, true) => ChildKind::Partial,
+        (true, false, false) => ChildKind::Folder,
+    };
+    Child {
+        name: node.name.clone(),
+        kind,
+        kib: node.kib,
+        time: node.time,
+        hidden: node.hidden,
+        key: node.folder.then_some(node.key),
+    }
+}
+
+impl Fake {
+    /// The folder a target names now: its path and key.
+    fn resolve(&self, unit: UnitId, target: &Target) -> Option<(Vec<Vec<u16>>, FolderKey)> {
+        let fake = self.disk.unit(unit)?;
+        match target {
+            Target::Key(key) => {
+                let mut path = Vec::new();
+                let node = fake.root.find(*key, &mut path)?;
+                Some((path, node.key))
+            }
+            Target::Path(names) => {
+                let mut at = &fake.root;
+                let mut path = Vec::new();
+                for name in names {
+                    let index = at.child(name).or_else(|| {
+                        // An 8.3 alias: the child whose alias it is.
+                        at.children
+                            .iter()
+                            .position(|child| super::watch::short_alias(&child.name) == *name)
+                    })?;
+                    at = &at.children[index];
+                    path.push(at.name.clone());
+                }
+                at.folder.then_some((path, at.key))
+            }
+        }
+    }
+
+    fn listing_of(
+        &self,
+        unit: UnitId,
+        path: &[Vec<u16>],
+        outcome: Outcome,
+        children: Vec<Child>,
+    ) -> Listing {
+        let node = self.disk.node(unit, path);
+        let parent = path.split_last().and_then(|(name, above)| {
+            self.disk
+                .node(unit, above)
+                .map(|folder| (folder.key, name.clone()))
+        });
+        Listing {
+            key: node.map(|node| node.key),
+            path: path.to_vec(),
+            parent,
+            outcome,
+            case_sensitive: node.is_some_and(|node| node.case_sensitive),
+            children,
+        }
+    }
+}
+
+impl Lister for Fake {
+    fn list(&mut self, unit: UnitId, target: &Target) -> Listing {
+        self.observe();
+        let listing = self.listings;
+        self.listings += 1;
+        let gone = |code: u32| Listing {
+            key: None,
+            path: Vec::new(),
+            parent: None,
+            outcome: Outcome::Gone(code),
+            case_sensitive: false,
+            children: Vec::new(),
+        };
+        if !self.disk.unit(unit).is_some_and(|fake| fake.present) {
+            let code = self.disk.gone_code();
+            return gone(code);
+        }
+        let Some((path, key)) = self.resolve(unit, target) else {
+            return gone(2);
+        };
+        if let Some(failing) = self.disk.busy(unit, key) {
+            let outcome = if failing {
+                Outcome::Failed(1392)
+            } else {
+                Outcome::Busy
+            };
+            return self.listing_of(unit, &path, outcome, Vec::new());
+        }
+        let node = self.disk.node(unit, &path).expect("resolved");
+        if node.refused {
+            return self.listing_of(unit, &path, Outcome::Refused, Vec::new());
+        }
+        if node.reparse {
+            return self.listing_of(unit, &path, Outcome::Listed, Vec::new());
+        }
+        if node.recall {
+            return self.listing_of(unit, &path, Outcome::Partial, Vec::new());
+        }
+        let salt = self.disk.random();
+        let mut cursor: Option<(u64, Vec<u16>)> = None;
+        let mut out = Vec::new();
+        let mut entry = 0u32;
+        // The folder's entries after the cursor in the hidden order, read again only when an
+        // operation changed the disk inside the listing.
+        let mut ahead: std::collections::VecDeque<((u64, Vec<u16>), Child)> =
+            std::collections::VecDeque::new();
+        let mut read_at = None;
+        loop {
+            if read_at != Some(self.disk.changes) {
+                read_at = Some(self.disk.changes);
+                let Some((now_path, _)) = self.resolve(unit, &Target::Key(key)) else {
+                    break;
+                };
+                let Some(node) = self.disk.node(unit, &now_path) else {
+                    break;
+                };
+                let mut next: Vec<((u64, Vec<u16>), Child)> = node
+                    .children
+                    .iter()
+                    .map(|child| (place(salt, &child.name), child_of(child)))
+                    .filter(|(at, _)| cursor.as_ref().is_none_or(|cursor| at > cursor))
+                    .collect();
+                next.sort_by(|a, b| a.0.cmp(&b.0));
+                ahead = next.into();
+            }
+            let Some((at, child)) = ahead.pop_front() else {
+                break;
+            };
+            out.push(child);
+            cursor = Some(at);
+            self.reach(Point::InsideListing { listing, entry });
+            entry += 1;
+        }
+        let path = self
+            .resolve(unit, &Target::Key(key))
+            .map(|(path, _)| path)
+            .unwrap_or(path);
+        self.listing_of(unit, &path, Outcome::Listed, out)
+    }
+
+    fn read(&mut self, unit: UnitId, folder: &Target, name: &[u16]) -> Option<Vec<u8>> {
+        self.observe();
+        if !self.disk.unit(unit)?.present {
+            return None;
+        }
+        let (path, _) = self.resolve(unit, folder)?;
+        let node = self.disk.node(unit, &path)?;
+        let child = &node.children[node.child(name)?];
+        (!child.folder).then(|| child.content.clone())
+    }
+}

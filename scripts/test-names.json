@@ -6539,6 +6539,21 @@
         "tiled_halves_leave_no_gap_between_them_on_screen"
       ]
     },
+    "flashrail-index/lib/flashrail_index": {
+      "ignored": [],
+      "run": []
+    },
+    "flashrail-index/test/model": {
+      "ignored": [],
+      "run": [
+        "fake_journal_gaps",
+        "fake_lister_mid_listing",
+        "fake_store_tears_holds_and_fills",
+        "generator_covers_every_op",
+        "linux_mode_0_reads_calm",
+        "memory_state_is_one_reading"
+      ]
+    },
     "flashrail-match/lib/flashrail_match": {
       "ignored": [],
       "run": [

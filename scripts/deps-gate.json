@@ -1,15 +1,17 @@
 {
-  "roots": ["flashrail-core", "flashrail-match", "flashrail-native", "flashrail-supervisor"],
+  "roots": ["flashrail-core", "flashrail-index", "flashrail-match", "flashrail-native", "flashrail-supervisor"],
   "minimums": {
     "flashrail-core": 279,
-    "flashrail-match": 1,
+    "flashrail-index": 18,
+    "flashrail-match": 17,
     "flashrail-native": 502,
     "flashrail-supervisor": 33
   },
   "pending": {},
   "alsoForbidden": {
     "flashrail-core": ["gpui", "gpui-*"],
-    "flashrail-match": ["gpui", "gpui-*", "tokio", "tokio-*"]
+    "flashrail-index": ["gpui", "gpui-*", "tokio", "tokio-*"],
+    "flashrail-match": ["gpui", "gpui-*", "tokio", "tokio-*", "flashrail-index"]
   },
   "allow": []
 }
