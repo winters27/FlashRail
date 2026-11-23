@@ -24,6 +24,7 @@ cannot be merged, or one added, without a row saying why.
 | `mcp_bridge` | starts the real `flashrail-mcp-bridge.exe --mcp` and talks to that process |
 | `mcp_client` | starts a real MCP server under Node and talks to it as Flashrail does |
 | `memory` | installs a counting `#[global_allocator]`, which is per binary, to count what the brain holds |
+| `mta` | needs a process in which exactly one thread has joined the multithreaded apartment, and `com::winrt` keeps that apartment for the rest of the process |
 | `platform` | makes the process's one `RealPlatform`, whose hotkey handler is the process's, and registers a real hotkey |
 | `probes` | the hand-run `#[ignore]` diagnostics, one binary rather than one per probe |
 | `reads_the_real_files` | an `#[ignore]` tool pointed at a real profile |
@@ -57,6 +58,7 @@ Lines are `crates/flashrail-core/src` as the brain arrived.
 | `WATCHING` | `commands/store.rs:74` | the store's idle watchdog |
 | `LIVE`, `BLOCKS`, `MADE`, `PEAK` | `resources.rs` | every allocation, in a binary whose allocator is `resources::Counting` (the app, `tests/memory.rs`); `PEAK` also `resources::reset_peak` |
 | `SPAWN_LOCK`, `COUNT` | `helper.rs` | every process start; held only while one is created, so it carries nothing from one test to the next |
+| `KEPT` | `com.rs` | the first `com::winrt` off the UI thread, which keeps the multithreaded apartment for the process (`tests/mta.rs`) |
 
 Per-thread state is not listed: `desktops.rs:341`, `everything_ipc.rs:90`,
 `com.rs`'s initialisation count and the snippet hook's `HOOKED` are
