@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mount, tick, unmount } from "svelte";
+import { tick } from "svelte";
+import { mount, unmount } from "$lib/testing/mounted";
 import type { Browse, Preparation, StoreRow } from "$lib/store";
 
 /**

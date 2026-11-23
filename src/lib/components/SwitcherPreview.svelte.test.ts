@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { flushSync, mount, unmount } from "svelte";
+import { flushSync } from "svelte";
+import { mount, unmount } from "$lib/testing/mounted";
 
 let answer: string | null = null;
 

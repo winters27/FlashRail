@@ -1,5 +1,6 @@
 import { describe, expect, it, afterEach } from "vitest";
-import { mount, tick, unmount } from "svelte";
+import { tick } from "svelte";
+import { mount, unmount } from "$lib/testing/mounted";
 import RootList from "./RootList.svelte";
 import type { RankedCommand } from "$lib/exthost/commands";
 

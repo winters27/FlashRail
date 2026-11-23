@@ -1,5 +1,5 @@
 import { describe, expect, it, afterEach } from "vitest";
-import { mount, unmount } from "svelte";
+import { mount, unmount } from "$lib/testing/mounted";
 import Footer from "./Footer.svelte";
 import { chinLine } from "$lib/update";
 

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { flushSync, mount, unmount, type ComponentProps } from "svelte";
+import { flushSync, type ComponentProps } from "svelte";
+import { mount, unmount } from "$lib/testing/mounted";
 
 /*
  * Rust answers what already runs on a key. Here that answer is a script, so

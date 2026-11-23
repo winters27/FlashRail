@@ -1,5 +1,6 @@
 import { describe, expect, it, afterEach } from "vitest";
-import { flushSync, mount, unmount } from "svelte";
+import { flushSync } from "svelte";
+import { mount, unmount } from "$lib/testing/mounted";
 
 import FormView from "./FormView.svelte";
 import { ROOT_ID, ViewTree, type Op } from "$lib/exthost/tree";

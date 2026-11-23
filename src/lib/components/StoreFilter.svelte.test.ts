@@ -7,7 +7,8 @@
  * a menu item that does nothing, and that is invisible from either side.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mount, tick, unmount } from "svelte";
+import { tick } from "svelte";
+import { mount, unmount } from "$lib/testing/mounted";
 import type { StoreFilterState } from "$lib/store";
 // Loaded with the file, before any case: compiling the component and its icons is the slow
 // part, and inside a case it counted against that case's five seconds.

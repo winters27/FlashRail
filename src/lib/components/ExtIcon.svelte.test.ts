@@ -1,5 +1,6 @@
 import { describe, expect, it, afterEach } from "vitest";
-import { flushSync, mount, unmount } from "svelte";
+import { flushSync } from "svelte";
+import { mount, unmount } from "$lib/testing/mounted";
 
 import ExtIcon from "./ExtIcon.svelte";
 import type { ExtIcon as Icon } from "$lib/exthost/present";

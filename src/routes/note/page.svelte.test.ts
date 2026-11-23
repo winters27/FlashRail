@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mount, unmount } from "svelte";
+import { mount, unmount } from "$lib/testing/mounted";
 
 /**
  * The notes window, rendered.
