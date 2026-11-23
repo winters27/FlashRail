@@ -49,22 +49,23 @@ fn server_at(dir: &std::path::Path) -> PathBuf {
         &path,
         r#"
 import { createInterface } from "node:readline";
-import { appendFileSync } from "node:fs";
+import { appendFileSync, writeFileSync } from "node:fs";
 
 let ready = false;
 
 /*
  * Two argv slots, both for the test that proves nothing is left running.
  *
- * A byte a tick into a file is what makes "is it still alive" answerable from
- * the outside, and the delay before an answer is what keeps it alive long
- * enough for that to mean something: a server that lives for eighty
+ * A byte a tick into a file is what shows it was alive, its process id beside the file
+ * is what a test waits on to see it end, and the delay before an answer is what keeps it
+ * alive long enough for that to mean something: a server that lives for eighty
  * milliseconds cannot tell a kill apart from an exit.
  */
 const heartbeat = process.argv[2];
 const delay = Number(process.argv[3] ?? 0);
 
 if (heartbeat) {
+  writeFileSync(heartbeat + ".pid", String(process.pid));
   appendFileSync(heartbeat, "x");
   setInterval(() => appendFileSync(heartbeat, "x"), 50);
 }
@@ -300,15 +301,15 @@ because the process only exists for the length of one call. A client that
 leaked one per invocation would look identical from the outside until somebody
 had pressed the row forty times.
 
-Measured by what the child is still doing rather than by counting processes,
-the way `bounded.rs` learned to: the fixture writes a byte every fifty
-milliseconds for as long as it lives, and a file that stops growing is a
-process that stopped. Counting `node.exe` on the machine is a test that fails
-whenever another one happens to be running.
+Measured by the child itself rather than by counting processes, the way
+`bounded.rs` learned to: the fixture writes its process id and then a byte every
+fifty milliseconds for as long as it lives, and the case waits for that process
+to end. Counting `node.exe` on the machine is a test that fails whenever
+another one happens to be running.
 
 **The delay is the positive control.** The fixture is told to take a second
-before it answers, so the heartbeat has written twenty times or so by the time
-the call returns; without it, a heartbeat that never worked at all and a
+before it answers, so the heartbeat has written beyond its first byte by the
+time the call returns; without it, a heartbeat that never worked at all and a
 process that was killed correctly look exactly the same.
 */
 #[test]
@@ -342,25 +343,43 @@ fn the_server_does_not_outlive_the_call() {
 done"
     );
 
-    // The kill is asynchronous at the kernel level, so this is not the
-    // measurement, it is waiting for the measurement to be fair.
-    std::thread::sleep(std::time::Duration::from_secs(2));
+    // The kill is asynchronous at the kernel level, so this waits for the server's own end:
+    // the process whose id it wrote. A server that outlived the call never ends (it ticks
+    // for ever), and the 20 s only turns that into a failure.
+    let pid: u32 = std::fs::read_to_string(dir.path().join("alive.txt.pid"))
+        .expect("the server wrote its process id")
+        .trim()
+        .parse()
+        .expect("a process id");
+    assert!(ended_within(pid, 20_000), "the server is still running 20 s after the call it was started for");
+
+    // A process that has ended writes nothing more, so this is its whole life: it ticked
+    // while it was held (at least once beyond its start), which a fixture that never ran, or
+    // a kill before it answered, did not.
     let settled = std::fs::metadata(&heartbeat)
         .map(|it| it.len())
         .unwrap_or(0);
 
     assert!(
-        settled > 5,
-        "the heartbeat wrote {settled} bytes while the server was alive for a          second, so this test cannot tell a kill from a fixture that never ran"
+        settled > 1,
+        "the heartbeat wrote {settled} bytes while the server was held for a second, so this test cannot tell a kill from a fixture that never ran"
     );
+}
 
-    std::thread::sleep(std::time::Duration::from_secs(2));
-    let later = std::fs::metadata(&heartbeat)
-        .map(|it| it.len())
-        .unwrap_or(0);
+/// Whether the process `pid` has ended within `ms`: one that is already gone cannot be opened.
+fn ended_within(pid: u32, ms: u32) -> bool {
+    use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+    use windows::Win32::System::Threading::{
+        OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
+    };
 
-    assert_eq!(
-        later, settled,
-        "the server is still running two seconds after the call it was started for"
-    );
+    // SAFETY: opens a handle to wait on, and closes it.
+    unsafe {
+        let Ok(process) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) else {
+            return true;
+        };
+        let ended = WaitForSingleObject(process, ms) == WAIT_OBJECT_0;
+        let _ = CloseHandle(process);
+        ended
+    }
 }

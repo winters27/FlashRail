@@ -67,7 +67,8 @@ fn set_preferences() {
     assert!(!core.dismiss_on_blur.wanted(), "clicking away no longer dismisses");
     assert!(!core.expander.wanted(), "with no hotkeys the hook is not wanted");
     assert_eq!(core.registry.index().aliases.for_command("app:editor"), Some("ed"));
-    assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(5)), Ok(5), "every window is told");
+    // The 20 s only turns a message that never comes into a failure.
+    assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(20)), Ok(5), "every window is told");
 }
 
 /// Two settings saves that change the index's folders race: the first one's folders resolve

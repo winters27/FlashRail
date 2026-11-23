@@ -1322,11 +1322,14 @@ mod tests {
             }
             fn trim(&self, _level: Trim) -> Trimmed {
                 let _ = self.inside.send(());
+                // Held until the case lets it go, after the other thread's answer; the 60 s,
+                // past that answer's 20 s, only turns a registration that waits on this trim
+                // into a failure rather than a hang.
                 let _ = self
                     .go
                     .lock()
                     .unwrap()
-                    .recv_timeout(std::time::Duration::from_secs(10));
+                    .recv_timeout(std::time::Duration::from_secs(60));
                 Trimmed::Freed(1)
             }
         }
@@ -1339,14 +1342,14 @@ mod tests {
         }));
         let trimming = std::thread::spawn(move || registry.trim(Trim::Pressure));
         entered
-            .recv_timeout(std::time::Duration::from_secs(5))
+            .recv_timeout(std::time::Duration::from_secs(20))
             .expect("the trim reached the owner");
         let (done, answered) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             registry.register(Owner::new("another", 5));
             let _ = done.send(registry.owners().len());
         });
-        let owners = answered.recv_timeout(std::time::Duration::from_secs(2));
+        let owners = answered.recv_timeout(std::time::Duration::from_secs(20));
         let _ = release.send(());
         assert_eq!(
             owners,

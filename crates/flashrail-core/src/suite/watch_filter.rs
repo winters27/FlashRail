@@ -54,9 +54,10 @@ fn a_watched_root_and_the_folders_in_it_can_be_renamed() {
     let (_folders, watching) = crate::catalog::RootWatches::start(&mut watcher, &roots, fail);
     assert_eq!(watching, 1);
 
+    // The folders' files were just written, so a scanner may still hold one (error 5).
     let renamed = |from: &Path, to: &Path| -> std::io::Result<()> {
-        std::fs::rename(from, to)?;
-        std::fs::rename(to, from)
+        crate::files_ops::rename_just_written(from, to)?;
+        crate::files_ops::rename_just_written(to, from)
     };
     for (from, to) in [
         (root.join("2026"), root.join("2026 renamed")),
@@ -118,13 +119,23 @@ fn a_folder_removed_and_made_again_in_a_root_is_still_watched() {
     );
 }
 
-/// Whether `file` is among the paths `rx` reports within 5 s.
+/// Whether `file` is among the paths `rx` reports within 20 s, which only turns a report that
+/// never comes into a failure.
 fn reported(rx: &std::sync::mpsc::Receiver<Vec<PathBuf>>, file: &Path) -> bool {
+    reported_within(rx, file, std::time::Duration::from_secs(20))
+}
+
+/// Whether `file` is among the paths `rx` reports within `limit`.
+fn reported_within(
+    rx: &std::sync::mpsc::Receiver<Vec<PathBuf>>,
+    file: &Path,
+    limit: std::time::Duration,
+) -> bool {
     let started = std::time::Instant::now();
     loop {
         match rx.recv_timeout(std::time::Duration::from_millis(200)) {
             Ok(paths) if paths.iter().any(|path| path == file) => return true,
-            _ if started.elapsed() > std::time::Duration::from_secs(5) => return false,
+            _ if started.elapsed() > limit => return false,
             _ => {}
         }
     }
@@ -145,9 +156,11 @@ fn an_overflowed_watch_says_to_rescan_and_keeps_watching() {
     let (release, held) = std::sync::mpsc::channel::<()>();
     let held = std::sync::Mutex::new(held);
     let first = AtomicBool::new(true);
+    let (holding, is_held) = std::sync::mpsc::channel::<()>();
     let (tx, rx) = std::sync::mpsc::channel::<notify::Event>();
     let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
         if first.swap(false, Ordering::SeqCst) {
+            let _ = holding.send(());
             let _ = held
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -161,7 +174,11 @@ fn an_overflowed_watch_says_to_rescan_and_keeps_watching() {
     notify::Watcher::watch(&mut watcher, root.path(), notify::RecursiveMode::NonRecursive)
         .expect("the folder is watched");
     std::fs::write(root.path().join("first.txt"), b"").expect("a file");
-    std::thread::sleep(Duration::from_millis(300));
+    // The burst is written once the watch's thread holds the first event; the 20 s only turns an
+    // event that never comes into a failure.
+    is_held
+        .recv_timeout(Duration::from_secs(20))
+        .expect("the watch's thread took the first event");
     // About 88 bytes a change against the folder's 16 KB: a few hundred fit.
     for n in 0..3000 {
         std::fs::write(
@@ -214,19 +231,29 @@ fn watching_the_roots_again_watches_a_root_made_again() {
     let (mut folders, _) = crate::catalog::RootWatches::start(&mut watcher, &roots, fail);
     std::fs::remove_dir_all(&root).expect("the root removed");
     std::fs::create_dir(&root).expect("and made again");
-    std::thread::sleep(std::time::Duration::from_millis(300));
-    folders.rescan(&mut watcher, fail);
-    assert_eq!(folders.watched(), roots);
-    while rx
-        .recv_timeout(std::time::Duration::from_millis(300))
-        .is_ok()
-    {}
+    // Watching again until a file written in the root is reported, 20 s at most. The dead
+    // watch is dropped by the watcher's own thread whenever it gets to it, and a drop that
+    // lands after the new watch takes that away too; watching again, as the next lost change
+    // does, watches it. What a rescan that never watches the root made again cannot do is
+    // report: that stays red.
     let file = root.join("after.txt");
-    std::fs::write(&file, b"x").expect("a file in the root made again");
-    assert!(
-        reported(&rx, &file),
-        "a file written in the root made again was never reported"
-    );
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    for attempt in 0.. {
+        folders.rescan(&mut watcher, fail);
+        assert_eq!(folders.watched(), roots);
+        while rx
+            .recv_timeout(std::time::Duration::from_millis(300))
+            .is_ok()
+        {}
+        std::fs::write(&file, format!("x{attempt}")).expect("a file in the root made again");
+        if reported_within(&rx, &file, std::time::Duration::from_secs(2)) {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < until,
+            "a file written in the root made again was never reported"
+        );
+    }
 }
 
 /// What a root's watch hears is judged by its path below the deepest root holding it: a

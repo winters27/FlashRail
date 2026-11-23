@@ -627,15 +627,17 @@ mod tests {
     /// and one that does is heard.
     #[test]
     fn an_explorer_that_does_not_answer_is_walked_away_from() {
-        let started = std::time::Instant::now();
         let stop = crate::threads::Stop::default();
-        let stuck = within_patience("flashrail-test-stuck-explorer", &stop, || {
-            std::thread::sleep(PATIENCE * 4);
+        // An Explorer that answers only once the case lets it, after the walk away: one that
+        // was waited for would hold the case until the 30 s, which only turns it into a
+        // failure rather than a hang, and then answer.
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let stuck = within_patience("flashrail-test-stuck-explorer", &stop, move || {
+            let _ = held.recv_timeout(std::time::Duration::from_secs(30));
             "too late"
         });
-        let waited = started.elapsed();
         assert_eq!(stuck, None, "a late answer was waited for");
-        assert!(waited < PATIENCE * 3, "waited {waited:?} for a stuck Explorer");
+        drop(release);
 
         assert_eq!(within_patience("flashrail-test-explorer", &stop, || "here"), Some("here"));
 

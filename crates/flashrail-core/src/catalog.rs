@@ -2159,16 +2159,17 @@ mod tests {
     /// A local disk is asked straight out, with no thread and no waiting.
     #[test]
     fn a_local_path_is_asked_directly() {
-        let began = std::time::Instant::now();
-        assert!(answers_within(
-            false,
-            std::time::Duration::from_secs(30),
-            &Stop::default(),
-            || true
-        ));
+        // Asked on the thread that asked, with no thread started for it: the question answers
+        // whether it ran there.
+        let here = std::thread::current().id();
         assert!(
-            began.elapsed() < std::time::Duration::from_millis(100),
-            "a local path should not go anywhere near the timeout"
+            answers_within(
+                false,
+                std::time::Duration::from_secs(30),
+                &Stop::default(),
+                move || std::thread::current().id() == here
+            ),
+            "a local path was asked about on a thread of its own"
         );
     }
 
@@ -2369,7 +2370,8 @@ mod tests {
         assert_eq!(walked.len(), 52, "two folders and fifty files");
 
         let new = dir.path().join("proj2");
-        std::fs::rename(&old, &new).expect("the folder is renamed");
+        // Its fifty files were just written, so a scanner may still hold one (error 5).
+        crate::files_ops::rename_just_written(&old, &new).expect("the folder is renamed");
         let renamed = walked
             .apply(&[new.clone()], &[old.clone()])
             .expect("a patch, not a walk");
@@ -2545,7 +2547,7 @@ mod tests {
     fn a_rename_in_one_batch_keeps_the_new_name() {
         let (dir, one) = catalog_on_disk(&["before.txt"]);
         let (before, after) = (dir.path().join("before.txt"), dir.path().join("after.txt"));
-        std::fs::rename(&before, &after).expect("renamed");
+        crate::files_ops::rename_just_written(&before, &after).expect("renamed");
         let two = one
             .apply(&[after], &[before])
             .expect("a rename");

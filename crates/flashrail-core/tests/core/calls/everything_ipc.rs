@@ -39,50 +39,74 @@ fn search_newest_answered() {
     assert!(asking(false));
 }
 
-/// Eight keystrokes 50 ms apart against an Everything that answers each question a second
-/// after it is asked: the newest keystroke's answer comes about a second after it was typed,
-/// not after the stale questions' answers, and is its own answer, not a stale question's
-/// answering late.
+/// Eight keystrokes against an Everything that answers none of its questions until the newest
+/// is asked, and then every one, the stale ones first: the newest keystroke's question reaches
+/// Everything while the first is still unanswered, not after the wait on the first runs out,
+/// and the answer it takes is its own, not a stale question's answering late.
+///
+/// The first question is sent and held at Everything before the others are typed, so it is in
+/// flight whatever the machine does. A search that waited behind it is held until the worker's
+/// wait for an answer gives up, at 1.5 s and never before, which is the bound on how long the
+/// newest question takes to arrive. Every time here is read by the stand-in's own thread.
 #[test]
 #[cfg(windows)]
 fn the_newest_keystroke_never_waits_behind_a_stale_question() {
+    // The worker's wait for one answer, `pump_until_reply`: what a newest question stuck
+    // behind a held one waits at least.
+    const STALE_WAIT: std::time::Duration = std::time::Duration::from_millis(1500);
+    // Only turns a hang into a failure.
+    const HANG: std::time::Duration = std::time::Duration::from_secs(30);
+
     let temp = crate::support::data_dir();
     let built = core_in(temp.path());
     let class = format!("FlashrailEverythingStub{}", std::process::id());
-    let stub = stub::start(&class, std::time::Duration::from_millis(1000));
+    let (seen_by, seen) = std::sync::mpsc::channel();
+    let stub = stub::start(&class, "keystroke7", seen_by);
     built.core.everything.answering_as(&class);
     let core = built.core;
     let handle = core.threads.handle();
 
-    let mut last = None;
-    for n in 0..8 {
+    let ask = |n: usize| {
         let token = core.searching.begin();
-        let asked = std::time::Instant::now();
-        let answer = handle.spawn(flashrail_core::commands::search::files_from_everything(
+        handle.spawn(flashrail_core::commands::search::files_from_everything(
             core,
             token,
             format!("keystroke{n}"),
             10,
             (false, false, false),
-        ));
-        last = Some((asked, answer));
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        ))
+    };
+
+    let _first = ask(0);
+    let (question, first_asked) = seen.recv_timeout(HANG).expect("the first question was asked");
+    assert_eq!(question, "keystroke0");
+    let mut last = None;
+    for n in 1..8 {
+        last = Some(ask(n));
     }
-    let (asked, answer) = last.expect("eight keystrokes");
-    let hits = handle.block_on(answer).expect("the search ran");
-    let took = asked.elapsed();
+    let answer = last.expect("seven more keystrokes");
+    let hits = handle.block_on(async { tokio::time::timeout(HANG, answer).await })
+        .expect("the newest keystroke was answered")
+        .expect("the search ran");
     let paths: Vec<String> = hits.into_iter().map(|hit| hit.path).collect();
     assert_eq!(paths, [r"C:\stub\keystroke7.txt"], "another question's answer was taken");
+
+    let newest_asked = std::iter::from_fn(|| seen.try_recv().ok())
+        .find(|(question, _)| question == "keystroke7")
+        .map(|(_, at)| at)
+        .expect("the newest question was asked");
+    let waited = newest_asked.duration_since(first_asked);
     assert!(
-        took < std::time::Duration::from_millis(1400),
-        "the newest keystroke waited {took:?} for an answer given a second after it was asked"
+        waited < STALE_WAIT,
+        "the newest question was asked {waited:?} after the first, which is the wait on the first running out"
     );
     drop(stub);
     let _ = core.shutdown();
 }
 
-/// A window answering Everything's IPC questions a fixed time after each is asked, with one
-/// hit named after the question.
+/// A window standing in for Everything: it holds every question until `newest` is asked, then
+/// answers all it holds in the order they came, each with one hit named after the question.
+/// Each question is told to `seen` with the time it arrived.
 #[cfg(windows)]
 mod stub {
     use std::cell::RefCell;
@@ -104,10 +128,10 @@ mod stub {
         lp_data: *const core::ffi::c_void,
     }
 
-    /// A question waiting for its answer: when it is due, where it goes, the reply's `dwData`
+    /// A question waiting for its answer: whether it is due, where it goes, the reply's `dwData`
     /// and the question.
     struct Asked {
-        due: Instant,
+        due: bool,
         reply_to: isize,
         id: usize,
         query: String,
@@ -115,7 +139,11 @@ mod stub {
 
     thread_local! {
         static WAITING: RefCell<Vec<Asked>> = const { RefCell::new(Vec::new()) };
-        static DELAY: RefCell<Duration> = const { RefCell::new(Duration::ZERO) };
+        /// The question whose arrival releases every answer.
+        static NEWEST: RefCell<&'static str> = const { RefCell::new("") };
+        /// Where each question is told, with when it arrived.
+        static SEEN: RefCell<Option<std::sync::mpsc::Sender<(String, Instant)>>> =
+            const { RefCell::new(None) };
     }
 
     /// The stand-in's thread; dropping it ends the thread and its window.
@@ -136,11 +164,16 @@ mod stub {
         }
     }
 
-    pub fn start(class: &str, delay: Duration) -> Stub {
+    pub fn start(
+        class: &str,
+        newest: &'static str,
+        seen: std::sync::mpsc::Sender<(String, Instant)>,
+    ) -> Stub {
         let class: Vec<u16> = class.encode_utf16().chain(std::iter::once(0)).collect();
         let (ready, up) = std::sync::mpsc::channel();
         let joined = std::thread::spawn(move || {
-            DELAY.with(|it| *it.borrow_mut() = delay);
+            NEWEST.with(|it| *it.borrow_mut() = newest);
+            SEEN.with(|it| *it.borrow_mut() = Some(seen));
             // SAFETY: the class name outlives the window; the procedure has the signature;
             // the window is destroyed on this thread before it ends.
             unsafe {
@@ -199,13 +232,26 @@ mod stub {
                 .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
                 .take_while(|unit| *unit != 0)
                 .collect();
-            let due = Instant::now() + DELAY.with(|it| *it.borrow());
+            let query = String::from_utf16_lossy(&units);
+            let arrived = Instant::now();
+            SEEN.with(|seen| {
+                if let Some(seen) = &*seen.borrow() {
+                    let _ = seen.send((query.clone(), arrived));
+                }
+            });
+            let releasing = query == NEWEST.with(|it| *it.borrow());
             WAITING.with(|waiting| {
-                waiting.borrow_mut().push(Asked {
-                    due,
+                let mut waiting = waiting.borrow_mut();
+                if releasing {
+                    for held in waiting.iter_mut() {
+                        held.due = true;
+                    }
+                }
+                waiting.push(Asked {
+                    due: releasing,
                     reply_to: dword(0) as isize,
                     id: dword(4) as usize,
-                    query: String::from_utf16_lossy(&units),
+                    query,
                 })
             });
             return LRESULT(1);
@@ -213,7 +259,7 @@ mod stub {
         if message == WM_TIMER {
             let due: Vec<Asked> = WAITING.with(|waiting| {
                 let mut waiting = waiting.borrow_mut();
-                let (due, later) = waiting.drain(..).partition(|one| one.due <= Instant::now());
+                let (due, later) = waiting.drain(..).partition(|one| one.due);
                 *waiting = later;
                 due
             });

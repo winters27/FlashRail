@@ -290,11 +290,11 @@ mod tests {
     /// for the rest of the session, which for npm is a dependency tree still
     /// being resolved for a build nobody wants any more.
     ///
-    /// Measured by what the child is still doing rather than by counting
-    /// processes: `ping` writes a line a second, so if it is alive its output
-    /// grows and if it is not it does not. Counting `ping.exe` on the machine
-    /// was the first version and it is a test that fails when another test
-    /// happens to run one at the same moment.
+    /// Measured by what the child still holds rather than by counting
+    /// processes: `ping` keeps its output file open for as long as it lives, so
+    /// the file can be taken for no sharing only once it has ended. Counting
+    /// `ping.exe` on the machine was the first version and it is a test that
+    /// fails when another test happens to run one at the same moment.
     #[test]
     fn giving_up_kills_the_child_rather_than_leaving_it() {
         let scratch = tempfile::tempdir().expect("a temp directory");
@@ -311,19 +311,28 @@ mod tests {
         run(&command, &started, Duration::from_millis(1_500), &mut |_| {})
             .expect_err("a child pinging for a minute must not be waited for");
 
-        // The kill is asynchronous at the kernel level, so this is not the
-        // measurement, it is waiting for the measurement to be fair.
-        std::thread::sleep(Duration::from_secs(3));
-        let settled = std::fs::metadata(&writing).map(|it| it.len()).unwrap_or(0);
-
-        // Two more lines' worth. A ping that is still alive writes in here.
-        std::thread::sleep(Duration::from_secs(3));
-        let later = std::fs::metadata(&writing).map(|it| it.len()).unwrap_or(0);
-
-        assert_eq!(
-            later, settled,
-            "the child is still writing, so it outlived the deadline that gave up on it"
-        );
+        // The kill is asynchronous at the kernel level, so this waits for what it ends: the
+        // file is opened for no sharing, which fails while any process still holds it (the
+        // ping and the cmd that started it both do) and succeeds once none does. A child that
+        // outlived the deadline holds it for its minute, and the 20 s only turns that into a
+        // failure. A file never made is a child that never got as far as writing it.
+        use std::os::windows::fs::OpenOptionsExt;
+        let until = Instant::now() + Duration::from_secs(20);
+        loop {
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .share_mode(0)
+                .open(&writing)
+            {
+                Ok(_) => break,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => break,
+                Err(err) => assert!(
+                    Instant::now() < until,
+                    "the child still holds its output file 20 s after the deadline gave up on it, so it outlived it: {err}"
+                ),
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     /// A program that finishes inside its deadline is not disturbed by it.

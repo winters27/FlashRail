@@ -338,8 +338,12 @@ fn a_closed_window_is_gone_and_stays_refused() {
         id
     };
 
-    // Give the destroy a moment to be processed.
-    std::thread::sleep(Duration::from_millis(150));
+    // Until the destroy has been processed. The 20 s only turns a window that never goes into
+    // a failure.
+    let until = Instant::now() + Duration::from_secs(20);
+    while windowing::find(id).is_some() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(5));
+    }
 
     assert!(windowing::find(id).is_none(), "still reported as open");
     assert!(windowing::focus(id).is_err());

@@ -23,9 +23,11 @@ fn show() {
     let temp = crate::support::data_dir();
     let built = core_in(temp.path());
 
-    let release = flashrail_core::sleep::release_after(built.core, Duration::from_millis(100));
+    // The release's moment comes after the summon, not after a time the summon might miss.
+    let (go, release) = crate::support::release_when_told(built.core);
     flashrail_core::summon::show(built.core);
     flashrail_core::summon::shown(built.core, true);
+    drop(go);
 
     let released = built
         .core

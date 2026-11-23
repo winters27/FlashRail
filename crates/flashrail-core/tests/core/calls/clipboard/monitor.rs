@@ -164,8 +164,10 @@ fn start_leaves_the_tidy_to_its_thread() {
     std::thread::spawn(move || {
         let _ = started.send(core.start());
     });
+    // The store is let go only after this answers, so a start that waits on it never answers;
+    // the 20 s only turns that hang into a failure.
     assert_eq!(
-        done.recv_timeout(Duration::from_secs(5)),
+        done.recv_timeout(Duration::from_secs(20)),
         Ok(true),
         "the start waited for the clipboard history"
     );

@@ -361,9 +361,20 @@ fn twenty_summons_and_hides_come_back_to_where_they_began() {
         settle(core);
     };
     // Each reading waits out the blocking pool's ten-second keep-alive, so the threads (and
-    // their handles) a hide's work used are gone and what is compared is what stays.
+    // their handles) a hide's work used are gone and what is compared is what stays: the
+    // runtime's own workers are the threads that are left. The 60 s only turns a thread that
+    // stays into a failure.
     let reading = || {
-        std::thread::sleep(Duration::from_secs(11));
+        let until = Instant::now() + Duration::from_secs(60);
+        while core.threads.workers() != flashrail_core::threads::RUNTIME_WORKERS {
+            assert!(
+                Instant::now() < until,
+                "{} runtime threads after 60 s, against {} workers: the blocking pool's did not end",
+                core.threads.workers(),
+                flashrail_core::threads::RUNTIME_WORKERS
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
         (live(), resources::process().kernel_handles)
     };
     cycle();

@@ -1356,10 +1356,12 @@ fn app_icon_png_leaves_the_blocking_pool_to_search() {
             runtime.spawn(flashrail_core::commands::system::app_icon_png(core, path))
         })
         .collect();
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    // The 20 s only turns reads that never begin into a failure.
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
     while gate.begun().len() < flashrail_core::reads::PER_VOLUME && std::time::Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(5));
     }
+    // Time for a read that should not begin to begin: it cannot fail a build that is right.
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(gate.begun().len(), flashrail_core::reads::PER_VOLUME, "icon reads of one share");
     // The rows scrolled past: their asks are given up, and nothing more is read for them. The
@@ -1380,7 +1382,7 @@ fn app_icon_png_leaves_the_blocking_pool_to_search() {
     assert_eq!(asks.len(), flashrail_core::reads::PER_VOLUME);
     // A given-up ask's queued read leaves the table when the runtime next runs it, not when the
     // ask is aborted.
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
     while core.icon_reads.in_flight() > flashrail_core::reads::PER_VOLUME {
         assert!(
             std::time::Instant::now() < deadline,
@@ -1393,7 +1395,7 @@ fn app_icon_png_leaves_the_blocking_pool_to_search() {
     // The bound turns a hang into a failure: with the icon reads held, work queued behind them
     // never answers at all.
     let searched = runtime.block_on(async {
-        tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::time::timeout(Duration::from_secs(20), async {
             let lane = core.threads.lanes.files.run(|| "the file search's answer").await;
             let blocking = runtime.spawn_blocking(|| "a blocking job").await;
             (lane.ok(), blocking.ok())
@@ -1415,6 +1417,7 @@ fn app_icon_png_leaves_the_blocking_pool_to_search() {
     for ask in asks {
         assert_eq!(runtime.block_on(ask).expect("joined"), Ok(None), "a share that is not there");
     }
+    // Time for a read that should not begin to begin: it cannot fail a build that is right.
     std::thread::sleep(Duration::from_millis(150));
     assert_eq!(gate.begun().len(), flashrail_core::reads::PER_VOLUME, "a dropped ask was read");
 }

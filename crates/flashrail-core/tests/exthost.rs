@@ -203,7 +203,9 @@ impl Stuck {
         self.most.fetch_max(now, SeqCst);
         let mut open = self.open.lock().unwrap();
         while !*open {
-            let (still, timed) = self.opened.wait_timeout(open, Duration::from_secs(20)).unwrap();
+            // Past the 30 s a case waits on a call queued behind this one, so a case that
+            // never releases ends without letting those calls through.
+            let (still, timed) = self.opened.wait_timeout(open, Duration::from_secs(60)).unwrap();
             open = still;
             if timed.timed_out() {
                 break;
@@ -374,9 +376,11 @@ fn stuck_bridge_calls_leave_the_blocking_pool_to_search() {
     }
     std::thread::sleep(Duration::from_millis(300));
     let asked = std::time::Instant::now();
+    // The stuck calls are let go only after this answers, so a search queued behind them never
+    // answers; the wait only turns that hang into a failure.
     let searched = threads.handle().block_on(async {
         tokio::time::timeout(
-            Duration::from_secs(2),
+            Duration::from_secs(30),
             threads.lanes.files.run(|| "the file search's answer"),
         )
         .await
@@ -399,7 +403,6 @@ fn stuck_bridge_calls_leave_the_blocking_pool_to_search() {
         Ok(Some("the file search's answer")),
         "a search waited behind the stuck calls ({took:?})"
     );
-    assert!(took < Duration::from_millis(500), "the search took {took:?}");
 }
 
 /// Eight confirmations waiting for a person hold one blocking thread, one dialog at a time, and
@@ -443,8 +446,10 @@ fn pending_confirmations_leave_every_other_bridge_call_answering() {
     }
     std::thread::sleep(Duration::from_millis(300));
     let asked = std::time::Instant::now();
+    // The confirmations are let go only after these answer, so a call queued behind them never
+    // answers; the wait only turns that hang into a failure.
     let others = threads.handle().block_on(async {
-        tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::time::timeout(Duration::from_secs(30), async {
             let read = api.dispatch("s2", "other", "Clipboard/readContent", &json!({})).await;
             let selected = api.dispatch("s2", "other", "UI/getSelectedText", &json!({})).await;
             let open = api
@@ -467,7 +472,6 @@ fn pending_confirmations_leave_every_other_bridge_call_answering() {
         Ok((true, true, true)),
         "a clipboard, selection or open call waited behind the confirmations ({took:?})"
     );
-    assert!(took < Duration::from_millis(500), "the other calls took {took:?}");
     assert_eq!(
         waiting.most.load(SeqCst),
         flashrail_core::exthost::api::CONFIRMATIONS_AT_ONCE,

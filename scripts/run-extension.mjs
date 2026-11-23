@@ -1039,13 +1039,26 @@ if (typed !== undefined) {
    */
   const willNarrow = narrowingTo > 0 && field.before > narrowingTo;
 
+  /*
+   * A run that says the extension answers (`--expect-heard`) asserts the list changed, so
+   * that change is what it waits for. Quiet ended this wait at the first render after typing
+   * once the host had been still for half a second, which a busy machine is for an extension
+   * that searches a couple of thousand rows between its renders.
+   */
+  const answering = args.includes("--expect-heard");
+
   await untilDrawn(
     willNarrow
       ? {
           arrived: () => narrowedNow() <= narrowingTo,
           called: `the list down to ${narrowingTo} row(s)`,
         }
-      : { quiet: 500 },
+      : answering
+        ? {
+            arrived: () => narrowedNow() !== field.before,
+            called: "the list changed in answer",
+          }
+        : { quiet: 500 },
   );
 
   const after = tree.top();

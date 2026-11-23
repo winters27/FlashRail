@@ -57,7 +57,8 @@ fn the_brains_asks_that_read_paths_leave_the_runtimes_workers_free() {
             })
         })
         .collect();
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    // The 20 s only turns reads that never begin into a failure.
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
     while gate.begun().len() < 12 && std::time::Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -67,10 +68,12 @@ fn the_brains_asks_that_read_paths_leave_the_runtimes_workers_free() {
     handle.spawn(async move {
         let _ = done.send(7);
     });
+    // The reads are let go only after this answers, so a task that waits on a worker a read
+    // holds never answers; the 20 s only turns that hang into a failure.
     assert_eq!(
-        answered.recv_timeout(Duration::from_secs(2)),
+        answered.recv_timeout(Duration::from_secs(20)),
         Ok(7),
-        "a task waited two seconds for a worker: a read holds one"
+        "a task never got a worker: a read holds one"
     );
     gate.release();
     for ask in asks {

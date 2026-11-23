@@ -74,14 +74,17 @@ fn hide() {
         core.threads.handle().block_on(release).expect("the timer ran")
     };
 
-    let earlier = flashrail_core::sleep::release_after(core, std::time::Duration::from_millis(100));
+    // The earlier release's moment comes after the hide, not after a time the hide might miss.
+    let (go, earlier) = crate::support::release_when_told(core);
     flashrail_core::dictation::panel::hide(core).expect("a hide with nothing up");
+    drop(go);
     assert!(wait(earlier), "nothing was up, so nothing was armed over the earlier release");
 
     built.shell.draws(Window::Dictation);
     flashrail_core::dictation::panel::show(core, PanelStatus::Listening).expect("drawn");
-    let earlier = flashrail_core::sleep::release_after(core, std::time::Duration::from_millis(100));
+    let (go, earlier) = crate::support::release_when_told(core);
     flashrail_core::dictation::panel::hide(core).expect("hidden");
+    drop(go);
     assert!(!wait(earlier), "the panel going away armed a release of its own");
     assert_eq!(*core.dictation_panel.0.lock().unwrap(), None);
     assert_eq!(hidden.load(std::sync::atomic::Ordering::SeqCst), 2, "each hide tells the panel");

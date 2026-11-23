@@ -712,8 +712,10 @@ mod tests {
         let asked = std::time::Instant::now();
         let found = answer_while(&reply, &|| std::time::Instant::now() < overtaken);
         assert!(found.hits.is_empty());
+        // A wait that did not look at its keystroke would run out its whole PATIENCE (nothing
+        // answers, and the sender is kept), and never before it.
         assert!(
-            asked.elapsed() < std::time::Duration::from_millis(400),
+            asked.elapsed() < PATIENCE,
             "an overtaken keystroke waited {:?}",
             asked.elapsed()
         );

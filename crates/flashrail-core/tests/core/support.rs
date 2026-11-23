@@ -270,6 +270,19 @@ pub fn within<T>(core: &'static Core, label: &str, work: impl std::future::Futur
         .unwrap_or_else(|_| panic!("timed out waiting for {label}"))
 }
 
+/// A release of the extension views armed to come when the sender is sent to, or dropped, and
+/// not after a time: a case that arms one and then makes a call that must disarm it is not racing
+/// a timer to that call.
+pub fn release_when_told(
+    core: &'static Core,
+) -> (tokio::sync::oneshot::Sender<()>, tokio::task::JoinHandle<bool>) {
+    let (go, gate) = tokio::sync::oneshot::channel::<()>();
+    let release = flashrail_core::sleep::release_when(core, async move {
+        let _ = gate.await;
+    });
+    (go, release)
+}
+
 /// Ends the core's extension host when dropped, so no Node process outlives the case.
 pub struct EndsHost(pub &'static Core);
 

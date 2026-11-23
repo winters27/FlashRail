@@ -63,28 +63,41 @@ fn press(window: HWND, id: u32) {
         )
         .expect("the press is posted");
     }
-    pump(Duration::from_millis(100));
+    pump_until_hotkey();
 }
 
-fn pump(within: Duration) {
-    let deadline = Instant::now() + within;
+/// Dispatches this thread's messages until the press has been dispatched, so its event is out.
+/// The 20 s only turns a press that never arrives into a failure.
+fn pump_until_hotkey() {
+    let deadline = Instant::now() + Duration::from_secs(20);
     let mut message = MSG::default();
-    while Instant::now() < deadline {
+    let mut dispatched = false;
+    while !dispatched {
+        assert!(Instant::now() < deadline, "the press was never dispatched");
         // SAFETY: this thread's own queue, into a message it owns.
         unsafe {
             while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
+                dispatched |= message.message == WM_HOTKEY;
                 let _ = TranslateMessage(&message);
                 DispatchMessageW(&message);
             }
         }
-        std::thread::sleep(Duration::from_millis(5));
+        if !dispatched {
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 }
 
+/// The events one press made: the first is waited for (the 20 s only turns an event that never
+/// comes into a failure), then what else arrives in a quiet 200 ms, which is time for a second
+/// event that should not come and cannot fail a build that is right.
 fn presses(events: &Receiver<PlatformEvent>) -> Vec<PlatformEvent> {
     let mut seen = Vec::new();
-    while let Ok(event) = events.recv_timeout(Duration::from_millis(200)) {
-        seen.push(event);
+    if let Ok(first) = events.recv_timeout(Duration::from_secs(20)) {
+        seen.push(first);
+        while let Ok(event) = events.recv_timeout(Duration::from_millis(200)) {
+            seen.push(event);
+        }
     }
     seen
 }

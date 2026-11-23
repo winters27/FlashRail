@@ -40,9 +40,9 @@ fn fresh_core() -> (support::DataDir, &'static Core) {
 /// Hook cases that install the dictation hook take turns: it is one per process.
 static ONE_HOOK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// Waits, bounded, for `done`.
+/// Waits for `done`; the 20 s only turns a state that never comes into a failure.
 fn until(done: impl Fn() -> bool) -> bool {
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + Duration::from_secs(20);
     while Instant::now() < deadline {
         if done() {
             return true;
@@ -56,7 +56,8 @@ fn until(done: impl Fn() -> bool) -> bool {
 /// hoping. Starting and stopping a thread are not instant, and a fixed sleep
 /// is either flaky or slow.
 fn settle(expander: &Expander, want: bool) -> bool {
-    let deadline = Instant::now() + Duration::from_secs(2);
+    // The 20 s only turns a state that never comes into a failure.
+    let deadline = Instant::now() + Duration::from_secs(20);
     while Instant::now() < deadline {
         if armed(expander) == want {
             return true;

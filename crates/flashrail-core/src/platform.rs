@@ -255,7 +255,8 @@ impl ReadGate {
     }
 
     /// Called by a read as it begins: counted, and held until [`ReadGate::release`], at most
-    /// twenty seconds so a case that never releases ends. Says whether the read then reads.
+    /// sixty seconds, past every wait a case makes on a read it holds, so a case that never
+    /// releases ends. Says whether the read then reads.
     fn hold(&self, what: &str) -> bool {
         self.begun
             .lock()
@@ -265,7 +266,7 @@ impl ReadGate {
             return true;
         }
         let mut open = self.open.lock().unwrap_or_else(|p| p.into_inner());
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
         while !*open {
             let Some(left) = until.checked_duration_since(std::time::Instant::now()) else {
                 break;

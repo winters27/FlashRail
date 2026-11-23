@@ -2096,20 +2096,21 @@ mod tests {
             windows(&first)
         );
         // Both reads begun, and the quick one's tabs held, before the next keystroke.
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(20);
         while tabs.held() < 1 || stuck_reads.load(Ordering::SeqCst) < 1 {
             assert!(Instant::now() < deadline, "the reads never began");
             std::thread::sleep(Duration::from_millis(5));
         }
-        // A keystroke that finds the read in flight does not wait for it at all: one that
-        // waited would have waited FIRST_WAIT at least, on any machine.
-        let asked = Instant::now();
-        let second = runtime.block_on(tabs.of(&both, &vouch));
-        assert!(
-            asked.elapsed() < FIRST_WAIT,
-            "a later search waited {:?} on the read in flight",
-            asked.elapsed()
-        );
+        // A keystroke that finds the read in flight does not wait for it at all: it runs on a
+        // runtime with no timers, where starting a wait (a `tokio::time::timeout` of
+        // FIRST_WAIT) is a panic, whatever the machine is doing.
+        let no_timers = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("a runtime without timers");
+        let second = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            no_timers.block_on(tabs.of(&both, &vouch))
+        }))
+        .unwrap_or_else(|_| panic!("a later search started a wait on the read in flight"));
         assert_eq!((windows(&second), second.late), (vec![1], true));
         assert_eq!(
             (
@@ -2206,7 +2207,7 @@ mod tests {
         assert!(runtime.block_on(tabs.of(&window, &vouch)).late);
         // The read runs on a thread of its own, which a loaded machine may not have started
         // within the keystroke's wait.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
         while reads.load(Ordering::SeqCst) == 0 {
             assert!(std::time::Instant::now() < deadline, "the read never began");
             std::thread::sleep(std::time::Duration::from_millis(5));
@@ -2857,7 +2858,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(200));
             assert_ne!(title(), "pressed", "a press given up invoked the button");
             crate::controls::press(&button).expect("a press in time");
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
             while title() != "pressed" {
                 assert!(std::time::Instant::now() < deadline, "a press in time did nothing");
                 std::thread::sleep(std::time::Duration::from_millis(20));

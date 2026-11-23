@@ -24,9 +24,10 @@ fn register_call(chord: &str) -> PlatformCall {
     PlatformCall::RegisterHotkey(chord.to_string())
 }
 
-/// Waits, bounded, until the presenter has been asked for something matching `wanted`.
+/// Waits until the presenter has been asked for something matching `wanted`; the 20 s only turns
+/// a request that never comes into a failure.
 fn asked(built: &crate::support::Built, wanted: impl Fn(&Call) -> bool) -> bool {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(20);
     while Instant::now() < deadline {
         if built.shell.calls().iter().any(&wanted) {
             return true;

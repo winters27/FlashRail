@@ -27,8 +27,11 @@ fn sleep_soon() {
     );
 
     built.shell.clear();
-    let older = flashrail_core::sleep::release_after(core, Duration::from_millis(50));
-    let newer = flashrail_core::sleep::release_after(core, Duration::from_millis(80));
+    // Both armed before either's moment comes, however long the arming takes.
+    let (go_older, older) = crate::support::release_when_told(core);
+    let (go_newer, newer) = crate::support::release_when_told(core);
+    drop(go_older);
+    drop(go_newer);
     assert!(!wait(older), "arming again disarms the timer before it");
     assert!(wait(newer));
 

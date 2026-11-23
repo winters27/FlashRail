@@ -148,14 +148,20 @@ fn a_helper_inherits_no_handle_but_its_own() {
     // SAFETY: two out-parameters and attributes that live for the call.
     unsafe { CreatePipe(&mut read, &mut write, Some(&inherit), 0) }.expect("a pipe");
 
-    let mut helper = spawn_helper(None, None, &cmd("ping -n 4 127.0.0.1 >nul"))
+    // Alive for 99 s, until the case ends it (its tree job takes the ping with it): a helper
+    // that inherited the write end holds the pipe open for as long as that, so the pipe is seen
+    // closed only if it was not given.
+    let tree = Job::new().expect("a tree job");
+    let mut helper = spawn_helper(None, Some(&tree), &cmd("ping -n 100 127.0.0.1 >nul"))
         .expect("the helper starts");
     // SAFETY: this process's own write end, closed once.
     unsafe {
         let _ = CloseHandle(write);
     }
 
-    let deadline = Instant::now() + Duration::from_millis(1500);
+    // A closed pipe is seen at the first look; the 20 s only turns a pipe that stays open into
+    // a failure.
+    let deadline = Instant::now() + Duration::from_secs(20);
     let closed = loop {
         let mut available = 0u32;
         // SAFETY: the read end, no buffer, one out-parameter.
@@ -237,9 +243,9 @@ fn a_grandchild_holding_the_pipe_does_not_hold_the_wait() {
     let _alone = SPAWNING.lock().unwrap_or_else(|p| p.into_inner());
     let tree = Job::new().expect("a tree job");
     // `start /b` hands the ping every inheritable handle cmd holds, its stdout
-    // pipe included, so the pipe stays open for the ping's five seconds after
-    // cmd itself has gone.
-    let mut spec = cmd("start /b ping -n 6 127.0.0.1 >nul & echo done");
+    // pipe included, so the pipe stays open for the ping's 99 seconds after
+    // cmd itself has gone (the tree job ends it with the case).
+    let mut spec = cmd("start /b ping -n 100 127.0.0.1 >nul & echo done");
     spec.stdout(Io::Piped);
     let started = Instant::now();
     let output = spawn_helper(None, Some(&tree), &spec)
@@ -247,8 +253,10 @@ fn a_grandchild_holding_the_pipe_does_not_hold_the_wait() {
         .wait_with_output(Duration::from_secs(20))
         .expect("it finishes");
 
+    // A wait that followed the pipe would hold until the ping ended, 99 s from its start and
+    // never before.
     assert!(
-        started.elapsed() < Duration::from_secs(3),
+        started.elapsed() < Duration::from_secs(60),
         "the wait followed the pipe instead of the helper: {:?}",
         started.elapsed()
     );
@@ -258,16 +266,23 @@ fn a_grandchild_holding_the_pipe_does_not_hold_the_wait() {
 #[test]
 fn a_helper_past_its_limit_is_ended() {
     let _alone = SPAWNING.lock().unwrap_or_else(|p| p.into_inner());
+    // In a tree job so that the ping under the helper goes when the case does.
+    let tree = Job::new().expect("a tree job");
     let started = Instant::now();
-    let err = match spawn_helper(None, None, &cmd("ping -n 30 127.0.0.1 >nul"))
+    let err = match spawn_helper(None, Some(&tree), &cmd("ping -n 60 127.0.0.1 >nul"))
         .expect("the helper starts")
         .wait_with_output(Duration::from_millis(300))
     {
-        Ok(output) => panic!("a 30 s helper finished in 300 ms: {output:?}"),
+        Ok(output) => panic!("a 60 s helper finished in 300 ms: {output:?}"),
         Err(err) => err,
     };
     assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
-    assert!(started.elapsed() < Duration::from_secs(5));
+    // A limit that left the helper running and waited on it would answer after its 59 s.
+    assert!(
+        started.elapsed() < Duration::from_secs(20),
+        "the limit waited for the helper: {:?}",
+        started.elapsed()
+    );
 }
 
 /// A batch file that prints its arguments the way a script reads them.

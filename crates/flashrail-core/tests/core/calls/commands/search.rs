@@ -211,7 +211,8 @@ fn a_look_asked_for_before_a_forget_is_not_kept() {
 }
 
 fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    // Only turns an event that never comes into a failure.
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
     while !done() {
         assert!(std::time::Instant::now() < deadline, "never: {what}");
         std::thread::sleep(Duration::from_millis(5));
@@ -225,10 +226,12 @@ fn assert_free(core: &'static flashrail_core::core::Core) {
     core.threads.handle().spawn(async move {
         let _ = done.send(7);
     });
+    // The reads are let go only after this answers, so a task that waits on a worker a read
+    // holds never answers; the 20 s only turns that hang into a failure.
     assert_eq!(
-        answered.recv_timeout(Duration::from_secs(2)),
+        answered.recv_timeout(Duration::from_secs(20)),
         Ok(7),
-        "a task waited two seconds for a worker: a read holds one"
+        "a task never got a worker: a read holds one"
     );
 }
 
@@ -382,8 +385,10 @@ fn folders_that_differ_only_in_case_are_read_apart() {
             search::complete_path_off_the_workers(core, format!(r"{root}\Src\Al")).await,
         );
     });
+    // The stuck read is let go only after this answers, so a completion that waits on it never
+    // answers; the 20 s only turns that hang into a failure.
     let completed = answered
-        .recv_timeout(Duration::from_secs(5))
+        .recv_timeout(Duration::from_secs(20))
         .expect("a folder spelled in another case waited on this one's read");
     assert!(completed.as_deref().is_some_and(|text| text.ends_with(r"Alpha\")), "{completed:?}");
     gate.release();
@@ -425,9 +430,9 @@ fn a_quit_does_not_wait_on_a_stuck_read() {
     let tab = runtime.spawn(search::complete_path_off_the_workers(core, r"\\nas\share\Do".into()));
     let look = runtime.spawn(search::file_preview(core, r"\\nas\share\notes.txt".into(), 0));
     wait_for("both reads begin", || gate.begun().len() == 2);
-    let began = std::time::Instant::now();
+    // A quit that waited on a stuck read would hold until its own deadline (`SHUTDOWN_BOUND`)
+    // and then leave the thread that waits on the read: a worker left behind is how it shows.
     let report = core.shutdown();
-    assert!(began.elapsed() < Duration::from_secs(5), "the quit waited {:?}", began.elapsed());
     assert_eq!(report.workers_left, 0, "a worker was left behind");
     gate.release();
     drop((tab, look));

@@ -126,19 +126,17 @@ describe("the notes window", () => {
     window.dispatchEvent(new Event("beforeunload"));
 
     /*
-     * Sooner than the debounce could possibly have fired, and that bound is
-     * the whole test.
+     * Written by the time the dispatch returns, with no wait at all, and that
+     * is the whole test.
      *
      * Written first with the default one second wait, and the sabotage passed:
      * deleting the `beforeunload` listener entirely still went green, because
      * the page's own 700 ms timer fired inside the second and wrote the note.
      * The test was watching the debounce it was meant to be proving is not
-     * enough. A window that is closing does not get 700 ms.
+     * enough. A window that is closing does not get 700 ms, and nothing here
+     * lets any time pass, so the debounce cannot have been what wrote it.
      */
-    await vi.waitFor(
-      () => expect(written).toEqual([{ id: "note-7", text: "start and the last line" }]),
-      { timeout: 200, interval: 5 },
-    );
+    expect(written).toEqual([{ id: "note-7", text: "start and the last line" }]);
   });
 
   /** Opening a note and closing it again writes nothing. */

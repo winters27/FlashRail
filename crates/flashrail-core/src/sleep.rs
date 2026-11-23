@@ -44,10 +44,19 @@ pub fn sleep_soon(core: &'static Core) {
 /// dismissal costs no thread while it waits, and a quit drops it with the
 /// runtime.
 pub fn release_after(core: &'static Core, delay: Duration) -> tokio::task::JoinHandle<bool> {
+    release_when(core, async move { tokio::time::sleep(delay).await })
+}
+
+/// [`release_after`], whose release comes when `until` ends and not after a time: the seam
+/// that lets a case end the wait after the call it must not race, instead of racing a timer to it.
+pub fn release_when(
+    core: &'static Core,
+    until: impl std::future::Future<Output = ()> + Send + 'static,
+) -> tokio::task::JoinHandle<bool> {
     let armed = core.launcher.arm();
 
     core.threads.handle().spawn(async move {
-        tokio::time::sleep(delay).await;
+        until.await;
 
         // Summoned since, or put away again since, so this timer is not the one.
         if !core.launcher.still_armed(armed) {

@@ -2370,15 +2370,19 @@ an extension: an MCP server is somebody else's program, and the action panel is
 drawn on a keystroke. If drawing it asked a server anything, a server that is
 slow, hung or uninstalled would be a launcher that stops responding.
 
-So `contributed` is a pure function over the declarations, and this measures
-that it is: three servers whose command lines name programs that do not exist
-on this machine, turned into actions, drawn, looked up and listed, well inside
-the time a single process start would take. `verify:source` holds the other
-half by refusing to let the builder name the client at all.
+So `contributed` is a pure function over the declarations, and this holds
+that it is: three servers whose command is a real program that leaves a marker
+file the moment it runs, turned into actions, drawn, looked up and listed. A
+drawing that started one of them and waited for its answer returns only once the
+program has exited, so a marker is there. No clock is read: a start is
+answered by whether it happened, not by how long the drawing took.
+`verify:source` holds the other half by refusing to let the builder name the
+client at all.
 */
 #[test]
 fn drawing_the_panel_never_waits_for_a_server() {
     let registry = builtins();
+    let dir = tempfile::tempdir().expect("a temp folder");
 
     let servers: Vec<flashrail_core::preferences::McpServer> = (0..3)
         .map(|n| {
@@ -2388,12 +2392,18 @@ fn drawing_the_panel_never_waits_for_a_server() {
                 "Summarise",
                 &["file", "folder"],
             );
-            server.command = "flashrail-no-such-program-exists".to_string();
+            // Leaves `started-<n>` where it is run, and exits.
+            server.command = "cmd".to_string();
+            server.args = vec![
+                "/c".to_string(),
+                "echo".to_string(),
+                "started".to_string(),
+                ">".to_string(),
+                dir.path().join(format!("started-{n}")).to_string_lossy().into_owned(),
+            ];
             server
         })
         .collect();
-
-    let started = std::time::Instant::now();
 
     registry.contribute(flashrail_core::actions::mcp::contributed(&servers));
 
@@ -2401,21 +2411,20 @@ fn drawing_the_panel_never_waits_for_a_server() {
     let _ = registry.get("mcp.ghost-0.summarise");
     let _ = registry.all();
 
-    let took = started.elapsed();
-
     assert_eq!(
         drawn.iter().filter(|a| a.id.starts_with("mcp.")).count(),
         3,
         "the three servers did not all reach the panel"
     );
 
-    // A process start on this platform is tens of milliseconds at the very
-    // best, and a Node server is hundreds. Anything under a tenth of a second
-    // for three of them is proof nothing was started.
+    let started: Vec<String> = std::fs::read_dir(dir.path())
+        .expect("the folder")
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
     assert!(
-        took < std::time::Duration::from_millis(100),
-        "drawing the panel for three servers took {took:?}, which is long \
-         enough that something was asked of one of them"
+        started.is_empty(),
+        "drawing the panel started a server: {started:?}"
     );
 }
 

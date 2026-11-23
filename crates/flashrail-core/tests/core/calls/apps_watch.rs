@@ -53,6 +53,8 @@ fn start() {
         .recv_timeout(Duration::from_secs(10))
         .expect("a program group made in the root asks for a rebuild");
     while rebuilds.recv_timeout(Duration::from_millis(500)).is_ok() {}
+    // Later is never too late for a write: this only lets a straggling rebuild of the group's
+    // making come in first, so the one awaited below is the shortcut's.
     std::thread::sleep(Duration::from_secs(3));
     std::fs::write(group.join("Foo.lnk"), "a shortcut").expect("a shortcut in the group");
     rebuilds
@@ -85,6 +87,7 @@ fn start_holding() {
     };
     let (release, held) = std::sync::mpsc::channel::<()>();
     let held = std::sync::Mutex::new(held);
+    let (holding, is_held) = std::sync::mpsc::channel::<()>();
     let first = AtomicBool::new(true);
     let watcher = AppWatcher::start_holding(
         built.core,
@@ -95,6 +98,7 @@ fn start_holding() {
         },
         move || {
             if first.swap(false, Ordering::SeqCst) {
+                let _ = holding.send(());
                 let _ = held
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -105,7 +109,11 @@ fn start_holding() {
     .expect("the folder is watched");
 
     std::fs::write(root.join("first.txt"), "").expect("a file");
-    std::thread::sleep(Duration::from_millis(300));
+    // The burst is written once the watch's thread holds the first event; the 20 s only turns
+    // an event that never comes into a failure.
+    is_held
+        .recv_timeout(Duration::from_secs(20))
+        .expect("the watch's thread took the first event");
     for n in 0..1500 {
         std::fs::write(root.join(format!("an installer's file {n:05}.tmp")), "")
             .expect("a file");
@@ -121,6 +129,7 @@ fn start_holding() {
         .recv_timeout(Duration::from_secs(10))
         .expect("the lost burst asks for a rebuild");
     while rebuilds.recv_timeout(Duration::from_millis(500)).is_ok() {}
+    // As above: only so the rebuild awaited below is the shortcut's.
     std::thread::sleep(Duration::from_secs(1));
     std::fs::write(group.join("Made.lnk"), "a shortcut").expect("a shortcut in the group");
     rebuilds

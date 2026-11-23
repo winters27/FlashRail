@@ -112,8 +112,15 @@ fn a_paste_puts_the_launcher_away_first() {
         .threads
         .handle()
         .spawn(flashrail_core::dictation::paste::deliver(built.core));
-    // Several times the settle: a paste that timed itself from the request
-    // rather than from the answer would have pressed Ctrl+V by now.
+    // Until the paste has asked for the launcher to be put away. The 20 s only turns a request
+    // that never comes into a failure.
+    let until = Instant::now() + std::time::Duration::from_secs(20);
+    while built.shell.calls().is_empty() && Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    // Then several times the settle: a paste that timed itself from the request
+    // rather than from the answer would have pressed Ctrl+V by now. Time for a press that
+    // should not come to come; it cannot fail a build that is right.
     std::thread::sleep(std::time::Duration::from_millis(400));
     assert_eq!(built.shell.calls(), vec![Call::Dismiss(Dismiss::Restore)]);
     assert!(

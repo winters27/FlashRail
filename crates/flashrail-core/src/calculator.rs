@@ -508,13 +508,38 @@ mod tests {
     fn a_long_running_expression_gives_up_instead_of_blocking_the_keystroke() {
         // This runs on every character typed. Whatever the answer, it has to
         // come back promptly or not at all.
-        let started = Instant::now();
-        let _ = evaluate("10^10^10 + 1");
-        assert!(
-            started.elapsed() < Duration::from_millis(500),
-            "took {:?}",
-            started.elapsed()
-        );
+        //
+        // Timed by what the thread spends on a processor, not by the clock: the budget is
+        // spent working, so a loaded machine delays the answer and leaves the work as it was.
+        // An expression left to run, or a budget grown into seconds, spends far more.
+        let spent = on_processor(|| {
+            let _ = evaluate("10^10^10 + 1");
+        });
+        assert!(spent < Duration::from_millis(500), "spent {spent:?} working on it");
+    }
+
+    /// How long `work` kept this thread on a processor, within a clock tick (15.6 ms).
+    fn on_processor(work: impl FnOnce()) -> Duration {
+        use windows::Win32::Foundation::FILETIME;
+        use windows::Win32::System::Threading::{GetCurrentThread, GetThreadTimes};
+
+        let spent = || {
+            let (mut created, mut exited, mut kernel, mut user) = (
+                FILETIME::default(),
+                FILETIME::default(),
+                FILETIME::default(),
+                FILETIME::default(),
+            );
+            // SAFETY: the calling thread's pseudo-handle and four out-parameters.
+            unsafe { GetThreadTimes(GetCurrentThread(), &mut created, &mut exited, &mut kernel, &mut user) }
+                .expect("this thread's times");
+            let ticks = |at: FILETIME| u64::from(at.dwHighDateTime) << 32 | u64::from(at.dwLowDateTime);
+            // In 100 ns units.
+            ticks(kernel) + ticks(user)
+        };
+        let before = spent();
+        work();
+        Duration::from_nanos((spent() - before) * 100)
     }
 
     /// Forty things that are calculations.
@@ -657,20 +682,22 @@ mod tests {
             "v1.2.3-rc1",
         ];
 
-        let began = Instant::now();
-        for _ in 0..10 {
-            for input in queries {
-                let _ = looks_like_a_calculation(input);
+        // A hundred frames' worth, eight thousand judged, timed by this thread's own processor
+        // time: a loaded machine adds only time spent waiting for a processor, and a reading is
+        // within one 15.6 ms clock tick of the truth, which a single frame could not absorb.
+        let spent = on_processor(|| {
+            for _ in 0..1_000 {
+                for input in queries {
+                    let _ = std::hint::black_box(looks_like_a_calculation(std::hint::black_box(input)));
+                }
             }
-        }
-        let spent = began.elapsed();
+        });
 
-        // Generous, because this runs under a debug build on a loaded
-        // machine. The point is the shape: judging is arithmetic over a short
-        // string, not evaluation.
+        // Generous, because this runs under a debug build. The point is the shape: judging is
+        // arithmetic over a short string, not evaluation.
         assert!(
-            spent < Duration::from_millis(16),
-            "judging eighty queries took {spent:?}, which is a dropped frame"
+            spent < Duration::from_millis(16) * 100,
+            "judging eight thousand queries took {spent:?} on a processor, over a hundred frames"
         );
     }
 }
