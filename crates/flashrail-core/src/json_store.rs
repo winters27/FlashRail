@@ -16,7 +16,11 @@
 //!
 //! # The version is a contract
 //!
-//! Every file carries the schema version the build that wrote it understood.
+//! Every file carries a `version`: whether a build can read it. It is raised
+//! only by a change an older build would misread, never by one an older build
+//! still reads (a moved default, an added field), because a build that refuses
+//! a file starts from defaults. A store whose file migrates records how far it
+//! has come in a key of its own, `migrated` (see [`Migrations`]).
 //! What happens on the way back in is fixed, and is not a judgement call:
 //!
 //! - **The same version, or older.** Read it. This is the ordinary upgrade
@@ -24,12 +28,14 @@
 //!   since. The number exists so that a change serde cannot absorb, a field
 //!   whose *meaning* changed rather than whose name did, has somewhere to be
 //!   noticed.
-//! - **Newer than this build knows.** Refuse it, keep it aside, start from
-//!   defaults. Reading a file from a later build as though its fields still
-//!   mean what they used to is how data is quietly corrupted rather than
-//!   loudly lost, and writing over it would destroy the newer install's data
-//!   for good. Keeping it aside leaves it on disk to recover by hand, which is
-//!   the worst outcome anybody can still fix.
+//! - **Newer than this build knows.** Refuse it and start from defaults.
+//!   Reading a file from a later build as though its fields still mean what
+//!   they used to is how data is quietly corrupted rather than loudly lost,
+//!   and writing over it would destroy the newer install's data for good. A
+//!   plain store keeps it aside, which leaves it on disk to recover by hand. A
+//!   store that migrates ([`load_migrating`]) leaves it where it is and
+//!   refuses every save for the session ([`Loaded::refused`]), so the newer
+//!   build finds its own file again.
 //! - **No version at all.** Version zero, and it reads. Every file already on
 //!   disk was written before this module existed, and refusing those would
 //!   make this change itself the data loss it exists to prevent.
@@ -124,51 +130,37 @@ pub fn load_with<T: DeserializeOwned + Default>(
     schema: &Schema,
     unseal: impl FnOnce(&mut Value),
 ) -> T {
-    load_migrating(path, schema, &[], unseal)
-}
+    let document = match document(path) {
+        Ok(Some(document)) => document,
+        Ok(None) => return T::default(),
+        Err(why) => return give_up(path, schema, &why),
+    };
 
-/// One change to a stored document that serde cannot absorb: a default that moved, a value
-/// whose meaning changed. It runs once for a file written before `to`, and the version the
-/// next save writes keeps it from running again.
-#[derive(Clone, Copy)]
-pub struct Migration {
-    /// The schema version that carries this change: a file below it is migrated.
-    pub to: u32,
-    /// What the change does, in the words the log says it in.
-    pub what: &'static str,
-    /// Rewrites the payload; answers whether it changed anything.
-    pub apply: fn(&mut Value) -> bool,
-}
+    let (version, _, mut payload) = unwrap(document, schema.shape, false);
 
-/// Takes a payload written at `version` through every migration that carries a later one, in
-/// order, logging each that changed something. A document that is not a store file (a settings
-/// export) goes through the same list with the version it was written at.
-pub fn migrate(payload: &mut Value, version: u32, schema: &Schema, migrations: &[Migration]) {
-    for migration in migrations.iter().filter(|m| m.to > version) {
-        if (migration.apply)(payload) {
-            crate::say!(
-                "{} migrated from version {version} to {}: {}",
-                schema.what,
-                migration.to,
-                migration.what
-            );
-        }
+    if version > schema.version {
+        return give_up(
+            path,
+            schema,
+            &format!(
+                "it is version {version} and this build understands {}",
+                schema.version
+            ),
+        );
+    }
+
+    unseal(&mut payload);
+
+    match serde_json::from_value(payload) {
+        Ok(value) => value,
+        Err(why) => give_up(path, schema, &why.to_string()),
     }
 }
 
-/// Reads a store, migrating a document older than the schema first.
-///
-/// `migrations` is ordered by `to`, ascending; each one a file's version is below runs, in
-/// order, before the document is read. A change is logged. The file on disk is not rewritten
-/// here: the next save writes the migrated document at the schema's version.
-pub fn load_migrating<T: DeserializeOwned + Default>(
-    path: &Path,
-    schema: &Schema,
-    migrations: &[Migration],
-    unseal: impl FnOnce(&mut Value),
-) -> T {
+/// The file's document: `None` when there is no file, the reason when it is not JSON.
+fn document(path: &Path) -> Result<Option<Value>, String> {
     let Ok(text) = std::fs::read_to_string(path) else {
-        return T::default();
+        return Ok(None);
     };
 
     /*
@@ -188,31 +180,192 @@ pub fn load_migrating<T: DeserializeOwned + Default>(
      */
     let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
 
-    let document = match serde_json::from_str::<Value>(text) {
-        Ok(document) => document,
-        Err(why) => return give_up(path, schema, &why.to_string()),
-    };
+    serde_json::from_str::<Value>(text)
+        .map(Some)
+        .map_err(|why| why.to_string())
+}
 
-    let (version, mut payload) = unwrap(document, schema.shape);
+/// One change to a stored document that serde cannot absorb: a default that moved, a value
+/// whose meaning changed. It runs once for a file migrated below `to`: the `migrated` stamp,
+/// written back the moment it runs, keeps it from running again.
+///
+/// Running it a second time must end where one run does. A build from before the stamp reads
+/// `version` alone, so a file it rewrites comes back without the stamp and takes the list again.
+#[derive(Clone, Copy)]
+pub struct Migration {
+    /// The schema version that carries this change: a file below it is migrated.
+    pub to: u32,
+    /// What the change does, in the words the log says it in.
+    pub what: &'static str,
+    /// Rewrites the payload; answers whether it changed anything.
+    pub apply: fn(&mut Value) -> bool,
+}
 
-    if version > schema.version {
-        return give_up(
-            path,
-            schema,
-            &format!(
-                "it is version {version} and this build understands {}",
-                schema.version
-            ),
-        );
+/// Takes a payload migrated to `version` through every migration that carries a later one, in
+/// order, logging each that changed something. A document that is not a store file (a settings
+/// export) goes through the same list from the level it was written at.
+pub fn migrate(payload: &mut Value, version: u32, schema: &Schema, migrations: &[Migration]) {
+    for migration in migrations.iter().filter(|m| m.to > version) {
+        if (migration.apply)(payload) {
+            crate::say!(
+                "{} migrated from version {version} to {}: {}",
+                schema.what,
+                migration.to,
+                migration.what
+            );
+        }
+    }
+}
+
+/// The migrations a store's file takes, and how far a file has come.
+///
+/// How far is the file's `migrated`, never its `version`. A migration is a change an older
+/// build still reads, and `version` is the number an older build refuses: moving it for a
+/// migration turns every older build into a reset of the file (see the module note).
+#[derive(Clone, Copy)]
+pub struct Migrations {
+    /// Ordered by `to`, ascending.
+    pub list: &'static [Migration],
+    /// Up to this, a `version` is how far a build from before `migrated` took the file: read
+    /// as that level, and never refused. The store's own `Schema::version` is below it or
+    /// above it, never in between, so those numbers keep the one meaning they were written
+    /// with.
+    pub legacy: u32,
+}
+
+impl Migrations {
+    /// How far this build takes a file: the last migration's `to`.
+    pub fn latest(&self) -> u32 {
+        self.list.last().map_or(0, |last| last.to)
     }
 
-    migrate(&mut payload, version, schema, migrations);
+    /// The highest `version` this build reads.
+    pub fn reads(&self, schema: &Schema) -> u32 {
+        schema.version.max(self.legacy)
+    }
 
-    unseal(&mut payload);
+    /// How far a file stamped `version` and `migrated` has come, or `None` when this build
+    /// cannot read it at all.
+    pub fn level(&self, version: u32, migrated: Option<u32>, schema: &Schema) -> Option<u32> {
+        let legacy = (version <= self.legacy).then_some(version);
+        if version > schema.version && legacy.is_none() {
+            return None;
+        }
+        Some(migrated.unwrap_or(0).max(legacy.unwrap_or(0)))
+    }
+}
 
-    match serde_json::from_value(payload) {
+/// The key beside `version` that says how far a store's file has been migrated.
+pub const MIGRATED: &str = "migrated";
+
+/// What reading a store that migrates came to.
+#[derive(Debug)]
+pub struct Loaded<T> {
+    pub value: T,
+    /// How far the file is migrated, which every save writes as `migrated`: this build's
+    /// latest, or a later build's higher number, kept rather than lowered.
+    pub migrated: u32,
+    /// Why nothing may be written over the file this session: it is from a build this one
+    /// cannot read. The file was left where it is and `value` is the default.
+    pub refused: Option<String>,
+}
+
+/// Reads a store whose file migrates.
+///
+/// Each migration the file's level is below runs, in order, before the document is read, and a
+/// change is logged. A file whose stamps are not the ones this build writes (it was migrated
+/// just now, or an earlier build stamped it) is written back at once, staged and renamed. A file
+/// this build cannot read is left in place and comes back as `refused`.
+pub fn load_migrating<T: DeserializeOwned + Default>(
+    path: &Path,
+    schema: &Schema,
+    migrations: &Migrations,
+    unseal: impl FnOnce(&mut Value),
+) -> Loaded<T> {
+    let latest = migrations.latest();
+    let fresh = |value: T| Loaded {
+        value,
+        migrated: latest,
+        refused: None,
+    };
+
+    let document = match document(path) {
+        Ok(Some(document)) => document,
+        Ok(None) => return fresh(T::default()),
+        Err(why) => return fresh(give_up(path, schema, &why)),
+    };
+
+    let (version, stamped, mut payload) = unwrap(document, schema.shape, true);
+
+    /*
+     * Too new to read: left where it is, never renamed aside.
+     *
+     * A store that migrates holds what a person cannot make again (the
+     * preferences hold the sealed AI keys). Renamed aside, the next save writes
+     * defaults where the file was, the newer build finds the defaults, and a
+     * second downgrade's rename replaces the first copy. Left in place with
+     * every save refused, the newer build finds its own file untouched.
+     */
+    let Some(level) = migrations.level(version, stamped, schema) else {
+        let why = format!(
+            "it is version {version} and this build reads up to {}",
+            migrations.reads(schema)
+        );
+        crate::say!(
+            "{} is from a newer build ({why}), so it was left as it is and nothing is saved over it",
+            schema.what
+        );
+        return Loaded {
+            value: T::default(),
+            migrated: latest,
+            refused: Some(why),
+        };
+    };
+
+    migrate(&mut payload, level, schema, migrations.list);
+    let migrated = level.max(latest);
+
+    let mut readable = payload.clone();
+    unseal(&mut readable);
+    let value = match serde_json::from_value(readable) {
         Ok(value) => value,
-        Err(why) => give_up(path, schema, &why.to_string()),
+        Err(why) => return fresh(give_up(path, schema, &why.to_string())),
+    };
+
+    /*
+     * Written back now, not by the next save.
+     *
+     * A migration that waits for an unrelated save runs again at every start
+     * until one happens, and the file a person edits by hand disagrees with
+     * what runs: an edit that keeps the old stamp is migrated again. A
+     * `version` an earlier build wrote as a migration level goes back to this
+     * build's, which every older build reads.
+     *
+     * The document written is the one on disk with the migrations applied,
+     * still sealed, so nothing is decrypted to be written, a key that cannot be
+     * unsealed on this account is kept as it was, and a field this build does
+     * not know survives.
+     */
+    if level < latest || version != schema.version {
+        match document_text(stamp(payload, schema, Some(migrated)), schema.layout)
+            .and_then(|text| write_text(path, &text))
+        {
+            Ok(()) => crate::say!(
+                "{} written back at version {} and migrated {migrated} (was version {version}, migrated {level})",
+                schema.what,
+                schema.version
+            ),
+            Err(why) => crate::say!(
+                "{} could not be written back ({why}); the next save writes it",
+                schema.what
+            ),
+        }
+    }
+
+    Loaded {
+        value,
+        migrated,
+        refused: None,
     }
 }
 
@@ -245,7 +398,20 @@ pub fn save_atomic_with<T: Serialize>(
     schema: &Schema,
     seal: impl FnOnce(&mut Value),
 ) -> std::io::Result<()> {
-    let text = to_text_with(value, schema, seal)?;
+    let text = to_text_with(value, schema, None, seal)?;
+    write_text(path, &text)
+}
+
+/// Writes a store whose file migrates, stamped `migrated` ([`Loaded::migrated`]) beside its
+/// version.
+pub fn save_migrated_with<T: Serialize>(
+    path: &Path,
+    value: &T,
+    schema: &Schema,
+    migrated: u32,
+    seal: impl FnOnce(&mut Value),
+) -> std::io::Result<()> {
+    let text = to_text_with(value, schema, Some(migrated), seal)?;
     write_text(path, &text)
 }
 
@@ -255,12 +421,13 @@ pub fn save_atomic_with<T: Serialize>(
 /// write outside it. The frecency write used to happen on the registry lock
 /// that the next keystroke waits behind.
 pub fn to_text<T: Serialize>(value: &T, schema: &Schema) -> std::io::Result<String> {
-    to_text_with(value, schema, |_| {})
+    to_text_with(value, schema, None, |_| {})
 }
 
 fn to_text_with<T: Serialize>(
     value: &T,
     schema: &Schema,
+    migrated: Option<u32>,
     seal: impl FnOnce(&mut Value),
 ) -> std::io::Result<String> {
     /*
@@ -277,9 +444,12 @@ fn to_text_with<T: Serialize>(
 
     seal(&mut payload);
 
-    let document = wrap(payload, schema);
+    document_text(stamp(payload, schema, migrated), schema.layout)
+}
 
-    match schema.layout {
+/// A whole document as text, in the store's layout.
+fn document_text(document: Value, layout: Layout) -> std::io::Result<String> {
+    match layout {
         Layout::Readable => serde_json::to_string_pretty(&document),
         Layout::Compact => serde_json::to_string(&document),
     }
@@ -349,8 +519,12 @@ fn readable<T: DeserializeOwned>(raw: Vec<Value>) -> Vec<T> {
         .collect()
 }
 
-/// The version the file claims, and the payload without it.
-fn unwrap(document: Value, shape: Shape) -> (u32, Value) {
+/// The version the file claims, how far it says it was migrated when the store migrates
+/// (`migrating`), and the payload without either.
+///
+/// `migrated` is taken out of a `Beside` payload only for a store that migrates: any other
+/// store's payload is its own, and could hold a field of that name.
+fn unwrap(document: Value, shape: Shape, migrating: bool) -> (u32, Option<u32>, Value) {
     match shape {
         Shape::Beside => match document {
             Value::Object(mut fields) => {
@@ -360,14 +534,19 @@ fn unwrap(document: Value, shape: Shape) -> (u32, Value) {
                 // is skipped: one odd value in a hand-edited file must not
                 // cost somebody the rest of it.
                 let version = fields.remove(VERSION).and_then(as_version).unwrap_or(0);
-                (version, Value::Object(fields))
+                let migrated = if migrating {
+                    fields.remove(MIGRATED).and_then(as_version)
+                } else {
+                    None
+                };
+                (version, migrated, Value::Object(fields))
             }
-            other => (0, other),
+            other => (0, None, other),
         },
         Shape::Around => {
             let Value::Object(mut fields) = document else {
                 // A bare list, which is what these files hold today.
-                return (0, document);
+                return (0, None, document);
             };
 
             /*
@@ -383,19 +562,28 @@ fn unwrap(document: Value, shape: Shape) -> (u32, Value) {
                 .and_then(|found| as_version(found.clone()));
 
             match (version, fields.remove(ITEMS)) {
-                (Some(version), Some(items)) => (version, items),
-                _ => (0, Value::Object(fields)),
+                (Some(version), Some(items)) => {
+                    let migrated = fields
+                        .get(MIGRATED)
+                        .and_then(|found| as_version(found.clone()));
+                    (version, migrated.filter(|_| migrating), items)
+                }
+                _ => (0, None, Value::Object(fields)),
             }
         }
     }
 }
 
-/// The payload with the version attached, in the shape this store keeps.
-fn wrap(payload: Value, schema: &Schema) -> Value {
+/// The payload with the version attached, and `migrated` when the store migrates, in the
+/// shape this store keeps.
+fn stamp(payload: Value, schema: &Schema, migrated: Option<u32>) -> Value {
     match schema.shape {
         Shape::Beside => match payload {
             Value::Object(mut fields) => {
                 fields.insert(VERSION.to_string(), Value::from(schema.version));
+                if let Some(migrated) = migrated {
+                    fields.insert(MIGRATED.to_string(), Value::from(migrated));
+                }
                 Value::Object(fields)
             }
             // Declaring `Beside` for something that does not serialise as an
@@ -406,6 +594,9 @@ fn wrap(payload: Value, schema: &Schema) -> Value {
         Shape::Around => {
             let mut fields = Map::new();
             fields.insert(VERSION.to_string(), Value::from(schema.version));
+            if let Some(migrated) = migrated {
+                fields.insert(MIGRATED.to_string(), Value::from(migrated));
+            }
             fields.insert(ITEMS.to_string(), payload);
             Value::Object(fields)
         }
@@ -844,6 +1035,165 @@ mod tests {
             std::fs::read_to_string(&path).expect("still there"),
             r#"{"name":"still here"}"#,
             "a failed serialise emptied the file"
+        );
+    }
+
+    /// A store that migrates, kept as preferences are: version 1, which every build reads, and
+    /// a build from before `migrated` that wrote its level 2 as the version.
+    const MIGRATING: Schema = Schema {
+        version: 1,
+        shape: Shape::Beside,
+        layout: Layout::Readable,
+        unreadable: Unreadable::KeepAside,
+        what: "the test settings",
+    };
+
+    /// Level 2, counting itself in the file: every run adds one to `count`, so a second run
+    /// shows.
+    fn counted(payload: &mut Value) -> bool {
+        renamed(payload);
+        let runs = payload.get("count").and_then(Value::as_u64).unwrap_or(0);
+        payload["count"] = Value::from(runs + 1);
+        true
+    }
+
+    /// Level 2: a name of "old" became "new".
+    fn renamed(payload: &mut Value) -> bool {
+        match payload.get_mut("name") {
+            Some(name) if name == "old" => {
+                *name = Value::from("new");
+                true
+            }
+            _ => false,
+        }
+    }
+
+    const COUNTED: Migrations = Migrations {
+        list: &[Migration {
+            to: 2,
+            what: "old names are new, and counted",
+            apply: counted,
+        }],
+        legacy: 2,
+    };
+
+    const LEVELS: Migrations = Migrations {
+        list: &[Migration {
+            to: 2,
+            what: "old names are new",
+            apply: renamed,
+        }],
+        legacy: 2,
+    };
+
+    fn stamps(path: &Path) -> (Value, Value) {
+        let document: Value =
+            serde_json::from_str(&std::fs::read_to_string(path).expect("readable")).expect("valid");
+        (document[VERSION].clone(), document[MIGRATED].clone())
+    }
+
+    /// A migration is in the file the moment it runs, at the version every build reads; a
+    /// second load runs nothing and writes nothing.
+    #[test]
+    fn a_migration_is_written_back_once() {
+        let dir = dir();
+        let path = dir.path().join("settings.json");
+        std::fs::write(&path, r#"{"version":1,"name":"old","count":4}"#).expect("writes");
+
+        let loaded: Loaded<Settings> = load_migrating(&path, &MIGRATING, &COUNTED, |_| {});
+        assert_eq!(loaded.value.name, "new");
+        assert_eq!((loaded.migrated, loaded.refused), (2, None));
+        assert_eq!(loaded.value.count, 5, "the migration ran once");
+        let written = std::fs::read_to_string(&path).expect("readable");
+        let document: Value = serde_json::from_str(&written).expect("valid");
+        assert_eq!(
+            document["name"], "new",
+            "the migration is only in memory:\n{written}"
+        );
+        assert_eq!(document["count"], 5);
+        assert_eq!(stamps(&path), (Value::from(1), Value::from(2)));
+
+        let again: Loaded<Settings> = load_migrating(&path, &MIGRATING, &COUNTED, |_| {});
+        assert_eq!(again.value.name, "new");
+        assert_eq!(again.value.count, 5, "a file already migrated was migrated again");
+        assert_eq!(std::fs::read_to_string(&path).expect("readable"), written);
+    }
+
+    /// A level an earlier build wrote as its version reads at that level, and goes back to the
+    /// version every build reads; nothing is migrated twice.
+    #[test]
+    fn a_level_written_as_a_version_reads_and_is_stamped_again() {
+        let dir = dir();
+        let path = dir.path().join("settings.json");
+        std::fs::write(&path, r#"{"version":2,"name":"old"}"#).expect("writes");
+
+        let loaded: Loaded<Settings> = load_migrating(&path, &MIGRATING, &LEVELS, |_| {});
+        assert_eq!(
+            loaded.value.name, "old",
+            "a file at level 2 was migrated to 2 again"
+        );
+        assert_eq!((loaded.migrated, loaded.refused), (2, None));
+        assert_eq!(stamps(&path), (Value::from(1), Value::from(2)));
+        assert!(!path.with_extension("json.broken").exists());
+    }
+
+    /// A file newer than this build reads stays where it is, byte for byte, with nothing put
+    /// aside, and the load says nothing may be saved over it.
+    #[test]
+    fn a_file_too_new_to_read_is_left_in_place_and_refused() {
+        let dir = dir();
+        let path = dir.path().join("settings.json");
+        let text = r#"{"version":3,"name":"from the future","key":"dpapi:v1:c2VhbGVk"}"#;
+        std::fs::write(&path, text).expect("writes");
+
+        let loaded: Loaded<Settings> = load_migrating(&path, &MIGRATING, &LEVELS, |_| {});
+        assert_eq!(loaded.value, Settings::default());
+        let why = loaded.refused.expect("refused");
+        assert!(
+            why.contains("version 3") && why.contains("up to 2"),
+            "{why}"
+        );
+        assert_eq!(std::fs::read_to_string(&path).expect("still there"), text);
+        assert!(
+            !path.with_extension("json.broken").exists(),
+            "it was put aside"
+        );
+    }
+
+    /// A later build's further migration is read as written and its number kept, so a save
+    /// here never lowers it.
+    #[test]
+    fn a_later_builds_level_is_kept() {
+        let dir = dir();
+        let path = dir.path().join("settings.json");
+        let text = r#"{"version":1,"migrated":7,"name":"old"}"#;
+        std::fs::write(&path, text).expect("writes");
+
+        let loaded: Loaded<Settings> = load_migrating(&path, &MIGRATING, &LEVELS, |_| {});
+        assert_eq!(loaded.value.name, "old", "a migration below 7 ran");
+        assert_eq!((loaded.migrated, loaded.refused.as_deref()), (7, None));
+        assert_eq!(std::fs::read_to_string(&path).expect("still there"), text);
+
+        save_migrated_with(&path, &loaded.value, &MIGRATING, loaded.migrated, |_| {})
+            .expect("saves");
+        assert_eq!(stamps(&path), (Value::from(1), Value::from(7)));
+    }
+
+    /// A migrated document that still cannot be read goes aside as it was found, not as the
+    /// migration left it.
+    #[test]
+    fn a_file_that_cannot_be_read_goes_aside_as_found() {
+        let dir = dir();
+        let path = dir.path().join("settings.json");
+        let text = r#"{"version":1,"name":"old","count":"many"}"#;
+        std::fs::write(&path, text).expect("writes");
+
+        let loaded: Loaded<Settings> = load_migrating(&path, &MIGRATING, &LEVELS, |_| {});
+        assert_eq!(loaded.value, Settings::default());
+        assert_eq!(loaded.refused, None);
+        assert_eq!(
+            std::fs::read_to_string(path.with_extension("json.broken")).expect("kept aside"),
+            text
         );
     }
 }

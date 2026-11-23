@@ -126,7 +126,8 @@ pub trait Brain: Send + Sync + 'static {
     /// Quits Flashrail.
     fn quit(&self);
     /// What a summon's status line says before anything is done: the notice that Flashrail was
-    /// started again after it stopped unexpectedly, withdrawn as it is shown, or `None`.
+    /// started again after it stopped unexpectedly, withdrawn as it is shown, else that settings
+    /// are not saved this session, or `None`.
     fn notice(&self) -> Option<String>;
     /// What every summon has the brain check, each on its own throttle: whether Flashrail or an
     /// extension has an update, and that the launcher reads again what it could not read.
@@ -534,7 +535,7 @@ impl Brain for CoreBrain {
     }
 
     fn notice(&self) -> Option<String> {
-        flashrail_core::crash::notice_seen(self.0)
+        flashrail_core::status::summon_notice(self.0)
     }
 
     fn summon_checks(&self) {

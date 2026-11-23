@@ -893,10 +893,13 @@ impl FileSearch {
         crate::catalog::Scope { roots, excluded }
     }
 
-    /// Whether what decides the index's scope is written differently: its roots or its
-    /// excluded folders, as text, which asks nothing of the disk.
+    /// Whether what decides the index's scope is written differently, as text, which asks
+    /// nothing of the disk: every field [`Self::indexed_scope`] reads (`index`, the roots and
+    /// the excluded folders).
     pub fn scope_text_differs(&self, other: &Self) -> bool {
-        self.roots != other.roots || self.excluded_folders != other.excluded_folders
+        self.index != other.index
+            || self.roots != other.roots
+            || self.excluded_folders != other.excluded_folders
     }
 }
 
@@ -1509,28 +1512,36 @@ pub fn path(data_dir: &Path) -> PathBuf {
 /// variants: the credentials in the document are sealed on the way out and
 /// unsealed on the way in, and both happen to the `Value` rather than to the
 /// struct so that a key never exists in plain text on disk.
+///
+/// `version` is 1, which every build reads: a build reads a higher one as a file it cannot
+/// read. How far the file is migrated is its `migrated` ([`MIGRATIONS`]). The builds from the
+/// first migration until `migrated` existed wrote their level as the version, 2 and then 3, so
+/// those two numbers are spent: a change an older build would misread raises this to 4.
 pub(crate) const SCHEMA: crate::json_store::Schema = crate::json_store::Schema {
-    version: 3,
+    version: 1,
     shape: crate::json_store::Shape::Beside,
     layout: crate::json_store::Layout::Readable,
     unreadable: crate::json_store::Unreadable::KeepAside,
     what: "preferences",
 };
 
-/// The changes a stored file takes on its way to the current schema, ordered by the version
-/// that carries each. A later one joins the end, and `SCHEMA.version` becomes its `to`.
-pub(crate) const MIGRATIONS: &[crate::json_store::Migration] = &[
-    crate::json_store::Migration {
-        to: 2,
-        what: "visibleRows 10 (the old default) is now 9, so the launcher opens at 750 x 475",
-        apply: ten_rows_became_nine,
-    },
-    crate::json_store::Migration {
-        to: 3,
-        what: "the machine's own system folders join the default excluded folders",
-        apply: machine_folders_given,
-    },
-];
+/// The changes a stored file takes on its way to the current shape, ordered by the level that
+/// carries each. A later one joins the end at the next level.
+pub(crate) const MIGRATIONS: crate::json_store::Migrations = crate::json_store::Migrations {
+    list: &[
+        crate::json_store::Migration {
+            to: 2,
+            what: "visibleRows 10 (the old default) is now 9, so the launcher opens at 750 x 475",
+            apply: ten_rows_became_nine,
+        },
+        crate::json_store::Migration {
+            to: 3,
+            what: "the machine's own system folders join the default excluded folders",
+            apply: machine_folders_given,
+        },
+    ],
+    legacy: 3,
+};
 
 /// Schema 3: [`EXCLUDED_BY_DEFAULT`] past [`FIRST_DEFAULTS`] reach a file written before them.
 fn machine_folders_given(payload: &mut serde_json::Value) -> bool {
@@ -1629,18 +1640,32 @@ impl Preferences {
     /// worse than one that forgets a preference. It is kept aside first, so
     /// the next settings change cannot write the defaults over every setting
     /// and every sealed key with no way back.
+    ///
+    /// A file this build migrated is written back as it is read; a file from a newer build is
+    /// left as it is ([`Preferences::read`] says so, and the app refuses its saves).
     pub fn load(path: &Path) -> Self {
-        crate::json_store::load_migrating(path, &SCHEMA, MIGRATIONS, unseal_secrets)
+        Self::read(path).value
     }
 
-    /// Writes preferences immediately.
+    /// [`Preferences::load`], with how far the file is migrated and whether it may be saved over.
+    pub fn read(path: &Path) -> crate::json_store::Loaded<Self> {
+        crate::json_store::load_migrating(path, &SCHEMA, &MIGRATIONS, unseal_secrets)
+    }
+
+    /// Writes preferences immediately, as migrated as this build takes a file.
     ///
     /// Not debounced. A debounced write has to be flushed on shutdown or the
     /// last change is lost, and that flush is the part that gets forgotten.
     /// These are written on a settings change, which is rare enough that the
     /// cost does not matter.
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        crate::json_store::save_atomic_with(path, self, &SCHEMA, seal_secrets)
+        self.save_migrated(path, MIGRATIONS.latest())
+    }
+
+    /// Writes preferences stamped `migrated`: what the app's state read
+    /// ([`crate::json_store::Loaded::migrated`]), so a later build's higher number is kept.
+    pub(crate) fn save_migrated(&self, path: &Path, migrated: u32) -> std::io::Result<()> {
+        crate::json_store::save_migrated_with(path, self, &SCHEMA, migrated, seal_secrets)
     }
 }
 
@@ -1713,7 +1738,7 @@ impl Redo {
     }
 
     /// Whether [`Redo::between`] resolves the file index's scope against the disk: only when
-    /// the roots or the excluded folders are written differently.
+    /// indexing is switched, or the roots or the excluded folders are written differently.
     pub fn asks_the_disk(previous: &Preferences, next: &Preferences) -> bool {
         previous.files.scope_text_differs(&next.files)
     }
@@ -1829,13 +1854,166 @@ mod tests {
         assert_eq!(Preferences::load(&file).appearance.visible_rows, 10);
     }
 
-    /// Migrations are an ordered list a later change joins at the end: ascending, none past
-    /// the schema, the last the schema's own version.
+    /// Migrations are an ordered list a later change joins at the end, ascending. The version
+    /// stays one every build reads, or skips the levels earlier builds wrote as versions.
     #[test]
-    fn the_migrations_are_ordered_and_end_at_the_schema() {
-        let versions: Vec<u32> = MIGRATIONS.iter().map(|m| m.to).collect();
-        assert!(versions.windows(2).all(|pair| pair[0] < pair[1]), "{versions:?}");
-        assert_eq!(versions.last().copied(), Some(SCHEMA.version));
+    fn the_migrations_are_ordered_and_the_version_is_one_every_build_reads() {
+        let levels: Vec<u32> = MIGRATIONS.list.iter().map(|m| m.to).collect();
+        assert!(
+            levels.windows(2).all(|pair| pair[0] < pair[1]),
+            "{levels:?}"
+        );
+        assert_eq!(MIGRATIONS.latest(), 3);
+        assert!(
+            SCHEMA.version == 1 || SCHEMA.version > MIGRATIONS.legacy,
+            "version {} is a number an earlier build wrote as a migration level",
+            SCHEMA.version
+        );
+    }
+
+    /// What the file says, read without saving anything.
+    fn written(file: &std::path::Path) -> serde_json::Value {
+        serde_json::from_str(&std::fs::read_to_string(file).expect("reads")).expect("parses")
+    }
+
+    /// A migration is in the file the moment it runs: a version-2 file, read and never saved,
+    /// holds the machine folders, the record of them and the stamps every build reads; a
+    /// version-1 file's ten rows are nine on disk. Read a second time, neither file changes.
+    #[test]
+    fn a_migration_is_on_disk_as_soon_as_it_runs() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let file = dir.path().join("preferences.json");
+        std::fs::write(
+            &file,
+            r#"{"version":2,"files":{"excludedFolders":["D:\\Mine"]},"appearance":{"visibleRows":10}}"#,
+        )
+        .expect("writes");
+
+        let read = Preferences::load(&file);
+        let on_disk = written(&file);
+        assert_eq!(
+            (on_disk["version"].clone(), on_disk["migrated"].clone()),
+            (1.into(), 3.into())
+        );
+        let mut want = vec![r"D:\Mine".to_string()];
+        want.extend(
+            EXCLUDED_BY_DEFAULT[FIRST_DEFAULTS..]
+                .iter()
+                .map(|f| (*f).to_string()),
+        );
+        assert_eq!(on_disk["files"]["excludedFolders"], serde_json::json!(want));
+        assert_eq!(
+            on_disk["files"]["defaultExclusionsGiven"],
+            serde_json::json!(EXCLUDED_BY_DEFAULT)
+        );
+        assert_eq!(
+            on_disk["appearance"]["visibleRows"], 10,
+            "a version-2 ten is a choice"
+        );
+        assert_eq!(
+            read.files.excluded_folders, want,
+            "the app runs with what the file says"
+        );
+
+        let text = std::fs::read_to_string(&file).expect("reads");
+        Preferences::load(&file);
+        assert_eq!(
+            std::fs::read_to_string(&file).expect("reads"),
+            text,
+            "migrated twice"
+        );
+
+        std::fs::write(&file, r#"{"version":1,"appearance":{"visibleRows":10}}"#).expect("writes");
+        Preferences::load(&file);
+        assert_eq!(written(&file)["appearance"]["visibleRows"], 9);
+        let text = std::fs::read_to_string(&file).expect("reads");
+        Preferences::load(&file);
+        assert_eq!(
+            std::fs::read_to_string(&file).expect("reads"),
+            text,
+            "migrated twice"
+        );
+    }
+
+    /// A file each build so far wrote, version 1, 2 or 3, reads and is written back at the
+    /// version every build reads, with a sealed key exactly as it was, even one this account
+    /// cannot open.
+    #[test]
+    fn a_version_one_two_or_three_file_reads_and_is_stamped_for_every_build() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let file = dir.path().join("preferences.json");
+        let sealed = "dpapi:v1:bm90IGEgYmxvYiB0aGlzIGFjY291bnQgc2VhbGVk";
+        for (version, rows) in [(1, 9), (2, 10), (3, 10)] {
+            let given = if version == 3 {
+                serde_json::json!(EXCLUDED_BY_DEFAULT)
+            } else {
+                serde_json::Value::Null
+            };
+            let mut text = serde_json::json!({
+                "version": version,
+                "appearance": { "visibleRows": 10 },
+                "store": { "githubToken": sealed },
+                "files": { "excludedFolders": [r"D:\Mine"] },
+            });
+            if !given.is_null() {
+                text["files"]["defaultExclusionsGiven"] = given;
+            }
+            std::fs::write(&file, text.to_string()).expect("writes");
+
+            let read = Preferences::read(&file);
+            assert_eq!(
+                (read.migrated, read.refused.as_deref()),
+                (3, None),
+                "version {version}"
+            );
+            assert_eq!(
+                read.value.appearance.visible_rows, rows,
+                "version {version}"
+            );
+            let on_disk = written(&file);
+            assert_eq!(on_disk["version"], 1, "version {version}");
+            assert_eq!(on_disk["migrated"], 3, "version {version}");
+            assert_eq!(
+                on_disk["store"]["githubToken"], sealed,
+                "version {version}: the key"
+            );
+            let machine = EXCLUDED_BY_DEFAULT[FIRST_DEFAULTS];
+            let gained = on_disk["files"]["excludedFolders"]
+                .as_array()
+                .expect("a list")
+                .iter()
+                .any(|folder| folder == machine);
+            assert_eq!(
+                gained,
+                version < 3,
+                "version {version}: the machine folders"
+            );
+        }
+    }
+
+    /// A file from a later build than this one reads stays where it is, byte for byte, nothing
+    /// put aside, and the read says nothing may be saved over it.
+    #[test]
+    fn a_file_from_a_future_version_is_left_as_it_is() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let file = dir.path().join("preferences.json");
+        let text = r#"{"version":4,"migrated":5,"store":{"githubToken":"dpapi:v1:a2VwdA=="},"appearance":{"visibleRows":6}}"#;
+        std::fs::write(&file, text).expect("writes");
+
+        let read = Preferences::read(&file);
+        assert!(
+            read.refused.is_some(),
+            "a version-4 file was read as this build's"
+        );
+        assert_eq!(
+            read.value.appearance.visible_rows,
+            Preferences::default().appearance.visible_rows
+        );
+        assert_eq!(std::fs::read_to_string(&file).expect("still there"), text);
+        assert!(
+            !file.with_extension("json.broken").exists(),
+            "it was put aside"
+        );
     }
 
     /// A fresh preferences file holds every default, and has been given every one.

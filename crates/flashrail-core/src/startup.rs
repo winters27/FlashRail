@@ -201,6 +201,7 @@ pub const DUTIES: &[Duty] = &[
     ("clipboard", clipboard),
     ("dictation", dictation),
     ("private mode", private_mode),
+    ("settings file", settings_file),
     ("index", index),
     ("reads", reads),
     ("memory", memory),
@@ -286,6 +287,18 @@ fn private_mode(core: &'static Core, prefs: &Preferences) {
     crate::privacy::report(core, prefs.privacy.paused);
 }
 
+/// The trouble standing for the whole session when the settings file is from a newer Flashrail.
+pub const SETTINGS_REFUSED: &str = "settings-refused";
+
+/// Says, for the session, that nothing changed in settings is saved, when the settings file is
+/// from a Flashrail this one cannot read; a file this one reads withdraws it.
+fn settings_file(core: &'static Core, _prefs: &Preferences) {
+    match core.prefs.refused() {
+        Some(why) => crate::status::report(core, SETTINGS_REFUSED, why.to_string(), None),
+        None => crate::status::resolved(core, SETTINGS_REFUSED),
+    }
+}
+
 /// Last run's index and ranking, then the scan of what is installed.
 fn index(core: &'static Core, _prefs: &Preferences) {
     core.startup.load_index(core);
@@ -300,7 +313,7 @@ fn index(core: &'static Core, _prefs: &Preferences) {
 fn reads(core: &'static Core, prefs: &Preferences) {
     let prefs = prefs.clone();
     core.threads.handle().spawn_blocking(move || {
-        first_settings(&core.first_run, &prefs, &core.prefs.path);
+        first_settings(&core.first_run, &prefs, &core.prefs);
         crate::apply_autostart(
             core,
             prefs.general.open_at_login,
@@ -308,12 +321,16 @@ fn reads(core: &'static Core, prefs: &Preferences) {
         );
         core.startup.watch_installs(core, install_roots(&prefs));
         let scope = prefs.files.indexed_scope();
-        // Wanted whether or not there is an index to build: every file source leaves out what
-        // it leaves out.
-        core.catalog.want(scope.clone());
-        if !scope.roots.is_empty() {
-            core.startup.index_files(core, scope);
-        }
+        // As the preferences were built, so a settings change that applied its own folders
+        // while this one resolved is not walked over with the start's.
+        core.catalog.settle(crate::state::AS_BUILT, &scope, || {
+            // Wanted whether or not there is an index to build: every file source leaves out
+            // what it leaves out.
+            core.catalog.want(scope.clone());
+            if !scope.roots.is_empty() {
+                core.startup.index_files(core, scope.clone());
+            }
+        });
         core.icons.warm();
         crate::reload_snippets(core);
         crate::reload_quicklinks(core);
@@ -337,11 +354,18 @@ fn link(core: &'static Core, _prefs: &Preferences) {
 /// the welcome being every run. Only when there was not one: `FLASHRAIL_FIRST_RUN`
 /// shows the welcome again on a machine that already has settings, and that
 /// must not put them through a save.
-pub(crate) fn first_settings(first: &crate::FirstRun, prefs: &Preferences, path: &std::path::Path) {
+///
+/// Written as the preferences were built ([`crate::state::AS_BUILT`]), so a settings change
+/// saved while the start was reading is never written over.
+pub(crate) fn first_settings(
+    first: &crate::FirstRun,
+    prefs: &Preferences,
+    state: &crate::state::PrefsState,
+) {
     if !first.owed() || !first.unwritten() {
         return;
     }
-    if let Err(err) = prefs.save(path) {
+    if let Err(err) = state.save(prefs, crate::state::AS_BUILT) {
         crate::say!("could not write the first settings file: {err}");
     }
 }
@@ -369,15 +393,16 @@ mod tests {
     fn the_first_settings_are_written_only_where_there_were_none() {
         let dir = tempfile::tempdir().expect("a folder");
         let path = dir.path().join("preferences.json");
+        let state = crate::state::PrefsState::read(dir.path());
         let prefs = Preferences::default();
 
-        first_settings(&crate::FirstRun::for_test(true, false), &prefs, &path);
+        first_settings(&crate::FirstRun::for_test(true, false), &prefs, &state);
         assert!(!path.exists(), "a forced welcome wrote over the settings");
 
-        first_settings(&crate::FirstRun::for_test(false, false), &prefs, &path);
+        first_settings(&crate::FirstRun::for_test(false, false), &prefs, &state);
         assert!(!path.exists(), "a later run wrote settings");
 
-        first_settings(&crate::FirstRun::for_test(true, true), &prefs, &path);
+        first_settings(&crate::FirstRun::for_test(true, true), &prefs, &state);
         assert!(path.exists(), "a first run left no settings file");
     }
 }

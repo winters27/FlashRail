@@ -224,22 +224,97 @@ impl Drop for Taking {
 #[derive(Clone)]
 pub struct PrefsState {
     pub inner: Arc<tokio::sync::Mutex<preferences::Preferences>>,
-    pub(crate) path: Arc<PathBuf>,
+    /// The file, written only by [`PrefsState::save`].
+    path: Arc<PathBuf>,
+    /// How far the file is migrated, which every save writes.
+    migrated: u32,
+    /// Why nothing is saved this session, when the file is from a Flashrail this one cannot
+    /// read. It was left where it is, and the session runs on the defaults.
+    refused: Option<Arc<str>>,
+    /// The number of the last change made under `inner`'s lock ([`PrefsState::stamp`]).
+    changes: Arc<std::sync::atomic::AtomicU64>,
+    /// The number of the change the file holds. Held across each write, so the file always
+    /// ends at the latest change written, whatever order the writers reach it in.
+    written: Arc<std::sync::Mutex<u64>>,
 }
+
+/// The number of the preferences a core was built with, before any change: below every
+/// change's, so what the start writes or applies never lands over a change made since.
+pub(crate) const AS_BUILT: u64 = 0;
 
 impl PrefsState {
     /// The preferences in a data folder, or the defaults where there are none.
     ///
     /// A file that cannot be read is put aside and the defaults used, as
-    /// [`preferences::Preferences::load`] says.
+    /// [`preferences::Preferences::load`] says. A file from a newer Flashrail is left where it
+    /// is, the defaults used, and every save refused ([`PrefsState::refused`]).
     pub(crate) fn read(data_dir: &std::path::Path) -> Self {
         let path = preferences::path(data_dir);
+        let read = preferences::Preferences::read(&path);
+        let refused = read.refused.map(|why| {
+            Arc::from(format!(
+                "Your settings file is from a newer Flashrail than this one ({why}), so it was \
+                 left as it is and nothing changed in settings is saved until that Flashrail \
+                 runs again."
+            ))
+        });
         Self {
-            inner: Arc::new(tokio::sync::Mutex::new(preferences::Preferences::load(
-                &path,
-            ))),
+            inner: Arc::new(tokio::sync::Mutex::new(read.value)),
             path: Arc::new(path),
+            migrated: read.migrated,
+            refused,
+            changes: Arc::default(),
+            written: Arc::default(),
         }
+    }
+
+    /// Numbers a change about to be made to `held`, the preferences under this state's lock,
+    /// or refuses it when nothing may be saved this session.
+    ///
+    /// Taken under the lock, so the numbers run in the order the changes are made: the file
+    /// is written by them ([`PrefsState::save`]) and the file index's scope applied by them
+    /// ([`CatalogState::settle`]).
+    pub(crate) fn stamp(
+        &self,
+        _held: &tokio::sync::MutexGuard<'_, preferences::Preferences>,
+    ) -> Result<u64, String> {
+        if let Some(why) = &self.refused {
+            return Err(why.to_string());
+        }
+        Ok(self
+            .changes
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            + 1)
+    }
+
+    /// Writes `prefs`, the preferences as change `change` ([`PrefsState::stamp`], or
+    /// [`AS_BUILT`]) left them, unless a later change is already written: that one is then what
+    /// the file must hold, and this write is skipped.
+    ///
+    /// Refused when the file is from a newer Flashrail.
+    pub(crate) fn save(&self, prefs: &preferences::Preferences, change: u64) -> Result<(), String> {
+        if let Some(why) = &self.refused {
+            return Err(why.to_string());
+        }
+        let mut written = self.written.lock().unwrap_or_else(|p| p.into_inner());
+        if change < *written {
+            crate::detail!(
+                "preferences: change {change} was not written, change {} already is",
+                *written
+            );
+            return Ok(());
+        }
+        prefs
+            .save_migrated(&self.path, self.migrated)
+            .map_err(|err| err.to_string())?;
+        *written = change;
+        Ok(())
+    }
+
+    /// Why nothing in settings is saved this session, in words for the person: the file is
+    /// from a newer Flashrail. `None` almost always.
+    pub fn refused(&self) -> Option<&str> {
+        self.refused.as_deref()
     }
 }
 
@@ -276,6 +351,12 @@ pub struct CatalogState {
     /// them before anything is walked or watched: every walk, the one a change during a walk
     /// asks for included, and every patch read it, so none uses a request's old copy.
     pub(crate) wanted: Arc<arc_swap::ArcSwap<crate::catalog::Scope>>,
+    /// The number of the preferences change whose scope was applied last
+    /// ([`CatalogState::settle`]), held across each apply.
+    pub(crate) settled: Arc<std::sync::Mutex<u64>>,
+    /// What runs between a scope being resolved off the preferences' lock and being settled:
+    /// nothing, except in a case that holds one resolution while a later one overtakes it.
+    pub(crate) held_resolved: Arc<std::sync::Mutex<Option<ScopeHold>>>,
     /// What a case runs between a patch reading the index and storing the patched one.
     #[cfg(test)]
     pub(crate) between_load_and_store: Arc<std::sync::Mutex<Option<Box<dyn Fn() + Send>>>>,
@@ -287,10 +368,82 @@ pub struct CatalogState {
     pub(crate) patched: Arc<std::sync::Mutex<Vec<PathBuf>>>,
 }
 
+/// A case's hold on a resolved scope ([`CatalogState::hold_resolved`]).
+type ScopeHold = Arc<dyn Fn(&crate::catalog::Scope) + Send + Sync>;
+
 impl CatalogState {
     /// Records the roots and excluded folders the index is wanted for from now on.
     pub(crate) fn want(&self, scope: crate::catalog::Scope) {
         self.wanted.store(Arc::new(scope));
+    }
+
+    /// The roots and excluded folders the index is wanted for now, for a case that says which
+    /// settings change's folders it stayed on.
+    #[doc(hidden)]
+    pub fn wanted(&self) -> crate::catalog::Scope {
+        (*self.wanted.load_full()).clone()
+    }
+
+    /// Runs `hold` with every scope resolved off the preferences' lock, before it is settled:
+    /// a case's seam for holding one resolution while a later change overtakes it.
+    #[doc(hidden)]
+    pub fn hold_resolved(&self, hold: impl Fn(&crate::catalog::Scope) + Send + Sync + 'static) {
+        *self.held_resolved.lock().unwrap_or_else(|p| p.into_inner()) = Some(Arc::new(hold));
+    }
+
+    /// Applies `scope`, resolved off the preferences' lock for change `change`
+    /// ([`PrefsState::stamp`], or [`AS_BUILT`]), through `apply`, unless a later change's scope
+    /// was applied already: that one is what the index must stay on, and this one is dropped.
+    /// Answers whether it was applied.
+    ///
+    /// Resolving a scope asks the disk (a root on a disk that has spun down takes seconds), so
+    /// an older change's resolution can finish after a newer one's. Held across the apply, so
+    /// nothing lands between a newer change's check and its walk. Called on the blocking pool:
+    /// the start's apply reads last run's index inside it.
+    pub(crate) fn settle(
+        &self,
+        change: u64,
+        scope: &crate::catalog::Scope,
+        apply: impl FnOnce(),
+    ) -> bool {
+        let hold = self
+            .held_resolved
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        if let Some(hold) = hold {
+            hold(scope);
+        }
+        let mut settled = self.settled.lock().unwrap_or_else(|p| p.into_inner());
+        if change < *settled {
+            crate::say!(
+                "file index: the folders resolved for settings change {change} were dropped; \
+                 change {} is applied",
+                *settled
+            );
+            return false;
+        }
+        *settled = change;
+        apply();
+        true
+    }
+
+    /// [`CatalogState::settle`] for a settings change: the watcher moves to `scope` and then
+    /// the walk, which is the order a drive switch and a typed root both want.
+    pub(crate) fn re_scope(
+        &self,
+        threads: &'static Threads,
+        watching: &Watching,
+        change: u64,
+        scope: crate::catalog::Scope,
+    ) -> bool {
+        self.settle(change, &scope, || {
+            // The watcher first and then the walk. Moving the watcher matters as much as the
+            // rebuild: left where it was it would go on waking the index for a folder nobody
+            // asked about, and say nothing about the folder somebody just named.
+            watching.re_root(threads, self.clone(), scope.clone());
+            self.rebuild(threads, scope.clone());
+        })
     }
 
     /// Applies a set of changed paths without walking anything, judged by the scope wanted now
@@ -1290,6 +1443,92 @@ mod tests {
     use super::*;
     use crate::registry::CommandRecord;
     use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// Two settings saves race to the disk: the later change reaches it first, the earlier one
+    /// after. The file holds the later change; the start's write, numbered as built, never lands
+    /// over either.
+    #[test]
+    fn a_save_overtaken_on_the_way_to_the_disk_is_not_written() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let state = PrefsState::read(dir.path());
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("a runtime");
+        let (first, second) = runtime.block_on(async {
+            let mut held = state.inner.lock().await;
+            let first = state.stamp(&held).expect("numbered");
+            held.appearance.visible_rows = 5;
+            let first = (held.clone(), first);
+            let second = state.stamp(&held).expect("numbered");
+            held.appearance.visible_rows = 7;
+            (first, (held.clone(), second))
+        });
+
+        state
+            .save(&second.0, second.1)
+            .expect("the later change is written");
+        state
+            .save(&first.0, first.1)
+            .expect("the earlier change is skipped");
+        state
+            .save(&preferences::Preferences::default(), AS_BUILT)
+            .expect("the start's write is skipped");
+
+        let on_disk = preferences::Preferences::load(&preferences::path(dir.path()));
+        assert_eq!(
+            on_disk.appearance.visible_rows, 7,
+            "the earlier save landed last"
+        );
+    }
+
+    /// A file from a newer Flashrail refuses every change and every save, and is left as it was.
+    #[test]
+    fn a_file_from_a_newer_flashrail_refuses_every_save() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let file = preferences::path(dir.path());
+        let text = r#"{"version":4,"appearance":{"visibleRows":6}}"#;
+        std::fs::write(&file, text).expect("writes");
+
+        let state = PrefsState::read(dir.path());
+        let why = state.refused().expect("refused").to_string();
+        assert!(
+            why.contains("newer Flashrail") && why.contains("version 4"),
+            "{why}"
+        );
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("a runtime");
+        let numbered = runtime.block_on(async { state.stamp(&state.inner.lock().await) });
+        assert_eq!(numbered, Err(why.clone()));
+        assert_eq!(
+            state.save(&preferences::Preferences::default(), AS_BUILT),
+            Err(why)
+        );
+        assert_eq!(std::fs::read_to_string(&file).expect("still there"), text);
+    }
+
+    /// A scope resolved for an older settings change lands after a newer one's: it is dropped
+    /// and the newer one stays; one in order is applied.
+    #[test]
+    fn an_older_changes_scope_never_lands_after_a_newer_ones() {
+        let catalog = CatalogState::default();
+        let scope = |root: &str| crate::catalog::Scope::roots(vec![PathBuf::from(root)]);
+        let want = |change: u64, root: &str| {
+            let wanted = scope(root);
+            catalog.settle(change, &wanted, || catalog.want(wanted.clone()))
+        };
+
+        assert!(want(AS_BUILT, r"C:\start"));
+        assert!(want(2, r"C:\second"));
+        assert!(!want(1, r"C:\first"), "the older change was applied");
+        assert!(
+            !want(AS_BUILT, r"C:\start"),
+            "the start was applied after a change"
+        );
+        assert_eq!(catalog.wanted(), scope(r"C:\second"));
+        assert!(want(3, r"C:\third"));
+        assert_eq!(catalog.wanted(), scope(r"C:\third"));
+    }
 
     /// A rebuild asked for while a walk runs walks the scope wanted then, not the first asker's:
     /// the index ends up holding the second scope's roots. And a patch judges by the scope wanted

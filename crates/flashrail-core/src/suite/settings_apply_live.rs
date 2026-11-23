@@ -116,6 +116,33 @@ fn only_a_changed_scope_asks_the_disk() {
     let mut excluded = before.clone();
     excluded.files.excluded_folders.push(r"D:\x".to_string());
     assert!(Redo::asks_the_disk(&before, &excluded));
+
+    // Indexing switched alone, through an import or a reset: off is a scope with no roots,
+    // so the watch and the walk stop; on again is the roots it had.
+    let mut rooted = before.clone();
+    rooted.files.index = true;
+    rooted.files.roots = vec!["C:/somewhere".to_string()];
+    let mut off = rooted.clone();
+    off.files.index = false;
+    assert!(
+        Redo::asks_the_disk(&rooted, &off),
+        "switching indexing off asked nothing"
+    );
+    let stopped = Redo::between(&rooted, &off)
+        .file_roots
+        .expect("a scope to apply");
+    assert!(stopped.roots.is_empty(), "{stopped:?}");
+    assert!(
+        Redo::asks_the_disk(&off, &rooted),
+        "switching indexing on asked nothing"
+    );
+    let started = Redo::between(&off, &rooted)
+        .file_roots
+        .expect("a scope to apply");
+    assert_eq!(
+        started.roots,
+        vec![std::path::PathBuf::from("C:/somewhere")]
+    );
 }
 
 #[test]

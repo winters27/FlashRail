@@ -2017,23 +2017,31 @@ pub async fn start_file_search(core: &'static crate::core::Core) -> Result<Strin
          * lives and where it can be described honestly.
          */
         Some(files::Missing::Absent) => {
-            let files = {
+            let (files, change) = {
                 let mut prefs = state.inner.lock().await;
+                let change = state
+                    .stamp(&prefs)
+                    .map_err(|err| format!("Could not save: {err}"))?;
                 prefs.files.enabled = true;
                 prefs.files.index = true;
 
-                prefs
-                    .save(&state.path)
+                state
+                    .save(&prefs, change)
                     .map_err(|err| format!("Could not save: {err}"))?;
 
-                prefs.files.clone()
+                (prefs.files.clone(), change)
             };
-            // Resolved against the disk off the preferences' lock and the runtime's workers.
-            let roots = tokio::task::spawn_blocking(move || files.indexed_scope())
-                .await
-                .map_err(|err| format!("Could not read the folders: {err}"))?;
+            // Resolved against the disk off the preferences' lock and the runtime's workers, and
+            // walked unless a later change's scope already is.
+            tokio::task::spawn_blocking(move || {
+                let scope = files.indexed_scope();
+                catalog.settle(change, &scope, || {
+                    catalog.rebuild(&core.threads, scope.clone())
+                });
+            })
+            .await
+            .map_err(|err| format!("Could not read the folders: {err}"))?;
 
-            catalog.rebuild(&core.threads, roots);
             Ok("Reading your files. This happens once.".to_string())
         }
     }
@@ -2068,8 +2076,11 @@ pub async fn index_folder(
         return Err("No folder given.".to_string());
     }
 
-    let roots = {
+    let (roots, change) = {
         let mut prefs = state.inner.lock().await;
+        let change = state
+            .stamp(&prefs)
+            .map_err(|err| format!("Could not save: {err}"))?;
 
         // Written into the list as it was given, but compared without case or
         // trailing separators, since `C:/` and `C:\` are the same folder and
@@ -2101,25 +2112,24 @@ pub async fn index_folder(
         // Reported rather than dropped. A change that cannot be written down
         // comes back on the next start, and silently indexing a folder
         // somebody removed is worse than saying the save failed.
-        prefs
-            .save(&state.path)
+        state
+            .save(&prefs, change)
             .map_err(|err| format!("Could not save: {err}"))?;
 
-        prefs.files.clone()
+        (prefs.files.clone(), change)
     };
 
-    // Resolved against the disk on the blocking pool, not on a runtime worker.
+    // Resolved against the disk on the blocking pool, not on a runtime worker. The watcher
+    // follows the folders. Without this it kept watching whatever the list held at startup, so
+    // a folder added here was walked once and then never noticed again, and a folder removed
+    // went on waking the index up. Unless a later change's scope already is applied.
     let listed = roots.roots.clone();
-    let indexed = tokio::task::spawn_blocking(move || roots.indexed_scope())
-        .await
-        .map_err(|err| format!("Could not read the folders: {err}"))?;
-
-    // The watcher follows the folders. Without this it kept watching whatever
-    // the list held at startup, so a folder added here was walked once and
-    // then never noticed again, and a folder removed went on waking the
-    // index up.
-    watching.re_root(&core.threads, catalog.clone(), indexed.clone());
-    catalog.rebuild(&core.threads, indexed);
+    tokio::task::spawn_blocking(move || {
+        let indexed = roots.indexed_scope();
+        catalog.re_scope(&core.threads, watching, change, indexed);
+    })
+    .await
+    .map_err(|err| format!("Could not read the folders: {err}"))?;
 
     Ok(listed)
 }

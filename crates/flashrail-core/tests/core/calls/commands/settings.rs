@@ -70,6 +70,107 @@ fn set_preferences() {
     assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(5)), Ok(5), "every window is told");
 }
 
+/// Two settings saves that change the index's folders race: the first one's folders resolve
+/// slowly and arrive after the second save has applied its own. The index stays on the
+/// second's, which is also what the file holds.
+#[test]
+fn a_slow_older_save_never_rebuilds_its_folders_last() {
+    use std::sync::{mpsc, Mutex};
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let core = built.core;
+    let runtime = core.threads.handle();
+    let folder = |name: &str| {
+        let folder = temp.path().join(name);
+        std::fs::create_dir_all(&folder).expect("a folder");
+        folder
+    };
+    let (first, second) = (folder("first"), folder("second"));
+
+    let (entered, entering) = mpsc::channel();
+    let (release, released) = mpsc::channel::<()>();
+    let (entered, released) = (Mutex::new(entered), Mutex::new(released));
+    let held = first.clone();
+    core.catalog.hold_resolved(move |scope| {
+        if scope.roots == [held.clone()] {
+            let _ = entered.lock().unwrap().send(());
+            let _ = released.lock().unwrap().recv_timeout(std::time::Duration::from_secs(30));
+        }
+    });
+
+    let mut slow = quiet(&built);
+    slow.files.index = true;
+    slow.files.roots = vec![first.to_string_lossy().into_owned()];
+    let mut fast = slow.clone();
+    fast.files.roots = vec![second.to_string_lossy().into_owned()];
+
+    let older = runtime.spawn(flashrail_core::commands::settings::set_preferences(core, slow));
+    entering
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .expect("the first save's folders were never resolved");
+    runtime
+        .block_on(flashrail_core::commands::settings::set_preferences(core, fast))
+        .expect("the second save runs");
+    release.send(()).expect("the first save is still held");
+    runtime
+        .block_on(older)
+        .expect("the first save finished")
+        .expect("the first save runs");
+
+    assert_eq!(
+        core.catalog.wanted().roots,
+        vec![second.clone()],
+        "the first save's folders landed last"
+    );
+    assert_eq!(on_disk(&built).files.roots, vec![second.to_string_lossy().into_owned()]);
+}
+
+/// A settings file from a newer Flashrail: the start says, for the session, that nothing is
+/// saved, every summon's status line says it, a save is refused, and the file is as it was.
+#[test]
+fn a_settings_file_from_a_newer_flashrail_is_never_saved_over() {
+    let temp = crate::support::data_dir();
+    let file = temp.path().join("preferences.json");
+    let text = r#"{"version":4,"appearance":{"visibleRows":6},"store":{"githubToken":"dpapi:v1:a2VwdA=="}}"#;
+    std::fs::write(&file, text).expect("the newer file");
+    let built = core_in(temp.path());
+    let core = built.core;
+    assert!(core.start(), "the core starts");
+    built.shell.run_pending();
+
+    let said = core
+        .status
+        .all()
+        .into_iter()
+        .find(|trouble| trouble.id == flashrail_core::startup::SETTINGS_REFUSED)
+        .expect("nothing said settings are not saved")
+        .message;
+    assert!(said.contains("newer Flashrail"), "{said}");
+    for summon in 0..2 {
+        assert_eq!(
+            flashrail_core::status::summon_notice(core).as_deref(),
+            Some(said.as_str()),
+            "summon {summon}'s status line"
+        );
+    }
+
+    let mut next = quiet(&built);
+    next.appearance.visible_rows = 5;
+    let refused = core
+        .threads
+        .handle()
+        .block_on(flashrail_core::commands::settings::set_preferences(core, next));
+    assert_eq!(refused, Err(said));
+    let rows = core
+        .threads
+        .handle()
+        .block_on(async { core.prefs.inner.lock().await.appearance.visible_rows });
+    assert_ne!(rows, 5, "a refused save changed the session's settings");
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert_eq!(std::fs::read_to_string(&file).expect("still there"), text);
+    assert!(!temp.path().join("preferences.json.broken").exists(), "it was put aside");
+}
+
 /// The window mode and the compact bar's favorites each reach the launcher's size alone: a save
 /// that switches to compact resizes it as compact, one that then shows the favorites resizes it
 /// with them, and one that changes neither does not resize it.

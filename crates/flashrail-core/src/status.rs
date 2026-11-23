@@ -207,6 +207,13 @@ pub fn report(core: &'static Core, id: &str, message: impl Into<String>, section
     }
 }
 
+/// What a summon's status line says before anything is done: the restart's notice, given once
+/// ([`crate::crash::notice_seen`]), else, at every summon of the session, that nothing changed
+/// in settings is saved because the settings file is from a newer Flashrail.
+pub fn summon_notice(core: &'static Core) -> Option<String> {
+    crate::crash::notice_seen(core).or_else(|| core.prefs.refused().map(str::to_string))
+}
+
 /// Says a thing that was failing is working again.
 pub fn resolved(core: &'static Core, id: &str) {
     if core.status.clear(id) {

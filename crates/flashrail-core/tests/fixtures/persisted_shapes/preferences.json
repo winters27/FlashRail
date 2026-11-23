@@ -233,5 +233,6 @@
     "servers": []
   },
   "layouts": [],
-  "version": 3
+  "version": 1,
+  "migrated": 3
 }

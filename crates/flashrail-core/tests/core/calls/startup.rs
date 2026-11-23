@@ -52,6 +52,7 @@ fn run() {
             "clipboard",
             "dictation",
             "private mode",
+            "settings file",
             "index",
             "reads",
             "memory",
@@ -131,14 +132,17 @@ fn summon_answer_and_first_settings() {
     let file = temp.path().join("preferences.json");
     until("a first run wrote no settings file", || file.exists());
 
-    let (later, built) = started_on("{}");
+    // A file already as this build writes its stamps, so reading it writes nothing back.
+    let current = r#"{"appearance":{"visibleRows":7},"version":1,"migrated":3}"#;
+    let (later, built) = started_on(current);
     assert!(!built.shell.calls().contains(&Call::Summon(Summon::Welcome)));
     std::thread::sleep(Duration::from_millis(200));
     assert_eq!(
         std::fs::read_to_string(later.path().join("preferences.json")).expect("the file"),
-        "{}",
+        current,
         "a later run put the settings through a save"
     );
+    assert!(!trouble(&built, flashrail_core::startup::SETTINGS_REFUSED));
 }
 
 /// A summon key Windows refused is said, and the settings open at its row.

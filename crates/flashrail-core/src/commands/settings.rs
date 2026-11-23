@@ -88,14 +88,17 @@ pub async fn set_preferences(
     prefs: preferences::Preferences,
 ) -> Result<(), String> {
     let state = &core.prefs;
-    let previous = {
+    // Numbered under the lock, so a save that reaches the disk after a later one is skipped
+    // and a scope resolved for it after a later one's is dropped.
+    let (previous, change) = {
         let mut current = state.inner.lock().await;
+        let change = state.stamp(&current)?;
         let previous = current.clone();
         *current = prefs.clone();
-        previous
+        (previous, change)
     };
 
-    prefs.save(&state.path).map_err(|e| e.to_string())?;
+    state.save(&prefs, change)?;
 
     /*
      * A chord recorded a moment ago is still under the finger that recorded
@@ -319,12 +322,20 @@ pub async fn set_preferences(
     // appearance slider must not pay for it.
     //
     // Resolving a changed scope asks the disk (a root on a disk that has spun down can take
-    // seconds), so it runs on the blocking pool, never on a runtime worker.
+    // seconds), so it runs on the blocking pool, never on a runtime worker. The scope is
+    // watched and walked there too, through `settle`, unless a later change's scope already is.
     let redo = if preferences::Redo::asks_the_disk(&previous, &prefs) {
         let (before, after) = (previous.clone(), prefs.clone());
-        tokio::task::spawn_blocking(move || preferences::Redo::between(&before, &after))
-            .await
-            .map_err(|err| format!("the new folders could not be read: {err}"))?
+        tokio::task::spawn_blocking(move || {
+            let redo = preferences::Redo::between(&before, &after);
+            if let Some(scope) = &redo.file_roots {
+                core.catalog
+                    .re_scope(&core.threads, &core.watching, change, scope.clone());
+            }
+            redo
+        })
+        .await
+        .map_err(|err| format!("the new folders could not be read: {err}"))?
     } else {
         preferences::Redo::between(&previous, &prefs)
     };
@@ -335,17 +346,6 @@ pub async fn set_preferences(
 
     if redo.scripts {
         crate::reload_scripts(core);
-    }
-
-    if let Some(roots) = redo.file_roots {
-        // The watcher first and then the walk, which is what `index_folder`
-        // does for the drive switches beside this list. Moving the watcher
-        // matters as much as the rebuild: left where it was it would go on
-        // waking the index for a folder nobody asked about, and say nothing
-        // about the folder somebody just named.
-        core.watching
-            .re_root(&core.threads, core.catalog.clone(), roots.clone());
-        core.catalog.rebuild(&core.threads, roots);
     }
 
     // The launcher window re-reads whatever it renders from.
@@ -381,17 +381,18 @@ pub async fn set_markup_defaults(
     // Mutated under the lock and saved outside it, as `set_preferences` does:
     // the save is a blocking file write and nothing else should wait on it.
     let state = &core.prefs;
-    let snapshot = {
+    let (snapshot, change) = {
         let mut prefs = state.inner.lock().await;
+        let change = state.stamp(&prefs)?;
         prefs.screenshot.tool = tool;
         prefs.screenshot.colour = colour;
         prefs.screenshot.weight = weight;
         prefs.screenshot.fill = fill;
         prefs.screenshot.tip = tip;
-        prefs.clone()
+        (prefs.clone(), change)
     };
 
-    snapshot.save(&state.path).map_err(|e| e.to_string())
+    state.save(&snapshot, change)
 }
 
 /// The size the settings window asks for, in logical pixels.
