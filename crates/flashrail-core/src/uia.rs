@@ -1578,10 +1578,18 @@ mod tests {
             },
         ];
         let vouch: Vouch = Arc::new(|_: &str, _: &[String]| true);
-        let asked = runtime.block_on(tabs.of(&windows, &vouch));
+        // The keystroke waits a moment for the reads it starts; one that outlasts it (a loaded
+        // machine, the session file read cold) gives its tabs in the late answer instead.
+        let asked = runtime.block_on(async {
+            let first = tabs.of(&windows, &vouch).await;
+            if first.late {
+                tabs.landed(&windows, &vouch).await
+            } else {
+                first.tabs
+            }
+        });
         let of = |window: isize| -> Vec<Option<String>> {
             asked
-                .tabs
                 .iter()
                 .filter(|tab| tab.window == window)
                 .map(|tab| tab.address.clone())
@@ -2179,6 +2187,13 @@ mod tests {
         let vouch: Vouch = Arc::new(|_: &str, _: &[String]| true);
 
         assert!(runtime.block_on(tabs.of(&window, &vouch)).late);
+        // The read runs on a thread of its own, which a loaded machine may not have started
+        // within the keystroke's wait.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while reads.load(Ordering::SeqCst) == 0 {
+            assert!(std::time::Instant::now() < deadline, "the read never began");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         tabs.forget();
         assert!(runtime.block_on(tabs.of(&window, &vouch)).late);
         assert_eq!(

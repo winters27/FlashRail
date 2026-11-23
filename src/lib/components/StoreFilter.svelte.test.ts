@@ -7,7 +7,11 @@
  * a menu item that does nothing, and that is invisible from either side.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { mount, tick, unmount } from "svelte";
 import type { StoreFilterState } from "$lib/store";
+// Loaded with the file, before any case: compiling the component and its icons is the slow
+// part, and inside a case it counted against that case's five seconds.
+import StoreFilter from "./StoreFilter.svelte";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: async () => null }));
 
@@ -24,9 +28,6 @@ const STATE: StoreFilterState = {
 let cleanup: (() => void) | null = null;
 
 async function control(filter: StoreFilterState, onpick = vi.fn()) {
-  const { mount, unmount, tick } = await import("svelte");
-  const StoreFilter = (await import("./StoreFilter.svelte")).default;
-
   const target = document.createElement("div");
   document.body.append(target);
   const mounted = mount(StoreFilter, { target, props: { filter, onpick } });

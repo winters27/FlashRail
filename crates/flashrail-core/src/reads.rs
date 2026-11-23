@@ -63,7 +63,8 @@ struct Table<T> {
     places: Mutex<HashMap<String, Arc<Semaphore>>>,
 }
 
-/// Takes a key's read out of the table as its thread ends, answered, panicked or not.
+/// Takes a key's read out of the table before its answer goes, or as its thread unwinds from a
+/// panic.
 struct Leave<T> {
     table: Arc<Table<T>>,
     key: String,
@@ -287,8 +288,12 @@ async fn start<A: Send + 'static, T: Send + Sync + 'static>(
             key: key_read,
         };
         let found = read(arg);
-        let _ = send.send(Some(Arc::new(found)));
+        // Out of the table before the answer goes, as on a panic: a waiter that hears it and
+        // asks again at once starts a read of its own. Left until after, that ask could find
+        // this read still in the table and be handed the answer it just had (a window read
+        // in an earlier summon is read again for the later one this way).
         drop(leave);
+        let _ = send.send(Some(Arc::new(found)));
     });
     drop(open);
     if started.is_err() {
@@ -378,7 +383,10 @@ mod tests {
         let runtime = runtime();
         let one = runtime.spawn(ask(&reads, "c:\\stuck"));
         let two = runtime.spawn(ask(&reads, "c:\\stuck"));
-        until("both asks wait", || reads.waiting("c:\\stuck") == 2);
+        // An ask is counted the moment it is made; its read starts on a thread of its own, after.
+        until("both asks wait on a read begun", || {
+            reads.waiting("c:\\stuck") == 2 && gate.started() >= 1
+        });
         assert_eq!(gate.started(), 1, "a second ask started a read");
         assert_eq!(reads.in_flight(), 1);
         go.send(()).expect("the read waits");
@@ -508,12 +516,49 @@ mod tests {
         let runtime = runtime();
         for _ in 0..3 {
             let asked = runtime.spawn(ask(&reads, "c:\\stuck"));
-            until("the ask waits", || reads.waiting("c:\\stuck") == 1);
+            // Begun before the ask goes: a read still waiting to start when its one ask is
+            // given up is never started, and that is a different case.
+            until("the ask waits on a read begun", || {
+                reads.waiting("c:\\stuck") == 1 && gate.started() >= 1
+            });
             asked.abort();
             until("the ask is gone", || reads.waiting("c:\\stuck") == 0);
+            assert!(
+                reads.is_running("c:\\stuck"),
+                "the read left the table with its ask"
+            );
         }
         assert_eq!(gate.started(), 1, "each return to the path read it again");
         drop(go);
+    }
+
+    /// A read is out of the table before its answer is heard: an ask made once the answer is
+    /// out starts a read of its own rather than being handed the answer already given.
+    #[test]
+    fn a_read_leaves_the_table_before_its_answer_is_heard() {
+        let (gate, go) = Gate::new();
+        let reads = gate.table(Stop::default());
+        let runtime = runtime();
+        let asked = runtime.spawn(ask(&reads, "c:\\one"));
+        until("the read starts", || gate.started() == 1);
+        // Held, the read's thread cannot take its entry out, so whatever it does before that
+        // shows here. The wait gives a wrong order time to show; the right one never answers
+        // while the table is held, however long the wait.
+        let open = reads.table.open.lock().expect("the table");
+        go.send(()).expect("the read waits");
+        std::thread::sleep(Duration::from_millis(200));
+        let heard = open
+            .get("c:\\one")
+            .expect("the read is in the table while it is held")
+            .borrow()
+            .is_some();
+        drop(open);
+        assert!(!heard, "the answer was out while its read was still in the table");
+        assert_eq!(
+            runtime.block_on(asked).expect("joined").as_deref(),
+            Some(&7)
+        );
+        assert_eq!(reads.in_flight(), 0);
     }
 
     /// A read that panics answers nothing and leaves the table.

@@ -4758,6 +4758,7 @@
         "reach::tests::files::the_answer_is_where_the_path_lands_not_how_it_was_written",
         "reach::tests::files::walking_out_with_dot_dot_lands_outside_and_has_to_ask",
         "reads::tests::a_path_names_the_volume_it_is_on",
+        "reads::tests::a_read_leaves_the_table_before_its_answer_is_heard",
         "reads::tests::a_read_that_panics_answers_nothing",
         "reads::tests::a_stuck_volume_does_not_hold_another",
         "reads::tests::a_table_of_jobs_holds_no_read_for_another_key",

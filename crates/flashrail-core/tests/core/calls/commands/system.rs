@@ -1340,8 +1340,8 @@ fn app_icon_png() {
 
 /// Row icons on a share that has stopped answering never reach the blocking pool: sixty-four
 /// asked for, two reads begin (one volume's places), a file search's lane and a blocking job
-/// still answer at once, a dropped ask's read is never started, and every ask that stayed
-/// answers once the reads end.
+/// still answer while those reads are held, a dropped ask's read is never started, and every
+/// ask that stayed answers once the reads end.
 #[test]
 fn app_icon_png_leaves_the_blocking_pool_to_search() {
     let temp = crate::support::data_dir();
@@ -1378,7 +1378,20 @@ fn app_icon_png_leaves_the_blocking_pool_to_search() {
         })
         .collect();
     assert_eq!(asks.len(), flashrail_core::reads::PER_VOLUME);
+    // A given-up ask's queued read leaves the table when the runtime next runs it, not when the
+    // ask is aborted.
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while core.icon_reads.in_flight() > flashrail_core::reads::PER_VOLUME {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "a given-up ask's read stayed queued: {} in flight",
+            core.icon_reads.in_flight()
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
     let asked = std::time::Instant::now();
+    // The bound turns a hang into a failure: with the icon reads held, work queued behind them
+    // never answers at all.
     let searched = runtime.block_on(async {
         tokio::time::timeout(Duration::from_secs(2), async {
             let lane = core.threads.lanes.files.run(|| "the file search's answer").await;
@@ -1393,8 +1406,11 @@ fn app_icon_png_leaves_the_blocking_pool_to_search() {
         Ok((Some("the file search's answer"), Some("a blocking job"))),
         "blocking work waited behind the icon asks ({took:?})"
     );
-    assert!(took < Duration::from_millis(500), "blocking work took {took:?}");
-    assert_eq!(core.icon_reads.in_flight(), flashrail_core::reads::PER_VOLUME);
+    assert_eq!(
+        core.icon_reads.in_flight(),
+        flashrail_core::reads::PER_VOLUME,
+        "the reads were still held when the search answered"
+    );
     gate.release();
     for ask in asks {
         assert_eq!(runtime.block_on(ask).expect("joined"), Ok(None), "a share that is not there");
