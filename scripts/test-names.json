@@ -6007,6 +6007,9 @@
         "calls::commands::settings::a_settings_file_from_a_newer_flashrail_is_never_saved_over",
         "calls::commands::settings::a_slow_older_save_never_rebuilds_its_folders_last",
         "calls::commands::settings::action_shortcuts",
+        "calls::commands::settings::an_alias_set_alone_reaches_the_alias_index",
+        "calls::commands::settings::an_entry_hidden_while_saving_is_refused_stays_shown",
+        "calls::commands::settings::an_entry_pinned_while_saving_is_refused_stays_unpinned",
         "calls::commands::settings::emoji_tones",
         "calls::commands::settings::export_preferences",
         "calls::commands::settings::forget_unreadable",
@@ -6340,6 +6343,7 @@
       "run": [
         "arming_twice_does_not_start_two_hooks",
         "calls::apply_dictation",
+        "calls::commands::settings::a_key_bound_to_a_row_is_registered_at_once",
         "calls::commands::settings::set_command_hotkey",
         "calls::dictation::service::enable_hotkey",
         "calls::hooks::check",

@@ -87,15 +87,31 @@ pub async fn set_preferences(
     core: &'static crate::core::Core,
     prefs: preferences::Preferences,
 ) -> Result<(), String> {
+    change_preferences(core, move |held| *held = prefs)
+        .await
+        .map(drop)
+}
+
+/// Changes the preferences held now with `edit`, under their lock, then saves and applies the
+/// result exactly as [`set_preferences`] does, against what was held before the edit. Returns
+/// the preferences as changed.
+///
+/// The way in for a command that changes one thing: the edit is made under the same lock and
+/// number as the save, so it lands on the latest preferences, and a refused save leaves the
+/// held preferences as they were.
+pub(crate) async fn change_preferences(
+    core: &'static crate::core::Core,
+    edit: impl FnOnce(&mut preferences::Preferences) + Send,
+) -> Result<preferences::Preferences, String> {
     let state = &core.prefs;
     // Numbered under the lock, so a save that reaches the disk after a later one is skipped
     // and a scope resolved for it after a later one's is dropped.
-    let (previous, change) = {
+    let (previous, prefs, change) = {
         let mut current = state.inner.lock().await;
         let change = state.stamp(&current)?;
         let previous = current.clone();
-        *current = prefs.clone();
-        (previous, change)
+        edit(&mut *current);
+        (previous, current.clone(), change)
     };
 
     state.save(&prefs, change)?;
@@ -349,8 +365,8 @@ pub async fn set_preferences(
     }
 
     // The launcher window re-reads whatever it renders from.
-    core.bus.publish::<PreferencesChanged>(prefs);
-    Ok(())
+    core.bus.publish::<PreferencesChanged>(prefs.clone());
+    Ok(prefs)
 }
 
 /// Remembers what the screenshot editor was last drawing with.
@@ -556,8 +572,7 @@ pub async fn set_alias(
 ) -> Result<crate::preferences::Preferences, String> {
     let wanted = alias.trim().to_lowercase();
 
-    let next = {
-        let mut current = core.prefs.inner.lock().await;
+    change_preferences(core, move |current| {
         current
             .aliases
             .retain(|a| a.command != command && (wanted.is_empty() || a.alias != wanted));
@@ -568,12 +583,8 @@ pub async fn set_alias(
                 command,
             });
         }
-
-        current.clone()
-    };
-
-    set_preferences(core, next.clone()).await?;
-    Ok(next)
+    })
+    .await
 }
 
 /// One indexed thing, as the settings list shows it.
@@ -717,9 +728,7 @@ pub async fn set_command_hotkey(
 ) -> Result<crate::preferences::Preferences, String> {
     let wanted = accelerator.trim().to_string();
 
-    let next = {
-        let mut current = core.prefs.inner.lock().await;
-
+    change_preferences(core, move |current| {
         // One command has at most one key, and one key means at most one
         // thing. Setting either half replaces whatever held it, because two
         // things answering to one key means whichever registered second
@@ -739,12 +748,8 @@ pub async fn set_command_hotkey(
                 argument: None,
             });
         }
-
-        current.clone()
-    };
-
-    set_preferences(core, next.clone()).await?;
-    Ok(next)
+    })
+    .await
 }
 
 /// Switches one indexed entry off, or back on.
@@ -753,17 +758,13 @@ pub async fn set_hidden(
     command: String,
     hidden: bool,
 ) -> Result<crate::preferences::Preferences, String> {
-    let next = {
-        let mut current = core.prefs.inner.lock().await;
+    change_preferences(core, move |current| {
         current.sources.hidden.retain(|id| id != &command);
         if hidden {
             current.sources.hidden.push(command);
         }
-        current.clone()
-    };
-
-    set_preferences(core, next.clone()).await?;
-    Ok(next)
+    })
+    .await
 }
 
 /// Keeps one entry at the top of the root list, or stops.
@@ -780,17 +781,13 @@ pub async fn set_pinned(
     command: String,
     pinned: bool,
 ) -> Result<crate::preferences::Preferences, String> {
-    let next = {
-        let mut current = core.prefs.inner.lock().await;
+    change_preferences(core, move |current| {
         current.sources.pinned.retain(|id| id != &command);
         if pinned {
             current.sources.pinned.push(command);
         }
-        current.clone()
-    };
-
-    set_preferences(core, next.clone()).await?;
-    Ok(next)
+    })
+    .await
 }
 
 /// The keyboard reference, built from the keys that actually run.

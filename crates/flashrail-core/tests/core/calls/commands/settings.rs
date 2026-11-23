@@ -316,6 +316,117 @@ fn set_pinned() {
     );
 }
 
+/// An alias set alone reaches the alias index as the save applies, and taking it away takes it
+/// out: typing it finds the row without a restart.
+#[test]
+fn an_alias_set_alone_reaches_the_alias_index() {
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let core = built.core;
+    let runtime = core.threads.handle();
+    runtime
+        .block_on(flashrail_core::commands::settings::set_preferences(
+            core,
+            quiet(&built),
+        ))
+        .expect("the hotkeys are off");
+
+    runtime
+        .block_on(flashrail_core::commands::settings::set_alias(
+            core,
+            "app:editor".into(),
+            "Ed".into(),
+        ))
+        .expect("the alias is set");
+    assert_eq!(
+        core.registry.index().aliases.for_command("app:editor"),
+        Some("ed"),
+        "the alias was saved and is not in the index"
+    );
+
+    runtime
+        .block_on(flashrail_core::commands::settings::set_alias(
+            core,
+            "app:editor".into(),
+            "".into(),
+        ))
+        .expect("the alias is taken away");
+    assert_eq!(
+        core.registry.index().aliases.for_command("app:editor"),
+        None,
+        "the alias was taken away and is still in the index"
+    );
+}
+
+/// A core whose settings file is from a newer Flashrail, so every save this session is refused.
+fn refusing(temp: &std::path::Path) -> Built {
+    std::fs::write(
+        temp.join("preferences.json"),
+        r#"{"version":4,"appearance":{"visibleRows":6}}"#,
+    )
+    .expect("the newer file");
+    core_in(temp)
+}
+
+/// The settings the core holds now.
+fn held(built: &Built) -> Preferences {
+    built
+        .core
+        .threads
+        .handle()
+        .block_on(async { built.core.prefs.inner.lock().await.clone() })
+}
+
+/// Hiding an entry while the settings file is from a newer Flashrail is refused, and the
+/// session's settings stay as they were: the entry is still shown.
+#[test]
+fn an_entry_hidden_while_saving_is_refused_stays_shown() {
+    let temp = crate::support::data_dir();
+    let built = refusing(temp.path());
+    let core = built.core;
+    let before = held(&built);
+
+    let refused = core
+        .threads
+        .handle()
+        .block_on(flashrail_core::commands::settings::set_hidden(
+            core,
+            "app:editor".into(),
+            true,
+        ));
+    assert!(refused.is_err(), "{refused:?}");
+    assert_eq!(
+        held(&built).sources.hidden,
+        before.sources.hidden,
+        "a refused save hid the entry for the session"
+    );
+}
+
+/// Pinning an entry while the settings file is from a newer Flashrail is refused, and the
+/// session's settings stay as they were: nothing is pinned.
+#[test]
+fn an_entry_pinned_while_saving_is_refused_stays_unpinned() {
+    let temp = crate::support::data_dir();
+    let built = refusing(temp.path());
+    let core = built.core;
+    let before = held(&built);
+
+    let refused = core
+        .threads
+        .handle()
+        .block_on(flashrail_core::commands::settings::set_pinned(
+            core,
+            "app:editor".into(),
+            true,
+        ));
+    assert!(refused.is_err(), "{refused:?}");
+    assert_eq!(
+        held(&built).sources.pinned,
+        before.sources.pinned,
+        "a refused save pinned the entry for the session"
+    );
+}
+
 /// A panel goes back to what it shipped with and nothing else moves.
 #[test]
 fn reset_panel() {

@@ -372,6 +372,46 @@ mod calls {
                     .expect("every key off");
                 assert!(settle(&core.expander, false), "nothing wants the hook");
             }
+
+            /// A key bound to a row is registered as the save applies, as a settings save
+            /// registers one, and unbinding it releases it: neither waits for a restart. Here
+            /// rather than with the other settings cases because a bound key arms the hook.
+            #[test]
+            fn a_key_bound_to_a_row_is_registered_at_once() {
+                use flashrail_core::commands::settings::set_command_hotkey;
+
+                let _one = ONE_HOOK.lock().unwrap_or_else(|p| p.into_inner());
+                let data = support::data_dir();
+                let built = support::core_in(data.path());
+                let core = built.core;
+                let runtime = core.threads.handle();
+
+                runtime
+                    .block_on(set_command_hotkey(
+                        core,
+                        "app:editor".into(),
+                        "Ctrl+Alt+Shift+F23".into(),
+                    ))
+                    .expect("the key is bound");
+                built.shell.run_pending();
+                assert_eq!(
+                    core.hotkeys.registered(),
+                    vec!["Ctrl+Alt+Shift+F23".to_string()],
+                    "the key was saved and not registered"
+                );
+
+                runtime
+                    .block_on(set_command_hotkey(core, "app:editor".into(), "".into()))
+                    .expect("the key is unbound");
+                built.shell.run_pending();
+                assert!(
+                    core.hotkeys.registered().is_empty(),
+                    "the key was unbound and is still registered"
+                );
+
+                stop(&core.expander);
+                assert!(settle(&core.expander, false));
+            }
         }
     }
 }
