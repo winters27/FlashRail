@@ -54,6 +54,13 @@ export interface LaunchData {
    * a command picked off the root list was run on nothing.
    */
   flashrailObject?: FlashrailObject;
+  /**
+   * Whether to say how far loading has got: launched, loading the module,
+   * loaded, running. Asked for by the view gate, which waits on progress
+   * rather than on a clock. Flashrail does not ask, so a launch from the
+   * window sends nothing more than it always did.
+   */
+  progress?: boolean;
 }
 
 export function workerMain(): void {
@@ -147,6 +154,15 @@ export function workerMain(): void {
   control.handle("Lifecycle/launch", async (params: RpcParams) => {
     const data = params.data as unknown as LaunchData;
 
+    // Posted as each step begins. The manager hears it even while this thread
+    // is held inside `require`, because a message posted from here is queued
+    // on the manager's side at once.
+    const progress: (stage: string) => void =
+      data.progress === true
+        ? (stage) => control.emit("Lifecycle/progress", { stage })
+        : () => {};
+    progress("launched");
+
     held.replace(data.capabilities ?? []);
 
     /*
@@ -238,8 +254,10 @@ export function workerMain(): void {
     });
 
     // The extension bundle is CommonJS, produced by `ray build`.
+    progress("loading");
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const mod = require(data.entrypoint) as { default?: unknown };
+    progress("loaded");
     const entry = mod.default ?? mod;
 
     if (typeof entry !== "function") {
@@ -261,6 +279,8 @@ export function workerMain(): void {
       launchType: data.launchType,
       draftValues: {},
     };
+
+    progress("running");
 
     if (data.mode === "no-view") {
       await (entry as (props: unknown) => unknown | Promise<unknown>)(launchProps);

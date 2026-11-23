@@ -190,6 +190,62 @@ try {
     `and said what it was holding at the end (${Math.round((unloadRes.result?.heap_bytes ?? 0) / 1024 / 1024)} MB)`,
   );
 
+  // ---- how far loading has got, only when asked ----
+  //
+  // The view gate waits on progress rather than a clock, and asks for these
+  // with `progress`. Flashrail does not ask, and a launch that did not ask
+  // (the one above, which has drawn and gone) hears none.
+  assert(
+    !inbox.some(
+      (m) => m.method === "Manager/extensionProgress" && m.params.session_id === sessionId,
+    ),
+    "a launch that did not ask for progress heard none",
+  );
+
+  const watched = await request("Manager/load", {
+    opts: {
+      mode: "View",
+      env: "Development",
+      entrypoint: resolve(root, "test/fixture/list-command.js"),
+      extension_name: "fixture",
+      command_name: "list",
+      is_raycast: true,
+      preferences: {},
+      arguments: {},
+      launch_type: "User",
+      progress: true,
+    },
+  });
+  const watchedId = watched.result?.session_id;
+  const stagesOf = () =>
+    inbox
+      .filter((m) => m.method === "Manager/extensionProgress" && m.params.session_id === watchedId)
+      .map((m) => m.params.stage);
+
+  // Before `ready`: progress is about the worker, so it is not held for the
+  // session the way the extension's own messages are.
+  await waitFor(
+    (m) =>
+      m.method === "Manager/extensionProgress" &&
+      m.params.session_id === watchedId &&
+      m.params.stage === "running",
+    "the last loading step",
+  );
+  assert(
+    stagesOf().join(",") === "launched,loading,loaded,running",
+    `a launch that asked heard each step in order, before ready (${stagesOf().join(",")})`,
+  );
+
+  await request("Manager/ready", { session_id: watchedId });
+  await waitFor(
+    (m) =>
+      m.method === "Manager/extensionMessage" &&
+      m.params.session_id === watchedId &&
+      JSON.parse(m.params.payload).method === "UI/render",
+    "the watched launch's render",
+  );
+  await request("Manager/unload", { session_id: watchedId });
+
   // ---- what the extension itself says ----
   //
   // Workers are spawned with `stdout` and `stderr` set, which hands the host

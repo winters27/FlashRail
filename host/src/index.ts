@@ -642,6 +642,16 @@ class ExtensionHost {
       void this.unload(sessionId);
     });
 
+    // How far loading has got, sent on at once rather than held until ready:
+    // it is about the worker, not something the extension said. Only a launch
+    // that asked for it (`progress`) produces any.
+    control.on("Lifecycle/progress", (p: RpcParams) => {
+      this.rpc.emit("Manager/extensionProgress", {
+        session_id: sessionId,
+        stage: String(p.stage),
+      });
+    });
+
     /*
      * The worker wants something it was not granted, and is now waiting.
      *
@@ -689,6 +699,8 @@ class ExtensionHost {
       // leaves the field out entirely for an ordinary launch, and absent is
       // what `@flashrail/api`'s `actionTarget` answers with.
       flashrailObject: (opts.on ?? undefined) as LaunchData["flashrailObject"],
+      // Only the view gate asks; Flashrail leaves it out and hears nothing more.
+      progress: opts.progress === true,
     };
 
     // Before the launch, which is the first moment the extension can print

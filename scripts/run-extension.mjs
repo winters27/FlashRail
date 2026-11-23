@@ -323,6 +323,19 @@ const startedHostAt = performance.now();
 const child = spawn(process.execPath, [hostJs], { stdio: ["pipe", "pipe", "pipe"] });
 
 /**
+ * When the host last said anything, and how far loading had got.
+ *
+ * Every wait here is on progress rather than on a clock: it goes on while the
+ * host keeps answering, reporting a loading step (`Manager/extensionProgress`,
+ * which this run asks for with `progress`) or relaying something the extension
+ * did, and fails once `patience` passes with none of those. A loaded machine
+ * loads a module and draws a view slower; it does not stop doing either, and a
+ * fixed wait for the first render was what a loaded machine ran out of.
+ */
+let lastProgressAt = Date.now();
+const stages = [];
+
+/**
  * Everything the extension wrote to the console, kept as well as shown.
  *
  * The host relays an extension's `console.log` to its own stderr, which makes
@@ -509,8 +522,14 @@ child.stdout.on("data", (chunk) => {
     if (buf.length - 4 < len) break;
     const msg = JSON.parse(buf.subarray(4, 4 + len).toString("utf8"));
     buf = buf.subarray(4 + len);
+    lastProgressAt = Date.now();
 
     if (msg.id === 1) session = msg.result?.session_id;
+
+    if (msg.method === "Manager/extensionProgress") {
+      stages.push(`${msg.params?.stage} at ${Math.round(performance.now() - startedHostAt)}ms`);
+      continue;
+    }
 
     const waiter = waiting.get(msg.id);
     if (waiter) {
@@ -598,6 +617,9 @@ let renders = 0;
 let lastRenderAt = 0;
 const waits = [];
 
+/** How long one wait goes on while the host keeps making progress (see `untilDrawn`). */
+const ENDLESS = 200_000;
+
 /**
  * Waits for the extension to finish drawing, rather than for a fixed time.
  *
@@ -611,8 +633,9 @@ const waits = [];
  * Quiet rather than merely present, because several extensions draw an empty
  * list and fill it once a promise settles. So: wait for at least one render,
  * then for `quiet` with no further one. An extension that never draws at all
- * still ends at `patience`, and the assertions then fail on what it drew,
- * which is the honest failure.
+ * still ends once `patience` passes with no progress from the host
+ * (`lastProgressAt`), and the assertions then fail on what it drew, which is
+ * the honest failure.
  *
  * Faster than the sleep it replaces in the ordinary case, which is the point
  * of a condition over a guess.
@@ -647,7 +670,12 @@ async function untilDrawn({
   called = "it",
 } = {}) {
   const began = Date.now();
-  const until = began + patience;
+  // Patience runs from this wait's start or the host's latest progress,
+  // whichever is later, so a host still loading or drawing is never cut off.
+  // ENDLESS is no claim about how long anything takes: it only turns an
+  // extension that redraws or calls forever without ever reaching what is
+  // asserted into a failure rather than a gate that never ends.
+  const until = () => Math.min(Math.max(began, lastProgressAt) + patience, began + ENDLESS);
 
   /*
    * Renders from **this** point on, not renders ever.
@@ -660,7 +688,7 @@ async function untilDrawn({
    */
   const before = renders;
 
-  while (Date.now() < until) {
+  while (Date.now() < until()) {
     // Enough is enough, quiet or not: a list still redrawing has already
     // answered the question about to be asked of it.
     if (arrived && arrived()) {
@@ -691,12 +719,16 @@ async function untilDrawn({
   // Out of patience. Said rather than swallowed: a gate that fails on "got 0"
   // without saying whether anything ever drew sends the next person to read
   // the renderer, which is where I looked first and it was not there.
+  const stalled =
+    Date.now() >= began + ENDLESS
+      ? `still busy at ${ENDLESS}ms, never there`
+      : `${patience}ms with no progress, after ${Date.now() - began}ms`;
   waits.push(
     arrived
-      ? `never reached ${called} in ${patience}ms (${renders - before} render(s) meanwhile)`
+      ? `never reached ${called}: ${stalled} (${renders - before} render(s) meanwhile)`
       : renders > before
-        ? `${renders - before} render(s), still drawing after ${patience}ms`
-        : `nothing drew in ${patience}ms`,
+        ? `${renders - before} render(s), still drawing: ${stalled}`
+        : `nothing drew: ${stalled}`,
   );
 
   return renders > before;
@@ -788,32 +820,47 @@ function firstItemOf(root) {
   return root;
 }
 
-send({
-  jsonrpc: "2.0",
-  id: 1,
-  method: "Manager/load",
-  params: {
-    opts: {
-      mode: modeArg,
-      env: "Production",
-      entrypoint,
-      extension_name: extensionName,
-      extension_id: extensionName,
-      command_name: "cmd",
-      is_raycast: true,
-      assets_path: assetsPath,
-      preferences: manifestPreferences(),
-      arguments: {},
-      launch_type: "User",
-      capabilities: granted,
-      // Absent unless `--on` was given, exactly as Rust leaves it out for a
-      // command somebody picked off the root list.
-      ...(actedOn ? { on: actedOn } : {}),
-    },
+/*
+ * The load is answered before `ready` names its session, never a fixed pause
+ * after it: `ready` sent before the answer named no session, the host released
+ * nothing it was holding for one, and the run drew nothing at all. Waited for
+ * the way everything else is, while the host makes progress (starting a
+ * process is progress only once it answers, so this counts from the spawn).
+ */
+let loadAnswered = false;
+ask(1, "Manager/load", {
+  opts: {
+    mode: modeArg,
+    env: "Production",
+    entrypoint,
+    extension_name: extensionName,
+    extension_id: extensionName,
+    command_name: "cmd",
+    is_raycast: true,
+    assets_path: assetsPath,
+    preferences: manifestPreferences(),
+    arguments: {},
+    launch_type: "User",
+    capabilities: granted,
+    // Absent unless `--on` was given, exactly as Rust leaves it out for a
+    // command somebody picked off the root list.
+    ...(actedOn ? { on: actedOn } : {}),
+    // How far loading has got, so the waits below are on progress.
+    progress: true,
   },
+}).then(() => {
+  loadAnswered = true;
 });
 
-await settle(500);
+const loadPatience = 20_000;
+while (!loadAnswered && Date.now() < lastProgressAt + loadPatience) await settle(50);
+if (!loadAnswered || !session) {
+  console.log(`FAIL the host never answered the load: ${loadPatience}ms with no progress`);
+  child.kill();
+  process.exit(1);
+}
+waits.push(`the load answered after ${Math.round(performance.now() - startedHostAt)}ms`);
+
 send({ jsonrpc: "2.0", id: 2, method: "Manager/ready", params: { session_id: session } });
 
 /*
@@ -1670,4 +1717,5 @@ console.log(top ? "\nextension rendered" : "\nextension produced no view");
 // anything ever drew sends the next person to read the renderer, which is
 // where I looked first and it was not there.
 if (waits.length) console.log(`  waited: ${waits.join("; ")}`);
+if (stages.length) console.log(`  loading: ${stages.join("; ")}`);
 process.exit(top && !failed ? 0 : 1);
