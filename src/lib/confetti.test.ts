@@ -43,13 +43,21 @@ describe("confetti", () => {
 
   it("never lets paper fall faster than terminal velocity", () => {
     const pieces = burst(1920, 1080, 200, seeded(11));
+    // Compared by hand and asserted once: an `expect` per piece per frame is
+    // 120,000 matcher calls, which took 1.3 s here and over 5 s on a loaded
+    // machine, the case's whole timeout.
+    let faster: string | null = null;
 
     for (let frame = 0; frame < 600; frame += 1) {
       step(pieces, 1 / 60);
       for (const piece of pieces) {
-        if (piece.paper) expect(piece.vy).toBeLessThanOrEqual(piece.terminal);
+        if (faster === null && piece.paper && piece.vy > piece.terminal) {
+          faster = `frame ${frame}: ${piece.vy} against ${piece.terminal}`;
+        }
       }
     }
+
+    expect(faster).toBeNull();
   });
 
   /**
