@@ -2635,10 +2635,12 @@ mod tests {
         /// 1 s connection with room, under UI Automation's own 2 s.
         const GIVEN_UP: std::time::Duration = std::time::Duration::from_millis(1600);
 
-        /// The bound on a read whose calls stop answering after the connection: the connection,
-        /// then a call's 2 s wait twice (the read tries once more), with room; far under UI
-        /// Automation's own 20 s a call.
-        const GIVEN_UP_AFTER_CONNECTING: std::time::Duration = std::time::Duration::from_millis(5500);
+        /// The bound on a read whose calls stop answering after the connection: UI Automation's
+        /// own 20 s a call. A read whose client's 2 s wait did not apply waits at least that for
+        /// its first call that runs out, on any machine; one whose wait did is given up after
+        /// the connection and a call's 2 s wait twice (the read tries once more), about 4.5 s,
+        /// plus whatever a loaded machine adds (8.07 s once, under two loads).
+        const GIVEN_UP_AFTER_CONNECTING: std::time::Duration = std::time::Duration::from_secs(20);
 
         fn read_timed(window: isize) -> (Vec<crate::uia::Tab>, std::time::Duration) {
             let asked = std::time::Instant::now();
