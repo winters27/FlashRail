@@ -1707,8 +1707,13 @@ mod tests {
         let watcher =
             CatalogWatcher::start_holding(threads, state.clone(), Scope::roots(vec![root.clone()]), || {})
                 .expect("the root is watched");
+        // Few enough that the whole burst fits one of the watch's 16 KB buffers (notify's
+        // `BUF_SIZE`): 36 files, under 100 bytes an event, so even four events a file (the file
+        // made, written and closed, its folder touched) is under 15 KB. A burst past one buffer
+        // is held only while the watcher keeps draining it; a loaded machine starves the
+        // watcher, which loses the changes and walks again: the recovery, not this case.
         for folder in &skipped {
-            for n in 0..50 {
+            for n in 0..12 {
                 std::fs::write(folder.join(format!("churn {n:02}.tmp")), "").expect("a file");
             }
         }
