@@ -1,0 +1,157 @@
+/**
+ * The file index's own rules, run by `verify:source` (design F1 3.1, 11.1, card F1.1).
+ *
+ * - The reference model shares no code with the index: nothing under
+ *   `crates/flashrail-match/` names `flashrail_index` or `flashrail-index`, so a window, a row or
+ *   a verdict can never be read back from the index it checks. The model's windows coming from
+ *   its own operations (`windows_come_from_the_model`) rests on this rule.
+ * - `flashrail-index` has no tokio and no GPUI, and Win32 only under `src/platform/windows/`:
+ *   no `windows::`, `windows_sys::`, `#[link(` or `extern "system"` anywhere else in its sources.
+ * - `flashrail-index` takes `flashrail-match`'s `reference` feature only as a dev-dependency.
+ *
+ * Each rule is a function over text, handed its planted fault by `selfTests`.
+ */
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { code } from "./core-rules.mjs";
+
+const root = resolve(import.meta.dirname, "..");
+const MATCH = "crates/flashrail-match";
+const INDEX = "crates/flashrail-index";
+const INDEX_MANIFEST = `${INDEX}/Cargo.toml`;
+const WINDOWS = `${INDEX}/src/platform/windows/`;
+
+const lineOf = (text, at) => text.slice(0, at).split("\n").length;
+const problem = (file, line, what) => ({ file, line, what });
+const readText = (path) => readFileSync(join(root, path), "utf8").replace(/\r\n/g, "\n");
+
+/** The fewest `.rs` files each walk may find before it is reading nothing. */
+export const MIN_FILES = { [MATCH]: 12, [INDEX]: 14 };
+
+function walk(dir, out = []) {
+  const full = join(root, dir);
+  if (!existsSync(full)) return out;
+  for (const name of readdirSync(full)) {
+    if (name === "target" || name === ".claude" || name === "node_modules") continue;
+    const path = `${dir}/${name}`;
+    if (statSync(join(root, path)).isDirectory()) walk(path, out);
+    else if (path.endsWith(".rs")) out.push(path);
+  }
+  return out;
+}
+
+/** No source of `flashrail-match` names the index. */
+export function referenceIsolation(files) {
+  const found = [];
+  for (const { path, text } of files) {
+    if (!path.startsWith(`${MATCH}/`)) continue;
+    const lexed = code(text);
+    const hit = /\bflashrail_index\b|\bflashrail-index\b/.exec(lexed);
+    if (hit) {
+      found.push(
+        problem(
+          path,
+          lineOf(text, hit.index),
+          "names the file index from flashrail-match: the reference model and its windows share no code with the index (design 11.1), so nothing here may read from it",
+        ),
+      );
+    }
+  }
+  return found;
+}
+
+/** No tokio or GPUI in the index, and Win32 only under `platform/windows/`. */
+export function indexSeams(files) {
+  const found = [];
+  for (const { path, text } of files) {
+    if (!path.startsWith(`${INDEX}/src/`)) continue;
+    const lexed = code(text);
+    for (const hit of lexed.matchAll(/\b(tokio|gpui[A-Za-z0-9_]*)\s*::/g)) {
+      found.push(problem(path, lineOf(text, hit.index), `uses ${hit[1]}: flashrail-index has no tokio and no GPUI (design 3.1)`));
+    }
+    if (path.startsWith(WINDOWS)) continue;
+    for (const hit of lexed.matchAll(/\bwindows(?:_sys)?\s*::|#\s*\[\s*link\s*\(|\bextern\s+"system"/g)) {
+      found.push(
+        problem(path, lineOf(text, hit.index), "calls Win32 outside src/platform/windows/: the engine runs over the platform traits only (design 3.1)"),
+      );
+    }
+  }
+  return found;
+}
+
+/** The `reference` feature reaches the index only through its dev-dependencies. */
+export function referenceOnlyInTests(manifest, path = INDEX_MANIFEST) {
+  const found = [];
+  let table = "";
+  for (const [at, line] of manifest.split("\n").entries()) {
+    const header = /^\s*\[([^\]]+)\]/.exec(line);
+    if (header) {
+      table = header[1].trim();
+      continue;
+    }
+    if (/\breference\b/.test(line.replace(/#.*$/, "")) && /flashrail-match/.test(line) && table !== "dev-dependencies") {
+      found.push(problem(path, at + 1, `takes flashrail-match's reference feature in [${table}]: only [dev-dependencies] may (design 3.1)`));
+    }
+    if (/^\s*(tokio|gpui[A-Za-z0-9_-]*)\s*=/.test(line) && table === "dependencies") {
+      found.push(problem(path, at + 1, "depends on tokio or GPUI: flashrail-index has neither (design 3.1)"));
+    }
+  }
+  return found;
+}
+
+export function indexProblems() {
+  const matchFiles = walk(MATCH);
+  const indexFiles = walk(INDEX);
+  const counts = { [MATCH]: matchFiles.length, [INDEX]: indexFiles.length };
+  const found = [];
+  for (const [dir, min] of Object.entries(MIN_FILES)) {
+    if (counts[dir] < min) found.push(problem(dir, null, `the walk read ${counts[dir]} files here, fewer than its committed ${min}`));
+  }
+  const files = [...matchFiles, ...indexFiles].map((path) => ({ path, text: readText(path) }));
+  found.push(...referenceIsolation(files));
+  found.push(...indexSeams(files));
+  if (existsSync(join(root, INDEX_MANIFEST))) found.push(...referenceOnlyInTests(readText(INDEX_MANIFEST)));
+  else found.push(problem(INDEX_MANIFEST, null, "is not there"));
+  return { problems: found, counts };
+}
+
+/** Each rule handed the fault it exists for, and a clean case it must pass. */
+export function selfTests() {
+  const failed = [];
+  let ran = 0;
+  const expect = (what, got, faulty) => {
+    ran += 1;
+    if ((got.length > 0) !== faulty) failed.push(problem("scripts/index-rules.mjs", null, `self-test failed: ${what}`));
+  };
+  const rs = (path, text) => [{ path, text }];
+  expect(
+    "the reference importing the index",
+    referenceIsolation(rs(`${MATCH}/src/reference/windows.rs`, "use flashrail_index::engine::publish;\n")),
+    true,
+  );
+  expect(
+    "the reference naming the index in a path",
+    referenceIsolation(rs(`${MATCH}/src/reference/model.rs`, "fn f() { let x = flashrail_index::platform::fake::Fake::new(1); }\n")),
+    true,
+  );
+  expect("the index named in a comment", referenceIsolation(rs(`${MATCH}/src/reference/model.rs`, "// flashrail_index reads this\n")), false);
+  expect("the index's own crate", referenceIsolation(rs(`${INDEX}/src/lib.rs`, "use flashrail_index::platform;\n")), false);
+  expect("tokio in the index", indexSeams(rs(`${INDEX}/src/engine/x.rs`, "fn f() { tokio::spawn(async {}); }\n")), true);
+  expect("GPUI in the index", indexSeams(rs(`${INDEX}/src/engine/x.rs`, "use gpui::App;\n")), true);
+  expect("Win32 in the engine", indexSeams(rs(`${INDEX}/src/engine/x.rs`, "use windows::Win32::Foundation::HANDLE;\n")), true);
+  expect("a link block in the engine", indexSeams(rs(`${INDEX}/src/engine/x.rs`, '#[link(name = "ntdll")]\nextern "system" { fn f(); }\n')), true);
+  expect("Win32 under platform/windows", indexSeams(rs(`${WINDOWS}journal.rs`, "use windows::Win32::Foundation::HANDLE;\n")), false);
+  expect("Win32 named in a string", indexSeams(rs(`${INDEX}/src/engine/x.rs`, 'const S: &str = "windows::Win32";\n')), false);
+  expect(
+    "the reference feature as a normal dependency",
+    referenceOnlyInTests('[dependencies]\nflashrail-match = { path = "../flashrail-match", features = ["reference"] }\n'),
+    true,
+  );
+  expect(
+    "the reference feature as a dev-dependency",
+    referenceOnlyInTests('[dependencies]\nflashrail-match = { path = "../flashrail-match" }\n\n[dev-dependencies]\nflashrail-match = { path = "../flashrail-match", features = ["reference"] }\n'),
+    false,
+  );
+  expect("tokio in the manifest", referenceOnlyInTests('[dependencies]\ntokio = "1"\n'), true);
+  return { problems: failed, ran };
+}

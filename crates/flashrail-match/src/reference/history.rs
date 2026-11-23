@@ -40,6 +40,9 @@ pub struct History {
     prefixes: HashSet<(UnitId, String)>,
     all: bool,
     dirty: bool,
+    /// The units a change since the last read reached, or every unit.
+    dirty_units: std::collections::BTreeSet<UnitId>,
+    dirty_all: bool,
 }
 
 impl History {
@@ -49,10 +52,7 @@ impl History {
         Self {
             seen: rest.iter().cloned().collect(),
             rest,
-            touched: Vec::new(),
-            prefixes: HashSet::new(),
-            all: false,
-            dirty: false,
+            ..Self::default()
         }
     }
 
@@ -60,9 +60,13 @@ impl History {
     pub fn changed(&mut self, reach: impl IntoIterator<Item = Reach>) {
         for one in reach {
             match &one {
-                Reach::All => self.all = true,
+                Reach::All => {
+                    self.all = true;
+                    self.dirty_all = true;
+                }
                 Reach::Below(unit, prefix) => {
                     self.prefixes.insert((*unit, prefix.clone()));
+                    self.dirty_units.insert(*unit);
                 }
             }
             self.touched.push(one);
@@ -71,14 +75,22 @@ impl History {
     }
 
     /// Something read the disk: record the current version if it changed since, and hand
-    /// back its rows when it did.
+    /// back its rows when it did. Only the units a change reached are worked out again: the
+    /// rest of the version is the one already recorded (a change that reaches across units,
+    /// a rule input or the scope, reaches every unit).
     pub fn observe(&mut self, model: &Model) -> Option<Vec<Row>> {
         if !self.dirty {
             return None;
         }
-        let rows = model.entries();
+        let rows = if self.dirty_all {
+            model.entries()
+        } else {
+            model.entries_of(&self.dirty_units)
+        };
         self.seen.extend(rows.iter().cloned());
         self.dirty = false;
+        self.dirty_all = false;
+        self.dirty_units.clear();
         Some(rows)
     }
 

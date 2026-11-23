@@ -6543,6 +6543,16 @@
       "ignored": [],
       "run": []
     },
+    "flashrail-index/test/harness": {
+      "ignored": [],
+      "run": [
+        "crash_points_reach_every_write",
+        "harness_catches_each_window_breach",
+        "in_step_points_reach_the_index",
+        "index_equals_model",
+        "windows_come_from_the_model"
+      ]
+    },
     "flashrail-index/test/model": {
       "ignored": [],
       "run": [

@@ -47,8 +47,11 @@ impl Fake {
         let fake = self.disk.unit(unit)?;
         match target {
             Target::Key(key) => {
-                let mut path = Vec::new();
-                let node = fake.root.find(*key, &mut path)?;
+                let path = self.path_of_key(unit, *key)?;
+                let node = self
+                    .disk
+                    .node(unit, &path)
+                    .filter(|node| node.key == *key && node.folder)?;
                 Some((path, node.key))
             }
             Target::Path(names) => {

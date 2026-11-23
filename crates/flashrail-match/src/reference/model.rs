@@ -307,6 +307,15 @@ impl Model {
 
     /// Every entry the scope admits, by today's rules, each once, sorted.
     pub fn entries(&self) -> Vec<Row> {
+        self.entries_where(|_| true)
+    }
+
+    /// The entries of the given units alone: the rows a change inside them can have changed.
+    pub fn entries_of(&self, units: &BTreeSet<UnitId>) -> Vec<Row> {
+        self.entries_where(|unit| units.contains(&unit))
+    }
+
+    fn entries_where(&self, wanted: impl Fn(UnitId) -> bool) -> Vec<Row> {
         let mut cache = Matchers::default();
         let global = self.global_matcher(&mut cache);
         let left_out = Folded::new(
@@ -330,7 +339,7 @@ impl Model {
                 continue;
             };
             let unit = self.unit(id).expect("located");
-            if !unit.present {
+            if !unit.present || !wanted(id) {
                 continue;
             }
             // The folders above the root, from the unit's root down: the walk reads them as
@@ -918,18 +927,28 @@ impl Model {
 #[derive(Clone, Debug, Default)]
 pub struct Prepared {
     pub rows: Vec<Row>,
-    words: Vec<Vec<char>>,
     lengths: Vec<usize>,
     /// Each name's lowercase characters as `match_name` can meet them: the lowercase
     /// string's and each character's own first lowercase; ASCII as a mask, the rest listed.
     ascii: Vec<u128>,
     other: Vec<Vec<char>>,
+    /// Each path as `in:` compares it (`settled`).
+    settled: Vec<String>,
+    /// The rows under each bucket letter (a letter that begins a word of the name).
+    by_letter: HashMap<char, Vec<usize>>,
 }
 
 impl Prepared {
     pub fn new(rows: Vec<Row>) -> Self {
-        let words = rows.iter().map(|row| word_starts(row.name())).collect();
+        let words: Vec<Vec<char>> = rows.iter().map(|row| word_starts(row.name())).collect();
+        let mut by_letter: HashMap<char, Vec<usize>> = HashMap::new();
+        for (at, starts) in words.iter().enumerate() {
+            for &letter in starts {
+                by_letter.entry(letter).or_default().push(at);
+            }
+        }
         let lengths = rows.iter().map(|row| row.name().chars().count()).collect();
+        let settled_paths = rows.iter().map(|row| settled(&row.path)).collect();
         let mut ascii = Vec::with_capacity(rows.len());
         let mut other = Vec::with_capacity(rows.len());
         for row in &rows {
@@ -939,10 +958,11 @@ impl Prepared {
         }
         Self {
             rows,
-            words,
             lengths,
             ascii,
             other,
+            settled: settled_paths,
+            by_letter,
         }
     }
 }
@@ -1025,20 +1045,23 @@ pub fn answer_prepared(
         }
     }
     let mut scored: Vec<((Option<MatchClass>, bool, usize), &Row)> = Vec::new();
-    for (at, row) in prepared.rows.iter().enumerate() {
-        let name = row.name();
-        if bucket {
-            if let Some(letter) = letter {
-                if !prepared.words[at].contains(&letter) {
-                    continue;
-                }
-            }
+    // With the bucket rule, only the rows under the query's letter are judged at all.
+    let all: Vec<usize>;
+    let judged: &[usize] = match (bucket, letter) {
+        (true, Some(letter)) => prepared.by_letter.get(&letter).map_or(&[], Vec::as_slice),
+        _ => {
+            all = (0..prepared.rows.len()).collect();
+            &all
         }
+    };
+    for &at in judged {
+        let row = &prepared.rows[at];
+        let name = row.name();
         if filtering && !filters.allows(row.is_dir, row.kib, row.time, name) {
             continue;
         }
         if !inside.is_empty() {
-            let path = settled(&row.path);
+            let path = &prepared.settled[at];
             if !inside
                 .iter()
                 .any(|folder| path.starts_with(folder.as_str()))
@@ -1109,38 +1132,49 @@ struct Place {
     canon: PathBuf,
 }
 
+thread_local! {
+    /// Every matcher this thread built, by folder path and bytes: the same rule file is judged
+    /// again at every derivation, and building a matcher compiles a glob set.
+    static BUILT: std::cell::RefCell<HashMap<(PathBuf, Vec<u8>), Gitignore>> = std::cell::RefCell::new(HashMap::new());
+}
+
 /// Matchers built once per folder path and bytes, since building one compiles a glob set.
 #[derive(Default)]
-struct Matchers {
-    built: HashMap<(PathBuf, Vec<u8>), Gitignore>,
-}
+struct Matchers;
 
 impl Matchers {
     fn get(&mut self, root: &Path, bytes: &[u8]) -> Gitignore {
-        self.built
-            .entry((root.to_path_buf(), bytes.to_vec()))
-            .or_insert_with(|| {
-                let mut builder = GitignoreBuilder::new(root);
-                // As `GitignoreBuilder::add` reads a file: `BufRead::lines`, a BOM taken off
-                // the first line, a line that is not UTF-8 ending the read.
-                let mut first = true;
-                for raw in bytes.split(|&b| b == b'\n') {
-                    let raw = raw.strip_suffix(b"\r").unwrap_or(raw);
-                    let Ok(line) = std::str::from_utf8(raw) else {
-                        break;
-                    };
-                    let line = if first {
-                        line.trim_start_matches('\u{feff}')
-                    } else {
-                        line
-                    };
-                    first = false;
-                    let _ = builder.add_line(None, line);
-                }
-                // `lines` yields nothing after a final newline.
-                builder.build().unwrap_or_else(|_| Gitignore::empty())
-            })
-            .clone()
+        BUILT.with(|built| {
+            let mut built = built.borrow_mut();
+            // A bound, so a long run of changing rule files cannot grow it without end.
+            if built.len() > 4096 {
+                built.clear();
+            }
+            built
+                .entry((root.to_path_buf(), bytes.to_vec()))
+                .or_insert_with(|| {
+                    let mut builder = GitignoreBuilder::new(root);
+                    // As `GitignoreBuilder::add` reads a file: `BufRead::lines`, a BOM taken off
+                    // the first line, a line that is not UTF-8 ending the read.
+                    let mut first = true;
+                    for raw in bytes.split(|&b| b == b'\n') {
+                        let raw = raw.strip_suffix(b"\r").unwrap_or(raw);
+                        let Ok(line) = std::str::from_utf8(raw) else {
+                            break;
+                        };
+                        let line = if first {
+                            line.trim_start_matches('\u{feff}')
+                        } else {
+                            line
+                        };
+                        first = false;
+                        let _ = builder.add_line(None, line);
+                    }
+                    // `lines` yields nothing after a final newline.
+                    builder.build().unwrap_or_else(|_| Gitignore::empty())
+                })
+                .clone()
+        })
     }
 }
 

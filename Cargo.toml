@@ -42,6 +42,24 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 debug = false
 
+# The file index's reference harness (card F1.1) checks every rest of 100 seeds of 200 steps
+# against the model in `npm run verify`, and the model judges every entry by the ignore rules.
+# Unoptimised, that is minutes; optimised, it fits the gate. Debug assertions stay on.
+[profile.dev.package.flashrail-match]
+opt-level = 2
+
+[profile.dev.package.flashrail-index]
+opt-level = 2
+
+[profile.dev.package.ignore]
+opt-level = 2
+
+[profile.dev.package.globset]
+opt-level = 2
+
+[profile.dev.package.regex-automata]
+opt-level = 2
+
 # The two GPUI crates Flashrail modifies, as hash-pinned copies of their published files plus the hunks
 # vendor/gpui.json records. In the same commit as flashrail-native's exact pins, so the lock
 # never names the registry copies; scripts/lock-diff.mjs fails on [[patch.unused]] and on either

@@ -13,6 +13,7 @@ import { tmpdir as scratchRoot } from "node:os";
 import { SOURCE, TAURI_POINTER, read, source, tauriVersion } from "./versions.mjs";
 import { selfTests, workspaceProblems } from "./workspace-rules.mjs";
 import { coreProblems, selfTests as coreSelfTests } from "./core-rules.mjs";
+import { indexProblems, selfTests as indexSelfTests } from "./index-rules.mjs";
 
 const SKIP = new Set([
   "node_modules",
@@ -5520,6 +5521,25 @@ if (tracked.status !== 0) {
 
   console.log(
     `core rules: ${Object.entries(counts)
+      .map(([what, n]) => `${n} files in ${what}`)
+      .join(", ")}; ${tests.ran} self-tests`,
+  );
+}
+
+/*
+ * The file index's seams: the reference model names nothing of the index, the index has no
+ * tokio, no GPUI and Win32 only under its platform/windows, and the reference feature reaches
+ * it only as a dev-dependency. The rules are in `index-rules.mjs`, each with its planted fault.
+ */
+{
+  const { problems, counts } = indexProblems();
+  for (const one of problems) fail(one.file, one.line, one.what);
+
+  const tests = indexSelfTests();
+  for (const one of tests.problems) fail(one.file, one.line, one.what);
+
+  console.log(
+    `index rules: ${Object.entries(counts)
       .map(([what, n]) => `${n} files in ${what}`)
       .join(", ")}; ${tests.ran} self-tests`,
   );

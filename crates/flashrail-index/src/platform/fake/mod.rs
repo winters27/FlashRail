@@ -22,7 +22,9 @@ pub mod watch;
 
 use std::collections::HashMap;
 
-use crate::platform::{Arm, Change, ChangeSource, Cursor, SourceKind, UnitId, UnitInfo, Volumes};
+use crate::platform::{
+    Arm, Change, ChangeSource, Cursor, FolderKey, SourceKind, UnitId, UnitInfo, Volumes,
+};
 use points::{Point, Points};
 use volume::Disk;
 
@@ -40,7 +42,13 @@ pub struct Fake {
     pub records: u32,
     /// Called before every read of the disk, so the harness can record the version read.
     pub observer: Option<Box<dyn FnMut(&Disk)>>,
+    /// Where each folder key is, as of the disk's change count: a listing by key finds its
+    /// folder without walking the tree.
+    keys: KeyPaths,
 }
+
+/// Each folder's path by unit and key, and the change count it was read at.
+type KeyPaths = std::cell::RefCell<Option<(u64, HashMap<(UnitId, FolderKey), Vec<Vec<u16>>>)>>;
 
 impl Fake {
     pub fn new(seed: u64) -> Self {
@@ -55,7 +63,42 @@ impl Fake {
             listings: 0,
             records: 0,
             observer: None,
+            keys: std::cell::RefCell::new(None),
         }
+    }
+
+    /// The path of the folder with `key` in `unit`, now.
+    pub(crate) fn path_of_key(&self, unit: UnitId, key: FolderKey) -> Option<Vec<Vec<u16>>> {
+        let mut keys = self.keys.borrow_mut();
+        let fresh = keys
+            .as_ref()
+            .is_some_and(|(at, _)| *at == self.disk.changes);
+        if !fresh {
+            fn visit(
+                node: &volume::FakeNode,
+                unit: UnitId,
+                path: &mut Vec<Vec<u16>>,
+                out: &mut HashMap<(UnitId, FolderKey), Vec<Vec<u16>>>,
+            ) {
+                if node.folder {
+                    out.entry((unit, node.key)).or_insert_with(|| path.clone());
+                }
+                for child in &node.children {
+                    if child.folder {
+                        path.push(child.name.clone());
+                        visit(child, unit, path, out);
+                        path.pop();
+                    }
+                }
+            }
+            let mut out = HashMap::new();
+            for fake in &self.disk.units {
+                visit(&fake.root, fake.id, &mut Vec::new(), &mut out);
+            }
+            *keys = Some((self.disk.changes, out));
+        }
+        keys.as_ref()
+            .and_then(|(_, out)| out.get(&(unit, key)).cloned())
     }
 
     /// The index began a batch: listings and record reads count from 0 again.
