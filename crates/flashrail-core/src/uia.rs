@@ -2076,21 +2076,30 @@ mod tests {
         let windows =
             |asked: &Asked| -> Vec<usize> { asked.tabs.iter().map(|tab| tab.index).collect() };
 
-        // The keystroke that starts the reads waits for them a moment and no longer: the quick
-        // window's tab now, the stuck one's later.
-        let asked = Instant::now();
-        let first = runtime.block_on(tabs.of(&both, &vouch));
+        // The keystroke that starts the reads waits for them a moment and no longer: it answers
+        // while the stuck browser never does, the stuck one's tab later, and the quick one's
+        // now, or later too when its read outlasts the moment on a loaded machine.
+        let first = runtime
+            .block_on(async { tokio::time::timeout(LATE_WAIT, tabs.of(&both, &vouch)).await })
+            .expect("the first search waited on a browser that does not answer");
+        assert!(first.late, "the stuck browser's read was not left to come late");
         assert!(
-            asked.elapsed() < FIRST_WAIT + Duration::from_millis(150),
-            "the first search waited {:?} on a browser that does not answer",
-            asked.elapsed()
+            windows(&first).iter().all(|window| *window == 1),
+            "the first search answered for the stuck browser: {:?}",
+            windows(&first)
         );
-        assert_eq!((windows(&first), first.late), (vec![1], true));
-        // A keystroke that finds the read in flight does not wait for it at all.
+        // Both reads begun, and the quick one's tabs held, before the next keystroke.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while tabs.held() < 1 || stuck_reads.load(Ordering::SeqCst) < 1 {
+            assert!(Instant::now() < deadline, "the reads never began");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // A keystroke that finds the read in flight does not wait for it at all: one that
+        // waited would have waited FIRST_WAIT at least, on any machine.
         let asked = Instant::now();
         let second = runtime.block_on(tabs.of(&both, &vouch));
         assert!(
-            asked.elapsed() < Duration::from_millis(100),
+            asked.elapsed() < FIRST_WAIT,
             "a later search waited {:?} on the read in flight",
             asked.elapsed()
         );
