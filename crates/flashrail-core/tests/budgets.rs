@@ -67,6 +67,45 @@ fn corpus(n: usize) -> Vec<CommandRecord> {
         .collect()
 }
 
+/// How long `work` kept this thread on a processor, in microseconds.
+///
+/// The thread's own time rather than the clock, for a budget of the work: what a loaded
+/// machine adds is time spent waiting for a processor, which the clock counts and the
+/// thread's time does not (the store browse read 182 ms by the clock against its 150 ms budget
+/// beside two loads, and 23 to 30 ms alone). Windows charges a thread's time at each clock
+/// tick, so a reading is within a tick (15.6 ms) of the truth, far inside a budget whose point
+/// is a change of kind. A ratio of two readings stays on the clock: a tick would swamp it.
+fn on_processor_us(work: impl FnOnce()) -> u128 {
+    use windows::Win32::Foundation::FILETIME;
+    use windows::Win32::System::Threading::{GetCurrentThread, GetThreadTimes};
+
+    let spent = || {
+        let (mut created, mut exited, mut kernel, mut user) = (
+            FILETIME::default(),
+            FILETIME::default(),
+            FILETIME::default(),
+            FILETIME::default(),
+        );
+        // SAFETY: the calling thread's pseudo-handle and four out-parameters.
+        unsafe { GetThreadTimes(GetCurrentThread(), &mut created, &mut exited, &mut kernel, &mut user) }
+            .expect("this thread's times");
+        let ticks = |at: FILETIME| u128::from(at.dwHighDateTime) << 32 | u128::from(at.dwLowDateTime);
+        // In 100 ns units.
+        ticks(kernel) + ticks(user)
+    };
+
+    let before = spent();
+    work();
+    (spent() - before) / 10
+}
+
+/// [`rank`], timed by the thread's own time ([`on_processor_us`]).
+fn rank_on_processor(corpus: &[CommandRecord], query: &str) -> u128 {
+    on_processor_us(|| {
+        rank(corpus, query);
+    })
+}
+
 fn rank(corpus: &[CommandRecord], query: &str) -> u128 {
     let start = Instant::now();
 
@@ -155,7 +194,7 @@ fn ranking_a_whole_index_stays_within_one_keystroke() {
     // Every prefix of a word somebody would type. The first keystroke is the
     // worst: one letter matches nearly everything.
     for query in ["v", "vi", "vis", "visu", "visual", "visual studio"] {
-        let took = rank(&corpus, query);
+        let took = rank_on_processor(&corpus, query);
 
         // Said on every run rather than only when it breaks. A budget that
         // speaks only on failure cannot show which way the number is moving,
@@ -180,7 +219,7 @@ fn a_query_matching_nothing_is_not_the_expensive_case() {
     // through the ranker, and it happens on every keystroke of a word that is
     // not there yet.
     let corpus = corpus(1_500);
-    let took = rank(&corpus, "zzqx");
+    let took = rank_on_processor(&corpus, "zzqx");
 
     assert!(took < per_keystroke_us(), "took {took} us");
 }
@@ -190,7 +229,7 @@ fn an_empty_query_does_not_cost_more_than_a_full_one() {
     // The root list. It ranks the whole corpus with no text to match against,
     // and it is drawn every time the launcher opens.
     let corpus = corpus(1_500);
-    let took = rank(&corpus, "");
+    let took = rank_on_processor(&corpus, "");
 
     assert!(took < per_keystroke_us(), "took {took} us");
 }
@@ -324,10 +363,10 @@ mod the_store {
             ..Default::default()
         };
 
-        let at = Instant::now();
-        let out = store::browse(&catalog.listings, &[], |_| None, &query, NOW);
-        std::hint::black_box(&out);
-        at.elapsed().as_micros()
+        super::on_processor_us(|| {
+            let out = store::browse(&catalog.listings, &[], |_| None, &query, NOW);
+            std::hint::black_box(&out);
+        })
     }
 
     /// The real size, measured against the live index on 2026-09-01.
