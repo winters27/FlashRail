@@ -329,6 +329,16 @@ pub const QUERY_PATIENCE: std::time::Duration = std::time::Duration::from_secs(6
 /// query runs inside the job that ends it with Flashrail.
 #[cfg(windows)]
 pub fn scan_apps_folder(start: crate::bounded::Start<'_>) -> Vec<AppRecord> {
+    scan_apps_folder_within(start, QUERY_PATIENCE)
+}
+
+/// [`scan_apps_folder`], giving the query `patience` rather than [`QUERY_PATIENCE`]: for a
+/// case about what the query asks and answers, not about how fast PowerShell runs here.
+#[cfg(windows)]
+pub fn scan_apps_folder_within(
+    start: crate::bounded::Start<'_>,
+    patience: std::time::Duration,
+) -> Vec<AppRecord> {
     use crate::helper::{Io, Spec, CREATE_NO_WINDOW};
 
     let mut query = Spec::new("powershell.exe");
@@ -341,7 +351,7 @@ pub fn scan_apps_folder(start: crate::bounded::Start<'_>) -> Vec<AppRecord> {
 
     let output = start(&query, None)
         .map_err(std::io::Error::from)
-        .and_then(|helper| helper.wait_with_output(QUERY_PATIENCE));
+        .and_then(|helper| helper.wait_with_output(patience));
 
     let Ok(output) = output else {
         return Vec::new();
