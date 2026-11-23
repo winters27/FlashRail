@@ -186,11 +186,15 @@ fn two_cores_keep_to_their_own_folders() {
 fn a_start_racing_the_shutdown_starts_nothing() {
     let temp = crate::support::data_dir();
     let built = core_in(temp.path());
+    // A thread that does not watch its stop and ends only when this case lets it go (or this
+    // case ends, dropping `release`): the shutdown waits on it, up to its own bound, instead
+    // of on an 800 ms sleep this case had to outrun.
+    let (release, let_go) = std::sync::mpsc::channel::<()>();
     built
         .core
         .threads
-        .spawn("flashrail-test-slow-to-stop", Writes::No, |_| {
-            std::thread::sleep(std::time::Duration::from_millis(800));
+        .spawn("flashrail-test-slow-to-stop", Writes::No, move |_| {
+            let _ = let_go.recv();
         })
         .expect("a thread starts before the stop");
 
@@ -198,9 +202,18 @@ fn a_start_racing_the_shutdown_starts_nothing() {
     let stopper = std::thread::spawn(move || {
         core.shutdown();
     });
-    std::thread::sleep(std::time::Duration::from_millis(200));
-    assert!(core.stopping(), "the shutdown had begun and the core did not say so");
+    // The shutdown begins on its own thread, which a loaded machine may not have run yet. The
+    // bound only turns a core that never says so into a failure rather than a hang.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !core.stopping() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the shutdown had begun and the core did not say so"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     assert!(!core.start(), "a start during the shutdown started");
+    drop(release);
     stopper.join().expect("the shutdown thread");
 }
 
