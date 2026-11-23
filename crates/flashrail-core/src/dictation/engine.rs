@@ -208,11 +208,20 @@ pub async fn install_in(
         // Moved file by file rather than renaming the staging directory over
         // the install directory: the archive was downloaded *into* the
         // install directory, so renaming over it would take the staging path
-        // out from under itself.
-        for entry in std::fs::read_dir(&staging)? {
-            let entry = entry?;
-            std::fs::rename(entry.path(), dir.join(entry.file_name()))?;
-        }
+        // out from under itself. Each entry was just unpacked, so each move
+        // waits out real-time scanning of it, on a blocking thread rather
+        // than this task's worker.
+        let (from, into) = (staging.clone(), dir.clone());
+        tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+            for entry in std::fs::read_dir(&from)? {
+                let entry = entry?;
+                let to = into.join(entry.file_name());
+                crate::files_ops::rename_just_written(&entry.path(), &to)?;
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|e| DictationError::Other(format!("The engine's files were not moved: {e}")))??;
         let _ = std::fs::remove_dir_all(&staging);
 
         probe(start, &exe).await

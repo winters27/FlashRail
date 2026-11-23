@@ -525,6 +525,51 @@ pub fn same_checksum(a: &str, b: &str) -> bool {
     !a.is_empty() && a == b
 }
 
+/// The longest a rename of something Flashrail has just written waits for whatever holds it.
+pub const SETTLE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Renames `from` to `to`, waiting out a hold on what was just written there, [`SETTLE_WAIT`]
+/// at most, then reporting the error.
+///
+/// For a file or folder Flashrail has just written and now moves into place. Real-time scanning
+/// opens a file the moment it is closed, and while any file inside a folder is open, by anyone
+/// and however it is shared, Windows refuses to rename the folder with `ERROR_ACCESS_DENIED`
+/// (5); a file held without delete sharing refuses with `ERROR_SHARING_VIOLATION` (32).
+/// Measured 2026-11-23: twelve build-like folders written and renamed at once were refused 19
+/// times in 2,400, and the Restart Manager named no process holding them, so the holder was in
+/// the kernel. A scan lets go in milliseconds, so the rename is tried again with a growing
+/// pause, as installers do. Any other error is reported at once.
+pub fn rename_just_written(from: &Path, to: &Path) -> std::io::Result<()> {
+    settled_by(std::time::Instant::now() + SETTLE_WAIT, || {
+        std::fs::rename(from, to)
+    })
+}
+
+/// Runs `attempt` until it succeeds, fails other than by a hold, or `until` has passed: no pause
+/// runs past `until`, so a try made at or after it is the last.
+fn settled_by<T>(
+    until: std::time::Instant,
+    mut attempt: impl FnMut() -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    const FIRST_PAUSE: std::time::Duration = std::time::Duration::from_millis(10);
+    const LONGEST_PAUSE: std::time::Duration = std::time::Duration::from_millis(200);
+
+    let mut pause = FIRST_PAUSE;
+    loop {
+        let err = match attempt() {
+            Ok(done) => return Ok(done),
+            Err(err) => err,
+        };
+        let now = std::time::Instant::now();
+        let held = matches!(err.raw_os_error(), Some(5 | 32));
+        if !held || now >= until {
+            return Err(err);
+        }
+        std::thread::sleep(pause.min(until - now));
+        pause = (pause * 2).min(LONGEST_PAUSE);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1151,5 +1196,122 @@ mod checksums {
     fn nothing_never_matches() {
         assert!(!same_checksum("", ""));
         assert!(!same_checksum("   ", ""));
+    }
+}
+
+/// A folder just written, with a file inside it held open on another thread, as real-time
+/// scanning holds one, while it is renamed into place.
+#[cfg(all(test, windows))]
+mod renaming_what_was_just_written {
+    use super::*;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    /// A built folder holding one file, and where it goes.
+    fn built(name: &str) -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let scratch = tempfile::tempdir().expect("a temp directory");
+        let from = scratch.path().join(format!(".{name}.installing"));
+        std::fs::create_dir_all(&from).expect("the folder");
+        std::fs::write(from.join("bundle.js"), "export default 1;\n").expect("its file");
+        let to = scratch.path().join(name);
+        (scratch, from, to)
+    }
+
+    /// Holds `file` open on a thread of its own until told to let go, and says when it has.
+    fn held(file: PathBuf) -> (mpsc::Sender<()>, mpsc::Receiver<()>, std::thread::JoinHandle<()>) {
+        let (holding, opened) = mpsc::channel();
+        let (release, let_go) = mpsc::channel::<()>();
+        let (gone, closed) = mpsc::channel();
+        let holder = std::thread::spawn(move || {
+            let open = std::fs::File::open(&file).expect("the file opens");
+            holding.send(()).expect("the case waits");
+            let _ = let_go.recv();
+            drop(open);
+            let _ = gone.send(());
+        });
+        opened.recv().expect("the file is held");
+        (release, closed, holder)
+    }
+
+    /// Refused while the file is held, then renamed once it is let go: the hold is released by
+    /// the first refusal, not by a time, so the second try is the one that has to land.
+    #[test]
+    fn a_folder_let_go_within_the_wait_is_renamed() {
+        let (_scratch, from, to) = built("demo");
+        let (release, closed, holder) = held(from.join("bundle.js"));
+
+        let mut refused = Vec::new();
+        let renamed = settled_by(Instant::now() + SETTLE_WAIT, || {
+            let tried = std::fs::rename(&from, &to);
+            if let Err(err) = &tried {
+                refused.push(err.raw_os_error());
+                if refused.len() == 1 {
+                    let _ = release.send(());
+                    let _ = closed.recv();
+                }
+            }
+            tried
+        });
+        holder.join().expect("the holder ends");
+
+        assert_eq!(refused, [Some(5)], "the held folder's refusals");
+        renamed.expect("the folder is renamed once its file is let go");
+        assert!(to.join("bundle.js").is_file(), "it arrived whole");
+        assert!(!from.exists(), "and left where it was built");
+    }
+
+    /// Held past the wait: the refusal is reported once the wait is up, never before it, and the
+    /// folder is where it was.
+    #[test]
+    fn a_folder_held_past_the_wait_is_reported_at_the_wait() {
+        let (_scratch, from, to) = built("demo");
+        let (release, closed, holder) = held(from.join("bundle.js"));
+
+        let asked = Instant::now();
+        let said = rename_just_written(&from, &to).expect_err("a folder held throughout");
+        let took = asked.elapsed();
+        let _ = release.send(());
+        let _ = closed.recv();
+        holder.join().expect("the holder ends");
+
+        assert_eq!(said.raw_os_error(), Some(5), "{said}");
+        assert!(took >= SETTLE_WAIT, "it gave up after {took:?}, inside the wait");
+        assert!(from.join("bundle.js").is_file() && !to.exists(), "the folder moved anyway");
+    }
+
+    /// A hold is tried until the wait is up, and no try is made after one at or past it: the
+    /// error comes at the wait, not a pause later.
+    #[test]
+    fn a_hold_is_tried_until_the_wait_and_no_further() {
+        for code in [5, 32] {
+            let until = Instant::now() + SETTLE_WAIT;
+            let mut tried = Vec::new();
+            let said = settled_by(until, || {
+                tried.push(Instant::now());
+                Err::<(), _>(std::io::Error::from_raw_os_error(code))
+            });
+            let answered = Instant::now();
+
+            assert_eq!(said.expect_err("held throughout").raw_os_error(), Some(code));
+            assert!(answered >= until, "error {code} was reported before the wait was up");
+            assert!(tried.len() > 1, "error {code} was tried once");
+            let past = tried.iter().position(|at| *at >= until);
+            assert!(
+                past.is_none_or(|first| first == tried.len() - 1),
+                "error {code} was tried again after a try past the wait"
+            );
+        }
+    }
+
+    /// Anything but a hold is reported at once.
+    #[test]
+    fn any_other_error_is_reported_at_once() {
+        let mut tries = 0;
+        let said = settled_by(Instant::now() + Duration::from_secs(60), || {
+            tries += 1;
+            Err::<(), _>(std::io::Error::from_raw_os_error(3))
+        });
+        assert_eq!(said.expect_err("a missing path").raw_os_error(), Some(3));
+        assert_eq!(tries, 1, "a missing path was tried again");
     }
 }

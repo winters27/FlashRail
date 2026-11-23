@@ -983,8 +983,14 @@ pub fn install(
 /// It is dot-prefixed for the same reason the build directory is: `pins` skips
 /// dot-prefixed directories, so a copy waiting to be deleted is never read as
 /// an installed extension.
+///
+/// Every rename here is of a folder Flashrail has just written, so each waits
+/// out real-time scanning of its fresh files
+/// ([`crate::files_ops::rename_just_written`]).
 #[cfg(windows)]
 fn swap_into_place(built: &Path, dest: &Path) -> Result<(), String> {
+    use crate::files_ops::rename_just_written;
+
     let previous = dest.with_file_name(format!(
         ".{}.replaced",
         dest.file_name().unwrap_or_default().to_string_lossy()
@@ -995,7 +1001,7 @@ fn swap_into_place(built: &Path, dest: &Path) -> Result<(), String> {
 
     let held = dest.exists();
     if held {
-        std::fs::rename(dest, &previous).map_err(|err| {
+        rename_just_written(dest, &previous).map_err(|err| {
             format!(
                 "could not move the installed {} aside to replace it: {err}. \
                  It is still there and still works.",
@@ -1004,11 +1010,11 @@ fn swap_into_place(built: &Path, dest: &Path) -> Result<(), String> {
         })?;
     }
 
-    if let Err(err) = std::fs::rename(built, dest) {
+    if let Err(err) = rename_just_written(built, dest) {
         // The new one did not land, so put the old one back rather than
         // leaving nothing where an extension used to be.
         if held {
-            let _ = std::fs::rename(&previous, dest);
+            let _ = rename_just_written(&previous, dest);
         }
         return Err(format!(
             "could not put {} in place: {err}",
@@ -1488,6 +1494,46 @@ mod swapping {
             dest.join("assets").join("logo.png").exists(),
             "and it is whole, not half deleted"
         );
+    }
+
+    /// A fresh build whose file stays held past the rename's wait does not
+    /// land, says so, and leaves the working copy where it was.
+    #[test]
+    fn a_build_held_past_the_wait_leaves_the_working_copy_in_place() {
+        let scratch = tempfile::tempdir().expect("a temp directory");
+        let built = scratch.path().join(".demo.installing");
+        let dest = scratch.path().join("demo");
+        tree(&dest, "old");
+        tree(&built, "new");
+
+        let (holding, opened) = std::sync::mpsc::channel();
+        let (release, let_go) = std::sync::mpsc::channel::<()>();
+        let file = built.join("which.txt");
+        let holder = std::thread::spawn(move || {
+            let open = std::fs::File::open(&file).expect("the file opens");
+            holding.send(()).expect("the case waits");
+            let _ = let_go.recv();
+            drop(open);
+        });
+        opened.recv().expect("the file is held");
+
+        let asked = std::time::Instant::now();
+        let said = swap_into_place(&built, &dest).expect_err("a build held throughout");
+        let took = asked.elapsed();
+        let _ = release.send(());
+        holder.join().expect("the holder ends");
+
+        assert!(said.contains("could not put"), "{said}");
+        assert!(
+            took >= crate::files_ops::SETTLE_WAIT,
+            "the swap gave up on its held build after {took:?}, without waiting for it"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dest.join("which.txt")).expect("read"),
+            "old",
+            "the working copy is back in place"
+        );
+        assert!(built.join("which.txt").is_file(), "the build is left as it was");
     }
 
     /// A copy left by a swap that did not reach its own cleanup is cleared
