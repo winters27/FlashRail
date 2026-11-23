@@ -16,6 +16,7 @@ import { encodeFrame, FrameDecoder } from "./proto/framing";
 import { RpcPeer, type RpcParams } from "./proto/rpc";
 import { workerMain, type LaunchData } from "./worker/worker";
 import { answer, askBuffer } from "./worker/ask";
+import { coreShare } from "./share";
 
 /**
  * Renders anything throwable as readable text. Rejections arriving over RPC
@@ -537,9 +538,7 @@ class ExtensionHost {
       // is the number a worker is stopped at, and it is the only one worth
       // putting next to the usage.
       heap_limit_bytes: WORKER_MAX_HEAP_MB * 1024 * 1024,
-      // One decimal place. The difference between 0.4% and 0.7% of a core is
-      // not a difference anybody acts on, and the digits after it are noise.
-      core_percent: Math.round(since.utilization * 1000) / 10,
+      core_percent: coreShare(since.utilization),
       answering: heap !== null,
     };
   }

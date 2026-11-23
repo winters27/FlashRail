@@ -8,6 +8,7 @@
 import React, { useState } from "react";
 import { createRenderer } from "../src/render/renderer";
 import type { Op } from "../src/render/nodes";
+import { coreShare } from "../src/share";
 
 const commits: Op[][] = [];
 const renderer = createRenderer({
@@ -95,6 +96,13 @@ assert(
   third.some((o) => o.op === "remove"),
   `shrinking the list emitted remove ops, got ${JSON.stringify(third.map((o) => o.op))}`,
 );
+
+// A worker's share of a core, as the Extensions panel is given it: a reading a
+// hair below zero (two counters read a moment apart on a loaded machine) is
+// none, and nothing is more than a whole core.
+assert(coreShare(-0.003) === 0, `a reading below zero is held at 0%, got ${coreShare(-0.003)}`);
+assert(coreShare(0.0071) === 0.7, `a share is a percent to one place, got ${coreShare(0.0071)}`);
+assert(coreShare(1.2) === 100, `a reading past a core is held at 100%, got ${coreShare(1.2)}`);
 
 console.log(`\ncommits: ${commits.map((c) => c.length).join(", ")} ops`);
 console.log(JSON.stringify(commits[1], null, 2));
