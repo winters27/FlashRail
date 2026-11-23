@@ -3,14 +3,28 @@ name = "flashrail-match"
 version.workspace = true
 edition = "2021"
 license = "AGPL-3.0-only"
-description = "Flashrail's file matcher, filters and scope rules, shared by the catalog and the file index"
+description = "Flashrail's file matcher, filters and scope rules, shared by the catalog, the file index and the reference model"
 publish = false
 
 # What decides a file answer, in one place: the matcher every row ranks by, the operator
-# parser, the scope predicate and the git rule inputs.
+# parser, the scope predicate and the git rule inputs. The `reference` feature adds the
+# reference model, its windows and the generator the file index is tested against; only tests
+# turn it on (flashrail-index and flashrail-core take it as a dev-dependency), so no shipped
+# build carries it.
 
 [lib]
 doctest = false
+
+[features]
+# Names nothing but its own code: a feature that enables a dependency would make
+# `cargo test --workspace` and a narrower run build different graphs (workspace-rules.mjs).
+reference = []
+
+[dependencies]
+# The reference model judges the ignore rules with the same crate today's walk reads them
+# with, at the version the lock already holds (flashrail-core already builds it). Read only
+# under `reference`.
+ignore = "0.4.33"
 
 [[test]]
 name = "match_parity"

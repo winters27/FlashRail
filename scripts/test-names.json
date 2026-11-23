@@ -6505,6 +6505,13 @@
         "the_watch_hears_a_write_and_ends_on_its_unwatch"
       ]
     },
+    "flashrail-core/test/reference_today": {
+      "ignored": [],
+      "run": [
+        "model_equals_today",
+        "rule_inputs_match_ignore"
+      ]
+    },
     "flashrail-core/test/store_audit": {
       "ignored": [
         "the_most_installed_extensions_install_and_say_what_they_needed"
@@ -6552,6 +6559,8 @@
         "matcher::tests::a_query_is_looked_up_by_its_first_letter",
         "matcher::tests::a_query_with_no_letters_has_no_bucket",
         "matcher::tests::an_extension_is_looked_up_by_the_extension_not_the_dot",
+        "reference::names::tests::lowercase_equality_is_not_ntfs",
+        "reference::names::tests::names_round_trip",
         "rules::tests::excludes_file_is_read_as_the_ignore_crate_reads_it",
         "scope::tests::scope_predicate_matches_folded"
       ]

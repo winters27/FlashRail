@@ -7,8 +7,14 @@
 //!   predicate the file index judges entries by.
 //! - [`rules`]: the git rule inputs, every file today's walk reads to decide what it leaves
 //!   out.
+//! - [`reference`] (feature `reference`, tests only): the reference model, its history and
+//!   windows, the generator of operations, queries and names that the file index is checked
+//!   against. It shares nothing with the index but this crate.
 
 pub mod filters;
 pub mod matcher;
 pub mod rules;
 pub mod scope;
+
+#[cfg(feature = "reference")]
+pub mod reference;

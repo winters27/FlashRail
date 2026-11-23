@@ -116,5 +116,8 @@ notify = "8.2.0"
 # A paused clock for the cases that drive what sleeps (`start_paused`): the same tokio, one
 # feature more, no package the lock does not already hold.
 tokio = { version = "1.53.1", features = ["test-util"] }
+# The reference model, for `tests/reference_today.rs`, which holds it equal to today's
+# catalog and today's walk.
+flashrail-match = { path = "../flashrail-match", features = ["reference"] }
 
 # Profiles are the workspace's: see the root Cargo.toml.

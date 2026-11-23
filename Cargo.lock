@@ -2227,6 +2227,9 @@ dependencies = [
 [[package]]
 name = "flashrail-match"
 version = "0.4.8"
+dependencies = [
+ "ignore",
+]
 
 [[package]]
 name = "flashrail-native"
