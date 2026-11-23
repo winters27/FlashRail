@@ -2993,19 +2993,22 @@ for (const file of walked(CORE_SRC)) {
  * Both arguments are named rather than only the call, because the diff is only
  * a diff if it is between the state that was stored and the state arriving.
  * `Redo::between(&prefs, &prefs)` is empty for every save ever made.
+ *
+ * The comparison lives in `change_preferences`, which `set_preferences` and
+ * every command that changes one setting go through, so both are held here:
+ * that the save goes through it, and that it compares.
  */
 {
   const WHERE = pin("crates/flashrail-core/src/commands/settings.rs");
   const acts = readFileSync(WHERE, "utf8");
-  const at = acts.indexOf("pub async fn set_preferences(");
+  const save = acts.indexOf("pub async fn set_preferences(");
+  const change = acts.indexOf("pub(crate) async fn change_preferences(");
 
-  if (at < 0) {
-    fail(WHERE, null, "set_preferences is gone, and it is what a settings save calls");
-  } else {
-    // Counted from the function, not from the file. A whole-file search here
-    // would be satisfied by the phrase appearing in a doc comment somewhere
-    // else in a 1,300 line module, which is how two rules in this script
-    // passed their own sabotage before.
+  // Counted from the function, not from the file. A whole-file search here
+  // would be satisfied by the phrase appearing in a doc comment somewhere
+  // else in a 1,300 line module, which is how two rules in this script
+  // passed their own sabotage before.
+  function bodyAt(at) {
     const opened = acts.indexOf("{", at);
     let depth = 0;
     let end = opened;
@@ -3016,14 +3019,28 @@ for (const file of walked(CORE_SRC)) {
         break;
       }
     }
+    return acts.slice(opened, end);
+  }
 
-    const body = acts.slice(opened, end);
-
-    if (!/Redo::between\(\s*&previous\s*,\s*&prefs\s*\)/.test(body)) {
+  if (save < 0) {
+    fail(WHERE, null, "set_preferences is gone, and it is what a settings save calls");
+  } else if (change < 0) {
+    fail(WHERE, null, "change_preferences is gone, and it is how a settings save is compared and applied");
+  } else {
+    if (!/\bchange_preferences\(/.test(bodyAt(save))) {
       fail(
         WHERE,
-        lineOf(acts, at),
-        "set_preferences does not compare the stored preferences with the " +
+        lineOf(acts, save),
+        "set_preferences does not go through change_preferences, so a settings " +
+          "save is neither compared with the stored preferences nor applied",
+      );
+    }
+
+    if (!/Redo::between\(\s*&previous\s*,\s*&prefs\s*\)/.test(bodyAt(change))) {
+      fail(
+        WHERE,
+        lineOf(acts, change),
+        "change_preferences does not compare the stored preferences with the " +
           "ones arriving, so nothing below it can be true: the sources, the " +
           "script folders and the indexed roots are saved and never applied",
       );
