@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use flashrail_core::threads::{abandonable, Threads, Writes, ABANDONED_POLL, WORKER_NAME};
+use flashrail_core::threads::{abandonable, Threads, Writes, WORKER_NAME};
 
 #[test]
 fn a_registered_thread_carries_its_name_and_is_listed_until_it_ends() {
@@ -26,22 +26,38 @@ fn a_registered_thread_carries_its_name_and_is_listed_until_it_ends() {
 
 #[test]
 fn a_writer_that_ignores_its_stop_is_reported_at_the_deadline() {
+    // How long either thread below holds on without its stop: a stop that waited for one ends
+    // no sooner, on any machine.
+    const HOLDS: Duration = Duration::from_secs(30);
+
+    // One that watches its stop ends at the raise and is not reported. It would otherwise hold
+    // past the deadline, so only a thread that did not hear the stop can reach it.
     let threads = Threads::new().expect("a runtime");
     threads
-        .spawn("flashrail-test-stubborn", Writes::Yes, |_| {
-            std::thread::sleep(Duration::from_secs(3));
-        })
-        .expect("the thread starts");
-    threads
         .spawn("flashrail-test-polite", Writes::Yes, |stop| {
-            stop.wait_until(Instant::now() + Duration::from_secs(30));
+            stop.wait_until(Instant::now() + HOLDS * 2);
         })
         .expect("the thread starts");
+    let deadline = Instant::now() + HOLDS;
+    let report = threads.stop_all(deadline);
+    assert!(Instant::now() < deadline, "the polite thread held the stop to its deadline");
+    assert!(report.not_stopped.is_empty(), "{report:?}");
 
+    // One that ignores its stop is reported once the deadline passes, and the stop does not
+    // wait for it: it holds until this case lets it go after the stop, or for HOLDS.
+    let threads = Threads::new().expect("a runtime");
+    let (release, let_go) = std::sync::mpsc::channel::<()>();
+    threads
+        .spawn("flashrail-test-stubborn", Writes::Yes, move |_| {
+            let _ = let_go.recv_timeout(HOLDS);
+        })
+        .expect("the thread starts");
     let started = Instant::now();
     let report = threads.stop_all(Instant::now() + Duration::from_millis(300));
+    let took = started.elapsed();
+    drop(release);
 
-    assert!(started.elapsed() < Duration::from_secs(2), "the deadline was not kept");
+    assert!(took < HOLDS, "the deadline was not kept: the stop waited {took:?}");
     assert_eq!(report.not_stopped, vec!["flashrail-test-stubborn".to_string()]);
     assert_eq!(report.writers_not_stopped, vec!["flashrail-test-stubborn".to_string()]);
 }
@@ -98,14 +114,17 @@ fn a_quit_does_not_wait_for_an_abandoned_call() {
     blocked.recv_timeout(Duration::from_secs(5)).expect("the call is under way");
 
     let started = Instant::now();
-    let report = threads.stop_all(started + Duration::from_secs(2));
+    let deadline = started + Duration::from_secs(2);
+    let report = threads.stop_all(deadline);
     let took = started.elapsed();
 
+    // A waiter that never looked at its stop would hold the quit to its deadline, and be
+    // reported there, on any machine; one that looks (every `ABANDONED_POLL`) ends before it.
+    // How soon before is the machine's, not a claim: 0.7 s under two loads.
     assert!(report.not_stopped.is_empty(), "{report:?}");
-    // The waiter looks every ABANDONED_POLL; the rest is the runtime's own stop.
     assert!(
-        took < ABANDONED_POLL + Duration::from_millis(480),
-        "the quit took {took:?} with a call stuck, where the waiter looks every {ABANDONED_POLL:?}"
+        Instant::now() < deadline,
+        "the quit took {took:?} with a call stuck, to its deadline"
     );
     assert_eq!(answer.try_recv(), Ok(None), "the waiter gave up on the answer");
     drop(release);
