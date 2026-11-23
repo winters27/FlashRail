@@ -74,12 +74,26 @@ pub fn refuse_on_ui_thread(what: &impl std::fmt::Debug) -> windows::core::Result
 /// calling thread's messages as a COM wait does, so on the UI thread it would
 /// dispatch the window's messages in the middle of an update. `what` names the
 /// feature for the log and for the error the caller hands on.
+///
+/// Off the UI thread it first keeps the process's multithreaded apartment alive, once, for
+/// the rest of the process. The WinRT calls run on threads that entered no apartment, so their
+/// objects live in the implicit one, and COM tears the multithreaded apartment down once its
+/// last explicit member leaves: a thread that had joined it for a virtual-desktop call and then
+/// ended took it with it mid-recognition, an access violation (`tests/com.rs`, 18 of 60 runs of
+/// two cases side by side on a loaded machine). The first WinRT use pays for it, never startup.
 pub fn winrt(what: &str) -> Result<(), String> {
     if crate::main_thread::is_marked() {
         crate::say!("{ON_UI_THREAD}: refused {what} on the UI thread");
         REFUSED_HERE.with(|refused| refused.set(true));
         return Err(format!("{what}: refused on the UI thread"));
     }
+    static KEPT: std::sync::Once = std::sync::Once::new();
+    KEPT.call_once(|| {
+        // SAFETY: no arguments; the usage it takes is never released, on purpose.
+        if let Err(err) = unsafe { windows::Win32::System::Com::CoIncrementMTAUsage() } {
+            crate::say!("could not keep the multithreaded apartment for {what}: {err}");
+        }
+    });
     Ok(())
 }
 

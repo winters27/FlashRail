@@ -6458,6 +6458,12 @@
         "twenty_summons_and_hides_come_back_to_where_they_began"
       ]
     },
+    "flashrail-core/test/mta": {
+      "ignored": [],
+      "run": [
+        "a_thread_that_leaves_the_apartment_does_not_take_it_from_winrt"
+      ]
+    },
     "flashrail-core/test/platform": {
       "ignored": [],
       "run": [
