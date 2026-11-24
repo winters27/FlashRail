@@ -3948,6 +3948,42 @@ impl Action for SearchWeb {
 /// whichever browser is the default.
 struct OpenUrl;
 
+/// The browser a page row's `program` names, when it is one Flashrail knows by its program's
+/// name (a row's program is never a way to start anything else with an address) and its program
+/// file is still there: one uninstalled since the search leaves the page to the default browser
+/// (CB2 m7).
+fn page_browser(program: Option<&str>) -> Option<&str> {
+    program.filter(|program| {
+        std::path::Path::new(program)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(crate::browsers::known_by_exe)
+            .is_some()
+            && std::path::Path::new(program).is_file()
+    })
+}
+
+/// The Chromium profile folder `browser` opens `address` in: the one whose history holds the
+/// page, when the browser has several (CB2 m6). Read on the browsers' lane, from the copies the
+/// search keeps.
+async fn page_profile(
+    core: &'static crate::core::Core,
+    browser: Option<&str>,
+    address: &str,
+) -> Option<String> {
+    let (program, url) = (browser?.to_string(), address.to_string());
+    let scratch = crate::state::data_dir(core).join("browser-copies");
+    core.threads
+        .lanes
+        .browsers
+        .run(move || {
+            crate::browsers::chromium_profile_of(&program, &url, &scratch, &core.history_copies)
+        })
+        .await
+        .ok()
+        .flatten()
+}
+
 #[async_trait]
 impl Action for OpenUrl {
     fn id(&self) -> &str {
@@ -3979,41 +4015,8 @@ impl Action for OpenUrl {
         // or a model that has just read a web page telling it what to open.
         // None of those is Flashrail's own text.
         let address = crate::reach::url(&object.target)?;
-        // Only a browser Flashrail knows by its program's name: a row's program is never a way
-        // to start anything else with an address. One whose program has gone since the search
-        // (uninstalled) leaves the page to the default browser (CB2 m7).
-        let browser = object.program.as_deref().filter(|program| {
-            std::path::Path::new(program)
-                .file_name()
-                .and_then(|name| name.to_str())
-                .and_then(crate::browsers::known_by_exe)
-                .is_some()
-                && std::path::Path::new(program).is_file()
-        });
-        // In the Chromium profile whose history holds the page, when the browser has several
-        // (CB2 m6); read on the browsers' lane, from the copies the search keeps.
-        let profile = match browser {
-            Some(program) => {
-                let (core, program, url) = (ctx.core, program.to_string(), address.clone());
-                let scratch = crate::state::data_dir(core).join("browser-copies");
-                core.threads
-                    .lanes
-                    .browsers
-                    .run(move || {
-                        crate::browsers::chromium_profile_of(
-                            &program,
-                            &url,
-                            &scratch,
-                            &core.history_copies,
-                        )
-                    })
-                    .await
-                    .ok()
-                    .flatten()
-            }
-            None => None,
-        };
-
+        let browser = page_browser(object.program.as_deref());
+        let profile = page_profile(ctx.core, browser, &address).await;
         match (browser, profile) {
             (Some(program), Some(profile)) => ctx.core.platform.open_with_args(
                 &address,

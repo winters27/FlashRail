@@ -2140,7 +2140,7 @@ for (const file of walked(CORE_SRC)) {
  * so the rule cannot pass by matching nothing after a rename.
  */
 {
-  const OPENS = /\bplatform\s*\.\s*open\(/g;
+  const OPENS = /\bplatform\s*\.\s*open(?:_with_args)?\(/g;
   let opens = 0;
 
   for (const file of walked(CORE_SRC)) {
