@@ -210,6 +210,10 @@ const CASES: &[(&str, fn())] = &[
         the_tray_menu_closes_when_the_keyboard_goes_elsewhere,
     ),
     (
+        "launcher::a_file_named_what_was_typed_goes_above_the_typed_address",
+        a_file_named_what_was_typed_goes_above_the_typed_address,
+    ),
+    (
         "launcher::a_screen_narrower_than_the_launcher_holds_it_whole",
         a_screen_narrower_than_the_launcher_holds_it_whole,
     ),
