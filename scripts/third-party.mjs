@@ -129,7 +129,7 @@ const NOTICES = [
   { heading: "accesskit_windows (accesskit_windows 0.34.0 in vendor/)", lines: ["vendor/accesskit.json records", "a removed node's platform node is disconnected from UI Automation"] },
   { heading: "gpui-kit, gpui-base and gpui-component", lines: ["GPUI Kit and GPUI Component, by Longbridge", "LICENSE-APACHE-2.0.txt"] },
   { heading: "Lucide and Feather icons, via gpui-kit-assets", lines: ["Copyright (c) 2026 Lucide Icons and Contributors", "Copyright (c) 2013-present Cole Bemis"] },
-  { heading: "Public Suffix List (vendor/public_suffix_list.dat)", lines: ["Mozilla Public License, v. 2.0", "Its source form is the file in"] },
+  { heading: "Public Suffix List (vendor/public_suffix_list.dat)", lines: ["Mozilla Public License, v. 2.0", "Its source form is the file in", "ships beside this file as public_suffix_list.dat"] },
   { heading: "Every other Rust crate the native build ships", lines: ["THIRD-PARTY.txt"] },
 ];
 
@@ -393,6 +393,16 @@ for (const p of crates) {
 
 const notice = existsSync(NOTICE) ? readFileSync(NOTICE, "utf8") : "";
 for (const gap of noticeGaps(notice)) fail(gap);
+// MPL 2.0 section 3.2 (a): the list's source form ships beside NOTICE, the very file the build
+// reads (CB2B m6).
+{
+  const read = (path) => (existsSync(path) ? readFileSync(path) : null);
+  const built = read(join(root, "vendor", "public_suffix_list.dat"));
+  const shipped = read(join(root, "resources", "public_suffix_list.dat"));
+  if (!built || !shipped || !built.equals(shipped)) {
+    fail("resources/public_suffix_list.dat is not byte for byte vendor/public_suffix_list.dat, the list the build reads");
+  }
+}
 const embedded = [];
 for (const p of crates) {
   const e = EMBEDS[p.name];

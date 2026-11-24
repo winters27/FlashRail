@@ -225,7 +225,9 @@ Subject to the Mozilla Public License, v. 2.0 (https://mozilla.org/MPL/2.0/).
 
 Its rules are built into the native build as a sorted table, unchanged. Its
 source form is the file in this repository, the copy the publicsuffix 2.3.0
-crate carries; a case pins its SHA-256.
+crate carries; a case pins its SHA-256. That source form ships beside this
+file as public_suffix_list.dat, byte for byte the file the build reads (SHA-256
+88ba7239ff5d73a9fd4037aca6007dc8d1a8de22af34463b56e2a2585a74e6fc).
 
 --------------------------------------------------------------------------
 
