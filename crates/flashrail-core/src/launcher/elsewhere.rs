@@ -33,28 +33,18 @@ const FILE_ENDINGS: &[&str] = &[
 ];
 
 /// The Public Suffix List (<https://publicsuffix.org>, Mozilla Public License 2.0), vendored as
-/// the `publicsuffix` 2.3.0 crate carries it, and never fetched at run time: what a typed host
-/// must end in to be an address (CB2 M3). Its hash is pinned by a case.
-const PUBLIC_SUFFIXES: &str = include_str!("../../../../vendor/public_suffix_list.dat");
-
-/// The list's rules, sorted for a binary search, read once at the first host asked about:
-/// `com`, `co.uk`, `*.ck` (every label under `ck`), `!www.ck` (an exception to that).
-fn suffix_rules() -> &'static [&'static str] {
-    static RULES: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
-    RULES.get_or_init(|| {
-        let mut rules: Vec<&'static str> = PUBLIC_SUFFIXES
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty() && !line.starts_with("//"))
-            .collect();
-        rules.sort_unstable();
-        rules.dedup();
-        rules
-    })
+/// `vendor/public_suffix_list.dat` (the copy the `publicsuffix` 2.3.0 crate carries) and never
+/// fetched at run time: what a typed host must end in to be an address (CB2 M3). Its rules, as
+/// `build.rs` sorts them: `com`, `co.uk`, `*.ck` (every label under `ck`), `!www.ck` (an
+/// exception to that). The file's hash is pinned by a case.
+mod public_suffixes {
+    include!(concat!(env!("OUT_DIR"), "/public_suffixes.rs"));
 }
 
 fn is_rule(rule: &str) -> bool {
-    suffix_rules().binary_search(&rule).is_ok()
+    public_suffixes::PUBLIC_SUFFIXES
+        .binary_search(&rule)
+        .is_ok()
 }
 
 /// Whether `host` (lower case) is a name somebody can register under the Public Suffix List: it
@@ -812,12 +802,13 @@ mod tests {
         }
     }
 
-    /// The vendored Public Suffix List is the one its source line names, never changed by hand:
-    /// its SHA-256, line endings as the checkout wrote them taken back to the file's own LF.
+    /// The vendored Public Suffix List is the one its source line names, never changed by hand
+    /// (its SHA-256, line endings as the checkout wrote them taken back to the file's own LF),
+    /// and the table `build.rs` makes of it holds every rule it has, sorted, for the binary search.
     #[test]
     fn the_public_suffix_list_is_the_one_vendored() {
         use sha2::Digest;
-        let text = PUBLIC_SUFFIXES.replace("\r\n", "\n");
+        let text = include_str!("../../../../vendor/public_suffix_list.dat").replace("\r\n", "\n");
         let sum: String = sha2::Sha256::digest(text.as_bytes())
             .iter()
             .map(|byte| format!("{byte:02x}"))
@@ -826,7 +817,19 @@ mod tests {
             sum,
             "88ba7239ff5d73a9fd4037aca6007dc8d1a8de22af34463b56e2a2585a74e6fc"
         );
-        assert!(suffix_rules().len() > 9_000);
+        let table = public_suffixes::PUBLIC_SUFFIXES;
+        assert!(table.len() > 9_000);
+        assert!(
+            table.windows(2).all(|pair| pair[0] < pair[1]),
+            "the table is not sorted"
+        );
+        for rule in text
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with("//"))
+        {
+            assert!(is_rule(rule), "{rule} is not in the table");
+        }
     }
 
     fn command(id: &str, title: &str) -> Row {

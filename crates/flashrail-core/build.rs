@@ -1,4 +1,6 @@
 fn main() {
+    public_suffixes();
+
     // Test binaries need the same common controls the app gets.
     //
     // The app's executable carries a manifest declaring version 6 of
@@ -32,4 +34,32 @@ fn main() {
              processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'"
         );
     }
+}
+
+/// The Public Suffix List's rules (`vendor/public_suffix_list.dat`) as a sorted table,
+/// `$OUT_DIR/public_suffixes.rs`, which `launcher::elsewhere` searches: built once here, so the
+/// app holds no list it reads at run time and no cache of one.
+fn public_suffixes() {
+    let manifest = std::env::var("CARGO_MANIFEST_DIR").expect("cargo names the crate's folder");
+    let list = std::path::Path::new(&manifest).join("../../vendor/public_suffix_list.dat");
+    println!("cargo:rerun-if-changed={}", list.display());
+    println!("cargo:rerun-if-changed=build.rs");
+    let text = std::fs::read_to_string(&list).expect("the vendored Public Suffix List");
+    let mut rules: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with("//"))
+        .collect();
+    rules.sort_unstable();
+    rules.dedup();
+    let mut out = String::from(
+        "/// The Public Suffix List's rules, sorted.\npub static PUBLIC_SUFFIXES: &[&str] = &[\n",
+    );
+    for rule in rules {
+        out.push_str(&format!("    {rule:?},\n"));
+    }
+    out.push_str("];\n");
+    let into = std::path::Path::new(&std::env::var("OUT_DIR").expect("cargo names OUT_DIR"))
+        .join("public_suffixes.rs");
+    std::fs::write(into, out).expect("the table is written");
 }

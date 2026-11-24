@@ -2475,6 +2475,8 @@ pub struct CopyBudget {
     at_most: Duration,
     /// The cases that are not about the budget keep no record.
     on_disk: bool,
+    /// This boot's number, read at the first making that needs it ([`read_boot_id`]).
+    boot: std::sync::OnceLock<u64>,
 }
 
 #[derive(Default)]
@@ -2505,7 +2507,7 @@ const RECORD_MAGIC: [u8; 8] = *b"frcopy01";
 struct Window {
     /// When it began, in ms since 1970 by the wall clock.
     start: u64,
-    /// The boot it began in ([`boot_id`]; 0 when not known), and the tick count then, in ms.
+    /// The boot it began in ([`read_boot_id`]; 0 when not known), and the tick count then, in ms.
     boot: u64,
     start_tick: u64,
     /// The bytes every copy spent in it, reservations included, and renewals' part of them.
@@ -2609,12 +2611,7 @@ fn ticks_since_boot() -> u64 {
 }
 
 /// This boot's number, which Windows adds one to at every boot (`BootId`); 0 when it cannot be
-/// read, and the window is then aged by the wall clock alone. Read once.
-fn boot_id() -> u64 {
-    static BOOT: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    *BOOT.get_or_init(read_boot_id)
-}
-
+/// read, and the window is then aged by the wall clock alone. The budget reads it once.
 #[cfg(windows)]
 fn read_boot_id() -> u64 {
     use windows::core::HSTRING;
@@ -2719,6 +2716,7 @@ impl CopyBudget {
             window,
             at_most,
             on_disk: true,
+            boot: std::sync::OnceLock::new(),
         }
     }
 
@@ -2739,7 +2737,9 @@ impl CopyBudget {
         Clock {
             wall: wall.saturating_add_signed(kept.wall_shift),
             tick: ticks_since_boot().saturating_add(kept.ticks_ahead),
-            boot: kept.boot.unwrap_or_else(boot_id),
+            boot: kept
+                .boot
+                .unwrap_or_else(|| *self.boot.get_or_init(read_boot_id)),
         }
     }
 
@@ -2920,7 +2920,7 @@ impl CopyBudget {
     #[cfg(test)]
     fn rebooted(&self) {
         let mut kept = self.kept.lock().unwrap_or_else(|p| p.into_inner());
-        kept.boot = Some(boot_id().wrapping_add(1).max(1));
+        kept.boot = Some(read_boot_id().wrapping_add(1).max(1));
         kept.ticks_ahead = 0;
     }
 }
