@@ -122,6 +122,41 @@ impl std::fmt::Display for Holder {
     }
 }
 
+impl Holder {
+    /// Whether a case may take the keyboard back from this holder before a toggle (CB2B m3):
+    /// only a window of another program, never this process's own (a fold, a dialog, the case's
+    /// `other` window), whose holding the keyboard is a regression to fail on, and never no
+    /// window at all.
+    pub fn forgivable(&self, me: u32, other: isize) -> bool {
+        self.pid != 0 && self.pid != me && self.hwnd != other
+    }
+}
+
+/// The holder's rule, checked at the start of every run so a change to it cannot pass silently.
+pub fn forgiveness_holds() {
+    let holder = |hwnd: isize, pid: u32| Holder {
+        hwnd,
+        pid,
+        title: String::new(),
+        class: String::new(),
+        exe: String::new(),
+    };
+    let me = std::process::id();
+    assert!(
+        holder(0x10, me.wrapping_add(1)).forgivable(me, 0x20),
+        "another program's window"
+    );
+    assert!(
+        !holder(0x10, me).forgivable(me, 0x20),
+        "this process's own window was forgiven"
+    );
+    assert!(
+        !holder(0x20, me.wrapping_add(1)).forgivable(me, 0x20),
+        "the case's other window"
+    );
+    assert!(!holder(0, 0).forgivable(me, 0x20), "no window in front");
+}
+
 /// Whoever holds the foreground now. No window in front reads as handle 0 and pid 0.
 pub fn holder() -> Holder {
     // SAFETY: reads of a window's owner, text and class into buffers this frame owns, and of a

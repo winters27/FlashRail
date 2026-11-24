@@ -88,8 +88,9 @@ pub trait Brain: Send + Sync + 'static {
     fn search(&self, query: String) -> Answer<Result<Vec<Row>, String>>;
     /// The files, open tabs and remembered pages found outside the index for `query`, as rows
     /// in that order, and whether a browser's tabs are still being read (`late_tabs` then
-    /// gives them).
-    fn elsewhere(&self, query: String) -> Answer<Result<FoundElsewhere, String>>;
+    /// gives them); the files are handed back on their own first, so nothing that waits for
+    /// them waits for a browser's history (CB2B M4).
+    fn elsewhere(&self, query: String) -> Looking;
     /// The open tabs for `query` once the reads `elsewhere` left out have landed: every tab
     /// rows for the view to put in place of the tab rows it shows.
     fn late_tabs(&self, query: String) -> Answer<Vec<Row>>;
@@ -157,6 +158,15 @@ pub trait Brain: Send + Sync + 'static {
     /// a second launch that asked for nothing brings the launcher up. Returns
     /// once it has been handed on.
     fn forwarded(&self, from_a_second_launch: bool, argv: Vec<String>);
+}
+
+/// The search outside the index under way: its files as soon as they are found, ahead of the
+/// pages and tabs a browser's history can hold up, then everything it found.
+pub struct Looking {
+    /// The files' rows, marked as the whole answer marks them; none when the search failed or
+    /// stopped before them.
+    pub files: Answer<Vec<Row>>,
+    pub all: Answer<Result<FoundElsewhere, String>>,
 }
 
 /// What the search outside the index answered.
@@ -367,21 +377,36 @@ impl Brain for CoreBrain {
         })
     }
 
-    fn elsewhere(&self, query: String) -> Answer<Result<FoundElsewhere, String>> {
+    fn elsewhere(&self, query: String) -> Looking {
         let core = self.0;
+        let (first, files) = async_channel::bounded(1);
         let work = core.run(flashrail_core::commands::search::search_elsewhere(
             core,
             query.clone(),
+            Some(Box::new(move |hits| {
+                let _ = first.try_send(hits);
+            })),
         ));
-        Box::pin(async move {
-            match work.await {
-                Ok(Some(found)) => found.map(|found| FoundElsewhere {
-                    rows: found.rows(&query),
-                    tabs_late: found.tabs_late,
-                }),
-                _ => Err(STOPPING.to_string()),
-            }
-        })
+        let typed = query.clone();
+        Looking {
+            // None when the search failed or stopped before its files: the sender is dropped.
+            files: Box::pin(async move {
+                files
+                    .recv()
+                    .await
+                    .map(|hits| flashrail_core::commands::search::file_rows(&hits, &typed))
+                    .unwrap_or_default()
+            }),
+            all: Box::pin(async move {
+                match work.await {
+                    Ok(Some(found)) => found.map(|found| FoundElsewhere {
+                        rows: found.rows(&query),
+                        tabs_late: found.tabs_late,
+                    }),
+                    _ => Err(STOPPING.to_string()),
+                }
+            }),
+        }
     }
 
     fn late_tabs(&self, query: String) -> Answer<Vec<Row>> {
@@ -401,19 +426,21 @@ impl Brain for CoreBrain {
     fn offers(&self, typed: String) -> Answer<Vec<Row>> {
         let core = self.0;
         let work = core.run(async move {
-            let engine = {
-                let prefs = core.prefs.inner.lock().await;
-                let web = &prefs.web_search;
-                web.enabled.then(|| flashrail_core::websearch::label(web))
-            };
+            let search = core.prefs.inner.lock().await.search.clone();
+            let commands = flashrail_core::websearch::commands(&search.fallbacks);
             let browser = flashrail_core::commands::search::default_browser()
                 .await
                 .ok()
                 .flatten();
+            // The browser a web search opens in wears its rows: the one picked while it is
+            // installed, else the default (D235 c).
+            let picked = flashrail_core::websearch::picked_browser(&search.web_browser)
+                .map(|program| program.to_string_lossy().into_owned());
             flashrail_core::launcher::elsewhere::offers(
                 &typed,
-                engine.as_deref(),
                 browser.as_deref(),
+                &commands,
+                picked.as_deref().or(browser.as_deref()),
             )
         });
         Box::pin(async move { work.await.ok().flatten().unwrap_or_default() })
@@ -794,6 +821,8 @@ struct Holding {
     previews: bool,
     icons: bool,
     searches: bool,
+    /// Searches outside the index: their files and the rest both wait.
+    elsewhere: bool,
     waits: Vec<async_channel::Sender<()>>,
 }
 
@@ -1013,6 +1042,15 @@ impl FakeBrain {
         self.holding.lock().unwrap_or_else(|p| p.into_inner()).searches = true;
     }
 
+    /// Searches outside the index asked from now on wait, files and all, until
+    /// [`Self::let_asks_go`], as a file search still running does.
+    pub fn hold_elsewhere(&self) {
+        self.holding
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .elsewhere = true;
+    }
+
     /// How many held previews, icons and searches are still waited for.
     pub fn waiting_asks(&self) -> usize {
         self.holding
@@ -1030,6 +1068,7 @@ impl FakeBrain {
         holding.previews = false;
         holding.icons = false;
         holding.searches = false;
+        holding.elsewhere = false;
         for one in holding.waits.drain(..) {
             let _ = one.try_send(());
         }
@@ -1184,7 +1223,7 @@ impl Brain for FakeBrain {
         Box::pin(std::future::ready(answer))
     }
 
-    fn elsewhere(&self, query: String) -> Answer<Result<FoundElsewhere, String>> {
+    fn elsewhere(&self, query: String) -> Looking {
         self.record(BrainCall::Elsewhere(query));
         let found = self.found.lock().unwrap_or_else(|p| p.into_inner()).clone();
         let tabs_late = self
@@ -1192,9 +1231,38 @@ impl Brain for FakeBrain {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .is_some();
-        Box::pin(std::future::ready(
-            found.map(|rows| FoundElsewhere { rows, tabs_late }),
-        ))
+        let files: Vec<Row> = found
+            .as_ref()
+            .map(|rows| {
+                rows.iter()
+                    .filter(|row| row.mode == "file")
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        let all = found.map(|rows| FoundElsewhere { rows, tabs_late });
+        if self
+            .holding
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .elsewhere
+        {
+            let (first, rest) = (self.held_ask(), self.held_ask());
+            return Looking {
+                files: Box::pin(async move {
+                    let _ = first.recv().await;
+                    files
+                }),
+                all: Box::pin(async move {
+                    let _ = rest.recv().await;
+                    all
+                }),
+            };
+        }
+        Looking {
+            files: Box::pin(std::future::ready(files)),
+            all: Box::pin(std::future::ready(all)),
+        }
     }
 
     fn late_tabs(&self, query: String) -> Answer<Vec<Row>> {

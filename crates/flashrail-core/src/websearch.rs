@@ -1,7 +1,9 @@
-//! Looking something up on the web, from the launcher.
+//! Looking something up on the web, from the launcher: the fallback commands (D235).
 //!
-//! The row every launcher has and Flashrail did not: type words that match nothing,
-//! and the last thing offered is to search for them.
+//! Type words, and the section `Use "<query>" with…` offers what to do with them, in the
+//! order `search.fallbacks` holds: a web search (a built-in engine or an address of the
+//! person's own) or Quick AI. It is shown alone when nothing else matches and at the foot
+//! when something does.
 //!
 //! It is deliberately thin. Flashrail already knows how to turn a template with
 //! `{query}` in it into an address to open, because that is what a quicklink
@@ -29,11 +31,10 @@ pub struct Engine {
     pub url: &'static str,
 }
 
-/// The engines offered.
+/// The built-in web searches a fallback command names by id (D235 b).
 ///
-/// A short list on purpose. Anything else somebody wants is a quicklink with
-/// `{query}` in it, which already works and already appears in results, so a
-/// long menu here would be a second way to do a thing Flashrail can do.
+/// A short list on purpose. Anything else somebody wants is a web search of
+/// their own in `search.fallbacks`, a name and an address with `{query}` in it.
 pub const ENGINES: &[Engine] = &[
     Engine {
         id: "duckduckgo",
@@ -52,7 +53,7 @@ pub const ENGINES: &[Engine] = &[
     },
     Engine {
         id: "brave",
-        name: "Brave",
+        name: "Brave Search",
         url: "https://search.brave.com/search?q={query}",
     },
     Engine {
@@ -60,7 +61,186 @@ pub const ENGINES: &[Engine] = &[
         name: "Startpage",
         url: "https://www.startpage.com/sp/search?query={query}",
     },
+    Engine {
+        id: "wikipedia",
+        name: "Wikipedia",
+        url: "https://en.wikipedia.org/w/index.php?search={query}",
+    },
+    Engine {
+        id: "youtube",
+        name: "YouTube",
+        url: "https://www.youtube.com/results?search_query={query}",
+    },
 ];
+
+/// The id `search.fallbacks` names Quick AI by: what was typed, asked of the AI, as Tab asks it.
+pub const QUICK_AI: &str = "quickAi";
+
+/// The fallback commands a preferences file with none of its own holds, in order (D235 b).
+pub const DEFAULT_FALLBACKS: &[&str] = &["google", "duckduckgo", QUICK_AI];
+
+/// What every fallback command's row id begins with.
+pub const ROW_PREFIX: &str = "fallback:";
+
+/// The row id of Quick AI's fallback command.
+pub const QUICK_AI_ROW: &str = "fallback:quickAi";
+
+/// One of the fallback commands, resolved from what the preferences file holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Command {
+    /// A web search: what names it among the fallbacks (a built-in's id, or `custom:` and the
+    /// address of one of the person's own), its name, and its address, with `{query}` where the
+    /// words go.
+    Web {
+        key: String,
+        name: String,
+        url: String,
+    },
+    /// What was typed, asked of the AI.
+    QuickAi,
+}
+
+impl Command {
+    /// The id of the row that offers it: [`ROW_PREFIX`], then its key.
+    pub fn row_id(&self) -> String {
+        match self {
+            Command::QuickAi => QUICK_AI_ROW.to_string(),
+            Command::Web { key, .. } => format!("{ROW_PREFIX}{key}"),
+        }
+    }
+
+    /// A built-in web search, by its engine.
+    fn built_in(engine: &Engine) -> Command {
+        Command::Web {
+            key: engine.id.to_string(),
+            name: engine.name.to_string(),
+            url: engine.url.to_string(),
+        }
+    }
+
+    /// What its row is titled, as Raycast titles its fallback commands: Quick AI, or a web
+    /// search's name and then "Search", unless the name ends with it already (Brave Search).
+    pub fn title(&self) -> String {
+        match self {
+            Command::QuickAi => "Quick AI".to_string(),
+            Command::Web { name, .. } if name.ends_with("Search") => name.clone(),
+            Command::Web { name, .. } => format!("{name} Search"),
+        }
+    }
+}
+
+/// The fallback commands `list` holds that this build knows, in its order, each once: a
+/// built-in by its id, a web search of the person's own by its name and address. An id this
+/// build does not know, and an entry of the person's own with no name or no address, are passed
+/// over.
+pub fn commands(list: &[crate::preferences::Fallback]) -> Vec<Command> {
+    use crate::preferences::Fallback;
+    let mut out: Vec<Command> = Vec::new();
+    for one in list {
+        let command = match one {
+            Fallback::BuiltIn(id) if id == QUICK_AI => Command::QuickAi,
+            Fallback::BuiltIn(id) => match ENGINES.iter().find(|engine| engine.id == id) {
+                Some(engine) => Command::built_in(engine),
+                None => continue,
+            },
+            Fallback::Own { name, url } => {
+                let (name, url) = (name.trim(), url.trim());
+                if name.is_empty() || url.is_empty() {
+                    continue;
+                }
+                Command::Web {
+                    key: format!("custom:{url}"),
+                    name: name.to_string(),
+                    url: url.to_string(),
+                }
+            }
+        };
+        if !out.iter().any(|seen| seen.row_id() == command.row_id()) {
+            out.push(command);
+        }
+    }
+    out
+}
+
+/// The fallback command `list` holds that the row `id` offers, while it still holds it.
+pub fn by_row_id(list: &[crate::preferences::Fallback], id: &str) -> Option<Command> {
+    commands(list)
+        .into_iter()
+        .find(|command| command.row_id() == id)
+}
+
+/// The web search a search that names no fallback command is made with: the first `list`
+/// holds, or Google's when it holds none.
+pub fn first_web(list: &[crate::preferences::Fallback]) -> Command {
+    commands(list)
+        .into_iter()
+        .find(|command| matches!(command, Command::Web { .. }))
+        .unwrap_or_else(|| Command::built_in(engine("google")))
+}
+
+/// The heading of the fallback commands' section for `query` (Raycast's): the query trimmed, and
+/// cut at [`HEADING_QUERY_AT_MOST`] characters with an ellipsis, so the heading keeps its end.
+pub fn heading(query: &str) -> String {
+    let typed = query.trim();
+    let shown: String = if typed.chars().count() > HEADING_QUERY_AT_MOST {
+        let cut: String = typed.chars().take(HEADING_QUERY_AT_MOST).collect();
+        format!("{}\u{2026}", cut.trim_end())
+    } else {
+        typed.to_string()
+    };
+    format!("Use \"{shown}\" with\u{2026}")
+}
+
+/// How many characters of a query the section's heading shows.
+pub const HEADING_QUERY_AT_MOST: usize = 60;
+
+/// The program web searches open in: the browser `picked` names among `installed` (each a
+/// detected browser's name and program), by its name, its program's file name or its program's
+/// path, ignoring case, while its program is still there; `None` for the Windows default
+/// browser, which is also what a picked browser no longer installed falls back to (D235 c).
+pub fn browser_for(
+    picked: &str,
+    installed: &[(String, std::path::PathBuf)],
+) -> Option<std::path::PathBuf> {
+    let picked = picked.trim();
+    if picked.is_empty() {
+        return None;
+    }
+    installed
+        .iter()
+        .find(|(name, program)| {
+            name.eq_ignore_ascii_case(picked)
+                || program
+                    .file_name()
+                    .and_then(|file| file.to_str())
+                    .is_some_and(|file| file.eq_ignore_ascii_case(picked))
+                || program
+                    .to_str()
+                    .is_some_and(|path| path.eq_ignore_ascii_case(picked))
+        })
+        .map(|(_, program)| program.clone())
+        .filter(|program| program.is_file())
+}
+
+/// [`browser_for`] among the browsers detected now, read (a few registry reads) only when one
+/// is picked.
+pub fn picked_browser(picked: &str) -> Option<std::path::PathBuf> {
+    (!picked.trim().is_empty())
+        .then(crate::browsers::installed_browsers)
+        .and_then(|installed| browser_for(picked, &installed))
+}
+
+/// The host of an address of somebody's own, which names it: what follows the scheme, up to the
+/// first `/`, `?` or `#`.
+pub fn host_of(url: &str) -> String {
+    let url = url.trim();
+    let after_scheme = url.split_once("://").map_or(url, |(_, rest)| rest);
+    after_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or(after_scheme)
+        .to_string()
+}
 
 /// The engine settings name, or the default when it names one that is gone.
 ///
@@ -74,50 +254,17 @@ pub fn engine(id: &str) -> &'static Engine {
         .unwrap_or(&ENGINES[0])
 }
 
-/// What a web search row names as where it searches: the engine, or for an address of
-/// somebody's own, its host.
-pub fn label(settings: &crate::preferences::WebSearch) -> String {
-    let custom = settings.custom_url.trim();
-    if custom.is_empty() {
-        return engine(&settings.engine).name.to_string();
-    }
-    let after_scheme = custom.split_once("://").map_or(custom, |(_, rest)| rest);
-    after_scheme
-        .split(['/', '?', '#'])
-        .next()
-        .unwrap_or(after_scheme)
-        .to_string()
-}
-
-/// The address that searches for `query`.
-///
-/// `custom` wins when it holds anything, so somebody can point this at an
-/// engine Flashrail has never heard of without waiting for a release. A custom
-/// address with no `{query}` in it is still opened: it is then a link rather
-/// than a search, which is odd but is what was asked for, and refusing it
-/// would mean explaining the rule somewhere nobody is looking.
-pub fn url_for(engine_id: &str, custom: &str, query: &str) -> String {
-    let template = if custom.trim().is_empty() {
-        engine(engine_id).url
-    } else {
-        custom.trim()
-    };
-
+/// The address that searches for `query` with `template`: the words percent-encoded where
+/// `{query}` is, the address around them as it is (D235 f). Built by the quicklinks' resolver,
+/// so nothing about encoding is decided twice. An address of somebody's own with no `{query}` in
+/// it is still the address: it is then a link rather than a search, which is odd but is what was
+/// asked for. Whether it may be opened is [`crate::reach::url`]'s to say, at the open.
+pub fn search_url(template: &str, query: &str) -> String {
     let context = Context {
-        query: query.to_string(),
+        query: query.trim().to_string(),
         ..Context::default()
     };
-
-    resolve::resolve(template, &context)
-}
-
-/// What the row says.
-///
-/// The words are shown as typed rather than as they will be sent. Somebody
-/// searching for `a + b` should not be shown `a+%2B+b`, which is the address
-/// and not the question.
-pub fn title(query: &str) -> String {
-    format!("Search for {query}")
+    resolve::resolve(template.trim(), &context)
 }
 
 #[cfg(test)]
@@ -129,18 +276,126 @@ mod tests {
         assert_eq!(engine("duckduckgo").id, ENGINES[0].id);
     }
 
-    /// A web search row names the engine chosen, or the host of an address of one's own.
+    /// An address of one's own is named by its host.
     #[test]
     fn a_search_names_its_engine_or_its_own_address_host() {
-        let mut settings = crate::preferences::WebSearch {
-            engine: "google".to_string(),
-            ..Default::default()
+        assert_eq!(
+            host_of(" https://search.example.org/find?q={query} "),
+            "search.example.org"
+        );
+        assert_eq!(host_of("kagi.com/search?q={query}"), "kagi.com");
+    }
+
+    /// **The built-in web searches are the ones D235 b names**, each a name and an address with
+    /// `{query}`, and the defaults are Google, DuckDuckGo and Quick AI.
+    #[test]
+    fn the_built_in_fallbacks_are_the_ones_chosen() {
+        let named: Vec<(&str, &str)> = ENGINES.iter().map(|one| (one.id, one.name)).collect();
+        for wanted in [
+            ("google", "Google"),
+            ("duckduckgo", "DuckDuckGo"),
+            ("bing", "Bing"),
+            ("brave", "Brave Search"),
+            ("startpage", "Startpage"),
+            ("wikipedia", "Wikipedia"),
+            ("youtube", "YouTube"),
+        ] {
+            assert!(named.contains(&wanted), "{wanted:?} not in {named:?}");
+        }
+        assert_eq!(DEFAULT_FALLBACKS, ["google", "duckduckgo", "quickAi"]);
+        let defaults = crate::preferences::Search::default();
+        assert_eq!(
+            commands(&defaults.fallbacks)
+                .iter()
+                .map(Command::title)
+                .collect::<Vec<_>>(),
+            ["Google Search", "DuckDuckGo Search", "Quick AI"]
+        );
+        assert_eq!(defaults.web_browser, "");
+    }
+
+    /// **The fallbacks are read in their order, each once** (D235 b): an id this build does not
+    /// know, an entry of one's own with no name or no address, and a second of the same are
+    /// passed over; each is titled as Raycast titles it and has a row id of its own.
+    #[test]
+    fn the_fallbacks_are_read_in_their_order_each_once() {
+        use crate::preferences::Fallback;
+        let own = |name: &str, url: &str| Fallback::Own {
+            name: name.into(),
+            url: url.into(),
         };
-        assert_eq!(label(&settings), "Google");
-        settings.custom_url = " https://search.example.org/find?q={query} ".to_string();
-        assert_eq!(label(&settings), "search.example.org");
-        settings.custom_url = "kagi.com/search?q={query}".to_string();
-        assert_eq!(label(&settings), "kagi.com");
+        let list = [
+            own("Kagi", " https://kagi.com/search?q={query} "),
+            Fallback::BuiltIn("quickAi".into()),
+            Fallback::BuiltIn("altavista".into()),
+            Fallback::BuiltIn("brave".into()),
+            own("", "https://nameless.example/?q={query}"),
+            own("Empty", "  "),
+            Fallback::BuiltIn("brave".into()),
+            Fallback::BuiltIn("youtube".into()),
+        ];
+        let read = commands(&list);
+        assert_eq!(
+            read.iter()
+                .map(|one| (one.title(), one.row_id()))
+                .collect::<Vec<_>>(),
+            [
+                (
+                    "Kagi Search".to_string(),
+                    "fallback:custom:https://kagi.com/search?q={query}".to_string()
+                ),
+                ("Quick AI".into(), "fallback:quickAi".into()),
+                ("Brave Search".into(), "fallback:brave".into()),
+                ("YouTube Search".into(), "fallback:youtube".into()),
+            ]
+        );
+        assert_eq!(by_row_id(&list, "fallback:youtube"), Some(read[3].clone()));
+        assert_eq!(by_row_id(&list, "fallback:google"), None, "not in the list");
+        assert_eq!(first_web(&list), read[0], "the first web search");
+        assert_eq!(
+            first_web(&[Fallback::BuiltIn("quickAi".into())]).row_id(),
+            "fallback:google",
+            "with no web search, Google's"
+        );
+    }
+
+    /// **The section's heading names the query and keeps its end**: trimmed, and a query past
+    /// sixty characters cut with an ellipsis inside the quotes.
+    #[test]
+    fn the_heading_names_the_query_and_keeps_its_end() {
+        assert_eq!(heading("  qqzzv "), "Use \"qqzzv\" with\u{2026}");
+        let long = "a".repeat(61);
+        assert_eq!(
+            heading(&long),
+            format!("Use \"{}\u{2026}\" with\u{2026}", "a".repeat(60))
+        );
+        assert_eq!(
+            heading(&"b".repeat(60)),
+            format!("Use \"{}\" with\u{2026}", "b".repeat(60))
+        );
+    }
+
+    /// **Web searches open in the browser picked while it is installed** (D235 c): by its name,
+    /// its program's file name or its path, ignoring case; none picked, one not detected, or one
+    /// whose program is gone is the Windows default.
+    #[test]
+    fn a_picked_browser_is_used_while_it_is_installed() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let zen = dir.path().join("zen.exe");
+        std::fs::write(&zen, b"").expect("a program");
+        let installed = vec![
+            ("Zen".to_string(), zen.clone()),
+            ("Gone".to_string(), dir.path().join("gone.exe")),
+        ];
+        assert_eq!(browser_for("zen", &installed), Some(zen.clone()));
+        assert_eq!(browser_for(" ZEN.EXE ", &installed), Some(zen.clone()));
+        assert_eq!(
+            browser_for(zen.to_str().expect("a path"), &installed),
+            Some(zen.clone())
+        );
+        assert_eq!(browser_for("", &installed), None);
+        assert_eq!(browser_for("Opera", &installed), None);
+        assert_eq!(browser_for("Gone", &installed), None, "a program gone");
     }
 
     /// Settings outlive builds, and an engine that has been removed should not
@@ -154,7 +409,7 @@ mod tests {
     /// The whole reason this reuses the quicklink resolver.
     #[test]
     fn the_words_are_escaped_and_the_address_around_them_is_not() {
-        let url = url_for("google", "", "rust & go");
+        let url = search_url(engine("google").url, "rust & go");
 
         assert!(url.starts_with("https://www.google.com/search?q="), "{url}");
         // The literal `?` and `=` survive; the ampersand between the words does
@@ -172,29 +427,16 @@ mod tests {
 
     #[test]
     fn a_space_never_travels_as_a_space() {
-        let url = url_for("duckduckgo", "", "two words");
+        let url = search_url(engine("duckduckgo").url, "two words");
 
         assert!(!url.contains(' '), "a raw space was sent: {url}");
     }
 
     #[test]
     fn a_custom_address_is_used_instead_of_the_named_engine() {
-        let url = url_for("google", "https://example.com/find?text={query}", "cats");
+        let url = search_url(" https://example.com/find?text={query} ", "cats");
 
         assert_eq!(url, "https://example.com/find?text=cats");
-    }
-
-    #[test]
-    fn a_blank_custom_address_leaves_the_named_engine_alone() {
-        let url = url_for("bing", "   ", "cats");
-
-        assert!(url.starts_with("https://www.bing.com/search?q="), "{url}");
-    }
-
-    /// Shown as typed, not as sent.
-    #[test]
-    fn the_row_says_what_was_typed() {
-        assert_eq!(title("rust & go"), "Search for rust & go");
     }
 
     #[test]
@@ -270,6 +512,36 @@ mod settings_reach_the_window {
         assert!(
             hotkey.get("captureScreen").is_some(),
             "no whole-screen capture key: {hotkey:?}",
+        );
+    }
+
+    /// The fallback commands are written as the file's editing surface reads them: built-ins by
+    /// id, the browser blank for the default (D235 b, c, d).
+    #[test]
+    fn the_fallback_commands_are_in_the_json_as_ids() {
+        let json = serde_json::to_value(crate::preferences::Preferences::default())
+            .expect("preferences serialize");
+        assert_eq!(
+            json["search"],
+            serde_json::json!({
+                "fallbacks": ["google", "duckduckgo", "quickAi"],
+                "webBrowser": "",
+            })
+        );
+        let read: crate::preferences::Search = serde_json::from_value(serde_json::json!({
+            "fallbacks": ["bing", {"name": "Kagi", "url": "https://kagi.com/search?q={query}"}, 7],
+        }))
+        .expect("reads");
+        assert_eq!(
+            read.fallbacks,
+            [
+                crate::preferences::Fallback::BuiltIn("bing".into()),
+                crate::preferences::Fallback::Own {
+                    name: "Kagi".into(),
+                    url: "https://kagi.com/search?q={query}".into()
+                },
+            ],
+            "an entry that cannot be read is dropped alone"
         );
     }
 

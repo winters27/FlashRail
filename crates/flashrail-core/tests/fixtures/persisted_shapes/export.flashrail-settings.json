@@ -1,7 +1,7 @@
 {
   "flashrail": "flashrail-preferences",
   "format": 1,
-  "schema": 5,
+  "schema": 6,
   "app": "0.4.8",
   "withheld": [],
   "preferences": {
@@ -188,6 +188,14 @@
       "enabled": true,
       "engine": "duckduckgo",
       "customUrl": ""
+    },
+    "search": {
+      "fallbacks": [
+        "google",
+        "duckduckgo",
+        "quickAi"
+      ],
+      "webBrowser": ""
     },
     "screenshot": {
       "after": "edit",

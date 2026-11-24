@@ -186,6 +186,14 @@
     "engine": "duckduckgo",
     "customUrl": ""
   },
+  "search": {
+    "fallbacks": [
+      "google",
+      "duckduckgo",
+      "quickAi"
+    ],
+    "webBrowser": ""
+  },
   "screenshot": {
     "after": "edit",
     "clickAWindow": true,
@@ -234,5 +242,5 @@
   },
   "layouts": [],
   "version": 1,
-  "migrated": 5
+  "migrated": 6
 }

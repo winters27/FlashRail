@@ -576,12 +576,24 @@ fn the_digits_go_with_the_keyboard(cx: &mut gpui::TestAppContext) {
         !drawn(&mut launcher),
         "the digits stayed with the keyboard elsewhere"
     );
+    // Back in front, the keyboard's Ctrl read as it is then (CB2B m4): up, no digits; held, the
+    // digits, though no Ctrl down reached the window.
+    launcher
+        .view
+        .update(launcher.cx, |view, _| view.read_ctrl_with(|| false));
     launcher.cx.update(|window, _| window.activate_window());
     launcher.cx.run_until_parked();
-    assert_eq!(
+    assert!(!drawn(&mut launcher), "the digits came back with Ctrl up");
+    launcher.cx.deactivate_window();
+    launcher.cx.run_until_parked();
+    launcher
+        .view
+        .update(launcher.cx, |view, _| view.read_ctrl_with(|| true));
+    launcher.cx.update(|window, _| window.activate_window());
+    launcher.cx.run_until_parked();
+    assert!(
         drawn(&mut launcher),
-        flashrail_native::ui::launcher::ctrl_down(),
-        "the digits came back other than as the keyboard's Ctrl is"
+        "the digits did not come back with Ctrl held as the launcher took the keyboard"
     );
 }
 

@@ -219,8 +219,21 @@ pub async fn open(core: &'static Core, row: Row, query: String) -> Result<Opened
             }
             Ok(Opened::not_drawn(&capitalised(view)))
         }
+        Enter::Ask => ask(core).await,
         Enter::Launch => launch(core, row, query).await,
     }
+}
+
+/// What was typed, asked of the AI as Tab asks it (Quick AI's fallback command, D235): nobody
+/// set up to answer is said on the status line where the search still is, and an answer would
+/// open the AI chat, which the native launcher does not draw yet.
+async fn ask(core: &'static Core) -> Result<Opened, String> {
+    let ready = crate::commands::ai::ai_ready(core).await?;
+    let asker = crate::launcher::chip::Asker::from(&ready);
+    Ok(match crate::launcher::chip::not_ready(&asker) {
+        Some(said) => Opened::said(said, Follow::Nothing),
+        None => Opened::not_drawn("AI Chat"),
+    })
 }
 
 /// Through the index, as every row with no rule of its own goes.

@@ -167,7 +167,7 @@ pub const PANELS: &[Panel] = &[
         // Its own panel, and its rows are these two sections. They were reset
         // by Applications, which draws neither.
         id: "websearch",
-        sections: &["browsers", "webSearch"],
+        sections: &["browsers", "webSearch", "search"],
         fields: &[],
     },
     Panel {
@@ -1256,6 +1256,7 @@ mod tests {
         prefs.sources.path_executables = true;
         prefs.browsers.max_results = 7;
         prefs.web_search.engine = "ddg".into();
+        prefs.search.web_browser = "Zen".into();
         prefs.files.max_results = 42;
         prefs.files.excluded_folders = vec![r"D:\Phone dumps".into()];
         prefs.store.windows_only = !prefs.store.windows_only;

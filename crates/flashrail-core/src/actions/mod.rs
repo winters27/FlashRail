@@ -46,6 +46,7 @@ pub fn builtins() -> ActionRegistry {
         }),
         Box::new(MarkUp),
         Box::new(SearchWeb),
+        Box::new(CopySearchUrl),
         Box::new(OpenUrl),
         // Play or Pause claims Enter and so is lifted to the front whatever
         // this order says. Enter is the key somebody presses without looking,
@@ -2378,6 +2379,12 @@ impl Action for CopyName {
         !matches!(kind, ObjectKind::Answer | ObjectKind::ScreenControl)
     }
 
+    /// Not on a fallback command's row, whose panel is Open and Copy Search URL (D235 d): its
+    /// name is the command's, never anything somebody copies.
+    fn shown(&self, row: &crate::action::Row<'_>) -> bool {
+        !row.object.id.starts_with(crate::websearch::ROW_PREFIX)
+    }
+
     /// A tab's name is its title, and its panel says so, as Raycast's does (D217 b).
     fn title_for(&self, row: &crate::action::Row<'_>) -> Option<String> {
         (row.object.kind == ObjectKind::BrowserTab).then(|| "Copy Title".to_string())
@@ -3531,6 +3538,12 @@ impl Action for CloseTab {
             crate::uia::Closed::Done => format!("Closed {}", object.title),
             // Asked, and not seen to finish: the browser may still close it (CB2 m5).
             crate::uia::Closed::Asked => format!("Asked the browser to close {}", object.title),
+            // Still in the strip after the asking (CB2B M7): a pinned tab, or a page that asked
+            // to stay.
+            crate::uia::Closed::Kept => format!(
+                "{} stayed open: the browser did not close it (a pinned tab stays)",
+                object.title
+            ),
         }))
     }
 }
@@ -3888,10 +3901,42 @@ fn copy_codes(ctx: &ActionCtx, found: Vec<String>) -> Result<Outcome, String> {
     }
 }
 
-/// Looks words up on the web.
+/// The web search `object` is made with, and the address that makes it (D235 f): the fallback
+/// command its row names while the preferences still hold it, the first web search they hold
+/// for any other search of words, built from its address with the words percent-encoded, then
+/// put through [`crate::reach::url`]; and the program it opens in (`search.webBrowser` while that
+/// browser is installed, else the Windows default). Quick AI's row has no address.
+async fn web_search_of(
+    core: &'static crate::core::Core,
+    object: &Object,
+) -> Result<(String, Option<std::path::PathBuf>), String> {
+    let search = core.prefs.inner.lock().await.search.clone();
+    let command = if object.id.starts_with(crate::websearch::ROW_PREFIX) {
+        crate::websearch::by_row_id(&search.fallbacks, &object.id)
+            .ok_or_else(|| format!("{} is no longer one of your fallback commands", object.title))?
+    } else {
+        crate::websearch::first_web(&search.fallbacks)
+    };
+    let crate::websearch::Command::Web { url, .. } = command else {
+        return Err(format!("{} has no address", object.title));
+    };
+    // The address is a template somebody may have typed into the preferences, so its scheme is
+    // theirs rather than Flashrail's.
+    let address = crate::reach::url(&crate::websearch::search_url(&url, &object.target))?;
+    // A few registry reads, not the browsers' lane, which a history making can hold.
+    Ok((address, crate::websearch::picked_browser(&search.web_browser)))
+}
+
+/// Whether `object` is a fallback command's row that searches the web: Quick AI's is not.
+fn searches_the_web(object: &Object) -> bool {
+    object.id != crate::websearch::QUICK_AI_ROW
+}
+
+/// Looks words up on the web, as the fallback command its row names (D235); on Quick AI's row,
+/// whose Enter asks as Tab does (`launcher::enter`), it says what that Enter would.
 ///
 /// The address is built here rather than by whatever offered the row, because
-/// which engine to use is a setting and the escaping is the part that is easy
+/// which search to use is a setting and the escaping is the part that is easy
 /// to get wrong. The window carries the words; Rust decides what they mean.
 struct SearchWeb;
 
@@ -3908,9 +3953,16 @@ impl Action for SearchWeb {
         "MagnifyingGlass"
     }
 
-
     fn accepts(&self, kind: ObjectKind) -> bool {
         kind == ObjectKind::Search
+    }
+
+    /// A fallback command's row opens it, as Raycast's Open Command does (D235 d).
+    fn title_for(&self, row: &crate::action::Row<'_>) -> Option<String> {
+        row.object
+            .id
+            .starts_with(crate::websearch::ROW_PREFIX)
+            .then(|| "Open".to_string())
     }
 
     fn capabilities(&self) -> &'static [Capability] {
@@ -3922,21 +3974,63 @@ impl Action for SearchWeb {
     }
 
     async fn run(&self, ctx: &ActionCtx, object: &Object) -> Result<Outcome, String> {
-        let settings = ctx.core.prefs.inner.lock().await.web_search.clone();
-
-        let url = crate::websearch::url_for(&settings.engine, &settings.custom_url, &object.target);
-
-        // A custom engine is a template somebody typed into settings, so the
-        // scheme is theirs rather than Flashrail's.
-        let url = crate::reach::url(&url)?;
-
+        if !searches_the_web(object) {
+            let ready = crate::commands::ai::ai_ready(ctx.core).await?;
+            let asker = crate::launcher::chip::Asker::from(&ready);
+            return Err(crate::launcher::chip::not_ready(&asker)
+                .unwrap_or_else(|| crate::launcher::enter::not_drawn("AI Chat")));
+        }
+        let (address, program) = web_search_of(ctx.core, object).await?;
+        // Checked where it was built; checked again at the open, the string handed over.
+        let address = crate::reach::url(&address)?;
+        let program = program.as_deref().and_then(|path| path.to_str());
         ctx.core
             .platform
-            .open(&url, None)
+            .open(&address, program)
             .map_err(|err| format!("Could not open the search: {err}"))?;
 
         crate::dismiss_main(ctx.core);
         Ok(Outcome::done(format!("Searched for {}", object.target)))
+    }
+}
+
+/// Copies the address a fallback command's web search opens (D235 d), built and checked as the
+/// open builds it.
+struct CopySearchUrl;
+
+#[async_trait]
+impl Action for CopySearchUrl {
+    fn id(&self) -> &str {
+        "flashrail.copySearchUrl"
+    }
+
+    fn title(&self) -> &str {
+        "Copy Search URL"
+    }
+    fn icon(&self) -> &'static str {
+        "Link"
+    }
+
+    fn shortcut(&self) -> Option<crate::action_keys::Shortcut> {
+        // Copy Address's key: a web search has no other address to copy.
+        chord("Ctrl+Shift+C")
+    }
+
+    fn accepts(&self, kind: ObjectKind) -> bool {
+        kind == ObjectKind::Search
+    }
+
+    fn shown(&self, row: &crate::action::Row<'_>) -> bool {
+        searches_the_web(row.object)
+    }
+
+    fn capabilities(&self) -> &'static [Capability] {
+        &[Capability::ClipboardWrite]
+    }
+
+    async fn run(&self, ctx: &ActionCtx, object: &Object) -> Result<Outcome, String> {
+        let (address, _) = web_search_of(ctx.core, object).await?;
+        copy_with_undo(ctx, &address, "Copied the search URL")
     }
 }
 

@@ -1361,6 +1361,16 @@ pub struct TabRow {
     entrypoint: String,
 }
 
+/// The launcher's rows for files found for `query`, marked as [`Elsewhere::rows`] marks them.
+pub fn file_rows(hits: &[files::FileHit], query: &str) -> Vec<crate::launcher::rows::Row> {
+    crate::launcher::elsewhere::matched(
+        hits.iter()
+            .map(crate::launcher::elsewhere::file_row)
+            .collect(),
+        query,
+    )
+}
+
 impl Elsewhere {
     /// The launcher's rows for what was found for `query`, in v0.4.8's order: files, then the
     /// tabs open now, then the pages a browser remembers; each title's letters that `query`
@@ -1560,10 +1570,16 @@ fn vouched_within(
 /// Still separate from `search_commands`, and deliberately: one spawns a
 /// process and the other copies a browser's history, so the window shows what
 /// the index knows first and lets these arrive after.
+///
+/// The files are handed to `files_first` the moment they are found, ahead of the pages and tabs,
+/// so whatever waits for them (Enter on a typed address, CB2B M4) never waits on a browser's
+/// history; nothing is sent when the file search failed.
 pub async fn search_elsewhere(
     core: &'static crate::core::Core,
     query: String,
+    files_first: Option<Box<dyn FnOnce(Vec<files::FileHit>) + Send>>,
 ) -> Result<Elsewhere, String> {
+    let mut files_first = files_first;
     let searching = &core.searching;
     let token = searching.begin();
 
@@ -1607,7 +1623,7 @@ pub async fn search_elsewhere(
     let (files, pages, tabs) = tokio::join!(
         async {
             let _timing = clock.timing("files");
-            matching_files(
+            let found = matching_files(
                 core,
                 &query,
                 files_settings,
@@ -1616,7 +1632,11 @@ pub async fn search_elsewhere(
                 searching,
                 token,
             )
-            .await
+            .await;
+            if let (Some(first), Ok(hits)) = (files_first.take(), found.as_ref()) {
+                first(hits.clone());
+            }
+            found
         },
         async {
             let _timing = clock.timing("browser pages");

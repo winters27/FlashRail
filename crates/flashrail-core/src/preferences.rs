@@ -980,6 +980,43 @@ impl Default for WebSearch {
     }
 }
 
+/// What the launcher offers to do with a query (D235).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Search {
+    /// The fallback commands, in the order the section `Use "<query>" with…` lists them: shown
+    /// alone when nothing else matches, at the foot when something does. An empty list shows no
+    /// section. Read one at a time, so an entry a later build wrote costs that entry alone.
+    #[serde(deserialize_with = "crate::json_store::entries_that_can_be_read")]
+    pub fallbacks: Vec<Fallback>,
+    /// Which detected browser a web search opens in, by its name, its program's file name or
+    /// its program's path; empty for the Windows default browser, which is also what a browser
+    /// no longer installed falls back to.
+    pub web_browser: String,
+}
+
+impl Default for Search {
+    fn default() -> Self {
+        Self {
+            fallbacks: crate::websearch::DEFAULT_FALLBACKS
+                .iter()
+                .map(|id| Fallback::BuiltIn((*id).to_string()))
+                .collect(),
+            web_browser: String::new(),
+        }
+    }
+}
+
+/// One of the fallback commands, as the preferences file holds it: a built-in by its id (a web
+/// search of [`crate::websearch::ENGINES`], or [`crate::websearch::QUICK_AI`]), or a web search
+/// of the person's own, a name and an address with `{query}` where the words go.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Fallback {
+    BuiltIn(String),
+    Own { name: String, url: String },
+}
+
 /// What a screenshot does once it has been taken.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -1324,7 +1361,11 @@ pub struct Preferences {
     /// Browsing and installing extensions.
     #[serde(default)]
     pub store: Store,
+    /// Read by builds before the fallback commands; the launcher's web searches are `search`'s.
     pub web_search: WebSearch,
+    /// The fallback commands and the browser web searches open in.
+    #[serde(default)]
+    pub search: Search,
     pub screenshot: Screenshot,
     pub scripts: Scripts,
     pub hyper: HyperKey,
@@ -1550,9 +1591,73 @@ pub(crate) const MIGRATIONS: crate::json_store::Migrations = crate::json_store::
             what: "browser search and Ctrl with a digit are on in every file written before them",
             apply: browser_search_and_digits_on,
         },
+        crate::json_store::Migration {
+            to: 6,
+            what: "the fallback commands replace the one web search row, keeping the engine or address chosen for it",
+            apply: fallback_commands_given,
+        },
     ],
     legacy: 3,
 };
+
+/// Level 6 (D235 b): `search.fallbacks` written into a file from before them, as the defaults
+/// (Google, DuckDuckGo, Quick AI) with the one web search row's own choice first when it was not
+/// one of those: an address of the person's own (`webSearch.customUrl`, named by its host) or an
+/// engine other than Google and DuckDuckGo. The row's on or off is not carried: Flashrail was
+/// unshipped when the section replaced it, as at level 5. A file with fallbacks of its own keeps
+/// them.
+fn fallback_commands_given(payload: &mut serde_json::Value) -> bool {
+    use serde_json::Value;
+    let Some(document) = payload.as_object_mut() else {
+        return false;
+    };
+    if document
+        .get("search")
+        .and_then(|search| search.get("fallbacks"))
+        .is_some()
+    {
+        return false;
+    }
+    let web = document.get("webSearch");
+    let text = |key: &str| {
+        web.and_then(|web| web.get(key))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default()
+            .to_string()
+    };
+    let mut fallbacks: Vec<Value> = Vec::new();
+    let own = text("customUrl");
+    let engine = text("engine");
+    if !own.is_empty() {
+        fallbacks.push(serde_json::json!({
+            "name": crate::websearch::host_of(&own),
+            "url": own,
+        }));
+    } else if crate::websearch::ENGINES
+        .iter()
+        .any(|known| known.id == engine)
+        && !crate::websearch::DEFAULT_FALLBACKS.contains(&engine.as_str())
+    {
+        fallbacks.push(Value::from(engine));
+    }
+    fallbacks.extend(
+        crate::websearch::DEFAULT_FALLBACKS
+            .iter()
+            .map(|id| Value::from(*id)),
+    );
+    let search = document
+        .entry("search")
+        .or_insert_with(|| Value::Object(serde_json::Map::new()));
+    match search.as_object_mut() {
+        Some(search) => {
+            search.insert("fallbacks".to_string(), Value::from(fallbacks));
+        }
+        // Not an object: the typed read gives it the defaults.
+        None => return false,
+    }
+    true
+}
 
 /// Level 5 (D236 b): browser search and Ctrl with a digit turned on in a file written before
 /// them, whatever it held. An off the person chose cannot be told from the old default in a file
@@ -1973,7 +2078,7 @@ mod tests {
         let read = |text: serde_json::Value| {
             std::fs::write(&file, text.to_string()).expect("writes");
             let read = Preferences::read(&file);
-            assert_eq!(read.migrated, 5, "{text}");
+            assert_eq!(read.migrated, MIGRATIONS.latest(), "{text}");
             (
                 read.value.browsers.enabled,
                 read.value.navigation.numeric,
@@ -1999,7 +2104,7 @@ mod tests {
                 on_disk["browsers"]["maxResults"], 9,
                 "level {level}: a switch was lost"
             );
-            assert_eq!(on_disk["migrated"], 5, "level {level}");
+            assert_eq!(on_disk["migrated"], MIGRATIONS.latest(), "level {level}");
         }
         let (search, digits, _) = read(serde_json::json!({"version": 1, "migrated": 4}));
         assert!(search && digits, "no sections read off");
@@ -2012,6 +2117,66 @@ mod tests {
         );
     }
 
+    /// **Every file written before level 6 is given the fallback commands** (D235 b): Google,
+    /// DuckDuckGo and Quick AI, with the one web search row's own choice first when it was none
+    /// of those (an address of one's own, named by its host, over an engine); a file at level 5
+    /// with no web search section reads the defaults; one at level 6 keeps its own list, an empty
+    /// one too; and the other `webSearch` keys stay for earlier builds.
+    #[test]
+    fn the_fallback_commands_are_given_to_every_earlier_file() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let file = dir.path().join("preferences.json");
+        let read = |text: serde_json::Value| {
+            std::fs::write(&file, text.to_string()).expect("writes");
+            let read = Preferences::read(&file);
+            assert_eq!(read.migrated, MIGRATIONS.latest(), "{text}");
+            (read.value.search.fallbacks, written(&file))
+        };
+        let ids = |list: &[&str]| -> Vec<Fallback> {
+            list.iter()
+                .map(|id| Fallback::BuiltIn((*id).into()))
+                .collect()
+        };
+        let (given, on_disk) = read(serde_json::json!({
+            "version": 1, "migrated": 5,
+            "webSearch": { "enabled": false, "engine": "duckduckgo", "customUrl": "" },
+        }));
+        assert_eq!(given, ids(&["google", "duckduckgo", "quickAi"]));
+        assert_eq!(
+            on_disk["search"]["fallbacks"],
+            serde_json::json!(["google", "duckduckgo", "quickAi"]),
+            "not written back"
+        );
+        assert_eq!(
+            on_disk["webSearch"]["enabled"], false,
+            "a key earlier builds read was lost"
+        );
+        let (given, _) = read(serde_json::json!({
+            "version": 1, "migrated": 5, "webSearch": { "engine": "bing" },
+        }));
+        assert_eq!(given, ids(&["bing", "google", "duckduckgo", "quickAi"]));
+        let (given, _) = read(serde_json::json!({
+            "version": 1, "migrated": 4,
+            "webSearch": { "engine": "bing", "customUrl": " https://kagi.com/search?q={query} " },
+        }));
+        let mut wanted = vec![Fallback::Own {
+            name: "kagi.com".into(),
+            url: "https://kagi.com/search?q={query}".into(),
+        }];
+        wanted.extend(ids(&["google", "duckduckgo", "quickAi"]));
+        assert_eq!(given, wanted);
+        let (given, _) = read(serde_json::json!({"version": 1, "migrated": 5}));
+        assert_eq!(given, ids(&["google", "duckduckgo", "quickAi"]));
+        let (given, _) = read(serde_json::json!({
+            "version": 1, "migrated": 6, "webSearch": { "engine": "bing" },
+            "search": { "fallbacks": [] },
+        }));
+        assert!(
+            given.is_empty(),
+            "a list of one's own was given the defaults"
+        );
+    }
+
     /// Migrations are an ordered list a later change joins at the end, ascending. The version
     /// stays one every build reads, or skips the levels earlier builds wrote as versions.
     #[test]
@@ -2021,7 +2186,7 @@ mod tests {
             levels.windows(2).all(|pair| pair[0] < pair[1]),
             "{levels:?}"
         );
-        assert_eq!(MIGRATIONS.latest(), 5);
+        assert_eq!(MIGRATIONS.latest(), 6);
         assert!(
             SCHEMA.version == 1 || SCHEMA.version > MIGRATIONS.legacy,
             "version {} is a number an earlier build wrote as a migration level",
@@ -2051,7 +2216,7 @@ mod tests {
         let on_disk = written(&file);
         assert_eq!(
             (on_disk["version"].clone(), on_disk["migrated"].clone()),
-            (1.into(), 5.into())
+            (1.into(), MIGRATIONS.latest().into())
         );
         let mut want = vec![r"D:\Mine".to_string()];
         want.extend(
@@ -2121,7 +2286,7 @@ mod tests {
             let read = Preferences::read(&file);
             assert_eq!(
                 (read.migrated, read.refused.as_deref()),
-                (5, None),
+                (MIGRATIONS.latest(), None),
                 "version {version}"
             );
             assert_eq!(
@@ -2130,7 +2295,11 @@ mod tests {
             );
             let on_disk = written(&file);
             assert_eq!(on_disk["version"], 1, "version {version}");
-            assert_eq!(on_disk["migrated"], 5, "version {version}");
+            assert_eq!(
+                on_disk["migrated"],
+                MIGRATIONS.latest(),
+                "version {version}"
+            );
             assert_eq!(
                 on_disk["store"]["githubToken"], sealed,
                 "version {version}: the key"

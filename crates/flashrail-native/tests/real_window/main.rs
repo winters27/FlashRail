@@ -350,6 +350,7 @@ fn main() {
         ("the cycle gate's judgement", gate::self_check as fn()),
         ("the allocation notes", notes::self_check),
         ("the shot folder's guard", launcher::removed_check),
+        ("the keyboard's re-take forgives only another program", front::forgiveness_holds),
         ("the handle census", handles_hold),
         ("the handle trace's decoder", handles::tracing::decode_check),
         ("the kernel's handle trace", trace_in_a_process_of_its_own),

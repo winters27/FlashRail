@@ -186,6 +186,14 @@
     "engine": "duckduckgo",
     "customUrl": ""
   },
+  "search": {
+    "fallbacks": [
+      "google",
+      "duckduckgo",
+      "quickAi"
+    ],
+    "webBrowser": ""
+  },
   "screenshot": {
     "after": "edit",
     "clickAWindow": true,

@@ -892,9 +892,20 @@ fn search_elsewhere() {
         std::thread::sleep(Duration::from_millis(20));
     }
 
+    // The files are handed back on their own as well, the same files (CB2B M4).
+    let early: std::sync::Arc<std::sync::Mutex<Option<Vec<String>>>> = Default::default();
+    let handed = std::sync::Arc::clone(&early);
+    let first = Box::new(move |hits: Vec<flashrail_core::files::FileHit>| {
+        *handed.lock().expect("handed") = Some(hits.into_iter().map(|hit| hit.path).collect());
+    });
     let found = runtime
-        .block_on(search::search_elsewhere(core, "quillwort".into()))
+        .block_on(search::search_elsewhere(core, "quillwort".into(), Some(first)))
         .expect("searched");
+    assert_eq!(
+        early.lock().expect("handed").clone(),
+        Some(found.files.iter().map(|hit| hit.path.clone()).collect()),
+        "the files were not handed back on their own"
+    );
     assert_eq!(found.files.first().map(|hit| hit.path.as_str()), Some(file.as_str()));
     assert_eq!(found.files.iter().filter(|hit| hit.path.eq_ignore_ascii_case(&file)).count(), 1);
     assert!(found.pages.is_empty() && found.tabs.is_empty());

@@ -544,12 +544,14 @@ fn closing_a_real_tab_presses_its_close_button() {
         .find(|tab| tab.title.starts_with(&title))
         .expect("the tab to close");
     println!("closing {:?} of {} tabs", doomed.title, before.len());
-    crate::uia::close_until(
-        &doomed.located(),
-        &crate::uia::Deadline::after(std::time::Duration::from_secs(3)),
-        &crate::uia::Asking::default(),
-    )
-    .expect("closed");
+    assert_eq!(
+        crate::uia::close_until(
+            &doomed.located(),
+            &crate::uia::Deadline::after(std::time::Duration::from_secs(3)),
+            &crate::uia::Asking::default(),
+        ),
+        Ok(crate::uia::Closed::Done)
+    );
     let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
     let mut after = crate::uia::read_window(&open);
     while after.len() >= before.len() && std::time::Instant::now() < until {
@@ -593,12 +595,15 @@ fn closing_a_gecko_tab_sends_ctrl_w_to_its_window() {
         doomed.title,
         before.len()
     );
-    crate::uia::close_until(
-        &doomed.located(),
-        &crate::uia::Deadline::after(std::time::Duration::from_secs(3)),
-        &crate::uia::Asking::default(),
-    )
-    .expect("closed");
+    // Read back from the strip, not taken on the keys alone (CB2B M7).
+    assert_eq!(
+        crate::uia::close_until(
+            &doomed.located(),
+            &crate::uia::Deadline::after(std::time::Duration::from_secs(3)),
+            &crate::uia::Asking::default(),
+        ),
+        Ok(crate::uia::Closed::Done)
+    );
     let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
     let mut after = crate::uia::read_window(&open);
     while after.len() >= before.len() && std::time::Instant::now() < until {
@@ -612,6 +617,47 @@ fn closing_a_gecko_tab_sends_ctrl_w_to_its_window() {
     assert_eq!(
         front.0 as isize, window,
         "the browser's window is not in front"
+    );
+}
+
+/// **A pinned Gecko tab is said to stay open** (CB2B M7): Ctrl+W does not close a pinned tab
+/// (Firefox moves to the next tab), so Close Tab on one answers that it stayed, and the tab is
+/// still in the strip. Takes the keyboard for a moment. Run against a scratch Zen
+/// (`zen.exe -no-remote -profile <scratch>`) whose tab `FLASHRAIL_PINNED_TITLE` is pinned:
+///
+/// ```text
+/// FLASHRAIL_TABS_WINDOW=<the scratch window, hex> FLASHRAIL_PINNED_TITLE=<its title> \
+/// cargo test --lib real_tabs::a_pinned_gecko_tab -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore]
+#[cfg(windows)]
+fn a_pinned_gecko_tab_is_said_to_stay_open() {
+    let window = std::env::var("FLASHRAIL_TABS_WINDOW").expect("the scratch window");
+    let window = isize::from_str_radix(window.trim_start_matches("0x"), 16).expect("a handle");
+    let title = std::env::var("FLASHRAIL_PINNED_TITLE").expect("the pinned tab's title");
+    let open = crate::uia::Open {
+        window,
+        browser: "Zen".to_string(),
+        family: Family::Firefox,
+        program: None,
+    };
+    let before = crate::uia::read_window(&open);
+    let pinned = before
+        .iter()
+        .find(|tab| tab.title.starts_with(&title))
+        .expect("the pinned tab");
+    let answer = crate::uia::close_until(
+        &pinned.located(),
+        &crate::uia::Deadline::after(std::time::Duration::from_secs(3)),
+        &crate::uia::Asking::default(),
+    );
+    println!("a pinned tab, closed by the keyboard: {answer:?}");
+    assert_eq!(answer, Ok(crate::uia::Closed::Kept));
+    let after = crate::uia::read_window(&open);
+    assert!(
+        after.iter().any(|tab| tab.title == pinned.title),
+        "{after:#?}"
     );
 }
 

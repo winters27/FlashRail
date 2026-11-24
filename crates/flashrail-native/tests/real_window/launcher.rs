@@ -25,7 +25,7 @@ use flashrail_core::presenter::{
 };
 use flashrail_native::link::In;
 use flashrail_native::shell::NativeShell;
-use flashrail_native::ui::brain::{Answer, Brain, CoreBrain, FoundElsewhere, KeyPrefs};
+use flashrail_native::ui::brain::{Answer, Brain, CoreBrain, FoundElsewhere, KeyPrefs, Looking};
 use flashrail_native::ui::launcher::current;
 use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
@@ -299,6 +299,26 @@ fn scripted(query: &str) -> Vec<Row> {
     if query == "2+2" {
         return vec![scripted_row("answer:2+2", "4", "2+2", "Answer", &[])];
     }
+    if query == FALLBACK_FOOT {
+        let mut calculator = scripted_row("app:calc", "Calculator", "", "Application", &[0, 1, 2, 3]);
+        calculator.target = system_program("calc.exe");
+        calculator.icon = flashrail_core::launcher::marks::Icon::File {
+            path: calculator.target.clone(),
+            letter: "C".into(),
+        };
+        return vec![calculator];
+    }
+    if query == TYPED_FILE {
+        // A fuzzy match that does not name what was typed, ranked above everything a moment
+        // later (CB2B M5): the selection must never land on it when the address moves.
+        return vec![scripted_row(
+            "app:paintbrush",
+            "Paintbrush",
+            "",
+            "Application",
+            &[0, 1, 2, 3, 4],
+        )];
+    }
     if query == "sphinx" {
         return ["Georgia", "Consolas"]
             .into_iter()
@@ -479,7 +499,19 @@ const OFFERED: &[&str] = &[
     r"C:\Users",
     "weather tomorrow",
     TYPED_FILE,
+    FALLBACK_ALONE,
+    FALLBACK_FOOT,
 ];
+
+/// A query nothing matches: the fallback commands' section alone (D235 a).
+const FALLBACK_ALONE: &str = "qqzzv";
+/// A query one command matches: the fallback commands' section at the foot (D235 a).
+const FALLBACK_FOOT: &str = "calc";
+
+/// The fallback commands a preferences file with none of its own holds (D235 b).
+fn default_fallbacks() -> Vec<flashrail_core::websearch::Command> {
+    flashrail_core::websearch::commands(&flashrail_core::preferences::Search::default().fallbacks)
+}
 
 /// An address that is also a folder's name, which the scripted brain's files find (CB2 M3).
 const TYPED_FILE: &str = "paint.net";
@@ -640,7 +672,7 @@ impl Brain for Counting {
     }
     // A case's rows are its own and the person's files and browser history stay unread; the
     // shots' scripted queries get files, tabs, pages and offers as the core makes them.
-    fn elsewhere(&self, query: String) -> Answer<Result<FoundElsewhere, String>> {
+    fn elsewhere(&self, query: String) -> Looking {
         let late = self.scripted
             && (query == ELSEWHERE || query == ONE_GROUP)
             && self.late_gate.lock().unwrap_or_else(|p| p.into_inner()).is_some();
@@ -671,10 +703,18 @@ impl Brain for Counting {
         } else {
             Vec::new()
         };
-        Box::pin(std::future::ready(Ok(FoundElsewhere {
-            rows,
-            tabs_late: late,
-        })))
+        let files: Vec<Row> = rows
+            .iter()
+            .filter(|row| row.mode == "file")
+            .cloned()
+            .collect();
+        Looking {
+            files: Box::pin(std::future::ready(files)),
+            all: Box::pin(std::future::ready(Ok(FoundElsewhere {
+                rows,
+                tabs_late: late,
+            }))),
+        }
     }
     fn late_tabs(&self, query: String) -> Answer<Vec<Row>> {
         let gate = self
@@ -722,10 +762,16 @@ impl Brain for Counting {
     }
     fn offers(&self, typed: String) -> Answer<Vec<Row>> {
         let rows = if self.scripted && OFFERED.contains(&typed.as_str()) {
-            // The default browser's own mark on the address and web rows, as the core gives it.
+            // The default browser's own mark on the address and web rows, as the core gives it,
+            // and the default fallback commands.
             let browser = flashrail_core::browsers::default_browser()
                 .map(|path| path.to_string_lossy().into_owned());
-            flashrail_core::launcher::elsewhere::offers(&typed, Some("DuckDuckGo"), browser.as_deref())
+            flashrail_core::launcher::elsewhere::offers(
+                &typed,
+                browser.as_deref(),
+                &default_fallbacks(),
+                browser.as_deref(),
+            )
         } else {
             Vec::new()
         };
@@ -1913,8 +1959,9 @@ async fn autohide_off_keeps_it(test: &Case, cx: &mut AsyncApp) {
 }
 
 /// **A file named what was typed takes the typed address's place** (CB2 M3): `paint.net`, with no
-/// command of that name, puts the address at the top; a folder named so landing with the files
-/// moves the address below it, and the selection to the first row, so Enter means the folder.
+/// command of that name (Paintbrush only matches it), puts the address at the top; a folder named
+/// so landing with the files moves the address below it, and the selection to the folder, never
+/// to Paintbrush above it (CB2B M5), so Enter means the folder.
 async fn a_file_named_what_was_typed_goes_above_the_typed_address(test: &Case, cx: &mut AsyncApp) {
     toggle(test, cx).await;
     summoned(test, cx, 0).await;
@@ -1925,7 +1972,7 @@ async fn a_file_named_what_was_typed_goes_above_the_typed_address(test: &Case, c
         |cx| {
             let (ids, _) = rows(cx);
             ids.iter().any(|id| id == TYPED_FOLDER)
-                && ids.iter().any(|id| id.starts_with("websearch:"))
+                && ids.iter().any(|id| id.starts_with("fallback:"))
         },
     )
     .await;
@@ -3080,10 +3127,16 @@ async fn in_front_still(test: &Case, cx: &mut AsyncApp, when: &str) {
         crate::front::holder()
     );
     if foreground() != launcher(test) {
-        println!(
-            "{when}: the keyboard went to {}; the launcher is brought back in front",
-            crate::front::holder()
+        let holder = crate::front::holder();
+        // Only another program's window is forgiven: this process's own holding the keyboard
+        // is the regression the cases exist to catch (CB2B m3).
+        assert!(
+            holder.forgivable(std::process::id(), test.other),
+            "{when}: the keyboard went to {holder}, one of this process's own windows\nthe \
+             drain's last applied commands:\n{}",
+            applied()
         );
+        println!("{when}: the keyboard went to {holder}; the launcher is brought back in front");
         in_front(launcher(test), cx).await;
     }
     until(cx, &format!("{when}: the launcher opens its results again"), |cx| !is_away(cx)).await;
@@ -4163,7 +4216,7 @@ async fn shots(test: &Case, cx: &mut AsyncApp, theme: &str) {
         on_view(cx, |view, window, cx| view.set_query(typed, window, cx));
         until(cx, "the offer is drawn", |cx| {
             rows(cx).0.iter().any(|id| {
-                flashrail_core::launcher::elsewhere::offers(typed, Some("DuckDuckGo"), None)
+                flashrail_core::launcher::elsewhere::offers(typed, None, &default_fallbacks(), None)
                     .iter()
                     .any(|offer| &offer.id == id)
             })
@@ -4172,6 +4225,33 @@ async fn shots(test: &Case, cx: &mut AsyncApp, theme: &str) {
         pause(cx, 500).await;
         take(rect, name);
     }
+    // The fallback commands (D235): the section alone, at the foot below a command, and the
+    // action panel of a web search's row.
+    for (typed, name, rows_first) in [
+        (FALLBACK_ALONE, "35-fallbacks-alone", 0),
+        (FALLBACK_FOOT, "36-fallbacks-at-foot", 1),
+    ] {
+        on_view(cx, |view, window, cx| view.set_query(typed, window, cx));
+        until(cx, "the fallback commands are drawn", |cx| {
+            let ids = rows(cx).0;
+            ids.len() == rows_first + 3 && ids.last().is_some_and(|id| id == "fallback:quickAi")
+        })
+        .await;
+        pause(cx, 500).await;
+        take(rect, name);
+    }
+    on_view(cx, |view, window, cx| {
+        view.set_query(FALLBACK_ALONE, window, cx)
+    });
+    until(cx, "the fallback commands are drawn", |cx| {
+        rows(cx).0.first().is_some_and(|id| id == "fallback:google")
+    })
+    .await;
+    pause(cx, 300).await;
+    on_view(cx, |view, _, cx| view.toggle_panel(cx));
+    pause(cx, 600).await;
+    take(rect, "37-fallback-actions");
+    on_view(cx, |view, _, cx| view.toggle_panel(cx));
     // The file preview strip over the list: a text file, then a picture.
     on_view(cx, |view, window, cx| view.set_query(PREVIEWED, window, cx));
     until(cx, "the previewed files are drawn", |cx| {

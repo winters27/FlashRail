@@ -79,8 +79,8 @@ pub fn in_display_order(rows: Vec<Row>) -> Vec<Row> {
 
 /// The list's lines for `rows`: each group's heading, then its rows, the groups in the order
 /// their first rows were ranked. Fewer than two groups is no grouping, and has no heading, but
-/// for the web search's: it closes nearly every query's list under its heading, and a web
-/// search left alone keeps it, so it does not jump up the list as the rows above it go.
+/// for the fallback commands' section: it closes nearly every query's list under its heading,
+/// and the section left alone keeps it, so it does not jump up the list as the rows above it go.
 pub fn lines(rows: &[Row]) -> Vec<Line> {
     lines_for(rows, false)
 }
@@ -101,8 +101,10 @@ pub fn lines_for(rows: &[Row], typed: bool) -> Vec<Line> {
             }
         }
     }
-    let web_search = crate::launcher::rows::heading_of("websearch");
-    if order.len() < 2 && order.first().copied() != web_search && !typed {
+    let fallbacks = rows
+        .first()
+        .is_some_and(crate::launcher::elsewhere::is_fallback);
+    if order.len() < 2 && !fallbacks && !typed {
         return (0..rows.len()).map(Line::Row).collect();
     }
     let mut lines = Vec::with_capacity(rows.len() + order.len());
@@ -423,14 +425,17 @@ mod tests {
         );
     }
 
-    /// The web search left alone keeps its heading, so it sits where it sat under the rows
-    /// that went.
+    /// The fallback commands' section left alone keeps its heading, so it sits where it sat
+    /// under the rows that went; another group alone has none.
     #[test]
     fn a_web_search_alone_keeps_its_heading() {
+        let mut alone = rows(&["Use \"q\" with\u{2026}"]);
+        alone[0].id = "fallback:google".into();
         assert_eq!(
-            lines(&rows(&["Web Search"])),
-            vec![heading("Web Search"), Line::Row(0)]
+            lines(&alone),
+            vec![heading("Use \"q\" with\u{2026}"), Line::Row(0)]
         );
+        assert_eq!(lines(&rows(&["Web Search"])), vec![Line::Row(0)]);
     }
 
     #[test]

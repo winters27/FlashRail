@@ -1,11 +1,11 @@
 //! What the launcher puts below the commands for a typed query: the row standing in for files
 //! that cannot be searched, the files, open tabs and remembered pages found outside the index,
-//! and the offers to open what was typed as an address or a path, or to search the web for it.
+//! and the offers to open what was typed as an address or a path, then the fallback commands.
 //!
 //! The order is v0.4.8's: the commands as they were ranked; then, in the same paint, the
 //! file-search row when files cannot be searched; then, [`DELAY`] after the commands answered,
-//! the files, the tabs and the pages, in that order; then the offers, the web search always last
-//! because it answers anything. A blank query gets none of it.
+//! the files, the tabs and the pages, in that order; then the offers, the fallback commands'
+//! section always last because it answers anything (D235 a). A blank query gets none of it.
 
 use std::time::Duration;
 
@@ -117,6 +117,14 @@ pub fn is_url(typed: &str) -> bool {
         // Whatever follows the first `//`, as v0.4.8 split it.
         return text.split("//").nth(1).is_some_and(|rest| !rest.is_empty());
     }
+    // A name before an `@` with no scheme is an email address, never a page (CB2B M4).
+    if text
+        .split(['/', '?', '#'])
+        .next()
+        .is_some_and(|host| host.contains('@'))
+    {
+        return false;
+    }
     if text
         .get(..4)
         .is_some_and(|start| start.eq_ignore_ascii_case("www."))
@@ -151,6 +159,28 @@ pub fn is_url(typed: &str) -> bool {
         .split('.')
         .all(|label| label.chars().all(|c| c.is_alphanumeric() || c == '-'));
     labels_fit && !FILE_ENDINGS.contains(&last) && registrable(&name)
+}
+
+/// Top-level domains that are also common file endings (CB2B M4): `main.tf`, `video.mov`,
+/// `logo.ai`. A bare two-label host ending in one is still offered as an address, among the
+/// offers, but never put at the top, where Enter would open it before a file of that name lands.
+const FILE_LIKE_DOMAINS: &[&str] = &[
+    "mov", "ai", "tf", "am", "in", "pl", "so", "one", "mo", "cc", "ps", "pm", "cab", "cat", "pro",
+    "mobi", "mk", "pub", "run", "ml",
+];
+
+/// Whether a typed address may go at the top of the list (D217 f): an address, unless it is a
+/// bare two-label host (no scheme, `www.`, path or port) ending in one of [`FILE_LIKE_DOMAINS`].
+pub fn may_lead(typed: &str) -> bool {
+    let text = typed.trim();
+    if !is_url(text) {
+        return false;
+    }
+    if scheme(text).is_some() || text.contains(['/', ':', '?', '#']) {
+        return true;
+    }
+    let labels: Vec<String> = text.to_lowercase().split('.').map(str::to_string).collect();
+    !(labels.len() == 2 && FILE_LIKE_DOMAINS.contains(&labels[1].as_str()))
 }
 
 /// `typed` as an address to open: as it is when it carries a scheme, else over https.
@@ -360,11 +390,8 @@ pub fn tab_row(
 /// offers.
 pub fn with_late_tabs(rows: Vec<Row>, late: Vec<Row>) -> Vec<Row> {
     // A typed address is at the top (D217 f), never after the tabs.
-    let after_the_tabs = |row: &Row| {
-        row.id.starts_with("browser:")
-            || row.id.starts_with("websearch:")
-            || row.id == "file:typed"
-    };
+    let after_the_tabs =
+        |row: &Row| row.id.starts_with("browser:") || is_fallback(row) || row.id == "file:typed";
     let mut rows: Vec<Row> = rows
         .into_iter()
         .filter(|row| !row.id.starts_with("browser-tab:"))
@@ -437,12 +464,16 @@ pub fn landed_late_tabs(rows: &[Row], late: Vec<Row>, scroll_top: f32, viewport:
     below
 }
 
-/// The offers for `typed`, in order: open it as an address, open it as a path, search the web
-/// for it with `engine`, the engine's name (when web search is on). `browser` is the default
-/// browser's program, whose mark the address and web rows wear.
-pub fn offers(typed: &str, engine: Option<&str>, browser: Option<&str>) -> Vec<Row> {
+/// The offers for `typed`, in order: open it as an address, open it as a path, then the fallback
+/// commands ([`fallbacks`]). `browser` is the default browser's program, whose mark the address
+/// row wears; `searches_in` is the program web searches open in, whose mark their rows wear.
+pub fn offers(
+    typed: &str,
+    browser: Option<&str>,
+    commands: &[crate::websearch::Command],
+    searches_in: Option<&str>,
+) -> Vec<Row> {
     let typed = typed.trim();
-    let mark = |fallback: &str| Some(browser.unwrap_or(fallback).to_string());
     let mut offers = Vec::new();
     offers.extend(typed_address(typed, browser));
     if is_path(typed) {
@@ -460,22 +491,62 @@ pub fn offers(typed: &str, engine: Option<&str>, browser: Option<&str>) -> Vec<R
             None,
         ));
     }
-    if let Some(engine) = engine {
-        let mut search = built(
-            "websearch:query".into(),
-            "websearch",
-            "Web Search",
-            format!("Search for {typed}"),
-            engine.to_string(),
-            "websearch",
-            typed.to_string(),
-            mark("mark:websearch"),
-            None,
-        );
-        search.verb = Some("Search");
-        offers.push(search);
-    }
+    offers.extend(fallbacks(typed, commands, searches_in));
     offers
+}
+
+/// The fallback commands' section for `typed` (D235 a), Raycast's: under the heading
+/// `Use "<typed>" with…` ([`crate::websearch::heading`]), a row for each command in order, each
+/// titled as Raycast titles it, a web search saying "Web Searches" after its title and wearing
+/// the mark of the browser it opens in (`searches_in`, else the web search mark), Quick AI saying
+/// "AI Chat" and wearing the AI mark, and every one a "Command" on its right. Its rows are
+/// offered last, so the section is alone when nothing else matches and at the foot when
+/// something does. Enter on each says "Open"; nothing for a blank query.
+pub fn fallbacks(
+    typed: &str,
+    commands: &[crate::websearch::Command],
+    searches_in: Option<&str>,
+) -> Vec<Row> {
+    use crate::websearch::Command;
+    let typed = typed.trim();
+    if typed.is_empty() {
+        return Vec::new();
+    }
+    let heading = crate::websearch::heading(typed);
+    commands
+        .iter()
+        .map(|command| {
+            let (source, icon) = match command {
+                Command::Web { .. } => (
+                    "Web Searches",
+                    searches_in.unwrap_or("mark:websearch").to_string(),
+                ),
+                Command::QuickAi => ("AI Chat", "mark:ai".to_string()),
+            };
+            let mut row = built(
+                command.row_id(),
+                "websearch",
+                "Fallback Commands",
+                command.title(),
+                source.to_string(),
+                "websearch",
+                typed.to_string(),
+                Some(icon),
+                None,
+            );
+            row.group = heading.clone();
+            row.kind = FALLBACK_KIND.to_string();
+            row
+        })
+        .collect()
+}
+
+/// What a fallback command's row says on its right, as Raycast's do.
+pub const FALLBACK_KIND: &str = "Command";
+
+/// Whether `row` is one of the fallback commands' rows.
+pub fn is_fallback(row: &Row) -> bool {
+    row.id.starts_with(crate::websearch::ROW_PREFIX)
 }
 
 /// The heading a typed address files under, at the top of the list (D217 f): Raycast's for the
@@ -513,7 +584,8 @@ pub fn typed_address(typed: &str, browser: Option<&str>) -> Option<Row> {
 fn names(row: &Row, typed: &str) -> bool {
     let typed = typed.trim().to_lowercase();
     let offered = ["url:typed", "file:typed", "flashrail:file-search"].contains(&row.id.as_str())
-        || ["websearch:", "browser:", "browser-tab:"]
+        || is_fallback(row)
+        || ["browser:", "browser-tab:"]
             .iter()
             .any(|kind| row.id.starts_with(kind));
     !offered && !typed.is_empty() && row.title.to_lowercase().starts_with(&typed)
@@ -523,7 +595,7 @@ fn names(row: &Row, typed: &str) -> bool {
 /// whole of it is one (D217 f), so Enter on what was typed opens it from the first paint; when a
 /// command is named what was typed, the address is left to the offers below (CB2 M3).
 pub fn with_typed_address(rows: Vec<Row>, typed: &str, browser: Option<&str>) -> Vec<Row> {
-    if rows.iter().any(|row| names(row, typed)) {
+    if !may_lead(typed) || rows.iter().any(|row| names(row, typed)) {
         return crate::launcher::rows::one_per_id(rows);
     }
     let mut out: Vec<Row> = typed_address(typed, browser).into_iter().collect();
@@ -531,9 +603,18 @@ pub fn with_typed_address(rows: Vec<Row>, typed: &str, browser: Option<&str>) ->
     crate::launcher::rows::one_per_id(out)
 }
 
+/// The id of the first of `rows` named what was typed ([`names`]): where a selection on a typed
+/// address moved below it goes (CB2B M5), since its arrival is what moved the address.
+pub fn first_named(rows: &[Row], typed: &str) -> Option<String> {
+    rows.iter()
+        .find(|row| names(row, typed))
+        .map(|row| row.id.clone())
+}
+
 /// `rows` on screen for `typed` with the typed address moved down among the offers (before the
-/// path and the web search) when it sits above a command or a file named what was typed: a file
-/// of that name arrives after the address was put at the top (CB2 M3). Answers whether it moved.
+/// path and the fallback commands) when it sits above a command or a file named what was typed: a
+/// file of that name arrives after the address was put at the top (CB2 M3). Answers whether it
+/// moved.
 pub fn typed_address_below_names(mut rows: Vec<Row>, typed: &str) -> (Vec<Row>, bool) {
     let Some(at) = rows.iter().position(|row| row.id == "url:typed") else {
         return (rows, false);
@@ -547,7 +628,7 @@ pub fn typed_address_below_names(mut rows: Vec<Row>, typed: &str) -> (Vec<Row>, 
     let address = rows.remove(at);
     let to = rows
         .iter()
-        .position(|row| row.id == "file:typed" || row.id.starts_with("websearch:"))
+        .position(|row| row.id == "file:typed" || is_fallback(row))
         .unwrap_or(rows.len());
     rows.insert(to, address);
     (rows, true)
@@ -556,6 +637,11 @@ pub fn typed_address_below_names(mut rows: Vec<Row>, typed: &str) -> (Vec<Row>, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The fallback commands a file with none of its own holds.
+    fn defaults() -> Vec<crate::websearch::Command> {
+        crate::websearch::commands(&crate::preferences::Search::default().fallbacks)
+    }
 
     /// A row from outside the index has the letters the query matched marked, as an index row
     /// has; a title the query misses, or no query, marks none.
@@ -599,7 +685,7 @@ mod tests {
             visits: 1,
             icon: None,
         });
-        let web = offers("a", Some("Google"), None);
+        let web = offers("a", None, &defaults(), None);
         let ids = |rows: Vec<Row>| rows.into_iter().map(|row| row.id).collect::<Vec<_>>();
         let mut on_screen = vec![file.clone(), tab("Old"), page.clone()];
         on_screen.extend(web.clone());
@@ -668,7 +754,7 @@ mod tests {
         // lines: where tabs go is after the files, out of view.
         let mut long: Vec<Row> = (0..20).map(file).collect();
         long.push(page.clone());
-        long.extend(offers("a", Some("Google"), None));
+        long.extend(offers("a", None, &defaults(), None));
         let long = list::in_display_order(long);
         let view = tall(&long, 6);
         let landed = landed_late_tabs(&long, vec![tab("Mail")], 0.0, view);
@@ -676,7 +762,7 @@ mod tests {
 
         // Every row in view: the tabs come after them all.
         let mut short = vec![file(0), page.clone()];
-        short.extend(offers("a", Some("Google"), None));
+        short.extend(offers("a", None, &defaults(), None));
         let short = list::in_display_order(short);
         let view = tall(&short, list::lines_for(&short, true).len() - 1) + 400.0;
         let landed = landed_late_tabs(&short, vec![tab("Mail")], 0.0, view);
@@ -687,7 +773,7 @@ mod tests {
         // A tab already shown in view above the page: the new tab goes below everything, under
         // a heading of its own, and the tab shown is not shown twice.
         let mut shown = vec![file(0), tab("Old"), page.clone()];
-        shown.extend(offers("a", Some("Google"), None));
+        shown.extend(offers("a", None, &defaults(), None));
         let shown = list::in_display_order(shown);
         let landed = landed_late_tabs(&shown, vec![tab("Mail"), tab("Old")], 0.0, view);
         let mut wanted = ids(&shown);
@@ -861,11 +947,19 @@ mod tests {
         let ids = |rows: &[Row]| rows.iter().map(|row| row.id.clone()).collect::<Vec<_>>();
         let rows = with_typed_address(vec![command("app:paint", "Paint.NET")], "paint.net", None);
         assert_eq!(ids(&rows), ["app:paint"]);
-        let offered = offers("paint.net", Some("Google"), None);
-        assert_eq!(ids(&offered), ["url:typed", "websearch:query"]);
+        let offered = offers("paint.net", None, &defaults(), None);
+        assert_eq!(
+            ids(&offered),
+            [
+                "url:typed",
+                "fallback:google",
+                "fallback:duckduckgo",
+                "fallback:quickAi"
+            ]
+        );
         let rows = with_typed_address(vec![command("app:web", "Web Browser")], "web.dev", None);
         assert_eq!(ids(&rows), ["url:typed", "app:web"]);
-        assert!(offers("budget.xlsx", Some("Google"), None)
+        assert!(offers("budget.xlsx", None, &defaults(), None)
             .iter()
             .all(|row| row.id != "url:typed"));
 
@@ -879,19 +973,82 @@ mod tests {
             with_typed_address(vec![command("app:x", "Paintbrush")], "paint.net", None);
         assert_eq!(ids(&on_screen), ["url:typed", "app:x"]);
         on_screen.push(folder.clone());
-        on_screen.extend(offers("paint.net", Some("Google"), None));
+        on_screen.extend(offers("paint.net", None, &defaults(), None));
         let on_screen = crate::launcher::rows::one_per_id(on_screen);
         let (placed, moved) = typed_address_below_names(on_screen, "paint.net");
         assert!(moved);
         assert_eq!(
             ids(&crate::launcher::list::in_display_order(placed)),
-            ["app:x", folder.id.as_str(), "url:typed", "websearch:query"]
+            [
+                "app:x",
+                folder.id.as_str(),
+                "url:typed",
+                "fallback:google",
+                "fallback:duckduckgo",
+                "fallback:quickAi"
+            ]
         );
         let (_, moved) = typed_address_below_names(
             with_typed_address(vec![command("app:x", "Paintbrush")], "paint.net", None),
             "paint.net",
         );
         assert!(!moved, "an address with nothing named so below it moved");
+    }
+
+    /// **A file's name is never the Enter target as an address, nor an email address one**
+    /// (CB2B M4): a bare name ending in a domain that is a common file ending is offered among
+    /// the offers but never put at the top; an address with a scheme, `www.`, a path or a port
+    /// still leads; `name@gmail.com` is no address at all.
+    #[test]
+    fn a_files_name_is_offered_but_never_leads() {
+        let ids = |rows: &[Row]| rows.iter().map(|row| row.id.clone()).collect::<Vec<_>>();
+        for name in [
+            "video.mov",
+            "logo.ai",
+            "main.tf",
+            "Makefile.am",
+            "Makefile.in",
+            "script.pl",
+            "libfoo.so",
+            "notes.one",
+            "messages.mo",
+            "main.cc",
+            "doc.ps",
+            "Module.pm",
+            "setup.cab",
+            "driver.cat",
+            "app.pro",
+            "book.mobi",
+            "rules.mk",
+            "card.pub",
+            "install.run",
+            "main.ml",
+        ] {
+            assert!(!may_lead(name), "{name} leads");
+            assert_eq!(
+                ids(&with_typed_address(Vec::new(), name, None)),
+                Vec::<String>::new(),
+                "{name} was put at the top"
+            );
+            assert!(
+                ids(&offers(name, None, &[], None)).contains(&"url:typed".to_string()),
+                "{name} is no longer offered"
+            );
+        }
+        for leads in [
+            "paint.net",
+            "web.dev",
+            "https://main.tf",
+            "www.main.tf",
+            "main.tf/docs",
+        ] {
+            assert!(may_lead(leads), "{leads}");
+        }
+        for email in ["name@gmail.com", "a.b@example.org/x"] {
+            assert!(!is_url(email), "{email} is an address");
+            assert!(offers(email, None, &[], None).is_empty(), "{email}");
+        }
+        assert!(is_url("https://name@example.com/"), "a scheme with a user");
     }
 
     #[test]
@@ -944,34 +1101,41 @@ mod tests {
     #[test]
     fn the_offers_come_address_path_then_the_web_search_last() {
         let ids = |rows: Vec<Row>| rows.into_iter().map(|r| r.id).collect::<Vec<_>>();
-        let engine = Some("DuckDuckGo");
+        let quick_ai = [crate::websearch::Command::QuickAi];
         assert_eq!(
-            ids(offers(" example.com ", engine, None)),
-            ["url:typed", "websearch:query"]
+            ids(offers(" example.com ", None, &quick_ai, None)),
+            ["url:typed", "fallback:quickAi"]
         );
         assert_eq!(
-            ids(offers("C:\\Users", engine, None)),
-            ["file:typed", "websearch:query"]
+            ids(offers("C:\\Users", None, &quick_ai, None)),
+            ["file:typed", "fallback:quickAi"]
         );
-        assert_eq!(ids(offers("notepad", None, None)), Vec::<String>::new());
+        assert_eq!(
+            ids(offers("notepad", None, &[], None)),
+            Vec::<String>::new()
+        );
 
-        let [address, web] = <[Row; 2]>::try_from(offers("example.com", engine, None)).unwrap();
+        let [address, _] = <[Row; 2]>::try_from(offers(
+            "example.com",
+            Some(r"C:\Edge\msedge.exe"),
+            &quick_ai,
+            None,
+        ))
+        .unwrap();
         assert_eq!(address.title, "Open https://example.com");
         assert_eq!(address.target, "https://example.com");
         assert_eq!(address.mode, "url");
         assert_eq!(address.group, TYPED_ADDRESS);
         assert_eq!(address.kind, "Website");
-        assert_eq!(web.title, "Search for example.com");
-        assert_eq!(web.target, "example.com");
-        assert_eq!(web.mode, "websearch");
-        assert_eq!(web.group, "Web Search");
-        // What it is on the right, the engine that answers after its title.
         assert_eq!(
-            (web.kind.as_str(), web.source.as_str()),
-            ("Search", "DuckDuckGo")
+            address.icon,
+            crate::launcher::marks::Icon::File {
+                path: r"C:\Edge\msedge.exe".into(),
+                letter: "O".into()
+            }
         );
 
-        let [path, _] = <[Row; 2]>::try_from(offers("D:/Music", engine, None)).unwrap();
+        let [path, _] = <[Row; 2]>::try_from(offers("D:/Music", None, &quick_ai, None)).unwrap();
         assert_eq!(path.title, "Open D:/Music");
         assert_eq!(
             (path.mode.as_str(), path.target.as_str()),
@@ -979,6 +1143,100 @@ mod tests {
         );
         assert_eq!(path.group, "Files");
         assert_eq!(path.kind, "Path", "a typed path claims to be a file");
+    }
+
+    /// **The fallback commands are a section headed `Use "<query>" with…`** (D235 a, e): in the
+    /// order the preferences hold them, each titled and marked as Raycast's are, "Command" on
+    /// the right; alone when nothing else matches, under its own heading at the foot when other
+    /// rows do; none for a blank query or an empty list. No "Search for" row is left.
+    #[test]
+    fn the_fallback_commands_are_a_section_at_the_foot() {
+        use crate::launcher::list::{lines_for, Line};
+        use crate::launcher::marks::Icon;
+        let edge = r"C:\Edge\msedge.exe";
+        let rows = fallbacks(" qqzzv ", &defaults(), Some(edge));
+        let said: Vec<(&str, &str, &str, &str, &str)> = rows
+            .iter()
+            .map(|row| {
+                (
+                    row.id.as_str(),
+                    row.title.as_str(),
+                    row.source.as_str(),
+                    row.kind.as_str(),
+                    row.target.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            said,
+            [
+                (
+                    "fallback:google",
+                    "Google Search",
+                    "Web Searches",
+                    "Command",
+                    "qqzzv"
+                ),
+                (
+                    "fallback:duckduckgo",
+                    "DuckDuckGo Search",
+                    "Web Searches",
+                    "Command",
+                    "qqzzv"
+                ),
+                (
+                    "fallback:quickAi",
+                    "Quick AI",
+                    "AI Chat",
+                    "Command",
+                    "qqzzv"
+                ),
+            ]
+        );
+        for row in &rows {
+            assert_eq!(row.group, "Use \"qqzzv\" with\u{2026}");
+            assert_eq!(row.mode, "websearch");
+            assert_eq!(
+                crate::launcher::footer::open_word(Some(row)),
+                Some("Open"),
+                "{}",
+                row.id
+            );
+        }
+        assert_eq!(
+            rows[0].icon,
+            Icon::File {
+                path: edge.into(),
+                letter: "G".into()
+            },
+            "a web search wears the browser it opens in"
+        );
+        assert_eq!(
+            fallbacks("qqzzv", &defaults(), None)[0].icon,
+            Icon::Tile("websearch".into())
+        );
+        assert_eq!(rows[2].icon, Icon::Tile("ai".into()));
+        assert!(fallbacks("  ", &defaults(), None).is_empty());
+        assert!(offers("qqzzv", None, &[], None).is_empty());
+        assert!(
+            offers("qqzzv", None, &defaults(), None)
+                .iter()
+                .all(|row| row.title != "Search for qqzzv"),
+            "the one web search row is still offered"
+        );
+
+        // Alone: the section's heading, then its rows.
+        let alone = lines_for(&rows, true);
+        assert_eq!(alone[0], Line::Heading("Use \"qqzzv\" with\u{2026}".into()));
+        assert_eq!(alone.len(), 4);
+        // At the foot: a command, then the section under its own heading.
+        let mut both = vec![command("app:q", "Qq app")];
+        both.extend(offers("qqzzv", None, &defaults(), None));
+        let both = crate::launcher::list::in_display_order(both);
+        assert_eq!(both[0].id, "app:q");
+        let lines = lines_for(&both, true);
+        assert_eq!(lines[2], Line::Heading("Use \"qqzzv\" with\u{2026}".into()));
+        assert_eq!(lines.last(), Some(&Line::Row(3)));
     }
 
     #[test]
@@ -1060,7 +1318,7 @@ mod tests {
     }
 
     /// **The footer names Enter's verb per row** (D217 e): "Switch to Tab" on a tab, "Open in
-    /// Browser" on a remembered page, "Search" on the web search.
+    /// Browser" on a remembered page, "Open" on a fallback command (D235 d).
     #[test]
     fn the_footer_names_what_enter_does_on_each_browser_row() {
         use crate::launcher::footer::open_word;
@@ -1073,10 +1331,10 @@ mod tests {
             visits: 1,
             icon: Some(r"C:\Program Files\Zen Browser\zen.exe".into()),
         });
-        let offered = offers("notepad", Some("Google"), None);
+        let offered = offers("notepad", None, &defaults(), None);
         assert_eq!(open_word(Some(&tab)), Some("Switch to Tab"));
         assert_eq!(open_word(Some(&page)), Some("Open in Browser"));
-        assert_eq!(open_word(offered.last()), Some("Search"));
+        assert_eq!(open_word(offered.first()), Some("Open"));
         // The page opens in the browser it came from (D217 h).
         assert_eq!(
             page.program.as_deref(),
@@ -1125,7 +1383,7 @@ mod tests {
         });
         let mut later = first.clone();
         later.push(page);
-        later.extend(offers("github.com", Some("Google"), None));
+        later.extend(offers("github.com", None, &defaults(), None));
         let later = crate::launcher::list::in_display_order(crate::launcher::rows::one_per_id(
             later,
         ));

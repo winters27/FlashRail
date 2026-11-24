@@ -182,6 +182,8 @@ pub enum Enter {
     Snippet,
     /// A view of its own the launcher does not draw natively yet, named.
     View(&'static str),
+    /// What was typed, asked of the AI as Tab asks it: Quick AI's fallback command (D235).
+    Ask,
     /// Anything else: launched through the index.
     Launch,
 }
@@ -277,6 +279,9 @@ pub fn enter(row: &Row) -> Enter {
     }
     if let Some(view) = view_of_id(&row.id) {
         return Enter::View(view);
+    }
+    if row.id == crate::websearch::QUICK_AI_ROW {
+        return Enter::Ask;
     }
     match row.id.as_str() {
         "flashrail:capture-area" => return Enter::Capture(Capture::Area),
@@ -880,6 +885,12 @@ mod tests {
             enter(&of("x", "websearch")),
             action("flashrail.searchWeb", false, Then::Stay)
         );
+        assert_eq!(
+            enter(&of("fallback:google", "websearch")),
+            action("flashrail.searchWeb", false, Then::Stay)
+        );
+        // Quick AI's fallback asks what was typed, as Tab does (D235).
+        assert_eq!(enter(&of("fallback:quickAi", "websearch")), Enter::Ask);
         assert_eq!(
             enter(&of("x", "url")),
             action("flashrail.openUrl", false, Then::Stay)

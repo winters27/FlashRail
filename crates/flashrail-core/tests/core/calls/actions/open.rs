@@ -50,6 +50,106 @@ fn search_web() {
     assert!(built.shell.calls().contains(&Call::Dismiss(Dismiss::Restore)));
 }
 
+/// **A fallback command's web search opens its own address** (D235 b, d, f): the row names the
+/// command, the words are percent-encoded into its address, Copy Search URL copies the address
+/// the open would open, an address of one's own with a scheme Flashrail does not open is refused
+/// before anything is handed over or copied, and a command the preferences no longer hold is
+/// refused by name. With no browser picked the Windows default opens it.
+#[test]
+fn a_fallback_command_searches_with_its_own_address() {
+    let temp = crate::support::data_dir();
+    std::fs::write(
+        temp.path().join("preferences.json"),
+        r#"{ "version": 1, "migrated": 6, "search": { "fallbacks": [
+            "youtube",
+            { "name": "Bad", "url": "javascript:alert('{query}')" },
+            "quickAi"
+        ] } }"#,
+    )
+    .expect("the preferences are written");
+    let built = core_in(temp.path());
+    let row = |id: &str| Object {
+        kind: ObjectKind::Search,
+        id: id.into(),
+        target: "rust & go".into(),
+        title: "A fallback".into(),
+        mode: "websearch".into(),
+        address: None,
+        program: None,
+    };
+    let youtube = "https://www.youtube.com/results?search_query=rust%20%26%20go";
+    assert_eq!(
+        run(&built, "flashrail.searchWeb", &row("fallback:youtube")),
+        Ok("Searched for rust & go".to_string())
+    );
+    assert!(run(&built, "flashrail.copySearchUrl", &row("fallback:youtube")).is_ok());
+    let bad = row("fallback:custom:javascript:alert('{query}')");
+    assert!(run(&built, "flashrail.searchWeb", &bad).is_err());
+    assert!(run(&built, "flashrail.copySearchUrl", &bad).is_err());
+    let gone = run(&built, "flashrail.searchWeb", &row("fallback:google"));
+    assert_eq!(
+        gone,
+        Err("A fallback is no longer one of your fallback commands".to_string())
+    );
+    assert_eq!(
+        built.platform.calls(),
+        vec![
+            PlatformCall::Open {
+                target: youtube.into(),
+                with: None
+            },
+            PlatformCall::SetClipboardText(youtube.into()),
+        ]
+    );
+}
+
+/// **A fallback row's panel is Open and Copy Search URL; Quick AI's is Open** (D235 d): the
+/// primary entry is titled Open on every fallback row, Copy Search URL is offered only where
+/// there is an address to copy, and nothing else is.
+#[test]
+fn a_fallback_rows_panel_is_open_and_copy_search_url() {
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let panel = |id: &str| {
+        let object = flashrail_core::commands::launch::ObjectRef {
+            id: id.into(),
+            mode: "websearch".into(),
+            target: "qqzzv".into(),
+            title: "A fallback".into(),
+            address: None,
+            program: None,
+        };
+        built
+            .core
+            .threads
+            .handle()
+            .block_on(flashrail_core::commands::launch::actions_for(
+                built.core,
+                "websearch".into(),
+                Some(object),
+            ))
+            .expect("the actions")
+            .into_iter()
+            .map(|action| (action.id, action.title, action.primary))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        panel("fallback:google"),
+        [
+            ("flashrail.searchWeb".to_string(), "Open".to_string(), true),
+            (
+                "flashrail.copySearchUrl".to_string(),
+                "Copy Search URL".to_string(),
+                false
+            ),
+        ]
+    );
+    assert_eq!(
+        panel("fallback:quickAi"),
+        [("flashrail.searchWeb".to_string(), "Open".to_string(), true)]
+    );
+}
+
 /// An address is opened as it is, and the launcher goes away.
 #[test]
 fn open_url() {

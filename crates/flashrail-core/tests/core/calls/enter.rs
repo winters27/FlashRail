@@ -16,6 +16,45 @@ fn row(id: &str, mode: &str, title: &str, subtitle: &str) -> Row {
     }
 }
 
+/// **Quick AI's fallback asks what was typed as Tab asks it** (D235): with nobody set up to
+/// answer, the status line says so and how to set one up, the launcher stays, and nothing is
+/// counted.
+#[test]
+fn quick_ai_asks_as_tab_asks() {
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let asked = built
+        .core
+        .threads
+        .handle()
+        .block_on(enter_open(
+            built.core,
+            row("fallback:quickAi", "websearch", "Quick AI", ""),
+            "qqzzv".to_string(),
+        ))
+        .expect("Quick AI failed");
+    assert_eq!(
+        (asked.message.as_str(), asked.follow),
+        (
+            "Nothing is set up to answer yet. Set one up in Settings.",
+            Follow::Nothing
+        )
+    );
+    assert_eq!(
+        built
+            .core
+            .registry
+            .ranking()
+            .frecency
+            .count("fallback:quickAi"),
+        0
+    );
+    assert!(
+        built.platform.calls().is_empty(),
+        "Quick AI opened something"
+    );
+}
+
 /// An answer is copied by its own action, with the sum it answers; a row whose view is not
 /// drawn natively is refused by name; a row with no rule of its own goes through the index,
 /// which says so for an id it does not hold.

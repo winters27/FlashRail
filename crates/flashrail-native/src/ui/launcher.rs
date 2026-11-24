@@ -358,6 +358,14 @@ pub struct LauncherView {
     answering: Option<u64>,
     /// An Enter pressed while that search ran, opened once it answers.
     open_when_shown: Option<u64>,
+    /// The search whose files have landed: until then a typed address is not opened (CB2B M4).
+    files_landed: Option<u64>,
+    /// An Enter pressed on a typed address before that search's files landed, opened once they
+    /// have (and have moved the address below a file of its name, if one came).
+    open_when_files: Option<u64>,
+    /// How the keyboard's Ctrl is read when the launcher takes the keyboard back: [`ctrl_down`],
+    /// or a case's stand-in (CB2B m4).
+    ctrl_reader: fn() -> bool,
     /// Selection moves pressed while the search for a new query ran, made on its rows once it
     /// answers: a new query's rows start at the top, which would undo a move made on the old.
     moves_when_shown: Vec<Move>,
@@ -770,7 +778,7 @@ impl LauncherView {
             guard("the window's activation", || {
                 if window.is_window_active() {
                     view.came_back(cx);
-                    view.ctrl_changed(ctrl_down(), cx);
+                    view.ctrl_changed((view.ctrl_reader)(), cx);
                 } else {
                     view.ctrl_changed(false, cx);
                 }
@@ -789,6 +797,9 @@ impl LauncherView {
             searched: 0,
             answering: None,
             open_when_shown: None,
+            files_landed: None,
+            open_when_files: None,
+            ctrl_reader: ctrl_down,
             moves_when_shown: Vec::new(),
             announce: None,
             announced: None,
@@ -2592,6 +2603,12 @@ impl LauncherView {
         }
     }
 
+    /// Reads the keyboard's Ctrl with `reader` when the launcher takes the keyboard back, for a
+    /// case that stands in for the keyboard.
+    pub fn read_ctrl_with(&mut self, reader: fn() -> bool) {
+        self.ctrl_reader = reader;
+    }
+
     /// Reads the keys again, after the preferences changed.
     pub fn read_keys(&mut self, cx: &mut Context<Self>) {
         let answer = self.brain.keys();
@@ -2740,12 +2757,25 @@ impl LauncherView {
             polled("the search outside the index", async move {
                 cx.background_executor().timer(elsewhere::DELAY).await;
                 let current = |view: &LauncherView| view.searched == id;
-                let Ok(Some(found)) = view.update(cx, |view, _| {
+                let Ok(Some(looking)) = view.update(cx, |view, _| {
                     current(view).then(|| view.brain.elsewhere(query.clone()))
                 }) else {
                     return;
                 };
-                let found = found.await;
+                // The files first, on their own (CB2B M4): an Enter held on a typed address
+                // opens what is selected once they have landed.
+                let files = looking.files.await;
+                let _ = view.update(cx, |view, cx| {
+                    if !current(view) {
+                        return;
+                    }
+                    view.files_landed = Some(id);
+                    view.show_below(files, cx);
+                    if view.open_when_files.take() == Some(id) {
+                        view.open_selected(cx);
+                    }
+                });
+                let found = looking.all.await;
                 let Ok(Some(offers)) = view.update(cx, |view, cx| {
                     if !current(view) {
                         return None;
@@ -2812,20 +2842,28 @@ impl LauncherView {
         let mut rows = self.rows.clone();
         rows.extend(more);
         // A file named what was typed puts a typed address at the top below it (CB2 M3); a
-        // selection still on the address goes to the first row, so Enter means the file.
+        // selection still on the address goes to the row named so, the one that moved it, so
+        // Enter means the file and never whatever else is first (CB2B M5).
         let (rows, moved) = elsewhere::typed_address_below_names(
             flashrail_core::launcher::rows::one_per_id(rows),
             &self.showing,
         );
-        if moved
+        let follow = (moved
             && self
                 .rows
                 .get(self.selected)
-                .is_some_and(|row| row.id == "url:typed")
-        {
-            self.selected = usize::MAX;
-        }
+                .is_some_and(|row| row.id == "url:typed"))
+        .then(|| elsewhere::first_named(&rows, &self.showing))
+        .flatten();
         self.show(rows, self.showing.clone(), cx);
+        if let Some(id) = follow {
+            if let Some(at) = self.rows.iter().position(|row| row.id == id) {
+                self.selected = at;
+                self.reveal();
+                self.fetch_actions(cx);
+                cx.notify();
+            }
+        }
     }
 
     /// `rows` on screen as the answer to `query`: the selection kept on the same row while the
@@ -2858,7 +2896,8 @@ impl LauncherView {
     }
 
     /// Opens the selected row, or, while the search for what was typed is
-    /// still running, once it answers.
+    /// still running, once it answers. A typed address waits for the files of its query too,
+    /// since a file of that name moves it down when it lands (CB2B M4).
     fn open_selected(&mut self, cx: &mut Context<Self>) {
         if let Some(running) = self.answering {
             self.open_when_shown = Some(running);
@@ -2867,6 +2906,13 @@ impl LauncherView {
         let Some(row) = self.rows.get(self.selected).cloned() else {
             return;
         };
+        if row.id == "url:typed"
+            && elsewhere::wanted(&self.showing)
+            && self.files_landed != Some(self.searched)
+        {
+            self.open_when_files = Some(self.searched);
+            return;
+        }
         // The notice that the files are being read has nothing for Enter to do.
         if footer::open_word(Some(&row)).is_none() {
             return;

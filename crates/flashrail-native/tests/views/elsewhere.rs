@@ -283,6 +283,56 @@ fn a_failed_search_elsewhere_says_so_and_the_offers_still_come(cx: &mut TestAppC
     );
 }
 
+/// **Enter on a typed address waits for the files of its query** (CB2B M4), **and a file of
+/// that name landing takes the selection the moved address had** (CB2B M5): `paint.net` typed,
+/// a fuzzy command (Paintbrush) below the address, the search outside the index held. Enter
+/// opens nothing while the files are out; once a folder named `paint.net` lands the address
+/// moves below it, the selection goes to the folder, not the first row, and the held Enter
+/// opens the folder.
+#[gpui::test]
+fn enter_on_a_typed_address_waits_for_the_files(cx: &mut TestAppContext) {
+    use flashrail_core::launcher::elsewhere::{file_row, with_typed_address};
+    let brain = Arc::new(FakeBrain::new());
+    let paintbrush = row("app", "Paintbrush", "", "Application");
+    brain.set_rows(with_typed_address(vec![paintbrush], "paint.net", None));
+    let folder = file_row(&flashrail_core::files::FileHit {
+        name: "paint.net".into(),
+        path: r"D:\paint.net".into(),
+        is_dir: true,
+        snippet: None,
+    });
+    brain.set_elsewhere(Ok(vec![folder.clone()]), Vec::new(), None);
+    brain.hold_elsewhere();
+    let mut launcher = open_over(cx, brain.clone());
+    launcher.typed("paint.net");
+    later(&mut launcher, 120);
+    let at = launcher.selected();
+    assert_eq!(launcher.ids()[at], "url:typed", "{:?}", launcher.ids());
+    launcher.pressed("enter");
+    later(&mut launcher, 50);
+    let opened = |launcher: &Launcher| {
+        launcher
+            .calls()
+            .into_iter()
+            .filter(|call| matches!(call, BrainCall::Open(..)))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        opened(&launcher),
+        [],
+        "Enter opened the typed address before the files landed"
+    );
+    brain.let_asks_go();
+    later(&mut launcher, 10);
+    let ids = launcher.ids();
+    let at = launcher.selected();
+    assert_eq!(ids[at], folder.id, "the selection left the folder: {ids:?}");
+    assert_eq!(
+        opened(&launcher),
+        [BrainCall::Open(folder.id.clone(), "paint.net".into())]
+    );
+}
+
 #[gpui::test]
 fn starting_file_search_asks_again_whether_files_can_be_searched(cx: &mut TestAppContext) {
     let brain = brain(Ok(Vec::new()));

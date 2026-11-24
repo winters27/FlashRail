@@ -1229,6 +1229,8 @@ const DECLARED: &[(&str, &str)] = &[
     ("flashrail.text.readAloud", "Ctrl+Shift+S"),
     // D217 b: Close Tab with its own chord, Raycast's Close Window's.
     ("flashrail.browser.tab.close", "Ctrl+Shift+W"),
+    // D235 d: a fallback web search's address, on Copy Address's key.
+    ("flashrail.copySearchUrl", "Ctrl+Shift+C"),
 ];
 
 #[test]
