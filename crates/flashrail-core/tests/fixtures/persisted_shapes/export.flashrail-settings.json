@@ -1,7 +1,7 @@
 {
   "flashrail": "flashrail-preferences",
   "format": 1,
-  "schema": 4,
+  "schema": 5,
   "app": "0.4.8",
   "withheld": [],
   "preferences": {
