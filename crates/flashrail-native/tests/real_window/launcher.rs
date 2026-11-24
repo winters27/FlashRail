@@ -4264,12 +4264,26 @@ async fn shots(test: &Case, cx: &mut AsyncApp, theme: &str) {
         .await;
         pause(cx, 500).await;
         take(rect, "51-late-tabs-under-a-tab-after");
+        // The list scrolled to its end, where the late tab's own heading is.
+        let last = rows(cx).0.len() - 1;
+        press(launcher(test), VK_NEXT.0);
+        press(launcher(test), VK_NEXT.0);
+        until(cx, "the last row is selected", |cx| rows(cx).1 == last).await;
+        pause(cx, 400).await;
+        take(rect, "51b-late-tabs-under-a-tab-scrolled");
         test.brain.late_keeps_tab.store(false, Ordering::SeqCst);
         on_view(cx, |view, window, cx| view.set_query("", window, cx));
+        // A summon asks again whether files can be searched, so the file-search row the
+        // earlier state showed is gone and the next query's answer is one group.
+        toggle(test, cx).await;
+        put_away(test, cx, "hidden").await;
+        let painted = test.brain.painted.load(Ordering::SeqCst);
+        toggle(test, cx).await;
+        summoned(test, cx, painted).await;
         let (late_send, late_wait) = async_channel::bounded::<()>(1);
         *test.brain.late_gate.lock().unwrap() = Some(late_wait);
         on_view(cx, |view, window, cx| view.set_query(ONE_GROUP, window, cx));
-        until(cx, "the one group is drawn", |cx| !rows(cx).0.is_empty()).await;
+        until(cx, "the one group is drawn", |cx| rows(cx).0.len() == 1).await;
         pause(cx, 500).await;
         take(rect, "52-late-tabs-one-group-before");
         late_send.try_send(()).expect("the late tabs are released");
