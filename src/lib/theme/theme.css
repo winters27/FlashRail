@@ -157,6 +157,9 @@
    */
   --danger: var(--accent-red);
   --danger-fill: rgba(var(--accent-red-rgb), 0.15);
+  /* The danger ink for words at the body's size on a raised dark surface: the red itself
+     reads 3.3:1 on a popover and 2.5:1 on its chosen fill, this 6.6:1 and 4.9:1. */
+  --danger-text: #fca5a5;
   --warning: var(--accent-yellow);
   --success: var(--accent-green);
   /* The wash behind a reading that is going well: the pill counting what a
@@ -1257,6 +1260,7 @@
    * softly shaded, so it is raised from the chin rather than sunk into it.
    */
   --danger: #b91c1c;
+  --danger-text: #b91c1c;
   --info: #364e80;
   --info-fill: rgba(232, 239, 255, 0.55);
   --info-fill-strong: rgba(220, 231, 255, 0.8);

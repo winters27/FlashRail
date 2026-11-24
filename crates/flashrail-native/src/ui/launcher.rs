@@ -284,6 +284,8 @@ pub struct RowColours {
     pub glaze: crate::ui::glaze::Glaze,
     /// An entry that ends something, while selected.
     pub danger: Hsla,
+    /// The words of an action that takes something away, at rest and chosen (`--danger-text`).
+    pub danger_text: Hsla,
     /// A keycap's lit top, its shaded foot and the shadow it casts; its face is
     /// `paint::keycap`'s gradient.
     pub keycap_lit: Hsla,
@@ -5358,7 +5360,9 @@ impl LauncherView {
                     .whitespace_nowrap()
                     .text_ellipsis()
                     .text_size(px(META_SIZE))
-                    .text_color(colours.meta)
+                    // The step-brighter secondary ink: the meta ink falls under 4.5:1 on the
+                    // raised panel on dark.
+                    .text_color(colours.text_2)
                     .child(title)
                     .into_any_element(),
             );
@@ -5379,7 +5383,7 @@ impl LauncherView {
                 );
             }
             let words = if entry.danger {
-                colours.danger
+                colours.danger_text
             } else {
                 colours.text
             };

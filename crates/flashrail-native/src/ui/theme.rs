@@ -341,6 +341,7 @@ pub fn row_colours(theme: flashrail_core::preferences::Theme, glass: f32) -> Row
         menu_drop: popover_drop(light),
         glaze: glaze(p),
         danger: gpui_kit::rgb(if light { 0xb91c1c } else { 0xef4444 }).into(),
+        danger_text: gpui_kit::rgb(if light { 0xb91c1c } else { 0xfca5a5 }).into(),
         keycap_lit: white(if light { 0.9 } else { 0.12 }),
         keycap_shade: black(if light { 0.12 } else { 0.35 }),
         keycap_drop: black(if light { 0.12 } else { 0.45 }),

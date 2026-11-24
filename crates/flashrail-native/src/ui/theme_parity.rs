@@ -744,6 +744,11 @@ fn the_launchers_colours_are_v048s_tokens_on_every_theme_and_glass() {
             ),
             ("the menu's edge", c.menu_edge, s.layers("--menu-edge")[0]),
             ("an ending entry", c.danger, s.colour("--danger")),
+            (
+                "a destructive action's words",
+                c.danger_text,
+                s.colour("--danger-text"),
+            ),
             ("the update pill", c.info, s.colour("--info")),
             ("the pill's face", c.info_fill, s.colour("--info-fill")),
             (
