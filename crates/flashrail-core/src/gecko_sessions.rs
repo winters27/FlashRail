@@ -247,15 +247,61 @@ pub type Stamp = (u64, Option<SystemTime>);
 /// its session only after a change, an idle one once an hour, and a browser closed a moment ago
 /// leaves its lock and a fresh session file behind).
 pub fn running(profile: &Path, browsers: &[u32]) -> bool {
+    running_with(profile, browsers, &mut Skews::default())
+}
+
+/// What each share's server said of its clock in one read, so a server is asked once a read
+/// however many profiles live on it (CB2B m5): its lead over this PC in ms, or `None` when it
+/// did not say within [`SKEW_WAIT`].
+#[derive(Default)]
+struct Skews(std::collections::HashMap<String, Option<i64>>);
+
+/// How long a share's server is waited for to say its time of day, on a thread of its own:
+/// past it the skew is unknown, and a lock read by its write time alone counts as not running.
+const SKEW_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+
+impl Skews {
+    /// How far the clock of the volume `path` is on runs ahead of this PC's: 0 for a local
+    /// volume, a share's server asked once ([`server_ahead_within`]); `None` when it did not say.
+    fn of(&mut self, path: &Path) -> Option<i64> {
+        let Some(server) = share_server(path) else {
+            return Some(0);
+        };
+        *self
+            .0
+            .entry(server)
+            .or_insert_with_key(|server| server_ahead_within(server, SKEW_WAIT))
+    }
+}
+
+/// [`server_ahead_ms`] on a thread of its own, waited for at most `wait`: a server that answers
+/// SMB but not the server service's RPC holds that thread for the RPC's own timeout, never the
+/// read.
+fn server_ahead_within(server: &str, wait: std::time::Duration) -> Option<i64> {
+    let (tell, told) = std::sync::mpsc::channel();
+    let server = server.to_string();
+    std::thread::Builder::new()
+        .name("flashrail-share-clock".to_string())
+        .spawn(move || {
+            let _ = tell.send(server_ahead_ms(&server));
+        })
+        .ok()?;
+    told.recv_timeout(wait).ok().flatten()
+}
+
+/// [`running`], each share's clock read through `skews`.
+fn running_with(profile: &Path, browsers: &[u32], skews: &mut Skews) -> bool {
     let lock = holders(profile);
     // The lock's write time is the volume's clock, the processes' start this PC's: on a share,
-    // the server's clock is read and the write time taken back to this PC's (CB2 m8).
+    // the server's clock is read and the write time taken back to this PC's (CB2 m8). A server
+    // that does not say leaves the write time unread, so the lock counts only when Windows says
+    // a window's process holds it.
     let written = (lock == Lock::Unanswered)
         .then(|| {
             let written = std::fs::metadata(profile.join("parent.lock"))
                 .and_then(|meta| meta.modified())
                 .ok()?;
-            Some(on_this_clock(written, volume_ahead_ms(profile)))
+            Some(on_this_clock(written, skews.of(profile)?))
         })
         .flatten();
     decided(browsers, lock, written, &process_started)
@@ -317,16 +363,8 @@ fn mapped_share(_path: &str) -> Option<String> {
     None
 }
 
-/// How far the clock of the volume `path` is on runs ahead of this PC's, in ms: for a share, its
-/// server's time of day as the server says it (`NetRemoteTOD`), less this PC's; 0 for a local
-/// volume, or a server that does not say.
-fn volume_ahead_ms(path: &Path) -> i64 {
-    share_server(path)
-        .and_then(|server| server_ahead_ms(&server))
-        .unwrap_or(0)
-}
-
-/// [`volume_ahead_ms`] for `server`.
+/// How far `server`'s clock runs ahead of this PC's, in ms: its time of day as the server says it
+/// (`NetRemoteTOD`), less this PC's; `None` for a server that does not say.
 #[cfg(windows)]
 fn server_ahead_ms(server: &str) -> Option<i64> {
     #[repr(C)]
@@ -663,11 +701,12 @@ fn read_file(file: &Path) -> Option<Saved> {
 /// whatever the browser is called. A profile a crash or a power loss left keeps its last
 /// session file, whose windows could match a live browser's: it is not read.
 pub fn profiles_on_disk(browsers: &[u32]) -> Vec<PathBuf> {
+    let mut skews = Skews::default();
     std::env::var_os("APPDATA")
         .map(|roaming| profiles_below(Path::new(&roaming)))
         .unwrap_or_default()
         .into_iter()
-        .filter(|profile| running(profile, browsers))
+        .filter(|profile| running_with(profile, browsers, &mut skews))
         .collect()
 }
 
@@ -1666,7 +1705,7 @@ pub(crate) mod tests {
         );
         assert_eq!(share_server(Path::new(r"\\?\C:\Users\zen")), None);
         assert_eq!(share_server(Path::new(r"C:\Users\zen")), None);
-        assert_eq!(volume_ahead_ms(Path::new(r"C:\Users\zen")), 0);
+        assert_eq!(Skews::default().of(Path::new(r"C:\Users\zen")), Some(0));
         // A real server's clock, read the way a share's is: this PC's own, within a few seconds.
         #[cfg(windows)]
         if let Some(ahead) = server_ahead_ms("localhost") {
@@ -1675,6 +1714,38 @@ pub(crate) mod tests {
                 "this PC's own server is {ahead} ms ahead of it"
             );
         }
+    }
+
+    /// **A share's clock is asked once a read, and never for longer than its wait** (CB2B m5):
+    /// two profiles on one server ask it once; a server that does not answer within the wait
+    /// gives an unknown skew, past the wait by no more than a moment; and an unknown skew leaves
+    /// a lock read by its write time alone not running.
+    #[test]
+    fn a_shares_clock_is_asked_once_a_read_within_its_wait() {
+        use std::time::Duration;
+        let mut skews = Skews::default();
+        skews.0.insert("nas".to_string(), Some(90_000));
+        assert_eq!(skews.of(Path::new(r"\\nas\home\zen")), Some(90_000));
+        assert_eq!(
+            skews.of(Path::new(r"\\nas\home\other")),
+            Some(90_000),
+            "the server was asked again in one read"
+        );
+        // A name no server answers to: asked once, given up at the wait.
+        let began = std::time::Instant::now();
+        let unknown = server_ahead_within(
+            "flashrail-no-such-server.invalid",
+            Duration::from_millis(300),
+        );
+        assert!(
+            began.elapsed() < Duration::from_millis(1_500),
+            "the clock's ask held the read for {:?}",
+            began.elapsed()
+        );
+        assert_eq!(unknown, None);
+        let start = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        let started = |id: u32| (id == 7).then_some(start);
+        assert!(!decided(&[7], Lock::Unanswered, None, &started));
     }
 
     /// **Where Windows cannot say who holds a lock** (CB1 m3, CB1B m1), a profile counts as
