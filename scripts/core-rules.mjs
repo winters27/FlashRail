@@ -200,6 +200,7 @@ export const ABANDONABLE = [
   { file: "crates/flashrail-core/src/actions/mod.rs", count: 1, call: "a press of a control in somebody else's window over UI Automation, which waits on a program that has stopped answering; the press's own thread invokes nothing past its deadline" },
   { file: "crates/flashrail-core/src/ai/mcp/link.rs", count: 1, call: "the MCP bridge's read of its standard input, which returns only when the client writes or closes it; the bridge is a process of its own with no core" },
   { file: "crates/flashrail-core/src/catalog.rs", count: 1, call: "is_dir on a network root, which waits for SMB to give up" },
+  { file: "crates/flashrail-core/src/gecko_sessions.rs", count: 1, call: "a share's server's time of day (NetRemoteTOD), which waits for the server service's RPC to give up on a server that answers SMB but not it; the read waits at most 500 ms for it" },
   { file: "crates/flashrail-core/src/explorer.rs", count: 1, call: "a COM read of the Explorer window in front, which waits on Explorer while it is stuck" },
   { file: "crates/flashrail-core/src/reads.rs", count: 1, call: "a read of somebody's folder or file (Tab's completion, the preview strip), one per path, which waits for SMB to give up on a share that does not answer; and of a browser window's tabs over UI Automation, one per window, which waits on a browser that has stopped answering" },
   { file: "crates/flashrail-core/src/system.rs", count: 1, call: "SetSuspendState, which returns when the machine wakes" },

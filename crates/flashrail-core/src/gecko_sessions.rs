@@ -278,15 +278,15 @@ impl Skews {
 /// SMB but not the server service's RPC holds that thread for the RPC's own timeout, never the
 /// read.
 fn server_ahead_within(server: &str, wait: std::time::Duration) -> Option<i64> {
-    let (tell, told) = std::sync::mpsc::channel();
     let server = server.to_string();
-    std::thread::Builder::new()
-        .name("flashrail-share-clock".to_string())
-        .spawn(move || {
-            let _ = tell.send(server_ahead_ms(&server));
-        })
-        .ok()?;
-    told.recv_timeout(wait).ok().flatten()
+    // Waited for by the read's own deadline, never stopped: nothing can wake the RPC.
+    let unstopped = crate::threads::Stop::default();
+    crate::threads::abandonable(&unstopped, "flashrail-share-clock", move || {
+        server_ahead_ms(&server)
+    })
+    .ok()?
+    .wait(&unstopped, Some(wait))
+    .flatten()
 }
 
 /// [`running`], each share's clock read through `skews`.
