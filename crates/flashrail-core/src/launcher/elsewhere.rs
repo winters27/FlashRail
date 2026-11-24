@@ -23,12 +23,78 @@ pub fn wanted(query: &str) -> bool {
     !query.trim().is_empty()
 }
 
-/// Endings a file name has that a web address does not, so `readme.md` is not offered as one.
+/// Endings a file name has that are also a country's or a brand's top-level domain, so `readme.md`
+/// and `main.rs` are not offered as addresses. `.dev` and `.app` are left out: `web.dev` is an
+/// address somebody types far more often than a file of that name.
 const FILE_ENDINGS: &[&str] = &[
     "exe", "md", "rs", "ts", "js", "json", "html", "css", "py", "sh", "txt", "log", "zip", "pdf",
-    "png", "jpg", "gif", "mp4", "app", "dev", "sql", "yml", "yaml", "toml", "lock", "bat", "ps1",
-    "dll", "ini", "cfg",
+    "png", "jpg", "gif", "mp4", "sql", "yml", "yaml", "toml", "lock", "bat", "ps1", "dll", "ini",
+    "cfg",
 ];
+
+/// The Public Suffix List (<https://publicsuffix.org>, Mozilla Public License 2.0), vendored as
+/// the `publicsuffix` 2.3.0 crate carries it, and never fetched at run time: what a typed host
+/// must end in to be an address (CB2 M3). Its hash is pinned by a case.
+const PUBLIC_SUFFIXES: &str = include_str!("../../../../vendor/public_suffix_list.dat");
+
+/// The list's rules, sorted for a binary search, read once at the first host asked about:
+/// `com`, `co.uk`, `*.ck` (every label under `ck`), `!www.ck` (an exception to that).
+fn suffix_rules() -> &'static [&'static str] {
+    static RULES: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+    RULES.get_or_init(|| {
+        let mut rules: Vec<&'static str> = PUBLIC_SUFFIXES
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with("//"))
+            .collect();
+        rules.sort_unstable();
+        rules.dedup();
+        rules
+    })
+}
+
+fn is_rule(rule: &str) -> bool {
+    suffix_rules().binary_search(&rule).is_ok()
+}
+
+/// Whether `host` (lower case) is a name somebody can register under the Public Suffix List: it
+/// ends in a suffix the list knows, as its own top-level label or longer, with at least one more
+/// label before that suffix. A host that is itself a suffix (`co.uk`) is not; neither is one
+/// whose last label the list does not know (`report.docx`).
+fn registrable(host: &str) -> bool {
+    let labels: Vec<&str> = host.split('.').collect();
+    if labels.len() < 2 || labels.iter().any(|label| label.is_empty()) {
+        return false;
+    }
+    let last = labels[labels.len() - 1];
+    if !is_rule(last) && !is_rule(&format!("*.{last}")) {
+        return false;
+    }
+    // The longest suffix a rule matches, in labels; an exception ends one label shorter.
+    let mut suffix = 1;
+    for from in (0..labels.len()).rev() {
+        let candidate = labels[from..].join(".");
+        if is_rule(&format!("!{candidate}")) {
+            suffix = labels.len() - from - 1;
+            break;
+        }
+        let wild =
+            from + 1 < labels.len() && is_rule(&format!("*.{}", labels[from + 1..].join(".")));
+        if is_rule(&candidate) || wild {
+            suffix = labels.len() - from;
+        }
+    }
+    labels.len() > suffix
+}
+
+/// Whether `host` (with no port) is an IPv4 or bracketed IPv6 address.
+fn is_ip(host: &str) -> bool {
+    host.parse::<std::net::Ipv4Addr>().is_ok()
+        || host
+            .strip_prefix('[')
+            .and_then(|rest| rest.strip_suffix(']'))
+            .is_some_and(|inner| inner.parse::<std::net::Ipv6Addr>().is_ok())
+}
 
 /// The length of a scheme (`https://`) at the start of `text`, counting its `://`.
 fn scheme(text: &str) -> Option<usize> {
@@ -48,7 +114,10 @@ fn scheme(text: &str) -> Option<usize> {
     None
 }
 
-/// Whether `typed` is a web address somebody means to open.
+/// Whether `typed` is a web address somebody means to open: anything with a scheme, `www.` and
+/// a name, an IP address, `localhost` with a port, or a host somebody can register under the
+/// Public Suffix List ([`registrable`]) whose last label is not a file's ending, so `paint.net`
+/// and `web.dev` are, and `report.docx`, `budget.xlsx` and `readme.md` are not (CB2 M3).
 pub fn is_url(typed: &str) -> bool {
     let text = typed.trim();
     if text.is_empty() || text.chars().any(char::is_whitespace) {
@@ -65,14 +134,33 @@ pub fn is_url(typed: &str) -> bool {
         return text.len() > 4;
     }
     let host = text.split(['/', '?', '#']).next().unwrap_or_default();
-    let Some(dot) = host.rfind('.') else {
+    let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
+    // A port: digits after the last colon, outside an IPv6 address's brackets.
+    let (name, port) = match host.rsplit_once(':') {
+        Some((name, port))
+            if !name.is_empty()
+                && !port.is_empty()
+                && port.bytes().all(|b| b.is_ascii_digit())
+                && (!name.starts_with('[') || name.ends_with(']')) =>
+        {
+            (name, true)
+        }
+        _ => (host, false),
+    };
+    if is_ip(name) {
+        return true;
+    }
+    let name = name.to_lowercase();
+    if name == "localhost" {
+        return port;
+    }
+    let Some((_, last)) = name.rsplit_once('.') else {
         return false;
     };
-    let last = &host[dot + 1..];
-    if last.len() < 2 || !last.chars().all(|c| c.is_ascii_alphabetic()) {
-        return false;
-    }
-    !FILE_ENDINGS.contains(&last.to_ascii_lowercase().as_str())
+    let labels_fit = name
+        .split('.')
+        .all(|label| label.chars().all(|c| c.is_alphanumeric() || c == '-'));
+    labels_fit && !FILE_ENDINGS.contains(&last) && registrable(&name)
 }
 
 /// `typed` as an address to open: as it is when it carries a scheme, else over https.
@@ -429,12 +517,50 @@ pub fn typed_address(typed: &str, browser: Option<&str>) -> Option<Row> {
     Some(row)
 }
 
+/// Whether `row` is a command or a file whose name is what was typed, whole or as its start:
+/// a typed address is never put above one (CB2 M3), since Enter there means that row (`paint.net`
+/// with Paint.NET installed). The offers, pages and tabs name nothing.
+fn names(row: &Row, typed: &str) -> bool {
+    let typed = typed.trim().to_lowercase();
+    let offered = ["url:typed", "file:typed", "flashrail:file-search"].contains(&row.id.as_str())
+        || ["websearch:", "browser:", "browser-tab:"]
+            .iter()
+            .any(|kind| row.id.starts_with(kind));
+    !offered && !typed.is_empty() && row.title.to_lowercase().starts_with(&typed)
+}
+
 /// The commands' rows for `typed`, with the offer to open it as an address at the top when the
-/// whole of it is one (D217 f), so Enter on what was typed opens it from the first paint.
+/// whole of it is one (D217 f), so Enter on what was typed opens it from the first paint; when a
+/// command is named what was typed, the address is left to the offers below (CB2 M3).
 pub fn with_typed_address(rows: Vec<Row>, typed: &str, browser: Option<&str>) -> Vec<Row> {
+    if rows.iter().any(|row| names(row, typed)) {
+        return crate::launcher::rows::one_per_id(rows);
+    }
     let mut out: Vec<Row> = typed_address(typed, browser).into_iter().collect();
     out.extend(rows);
     crate::launcher::rows::one_per_id(out)
+}
+
+/// `rows` on screen for `typed` with the typed address moved down among the offers (before the
+/// path and the web search) when it sits above a command or a file named what was typed: a file
+/// of that name arrives after the address was put at the top (CB2 M3). Answers whether it moved.
+pub fn typed_address_below_names(mut rows: Vec<Row>, typed: &str) -> (Vec<Row>, bool) {
+    let Some(at) = rows.iter().position(|row| row.id == "url:typed") else {
+        return (rows, false);
+    };
+    let Some(last_named) = rows.iter().rposition(|row| names(row, typed)) else {
+        return (rows, false);
+    };
+    if at > last_named {
+        return (rows, false);
+    }
+    let address = rows.remove(at);
+    let to = rows
+        .iter()
+        .position(|row| row.id == "file:typed" || row.id.starts_with("websearch:"))
+        .unwrap_or(rows.len());
+    rows.insert(to, address);
+    (rows, true)
 }
 
 #[cfg(test)]
@@ -638,9 +764,131 @@ mod tests {
             "docker-compose.yml",
             "screenshot.png",
             "build.ps1",
+            "report.docx",
+            "budget.xlsx",
+            "data.csv",
+            "photo.jpeg",
+            "setup.msi",
+            "main.go",
+            "song.mp3",
+            "notes.xml",
         ] {
             assert!(!is_url(text), "{text} is a file name");
         }
+    }
+
+    /// **A host is an address when the Public Suffix List knows its ending** (CB2 M3): `.net`,
+    /// `.dev`, `.app` and `.io` names are; a suffix alone (`co.uk`), a name under a wildcard rule
+    /// (`foo.ck`) and an ending the list does not know are not, an exception to a wildcard
+    /// (`www.ck`) is; an IP address is, and `localhost` with a port.
+    #[test]
+    fn takes_a_host_the_public_suffix_list_knows() {
+        for text in [
+            "paint.net",
+            "web.dev",
+            "notion.app",
+            "socket.io",
+            "example.co.uk",
+            "news.bbc.co.uk/sport",
+            "www.ck",
+            "192.168.1.20",
+            "192.168.1.20:8080/admin",
+            "[::1]:3000",
+            "localhost:1425",
+            "Paint.NET",
+        ] {
+            assert!(is_url(text), "{text} is an address");
+        }
+        for text in [
+            "co.uk",
+            "foo.ck",
+            "localhost",
+            "e.g",
+            "1.5",
+            "a.b",
+            "x.notatld",
+        ] {
+            assert!(!is_url(text), "{text} is not an address");
+        }
+    }
+
+    /// The vendored Public Suffix List is the one its source line names, never changed by hand:
+    /// its SHA-256, line endings as the checkout wrote them taken back to the file's own LF.
+    #[test]
+    fn the_public_suffix_list_is_the_one_vendored() {
+        use sha2::Digest;
+        let text = PUBLIC_SUFFIXES.replace("\r\n", "\n");
+        let sum: String = sha2::Sha256::digest(text.as_bytes())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        assert_eq!(
+            sum,
+            "88ba7239ff5d73a9fd4037aca6007dc8d1a8de22af34463b56e2a2585a74e6fc"
+        );
+        assert!(suffix_rules().len() > 9_000);
+    }
+
+    fn command(id: &str, title: &str) -> Row {
+        row(&SearchResult {
+            id: id.into(),
+            extension: "apps".into(),
+            extension_title: "Applications".into(),
+            title: title.into(),
+            subtitle: String::new(),
+            mode: "app".into(),
+            entrypoint: "x".into(),
+            icon: None,
+            panel: None,
+            toggle: None,
+            matched: Vec::new(),
+            alias: None,
+            heading: None,
+            strong: false,
+        })
+    }
+
+    /// **A typed address is never above a command or a file named what was typed** (CB2 M3):
+    /// `paint.net` beside Paint.NET leaves the app first (the address waits among the offers),
+    /// `web.dev` with no such command puts the address first, and a folder named `paint.net`
+    /// arriving with the files moves an address already at the top down among the offers,
+    /// before the web search.
+    #[test]
+    fn a_typed_address_is_never_above_a_command_or_file_of_that_name() {
+        let ids = |rows: &[Row]| rows.iter().map(|row| row.id.clone()).collect::<Vec<_>>();
+        let rows = with_typed_address(vec![command("app:paint", "Paint.NET")], "paint.net", None);
+        assert_eq!(ids(&rows), ["app:paint"]);
+        let offered = offers("paint.net", Some("Google"), None);
+        assert_eq!(ids(&offered), ["url:typed", "websearch:query"]);
+        let rows = with_typed_address(vec![command("app:web", "Web Browser")], "web.dev", None);
+        assert_eq!(ids(&rows), ["url:typed", "app:web"]);
+        assert!(offers("budget.xlsx", Some("Google"), None)
+            .iter()
+            .all(|row| row.id != "url:typed"));
+
+        let folder = file_row(&FileHit {
+            name: "paint.net".into(),
+            path: r"D:\paint.net".into(),
+            is_dir: true,
+            snippet: None,
+        });
+        let mut on_screen =
+            with_typed_address(vec![command("app:x", "Paintbrush")], "paint.net", None);
+        assert_eq!(ids(&on_screen), ["url:typed", "app:x"]);
+        on_screen.push(folder.clone());
+        on_screen.extend(offers("paint.net", Some("Google"), None));
+        let on_screen = crate::launcher::rows::one_per_id(on_screen);
+        let (placed, moved) = typed_address_below_names(on_screen, "paint.net");
+        assert!(moved);
+        assert_eq!(
+            ids(&crate::launcher::list::in_display_order(placed)),
+            ["app:x", folder.id.as_str(), "url:typed", "websearch:query"]
+        );
+        let (_, moved) = typed_address_below_names(
+            with_typed_address(vec![command("app:x", "Paintbrush")], "paint.net", None),
+            "paint.net",
+        );
+        assert!(!moved, "an address with nothing named so below it moved");
     }
 
     #[test]
