@@ -229,8 +229,9 @@ pub type Stamp = (u64, Option<SystemTime>);
 /// Whether one of `browsers` (the processes of the Gecko windows being read) is running on
 /// `profile`: one of them has its `parent.lock` open.
 ///
-/// Gecko opens `parent.lock` with no sharing for as long as it runs (and deletes it when it
-/// closes; a power loss leaves it). Asked without opening the file for its data: the file is
+/// Gecko opens `parent.lock` with no sharing for as long as it runs, creating it afresh
+/// (`CREATE_ALWAYS`) at its start, and never deletes it: it keeps its write time to notice a
+/// crash at start (`nsProfileLock.cpp`). Asked without opening the file for its data: the file is
 /// opened for its attributes only, which takes no part in sharing, so a browser starting at that
 /// moment still gets its lock, and Windows is asked which processes have the file open
 /// (`FileProcessIdsUsingFileInformation`). Opening it with no sharing to see whether that is
@@ -240,10 +241,16 @@ pub type Stamp = (u64, Option<SystemTime>);
 /// handle is open (CB1 M5, measured): this process's own while two of these questions overlap,
 /// and any other's that looks at the file (a second Flashrail, Explorer, a scanner). So only the
 /// windows' own processes count, and never this one. Where the file system does not answer
-/// (CB1 m3), the profile counts only while its session file was written within two of Gecko's
-/// save intervals ([`SAVED_WITHIN`]).
+/// (CB1 m3), the profile counts only when its `parent.lock` was written as one of those
+/// processes started ([`STARTED_BEFORE`] before it to [`STARTED_AFTER`] after it): the lock is
+/// then that window's own browser's, whatever the age of its session file (CB1B m1: Gecko saves
+/// its session only after a change, an idle one once an hour, and a browser closed a moment ago
+/// leaves its lock and a fresh session file behind).
 pub fn running(profile: &Path, browsers: &[u32]) -> bool {
-    decided(profile, browsers, holders(profile), SystemTime::now())
+    let written = std::fs::metadata(profile.join("parent.lock"))
+        .and_then(|meta| meta.modified())
+        .ok();
+    decided(browsers, holders(profile), written, &process_started)
 }
 
 /// What Windows says of a profile's `parent.lock`.
@@ -257,28 +264,68 @@ enum Lock {
     Held(Vec<u32>),
 }
 
-/// How recently a running Gecko browser has written its session file at the most: two of its
-/// save intervals (`browser.sessionstore.interval`, 15 s).
-const SAVED_WITHIN: std::time::Duration = std::time::Duration::from_secs(30);
+/// How long before a browser's process started its `parent.lock` may have been written and still
+/// be its own: the two clocks' rounding.
+const STARTED_BEFORE: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// [`running`], from what Windows said of the lock, at `now`.
-fn decided(profile: &Path, browsers: &[u32], lock: Lock, now: SystemTime) -> bool {
+/// How long after a browser's process started it writes its `parent.lock` at the most: a slow
+/// start on a busy machine.
+const STARTED_AFTER: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// [`running`], from what Windows said of the lock, when the lock was last written
+/// (`lock_written`), and when each process started (`started`).
+fn decided(
+    browsers: &[u32],
+    lock: Lock,
+    lock_written: Option<SystemTime>,
+    started: &dyn Fn(u32) -> Option<SystemTime>,
+) -> bool {
     match lock {
         Lock::Absent => false,
         Lock::Held(ids) => {
             let own = std::process::id();
             ids.iter().any(|id| *id != own && browsers.contains(id))
         }
-        Lock::Unanswered => {
-            !browsers.is_empty()
-                && session_file(profile)
-                    .and_then(|(_, (_, written))| written)
-                    .is_some_and(|written| {
-                        now.duration_since(written)
-                            .is_ok_and(|age| age <= SAVED_WITHIN)
-                    })
-        }
+        Lock::Unanswered => lock_written.is_some_and(|written| {
+            browsers.iter().any(|id| {
+                started(*id).is_some_and(|start| {
+                    written + STARTED_BEFORE >= start && written <= start + STARTED_AFTER
+                })
+            })
+        }),
     }
+}
+
+/// When process `id` started; `None` when it cannot be asked.
+#[cfg(windows)]
+fn process_started(id: u32) -> Option<SystemTime> {
+    use windows::Win32::Foundation::{CloseHandle, FILETIME};
+    use windows::Win32::System::Threading::{
+        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    // SAFETY: the handle comes from the call and is closed on every way out; the times are
+    // owned and as large as the call writes.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, id).ok()?;
+        let (mut created, mut exited, mut kernel, mut user) = (
+            FILETIME::default(),
+            FILETIME::default(),
+            FILETIME::default(),
+            FILETIME::default(),
+        );
+        let asked = GetProcessTimes(process, &mut created, &mut exited, &mut kernel, &mut user);
+        let _ = CloseHandle(process);
+        asked.ok()?;
+        let ticks = (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
+        // 100 ns ticks since 1601.
+        let since_1970 = ticks.checked_sub(116_444_736_000_000_000)?;
+        Some(SystemTime::UNIX_EPOCH + std::time::Duration::from_nanos(since_1970 * 100))
+    }
+}
+
+#[cfg(not(windows))]
+fn process_started(_id: u32) -> Option<SystemTime> {
+    None
 }
 
 /// Who has `profile`'s `parent.lock` open.
@@ -1463,38 +1510,57 @@ pub(crate) mod tests {
         );
     }
 
-    /// **Where Windows cannot say who holds a lock** (CB1 m3), a profile counts as running only
-    /// while a Gecko window is read and its session file was written within two save intervals:
-    /// not with an old session file, none, or no window.
+    /// **Where Windows cannot say who holds a lock** (CB1 m3, CB1B m1), a profile counts as
+    /// running only when its `parent.lock` was written as a read window's own process started:
+    /// from a second before it to a minute after, whatever the session file's age; not a lock
+    /// left by a browser started earlier or later, nor with no window read, nor with no lock.
     #[test]
-    fn a_lock_nobody_can_ask_about_runs_only_while_its_session_is_saved() {
-        let dir = tempfile::tempdir().expect("a folder");
-        let profile = dir.path().join("profile");
-        std::fs::create_dir_all(profile.join("sessionstore-backups")).expect("a profile");
-        let now = SystemTime::now();
+    fn a_lock_nobody_can_ask_about_runs_only_when_written_as_its_window_started() {
+        use std::time::Duration;
+        let start = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        let started = |id: u32| (id == 7).then_some(start);
+        let at = |offset: i64| {
+            if offset >= 0 {
+                Some(start + Duration::from_millis(offset as u64))
+            } else {
+                Some(start - Duration::from_millis(offset.unsigned_abs()))
+            }
+        };
+        for (offset, runs) in [
+            (-1_500, false),
+            (-900, true),
+            (0, true),
+            (59_000, true),
+            (61_000, false),
+            (3_600_000, false),
+        ] {
+            assert_eq!(
+                decided(&[7], Lock::Unanswered, at(offset), &started),
+                runs,
+                "a lock written {offset} ms from the window's process start"
+            );
+        }
         assert!(
-            !decided(&profile, &[1], Lock::Unanswered, now),
-            "no session file runs"
+            !decided(&[8], Lock::Unanswered, at(0), &started),
+            "another process's start was taken"
         );
-        std::fs::write(profile.join(RECOVERY), b"a session").expect("a session file");
-        let written = std::fs::metadata(profile.join(RECOVERY))
-            .and_then(|meta| meta.modified())
-            .expect("its time");
-        assert!(decided(&profile, &[1], Lock::Unanswered, written));
         assert!(
-            !decided(&profile, &[], Lock::Unanswered, written),
+            !decided(&[], Lock::Unanswered, at(0), &started),
             "a profile runs with no Gecko window read"
         );
-        assert!(
-            !decided(
-                &profile,
-                &[1],
-                Lock::Unanswered,
-                written + SAVED_WITHIN + std::time::Duration::from_secs(1)
-            ),
-            "a session file older than two saves runs"
-        );
-        assert!(!decided(&profile, &[1], Lock::Absent, written));
+        assert!(!decided(&[7], Lock::Unanswered, None, &started));
+        assert!(!decided(&[7], Lock::Absent, at(0), &started));
+    }
+
+    /// The start of a process is read from Windows: this one's is before now and after the
+    /// day began, and a process that does not exist has none.
+    #[test]
+    #[cfg(windows)]
+    fn a_process_start_is_read_from_windows() {
+        let own = process_started(std::process::id()).expect("this process's start");
+        let now = SystemTime::now();
+        assert!(own <= now && now.duration_since(own).expect("before now").as_secs() < 86_400);
+        assert_eq!(process_started(0xFFFF_FFF0), None);
     }
 
     /// What reading a large session file costs: 1,000 tabs, each with 20 pages of history and
