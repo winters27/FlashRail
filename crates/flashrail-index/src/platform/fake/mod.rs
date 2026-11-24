@@ -44,9 +44,10 @@ pub struct Fake {
     pub power: power::FakePower,
     pub faults: faults::FakeFaults,
     cursors: HashMap<UnitId, Cursor>,
-    /// Where each journal unit's reads have reached in this process: the read a real index
-    /// keeps waiting there wakes it, not the older cursor it resumes to retry a refused commit.
-    reached: HashMap<UnitId, Cursor>,
+    /// Where each journal unit's reads have reached in this process, and the unit's generation
+    /// then: the read a real index keeps waiting there wakes it, not the older cursor it resumes
+    /// to retry a refused commit, and it dies with the unit's root handle when the unit goes.
+    reached: HashMap<UnitId, (Cursor, u32)>,
     /// Listings and record reads since the index began its batch.
     pub listings: u32,
     pub records: u32,
@@ -139,7 +140,7 @@ impl Fake {
             // The reads waiting past the journal's new end wait at that end: the next record
             // wakes the index, which then reads the reuse from its own cursor.
             let next = fake.journal.next;
-            if let Some(reached) = self.reached.get_mut(&unit) {
+            if let Some((reached, _)) = self.reached.get_mut(&unit) {
                 if reached.usn > next {
                     reached.usn = next;
                     reached.fingerprint = None;
@@ -160,14 +161,14 @@ impl Fake {
     }
 
     /// A read reached `cursor`: the furthest of the process's reads of the unit, or the start of
-    /// another journal.
+    /// another journal or of the unit's new generation.
     fn reach_read(&mut self, unit: UnitId, cursor: Cursor) {
-        let further = self
-            .reached
-            .get(&unit)
-            .is_none_or(|was| was.journal != cursor.journal || cursor.usn > was.usn);
+        let generation = self.disk.unit(unit).map_or(0, |fake| fake.generation);
+        let further = self.reached.get(&unit).is_none_or(|(was, at)| {
+            *at != generation || was.journal != cursor.journal || cursor.usn > was.usn
+        });
         if further {
-            self.reached.insert(unit, cursor);
+            self.reached.insert(unit, (cursor, generation));
         }
     }
 
@@ -190,7 +191,8 @@ impl Fake {
     /// its reads reached, a gap a read from there would meet, or a watch's records or overflow.
     /// This is what wakes an index on a real machine (card F1.1c, C1). An index that resumed an
     /// older cursor to retry a refused commit is not woken by the records it read already: it
-    /// retries at a wake that happens anyway.
+    /// retries at a wake that happens anyway. A unit the index has not read since it last came
+    /// back wakes nothing: its read went with the old root handle.
     pub fn has_news(&self, unit: UnitId) -> bool {
         let Some(fake) = self.disk.unit(unit) else {
             return false;
@@ -199,14 +201,11 @@ impl Fake {
             return false;
         }
         match fake.source {
-            SourceKind::Journal => self
-                .reached
-                .get(&unit)
-                .or(self.cursors.get(&unit))
-                .is_some_and(|cursor| {
-                    let mut cursor = *cursor;
-                    !matches!(fake.journal.step(&mut cursor, 1), Change::Caught(_))
-                }),
+            SourceKind::Journal => self.reached.get(&unit).is_some_and(|(cursor, at)| {
+                let mut cursor = *cursor;
+                *at == fake.generation
+                    && !matches!(fake.journal.step(&mut cursor, 1), Change::Caught(_))
+            }),
             SourceKind::Watch => fake.watch.overflowed || !fake.watch.records.is_empty(),
         }
     }
@@ -245,16 +244,24 @@ impl ChangeSource for Fake {
         let Some(fake) = self.disk.unit(unit) else {
             return;
         };
+        // A resume at the end stands after the journal's newest record, as a real platform's
+        // does: its fingerprint lets a later roll back read as a gap rather than skip the
+        // records that take the old numbers.
         let start = cursor.unwrap_or(Cursor {
             journal: fake.journal.id,
             usn: fake.journal.next,
-            fingerprint: None,
+            fingerprint: fake
+                .journal
+                .records
+                .back()
+                .map(|record| record.fingerprint()),
         });
+        let generation = fake.generation;
         self.cursors.insert(unit, start);
         // Resuming at the journal's end, or a process's first resume, starts the reads there;
         // an older cursor resumed to retry a refused commit leaves them where they reached.
         if cursor.is_none() || !self.reached.contains_key(&unit) {
-            self.reached.insert(unit, start);
+            self.reached.insert(unit, (start, generation));
         }
     }
 

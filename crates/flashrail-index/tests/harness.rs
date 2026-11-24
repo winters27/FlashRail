@@ -1003,38 +1003,40 @@ enum Shut {
 ///
 /// The folders above a row are matched folded, since a row below a named root writes the root as
 /// the scope does. The row's own name is matched as written, and its `demoted` bit as the walk
-/// from some root holding it would set it, so a row in a stale case or with the wrong bit is not
-/// one the model had (card F1.1c, m3).
+/// from some root since the last quiet rest would set it at the row's path, so a row in a stale
+/// case or with the wrong bit is not one the model had (card F1.1c, m3).
 #[derive(Clone, Debug, Default)]
 struct Versions {
     /// (unit, parent folder key, folded name) to the folder keys that had that place.
     links: HashMap<(UnitId, u64, String), HashSet<u64>>,
     /// The same, by the name as written.
     named: HashMap<(UnitId, u64, String), HashSet<u64>>,
-    /// (unit, folder key, folder or not as a row shows it, time, demoted).
-    folders: HashSet<(UnitId, u64, bool, u32, bool)>,
-    /// (unit, parent folder key, name as written, folder or not, KiB, time, demoted) of entries
-    /// that are not folders.
-    files: HashSet<(UnitId, u64, String, bool, u32, u32, bool)>,
+    /// (unit, folder key, folder or not as a row shows it, time).
+    folders: HashSet<(UnitId, u64, bool, u32)>,
+    /// (unit, parent folder key, name as written, folder or not, KiB, time) of entries that are
+    /// not folders.
+    files: HashSet<(UnitId, u64, String, bool, u32, u32)>,
+    /// Every named root since the last quiet rest, for the `demoted` bit.
+    roots: Demotions,
 }
 
 /// Where the walk from each named root would set `demoted` (a system folder's name right
 /// below the root, and everything under it): each root folded, with how many names it has.
+/// The bit belongs to the place, not to the entry's facts: a folder's stale listing placed at
+/// a new path shows its old facts with the new place's bit.
+#[derive(Clone, Debug, Default)]
 struct Demotions(Vec<(String, usize)>);
 
 impl Demotions {
-    fn of(scope: &Scope) -> Self {
-        Self(
-            scope
-                .roots
-                .iter()
-                .map(|root| {
-                    let root = folded(root);
-                    let names = root.split('\\').count();
-                    (root, names)
-                })
-                .collect(),
-        )
+    /// Takes in the scope's roots now.
+    fn add(&mut self, scope: &Scope) {
+        for root in &scope.roots {
+            let root = folded(root);
+            if !self.0.iter().any(|(had, _)| *had == root) {
+                let names = root.split('\\').count();
+                self.0.push((root, names));
+            }
+        }
     }
 
     /// The `demoted` bits a row at `written` (`at` folded) may carry: one for each root above
@@ -1066,6 +1068,10 @@ impl Versions {
         self.named.retain(|(unit, _, _), _| away.contains(unit));
         self.folders.retain(|(unit, ..)| away.contains(unit));
         self.files.retain(|(unit, ..)| away.contains(unit));
+        // A unit away keeps the roots of its versions too.
+        if away.is_empty() {
+            self.roots = Demotions::default();
+        }
     }
 
     /// Takes the entries below `node` (the folder with `path`, as written) that `covers`
@@ -1075,7 +1081,6 @@ impl Versions {
         node: &Node,
         unit: UnitId,
         path: &str,
-        demotions: &Demotions,
         opens: &dyn Fn(UnitId, &str) -> bool,
         covers: &dyn Fn(UnitId, &str) -> bool,
     ) {
@@ -1086,7 +1091,6 @@ impl Versions {
             let here = format!("{path}\\{name}");
             let at = folded(&here);
             if covers(unit, &at) {
-                let bits = demotions.bits(&here, &at);
                 if child.kind == Kind::Folder {
                     self.links
                         .entry((unit, node.key, folded(&name)))
@@ -1096,32 +1100,22 @@ impl Versions {
                         .entry((unit, node.key, name.to_string()))
                         .or_default()
                         .insert(child.key);
-                    for bit in bits {
-                        self.folders.insert((
-                            unit,
-                            child.key,
-                            child.walked_as_folder(),
-                            child.time,
-                            bit,
-                        ));
-                    }
+                    self.folders
+                        .insert((unit, child.key, child.walked_as_folder(), child.time));
                 } else {
                     let kib = if child.reparse { 0 } else { child.kib };
-                    for bit in bits {
-                        self.files.insert((
-                            unit,
-                            node.key,
-                            name.to_string(),
-                            child.walked_as_folder(),
-                            kib,
-                            child.time,
-                            bit,
-                        ));
-                    }
+                    self.files.insert((
+                        unit,
+                        node.key,
+                        name.to_string(),
+                        child.walked_as_folder(),
+                        kib,
+                        child.time,
+                    ));
                 }
             }
             if child.kind == Kind::Folder && opens(unit, &at) {
-                self.take(child, unit, &here, demotions, opens, covers);
+                self.take(child, unit, &here, opens, covers);
             }
         }
     }
@@ -1178,6 +1172,13 @@ impl Versions {
         let Some((parents, last)) = self.parents(model, row) else {
             return false;
         };
+        if !self
+            .roots
+            .bits(&row.path, &folded(&row.path))
+            .contains(&row.demoted)
+        {
+            return false;
+        }
         parents.iter().any(|parent| {
             self.files.contains(&(
                 row.unit,
@@ -1186,12 +1187,11 @@ impl Versions {
                 row.is_dir,
                 row.kib,
                 row.time,
-                row.demoted,
             ))
         }) || (row.kib == 0
             && self.keys_at(model, row).iter().any(|child| {
                 self.folders
-                    .contains(&(row.unit, *child, row.is_dir, row.time, row.demoted))
+                    .contains(&(row.unit, *child, row.is_dir, row.time))
             }))
     }
 }
@@ -1346,10 +1346,10 @@ impl World {
             .filter(|unit| opens(unit.id, &folded(&unit.mount)))
             .map(|unit| (unit.id, &unit.root, unit.mount.as_str()))
             .collect();
-        let demotions = Demotions::of(&self.model.scope);
         let mut versions = std::mem::take(&mut self.since_quiet);
+        versions.roots.add(&self.model.scope);
         for (unit, root, mount) in units {
-            versions.take(root, unit, mount, &demotions, &opens, &covers);
+            versions.take(root, unit, mount, &opens, &covers);
         }
         self.since_quiet = versions;
     }
@@ -2038,7 +2038,7 @@ enum Flaw {
     /// Not a flaw: retries a busy folder and a refused commit only at a summon, the design's own
     /// route (5.1), so the harness must summon wherever a hold ends or space returns.
     RetriesOnSummon,
-    /// Takes a stopped store for a passing error and says its wake worked.
+    /// Takes a stopped store for a passing error and says its wake found nothing to do.
     GoesOnAfterStop,
     /// Publishes nothing at its open: its first publish comes at the end of its first wake,
     /// after the catch-up.
@@ -2157,6 +2157,8 @@ struct Toy {
     /// The job's last step was refused (a full disk, a scanner's hold): retried at each wake
     /// that happens anyway, with no deadline of its own.
     job_blocked: bool,
+    /// The battery saver, as the last power event (or the open) said.
+    saver: bool,
 }
 
 fn list_name(base: u64, list: u64) -> String {
@@ -2577,7 +2579,7 @@ impl IndexUnderTest for Toy {
 
     fn wake(&mut self, fake: &mut Fake) -> Woke {
         let woke = match self.wake_inner(fake) {
-            Woke::Died if self.flaw == Flaw::GoesOnAfterStop => Woke::Worked,
+            Woke::Died if self.flaw == Flaw::GoesOnAfterStop => Woke::Idle,
             woke => woke,
         };
         self.published_log.push(format!(
@@ -2614,8 +2616,10 @@ impl IndexUnderTest for Toy {
         self.volumes_owed = true;
     }
 
-    /// The battery saver is read at each job step, so the wake this call brings is enough.
-    fn power_changed(&mut self, _fake: &mut Fake) {}
+    /// The battery saver is read here and at an open, never polled.
+    fn power_changed(&mut self, fake: &mut Fake) {
+        self.saver = fake.power.saver();
+    }
 
     fn search(&self) -> Rc<dyn Search> {
         self.search.clone()
@@ -2649,7 +2653,7 @@ impl IndexUnderTest for Toy {
     /// waits for a scanner, and a rebuild under the battery saver wait for a wake that happens
     /// anyway.
     fn next_deadline(&self, fake: &Fake) -> Option<u64> {
-        let paused = matches!(self.job, Some(Job::Rebuild(_))) && fake.power.saver();
+        let paused = matches!(self.job, Some(Job::Rebuild(_))) && self.saver;
         (self.job.is_some()
             && !self.switch_waiting
             && !self.job_blocked
@@ -2777,6 +2781,7 @@ impl Toy {
             volumes_owed: false,
             summoned: false,
             job_blocked: false,
+            saver: fake.power.saver(),
         };
         if let Ok(current) = fake.store.read("CURRENT") {
             let (record, _) = last_record(&current);
@@ -3699,6 +3704,24 @@ impl Toy {
                 let stamp = self.next_stamp();
                 let listing = fake.list(unit, &Target::Key(key));
                 if listing.outcome == Outcome::Listed {
+                    let mut rules = self
+                        .known
+                        .get(&(unit, key))
+                        .map(|known| known.rules.clone())
+                        .unwrap_or_default();
+                    // An empty listing (a link lists empty) reads its rule files by name and
+                    // finds its repository folders by path, as `record` does.
+                    let marks = if listing.children.is_empty() {
+                        for name in RULE_FILES {
+                            let units: Vec<u16> = name.encode_utf16().collect();
+                            if let Some(bytes) = fake.read(unit, &Target::Key(key), &units) {
+                                rules.insert(units, bytes);
+                            }
+                        }
+                        Self::marks_by_path(fake, unit, &listing.path)
+                    } else {
+                        Vec::new()
+                    };
                     self.held = Some((
                         unit,
                         key,
@@ -3707,16 +3730,12 @@ impl Toy {
                             refused: false,
                             partial: false,
                             case_sensitive: listing.case_sensitive,
-                            rules: self
-                                .known
-                                .get(&(unit, key))
-                                .map(|known| known.rules.clone())
-                                .unwrap_or_default(),
+                            rules,
                             stamp,
                             parent: listing.parent,
                             // A listing: what it admits is set at the walk that follows.
                             answered: None,
-                            marks: Vec::new(),
+                            marks,
                         },
                     ));
                 }
@@ -3856,10 +3875,26 @@ impl Toy {
                     if child == key {
                         continue;
                     }
+                    // Its rule files and repository folders are still read by path, as a
+                    // listing of it would (an empty listing reads them by name): opening a
+                    // path follows a link, and the walk from a named root below reads them.
+                    let mut rules = BTreeMap::new();
+                    for name in RULE_FILES {
+                        let units: Vec<u16> = name.encode_utf16().collect();
+                        if let Some(bytes) = fake.read(unit, &Target::Key(child), &units) {
+                            rules.insert(units, bytes);
+                        }
+                    }
+                    let marks = fake
+                        .path_of_key(unit, child)
+                        .map(|path| Self::marks_by_path(fake, unit, &path))
+                        .unwrap_or_default();
                     if let Some(known) = self.known.get_mut(&(unit, child)) {
                         known.children.clear();
                         known.partial = partial;
                         known.answered = None;
+                        known.rules = rules;
+                        known.marks = marks;
                     }
                 }
                 if differs {
@@ -3871,15 +3906,8 @@ impl Toy {
         if fake.store.stopped {
             return Woke::Died;
         }
-        // The settings as they are now: a change made inside this wake is derived in it, and
-        // the next wake crawls under it.
-        let now = self.settings.borrow().clone();
-        if now != self.scope {
-            self.note_rescope(&now);
-            self.scope = now;
-            self.rescope = true;
-            work = true;
-        }
+        // A settings change made inside this wake is told before the next one, which derives
+        // and crawls under it: the toy never reads the settings unasked.
         let mut changed = false;
         let mut refused = false;
         if work {
@@ -4192,7 +4220,7 @@ impl Toy {
         let Some(job) = self.job else {
             return Ok(());
         };
-        if fake.power.saver() && matches!(job, Job::Rebuild(_)) {
+        if self.saver && matches!(job, Job::Rebuild(_)) {
             return Ok(());
         }
         match job {
@@ -4611,7 +4639,12 @@ fn rest<I: IndexUnderTest>(
                 }
             }
         }
+        // A check at a point inside the wake failed: the index says what it knows of the row.
         if world.borrow().failure.is_some() {
+            let mut w = world.borrow_mut();
+            if let (Some(row), Some(failure)) = (w.failed_row.take(), w.failure.as_mut()) {
+                failure.push_str(&format!("\n  the index: {}", index.explain(&row)));
+            }
             return None;
         }
         // The store says whether the index died, never the index (card F1.1c, M5).
