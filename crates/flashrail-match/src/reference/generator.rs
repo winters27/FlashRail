@@ -3,12 +3,19 @@
 //! burst), some applied at named points inside the index's own steps.
 //!
 //! Every operation is written as model [`Action`]s plus what it asks of the fake platform
-//! ([`Platform`]), so the harness applies the same change to the model and to the fake.
+//! ([`Platform`]), so the harness applies the same change to the model and to the fake. Each
+//! operation of a burst is built against the model as the burst's earlier operations (those
+//! applied between steps) leave it, so it is refused only where a point moved its application.
+//!
+//! Ordinals are drawn against what the index did at its last rest ([`Feedback`], card F1.1b
+//! M7): a crash at the nth coming write of a kind, log-uniform over the last rest's writes of
+//! that kind plus 64, and a listing, record or job point over the last rest's listings, records
+//! and the job's own steps, so they reach the middle and the end of a real index's batches.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use super::model::{Action, Kind, Model, Node, Rel, Scope, Source, Unit, UnitId};
+use super::model::{Action, Kind, Model, Node, Rel, Scope, Source, SystemRule, Unit, UnitId};
 use super::names::{Name, NameClass, PLAIN, UPCASE_PAIRS};
 use crate::rules::Env;
 
@@ -43,6 +50,64 @@ impl Rng {
     pub fn pick<'a, T>(&mut self, from: &'a [T]) -> Option<&'a T> {
         (!from.is_empty()).then(|| &from[self.below(from.len())])
     }
+
+    /// A number in `0..=max`, log-uniform: each power-of-two bucket (`0`, `1..=2`, `3..=6`, and
+    /// so on) as likely as any other, uniform within it, so the first few and the last few of a
+    /// long run are drawn as often as its middle.
+    pub fn log_uniform(&mut self, max: u32) -> u32 {
+        let buckets = 32 - (max + 1).leading_zeros();
+        let bucket = self.below(buckets as usize) as u32;
+        let low = (1u32 << bucket) - 1;
+        let high = ((1u64 << (bucket + 1)) - 2).min(u64::from(max)) as u32;
+        low + self.below((high - low + 1) as usize) as u32
+    }
+}
+
+/// What the index did at its last rest, as the harness counted it from the fake: the scale the
+/// generator draws crash and point ordinals against.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Feedback {
+    /// Writes of each kind in the last rest, in [`WriteKind::ALL`]'s order.
+    pub writes: [u32; 5],
+    /// The most listings and record reads one batch of the last rest made.
+    pub listings: u32,
+    pub records: u32,
+    /// The most entries one listing of the last rest returned.
+    pub widest: u32,
+    /// How many steps a rebuild, its switch and a list rewrite have.
+    pub rebuild_steps: u32,
+    pub switch_steps: u32,
+    pub rewrite_steps: u32,
+    /// Whether the index stopped (a crash point) in the last step: the next step is quiet.
+    pub crashed: bool,
+}
+
+impl Default for Feedback {
+    /// What a first rest is drawn against, before the index has done anything.
+    fn default() -> Self {
+        Self {
+            writes: [16, 4, 1, 1, 1],
+            listings: 32,
+            records: 16,
+            widest: 64,
+            rebuild_steps: 3,
+            switch_steps: 3,
+            rewrite_steps: 3,
+            crashed: false,
+        }
+    }
+}
+
+/// The most steps between two quiet steps (D227).
+pub const QUIET_EVERY: u64 = 10;
+
+/// How the process stops at a crash point.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Stop {
+    /// The process is killed: everything it wrote reached the OS.
+    Kill,
+    /// The machine loses power: what was not flushed may be lost or torn.
+    PowerLoss,
 }
 
 /// Every kind of operation (design 11.3), counted by `generator_covers_every_op`.
@@ -98,6 +163,8 @@ pub enum OpKind {
     VolumeGone,
     Busy,
     Failing,
+    /// Nine to sixteen folders busy or failing at once, past the tiny pending bound (8).
+    ManyBusy,
     RefusedReadable,
     JournalGap,
     WatchOverflow,
@@ -113,7 +180,7 @@ pub enum OpKind {
 }
 
 impl OpKind {
-    pub const ALL: [OpKind; 62] = [
+    pub const ALL: [OpKind; 63] = [
         OpKind::CreateFile,
         OpKind::CreateFolder,
         OpKind::EditInPlace,
@@ -164,6 +231,7 @@ impl OpKind {
         OpKind::VolumeGone,
         OpKind::Busy,
         OpKind::Failing,
+        OpKind::ManyBusy,
         OpKind::RefusedReadable,
         OpKind::JournalGap,
         OpKind::WatchOverflow,
@@ -185,6 +253,10 @@ impl OpKind {
             OpKind::CreateFolder | OpKind::TouchTime | OpKind::DeleteFile => 5,
             OpKind::SaveByRename | OpKind::MoveFile | OpKind::RenameFolder => 4,
             OpKind::VolumeGone | OpKind::SecondProcess | OpKind::Crash | OpKind::DiskFull => 1,
+            OpKind::ManyBusy => 1,
+            // Each reaches every row, which turns the in-step untouched-row rule off for its
+            // step: drawn often enough to occur, rarely enough to leave most steps checked.
+            OpKind::NoiseBump | OpKind::DefaultsBump => 1,
             // Each needs its source and destination folders still in place, which the other
             // operations often move away.
             OpKind::MoveIntoExcluded => 12,
@@ -304,9 +376,12 @@ pub enum Platform {
         unit: UnitId,
         path: Rel,
     },
-    /// The journal loses its history (the cursor falls below its first record).
+    /// The journal loses its history: truncated (the cursor falls below its first record), or
+    /// rolled back by `roll_back` records under the same id (the volume restored), so the next
+    /// records take USNs a cursor has already passed.
     JournalGap {
         unit: UnitId,
+        roll_back: Option<u32>,
     },
     /// The watch overflows.
     WatchOverflow {
@@ -340,10 +415,11 @@ pub enum Platform {
     /// A rebuild or a list rewrite starts and runs while operations continue.
     Rebuild,
     Rewrite,
-    /// The process stops at the `nth` coming write of `kind`.
+    /// The process stops at the `nth` coming write of `kind`, as `stop`.
     Crash {
         kind: WriteKind,
         nth: u32,
+        stop: Stop,
     },
 }
 
@@ -368,6 +444,10 @@ pub struct Step {
     pub ops: Vec<Op>,
     /// The fake clock at the step's start, in seconds.
     pub now: u32,
+    /// A quiet step (D227): every timed state ends at its start, every unit away comes back or
+    /// is declared gone, the battery saver goes off, and nothing else happens; at its rest the
+    /// index must equal the model exactly.
+    pub quiet: bool,
 }
 
 /// The tiny bounds half the seeds run with (design 11.4).
@@ -410,6 +490,9 @@ pub struct Generator {
     pub bounds: Bounds,
     /// Entries of the wide folder: `bounds.wide` unless a run asks for fewer.
     pub wide: u32,
+    /// Whether the wide folder is in the world from the start (the wide seed class, D223 (b)),
+    /// rather than made by its own operation.
+    pub wide_seeded: bool,
     now: u32,
     step: u64,
     made: u64,
@@ -419,6 +502,10 @@ pub struct Generator {
     returns: BTreeMap<u64, Vec<Op>>,
     /// Units past `GROWTH` entries this step.
     full: Vec<UnitId>,
+    /// The next quiet step: no timed state outlasts it.
+    quiet_at: u64,
+    /// Whether the last battery saver operation turned it on.
+    saver: bool,
 }
 
 /// The most entries a unit grows to before creates pause, the wide folder aside.
@@ -437,11 +524,25 @@ fn rel(parts: &[&str]) -> Rel {
     parts.iter().map(|part| name(part)).collect()
 }
 
+/// The wide seed class's folder sizes (D223 (b)): past the design's wide bounds, and P0's widest.
+pub const WIDE_CLASS: [u32; 3] = [65_536, 131_072, 71_172];
+
+/// The name of the wide folder's `at`th entry.
+pub fn wide_name(at: u32) -> Name {
+    Name::new(&format!("w{at:06}.dat"))
+}
+
+/// The world a generator's seed starts from.
+pub fn world_for(generator: &Generator) -> Model {
+    world(generator.wide_seeded.then_some(generator.wide))
+}
+
 /// The disk every seed starts from: a home with repositories, a worktree, a `.jj`
 /// repository, noise, a hidden folder, a default exclusion and a sub-root inside a noise
-/// folder; the system folders; a second journal volume; a journal-less stick.
-pub fn world(wide: u32) -> Model {
-    let _ = wide;
+/// folder; `Octo` and `Octo-wt` folders beside a file `Octo x`; the system folders, admitted and
+/// ranked after everything else (design 3.3, 7); a second journal volume, holding a wide folder
+/// of `wide` entries from the start when given; a journal-less stick.
+pub fn world(wide: Option<u32>) -> Model {
     let t = START - 86_400 * 30;
     let mut key = 1u64;
     let mut folder = |text: &str| {
@@ -530,8 +631,15 @@ pub fn world(wide: u32) -> Model {
                 vec![
                     file("report final.docx", 40),
                     file("salesreportfinal.xlsx", 80),
-                    file("Octo", 1),
-                    file("Octo-wt", 1),
+                    // The prank order's siblings: `Octo`, `Octo x`, `Octo-wt\docs`, `Octo\docs`.
+                    with(
+                        folder("Octo"),
+                        vec![with(folder("docs"), vec![file("guide.md", 2)])],
+                    ),
+                    with(
+                        folder("Octo-wt"),
+                        vec![with(folder("docs"), vec![file("notes.md", 2)])],
+                    ),
                     file("Octo x", 1),
                     with(
                         folder("Taxes"),
@@ -586,7 +694,7 @@ pub fn world(wide: u32) -> Model {
             file("pagefile.sys", 9_000_000),
         ],
     );
-    let d = with(
+    let mut d = with(
         Node::folder(Name::new(""), 1, t),
         vec![
             with(
@@ -602,6 +710,13 @@ pub fn world(wide: u32) -> Model {
             ),
         ],
     );
+    if let Some(entries) = wide {
+        let mut wide = folder("Wide");
+        wide.children = (0..entries)
+            .map(|at| Node::file(wide_name(at), 1 + at % 97, t))
+            .collect();
+        d.children.push(wide);
+    }
     let e = with(
         Node::folder(Name::new(""), 1, t),
         vec![with(
@@ -641,18 +756,56 @@ pub fn world(wide: u32) -> Model {
         git_config_global: None,
         git_config_system: None,
     };
-    let scope = Scope::today(
+    let mut scope = Scope::today(
         vec!["C:\\".into(), "D:\\".into(), "E:\\".into(), SUB_ROOT.into()],
         vec![EXCLUDED.into()],
         env,
         PathBuf::from(HOME),
     );
+    // The file index admits the system folders and ranks them last; only today's catalog
+    // (`model_equals_today`) drops them.
+    scope.system = SystemRule::Demote;
     Model::new(units, scope)
 }
 
 /// A path's written form for scope lists.
 fn written(model: &Model, unit: UnitId, path: &[Name]) -> Option<String> {
     model.path_of(unit, path)
+}
+
+/// What the scope's own operations are written against: home and the folders above it, its
+/// Documents, the excluded folder, the sub-root, the recycle bin, the repository whose exclude
+/// changes, the git configs. Never moved, renamed or deleted, so those operations stay
+/// buildable through a whole run (card F1.1b, M9); everything else about them may change.
+pub const ANCHORS: &[&str] = &[
+    "C:\\Users",
+    HOME,
+    "C:\\Users\\me\\Documents",
+    "C:\\Users\\me\\AppData",
+    "C:\\Users\\me\\AppData\\Local",
+    SUB_ROOT,
+    "C:\\Users\\me\\Apple",
+    EXCLUDED,
+    "C:\\$Recycle.Bin",
+    "C:\\Users\\me\\Projects",
+    "C:\\Users\\me\\Projects\\app",
+    "C:\\Users\\me\\Projects\\app\\.git",
+    "C:\\Users\\me\\Projects\\app\\.git\\info",
+    "C:\\Users\\me\\Projects\\app\\.git\\info\\exclude",
+    "C:\\Users\\me\\.gitconfig",
+    "C:\\Users\\me\\.config",
+    "C:\\Users\\me\\.config\\git",
+];
+
+/// Whether `path` in `unit` is one of the [`ANCHORS`].
+fn anchored(model: &Model, unit: UnitId, path: &[Name]) -> bool {
+    unit == 0
+        && model.path_of(unit, path).is_some_and(|text| {
+            let text = crate::scope::folded(&text);
+            ANCHORS
+                .iter()
+                .any(|anchor| crate::scope::folded(anchor) == text)
+        })
 }
 
 /// Every entry of a unit with its path, depth first.
@@ -680,13 +833,26 @@ impl Generator {
             // is for the engine's release runs from F1.2 on; a toy that re-crawls everything
             // at every batch takes it at 64.
             wide: if seed % 2 == 0 { bounds.wide } else { 64 },
+            wide_seeded: false,
             now: START,
             step: 0,
             made: 0,
             pool: Vec::new(),
             returns: BTreeMap::new(),
             full: Vec::new(),
+            quiet_at: QUIET_EVERY,
+            saver: false,
         }
+    }
+
+    /// A seed of the wide class (D223 (b)): its world holds a wide folder of `entries` from the
+    /// start, which its operations edit, with the full bounds.
+    pub fn wide_class(seed: u64, entries: u32) -> Self {
+        let mut generator = Self::new(seed);
+        generator.bounds = Bounds::FULL;
+        generator.wide = entries;
+        generator.wide_seeded = true;
+        generator
     }
 
     pub fn now(&self) -> u32 {
@@ -768,11 +934,52 @@ impl Generator {
         (made, Some(class), false)
     }
 
-    /// The next step.
-    pub fn step(&mut self, model: &Model) -> Step {
+    /// The next step, its ordinals drawn against what the index did at its last rest.
+    pub fn step(&mut self, model: &Model, feedback: &Feedback) -> Step {
         self.step += 1;
         self.now += 60 + self.rng.below(3_600) as u32;
         self.pool.clear();
+        // After a crash, the next step is quiet (D227).
+        if feedback.crashed {
+            self.quiet_at = self.quiet_at.min(self.step);
+        }
+        if self.step >= self.quiet_at {
+            // Every timed state ends at this step's start (none was drawn past it), and each unit
+            // away comes back between steps or is declared gone, staying away past this rest;
+            // nothing else happens.
+            let mut ops: Vec<Op> = Vec::new();
+            let quiet_next = self.step + QUIET_EVERY;
+            for mut op in std::mem::take(&mut self.returns).into_values().flatten() {
+                op.point = None;
+                let unit = op.actions.iter().find_map(|action| match action {
+                    Action::Present { unit, on: true } => Some(*unit),
+                    _ => None,
+                });
+                match unit {
+                    Some(unit) if self.rng.chance(50) => {
+                        let until = (self.step + 1 + self.rng.below(3) as u64).min(quiet_next);
+                        self.returns.entry(until).or_default().push(op);
+                        // Still away: only its window's end moves.
+                        let mut gone = Self::plain(OpKind::VolumeGone, Vec::new());
+                        gone.platform.push(Platform::GoneUntil { unit, until });
+                        ops.push(gone);
+                    }
+                    _ => ops.push(op),
+                }
+            }
+            if std::mem::take(&mut self.saver) {
+                let mut op = Self::plain(OpKind::BatterySaver, Vec::new());
+                op.platform.push(Platform::BatterySaver { on: false });
+                ops.push(op);
+            }
+            self.quiet_at = quiet_next;
+            return Step {
+                number: self.step,
+                ops,
+                now: self.now,
+                quiet: true,
+            };
+        }
         // A unit past its size takes no new entries this step, so trees stay the size the
         // harness checks quickly, the wide folder aside.
         self.full = model
@@ -788,16 +995,45 @@ impl Generator {
             .map(|unit| unit.id)
             .collect();
         let mut ops: Vec<Op> = self.returns.remove(&self.step).unwrap_or_default();
+        // A unit's return lands at an in-step point as often as any operation (card F1.1b, m9).
+        for op in &mut ops {
+            if self.rng.chance(30) {
+                op.point = Some(self.point(feedback));
+            }
+        }
         let count = 1 + self.rng.below(64);
+        // The model as the burst's operations applied between steps leave it: each operation
+        // is built against what the ones before it did. Those at a point apply later, during
+        // the rest, so they are not applied here.
+        let mut working = model.clone();
+        for op in &ops {
+            if op.point.is_none() {
+                for action in &op.actions {
+                    let _ = working.apply(action, self.now);
+                }
+            }
+        }
         // The burst's focus: a folder whose subtree half the burst works in.
         let focus = self
-            .random_entry(model, true, None)
+            .random_entry(&working, true, None)
             .map(|(unit, path, _)| (unit, path));
         for at in 0..count {
             let local = if at % 2 == 0 { focus.clone() } else { None };
-            if let Some(mut op) = self.op(model, local) {
-                if self.rng.chance(30) {
-                    op.point = Some(self.point());
+            let point = self.rng.chance(30).then(|| self.point(feedback));
+            if let Some(mut op) = self.op(&working, local, feedback) {
+                // Between listing a watched unit and arming its watch is a race for a change in
+                // that unit only: an operation elsewhere lands at the publish instead.
+                let point = match point {
+                    Some(Point::ListThenArm) if !Self::touches_a_watch(&working, &op) => {
+                        Some(Point::PublishThenMap)
+                    }
+                    other => other,
+                };
+                op.point = point;
+                if point.is_none() {
+                    for action in &op.actions {
+                        let _ = working.apply(action, self.now);
+                    }
                 }
                 ops.push(op);
             }
@@ -806,22 +1042,49 @@ impl Generator {
             number: self.step,
             ops,
             now: self.now,
+            quiet: false,
         }
     }
 
-    fn point(&mut self) -> Point {
+    /// Whether an action of `op` changes a unit that tells the index through a watch.
+    fn touches_a_watch(model: &Model, op: &Op) -> bool {
+        op.actions.iter().any(|action| {
+            let unit = match action {
+                Action::Create { unit, .. }
+                | Action::Link { unit, .. }
+                | Action::Write { unit, .. }
+                | Action::Touch { unit, .. }
+                | Action::Content { unit, .. }
+                | Action::Rename { unit, .. }
+                | Action::Delete { unit, .. }
+                | Action::Hidden { unit, .. }
+                | Action::Recall { unit, .. }
+                | Action::Reparse { unit, .. }
+                | Action::Refused { unit, .. }
+                | Action::CaseSensitive { unit, .. }
+                | Action::Present { unit, .. } => *unit,
+                _ => return false,
+            };
+            model
+                .unit(unit)
+                .is_some_and(|unit| unit.source == Source::Watch)
+        })
+    }
+
+    fn point(&mut self, feedback: &Feedback) -> Point {
         match self.rng.below(9) {
-            0 => Point::AfterRecordRead(self.rng.below(8) as u32),
+            0 => Point::AfterRecordRead(self.rng.log_uniform(feedback.records + 16)),
             1 => Point::InsideListing {
-                listing: self.rng.below(12) as u32,
-                entry: self.rng.below(6) as u32,
+                listing: self.rng.log_uniform(feedback.listings + 16),
+                entry: self.rng.log_uniform(feedback.widest + 8),
             },
             2 => Point::CrawlListingThenAppend,
             3 => Point::ListThenArm,
             4 => Point::BeforeCommit,
-            5 => Point::InsideRebuild(self.rng.below(4) as u32),
-            6 => Point::InsideSwitch(self.rng.below(3) as u32),
-            7 => Point::InsideRewrite(self.rng.below(3) as u32),
+            // Every step of a job, and one past its last (never reached: drained at rest).
+            5 => Point::InsideRebuild(self.rng.below(feedback.rebuild_steps as usize + 1) as u32),
+            6 => Point::InsideSwitch(self.rng.below(feedback.switch_steps as usize + 1) as u32),
+            7 => Point::InsideRewrite(self.rng.below(feedback.rewrite_steps as usize + 1) as u32),
             _ => Point::PublishThenMap,
         }
     }
@@ -944,14 +1207,43 @@ impl Generator {
         OpKind::CreateFile
     }
 
-    fn op(&mut self, model: &Model, local: Option<(UnitId, Rel)>) -> Option<Op> {
+    fn op(
+        &mut self,
+        model: &Model,
+        local: Option<(UnitId, Rel)>,
+        feedback: &Feedback,
+    ) -> Option<Op> {
         for _ in 0..8 {
             let kind = self.draw_kind();
-            if let Some(op) = self.build(model, kind, &local) {
+            if let Some(op) = self.build(model, kind, &local, feedback) {
                 return Some(op);
             }
         }
         None
+    }
+
+    /// The other spelling of a name of a pairing class, when its folder can hold both: an
+    /// upcase pair (two names to NTFS in any folder), a case pair (two names only in a
+    /// case-sensitive folder) (card F1.1b, M10).
+    fn partner(made: &Name, class: Option<NameClass>, folder: Option<&Node>) -> Option<Name> {
+        let text = made.to_str()?;
+        match class? {
+            NameClass::UpcasePair => UPCASE_PAIRS.iter().find_map(|(one, two)| {
+                text.strip_prefix(one)
+                    .map(|rest| format!("{two}{rest}"))
+                    .or_else(|| text.strip_prefix(two).map(|rest| format!("{one}{rest}")))
+                    .map(|other| Name::new(&other))
+            }),
+            NameClass::CasePair if folder.is_some_and(|folder| folder.case_sensitive) => {
+                let flipped = if text == text.to_uppercase() {
+                    text.to_lowercase()
+                } else {
+                    text.to_uppercase()
+                };
+                (flipped != text).then(|| Name::new(&flipped))
+            }
+            _ => None,
+        }
     }
 
     fn plain(kind: OpKind, actions: Vec<Action>) -> Op {
@@ -965,17 +1257,26 @@ impl Generator {
         }
     }
 
+    /// When a timed state ends: within three steps, and never past the next quiet step.
     fn until(&mut self) -> u64 {
-        self.step + 1 + self.rng.below(3) as u64
+        (self.step + 1 + self.rng.below(3) as u64).min(self.quiet_at)
     }
 
-    fn build(&mut self, model: &Model, kind: OpKind, local: &Option<(UnitId, Rel)>) -> Option<Op> {
+    fn build(
+        &mut self,
+        model: &Model,
+        kind: OpKind,
+        local: &Option<(UnitId, Rel)>,
+        feedback: &Feedback,
+    ) -> Option<Op> {
         let now = self.now;
         let mut classes = Vec::new();
         let mut reused = false;
+        let mut last_class = None;
         let mut new_name = |this: &mut Self| {
             let (made, class, again) = this.burst_name();
             classes.extend(class);
+            last_class = class;
             reused |= again;
             made
         };
@@ -987,19 +1288,27 @@ impl Generator {
                     return None;
                 }
                 let made = new_name(self);
-                vec![Action::Create {
+                let kind = if kind == OpKind::CreateFile {
+                    Kind::File
+                } else {
+                    Kind::Folder
+                };
+                let create = |name: Name| Action::Create {
                     unit,
-                    parent,
-                    name: made,
-                    kind: if kind == OpKind::CreateFile {
-                        Kind::File
-                    } else {
-                        Kind::Folder
-                    },
-                    kib: if kind == OpKind::CreateFile { kib } else { 0 },
+                    parent: parent.clone(),
+                    name,
+                    kind,
+                    kib: if kind == Kind::File { kib } else { 0 },
                     hidden: false,
                     content: Vec::new(),
-                }]
+                };
+                let mut actions = vec![create(made.clone())];
+                // A name of a pairing class comes with its partner in the same folder, so the
+                // pair the class exists for is formed.
+                if let Some(partner) = Self::partner(&made, last_class, model.node(unit, &parent)) {
+                    actions.push(create(partner));
+                }
+                actions
             }
             OpKind::EditInPlace => {
                 let (unit, path, _) = self.random_file(model, local)?;
@@ -1061,6 +1370,9 @@ impl Generator {
             }
             OpKind::RenameFolder => {
                 let (unit, path, _) = self.random_folder(model, local)?;
+                if anchored(model, unit, &path) {
+                    return None;
+                }
                 let (_, above) = path.split_last()?;
                 let made = new_name(self);
                 vec![Action::Rename {
@@ -1079,6 +1391,10 @@ impl Generator {
                     .children
                     .iter()
                     .find(|child| child.name != *a_name && child.kind == Kind::File)?;
+                let c_path: Rel = [above, &[c.name.clone()]].concat();
+                if anchored(model, unit, &a) || anchored(model, unit, &c_path) {
+                    return None;
+                }
                 let b = new_name(self);
                 vec![
                     Action::Rename {
@@ -1107,6 +1423,9 @@ impl Generator {
                     .find(|child| child.name != *a_name && child.kind == kind_a)?;
                 let temp = Name::new(&format!("swap~{}", self.made));
                 let c_path = [above, &[c.name.clone()]].concat();
+                if anchored(model, unit, &a) || anchored(model, unit, &c_path) {
+                    return None;
+                }
                 vec![
                     Action::Rename {
                         unit,
@@ -1135,6 +1454,10 @@ impl Generator {
                 } else {
                     self.random_folder(model, local)?
                 };
+                // A file comes back with its bytes; a folder would come back empty.
+                if !file && anchored(model, unit, &path) {
+                    return None;
+                }
                 let (_, above) = path.split_last()?;
                 vec![
                     Action::Delete {
@@ -1175,7 +1498,7 @@ impl Generator {
                 let folders = self.rng.chance(50);
                 let (unit, path, node) = self.random_entry(model, folders, local.as_ref())?;
                 let (to_unit, to, _) = self.random_folder(model, &Some((unit, Vec::new())))?;
-                if to_unit != unit {
+                if to_unit != unit || anchored(model, unit, &path) {
                     return None;
                 }
                 let renamed = new_name(self);
@@ -1201,6 +1524,9 @@ impl Generator {
                 } else {
                     self.random_folder(model, local)?
                 };
+                if anchored(model, unit, &path) {
+                    return None;
+                }
                 let (_, to, _) = self.random_folder(model, &Some((unit, Vec::new())))?;
                 vec![Action::Rename {
                     unit,
@@ -1232,7 +1558,10 @@ impl Generator {
                 let _ = home;
                 let folders = self.rng.chance(40);
                 let (_, path, node) = self.random_entry(model, folders, Some(&(0, from_root)))?;
-                if path.starts_with(&to_root) || to_root.starts_with(&path) {
+                if path.starts_with(&to_root)
+                    || to_root.starts_with(&path)
+                    || anchored(model, 0, &path)
+                {
                     return None;
                 }
                 vec![Action::Rename {
@@ -1243,7 +1572,20 @@ impl Generator {
                 }]
             }
             OpKind::MoveAcrossUnits => {
-                let (unit, path, node) = self.random_file(model, local)?;
+                // A file, or a small subtree copied entry by entry, then the source deleted.
+                let subtree = self.rng.chance(40);
+                let (unit, path, _) = if subtree {
+                    self.random_folder(model, local)?
+                } else {
+                    self.random_file(model, local)?
+                };
+                if path.is_empty() || anchored(model, unit, &path) {
+                    return None;
+                }
+                let node = model.node(unit, &path)?;
+                if node.count() > 40 {
+                    return None;
+                }
                 let others: Vec<UnitId> = model
                     .units
                     .iter()
@@ -1252,18 +1594,25 @@ impl Generator {
                     .collect();
                 let to_unit = *self.rng.pick(&others)?;
                 let (_, to, _) = self.random_folder(model, &Some((to_unit, Vec::new())))?;
-                vec![
-                    Action::Create {
-                        unit: to_unit,
-                        parent: to,
+                fn copy(node: &Node, unit: UnitId, parent: Rel, out: &mut Vec<Action>) {
+                    out.push(Action::Create {
+                        unit,
+                        parent: parent.clone(),
                         name: node.name.clone(),
-                        kind: Kind::File,
+                        kind: node.kind,
                         kib: node.kib,
-                        hidden: false,
+                        hidden: node.hidden,
                         content: node.content.clone(),
-                    },
-                    Action::Delete { unit, path },
-                ]
+                    });
+                    let here: Rel = parent.into_iter().chain([node.name.clone()]).collect();
+                    for child in &node.children {
+                        copy(child, unit, here.clone(), out);
+                    }
+                }
+                let mut actions = Vec::new();
+                copy(node, to_unit, to, &mut actions);
+                actions.push(Action::Delete { unit, path });
+                actions
             }
             OpKind::MoveToRecycleBin => {
                 let folders = self.rng.chance(40);
@@ -1271,6 +1620,7 @@ impl Generator {
                 if path
                     .first()
                     .is_some_and(|first| first.lossy() == "$Recycle.Bin")
+                    || anchored(model, 0, &path)
                 {
                     return None;
                 }
@@ -1289,11 +1639,17 @@ impl Generator {
             }
             OpKind::DeleteFile => {
                 let (unit, path, _) = self.random_file(model, local)?;
+                if anchored(model, unit, &path) {
+                    return None;
+                }
                 vec![Action::Delete { unit, path }]
             }
             OpKind::DeleteSubtree => {
                 let (unit, path, _) = self.random_folder(model, local)?;
-                if path.is_empty() || model.node(unit, &path)?.count() > 200 {
+                if path.is_empty()
+                    || anchored(model, unit, &path)
+                    || model.node(unit, &path)?.count() > 200
+                {
                     return None;
                 }
                 vec![Action::Delete { unit, path }]
@@ -1345,7 +1701,7 @@ impl Generator {
                             actions.push(Action::Create {
                                 unit: 1,
                                 parent: wide.clone(),
-                                name: Name::new(&format!("w{at:05}.dat")),
+                                name: wide_name(at),
                                 kind: Kind::File,
                                 kib: 1 + at % 97,
                                 hidden: false,
@@ -1472,6 +1828,9 @@ impl Generator {
                 let path = [folder.as_slice(), &[name(".git")]].concat();
                 if kind == OpKind::GitVanish {
                     model.node(unit, &path)?;
+                    if anchored(model, unit, &path) {
+                        return None;
+                    }
                     vec![Action::Delete { unit, path }]
                 } else if model.node(unit, &path).is_some() {
                     return None;
@@ -1651,6 +2010,22 @@ impl Generator {
                 });
                 return Some(op);
             }
+            OpKind::ManyBusy => {
+                let until = self.until();
+                let mut op = Self::plain(kind, Vec::new());
+                for _ in 0..9 + self.rng.below(8) {
+                    if let Some((unit, path, _)) = self.random_entry(model, true, None) {
+                        let failing = self.rng.chance(20);
+                        op.platform.push(Platform::Busy {
+                            unit,
+                            path,
+                            until,
+                            failing,
+                        });
+                    }
+                }
+                return (!op.platform.is_empty()).then_some(op);
+            }
             OpKind::RefusedReadable => {
                 let (unit, path, node) = self.random_folder(model, local)?;
                 if path.is_empty() {
@@ -1684,8 +2059,12 @@ impl Generator {
                 let unit = *self.rng.pick(&units)?;
                 let mut op = Self::plain(kind, Vec::new());
                 op.platform.push(if kind == OpKind::JournalGap {
-                    Platform::JournalGap { unit }
+                    let roll_back = self.rng.chance(50).then(|| 1 + self.rng.below(8) as u32);
+                    Platform::JournalGap { unit, roll_back }
                 } else {
+                    // The next step is quiet: the re-list and re-arm an overflow asks for is
+                    // checked at once, before later changes re-list what it may have missed.
+                    self.quiet_at = self.quiet_at.min(self.step + 1);
                     Platform::WatchOverflow { unit }
                 });
                 return Some(op);
@@ -1718,9 +2097,9 @@ impl Generator {
             }
             OpKind::BatterySaver => {
                 let mut op = Self::plain(kind, Vec::new());
-                op.platform.push(Platform::BatterySaver {
-                    on: self.rng.chance(50),
-                });
+                let on = self.rng.chance(50);
+                self.saver = on;
+                op.platform.push(Platform::BatterySaver { on });
                 return Some(op);
             }
             OpKind::SecondProcess | OpKind::Rebuild | OpKind::Rewrite => {
@@ -1734,12 +2113,19 @@ impl Generator {
             }
             OpKind::Crash => {
                 let mut op = Self::plain(kind, Vec::new());
-                let kind = WriteKind::ALL[self.rng.below(WriteKind::ALL.len())];
-                // Up to the sixth coming write of the kind: a switch's last flush (of `CURRENT`)
-                // is the fourth flush of a wake that commits, writes a tail and switches.
+                let which = self.rng.below(WriteKind::ALL.len());
+                // Log-uniform over the last rest's writes of the kind and 64 more, so the first,
+                // the middle and the last write of a long batch are all crash points.
+                let nth = self.rng.log_uniform(feedback.writes[which] + 64);
+                let stop = if self.rng.chance(50) {
+                    Stop::Kill
+                } else {
+                    Stop::PowerLoss
+                };
                 op.platform.push(Platform::Crash {
-                    kind,
-                    nth: self.rng.below(6) as u32,
+                    kind: WriteKind::ALL[which],
+                    nth,
+                    stop,
                 });
                 return Some(op);
             }

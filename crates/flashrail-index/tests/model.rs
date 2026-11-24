@@ -21,9 +21,10 @@ use flashrail_index::platform::{
     Change, Clock, Cursor, Gap, Lister, MappingFaults, Outcome, Reading, SourceKind, Storage,
     StoreError, Target,
 };
-use flashrail_match::reference::generator::{world, Platform};
+use flashrail_match::reference::generator::{world_for, Feedback, Platform};
 use flashrail_match::reference::generator::{Generator, OpKind, PointKind, WriteKind};
-use flashrail_match::reference::names::NameClass;
+use flashrail_match::reference::model::{Action, Kind as ModelKind, Node as ModelNode};
+use flashrail_match::reference::names::{lowercase_same, same_name, NameClass};
 
 fn units(text: &str) -> Vec<u16> {
     text.encode_utf16().collect()
@@ -892,8 +893,41 @@ fn linux_mode_0_reads_calm() {
 
 // ------------------------------------------------------------------ the generator
 
-/// In 50 seeds of 200 steps every operation kind, in-step point kind, write point kind and
-/// name class occurs at least 100 times, and bursts with a name reused at least 1,000 times.
+/// Whether a folder holds two names NTFS keeps apart that Rust's per-character lowercase merges.
+fn has_name_pair(node: &ModelNode) -> bool {
+    if node.children.len() > 1 && node.children.len() <= 256 {
+        for (at, one) in node.children.iter().enumerate() {
+            let Some(a) = one.name.to_str() else {
+                continue;
+            };
+            for two in &node.children[at + 1..] {
+                if let Some(b) = two.name.to_str() {
+                    if lowercase_same(&a, &b) && !same_name(&one.name, &two.name) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    node.children.iter().any(has_name_pair)
+}
+
+/// Every folder key a tree holds.
+fn folder_keys(node: &ModelNode, out: &mut BTreeSet<u64>) {
+    if node.kind == ModelKind::Folder {
+        out.insert(node.key);
+    }
+    for child in &node.children {
+        folder_keys(child, out);
+    }
+}
+
+/// In 50 seeds of 200 steps every operation kind applies whole (every action of it applied, in
+/// the harness's order: the burst's own first, then those at points) at least 100 times, every
+/// in-step point kind and write point kind is drawn at least 100 times, every name class enters
+/// the model at least 100 times, and bursts with a name reused at least 1,000 times (card
+/// F1.1b, M9). The name classes form their pairs in a folder (M10), and no folder key is used
+/// twice (m1).
 #[test]
 fn generator_covers_every_op() {
     let mut kinds: BTreeMap<OpKind, u32> = BTreeMap::new();
@@ -901,14 +935,25 @@ fn generator_covers_every_op() {
     let mut writes: BTreeMap<WriteKind, u32> = BTreeMap::new();
     let mut classes: BTreeMap<NameClass, u32> = BTreeMap::new();
     let mut reused_bursts = 0u32;
+    let (mut pair_steps, mut steps) = (0u32, 0u32);
+    let (mut folder_creates, mut reused_keys) = (0u32, 0u32);
     for seed in 0..50 {
         let mut generator = Generator::new(seed);
-        let mut model = world(generator.wide);
+        let mut model = world_for(&generator);
+        let mut keys = BTreeSet::new();
+        for unit in &model.units {
+            folder_keys(&unit.root, &mut keys);
+        }
         for _ in 0..200 {
-            let step = generator.step(&model);
+            let step = generator.step(&model, &Feedback::default());
             let mut reused = false;
-            for op in &step.ops {
-                *kinds.entry(op.kind).or_default() += 1;
+            let order: Vec<&_> = step
+                .ops
+                .iter()
+                .filter(|op| op.point.is_none())
+                .chain(step.ops.iter().filter(|op| op.point.is_some()))
+                .collect();
+            for op in order {
                 if let Some(point) = op.point {
                     *points.entry(point.kind()).or_default() += 1;
                 }
@@ -917,19 +962,63 @@ fn generator_covers_every_op() {
                         *writes.entry(*kind).or_default() += 1;
                     }
                 }
-                for class in &op.classes {
-                    *classes.entry(*class).or_default() += 1;
-                }
                 reused |= op.reused;
+                let mut whole = true;
                 for action in &op.actions {
-                    let _ = model.apply(action, step.now);
+                    let applied = model.apply(action, step.now).is_ok();
+                    whole &= applied;
+                    if let (
+                        true,
+                        Action::Create {
+                            unit,
+                            parent,
+                            name,
+                            kind: ModelKind::Folder,
+                            ..
+                        },
+                    ) = (applied, action)
+                    {
+                        let rel: Vec<_> = parent.iter().cloned().chain([name.clone()]).collect();
+                        let key = model.node(*unit, &rel).expect("made").key;
+                        folder_creates += 1;
+                        if !keys.insert(key) {
+                            reused_keys += 1;
+                        }
+                    }
+                }
+                // A busy hold applies when the folder it names is there.
+                let held = op.platform.iter().all(|platform| match platform {
+                    Platform::Busy { unit, path, .. } => model
+                        .node(*unit, path)
+                        .is_some_and(|node| node.kind == ModelKind::Folder),
+                    _ => true,
+                });
+                if whole && held {
+                    *kinds.entry(op.kind).or_default() += 1;
+                    for class in &op.classes {
+                        *classes.entry(*class).or_default() += 1;
+                    }
                 }
             }
             if reused {
                 reused_bursts += 1;
             }
+            steps += 1;
+            if model.units.iter().any(|unit| has_name_pair(&unit.root)) {
+                pair_steps += 1;
+            }
         }
     }
+    println!("GENERATOR operations applied whole by kind {kinds:?}");
+    println!("GENERATOR name classes in the model {classes:?}");
+    println!(
+        "GENERATOR steps ending with an NTFS-distinct, lowercase-equal pair in a folder: {pair_steps} of {steps}; folder creates {folder_creates}, keys used twice {reused_keys}"
+    );
+    assert_eq!(reused_keys, 0, "a folder key was used twice");
+    assert!(
+        pair_steps * 4 >= steps,
+        "a name pair stood in a folder at only {pair_steps} of {steps} steps"
+    );
     let short: Vec<String> = OpKind::ALL
         .iter()
         .filter(|kind| kinds.get(kind).copied().unwrap_or(0) < 100)

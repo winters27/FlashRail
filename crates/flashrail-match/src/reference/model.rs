@@ -203,9 +203,9 @@ impl Row {
 pub struct Model {
     pub units: Vec<Unit>,
     pub scope: Scope,
-    /// The key the next folder created takes: one counter, so no key is ever used twice and a
-    /// folder found by key is never a deleted one's successor. 0 until the first create reads
-    /// the highest key the trees hold.
+    /// The key the next folder created takes: one counter, started above every key the trees
+    /// held when the model was made, so no key is ever used twice and a folder found by key is
+    /// never a deleted one's successor.
     pub next_key: u64,
 }
 
@@ -219,11 +219,29 @@ pub type Ident = (u64, Vec<u16>);
 
 impl Model {
     pub fn new(units: Vec<Unit>, scope: Scope) -> Self {
-        Self {
+        let mut model = Self {
             units,
             scope,
             next_key: 0,
+        };
+        model.next_key = model.highest_key() + 1;
+        model
+    }
+
+    fn highest_key(&self) -> u64 {
+        fn most(node: &Node) -> u64 {
+            node.children
+                .iter()
+                .map(most)
+                .max()
+                .unwrap_or(0)
+                .max(node.key)
         }
+        self.units
+            .iter()
+            .map(|unit| most(&unit.root))
+            .max()
+            .unwrap_or(0)
     }
 
     pub fn unit(&self, id: UnitId) -> Option<&Unit> {
@@ -675,25 +693,11 @@ pub enum Action {
 pub struct Refused(pub &'static str);
 
 impl Model {
-    /// A new folder key: above every key the trees held when the counter started, and never
-    /// one handed out before.
+    /// A new folder key: above every key the trees held when the model was made, and never one
+    /// handed out before.
     fn take_key(&mut self) -> u64 {
         if self.next_key == 0 {
-            fn most(node: &Node) -> u64 {
-                node.children
-                    .iter()
-                    .map(most)
-                    .max()
-                    .unwrap_or(0)
-                    .max(node.key)
-            }
-            self.next_key = self
-                .units
-                .iter()
-                .map(|unit| most(&unit.root))
-                .max()
-                .unwrap_or(0)
-                + 1;
+            self.next_key = self.highest_key() + 1;
         }
         let key = self.next_key;
         self.next_key += 1;
@@ -1379,5 +1383,87 @@ impl Reader for ModelReader<'_> {
         let (id, rel) = self.model.locate(path)?;
         let node = self.model.node(id, &rel)?;
         (node.kind == Kind::File && self.model.unit(id)?.present).then(|| node.content.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// With `SystemRule::Demote` the system folders and everything below them are admitted and
+    /// rank after every other row of the same match class (design 3.3's (demoted, length,
+    /// prank)), however short their names; with `Drop` they are not admitted at all.
+    #[test]
+    fn system_rows_rank_after_every_other_row_of_their_class() {
+        let t = 1_790_000_000;
+        let folder = |name: &str, key: u64, children: Vec<Node>| {
+            let mut node = Node::folder(Name::new(name), key, t);
+            node.children = children;
+            node
+        };
+        let file = |name: &str| Node::file(Name::new(name), 1, t);
+        let root = folder(
+            "",
+            1,
+            vec![
+                folder("Windows", 2, vec![file("note.md"), file("notes.txt")]),
+                folder(
+                    "Program Files",
+                    3,
+                    vec![folder("App", 4, vec![file("note.txt")])],
+                ),
+                folder("Users", 5, vec![file("notes.txt"), file("notes.log")]),
+                file("notebook.txt"),
+            ],
+        );
+        let units = vec![Unit {
+            id: 0,
+            mount: "C:".into(),
+            source: Source::Journal,
+            present: true,
+            root,
+        }];
+        let mut scope = Scope::today(
+            vec!["C:\\".into()],
+            Vec::new(),
+            Env::default(),
+            PathBuf::from("C:\\"),
+        );
+        scope.system = SystemRule::Demote;
+        let model = Model::new(units, scope);
+        let order: Vec<(String, bool)> = model
+            .answers("note", 200, &[], t)
+            .into_iter()
+            .map(|row| (row.path, row.demoted))
+            .collect();
+        let want = [
+            ("C:\\Users\\notes.log", false),
+            ("C:\\Users\\notes.txt", false),
+            ("C:\\notebook.txt", false),
+            ("C:\\Windows\\note.md", true),
+            ("C:\\Program Files\\App\\note.txt", true),
+            ("C:\\Windows\\notes.txt", true),
+        ];
+        let want: Vec<(String, bool)> = want
+            .iter()
+            .map(|(path, demoted)| (path.to_string(), *demoted))
+            .collect();
+        assert_eq!(order, want);
+
+        let mut dropped = model.clone();
+        dropped.scope.system = SystemRule::Drop;
+        let paths: Vec<String> = dropped
+            .answers("note", 200, &[], t)
+            .into_iter()
+            .map(|row| row.path)
+            .collect();
+        assert_eq!(
+            paths,
+            [
+                "C:\\Users\\notes.log",
+                "C:\\Users\\notes.txt",
+                "C:\\notebook.txt"
+            ]
+        );
     }
 }

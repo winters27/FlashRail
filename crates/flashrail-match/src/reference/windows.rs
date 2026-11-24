@@ -4,15 +4,15 @@
 //! | Window | Allows | Ends |
 //! | --- | --- | --- |
 //! | in flight | an entry an operation of the step touched may be missing, or answer with any path and facts it had since the last rest | the step's rest |
-//! | busy | rows at or below a folder held busy may be any version since it last rested free; entries below it created since may be missing | it frees and a wake runs |
+//! | busy | rows directly in a folder held busy may be any version of its children since it last rested free; entries below it created since may be missing | it frees and a wake runs |
 //! | absent unit | every row of the unit is missing; none answers | it returns and its catch-up rests |
 //! | disk full | every change since the disk filled is in flight | space returns and a wake runs |
 //! | access regained without a record | the subtree of a folder made readable with no security record may be missing | the next start's first crawl rests |
 //!
-//! The busy window covers the folder's whole subtree, not only its direct rows: a child
-//! deleted while its parent is busy fails its own listing with "gone", and the design writes
-//! a removal only from a successful listing of the parent (5.1), so the child's rows stay
-//! until the parent frees.
+//! This holds which windows are open and what each covers; which versions of a busy folder's
+//! content an answer may still show is the harness's, from the model's admitted versions
+//! (card F1.1b, C1). A busy window is held on the fake's own key for the folder, so it follows
+//! the folder wherever it moves and never merges with another folder's window on the same path.
 
 use std::collections::BTreeSet;
 
@@ -20,14 +20,19 @@ use super::history::Reach;
 use super::model::{Row, UnitId};
 use crate::scope::{folded, within};
 
+/// The fake's key for a folder: what the fake holds busy.
+pub type FakeKey = u128;
+
 /// One open window.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Window {
     /// The step's operations reached here.
     InFlight(Reach),
-    /// A folder (folded path) held busy or failing since `since`, the step it went busy.
+    /// A folder (its fake key, its folded path now) held busy or failing since `since`, the step
+    /// it went busy.
     Busy {
         unit: UnitId,
+        key: FakeKey,
         folder: String,
         since: u64,
     },
@@ -53,9 +58,11 @@ pub enum Event {
     Step(u64),
     /// An operation of the step reached here.
     Touched(Reach),
-    /// The fake holds a folder busy (or failing) until step `until`.
+    /// The fake holds the folder with `key`, now at `folder`, busy (or failing) until step
+    /// `until`; emitted only when the fake did hold one.
     Busy {
         unit: UnitId,
+        key: FakeKey,
         folder: String,
         until: u64,
     },
@@ -78,31 +85,86 @@ pub enum Event {
     Rest,
 }
 
+/// One busy window.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Held {
+    pub unit: UnitId,
+    pub key: FakeKey,
+    /// The folder's path now, folded, and as written (for finding it in a tree whose folders
+    /// may compare names exactly).
+    pub folder: String,
+    pub written: String,
+    /// Every path (folded) the folder had since the last rest, its current one included: inside
+    /// a step an answer may still place it at any of them (the in-flight window's "any path it
+    /// had"), with its children at any version the busy window keeps.
+    pub paths: Vec<String>,
+    pub since: u64,
+    pub until: u64,
+}
+
+/// How many names below `folder` (folded) `row` is, 1 for its own children; `None` when it is
+/// not below it.
+fn depth_below(folder: &str, row: &Row) -> Option<usize> {
+    let path = folded(&row.path);
+    if path == folder || !within(&path, folder) {
+        return None;
+    }
+    Some(path[folder.len() + 1..].split('\\').count())
+}
+
+impl Held {
+    /// How many names below the folder's path now `row` is (1 for its own children), or `None`
+    /// when it is not below it.
+    pub fn depth(&self, row: &Row) -> Option<usize> {
+        (row.unit == self.unit)
+            .then(|| depth_below(&self.folder, row))
+            .flatten()
+    }
+
+    /// The folded path of `row` below the folder's path now.
+    pub fn below(&self, row: &Row) -> Option<String> {
+        self.depth(row)
+            .map(|_| folded(&row.path)[self.folder.len() + 1..].to_string())
+    }
+
+    /// `row`'s depth and folded path below any path the folder had since the last rest.
+    pub fn below_any(&self, row: &Row) -> Option<(usize, String)> {
+        if row.unit != self.unit {
+            return None;
+        }
+        self.paths.iter().find_map(|folder| {
+            depth_below(folder, row)
+                .map(|depth| (depth, folded(&row.path)[folder.len() + 1..].to_string()))
+        })
+    }
+}
+
 /// The windows open now, from the events so far.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Windows {
     step: u64,
     in_flight: BTreeSet<Reach>,
-    busy: Vec<(UnitId, String, u64, u64)>,
+    busy: Vec<Held>,
     gone: Vec<(UnitId, u64)>,
     full: Option<(u64, u64)>,
     full_reach: BTreeSet<Reach>,
     regained: BTreeSet<(UnitId, String)>,
     /// Regained windows a start ends when its first crawl rests.
     regained_until_rest: BTreeSet<(UnitId, String)>,
-    /// Each busy folder's written spelling, by its folded one.
-    written: std::collections::BTreeMap<(UnitId, String), String>,
 }
 
 impl Windows {
-    /// The windows after `events`, replayed from nothing: what `windows_come_from_the_model`
-    /// holds equal to the harness's own run.
+    /// The windows after `events`, replayed from nothing.
     pub fn replay(events: &[Event]) -> Self {
         let mut windows = Self::default();
         for event in events {
             windows.see(event);
         }
         windows
+    }
+
+    pub fn step(&self) -> u64 {
+        self.step
     }
 
     pub fn see(&mut self, event: &Event) {
@@ -116,19 +178,33 @@ impl Windows {
             }
             Event::Busy {
                 unit,
+                key,
                 folder,
                 until,
             } => {
-                let spelled = folder.clone();
-                let folder = folded(folder);
-                self.written.insert((*unit, folder.clone()), spelled);
+                let at = folded(folder);
                 match self
                     .busy
                     .iter_mut()
-                    .find(|(one, path, _, _)| one == unit && *path == folder)
+                    .find(|held| held.unit == *unit && held.key == *key)
                 {
-                    Some(held) => held.3 = held.3.max(*until),
-                    None => self.busy.push((*unit, folder, self.step, *until)),
+                    Some(held) => {
+                        held.until = held.until.max(*until);
+                        if !held.paths.contains(&at) {
+                            held.paths.push(at.clone());
+                        }
+                        held.folder = at;
+                        held.written = folder.clone();
+                    }
+                    None => self.busy.push(Held {
+                        unit: *unit,
+                        key: *key,
+                        folder: at.clone(),
+                        written: folder.clone(),
+                        paths: vec![at],
+                        since: self.step,
+                        until: *until,
+                    }),
                 }
             }
             Event::Gone { unit, until } => {
@@ -150,48 +226,21 @@ impl Windows {
                 self.regained.insert((*unit, folded(folder)));
             }
             Event::Moved { unit, from, to } => {
-                let (written_from, written_to) = (from.clone(), to.clone());
+                let (written_from, written_to) = (from.as_str(), to.as_str());
                 let (from, to) = (folded(from), folded(to));
-                let respelled: Vec<((UnitId, String), String)> = self
-                    .written
-                    .iter()
-                    .filter(|((held, folder), _)| held == unit && within(folder, &from))
-                    .map(|((held, folder), spelled)| {
-                        let tail = spelled.get(written_from.len()..).unwrap_or("").to_string();
-                        (
-                            (*held, format!("{to}{}", &folder[from.len()..])),
-                            format!("{written_to}{tail}"),
-                        )
-                    })
-                    .collect();
-                self.written.extend(respelled);
+                for held in &mut self.busy {
+                    if held.unit == *unit && within(&held.folder, &from) {
+                        held.folder = format!("{to}{}", &held.folder[from.len()..]);
+                        if !held.paths.contains(&held.folder) {
+                            held.paths.push(held.folder.clone());
+                        }
+                        let tail = held.written.get(written_from.len()..).unwrap_or("");
+                        held.written = format!("{written_to}{tail}");
+                    }
+                }
                 let moved = |folder: &String| -> Option<String> {
                     within(folder, &from).then(|| format!("{to}{}", &folder[from.len()..]))
                 };
-                let mut added = Vec::new();
-                for (held, folder, since, until) in &self.busy {
-                    if held == unit {
-                        if let Some(new) = moved(folder) {
-                            added.push((*held, new, *since, *until));
-                        }
-                    }
-                }
-                // A window already at the new path (a swap moves one folder onto another's old
-                // name) holds until the later of the two, from the earlier.
-                for one in added {
-                    match self
-                        .busy
-                        .iter_mut()
-                        .find(|(held, folder, _, _)| *held == one.0 && *folder == one.1)
-                    {
-                        Some(there) => {
-                            there.2 = there.2.min(one.2);
-                            there.3 = there.3.max(one.3);
-                        }
-                        None => self.busy.push(one),
-                    }
-                }
-                self.keep_written();
                 for set in [&mut self.regained, &mut self.regained_until_rest] {
                     let regained: Vec<(UnitId, String)> = set
                         .iter()
@@ -208,11 +257,21 @@ impl Windows {
                 self.regained_until_rest.extend(regained);
             }
             Event::Rest => {
-                self.regained_until_rest.clear();
                 self.in_flight.clear();
                 let step = self.step;
-                self.busy.retain(|(_, _, _, until)| *until > step);
-                self.keep_written();
+                self.busy.retain(|held| held.until > step);
+                for held in &mut self.busy {
+                    held.paths = vec![held.folder.clone()];
+                }
+                // The start's crawl lists every refused folder again, except one that is busy:
+                // its window lasts until it can be listed.
+                let busy: BTreeSet<(UnitId, String)> = self
+                    .busy
+                    .iter()
+                    .map(|held| (held.unit, held.folder.clone()))
+                    .collect();
+                self.regained_until_rest
+                    .retain(|regained| busy.contains(regained));
                 self.gone.retain(|(_, until)| *until > step);
                 if self.full.is_some_and(|(_, until)| until <= step) {
                     self.full = None;
@@ -220,17 +279,6 @@ impl Windows {
                 }
             }
         }
-    }
-
-    /// Keeps the written spellings of the busy windows open now, and no others: a folder
-    /// moved again and again would otherwise leave a spelling at every path it passed.
-    fn keep_written(&mut self) {
-        let open: BTreeSet<(UnitId, String)> = self
-            .busy
-            .iter()
-            .map(|(unit, folder, _, _)| (*unit, folder.clone()))
-            .collect();
-        self.written.retain(|key, _| open.contains(key));
     }
 
     /// Every window open now, in one order.
@@ -241,11 +289,12 @@ impl Windows {
             .cloned()
             .map(Window::InFlight)
             .collect();
-        for (unit, folder, since, _) in &self.busy {
+        for held in &self.busy {
             out.push(Window::Busy {
-                unit: *unit,
-                folder: folder.clone(),
-                since: *since,
+                unit: held.unit,
+                key: held.key,
+                folder: held.folder.clone(),
+                since: held.since,
             });
         }
         for (unit, _) in &self.gone {
@@ -266,74 +315,57 @@ impl Windows {
         out
     }
 
-    /// Whether `row` may be missing now.
-    pub fn may_miss(&self, row: &Row) -> bool {
+    /// Whether an operation of the step reached the row.
+    pub fn in_flight_covers(&self, row: &Row) -> bool {
         self.in_flight.iter().any(|reach| reach.covers(row))
-            || self.full.is_some() && self.full_reach.iter().any(|reach| reach.covers(row))
-            || self.under_busy(row)
-            || self.absent(row.unit)
-            || self
-                .regained
-                .iter()
-                .chain(&self.regained_until_rest)
-                .any(|(unit, folder)| {
-                    *unit == row.unit
-                        && within(&folded(&row.path), folder)
-                        && folded(&row.path) != *folder
-                })
     }
 
-    /// Whether `row` may answer with any version it had since the last rest (in flight) or
-    /// since its busy folder last rested free (busy).
-    pub fn may_be_stale(&self, row: &Row) -> bool {
-        self.in_flight.iter().any(|reach| reach.covers(row))
-            || self.full.is_some() && self.full_reach.iter().any(|reach| reach.covers(row))
-            || self.under_busy(row)
+    /// Whether the disk is full and an operation since it filled reached the row.
+    pub fn full_covers(&self, row: &Row) -> bool {
+        self.full.is_some() && self.full_reach.iter().any(|reach| reach.covers(row))
     }
 
-    /// Whether `row` lies at or below a busy folder.
-    pub fn under_busy(&self, row: &Row) -> bool {
+    pub fn full(&self) -> bool {
+        self.full.is_some()
+    }
+
+    /// Whether the row lies strictly below a folder regained without a record.
+    pub fn regained_covers(&self, row: &Row) -> bool {
         let path = folded(&row.path);
-        self.busy.iter().any(|(unit, folder, _, _)| {
-            *unit == row.unit && within(&path, folder) && path != *folder
+        self.regained
+            .iter()
+            .chain(&self.regained_until_rest)
+            .any(|(unit, folder)| *unit == row.unit && within(&path, folder) && path != *folder)
+    }
+
+    /// The busy windows open now.
+    pub fn busy(&self) -> &[Held] {
+        &self.busy
+    }
+
+    /// The busy windows the row lies below now.
+    pub fn busy_over<'a>(&'a self, row: &'a Row) -> impl Iterator<Item = &'a Held> + 'a {
+        self.busy.iter().filter(|held| held.depth(row).is_some())
+    }
+
+    /// The busy windows the row lies below at any path their folder had since the last rest,
+    /// with its depth and path below that one.
+    pub fn busy_over_any<'a>(
+        &'a self,
+        row: &'a Row,
+    ) -> impl Iterator<Item = (&'a Held, usize, String)> + 'a {
+        self.busy.iter().filter_map(|held| {
+            held.below_any(row)
+                .map(|(depth, below)| (held, depth, below))
         })
-    }
-
-    /// Each busy folder: its unit and its folded path.
-    pub fn busy_folders(&self) -> Vec<(UnitId, String)> {
-        self.busy
-            .iter()
-            .map(|(unit, folder, _, _)| (*unit, folder.clone()))
-            .collect()
-    }
-
-    /// Each busy folder as it was written, for finding it in a tree whose folders may compare
-    /// names exactly.
-    pub fn busy_written(&self) -> Vec<(UnitId, String)> {
-        self.busy
-            .iter()
-            .map(|(unit, folder, _, _)| {
-                (
-                    *unit,
-                    self.written
-                        .get(&(*unit, folder.clone()))
-                        .cloned()
-                        .unwrap_or_else(|| folder.clone()),
-                )
-            })
-            .collect()
     }
 
     pub fn absent(&self, unit: UnitId) -> bool {
         self.gone.iter().any(|(one, _)| *one == unit)
     }
 
-    /// Whether any window but in flight is open: at rest, only these excuse a difference.
-    pub fn any_at_rest(&self) -> bool {
-        !self.busy.is_empty()
-            || !self.gone.is_empty()
-            || self.full.is_some()
-            || !self.regained.is_empty()
-            || !self.regained_until_rest.is_empty()
+    /// Whether any absent-unit window is open.
+    pub fn any_absent(&self) -> bool {
+        !self.gone.is_empty()
     }
 }
