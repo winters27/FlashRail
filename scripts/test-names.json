@@ -3314,6 +3314,7 @@
         "bounded::tests::every_line_is_handed_over_as_it_arrives",
         "bounded::tests::giving_up_kills_the_child_rather_than_leaving_it",
         "bounded::tests::what_is_kept_is_bounded",
+        "browsers::tests::a_change_inside_a_page_writes_only_its_block",
         "browsers::tests::a_claimed_copy_is_kept",
         "browsers::tests::a_copy_is_as_old_as_its_making",
         "browsers::tests::a_copy_is_held_by_one_reader_at_a_time",
