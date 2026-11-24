@@ -549,6 +549,42 @@ fn a_move_pressed_under_a_failing_search_is_dropped_not_kept_for_the_next_answer
     );
 }
 
+/// **Ctrl let go in another window leaves no digits** (CB2 m3): Ctrl down shows them; the window
+/// losing the keyboard takes them away, though no Ctrl up reaches it; and back in front with no
+/// Ctrl down on the keyboard, none come back.
+#[gpui::test]
+fn the_digits_go_with_the_keyboard(cx: &mut gpui::TestAppContext) {
+    let brain = std::sync::Arc::new(flashrail_native::ui::brain::FakeBrain::new());
+    brain.set_rows(vec![row("app", "Firefox", "", "Application")]);
+    brain.set_numeric(true);
+    let mut launcher = crate::open_over(cx, brain);
+    let drawn = |launcher: &mut Launcher| {
+        launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
+        launcher.cx.debug_bounds("badge-0").is_some()
+    };
+    // In front, as a summoned launcher is: GPUI's test window is not until told.
+    launcher.cx.update(|window, _| window.activate_window());
+    launcher.cx.run_until_parked();
+    launcher
+        .cx
+        .simulate_modifiers_change(gpui::Modifiers::control());
+    launcher.cx.run_until_parked();
+    assert!(drawn(&mut launcher), "Ctrl down showed no digit");
+    launcher.cx.deactivate_window();
+    launcher.cx.run_until_parked();
+    assert!(
+        !drawn(&mut launcher),
+        "the digits stayed with the keyboard elsewhere"
+    );
+    launcher.cx.update(|window, _| window.activate_window());
+    launcher.cx.run_until_parked();
+    assert_eq!(
+        drawn(&mut launcher),
+        flashrail_native::ui::launcher::ctrl_down(),
+        "the digits came back other than as the keyboard's Ctrl is"
+    );
+}
+
 /// **The rows' digits show only while Ctrl is held** (D217 g): none at rest; Ctrl down, the
 /// first nine rows show theirs; Ctrl up, they go; and Ctrl and a digit opens that row.
 #[gpui::test]

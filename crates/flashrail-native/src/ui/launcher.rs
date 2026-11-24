@@ -764,11 +764,15 @@ impl LauncherView {
             },
         );
         // In front again after another window had it: a compact launcher that folded to its bar
-        // opens its results again.
+        // opens its results again. Ctrl let go in another window is never heard here, so the
+        // digits go when the keyboard does and come back only for a Ctrl still down (CB2 m3).
         let activated = cx.observe_window_activation(window, |view, window, cx| {
             guard("the window's activation", || {
                 if window.is_window_active() {
                     view.came_back(cx);
+                    view.ctrl_changed(ctrl_down(), cx);
+                } else {
+                    view.ctrl_changed(false, cx);
                 }
             })
         });
@@ -2807,11 +2811,21 @@ impl LauncherView {
         }
         let mut rows = self.rows.clone();
         rows.extend(more);
-        self.show(
+        // A file named what was typed puts a typed address at the top below it (CB2 M3); a
+        // selection still on the address goes to the first row, so Enter means the file.
+        let (rows, moved) = elsewhere::typed_address_below_names(
             flashrail_core::launcher::rows::one_per_id(rows),
-            self.showing.clone(),
-            cx,
+            &self.showing,
         );
+        if moved
+            && self
+                .rows
+                .get(self.selected)
+                .is_some_and(|row| row.id == "url:typed")
+        {
+            self.selected = usize::MAX;
+        }
+        self.show(rows, self.showing.clone(), cx);
     }
 
     /// `rows` on screen as the answer to `query`: the selection kept on the same row while the
@@ -3383,6 +3397,14 @@ impl LauncherView {
 }
 
 /// A GPUI keystroke as the brain's key table reads it.
+/// Whether a Ctrl key is down this moment, as the keyboard has it rather than as this window last
+/// heard: read when the launcher takes the keyboard back.
+pub fn ctrl_down() -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL};
+    // SAFETY: takes a virtual key and returns a bitfield; the high bit is "down now".
+    unsafe { GetAsyncKeyState(i32::from(VK_CONTROL.0)) as u16 & 0x8000 != 0 }
+}
+
 pub fn key_input(event: &KeystrokeEvent) -> KeyInput {
     keys::adapt(&raw_key(event))
 }
