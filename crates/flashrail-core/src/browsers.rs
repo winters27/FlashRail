@@ -358,10 +358,13 @@ pub fn sweep(into: &Path, claimed: &[PathBuf], keep_orphans_for: Duration) {
             continue;
         }
 
-        // The write-ahead log and the note of what the copy was made from belong to the
-        // database beside them, so they are kept or dropped with it rather than judged alone.
+        // The write-ahead log, the note of what the copy was made from and its lock belong to
+        // the database beside them, so they are kept or dropped with it rather than judged
+        // alone.
         if let Some(name) = path.to_str() {
-            if (name.ends_with("-wal") || name.ends_with(".made"))
+            if ["-wal", "-shm", ".made", ".lock"]
+                .iter()
+                .any(|suffix| name.ends_with(suffix))
                 && claimed
                     .iter()
                     .any(|kept| name.starts_with(&kept.to_string_lossy().to_string()))
@@ -399,171 +402,516 @@ fn copy_path(source: &Path, into: &Path) -> PathBuf {
     ))
 }
 
-/// A copy of `source` in `into` that SQLite can open, at most `stale_after` old, or `None`.
-///
-/// **A copy is made again only when its source changed.** Once a copy is older than
-/// `stale_after`, the source's length and write time are compared with what they were when
-/// the copy was made ([`Seen`]): both the same, and the log's too, and nothing is copied (the
-/// copy is only stamped fresh). The database the same and only its write-ahead log changed
-/// (Firefox's ordinary case: pages are added to `places.sqlite-wal` and folded into the
-/// database only at a checkpoint), and only the log is copied. NTFS moves a file's write time
-/// at every write through a handle held open, whether or not it is flushed (measured
-/// 2026-11-22: four in-place writes 1.2 s apart through one open handle, the size unchanged,
-/// each read back by path with its own time), so an unchanged length and time is an
-/// unchanged file. A source that changed while it was copied (a checkpoint between the
-/// database and its log) is copied again, twice at most. What a copy was made from is kept
-/// beside it (`<copy>.made`, a few lines), so the rule holds across restarts.
+/// A copy of `source` in `into` that SQLite can open, at most `stale_after` old, or `None`;
+/// see [`Held`] for how it follows its source.
 pub fn readable_copy(source: &Path, into: &Path, stale_after: Duration) -> Option<PathBuf> {
     readable_copy_counted(source, into, stale_after).map(|(copy, _)| copy)
 }
 
-/// [`readable_copy`], and how many bytes it copied.
+/// [`readable_copy`], and how many bytes it wrote. The copy's lock is let go on return.
 pub fn readable_copy_counted(
     source: &Path,
     into: &Path,
     stale_after: Duration,
 ) -> Option<(PathBuf, u64)> {
-    // Two browsers both call the file `History`, and every Firefox profile
-    // calls it `places.sqlite`, so the name alone is not enough to tell copies
-    // apart. The path they came from is.
-    let copy = copy_path(source, into);
+    let held = Held::of(source, into)?;
+    let bytes = held.fresh(stale_after)?;
+    Some((held.copy.clone(), bytes))
+}
 
-    if fresh_enough(&copy, stale_after) {
-        return Some((copy, 0));
+/// How long a read waits for another read or making of the same copy (in this process, or in
+/// another Flashrail sharing the data folder) before it goes without.
+const LOCK_WAIT: Duration = Duration::from_secs(2);
+
+/// A browser history copy held for one read: `<copy>.lock` is locked while this lives, so no
+/// other read or making of the same copy runs meanwhile, in this process or in another
+/// Flashrail sharing the data folder (a development copy shares it).
+///
+/// ## How a copy follows its source
+///
+/// The copy is the source's database and its own write-ahead log, kept from one making to the
+/// next: SQLite reads it on a read-only connection in exclusive locking mode ([`open`]), so a
+/// read never folds the copy's log into its database, never deletes it and makes no `-shm`
+/// file. Making it again ([`sync`]) writes only what the browser wrote since:
+///
+/// - **The log the same log** (its 32-byte header, whose salts and checkpoint sequence change
+///   whenever the log starts over, as it was): the frames the browser appended since are
+///   checked (salts and running checksums, as SQLite's own recovery checks them) and appended
+///   up to the last committed transaction. The database is not read at all: whatever a
+///   checkpoint folded into the source's database is in those frames too.
+/// - **A log that started over, appeared or went** (a checkpoint ended a log; a browser opened
+///   or closed): the database is compared with the source page by page and only the pages
+///   that differ are written, then the new log is copied from its start, both read between
+///   two readings of the log's header that must agree (and, with no log, of the database's
+///   length and write time).
+///
+/// So the copy's bytes are what the browser wrote, never its whole history again. What a copy
+/// was made from is kept beside it (`<copy>.made`), written only once every part of a making
+/// succeeded, and dropped before a making that rewrites pages starts.
+struct Held {
+    source: PathBuf,
+    copy: PathBuf,
+    _lock: std::fs::File,
+}
+
+impl Held {
+    /// The copy of `source` in `into`, locked; `None` when the lock was not had within
+    /// [`LOCK_WAIT`] or the folder cannot be made.
+    fn of(source: &Path, into: &Path) -> Option<Held> {
+        std::fs::create_dir_all(into).ok()?;
+        // Two browsers both call the file `History`, and every Firefox profile calls it
+        // `places.sqlite`, so the name alone is not enough to tell copies apart. The path
+        // they came from is.
+        let copy = copy_path(source, into);
+        let lock = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(with_suffix(&copy, ".lock"))
+            .ok()?;
+        let until = std::time::Instant::now() + LOCK_WAIT;
+        loop {
+            match lock.try_lock() {
+                Ok(()) => break,
+                Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < until => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => return None,
+            }
+        }
+        Some(Held {
+            source: source.to_path_buf(),
+            copy,
+            _lock: lock,
+        })
     }
 
-    let log = with_suffix(source, "-wal");
-    let main = Seen::of(source);
-    let wal = Seen::of(&log);
-    let before = copy.is_file().then(|| Made::read(&copy)).flatten();
-    if let (Some(now), Some(before)) = (main.as_ref(), before.as_ref()) {
-        if before.main == *now {
-            let mut copied = 0;
-            if before.wal != wal {
-                // Only the log moved: the copy's database is the source's (its own log, folded
-                // in by the last read of it, held pages the source's database holds too), so
-                // the source's log applies to it whole.
-                copied = copy_sidecar(source, &copy, "-wal");
-                if Seen::of(source).as_ref() != Some(now) {
-                    return full_copy(source, &copy, into)
-                        .map(|(copy, bytes)| (copy, bytes + copied));
-                }
-                // As it was before the copy: a log that grew while it was copied is copied
-                // again next time.
-                Made {
-                    main: now.clone(),
-                    wal,
-                }
-                .write(&copy);
-            }
-            stamp(&copy);
-            return Some((copy, copied));
+    /// The copy brought up to its source when it is older than `stale_after`: the bytes
+    /// written, or `None` when the copy is not fit to read. A making that failed before it
+    /// wrote a page leaves the copy as it was, still whole, and still stale, so it is read
+    /// and the next question makes it again.
+    fn fresh(&self, stale_after: Duration) -> Option<u64> {
+        if fresh_enough(&self.copy, stale_after) {
+            return Some(0);
+        }
+        match sync(&self.source, &self.copy) {
+            Ok(bytes) => Some(bytes),
+            Err(Failed::Stale) => self.copy.is_file().then_some(0),
+            Err(Failed::Unfit) => None,
         }
     }
 
-    full_copy(source, &copy, into)
-}
-
-/// `source` and its log copied whole to `copy`, by way of a staging file renamed into place;
-/// made again when the source changed while it was copied, twice at most. Answers the copy and
-/// the bytes copied.
-fn full_copy(source: &Path, copy: &Path, into: &Path) -> Option<(PathBuf, u64)> {
-    std::fs::create_dir_all(into).ok()?;
-    let log = with_suffix(source, "-wal");
-    let staging = copy.with_extension("part");
-    let mut copied = 0;
-    for _ in 0..3 {
-        let main = Seen::of(source);
-        match std::fs::copy(source, &staging) {
-            Ok(bytes) => {
-                copied += bytes;
-                // Stamped with when it was made: a copy keeps its source's write time
-                // (CopyFile copies it), so without this its age would be the source's, and a
-                // source not written for a while would be copied again at every question.
-                let _ = std::fs::File::options()
-                    .write(true)
-                    .open(&staging)
-                    .and_then(|file| file.set_modified(SystemTime::now()));
-                std::fs::rename(&staging, copy).ok()?;
-
-                /*
-                 * The write-ahead log comes too, when there is one.
-                 *
-                 * Both families keep their databases in write-ahead mode, which
-                 * means the newest pages are in the log rather than in the file
-                 * beside it. Copying only the database gets a view that stops at
-                 * the last checkpoint, so the page somebody visited this morning
-                 * is missing and the feature looks broken in exactly the case it
-                 * is most wanted.
-                 *
-                 * It is copied second and on a best effort: a log without its
-                 * database is useless, a database without its log is merely a
-                 * little behind, and that is the safer of the two to end up with.
-                 */
-                let wal = Seen::of(&log);
-                copied += copy_sidecar(source, copy, "-wal");
-
-                match main {
-                    Some(main) if Seen::of(source).as_ref() == Some(&main) => {
-                        Made { main, wal }.write(copy);
-                        return Some((copy.to_path_buf(), copied));
-                    }
-                    // Changed while it was copied: the database and its log may be from
-                    // either side of a checkpoint.
-                    Some(_) => Made::forget(copy),
-                    None => {
-                        Made::forget(copy);
-                        return Some((copy.to_path_buf(), copied));
-                    }
-                }
-            }
+    /// Asks `ask` of the copy. **A copy that cannot be read is not the source's** (killed
+    /// while it was written, damaged by something else): any SQLite error opening or asking it
+    /// drops what it was made from, makes it again in full (every page compared, the log copied
+    /// from its start) and asks once more, said once in the log. When the copy made again fails
+    /// the same way, the source itself is what cannot be read: that is noted with the copy, and
+    /// until the source changes a failure is neither made again nor said again.
+    fn asked<T>(&self, ask: impl Fn(&rusqlite::Connection) -> rusqlite::Result<T>) -> Option<T> {
+        let first = match open(&self.copy).and_then(|db| ask(&db)) {
+            Ok(found) => return Some(found),
+            Err(err) => err,
+        };
+        if Made::read(&self.copy).is_some_and(|made| made.failed) {
+            return None;
+        }
+        crate::say!(
+            "the copy of {} could not be read ({first}); it is made again from the browser's",
+            self.source.display()
+        );
+        Made::forget(&self.copy);
+        sync(&self.source, &self.copy).ok()?;
+        match open(&self.copy).and_then(|db| ask(&db)) {
+            Ok(found) => Some(found),
             Err(_) => {
-                let _ = std::fs::remove_file(&staging);
-                return copy.is_file().then(|| (copy.to_path_buf(), copied));
+                Made::failed(&self.copy);
+                None
             }
         }
     }
-    Some((copy.to_path_buf(), copied))
 }
 
-/// What a source file was: its length, its write time, and for a write-ahead log the 32 bytes
-/// of its header, whose salts change whenever the log starts over.
+/// Why a making of a copy failed.
+#[derive(Debug, PartialEq, Eq)]
+enum Failed {
+    /// Before anything but log frames past the recorded end was written: the copy is what it
+    /// was, whole, only behind.
+    Stale,
+    /// The copy may be part made: it is not read.
+    Unfit,
+}
+
+/// `copy` brought up to `source`, by appending the log frames the browser added or by
+/// rewriting the pages that differ ([`Held`]); answers the bytes written.
+fn sync(source: &Path, copy: &Path) -> Result<u64, Failed> {
+    let log = with_suffix(source, "-wal");
+    if let Some(made) = Made::read(copy).filter(|made| made.fits(copy)) {
+        match (&made.log, log_header(&log)) {
+            // The same log: only the frames appended since.
+            (Some(at), Some(header)) if header == at.header => {
+                return match append(&log, &with_suffix(copy, "-wal"), at) {
+                    Ok((at, bytes)) => {
+                        let now = Made {
+                            log: Some(at),
+                            failed: false,
+                            ..made
+                        };
+                        if now.write(copy).is_err() {
+                            Made::forget(copy);
+                        }
+                        stamp(copy);
+                        Ok(bytes)
+                    }
+                    Err(_) => {
+                        Made::forget(copy);
+                        Err(Failed::Stale)
+                    }
+                };
+            }
+            // No log then or now (a browser that is not running, or a database without one),
+            // and the database as it was.
+            (None, None) if Seen::of(source).as_ref() == Some(&made.db) => {
+                stamp(copy);
+                return Ok(0);
+            }
+            _ => {}
+        }
+    }
+    resync(source, copy)
+}
+
+/// `copy` made the source's again whole, writing only what differs: the database page by page,
+/// then the source's log from its start. Read between two readings of the log's header that
+/// agree (with no log, of the database's length and write time too) and with no transaction
+/// of a rollback journal in flight; tried three times, then given up as unfit.
+fn resync(source: &Path, copy: &Path) -> Result<u64, Failed> {
+    let log = with_suffix(source, "-wal");
+    let copy_log = with_suffix(copy, "-wal");
+    // From here until the record is written, the copy may be part made.
+    Made::forget(copy);
+    let mut written = 0;
+    for _ in 0..3 {
+        // The copy's own log goes first: frames of another log would be read over the pages
+        // about to be written.
+        for leftover in [&copy_log, &with_suffix(copy, "-shm")] {
+            match std::fs::remove_file(leftover) {
+                Ok(()) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => return Err(Failed::Unfit),
+            }
+        }
+        let header = log_header(&log);
+        let db = Seen::of(source).ok_or(Failed::Unfit)?;
+        if journal_in_flight(source) {
+            std::thread::sleep(Duration::from_millis(20));
+            continue;
+        }
+        written += mirror(source, copy).map_err(|_| Failed::Unfit)?;
+        let at = match &header {
+            Some(header) => {
+                let (at, bytes) =
+                    log_from_start(&log, &copy_log, header).map_err(|_| Failed::Unfit)?;
+                written += bytes;
+                Some(at)
+            }
+            // A copy always has a log, empty here, so a read-only connection finds one.
+            None => {
+                std::fs::write(&copy_log, b"").map_err(|_| Failed::Unfit)?;
+                None
+            }
+        };
+        let settled = log_header(&log) == header
+            && !journal_in_flight(source)
+            && (header.is_some() || Seen::of(source).as_ref() == Some(&db));
+        if !settled {
+            continue;
+        }
+        let made = Made {
+            db,
+            log: at,
+            copy_len: std::fs::metadata(copy).map_err(|_| Failed::Unfit)?.len(),
+            failed: false,
+        };
+        // A copy left with no record is whole; the next making only compares it again.
+        if made.write(copy).is_err() {
+            Made::forget(copy);
+        }
+        stamp(copy);
+        return Ok(written);
+    }
+    Err(Failed::Unfit)
+}
+
+/// `copy` made byte for byte `source`, writing only the pages that differ (the database's page
+/// size, 4096 bytes for a file that is not a database), and its length set to the source's;
+/// answers the bytes written.
+fn mirror(source: &Path, copy: &Path) -> std::io::Result<u64> {
+    use std::io::{Seek, SeekFrom, Write};
+    let mut from = std::fs::File::open(source)?;
+    let mut to = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(copy)?;
+    let page = {
+        let mut head = [0u8; 100];
+        let got = read_full(&mut from, &mut head)?;
+        from.seek(SeekFrom::Start(0))?;
+        db_page_size(&head[..got]).unwrap_or(4096)
+    };
+    let had = to.metadata()?.len();
+    let (mut theirs, mut ours) = (vec![0u8; page], vec![0u8; page]);
+    let (mut at, mut written) = (0u64, 0u64);
+    loop {
+        let got = read_full(&mut from, &mut theirs)?;
+        if got == 0 {
+            break;
+        }
+        let same = at + got as u64 <= had && {
+            to.seek(SeekFrom::Start(at))?;
+            read_full(&mut to, &mut ours[..got])? == got && theirs[..got] == ours[..got]
+        };
+        if !same {
+            to.seek(SeekFrom::Start(at))?;
+            to.write_all(&theirs[..got])?;
+            written += got as u64;
+        }
+        at += got as u64;
+        if got < page {
+            break;
+        }
+    }
+    if had != at {
+        to.set_len(at)?;
+    }
+    Ok(written)
+}
+
+/// Reads until `buf` is full or the file ends; answers how much was read.
+fn read_full(file: &mut std::fs::File, buf: &mut [u8]) -> std::io::Result<usize> {
+    use std::io::Read;
+    let mut got = 0;
+    while got < buf.len() {
+        match file.read(&mut buf[got..]) {
+            Ok(0) => break,
+            Ok(n) => got += n,
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(got)
+}
+
+/// A SQLite database's page size, from the first bytes of its file; `None` when they are not
+/// a database's.
+fn db_page_size(head: &[u8]) -> Option<usize> {
+    if head.len() < 18 || &head[..16] != b"SQLite format 3\0" {
+        return None;
+    }
+    match u16::from_be_bytes([head[16], head[17]]) {
+        1 => Some(65_536),
+        size if size >= 512 && size.is_power_of_two() => Some(size as usize),
+        _ => None,
+    }
+}
+
+/// Whether `source` has a rollback journal holding a transaction in flight (Chromium keeps its
+/// history with one): its database may then hold pages of a transaction not committed yet.
+fn journal_in_flight(source: &Path) -> bool {
+    const MAGIC: [u8; 8] = [0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7];
+    let Ok(mut journal) = std::fs::File::open(with_suffix(source, "-journal")) else {
+        return false;
+    };
+    let mut head = [0u8; 8];
+    read_full(&mut journal, &mut head).is_ok_and(|got| got == 8 && head == MAGIC)
+}
+
+/// How far a copy's log follows its source's: the source log's header, the end of the last
+/// committed frame copied, and SQLite's running checksums at that end.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LogAt {
+    header: [u8; 32],
+    end: u64,
+    sums: (u32, u32),
+}
+
+impl LogAt {
+    fn page_size(&self) -> usize {
+        u32::from_be_bytes(self.header[8..12].try_into().expect("four bytes")) as usize
+    }
+
+    /// Whether the log's checksums read its words big-endian (the header's magic says).
+    fn big_endian(&self) -> bool {
+        self.header[3] & 1 == 1
+    }
+}
+
+/// The 32-byte header of the write-ahead log at `path`, when it holds a valid one (SQLite's
+/// magic, version 3007000, a page size SQLite uses, and the header's own checksum agreeing);
+/// `None` for no log, an empty one or anything else.
+fn log_header(path: &Path) -> Option<[u8; 32]> {
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut header = [0u8; 32];
+    if read_full(&mut file, &mut header).ok()? != 32 {
+        return None;
+    }
+    let word = |at: usize| u32::from_be_bytes(header[at..at + 4].try_into().expect("four bytes"));
+    let magic = word(0);
+    let page = word(8);
+    let valid = (magic == 0x377f_0682 || magic == 0x377f_0683)
+        && word(4) == 3_007_000
+        && (512..=65_536).contains(&page)
+        && page.is_power_of_two()
+        && wal_checksum(magic & 1 == 1, (0, 0), &header[..24]) == (word(24), word(28));
+    valid.then_some(header)
+}
+
+/// SQLite's write-ahead log checksum of `data` (a multiple of 8 bytes) continued from `sums`:
+/// two 32-bit sums over pairs of words, read big-endian or little-endian as the log's magic
+/// says (`walChecksumBytes`).
+fn wal_checksum(big_endian: bool, (mut first, mut second): (u32, u32), data: &[u8]) -> (u32, u32) {
+    let word = |bytes: &[u8]| {
+        let bytes: [u8; 4] = bytes.try_into().expect("four bytes");
+        if big_endian {
+            u32::from_be_bytes(bytes)
+        } else {
+            u32::from_le_bytes(bytes)
+        }
+    };
+    for pair in data.chunks_exact(8) {
+        first = first.wrapping_add(word(&pair[..4])).wrapping_add(second);
+        second = second.wrapping_add(word(&pair[4..])).wrapping_add(first);
+    }
+    (first, second)
+}
+
+/// The source's log `log` copied to `copy_log` from its start, its header first (which must
+/// still be `header`), then its committed frames ([`append`]).
+fn log_from_start(log: &Path, copy_log: &Path, header: &[u8; 32]) -> std::io::Result<(LogAt, u64)> {
+    let word = |at: usize| u32::from_be_bytes(header[at..at + 4].try_into().expect("four bytes"));
+    std::fs::write(copy_log, header)?;
+    let start = LogAt {
+        header: *header,
+        end: 32,
+        sums: (word(24), word(28)),
+    };
+    let (at, bytes) = append(log, copy_log, &start)?;
+    Ok((at, bytes + 32))
+}
+
+/// The frames of `log` after `at` appended to `copy_log` (whose length is `at.end`), through
+/// the last frame that commits a transaction: each frame is taken only when its salts are the
+/// header's and its checksums continue the log's, as SQLite's recovery takes them, so a frame
+/// half written, of a log started over since, or of a transaction not yet committed is never
+/// copied. Answers how far the copy now follows and the bytes written.
+fn append(log: &Path, copy_log: &Path, at: &LogAt) -> std::io::Result<(LogAt, u64)> {
+    use std::io::{Seek, SeekFrom, Write};
+    let bad = |what: &str| std::io::Error::new(std::io::ErrorKind::InvalidData, what.to_string());
+    let mut from = std::fs::File::open(log)?;
+    let mut header = [0u8; 32];
+    if read_full(&mut from, &mut header)? != 32 || header != at.header {
+        return Err(bad("the log started over"));
+    }
+    if from.metadata()?.len() < at.end {
+        return Err(bad("the log is shorter than what was copied"));
+    }
+    let mut to = std::fs::File::options().write(true).open(copy_log)?;
+    if to.metadata()?.len() != at.end {
+        return Err(bad("the copy's log is not where it was left"));
+    }
+    from.seek(SeekFrom::Start(at.end))?;
+    to.seek(SeekFrom::Start(at.end))?;
+    let big = at.big_endian();
+    let mut frame = vec![0u8; 24 + at.page_size()];
+    let (mut sums, mut end) = (at.sums, at.end);
+    let mut committed = at.clone();
+    let mut written = 0u64;
+    loop {
+        if read_full(&mut from, &mut frame)? != frame.len() {
+            break;
+        }
+        let word = |at: usize| u32::from_be_bytes(frame[at..at + 4].try_into().expect("four"));
+        if frame[8..16] != at.header[16..24] || word(0) == 0 {
+            break;
+        }
+        let next = wal_checksum(big, wal_checksum(big, sums, &frame[..8]), &frame[24..]);
+        if next != (word(16), word(20)) {
+            break;
+        }
+        // Written as it is read: a transaction is a frame or a few here, but one may be as
+        // large as the database, and what is past the last commit is cut off below.
+        to.write_all(&frame)?;
+        written += frame.len() as u64;
+        sums = next;
+        end += frame.len() as u64;
+        if word(4) != 0 {
+            committed = LogAt {
+                header: at.header,
+                end,
+                sums,
+            };
+        }
+    }
+    if end != committed.end {
+        to.set_len(committed.end)?;
+    }
+    Ok((committed, written))
+}
+
+/// What a source database file was: its length and its write time.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Seen {
     len: u64,
     written: Option<SystemTime>,
-    header: [u8; 32],
 }
 
 impl Seen {
     fn of(path: &Path) -> Option<Seen> {
-        use std::io::Read;
         let meta = std::fs::metadata(path).ok()?;
-        if !meta.is_file() {
-            return None;
-        }
-        let mut header = [0u8; 32];
-        if path.as_os_str().to_string_lossy().ends_with("-wal") {
-            if let Ok(mut file) = std::fs::File::open(path) {
-                let _ = file.read(&mut header);
-            }
-        }
-        Some(Seen {
+        meta.is_file().then(|| Seen {
             len: meta.len(),
             written: meta.modified().ok(),
-            header,
         })
+    }
+
+    /// Length and write time in 100 ns ticks since 1601 (0 when unknown).
+    fn line(&self) -> String {
+        let ticks = self.written.map_or(0, |written| {
+            written
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map_or(0, |since| since.as_nanos() / 100 + 116_444_736_000_000_000)
+        });
+        format!("{} {ticks}", self.len)
+    }
+
+    fn parse(mut parts: std::str::SplitWhitespace) -> Option<Seen> {
+        let len = parts.next()?.parse().ok()?;
+        let ticks: u128 = parts.next()?.parse().ok()?;
+        let written = ticks
+            .checked_sub(116_444_736_000_000_000)
+            .filter(|_| ticks != 0)
+            .map(|since| SystemTime::UNIX_EPOCH + Duration::from_nanos((since * 100) as u64));
+        Some(Seen { len, written })
     }
 }
 
-/// What a copy was made from: its database and its log, as they were then. Kept beside the
-/// copy as `<copy>.made`, a line for each: length, write time in 100 ns ticks since 1601 (0
-/// when unknown), and the header in hex; a `-` line for no log.
-#[derive(Clone, Debug)]
+/// What a copy was made from and how far it follows: kept beside the copy as `<copy>.made`.
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Made {
-    main: Seen,
-    wal: Option<Seen>,
+    /// The source's database when the copy's pages were last compared with it.
+    db: Seen,
+    /// How far the copy's log follows the source's; `None` when the source had no log.
+    log: Option<LogAt>,
+    /// The copy's database length then, which nothing but a making changes.
+    copy_len: u64,
+    /// The copy, made again whole, still could not be read: the source cannot be.
+    failed: bool,
 }
+
+/// The first line of a `.made` file of this layout; any other is not this layout's.
+const MADE_LAYOUT: &str = "flashrail-copy 2";
 
 impl Made {
     fn path(copy: &Path) -> PathBuf {
@@ -573,56 +921,84 @@ impl Made {
     fn read(copy: &Path) -> Option<Made> {
         let text = std::fs::read_to_string(Self::path(copy)).ok()?;
         let mut lines = text.lines();
-        let main = Seen::parse(lines.next()?)?;
-        let wal = match lines.next()? {
-            "-" => None,
-            line => Some(Seen::parse(line)?),
+        if lines.next()? != MADE_LAYOUT {
+            return None;
+        }
+        let mut field = |name: &str| {
+            let line = lines.next()?;
+            let mut parts = line.split_whitespace();
+            (parts.next()? == name).then_some(parts)
         };
-        Some(Made { main, wal })
+        let db = Seen::parse(field("db")?)?;
+        let mut log = field("log")?;
+        let log = match log.next()? {
+            "-" => None,
+            hex => {
+                let mut header = [0u8; 32];
+                if hex.len() != 64 {
+                    return None;
+                }
+                for (at, byte) in header.iter_mut().enumerate() {
+                    *byte = u8::from_str_radix(hex.get(at * 2..at * 2 + 2)?, 16).ok()?;
+                }
+                Some(LogAt {
+                    header,
+                    end: log.next()?.parse().ok()?,
+                    sums: (log.next()?.parse().ok()?, log.next()?.parse().ok()?),
+                })
+            }
+        };
+        let copy_len = field("copy")?.next()?.parse().ok()?;
+        let failed = field("failed")?.next()? == "1";
+        Some(Made {
+            db,
+            log,
+            copy_len,
+            failed,
+        })
     }
 
-    fn write(&self, copy: &Path) {
-        let wal = self.wal.as_ref().map_or_else(|| "-".to_string(), Seen::line);
-        let _ = std::fs::write(Self::path(copy), format!("{}\n{wal}\n", self.main.line()));
+    fn write(&self, copy: &Path) -> std::io::Result<()> {
+        let log = self.log.as_ref().map_or_else(
+            || "-".to_string(),
+            |at| {
+                let header: String = at.header.iter().map(|byte| format!("{byte:02x}")).collect();
+                format!("{header} {} {} {}", at.end, at.sums.0, at.sums.1)
+            },
+        );
+        std::fs::write(
+            Self::path(copy),
+            format!(
+                "{MADE_LAYOUT}\ndb {}\nlog {log}\ncopy {}\nfailed {}\n",
+                self.db.line(),
+                self.copy_len,
+                u8::from(self.failed)
+            ),
+        )
+    }
+
+    /// Whether the copy is still as this record left it: its database the length it was made
+    /// at, and its log exactly as long as what was copied (an empty log with no source log).
+    fn fits(&self, copy: &Path) -> bool {
+        let len = |path: &Path| std::fs::metadata(path).ok().filter(|meta| meta.is_file());
+        len(copy).is_some_and(|meta| meta.len() == self.copy_len)
+            && len(&with_suffix(copy, "-wal"))
+                .is_some_and(|meta| meta.len() == self.log.as_ref().map_or(0, |at| at.end))
     }
 
     fn forget(copy: &Path) {
         let _ = std::fs::remove_file(Self::path(copy));
     }
-}
 
-impl Seen {
-    fn line(&self) -> String {
-        let ticks = self.written.map_or(0, |written| {
-            written
-                .duration_since(SystemTime::UNIX_EPOCH)
-                .map_or(0, |since| since.as_nanos() / 100 + 116_444_736_000_000_000)
-        });
-        let header: String = self.header.iter().map(|byte| format!("{byte:02x}")).collect();
-        format!("{} {ticks} {header}", self.len)
-    }
-
-    fn parse(line: &str) -> Option<Seen> {
-        let mut parts = line.split(' ');
-        let len = parts.next()?.parse().ok()?;
-        let ticks: u128 = parts.next()?.parse().ok()?;
-        let hex = parts.next()?;
-        let mut header = [0u8; 32];
-        if hex.len() != 64 {
-            return None;
+    /// Notes that the copy, made again whole, still could not be read.
+    fn failed(copy: &Path) {
+        if let Some(made) = Made::read(copy) {
+            let _ = Made {
+                failed: true,
+                ..made
+            }
+            .write(copy);
         }
-        for (at, byte) in header.iter_mut().enumerate() {
-            *byte = u8::from_str_radix(hex.get(at * 2..at * 2 + 2)?, 16).ok()?;
-        }
-        let written = ticks
-            .checked_sub(116_444_736_000_000_000)
-            .filter(|_| ticks != 0)
-            .map(|since| SystemTime::UNIX_EPOCH + Duration::from_nanos((since * 100) as u64));
-        Some(Seen {
-            len,
-            written,
-            header,
-        })
     }
 }
 
@@ -632,19 +1008,6 @@ fn stamp(copy: &Path) {
         .write(true)
         .open(copy)
         .and_then(|file| file.set_modified(SystemTime::now()));
-}
-
-/// The source's sidecar (`-wal`) copied beside `copy`, or the copy's removed when the source
-/// has none; answers the bytes copied.
-fn copy_sidecar(source: &Path, copy: &Path, suffix: &str) -> u64 {
-    let from = with_suffix(source, suffix);
-    if !from.is_file() {
-        // No log is the ordinary case for a browser that is not running.
-        let _ = std::fs::remove_file(with_suffix(copy, suffix));
-        return 0;
-    }
-
-    std::fs::copy(from, with_suffix(copy, suffix)).unwrap_or(0)
 }
 
 /// `places.sqlite` becomes `places.sqlite-wal`, which is a suffix on the whole
@@ -709,17 +1072,30 @@ fn like(query: &str) -> String {
     out
 }
 
-/// Opens a copy for reading.
+/// Opens a copy for reading, in exclusive locking mode, so its write-ahead log is read into
+/// memory (every frame checked, as SQLite's recovery does) rather than through a `-shm` file
+/// that would keep an older view of it, and with no checkpoint when it closes, so a read never
+/// folds the copy's log into its database or deletes it: the log is what the next making of the
+/// copy appends to ([`Held`]). `query_only` refuses any statement that would write. Only one
+/// read of a copy runs at a time (its lock), which is what exclusive mode asks.
 ///
-/// The copy is Flashrail's own, so it is opened writable on purpose: a file left
-/// with a write-ahead log needs to replay it before the newest rows are
-/// visible, and SQLite cannot do that on a read-only connection. Nothing here
-/// writes; the permission is only what lets the log be read.
-fn open(path: &Path) -> Option<rusqlite::Connection> {
-    let db = rusqlite::Connection::open(path).ok()?;
+/// Not a read-only connection: SQLite answers a read-only one in exclusive mode on a database
+/// with a write-ahead log "disk I/O error" (measured 2026-11-24, SQLite 3.53.2 as bundled).
+fn open(path: &Path) -> rusqlite::Result<rusqlite::Connection> {
+    use rusqlite::OpenFlags;
+    let db = rusqlite::Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    db.set_db_config(
+        rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+        true,
+    )?;
     // A locked or half-copied file should give up rather than hold the query.
-    db.busy_timeout(Duration::from_millis(250)).ok()?;
-    Some(db)
+    db.busy_timeout(Duration::from_millis(250))?;
+    db.pragma_update(None, "locking_mode", "EXCLUSIVE")?;
+    db.pragma_update(None, "query_only", true)?;
+    Ok(db)
 }
 
 fn rows(
@@ -729,11 +1105,8 @@ fn rows(
     browser: &str,
     icon: Option<&str>,
     bookmark: bool,
-) -> Vec<Hit> {
-    let Ok(mut statement) = db.prepare(sql) else {
-        return Vec::new();
-    };
-
+) -> rusqlite::Result<Vec<Hit>> {
+    let mut statement = db.prepare(sql)?;
     let found = statement.query_map(rusqlite::params![pattern, CANDIDATES as i64], |row| {
         Ok(Hit {
             url: row.get::<_, String>(0)?,
@@ -748,12 +1121,9 @@ fn rows(
             bookmark,
             icon: icon.map(str::to_string),
         })
-    });
-
-    match found {
-        Ok(iter) => iter.flatten().collect(),
-        Err(_) => Vec::new(),
-    }
+    })?;
+    // An error on any row (a damaged page met half way) is the copy's, not an empty answer.
+    found.collect()
 }
 
 /// Chromium keeps its bookmarks as a JSON tree rather than in the database.
@@ -841,23 +1211,27 @@ fn from_profile(profile: &Profile, query: &str, want: Want, scratch: &Path) -> V
     match profile.family {
         Family::Chromium => {
             if want.history {
-                if let Some(copy) = profile
+                let held = profile
                     .history
                     .as_ref()
-                    .and_then(|p| readable_copy(p, scratch, STALE_AFTER))
-                {
-                    if let Some(db) = open(&copy) {
-                        out.extend(rows(
-                            &db,
-                            "SELECT url, title, visit_count FROM urls \
-                             WHERE (title LIKE ?1 ESCAPE '\\' OR url LIKE ?1 ESCAPE '\\') \
-                             ORDER BY visit_count DESC LIMIT ?2",
-                            &pattern,
-                            &profile.browser,
-                            icon,
-                            false,
-                        ));
-                    }
+                    .and_then(|p| Held::of(p, scratch))
+                    .filter(|held| held.fresh(STALE_AFTER).is_some());
+                if let Some(held) = held {
+                    out.extend(
+                        held.asked(|db| {
+                            rows(
+                                db,
+                                "SELECT url, title, visit_count FROM urls \
+                                 WHERE (title LIKE ?1 ESCAPE '\\' OR url LIKE ?1 ESCAPE '\\') \
+                                 ORDER BY visit_count DESC LIMIT ?2",
+                                &pattern,
+                                &profile.browser,
+                                icon,
+                                false,
+                            )
+                        })
+                        .unwrap_or_default(),
+                    );
                 }
             }
 
@@ -871,45 +1245,46 @@ fn from_profile(profile: &Profile, query: &str, want: Want, scratch: &Path) -> V
         }
 
         Family::Firefox => {
-            let Some(copy) = profile
+            let Some(held) = profile
                 .history
                 .as_ref()
-                .and_then(|p| readable_copy(p, scratch, STALE_AFTER))
+                .and_then(|p| Held::of(p, scratch))
+                .filter(|held| held.fresh(STALE_AFTER).is_some())
             else {
                 return out;
             };
-            let Some(db) = open(&copy) else {
-                return out;
-            };
-
-            if want.bookmarks {
-                out.extend(rows(
-                    &db,
-                    "SELECT p.url, COALESCE(b.title, p.title), p.visit_count \
-                     FROM moz_bookmarks b JOIN moz_places p ON b.fk = p.id \
-                     WHERE b.type = 1 AND (b.title LIKE ?1 ESCAPE '\\' OR p.url LIKE ?1 ESCAPE '\\') \
-                     ORDER BY p.visit_count DESC LIMIT ?2",
-                    &pattern,
-                    &profile.browser,
-                    icon,
-                    true,
-                ));
-            }
-
-            if want.history {
-                // `hidden` marks redirects and framed pages, which are visits
-                // nobody made on purpose and would not recognise in a list.
-                out.extend(rows(
-                    &db,
-                    "SELECT url, title, visit_count FROM moz_places \
-                     WHERE hidden = 0 AND (title LIKE ?1 ESCAPE '\\' OR url LIKE ?1 ESCAPE '\\') \
-                     ORDER BY visit_count DESC LIMIT ?2",
-                    &pattern,
-                    &profile.browser,
-                    icon,
-                    false,
-                ));
-            }
+            let found = held.asked(|db| {
+                let mut found = Vec::new();
+                if want.bookmarks {
+                    found.extend(rows(
+                        db,
+                        "SELECT p.url, COALESCE(b.title, p.title), p.visit_count \
+                         FROM moz_bookmarks b JOIN moz_places p ON b.fk = p.id \
+                         WHERE b.type = 1 AND (b.title LIKE ?1 ESCAPE '\\' OR p.url LIKE ?1 ESCAPE '\\') \
+                         ORDER BY p.visit_count DESC LIMIT ?2",
+                        &pattern,
+                        &profile.browser,
+                        icon,
+                        true,
+                    )?);
+                }
+                if want.history {
+                    // `hidden` marks redirects and framed pages, which are visits
+                    // nobody made on purpose and would not recognise in a list.
+                    found.extend(rows(
+                        db,
+                        "SELECT url, title, visit_count FROM moz_places \
+                         WHERE hidden = 0 AND (title LIKE ?1 ESCAPE '\\' OR url LIKE ?1 ESCAPE '\\') \
+                         ORDER BY visit_count DESC LIMIT ?2",
+                        &pattern,
+                        &profile.browser,
+                        icon,
+                        false,
+                    )?);
+                }
+                Ok(found)
+            });
+            out.extend(found.unwrap_or_default());
         }
     }
 
@@ -1048,19 +1423,22 @@ pub fn visited_in(
             let Some(source) = profile.history.as_ref() else {
                 return false;
             };
-            let Some(copy) = readable_copy(source, scratch, STALE_AFTER) else {
+            let Some(held) = Held::of(source, scratch) else {
                 return false;
             };
-            if holds(&copy, profile.family, forms) {
+            if held.fresh(STALE_AFTER).is_none() {
+                return false;
+            }
+            if held.holds(profile.family, forms) {
                 return true;
             }
-            let older = std::fs::metadata(&copy)
+            let older = std::fs::metadata(&held.copy)
                 .and_then(|meta| meta.modified())
                 .is_ok_and(|made| made < since);
             older
                 && renewals.may_renew(source)
-                && readable_copy(source, scratch, Duration::ZERO)
-                    .is_some_and(|copy| holds(&copy, profile.family, forms))
+                && held.fresh(Duration::ZERO).is_some()
+                && held.holds(profile.family, forms)
         })
 }
 
@@ -1103,16 +1481,21 @@ fn rev_host(address: &str) -> Option<String> {
 /// statement. Chromium's `urls` is indexed by `url`; Firefox's `moz_places` is not (only by
 /// `url_hash` and `rev_host`, among others), so its lookup narrows by `rev_host` first, through
 /// its index, rather than scanning the table once per form.
-fn holds(copy: &Path, family: Family, forms: &[String]) -> bool {
+fn holds(db: &rusqlite::Connection, family: Family, forms: &[String]) -> rusqlite::Result<bool> {
     let Some((sql, values)) = lookup(family, forms) else {
-        return false;
+        return Ok(false);
     };
-    let Some(db) = open(copy) else {
-        return false;
-    };
-    db.prepare(&sql)
-        .and_then(|mut statement| statement.exists(rusqlite::params_from_iter(values)))
-        .unwrap_or(false)
+    db.prepare(&sql)?.exists(rusqlite::params_from_iter(values))
+}
+
+impl Held {
+    /// [`holds`], asked of this copy ([`Held::asked`]); no when it cannot be read.
+    fn holds(&self, family: Family, forms: &[String]) -> bool {
+        if lookup(family, forms).is_none() {
+            return false;
+        }
+        self.asked(|db| holds(db, family, forms)).unwrap_or(false)
+    }
 }
 
 /// The one statement [`holds`] asks, and its values; `None` when no form can be stored.
@@ -1489,6 +1872,13 @@ fn read_string(
 mod tests {
     use super::*;
 
+    /// [`holds`] of the database at `path`, read as a copy is; no when it cannot be read.
+    fn holds_at(path: &Path, family: Family, forms: &[String]) -> bool {
+        open(path)
+            .and_then(|db| holds(&db, family, forms))
+            .unwrap_or(false)
+    }
+
     /// A history holds an address in any of the forms asked for: Chromium's `urls`, Firefox's
     /// `moz_places` but for what it hides; an address in neither is not visited.
     #[test]
@@ -1513,18 +1903,18 @@ mod tests {
             .expect("its table");
         }
         let forms = |text: &str| crate::uia::history_forms(text);
-        assert!(holds(&chromium, Family::Chromium, &forms("a.example")));
-        assert!(!holds(&chromium, Family::Chromium, &forms("b.example")));
-        assert!(holds(
+        assert!(holds_at(&chromium, Family::Chromium, &forms("a.example")));
+        assert!(!holds_at(&chromium, Family::Chromium, &forms("b.example")));
+        assert!(holds_at(
             &firefox,
             Family::Firefox,
             &forms("https://b.example")
         ));
         assert!(
-            !holds(&firefox, Family::Firefox, &forms("framed.example")),
+            !holds_at(&firefox, Family::Firefox, &forms("framed.example")),
             "a hidden visit counted"
         );
-        assert!(!holds(
+        assert!(!holds_at(
             &dir.path().join("none"),
             Family::Chromium,
             &forms("a.example")
@@ -1579,8 +1969,8 @@ mod tests {
             "the lookup scans moz_places: {plan:?}"
         );
         drop(db);
-        assert!(holds(&places, Family::Firefox, &forms));
-        assert!(!holds(
+        assert!(holds_at(&places, Family::Firefox, &forms));
+        assert!(!holds_at(
             &places,
             Family::Firefox,
             &crate::uia::history_forms("site42.example/page/43")
@@ -1668,17 +2058,17 @@ mod tests {
         );
     }
 
-    /// A stale copy whose source and log are as they were when it was made is not copied again:
-    /// what the copy holds stays (a mark written into it here survives), and it is fresh again.
+    /// A stale copy whose source has no log and is as it was when the copy was made is not
+    /// copied again: what the copy holds stays (a mark of the same length written into it here
+    /// survives), and it is fresh again.
     #[test]
     fn an_unchanged_source_is_not_copied_again() {
         let dir = tempfile::tempdir().expect("a folder");
         let source = dir.path().join("places.sqlite");
         std::fs::write(&source, b"the database").expect("a source");
-        std::fs::write(with_suffix(&source, "-wal"), b"the log").expect("its log");
         let into = dir.path().join("copies");
         let copy = readable_copy(&source, &into, STALE_AFTER).expect("a copy");
-        std::fs::write(&copy, b"marked").expect("the copy marked");
+        std::fs::write(&copy, b"marked, same").expect("the copy marked");
         std::fs::File::options()
             .write(true)
             .open(&copy)
@@ -1688,43 +2078,438 @@ mod tests {
         assert_eq!(bytes, 0, "an unchanged source copied bytes");
         assert_eq!(
             std::fs::read(&again).expect("the copy"),
-            b"marked",
+            b"marked, same",
             "an unchanged source was copied again"
         );
         assert!(fresh_enough(&again, STALE_AFTER), "the copy was not stamped fresh");
     }
 
-    /// When only the log changed, only the log is copied: the copy's database keeps what it
-    /// holds and the copy's log is the source's new one. When the database changed, both are.
+    /// A stand-in browser: a history database in write-ahead mode held open, as a running
+    /// browser holds it, with automatic checkpoints off so its log changes only when it says.
+    struct Browser {
+        db: rusqlite::Connection,
+        path: PathBuf,
+    }
+
+    impl Browser {
+        fn new(path: &Path, page_size: u32) -> Self {
+            let db = rusqlite::Connection::open(path).expect("a database");
+            db.execute_batch(&format!(
+                "PRAGMA page_size = {page_size}; PRAGMA journal_mode = WAL;
+                 PRAGMA wal_autocheckpoint = 0; {PLACES}"
+            ))
+            .expect("its tables");
+            Browser {
+                db,
+                path: path.to_path_buf(),
+            }
+        }
+
+        fn visit(&self, url: &str) {
+            self.db
+                .execute(
+                    "INSERT INTO moz_places (url, title, rev_host) VALUES (?1, ?1, ?2)",
+                    [url.to_string(), rev_host(url).unwrap_or_default()],
+                )
+                .expect("a visit");
+        }
+
+        fn visit_many(&self, count: usize, prefix: &str) {
+            self.db.execute_batch("BEGIN").expect("one transaction");
+            for n in 0..count {
+                self.visit(&format!("https://{prefix}.example/page/{n}"));
+            }
+            self.db.execute_batch("COMMIT").expect("the visits");
+        }
+
+        fn checkpoint(&self, mode: &str) {
+            self.db
+                .execute_batch(&format!("PRAGMA wal_checkpoint({mode})"))
+                .expect("a checkpoint");
+        }
+
+        fn log(&self) -> PathBuf {
+            with_suffix(&self.path, "-wal")
+        }
+    }
+
+    /// The titles the copy at `copy` holds for `urls`, read as a search reads it.
+    fn titles_in(copy: &Path, urls: &[&str]) -> Vec<Option<String>> {
+        let db = open(copy).expect("the copy opens");
+        urls.iter()
+            .map(|url| {
+                db.query_row(
+                    "SELECT title FROM moz_places WHERE url = ?1",
+                    [url],
+                    |row| row.get(0),
+                )
+                .map_err(|err| eprintln!("{url}: {err}"))
+                .ok()
+            })
+            .collect()
+    }
+
+    /// **A copy follows its source by the frames the browser appended** (D220 a): a visit made
+    /// after the copy is copied as its log frames and nothing else, the copy's database not
+    /// written at all, and the visit is read through the copy. A read of the copy writes
+    /// nothing to it: its database and its log are as they were, and no `-shm` file is made.
     #[test]
-    fn only_the_log_is_copied_when_the_database_is_unchanged() {
+    fn a_copy_appends_only_the_frames_the_browser_added() {
         let dir = tempfile::tempdir().expect("a folder");
-        let source = dir.path().join("places.sqlite");
-        let log = with_suffix(&source, "-wal");
-        std::fs::write(&source, b"the database").expect("a source");
-        std::fs::write(&log, b"the log").expect("its log");
+        let browser = Browser::new(&dir.path().join("places.sqlite"), 32_768);
+        browser.visit_many(400, "old");
+        browser.checkpoint("TRUNCATE");
+        browser.visit("https://early.example/");
         let into = dir.path().join("copies");
+        let (copy, first) =
+            readable_copy_counted(&browser.path, &into, STALE_AFTER).expect("a copy");
+        assert!(first > 32_768, "the first copy wrote only {first} bytes");
+        let database = std::fs::read(&copy).expect("the copy");
+
+        browser.visit("https://new.example/");
+        let frame = 24 + 32_768;
+        let (_, bytes) =
+            readable_copy_counted(&browser.path, &into, Duration::ZERO).expect("again");
+        assert!(
+            bytes > 0 && bytes % frame == 0 && bytes <= 4 * frame,
+            "a visit's frames are a frame or a few, not {bytes} bytes"
+        );
+        assert_eq!(
+            std::fs::read(&copy).expect("the copy"),
+            database,
+            "the copy's database was written for a visit in the log"
+        );
+        assert_eq!(
+            std::fs::read(with_suffix(&copy, "-wal")).expect("the copy's log"),
+            std::fs::read(browser.log()).expect("the browser's log"),
+            "the copy's log is not the browser's"
+        );
+        let log = std::fs::read(with_suffix(&copy, "-wal")).expect("the copy's log");
+        assert_eq!(
+            titles_in(&copy, &["https://early.example/", "https://new.example/"]),
+            [
+                Some("https://early.example/".into()),
+                Some("https://new.example/".into())
+            ]
+        );
+        assert_eq!(
+            std::fs::read(&copy).expect("the copy"),
+            database,
+            "a read wrote the copy"
+        );
+        assert_eq!(
+            std::fs::read(with_suffix(&copy, "-wal")).expect("the copy's log"),
+            log,
+            "a read wrote or folded the copy's log"
+        );
+        assert!(
+            !with_suffix(&copy, "-shm").exists(),
+            "a read made a -shm file"
+        );
+
+        // Nothing written since: nothing copied.
+        let (_, idle) = readable_copy_counted(&browser.path, &into, Duration::ZERO).expect("again");
+        assert_eq!(idle, 0, "an idle browser's copy wrote {idle} bytes");
+    }
+
+    /// A log the browser started over (a checkpoint folded the old one into its database, then
+    /// a visit began a new one) rewrites only the database's pages that differ, then copies the
+    /// new log: a small part of the database, and every visit is read through the copy, the
+    /// copy's database then byte for byte the browser's.
+    #[test]
+    fn a_log_started_over_rewrites_only_the_pages_that_changed() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let browser = Browser::new(&dir.path().join("places.sqlite"), 4096);
+        browser.visit_many(20_000, "old");
+        browser.checkpoint("TRUNCATE");
+        let into = dir.path().join("copies");
+        let copy = readable_copy(&browser.path, &into, STALE_AFTER).expect("a copy");
+        browser.visit("https://first.example/");
+        readable_copy(&browser.path, &into, Duration::ZERO).expect("the log appended");
+        browser.checkpoint("RESTART");
+        browser.visit("https://second.example/");
+        let size = std::fs::metadata(&browser.path)
+            .expect("the database")
+            .len();
+        let (_, bytes) =
+            readable_copy_counted(&browser.path, &into, Duration::ZERO).expect("again");
+        assert!(
+            bytes * 20 < size,
+            "a log started over wrote {bytes} bytes of a {size}-byte database"
+        );
+        assert_eq!(
+            titles_in(
+                &copy,
+                &[
+                    "https://old.example/page/19999",
+                    "https://first.example/",
+                    "https://second.example/"
+                ]
+            ),
+            [
+                Some("https://old.example/page/19999".into()),
+                Some("https://first.example/".into()),
+                Some("https://second.example/".into())
+            ]
+        );
+        assert!(
+            std::fs::read(&copy).expect("the copy")
+                == std::fs::read(&browser.path).expect("the database"),
+            "the copy's database is not the browser's"
+        );
+    }
+
+    /// **A new log is told by its header, never by the database's clock** (L1PASSB M6): a
+    /// checkpoint that rewrote the database's pages in place, its length and write time left as
+    /// they were (as on a volume whose times are coarse), followed by a log started over, makes
+    /// the database's pages be compared again: an update the old log held, now only in the
+    /// database, is read through the copy.
+    #[test]
+    fn a_new_log_is_told_by_its_header_not_the_databases_clock() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let browser = Browser::new(&dir.path().join("places.sqlite"), 4096);
+        browser.visit_many(200, "site");
+        browser.checkpoint("TRUNCATE");
+        let into = dir.path().join("copies");
+        let copy = readable_copy(&browser.path, &into, STALE_AFTER).expect("a copy");
+        let retitle = |url: &str, title: &str| {
+            browser
+                .db
+                .execute(
+                    "UPDATE moz_places SET title = ?2 WHERE url = ?1",
+                    [url, title],
+                )
+                .expect("an update");
+        };
+        let (one, two) = (
+            "https://site.example/page/10",
+            "https://site.example/page/150",
+        );
+        retitle(one, "First, in the old log");
+        readable_copy(&browser.path, &into, Duration::ZERO).expect("the log appended");
+        let before = Seen::of(&browser.path).expect("the database");
+        browser.checkpoint("RESTART");
+        retitle(two, "Second, in the new log");
+        std::fs::File::options()
+            .write(true)
+            .open(&browser.path)
+            .and_then(|file| file.set_modified(before.written.expect("a write time")))
+            .expect("the write time put back");
+        assert_eq!(
+            Seen::of(&browser.path).as_ref(),
+            Some(&before),
+            "the database's length or time moved"
+        );
+        readable_copy(&browser.path, &into, Duration::ZERO).expect("again");
+        assert_eq!(
+            titles_in(&copy, &[one, two]),
+            [
+                Some("First, in the old log".into()),
+                Some("Second, in the new log".into())
+            ]
+        );
+    }
+
+    /// **A failed log copy is never recorded as made** (L1PASSB M4): with the copy's log held
+    /// by another program with no sharing (a scanner), the frames cannot be appended, so the
+    /// copy stays as it was and readable, and once the log is let go the next making copies
+    /// the visit.
+    #[test]
+    #[cfg(windows)]
+    fn a_log_that_could_not_be_appended_is_copied_next_time() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().expect("a folder");
+        let browser = Browser::new(&dir.path().join("places.sqlite"), 4096);
+        browser.visit("https://before.example/");
+        let into = dir.path().join("copies");
+        let copy = readable_copy(&browser.path, &into, STALE_AFTER).expect("a copy");
+        browser.visit("https://after.example/");
+        let scanner = std::fs::File::options()
+            .read(true)
+            .share_mode(0)
+            .open(with_suffix(&copy, "-wal"))
+            .expect("the copy's log held");
+        let (_, bytes) = readable_copy_counted(&browser.path, &into, Duration::ZERO)
+            .expect("the copy as it was");
+        assert_eq!(bytes, 0, "frames were written through a held log");
+        drop(scanner);
+        assert_eq!(
+            titles_in(&copy, &["https://before.example/"]),
+            [Some("https://before.example/".into())],
+            "the copy left as it was cannot be read"
+        );
+        readable_copy(&browser.path, &into, Duration::ZERO).expect("made again");
+        assert_eq!(
+            titles_in(&copy, &["https://after.example/"]),
+            [Some("https://after.example/".into())],
+            "the visit the failed copy missed was never copied"
+        );
+    }
+
+    /// **A damaged copy is made again from its source** (L1PASSB M5): garbage written over a
+    /// copy's database (its length kept, so nothing but reading it can tell), and both the
+    /// address lookup and the page search still find the page the browser holds. A source
+    /// that cannot be read itself is made again once, noted, and not made again while it stays
+    /// as it is.
+    #[test]
+    fn a_damaged_copy_is_made_again_from_its_source() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let profile_dir = dir.path().join("profile");
+        std::fs::create_dir_all(&profile_dir).expect("a profile");
+        let browser = Browser::new(&profile_dir.join("places.sqlite"), 4096);
+        browser.visit_many(50, "filler");
+        browser.visit("https://kept.example/");
+        // Every page in the database itself, so damage to the copy's database is not hidden
+        // behind newer copies of its pages in the log.
+        browser.checkpoint("TRUNCATE");
+        let scratch = dir.path().join("copies");
+        let profiles = [Profile {
+            browser: "Zen".to_string(),
+            family: Family::Firefox,
+            name: "scratch".to_string(),
+            program: None,
+            history: Some(browser.path.clone()),
+            bookmarks: None,
+        }];
+        let renewals = Renewals::default();
+        let ask = |address: &str| {
+            visited_in(
+                &profiles,
+                "Zen",
+                &crate::uia::history_forms(address),
+                &scratch,
+                SystemTime::UNIX_EPOCH,
+                &renewals,
+            )
+        };
+        assert!(ask("kept.example"));
+        let copy = copy_path(&browser.path, &scratch);
+        let damage = |copy: &Path| {
+            let len = std::fs::metadata(copy).expect("the copy").len() as usize;
+            std::fs::write(copy, vec![0x5a; len]).expect("the copy damaged");
+        };
+        damage(&copy);
+        assert!(
+            ask("kept.example"),
+            "the address lookup read nothing from a damaged copy"
+        );
+        damage(&copy);
+        let history = Want {
+            history: true,
+            bookmarks: false,
+        };
+        let found = from_profile(&profiles[0], "kept", history, &scratch);
+        assert!(
+            found.iter().any(|hit| hit.url == "https://kept.example/"),
+            "the page search read nothing from a damaged copy: {found:?}"
+        );
+
+        let broken = dir.path().join("broken");
+        std::fs::create_dir_all(&broken).expect("a folder");
+        let source = broken.join("places.sqlite");
+        std::fs::write(&source, vec![0x33; 8192]).expect("a source no database reads");
+        let held = Held::of(&source, &scratch).expect("held");
+        assert_eq!(held.fresh(STALE_AFTER), Some(8192));
+        assert_eq!(
+            held.asked(|db| holds(db, Family::Firefox, &crate::uia::history_forms("a.example"))),
+            None
+        );
+        assert!(
+            Made::read(&held.copy).expect("a record").failed,
+            "the failure was not noted"
+        );
+        let made = std::fs::metadata(&held.copy)
+            .and_then(|meta| meta.modified())
+            .expect("made");
+        std::thread::sleep(Duration::from_millis(30));
+        assert_eq!(
+            held.asked(|db| holds(db, Family::Firefox, &crate::uia::history_forms("a.example"))),
+            None
+        );
+        assert_eq!(
+            std::fs::metadata(&held.copy)
+                .and_then(|meta| meta.modified())
+                .expect("made"),
+            made,
+            "a source that cannot be read was made again at every question"
+        );
+    }
+
+    /// **One read or making of a copy at a time** (D220 a): a second hold of the same copy waits
+    /// for the first to be let go, and gives up past [`LOCK_WAIT`] rather than waiting on a
+    /// hold that does not end.
+    #[test]
+    fn a_copy_is_held_by_one_reader_at_a_time() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let source = dir.path().join("History");
+        std::fs::write(&source, b"a history").expect("a source");
+        let into = dir.path().join("copies");
+        let first = Held::of(&source, &into).expect("the first hold");
+        let (source_two, into_two) = (source.clone(), into.clone());
+        let began = std::time::Instant::now();
+        let second = std::thread::spawn(move || {
+            let held = Held::of(&source_two, &into_two).map(|_| ());
+            (held, began.elapsed())
+        });
+        std::thread::sleep(Duration::from_millis(300));
+        drop(first);
+        let (held, waited) = second.join().expect("the second hold");
+        assert!(
+            held.is_some(),
+            "the second hold was not had once the first let go"
+        );
+        assert!(
+            waited >= Duration::from_millis(250),
+            "the second hold was had while the first held the copy ({waited:?})"
+        );
+
+        let kept = Held::of(&source, &into).expect("a hold");
+        let began = std::time::Instant::now();
+        assert!(
+            Held::of(&source, &into).is_none(),
+            "a hold that never ends was waited out"
+        );
+        assert!(began.elapsed() >= LOCK_WAIT);
+        drop(kept);
+    }
+
+    /// A source whose rollback journal holds a transaction in flight is not copied: its
+    /// database may hold pages of a transaction that is not committed. Once it is, it is.
+    #[test]
+    fn a_transaction_in_flight_is_not_copied() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let source = dir.path().join("History");
+        std::fs::write(&source, b"a history").expect("a source");
+        let journal = with_suffix(&source, "-journal");
+        let mut hot = vec![0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7];
+        hot.extend_from_slice(&[0; 20]);
+        std::fs::write(&journal, &hot).expect("a journal in flight");
+        let into = dir.path().join("copies");
+        assert!(
+            readable_copy(&source, &into, STALE_AFTER).is_none(),
+            "a source mid-transaction was copied"
+        );
+        std::fs::write(&journal, b"").expect("the transaction committed");
         let copy = readable_copy(&source, &into, STALE_AFTER).expect("a copy");
-        std::fs::write(&copy, b"marked").expect("the copy marked");
-        std::fs::write(&log, b"the log, grown").expect("the log written");
-        let (again, bytes) = readable_copy_counted(&source, &into, Duration::ZERO).expect("the copy");
-        assert_eq!(bytes, 14, "more than the log was copied");
-        assert_eq!(
-            std::fs::read(&again).expect("the copy"),
-            b"marked",
-            "the database was copied though only its log changed"
+        assert_eq!(std::fs::read(copy).expect("the copy"), b"a history");
+    }
+
+    /// The log checksum is SQLite's: a header SQLite wrote checks, and one with a byte changed
+    /// does not.
+    #[test]
+    fn a_log_header_is_checked_as_sqlite_checks_it() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let browser = Browser::new(&dir.path().join("places.sqlite"), 4096);
+        browser.visit("https://a.example/");
+        assert!(
+            log_header(&browser.log()).is_some(),
+            "SQLite's own header did not check"
         );
-        assert_eq!(
-            std::fs::read(with_suffix(&again, "-wal")).expect("the copy's log"),
-            b"the log, grown"
-        );
-        std::fs::write(&source, b"the database, checkpointed").expect("the database written");
-        let third = readable_copy(&source, &into, Duration::ZERO).expect("the copy");
-        assert_eq!(
-            std::fs::read(&third).expect("the copy"),
-            b"the database, checkpointed",
-            "a changed database was not copied"
-        );
+        let mut bytes = std::fs::read(browser.log()).expect("the log");
+        bytes[17] ^= 1;
+        let changed = dir.path().join("changed-wal");
+        std::fs::write(&changed, &bytes).expect("a changed log");
+        assert!(log_header(&changed).is_none(), "a changed header checked");
     }
 
     /// What the copies write while a browser browses: `FLASHRAIL_PLACES` (a scratch profile's
@@ -2220,16 +3005,22 @@ mod tests {
         #[test]
         fn the_write_ahead_log_is_copied_too() {
             let dir = scratch("copy-wal");
-            let source = dir.join("places.sqlite");
-            std::fs::write(&source, b"database").expect("source written");
-            std::fs::write(dir.join("places.sqlite-wal"), b"log").expect("log written");
+            let browser = Browser::new(&dir.join("places.sqlite"), 4096);
+            browser.visit("https://in-the-log.example/");
 
             let into = dir.join("copies");
-            let copy = readable_copy(&source, &into, STALE_AFTER).expect("a copy");
+            let copy = readable_copy(&browser.path, &into, STALE_AFTER).expect("a copy");
 
             let log = with_suffix(&copy, "-wal");
             assert!(log.is_file(), "the log was left behind");
-            assert_eq!(std::fs::read(&log).expect("read back"), b"log");
+            assert_eq!(
+                std::fs::read(&log).expect("read back"),
+                std::fs::read(browser.log()).expect("the browser's log")
+            );
+            assert_eq!(
+                titles_in(&copy, &["https://in-the-log.example/"]),
+                [Some("https://in-the-log.example/".into())]
+            );
         }
 
         /// A log left over from a previous copy would be replayed against a
@@ -2237,21 +3028,37 @@ mod tests {
         #[test]
         fn a_log_that_is_no_longer_there_is_cleared_from_the_copy() {
             let dir = scratch("copy-wal-gone");
-            let source = dir.join("places.sqlite");
-            std::fs::write(&source, b"database").expect("source written");
-            std::fs::write(dir.join("places.sqlite-wal"), b"log").expect("log written");
+            let browser = Browser::new(&dir.join("places.sqlite"), 4096);
+            browser.visit("https://a.example/");
 
             let into = dir.join("copies");
-            let copy = readable_copy(&source, &into, STALE_AFTER).expect("a copy");
-            assert!(with_suffix(&copy, "-wal").is_file());
+            let copy = readable_copy(&browser.path, &into, STALE_AFTER).expect("a copy");
+            assert!(
+                std::fs::metadata(with_suffix(&copy, "-wal"))
+                    .expect("a log")
+                    .len()
+                    > 0
+            );
 
-            // The browser checkpointed and removed its log.
-            std::fs::remove_file(dir.join("places.sqlite-wal")).expect("log removed");
+            // The browser closed: its log folded into its database and removed.
+            let source = browser.path.clone();
+            drop(browser);
+            assert!(
+                !with_suffix(&source, "-wal").exists(),
+                "the browser kept its log"
+            );
             readable_copy(&source, &into, Duration::ZERO).expect("a copy");
 
-            assert!(
-                !with_suffix(&copy, "-wal").is_file(),
+            assert_eq!(
+                std::fs::metadata(with_suffix(&copy, "-wal"))
+                    .expect("the copy's log")
+                    .len(),
+                0,
                 "a log from an earlier copy was left in place",
+            );
+            assert_eq!(
+                titles_in(&copy, &["https://a.example/"]),
+                [Some("https://a.example/".into())]
             );
         }
 
