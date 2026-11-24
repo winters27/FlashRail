@@ -517,6 +517,13 @@ pub struct Object {
     /// has to tell them apart. An extension command is loaded as a view or run
     /// without one, and only the mode says which.
     pub mode: String,
+    /// A web address it has besides its target: an open tab's page, when it is known.
+    #[serde(default)]
+    pub address: Option<String>,
+    /// The program it came from: for a remembered page or an open tab, its browser's, which a
+    /// page opens in (D217 h).
+    #[serde(default)]
+    pub program: Option<String>,
 }
 
 impl Object {
@@ -539,6 +546,8 @@ impl Object {
                 window.title.clone()
             },
             mode: "window".to_string(),
+            address: None,
+            program: None,
         }
     }
 
@@ -550,6 +559,8 @@ impl Object {
             target: record.entrypoint.clone(),
             title: record.title.clone(),
             mode: record.mode.clone(),
+            address: None,
+            program: None,
         })
     }
 }

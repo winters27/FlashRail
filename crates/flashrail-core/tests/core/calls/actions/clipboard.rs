@@ -16,6 +16,8 @@ fn object(kind: ObjectKind, id: &str, target: &str, title: &str) -> Object {
         target: target.into(),
         title: title.into(),
         mode: "test".into(),
+        address: None,
+        program: None,
     }
 }
 

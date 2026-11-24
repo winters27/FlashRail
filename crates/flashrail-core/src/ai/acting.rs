@@ -263,6 +263,8 @@ pub fn object_for(target: &str, named: Option<&str>) -> Result<Object, String> {
         target: target.to_string(),
         title: title_for(target, kind),
         mode: String::new(),
+        address: None,
+        program: None,
     })
 }
 

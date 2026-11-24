@@ -73,6 +73,8 @@ fn a_history_row(core: &'static flashrail_core::core::Core, text: &str, html: Op
         target: text.into(),
         title: text.into(),
         mode: String::new(),
+        address: None,
+        program: None,
     }
 }
 
@@ -151,6 +153,8 @@ fn nudge() {
         target: "player".into(),
         title: "Player".into(),
         mode: String::new(),
+        address: None,
+        program: None,
     };
 
     let said = built
@@ -339,6 +343,8 @@ fn run() {
         target: flashrail_core::registry::PRIVATE_MODE.into(),
         title: "Private Mode".into(),
         mode: "builtin".into(),
+        address: None,
+        program: None,
     };
     let said = runtime
         .block_on(registry.perform(&ActionCtx::new(core), action.as_ref(), &row))

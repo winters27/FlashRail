@@ -45,11 +45,24 @@ fn typing_searches_the_arrows_move_and_enter_opens_with_what_was_typed(cx: &mut 
     );
     assert_eq!(launcher.query(), "fi", "Enter leaves the field as it was");
     let _ = launcher.commands();
+    // Escape with text typed empties the field and keeps the launcher up (D217 a); a second
+    // Escape, on the empty field, puts it away.
     launcher.pressed("escape");
-    let asked = launcher.commands();
     assert!(
-        asked.iter().any(|command| matches!(command, Command::Hide)),
-        "Escape did not put the launcher away"
+        !launcher
+            .commands()
+            .iter()
+            .any(|command| matches!(command, Command::Hide)),
+        "Escape with text typed put the launcher away"
     );
-    assert_eq!(launcher.query(), "fi", "Escape never clears the field");
+    assert_eq!(launcher.query(), "", "Escape with text typed left the field as it was");
+    assert_eq!(launcher.selected(), 0, "the emptied field's list did not start at the top");
+    launcher.pressed("escape");
+    assert!(
+        launcher
+            .commands()
+            .iter()
+            .any(|command| matches!(command, Command::Hide)),
+        "Escape on an empty field did not put the launcher away"
+    );
 }

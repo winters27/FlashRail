@@ -423,6 +423,8 @@ pub async fn store_uninstall(core: &'static Core, extension: String) -> Result<S
         target: extension.clone(),
         title: extension,
         mode: "store-listing".to_string(),
+        address: None,
+        program: None,
     };
 
     let registry = &core.actions;

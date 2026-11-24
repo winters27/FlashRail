@@ -297,6 +297,7 @@ fn a_move_over_an_open_panel_counts_as_a_move(cx: &mut TestAppContext) {
             icon: "Gear",
             primary: true,
             shortcut: None,
+            destructive: false,
         }],
         (String::new(), None),
     );

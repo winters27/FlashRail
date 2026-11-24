@@ -174,15 +174,36 @@ pub fn gap_row(why: Missing) -> Row {
 }
 
 /// `rows` with each title's letters that `query` matches marked, as the index marks its own
-/// rows' with the same matcher; a title the query does not match keeps none.
+/// rows' with the same matcher; a title the query does not match keeps none. A remembered page
+/// and an open tab are marked as they were matched ([`crate::browsers::answers`]), in the title
+/// and in the address their subtitle shows (D217 d).
 pub fn matched(mut rows: Vec<Row>, query: &str) -> Vec<Row> {
     let needle: Vec<char> = query.trim().to_lowercase().chars().collect();
     if needle.is_empty() {
         return rows;
     }
     for row in &mut rows {
-        if let Some((_, matched)) = crate::registry::match_name(&needle, &row.title) {
-            row.matched = matched;
+        let address = match row.mode.as_str() {
+            "url" if row.id.starts_with("browser:") => Some(row.target.clone()),
+            "browser-tab" => Some(row.address.clone().unwrap_or_default()),
+            _ => None,
+        };
+        let Some(address) = address else {
+            if let Some((_, matched)) = crate::registry::match_name(&needle, &row.title) {
+                row.matched = matched;
+            }
+            continue;
+        };
+        let Some(answer) = crate::browsers::answers(query, &row.title, &address) else {
+            continue;
+        };
+        row.matched = answer.title;
+        // The address is the end of the subtitle, after the browser's name.
+        let drawn = row.source.chars().count();
+        let length = address.chars().count();
+        if !address.is_empty() && row.source.ends_with(&address) && drawn >= length {
+            let at = drawn - length;
+            row.source_matched = answer.address.iter().map(|one| at + one).collect();
         }
     }
     rows
@@ -203,9 +224,10 @@ pub fn file_row(hit: &FileHit) -> Row {
     )
 }
 
-/// A page a browser remembers, from its bookmarks or its history.
+/// A page a browser remembers, from its bookmarks or its history: Enter opens it in that
+/// browser (D217 h), which the footer names (D217 e).
 pub fn page_row(hit: &Hit) -> Row {
-    built(
+    let mut row = built(
         format!("browser:{}", hit.url),
         "browser",
         if hit.bookmark { "Bookmarks" } else { "History" },
@@ -215,8 +237,17 @@ pub fn page_row(hit: &Hit) -> Row {
         hit.url.clone(),
         hit.icon.clone(),
         None,
-    )
+    );
+    row.verb = Some(OPEN_IN_BROWSER);
+    row.program = hit.icon.clone();
+    row
 }
+
+/// What Enter does on a remembered page or a typed address, as the footer says it (D217 e).
+pub const OPEN_IN_BROWSER: &str = "Open in Browser";
+
+/// What Enter does on an open tab, as the footer says it (D217 e).
+pub const SWITCH_TO_TAB: &str = "Switch to Tab";
 
 /// A tab a browser has open: `id`, `title`, the browser's name and program, its address when
 /// it is known, and where it is. Its subtitle is the browser's name, then the address when it
@@ -229,7 +260,7 @@ pub fn tab_row(
     address: Option<&str>,
     entrypoint: &str,
 ) -> Row {
-    built(
+    let mut row = built(
         id.to_string(),
         "browser-tab",
         browser,
@@ -239,17 +270,21 @@ pub fn tab_row(
         entrypoint.to_string(),
         program.map(str::to_string),
         None,
-    )
+    );
+    row.verb = Some(SWITCH_TO_TAB);
+    row.address = address.map(str::to_string);
+    row.program = program.map(str::to_string);
+    row
 }
 
 /// `rows` with the tabs a late read gave (`late`, every tab the summon now holds) in place of
 /// the tab rows they hold, where tabs go: after the files, before the remembered pages and the
 /// offers.
 pub fn with_late_tabs(rows: Vec<Row>, late: Vec<Row>) -> Vec<Row> {
+    // A typed address is at the top (D217 f), never after the tabs.
     let after_the_tabs = |row: &Row| {
         row.id.starts_with("browser:")
             || row.id.starts_with("websearch:")
-            || row.id == "url:typed"
             || row.id == "file:typed"
     };
     let mut rows: Vec<Row> = rows
@@ -331,20 +366,7 @@ pub fn offers(typed: &str, engine: Option<&str>, browser: Option<&str>) -> Vec<R
     let typed = typed.trim();
     let mark = |fallback: &str| Some(browser.unwrap_or(fallback).to_string());
     let mut offers = Vec::new();
-    if is_url(typed) {
-        let address = as_url(typed);
-        offers.push(built(
-            "url:typed".into(),
-            "websearch",
-            "Browser",
-            format!("Open {address}"),
-            String::new(),
-            "url",
-            address,
-            mark("mark:browsers"),
-            None,
-        ));
-    }
+    offers.extend(typed_address(typed, browser));
     if is_path(typed) {
         offers.push(built(
             "file:typed".into(),
@@ -361,7 +383,7 @@ pub fn offers(typed: &str, engine: Option<&str>, browser: Option<&str>) -> Vec<R
         ));
     }
     if let Some(engine) = engine {
-        offers.push(built(
+        let mut search = built(
             "websearch:query".into(),
             "websearch",
             "Web Search",
@@ -371,9 +393,48 @@ pub fn offers(typed: &str, engine: Option<&str>, browser: Option<&str>) -> Vec<R
             typed.to_string(),
             mark("mark:websearch"),
             None,
-        ));
+        );
+        search.verb = Some("Search");
+        offers.push(search);
     }
     offers
+}
+
+/// The heading a typed address files under, at the top of the list (D217 f): Raycast's for the
+/// rows above every section, and not the remembered pages' "Browser", which would gather the
+/// pages arriving a moment later up beside it and move every row below.
+pub const TYPED_ADDRESS: &str = "Results";
+
+/// The offer to open `typed` as an address, when the whole of it is one, in the default
+/// browser (whose program is `browser`, the mark the row wears).
+pub fn typed_address(typed: &str, browser: Option<&str>) -> Option<Row> {
+    let typed = typed.trim();
+    if !is_url(typed) {
+        return None;
+    }
+    let address = as_url(typed);
+    let mut row = built(
+        "url:typed".into(),
+        "websearch",
+        "Browser",
+        format!("Open {address}"),
+        String::new(),
+        "url",
+        address,
+        Some(browser.unwrap_or("mark:browsers").to_string()),
+        None,
+    );
+    row.group = TYPED_ADDRESS.to_string();
+    row.verb = Some(OPEN_IN_BROWSER);
+    Some(row)
+}
+
+/// The commands' rows for `typed`, with the offer to open it as an address at the top when the
+/// whole of it is one (D217 f), so Enter on what was typed opens it from the first paint.
+pub fn with_typed_address(rows: Vec<Row>, typed: &str, browser: Option<&str>) -> Vec<Row> {
+    let mut out: Vec<Row> = typed_address(typed, browser).into_iter().collect();
+    out.extend(rows);
+    crate::launcher::rows::one_per_id(out)
 }
 
 #[cfg(test)]
@@ -647,7 +708,7 @@ mod tests {
         assert_eq!(address.title, "Open https://example.com");
         assert_eq!(address.target, "https://example.com");
         assert_eq!(address.mode, "url");
-        assert_eq!(address.group, "Browser");
+        assert_eq!(address.group, TYPED_ADDRESS);
         assert_eq!(address.kind, "Website");
         assert_eq!(web.title, "Search for example.com");
         assert_eq!(web.target, "example.com");
@@ -709,6 +770,119 @@ mod tests {
         assert_eq!(
             crate::launcher::footer::open_word(Some(&plain)),
             Some("Open")
+        );
+    }
+
+    /// **A tab's and a page's marks are where they matched** (D217 d): a letter skipped marks
+    /// the title's letters, and a word of the address marks the address in the subtitle, after
+    /// the browser's name.
+    #[test]
+    fn a_tab_and_a_page_are_marked_in_the_title_and_the_address() {
+        let tab = tab_row(
+            "browser-tab:1:k",
+            "Inbox (3)",
+            "Edge",
+            None,
+            Some("https://mail.example.com/inbox"),
+            "where",
+        );
+        let page = page_row(&Hit {
+            title: "StreamNook".into(),
+            url: "https://streamnook.example/".into(),
+            browser: "Zen".into(),
+            bookmark: false,
+            visits: 1,
+            icon: None,
+        });
+        let [tab] = <[Row; 1]>::try_from(matched(vec![tab], "mail")).unwrap();
+        assert!(tab.matched.is_empty());
+        let marked: String = tab
+            .source
+            .chars()
+            .enumerate()
+            .filter(|(at, _)| tab.source_matched.contains(at))
+            .map(|(_, c)| c)
+            .collect();
+        assert_eq!(marked, "mail", "{:?} in {}", tab.source_matched, tab.source);
+        let [page] = <[Row; 1]>::try_from(matched(vec![page], "strnook")).unwrap();
+        assert_eq!(page.matched, [0, 1, 2, 6, 7, 8, 9]);
+    }
+
+    /// **The footer names Enter's verb per row** (D217 e): "Switch to Tab" on a tab, "Open in
+    /// Browser" on a remembered page, "Search" on the web search.
+    #[test]
+    fn the_footer_names_what_enter_does_on_each_browser_row() {
+        use crate::launcher::footer::open_word;
+        let tab = tab_row("t", "Inbox", "Edge", None, None, "w");
+        let page = page_row(&Hit {
+            title: "A page".into(),
+            url: "https://a.example/".into(),
+            browser: "Zen".into(),
+            bookmark: true,
+            visits: 1,
+            icon: Some(r"C:\Program Files\Zen Browser\zen.exe".into()),
+        });
+        let offered = offers("notepad", Some("Google"), None);
+        assert_eq!(open_word(Some(&tab)), Some("Switch to Tab"));
+        assert_eq!(open_word(Some(&page)), Some("Open in Browser"));
+        assert_eq!(open_word(offered.last()), Some("Search"));
+        // The page opens in the browser it came from (D217 h).
+        assert_eq!(
+            page.program.as_deref(),
+            Some(r"C:\Program Files\Zen Browser\zen.exe")
+        );
+    }
+
+    /// **A typed address is at the top** (D217 f), from the commands' first paint, under a
+    /// heading of its own, so the remembered pages that come a moment later file below the
+    /// commands and nothing on screen moves; a query that is not an address gets none.
+    #[test]
+    fn a_typed_address_is_at_the_top_and_stays_there() {
+        let app = row(&SearchResult {
+            id: "app:github".into(),
+            extension: "apps".into(),
+            extension_title: "Applications".into(),
+            title: "GitHub Desktop".into(),
+            subtitle: String::new(),
+            mode: "app".into(),
+            entrypoint: "x".into(),
+            icon: None,
+            panel: None,
+            toggle: None,
+            matched: Vec::new(),
+            alias: None,
+            heading: None,
+            strong: false,
+        });
+        let first = with_typed_address(vec![app.clone()], " github.com ", None);
+        let ids = |rows: &[Row]| rows.iter().map(|row| row.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&first), ["url:typed", "app:github"]);
+        assert_eq!(first[0].target, "https://github.com");
+        assert_eq!(first[0].verb, Some("Open in Browser"));
+        assert_eq!(
+            ids(&with_typed_address(vec![app.clone()], "github", None)),
+            ["app:github"]
+        );
+        // A page and the offers arrive below: the top two lines keep their places.
+        let page = page_row(&Hit {
+            title: "GitHub".into(),
+            url: "https://github.com/".into(),
+            browser: "Zen".into(),
+            bookmark: false,
+            visits: 1,
+            icon: None,
+        });
+        let mut later = first.clone();
+        later.push(page);
+        later.extend(offers("github.com", Some("Google"), None));
+        let later = crate::launcher::list::in_display_order(crate::launcher::rows::one_per_id(
+            later,
+        ));
+        assert_eq!(ids(&later)[..2], ids(&first)[..]);
+        assert_eq!(
+            later.iter().filter(|row| row.id == "url:typed").count(),
+            1,
+            "the address was offered twice"
         );
     }
 

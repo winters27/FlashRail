@@ -232,6 +232,8 @@ pub fn objects_from(items: &[Selected]) -> Vec<Object> {
             // row that arrived from Explorer looks like one that arrived from
             // a search and the same action panel opens on it.
             mode: if item.folder { "folder" } else { "file" }.to_string(),
+            address: None,
+            program: None,
         })
         .collect()
 }

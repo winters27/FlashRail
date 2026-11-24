@@ -497,13 +497,14 @@ fn what_a_page_search_costs_here() {
         bookmarks: true,
     };
 
+    let copies = crate::browsers::CopyBudget::default();
     for round in 0..3 {
         let at = std::time::Instant::now();
         let found = crate::browsers::profiles();
         let listing = at.elapsed();
 
         let at = std::time::Instant::now();
-        let hits = crate::browsers::search("game", 6, want, &scratch);
+        let hits = crate::browsers::search("game", 6, want, &scratch, &copies);
         println!(
             "round {round}: {} profiles listed in {listing:?}, {} hits in {:?}",
             found.len(),
@@ -513,4 +514,152 @@ fn what_a_page_search_costs_here() {
     }
 
     let _ = std::fs::remove_dir_all(&scratch);
+}
+
+/// **Close Tab presses a real tab's own close button** (D217 b): in a scratch Edge
+/// (`msedge.exe --user-data-dir=<scratch>`), never the person's, the tab whose title begins with
+/// `FLASHRAIL_CLOSE_TITLE` is closed through its close button, and read again it is gone while
+/// the window's other tabs stay.
+///
+/// ```text
+/// FLASHRAIL_TABS_WINDOW=<the scratch window, hex> FLASHRAIL_CLOSE_TITLE=<its title's start> \
+/// cargo test --lib real_tabs::closing_a_real_tab -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore]
+#[cfg(windows)]
+fn closing_a_real_tab_presses_its_close_button() {
+    let window = std::env::var("FLASHRAIL_TABS_WINDOW").expect("the scratch window");
+    let window = isize::from_str_radix(window.trim_start_matches("0x"), 16).expect("a handle");
+    let title = std::env::var("FLASHRAIL_CLOSE_TITLE").expect("the tab's title");
+    let open = crate::uia::Open {
+        window,
+        browser: "Edge".to_string(),
+        family: Family::Chromium,
+        program: None,
+    };
+    let before = crate::uia::read_window(&open);
+    let doomed = before
+        .iter()
+        .find(|tab| tab.title.starts_with(&title))
+        .expect("the tab to close");
+    println!("closing {:?} of {} tabs", doomed.title, before.len());
+    crate::uia::close_until(
+        &doomed.located(),
+        &crate::uia::Deadline::after(std::time::Duration::from_secs(3)),
+    )
+    .expect("closed");
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut after = crate::uia::read_window(&open);
+    while after.len() >= before.len() && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        after = crate::uia::read_window(&open);
+    }
+    assert_eq!(after.len(), before.len() - 1, "{after:#?}");
+    assert!(!after.iter().any(|tab| tab.title == doomed.title));
+}
+
+/// **A Gecko window's tab in front, newer than its session file, shows its address** (D230 b,
+/// D231 c, L1PASSB M10): its address box is a combo box, read through its Value, and kept
+/// because the profile's history holds the page. Run against a scratch Zen
+/// (`zen.exe -no-remote -profile <scratch>`), never the person's, showing a page that opens a
+/// new address every few seconds (its session is written at most every 15 s, so the page in
+/// front is newer than it); the address shown must begin with `FLASHRAIL_EXPECT_PREFIX` and be
+/// one the session file does not hold:
+///
+/// ```text
+/// FLASHRAIL_TABS_WINDOW=<the scratch window, hex> FLASHRAIL_ZEN_PROFILE=<scratch> \
+/// FLASHRAIL_EXPECT_PREFIX=<the pages' address before their number> \
+/// cargo test --lib real_tabs::a_gecko_tab_in_front -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore]
+#[cfg(windows)]
+fn a_gecko_tab_in_front_newer_than_its_session_shows_its_address() {
+    use std::sync::Arc;
+    let window = std::env::var("FLASHRAIL_TABS_WINDOW").expect("the scratch window");
+    let window = isize::from_str_radix(window.trim_start_matches("0x"), 16).expect("a handle");
+    let profile = std::path::PathBuf::from(
+        std::env::var("FLASHRAIL_ZEN_PROFILE").expect("the scratch profile"),
+    );
+    let prefix = std::env::var("FLASHRAIL_EXPECT_PREFIX").expect("the pages' address");
+    let open = crate::uia::Open {
+        window,
+        browser: "Zen".to_string(),
+        family: Family::Firefox,
+        program: None,
+    };
+
+    // The read alone: the combo box's text for the tab in front, unvouched.
+    let read = crate::uia::read_window(&open);
+    let front = read.iter().find(|tab| tab.active).expect("a tab in front");
+    println!("front tab {:?}: field {:?}", front.title, front.address);
+    assert!(
+        front.address.is_some(),
+        "the address box was not read: {read:#?}"
+    );
+
+    // The whole read: the session file for every tab it holds, the box for the tab in front
+    // it does not, kept where the scratch profile's history holds it.
+    let scratch = tempfile::tempdir().expect("a folder for the copies");
+    let copies = Arc::new(crate::browsers::CopyBudget::default());
+    let profiles = vec![crate::browsers::Profile {
+        browser: "Zen".to_string(),
+        family: Family::Firefox,
+        name: "scratch".to_string(),
+        program: None,
+        history: Some(profile.join("places.sqlite")),
+        bookmarks: None,
+    }];
+    let into = scratch.path().to_path_buf();
+    let vouch: crate::uia::Vouch = Arc::new(move |browser: &str, forms: &[String]| {
+        crate::browsers::visited_in(
+            &profiles,
+            browser,
+            forms,
+            &into,
+            std::time::SystemTime::now(),
+            &copies,
+        )
+    });
+    let threads = crate::threads::Threads::new().expect("the threads");
+    let finder = profile.clone();
+    let tabs = crate::uia::OpenTabs::new(threads.quitting())
+        .with_profiles(Arc::new(move |_: &[u32]| vec![finder.clone()]));
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .expect("a runtime");
+    let windows = [open];
+    let asked = runtime.block_on(async {
+        let first = tabs.of(&windows, &vouch).await;
+        if first.late {
+            tabs.landed(&windows, &vouch).await
+        } else {
+            first.tabs
+        }
+    });
+    let front = asked.iter().find(|tab| tab.active).expect("a tab in front");
+    println!("front tab {:?}: shown {:?}", front.title, front.address);
+    let shown = front.address.as_deref().unwrap_or_default();
+    assert!(
+        shown.starts_with(&prefix),
+        "the tab in front showed {shown:?}, not a page under {prefix:?}"
+    );
+    // From the address box, not the session file: the file does not hold it.
+    let (file, _) = crate::gecko_sessions::session_file(&profile).expect("a session file");
+    let saved = crate::gecko_sessions::parse(std::io::BufReader::new(
+        std::fs::File::open(&file).expect("the session file"),
+    ))
+    .expect("the session file reads");
+    let held = saved
+        .windows
+        .iter()
+        .flatten()
+        .any(|tab| tab.address == shown);
+    assert!(
+        !held,
+        "the session file had caught up with {shown:?}: run it again, the page moves on every few seconds"
+    );
 }

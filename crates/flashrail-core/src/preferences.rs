@@ -1155,10 +1155,11 @@ impl Default for Screenshot {
 
 /// Reading what a browser remembers.
 ///
-/// Off by default, and deliberately. Nothing else Flashrail reads is as personal as
-/// a browsing history, and a launcher that quietly starts answering with it
-/// because it was installed has helped itself to something nobody offered. It
-/// is one switch away for anybody who wants it.
+/// History and bookmarks of every detected browser are on by default (D217 c, Brandon's "On
+/// by default"), and one switch away in Settings for anybody who would rather not. Nothing
+/// read leaves the machine: the copies live in Flashrail's own data folder and are swept when
+/// their profile goes. A file written before this default was on is given it once, unless the
+/// person had chosen the section's switches ([`MIGRATIONS`], level 4).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Browsers {
@@ -1197,7 +1198,7 @@ pub struct Browsers {
 impl Default for Browsers {
     fn default() -> Self {
         Self {
-            enabled: false,
+            enabled: true,
             history: true,
             bookmarks: true,
             max_results: 6,
@@ -1539,9 +1540,50 @@ pub(crate) const MIGRATIONS: crate::json_store::Migrations = crate::json_store::
             what: "the machine's own system folders join the default excluded folders",
             apply: machine_folders_given,
         },
+        crate::json_store::Migration {
+            to: 4,
+            what: "browser history and bookmarks search is on by default, unless the person chose its switches",
+            apply: browser_search_given,
+        },
     ],
     legacy: 3,
 };
+
+/// Level 4 (D217 c): browser search, off by default until now, is given to a file whose browser
+/// section is as every earlier build wrote it untouched (`enabled` false, history and bookmarks
+/// on, six results, tabs off, Firefox's tabs on, a missing key counting as that default).
+///
+/// **An explicit off is left alone**, as far as a file can tell one: the file is written whole,
+/// so an off chosen with every other switch left as it was reads the same as one never chosen,
+/// and is given the new default; a section with any switch changed is the person's and stays.
+fn browser_search_given(payload: &mut serde_json::Value) -> bool {
+    let Some(browsers) = payload
+        .get_mut("browsers")
+        .and_then(serde_json::Value::as_object_mut)
+    else {
+        // No section: the default, on, applies as it is read.
+        return false;
+    };
+    let untouched = [
+        ("enabled", serde_json::Value::from(false)),
+        ("history", serde_json::Value::from(true)),
+        ("bookmarks", serde_json::Value::from(true)),
+        ("maxResults", serde_json::Value::from(6)),
+        ("tabs", serde_json::Value::from(false)),
+        ("tabsFirefox", serde_json::Value::from(true)),
+    ];
+    let as_written = untouched
+        .iter()
+        .all(|(key, default)| browsers.get(*key).is_none_or(|held| held == default));
+    let chosen_keys = browsers
+        .keys()
+        .all(|key| untouched.iter().any(|(known, _)| known == key));
+    if !as_written || !chosen_keys || browsers.get("enabled").is_none() {
+        return false;
+    }
+    browsers.insert("enabled".to_string(), serde_json::Value::from(true));
+    true
+}
 
 /// Schema 3: [`EXCLUDED_BY_DEFAULT`] past [`FIRST_DEFAULTS`] reach a file written before them.
 fn machine_folders_given(payload: &mut serde_json::Value) -> bool {
@@ -1854,6 +1896,49 @@ mod tests {
         assert_eq!(Preferences::load(&file).appearance.visible_rows, 10);
     }
 
+    /// **Browser search is on by default, and an off the person chose stays** (D217 c): a file at
+    /// level 3 whose browser section is as every earlier build wrote it untouched (whole, or with
+    /// keys missing) is given search on once and stamped 4; one with any switch changed (tabs
+    /// on, a count of its own, bookmarks off) keeps its off; one with no section reads on; and
+    /// a file at level 4 holding an off keeps it.
+    #[test]
+    fn browser_search_is_on_by_default_and_an_off_the_person_chose_stays() {
+        assert!(Preferences::default().browsers.enabled);
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let file = dir.path().join("preferences.json");
+        let read = |text: serde_json::Value| {
+            std::fs::write(&file, text.to_string()).expect("writes");
+            let read = Preferences::read(&file);
+            assert_eq!(read.migrated, 4, "{text}");
+            (read.value.browsers.enabled, written(&file))
+        };
+        let untouched = serde_json::json!({
+            "enabled": false, "history": true, "bookmarks": true,
+            "maxResults": 6, "tabs": false, "tabsFirefox": true,
+        });
+        let (on, on_disk) = read(serde_json::json!({"version": 1, "migrated": 3, "browsers": untouched}));
+        assert!(on, "an untouched off was not given the new default");
+        assert_eq!(on_disk["browsers"]["enabled"], true, "the migration was not written back");
+        let (on, _) = read(serde_json::json!({"version": 1, "migrated": 3, "browsers": {"enabled": false}}));
+        assert!(on, "an untouched section with keys missing was not given it");
+        for (key, chosen) in [
+            ("tabs", serde_json::json!(true)),
+            ("maxResults", serde_json::json!(9)),
+            ("bookmarks", serde_json::json!(false)),
+        ] {
+            let mut browsers = untouched.clone();
+            browsers[key] = chosen;
+            let (on, on_disk) =
+                read(serde_json::json!({"version": 1, "migrated": 3, "browsers": browsers}));
+            assert!(!on, "an off chosen beside {key} was turned on");
+            assert_eq!(on_disk["browsers"]["enabled"], false);
+        }
+        let (on, _) = read(serde_json::json!({"version": 1, "migrated": 3}));
+        assert!(on, "no section read off");
+        let (on, _) = read(serde_json::json!({"version": 1, "migrated": 4, "browsers": untouched}));
+        assert!(!on, "an off written at level 4 was turned on");
+    }
+
     /// Migrations are an ordered list a later change joins at the end, ascending. The version
     /// stays one every build reads, or skips the levels earlier builds wrote as versions.
     #[test]
@@ -1863,7 +1948,7 @@ mod tests {
             levels.windows(2).all(|pair| pair[0] < pair[1]),
             "{levels:?}"
         );
-        assert_eq!(MIGRATIONS.latest(), 3);
+        assert_eq!(MIGRATIONS.latest(), 4);
         assert!(
             SCHEMA.version == 1 || SCHEMA.version > MIGRATIONS.legacy,
             "version {} is a number an earlier build wrote as a migration level",
@@ -1893,7 +1978,7 @@ mod tests {
         let on_disk = written(&file);
         assert_eq!(
             (on_disk["version"].clone(), on_disk["migrated"].clone()),
-            (1.into(), 3.into())
+            (1.into(), 4.into())
         );
         let mut want = vec![r"D:\Mine".to_string()];
         want.extend(
@@ -1963,7 +2048,7 @@ mod tests {
             let read = Preferences::read(&file);
             assert_eq!(
                 (read.migrated, read.refused.as_deref()),
-                (3, None),
+                (4, None),
                 "version {version}"
             );
             assert_eq!(
@@ -1972,7 +2057,7 @@ mod tests {
             );
             let on_disk = written(&file);
             assert_eq!(on_disk["version"], 1, "version {version}");
-            assert_eq!(on_disk["migrated"], 3, "version {version}");
+            assert_eq!(on_disk["migrated"], 4, "version {version}");
             assert_eq!(
                 on_disk["store"]["githubToken"], sealed,
                 "version {version}: the key"

@@ -214,6 +214,8 @@ fn object_of(row: &Row) -> flashrail_core::commands::launch::ObjectRef {
         mode: row.mode.clone(),
         target: row.target.clone(),
         title: row.title.clone(),
+        address: row.address.clone(),
+        program: row.program.clone(),
     }
 }
 
@@ -336,14 +338,30 @@ impl Brain for CoreBrain {
 
     fn search(&self, query: String) -> Answer<Result<Vec<Row>, String>> {
         let core = self.0;
-        let work = core.run(flashrail_core::commands::search::search_commands(
-            core, query,
-        ));
+        let work = core.run(async move {
+            let found =
+                flashrail_core::commands::search::search_commands(core, query.clone()).await;
+            // A typed address goes to the top, wearing the default browser's mark (D217 f);
+            // the browser is looked up only for an address.
+            let browser = if flashrail_core::launcher::elsewhere::is_url(&query) {
+                flashrail_core::commands::search::default_browser()
+                    .await
+                    .ok()
+                    .flatten()
+            } else {
+                None
+            };
+            found.map(|results| {
+                flashrail_core::launcher::elsewhere::with_typed_address(
+                    results.iter().map(row).collect(),
+                    &query,
+                    browser.as_deref(),
+                )
+            })
+        });
         Box::pin(async move {
             match work.await {
-                Ok(Some(found)) => found.map(|results| {
-                    flashrail_core::launcher::rows::one_per_id(results.iter().map(row).collect())
-                }),
+                Ok(Some(found)) => found,
                 _ => Err(STOPPING.to_string()),
             }
         })

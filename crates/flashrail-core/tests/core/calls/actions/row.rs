@@ -12,6 +12,8 @@ fn editor() -> Object {
         target: "C:\\Tools\\editor.exe".into(),
         title: "Editor".into(),
         mode: "app".into(),
+        address: None,
+        program: None,
     }
 }
 

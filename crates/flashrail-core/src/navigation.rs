@@ -153,11 +153,12 @@ impl Preset {
 }
 
 /// How the launcher is moved around.
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Navigation {
     pub preset: Preset,
-    /// Ctrl and a digit jumps straight to that row.
+    /// Ctrl and a digit jumps straight to that row; on by default, its digits shown only while
+    /// Ctrl is held (D217 g).
     ///
     /// Ctrl rather than bare digits for the same reason the presets use it:
     /// the search field has focus and a bare `3` is the character three.
@@ -167,6 +168,16 @@ pub struct Navigation {
     /// A map rather than a list so a movement cannot be overridden twice with
     /// two different answers and leave the winner to iteration order.
     pub overrides: BTreeMap<Move, String>,
+}
+
+impl Default for Navigation {
+    fn default() -> Self {
+        Self {
+            preset: Preset::default(),
+            numeric: true,
+            overrides: BTreeMap::new(),
+        }
+    }
 }
 
 /// Every chord that means something, and what it means.
@@ -414,7 +425,8 @@ mod tests {
         let parsed: Navigation = serde_json::from_str("{}").expect("parses");
 
         assert_eq!(parsed.preset, Preset::Standard);
-        assert!(!parsed.numeric);
+        // Ctrl and a digit is on by default (D217 g).
+        assert!(parsed.numeric);
         assert!(parsed.overrides.is_empty());
     }
 }

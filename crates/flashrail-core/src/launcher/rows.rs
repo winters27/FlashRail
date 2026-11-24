@@ -42,6 +42,14 @@ pub struct Row {
     pub update: bool,
     /// The footer's word for what Enter does on it, where "Open" would not say it.
     pub verb: Option<&'static str>,
+    /// Indices into `source`, counted in characters, that the query matched: a remembered
+    /// page's or an open tab's address (D217 d).
+    pub source_matched: Vec<usize>,
+    /// A web address the row's thing has besides its target: an open tab's page, when known.
+    pub address: Option<String>,
+    /// The program the row came from: for a remembered page or an open tab, its browser's, which
+    /// a page opens in (D217 h).
+    pub program: Option<String>,
 }
 
 /// The row for `result`.
@@ -80,6 +88,9 @@ pub fn row(result: &SearchResult) -> Row {
         answer: result.mode == "answer",
         update: result.mode == "extensions-behind",
         verb: None,
+        source_matched: Vec::new(),
+        address: None,
+        program: None,
     }
 }
 

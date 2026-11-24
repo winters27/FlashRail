@@ -95,8 +95,9 @@ pub struct Core {
     pub icon_reads: crate::reads::Reads<String, Option<String>>,
     /// The browser tabs this summon has read, one read in flight per window.
     pub open_tabs: crate::uia::OpenTabs,
-    /// When each browser profile's history copy was last made again for a tab's address.
-    pub history_renewals: crate::browsers::Renewals,
+    /// The bytes every browser history copy wrote in the last day, and when each profile's
+    /// copy was last made again for a tab's address.
+    pub history_copies: crate::browsers::CopyBudget,
     /// The emoji corpus, built the first time a search reaches for it.
     pub emoji: crate::emoji::Emoji,
     /// Which search is the newest, so an overtaken one stops before its slow sources.
@@ -323,7 +324,7 @@ impl Core {
                 pictures.extract_icon(&extractor, &path)
             }),
             open_tabs: crate::uia::OpenTabs::new(threads.quitting()),
-            history_renewals: crate::browsers::Renewals::default(),
+            history_copies: crate::browsers::CopyBudget::default(),
             threads,
             prefs,
             fresh_records: crate::state::Fresh::new(crate::windowing::FRESH_FOR),

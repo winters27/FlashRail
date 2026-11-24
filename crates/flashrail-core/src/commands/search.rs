@@ -1278,6 +1278,7 @@ async fn matching_pages(
     searching: &crate::state::Searching,
     token: u64,
     lane: &crate::threads::Lane,
+    copies: &'static browsers::CopyBudget,
 ) -> Result<Vec<browsers::Hit>, String> {
     let query = query.to_string();
 
@@ -1308,7 +1309,7 @@ async fn matching_pages(
     // overtaken while it waited for its turn reads nothing.
     lane.run_if(
         || searching.is_current(token),
-        move || browsers::search(&query, wanted, want, &scratch),
+        move || browsers::search(&query, wanted, want, &scratch, copies),
     )
     .await
     .unwrap_or(Ok(Vec::new()))
@@ -1528,7 +1529,7 @@ fn vouch(
             &handle,
             crate::uia::VOUCH_WAIT,
             core.threads.lanes.browsers.run(move || {
-                browsers::visited(&browser, &forms, &scratch, since, &core.history_renewals)
+                browsers::visited(&browser, &forms, &scratch, since, &core.history_copies)
             }),
         )
     })
@@ -1626,6 +1627,7 @@ pub async fn search_elsewhere(
                 searching,
                 token,
                 &core.threads.lanes.browsers,
+                &core.history_copies,
             )
             .await
         },

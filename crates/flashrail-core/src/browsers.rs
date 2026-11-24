@@ -357,6 +357,14 @@ pub fn sweep(into: &Path, claimed: &[PathBuf], keep_orphans_for: Duration) {
         if claimed.iter().any(|kept| kept == &path) {
             continue;
         }
+        // The copies' ledger and its lock: what the copies here spent, never a copy.
+        if path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with(LEDGER))
+        {
+            continue;
+        }
 
         // The write-ahead log, the note of what the copy was made from and its lock belong to
         // the database beside them, so they are kept or dropped with it rather than judged
@@ -418,7 +426,7 @@ fn readable_copy_counted(
     stale_after: Duration,
 ) -> Option<(PathBuf, u64)> {
     let held = Held::of(source, into)?;
-    let bytes = held.fresh(stale_after)?;
+    let bytes = held.fresh(stale_after, &CopyBudget::unbounded())?;
     Some((held.copy.clone(), bytes))
 }
 
@@ -434,7 +442,7 @@ const LOCK_WAIT: Duration = Duration::from_secs(2);
 ///
 /// The copy is one database file: the source's database with every transaction its
 /// write-ahead log has committed folded in, as a checkpoint would fold them, kept from one
-/// making to the next. Making it again ([`sync`]) writes **each page that changed, once**,
+/// making to the next. Making it again ([`sync_with`]) writes **each page that changed, once**,
 /// never the browser's log frames: a browser rewrites the same pages many times a minute
 /// (Zen, measured 2026-11-24: 59 frames over 14 distinct pages in one minute's log, 2.3 MB of
 /// frames a minute browsing a page every 17 s), so following its frames would copy every
@@ -499,9 +507,20 @@ impl Held {
     /// record (a making that stopped part way): the bytes written, or `None` when the copy is
     /// not fit to read. A making that gave up before it wrote a page leaves the copy and its
     /// record as they were: a copy its record still vouches for is whole, only behind, so it is
-    /// read and the next question makes it again.
-    fn fresh(&self, stale_after: Duration) -> Option<u64> {
-        self.fresh_within(stale_after, &Allowance::unbounded())
+    /// read and the next question makes it again. A making writes at most what `copies` leaves
+    /// for the day; one it cannot hold is not begun, and the copy already on disk answers.
+    fn fresh(&self, stale_after: Duration, copies: &CopyBudget) -> Option<u64> {
+        if fresh_enough(&self.copy, stale_after) && Made::read(&self.copy).is_some() {
+            return Some(0);
+        }
+        copies.spend(self.folder(), |allowance| {
+            self.fresh_within(stale_after, allowance)
+        })
+    }
+
+    /// The folder the copy is in, whose ledger its makings spend.
+    fn folder(&self) -> &Path {
+        self.copy.parent().unwrap_or(Path::new("."))
     }
 
     /// [`Held::fresh`], writing at most what `allowance` leaves: a making that would write more
@@ -524,8 +543,13 @@ impl Held {
     /// drops what it was made from, makes it again in full (every page compared with the
     /// source's) and asks once more, said once in the log. When the copy made again fails
     /// the same way, the source itself is what cannot be read: that is noted with the copy, and
-    /// until the source changes a failure is neither made again nor said again.
-    fn asked<T>(&self, ask: impl Fn(&rusqlite::Connection) -> rusqlite::Result<T>) -> Option<T> {
+    /// until the source changes a failure is neither made again nor said again. The making
+    /// again counts against `copies` as any other does.
+    fn asked<T>(
+        &self,
+        copies: &CopyBudget,
+        ask: impl Fn(&rusqlite::Connection) -> rusqlite::Result<T>,
+    ) -> Option<T> {
         let first = match open(&self.copy).and_then(|db| ask(&db)) {
             Ok(found) => return Some(found),
             Err(err) => err,
@@ -538,7 +562,11 @@ impl Held {
             self.source.display()
         );
         Made::forget(&self.copy);
-        sync(&self.source, &self.copy).ok()?;
+        copies
+            .spend(self.folder(), |allowance| {
+                sync_with(&self.source, &self.copy, &|| {}, allowance)
+            })
+            .ok()?;
         match open(&self.copy).and_then(|db| ask(&db)) {
             Ok(found) => Some(found),
             Err(_) => {
@@ -558,13 +586,31 @@ enum Failed {
     Unfit,
 }
 
-/// How many bytes a making may still write: a renewal's part of the day's budget
-/// ([`Renewals`]), or no bound. A block that would pass it is not written, and the making stops
-/// there with its copy part made.
+/// How many bytes a making may still write: what the day's budget leaves it ([`CopyBudget`]), or
+/// no bound; and the one moment a making first changes its copy.
+///
+/// **A making the budget cannot hold never begins** (CB1B C1): before its first write it asks
+/// whether what is left holds the most it could write ([`Allowance::holds`]), and when it does
+/// not, it measures what it would write, read-only ([`Allowance::dry`]: the same comparison,
+/// counting the blocks that differ and writing none); more than is left, and it writes nothing,
+/// so the copy and its record stay as they were and the copy already on disk answers. A block
+/// that would still pass it (the browser wrote again between the measure and the write, or
+/// while a making tried a second time) is not written, and the making stops there with its copy
+/// part made.
+///
+/// **The copy's record is made void at the first write that changes the copy, and not before**
+/// (CB1B M2, M3): [`Allowance::writing`], called by every write and every change of length, voids
+/// the record ([`Made::void`], flushed to the disk) the first time, so a pass that finds nothing
+/// to write keeps it, and no new block reaches the disk while the old record can still vouch.
 struct Allowance {
     left: std::cell::Cell<u64>,
     used: std::cell::Cell<u64>,
     refused: std::cell::Cell<bool>,
+    /// Counting only: a measure writes nothing.
+    dry: bool,
+    /// The copy whose record is voided before its first write.
+    copy: std::cell::RefCell<Option<PathBuf>>,
+    wrote: std::cell::Cell<bool>,
 }
 
 impl Allowance {
@@ -577,7 +623,23 @@ impl Allowance {
             left: std::cell::Cell::new(bytes),
             used: std::cell::Cell::new(0),
             refused: std::cell::Cell::new(false),
+            dry: false,
+            copy: std::cell::RefCell::new(None),
+            wrote: std::cell::Cell::new(false),
         }
+    }
+
+    /// A measure: every block that differs is counted ([`Allowance::used`]) and none written.
+    fn dry() -> Self {
+        Self {
+            dry: true,
+            ..Self::unbounded()
+        }
+    }
+
+    /// The making is of `copy`: its record is voided before the first write.
+    fn making(&self, copy: &Path) {
+        *self.copy.borrow_mut() = Some(copy.to_path_buf());
     }
 
     /// `bytes` taken from what is left, before they are written; an error, and nothing taken,
@@ -594,9 +656,34 @@ impl Allowance {
         Ok(())
     }
 
+    /// Called immediately before each write that changes the copy: the first voids its record,
+    /// flushed, and fails the write when that cannot be done. Never called on a measure.
+    fn writing(&self) -> std::io::Result<()> {
+        debug_assert!(!self.dry, "a measure wrote");
+        if self.wrote.get() {
+            return Ok(());
+        }
+        if let Some(copy) = self.copy.borrow().as_deref() {
+            Made::void(copy)?;
+        }
+        self.wrote.set(true);
+        step("copy written");
+        Ok(())
+    }
+
+    /// Whether `bytes` fit in what is left.
+    fn holds(&self, bytes: u64) -> bool {
+        bytes <= self.left.get()
+    }
+
     /// Whether a write was refused: the making stops, its copy part made.
     fn refused(&self) -> bool {
         self.refused.get()
+    }
+
+    /// Whether the making changed its copy: then it is part made until its record is written.
+    fn wrote(&self) -> bool {
+        self.wrote.get()
     }
 
     /// The bytes taken so far.
@@ -605,18 +692,13 @@ impl Allowance {
     }
 }
 
-/// `copy` brought up to `source`, writing only the pages that changed ([`Held`]); answers the
-/// bytes written.
-fn sync(source: &Path, copy: &Path) -> Result<u64, Failed> {
-    sync_with(source, copy, &|| {}, &Allowance::unbounded())
-}
-
 /// The coarsest write time a volume keeps (FAT's 2 s; NTFS keeps 100 ns, exFAT 10 ms).
 const TICK_AT_MOST: Duration = Duration::from_secs(2);
 
-/// [`sync`], writing at most what `allowance` leaves, and running `folded` after a log's pages
-/// are folded in and before its header is read again: the moment a case starts the browser's
-/// log over.
+/// `copy` brought up to `source`, writing only the pages that changed ([`Held`]) and at most what
+/// `allowance` leaves, and running `folded` after a log's pages are folded in and before its
+/// header is read again (the moment a case starts the browser's log over); answers the bytes
+/// written.
 fn sync_with(
     source: &Path,
     copy: &Path,
@@ -624,22 +706,24 @@ fn sync_with(
     allowance: &Allowance,
 ) -> Result<u64, Failed> {
     let log = with_suffix(source, "-wal");
+    allowance.making(copy);
     if let Some(made) = Made::read(copy).filter(|made| made.fits(copy)) {
         match (&made.log, log_header(&log)) {
             // The same log: only the pages of the frames committed since. A log that started
-            // over while they were folded in leaves the copy part made, with no record: it is
-            // made again whole below, unless the making ran out of what it may write.
+            // over while they were folded in is made again whole below, unless the making ran
+            // out of what it may write or its budget could not hold it.
             (Some(at), Some(header)) if header == at.header => {
                 match fold_since(copy, &log, made.clone(), at, folded, allowance) {
+                    Err(_) if !allowance.refused() && log_header(&log) != Some(header) => {}
                     Err(Failed::Unfit) if !allowance.refused() => {}
                     done => return done,
                 }
             }
             // No log then or now (a browser that is not running, or a database without one),
-            // the database as it was, and written last more than a write-time tick before the
-            // making last compared it: a second write in the tick of the first leaves the write
-            // time where it was (NTFS, measured), so only then does an unchanged time say that
-            // nothing was written since.
+            // the database as it was, and compared last more than a write-time tick after this
+            // PC first saw it so: a second write in the tick of the first leaves the write time
+            // where it was (NTFS, measured), so only then does an unchanged time say that nothing
+            // was written since. Both times are this PC's (CB1B m4).
             (None, None)
                 if Seen::of(source).as_ref() == Some(&made.db) && made.settled_before() =>
             {
@@ -653,8 +737,8 @@ fn sync_with(
 }
 
 /// The frames the source's log committed after `at` folded into `copy` ([`Held`]), between two
-/// readings of the log's header that agree; nothing written when the copy cannot be opened,
-/// and no record while pages are written.
+/// readings of the log's header that agree; nothing written when the copy cannot be opened or
+/// the budget cannot hold the fold, and no record once a page is written.
 fn fold_since(
     copy: &Path,
     log: &Path,
@@ -673,12 +757,28 @@ fn fold_since(
         .write(true)
         .open(copy)
         .map_err(|_| Failed::Stale)?;
-    Made::forget(copy);
-    let written = fold(log, &mut to, &committed, allowance).map_err(|_| Failed::Unfit)?;
+    // At most each committed page once; when what is left cannot hold that, what the fold would
+    // write, measured: a fold the budget cannot hold leaves the copy as it was.
+    let most = committed.pages.len() as u64 * committed.end.page_size() as u64;
+    if !allowance.holds(most) {
+        let measure = Allowance::dry();
+        fold(log, &mut to, &committed, &measure).map_err(|_| Failed::Stale)?;
+        if !allowance.holds(measure.used()) {
+            return Err(Failed::Stale);
+        }
+    }
+    let part_made = |allowance: &Allowance| {
+        if allowance.wrote() {
+            Failed::Unfit
+        } else {
+            Failed::Stale
+        }
+    };
+    let written = fold(log, &mut to, &committed, allowance).map_err(|_| part_made(allowance))?;
     folded();
     if log_header(log) != Some(at.header) {
         // The log started over while its pages were read: they may be another log's.
-        return Err(Failed::Unfit);
+        return Err(part_made(allowance));
     }
     let made = Made {
         log: Some(committed.end),
@@ -708,9 +808,9 @@ fn fold_since(
 /// one in flight at a look is seen by it, and one wholly inside a comparison is either wholly
 /// in the copy or the second comparison writes it.
 ///
-/// **The record is dropped just before the first write**: a making that gives up before it
-/// leaves the copy and its record as they were and answers [`Failed::Stale`]; one that gives up
-/// after it answers [`Failed::Unfit`].
+/// **The record is voided at the first write that changes the copy** ([`Allowance::writing`]): a
+/// making that gives up before it leaves the copy and its record as they were and answers
+/// [`Failed::Stale`]; one that gives up after it answers [`Failed::Unfit`].
 ///
 /// `compared` runs after the database's pages are compared and before the log is read again
 /// (with no log, before the second comparison): the moment a case starts the browser's log
@@ -722,19 +822,23 @@ fn resync(
     allowance: &Allowance,
 ) -> Result<u64, Failed> {
     let log = with_suffix(source, "-wal");
+    allowance.making(copy);
+    // When this PC first saw the source as it is, kept from the record while it is unchanged.
+    let before_made = Made::read(copy);
     let forgotten = std::cell::Cell::new(false);
     let forget = || {
         if !forgotten.replace(true) {
             Made::forget(copy);
         }
     };
-    let gave_up = || {
-        Err(if forgotten.get() {
+    let part_made = || {
+        if forgotten.get() || allowance.wrote() {
             Failed::Unfit
         } else {
             Failed::Stale
-        })
+        }
     };
+    let gave_up = || Err(part_made());
     // A log or index the copy kept in another layout is not this copy's; an empty one (what a
     // read leaves) holds nothing.
     for leftover in [with_suffix(copy, "-wal"), with_suffix(copy, "-shm")] {
@@ -755,8 +859,13 @@ fn resync(
     let mut written = 0;
     for _ in 0..3 {
         let header = log_header(&log);
+        let looked = SystemTime::now();
         let Some(db) = Seen::of(source) else {
             return gave_up();
+        };
+        let seen = match &before_made {
+            Some(made) if made.db == db => made.seen,
+            _ => looked,
         };
         if journal_in_flight(source) {
             std::thread::sleep(Duration::from_millis(20));
@@ -781,12 +890,33 @@ fn resync(
         else {
             return gave_up();
         };
-        // From here until the record is written, the copy may be part made.
-        forget();
+        // At most the database whole and the log's pages once; when what is left cannot hold
+        // that, what the making would write, measured read-only: a making the budget cannot
+        // hold never begins, and the copy and its record stay as they were. A second try, once
+        // pages are written, writes what changed since the first, under the block-level bound.
+        if !forgotten.get() && !allowance.wrote() {
+            let log_len = std::fs::metadata(&log).map_or(0, |meta| meta.len());
+            if !allowance.holds(db.len.saturating_add(log_len)) {
+                let measure = Allowance::dry();
+                if mirror(source, &mut to, &before, &measure).is_err() {
+                    continue;
+                }
+                if let Some(start) = &start {
+                    let measured = frames(&log, start)
+                        .and_then(|committed| fold(&log, &mut to, &committed, &measure));
+                    if measured.is_err() {
+                        continue;
+                    }
+                }
+                if !allowance.holds(measure.used()) {
+                    return gave_up();
+                }
+            }
+        }
         let mut compared_at = SystemTime::now();
         match mirror(source, &mut to, &before, allowance) {
             Ok(bytes) => written += bytes,
-            Err(_) if allowance.refused() => return Err(Failed::Unfit),
+            Err(_) if allowance.refused() => return gave_up(),
             Err(_) => continue,
         }
         compared();
@@ -797,7 +927,7 @@ fn resync(
                 };
                 match fold(&log, &mut to, &committed, allowance) {
                     Ok(bytes) => written += bytes,
-                    Err(_) if allowance.refused() => return Err(Failed::Unfit),
+                    Err(_) if allowance.refused() => return gave_up(),
                     Err(_) => continue,
                 }
                 Some(committed.end)
@@ -814,7 +944,7 @@ fn resync(
                         written += bytes;
                         continue;
                     }
-                    Err(_) if allowance.refused() => return Err(Failed::Unfit),
+                    Err(_) if allowance.refused() => return gave_up(),
                     Err(_) => continue,
                 }
                 None
@@ -828,6 +958,7 @@ fn resync(
         }
         let made = Made {
             db,
+            seen,
             compared: compared_at,
             log: at,
             copy_len: match to.metadata() {
@@ -946,7 +1077,8 @@ fn mirror_past(
             break;
         }
     }
-    if had != at {
+    if had != at && !allowance.dry {
+        allowance.writing()?;
         to.set_len(at)?;
     }
     Ok(written)
@@ -980,6 +1112,11 @@ fn write_if_differs(
         let there = from + theirs.len() <= held && ours[from..from + theirs.len()] == *theirs;
         if !there {
             allowance.take(theirs.len() as u64)?;
+            if allowance.dry {
+                written += theirs.len() as u64;
+                continue;
+            }
+            allowance.writing()?;
             to.seek(SeekFrom::Start(at + from as u64))?;
             to.write_all(theirs)?;
             written += theirs.len() as u64;
@@ -1201,7 +1338,8 @@ fn fold(
     }
     if let Some(size) = committed.size {
         let len = u64::from(size) * page as u64;
-        if to.metadata()?.len() < len {
+        if to.metadata()?.len() < len && !allowance.dry {
+            allowance.writing()?;
             to.set_len(len)?;
         }
     }
@@ -1257,7 +1395,9 @@ fn from_ticks(ticks: u128) -> Option<SystemTime> {
 struct Made {
     /// The source's database when the copy's pages were last compared with it.
     db: Seen,
-    /// When the making began its last comparison with the database.
+    /// When this PC first saw the database as `db` holds it, by this PC's clock.
+    seen: SystemTime,
+    /// When the making began its last comparison with the database, by this PC's clock.
     compared: SystemTime,
     /// How far the copy follows the source's log; `None` when the source had no log.
     log: Option<LogAt>,
@@ -1268,7 +1408,7 @@ struct Made {
 }
 
 /// The first line of a `.made` file of this layout; any other is not this layout's.
-const MADE_LAYOUT: &str = "flashrail-copy 4";
+const MADE_LAYOUT: &str = "flashrail-copy 5";
 
 impl Made {
     fn path(copy: &Path) -> PathBuf {
@@ -1287,6 +1427,7 @@ impl Made {
             (parts.next()? == name).then_some(parts)
         };
         let db = Seen::parse(field("db")?)?;
+        let seen = from_ticks(field("seen")?.next()?.parse().ok()?)?;
         let compared = from_ticks(field("compared")?.next()?.parse().ok()?)?;
         let mut log = field("log")?;
         let log = match log.next()? {
@@ -1310,6 +1451,7 @@ impl Made {
         let failed = field("failed")?.next()? == "1";
         Some(Made {
             db,
+            seen,
             compared,
             log,
             copy_len,
@@ -1329,8 +1471,9 @@ impl Made {
             },
         );
         let text = format!(
-            "{MADE_LAYOUT}\ndb {}\ncompared {}\nlog {log}\ncopy {}\nfailed {}\n",
+            "{MADE_LAYOUT}\ndb {}\nseen {}\ncompared {}\nlog {log}\ncopy {}\nfailed {}\n",
             self.db.line(),
+            ticks(Some(self.seen)),
             ticks(Some(self.compared)),
             self.copy_len,
             u8::from(self.failed)
@@ -1346,15 +1489,14 @@ impl Made {
         Ok(())
     }
 
-    /// Whether the source's database was last written more than [`TICK_AT_MOST`] before the
-    /// making began its last comparison with it: then any write since has a write time of its
-    /// own, on any volume.
+    /// Whether the making's last comparison began more than [`TICK_AT_MOST`] after this PC first
+    /// saw the database as it is: its last write came before that, so any write since has a write
+    /// time of its own, on any volume. Both times are this PC's, never the volume's against this
+    /// PC's (CB1B m4: a share whose clock runs behind would make every gap look settled).
     fn settled_before(&self) -> bool {
-        self.db.written.is_some_and(|written| {
-            self.compared
-                .duration_since(written)
-                .is_ok_and(|gap| gap > TICK_AT_MOST)
-        })
+        self.compared
+            .duration_since(self.seen)
+            .is_ok_and(|gap| gap > TICK_AT_MOST)
     }
 
     /// Whether the copy is still as this record left it: its database the length it was made
@@ -1367,6 +1509,23 @@ impl Made {
 
     fn forget(copy: &Path) {
         let _ = std::fs::remove_file(Self::path(copy));
+    }
+
+    /// The record made void, on the disk, before a making's first write (CB1B M3): emptied and
+    /// flushed through its own handle, so no new block of the copy reaches the disk while the old
+    /// record could still vouch for it after a power loss (a plain delete is metadata NTFS
+    /// commits lazily, maybe after the blocks). An empty record reads as none. No record is
+    /// nothing to void.
+    fn void(copy: &Path) -> std::io::Result<()> {
+        let file = match std::fs::File::options().write(true).open(Self::path(copy)) {
+            Ok(file) => file,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(err) => return Err(err),
+        };
+        file.set_len(0)?;
+        file.sync_all()?;
+        step("record voided");
+        Ok(())
     }
 
     /// Notes that the copy, made again whole, still could not be read.
@@ -1451,6 +1610,46 @@ fn like(query: &str) -> String {
     out
 }
 
+/// The most words of a query the database's filter asks about; the matcher reads them all.
+const WORDS_ASKED: usize = 8;
+
+/// The database's coarse filters for `query`, each a list of `LIKE` patterns every one of which
+/// the title or the address must hold, the matcher ([`answers`]) deciding after: each word as
+/// it was typed, then each word's letters in order with anything between them, which reaches a
+/// title with a letter the person skipped (D217 d). The second only when it differs.
+fn filters(query: &str) -> Vec<Vec<String>> {
+    let words: Vec<&str> = query.split_whitespace().take(WORDS_ASKED).collect();
+    let typed: Vec<String> = words.iter().map(|word| like(word)).collect();
+    let spread: Vec<String> = words
+        .iter()
+        .map(|word| {
+            let mut out = String::from("%");
+            for ch in word.chars() {
+                if matches!(ch, '%' | '_' | '\\') {
+                    out.push('\\');
+                }
+                out.push(ch);
+                out.push('%');
+            }
+            out
+        })
+        .collect();
+    if spread == typed {
+        vec![typed]
+    } else {
+        vec![typed, spread]
+    }
+}
+
+/// The `WHERE` condition for `count` patterns over the columns `title` and `url`: the pattern
+/// `?n` in one of them, for every `n`.
+fn holding(title: &str, url: &str, count: usize) -> String {
+    (1..=count)
+        .map(|n| format!("({title} LIKE ?{n} ESCAPE '\\' OR {url} LIKE ?{n} ESCAPE '\\')"))
+        .collect::<Vec<_>>()
+        .join(" AND ")
+}
+
 /// Opens a copy for reading. The copy is one database file in write-ahead mode (its header
 /// says so, as the browser's does) with no frames of its own ([`Held`]): exclusive locking mode
 /// keeps SQLite's index of the empty log in memory rather than in a `-shm` file, no checkpoint
@@ -1480,13 +1679,20 @@ fn open(path: &Path) -> rusqlite::Result<rusqlite::Connection> {
 fn rows(
     db: &rusqlite::Connection,
     sql: &str,
-    pattern: &str,
+    patterns: &[String],
     browser: &str,
     icon: Option<&str>,
     bookmark: bool,
 ) -> rusqlite::Result<Vec<Hit>> {
     let mut statement = db.prepare(sql)?;
-    let found = statement.query_map(rusqlite::params![pattern, CANDIDATES as i64], |row| {
+    // The patterns are `?1` to `?n`, the limit `?n+1`.
+    let values = patterns
+        .iter()
+        .map(|pattern| rusqlite::types::Value::Text(pattern.clone()))
+        .chain(std::iter::once(rusqlite::types::Value::Integer(
+            CANDIDATES as i64,
+        )));
+    let found = statement.query_map(rusqlite::params_from_iter(values), |row| {
         Ok(Hit {
             url: row.get::<_, String>(0)?,
             // A page can be stored with no title, and its address is a better
@@ -1514,14 +1720,13 @@ fn chromium_bookmarks(path: &Path, query: &str, browser: &str, icon: Option<&str
         return Vec::new();
     };
 
-    let needle = query.to_lowercase();
     let mut out = Vec::new();
 
     // `roots` holds the bar, the other-bookmarks folder and the synced one,
     // each an ordinary node, so all three are walked the same way.
     if let Some(roots) = root.get("roots").and_then(|r| r.as_object()) {
         for node in roots.values() {
-            walk_bookmarks(node, &needle, browser, icon, &mut out);
+            walk_bookmarks(node, query, browser, icon, &mut out);
         }
     }
 
@@ -1530,7 +1735,7 @@ fn chromium_bookmarks(path: &Path, query: &str, browser: &str, icon: Option<&str
 
 fn walk_bookmarks(
     node: &serde_json::Value,
-    needle: &str,
+    query: &str,
     browser: &str,
     icon: Option<&str>,
     out: &mut Vec<Hit>,
@@ -1551,7 +1756,7 @@ fn walk_bookmarks(
                 return;
             }
 
-            if title.to_lowercase().contains(needle) || url.to_lowercase().contains(needle) {
+            if answers(query, title, url).is_some() {
                 out.push(Hit {
                     title: if title.is_empty() {
                         url.to_string()
@@ -1569,7 +1774,7 @@ fn walk_bookmarks(
         Some("folder") => {
             if let Some(children) = node.get("children").and_then(|c| c.as_array()) {
                 for child in children {
-                    walk_bookmarks(child, needle, browser, icon, out);
+                    walk_bookmarks(child, query, browser, icon, out);
                 }
             }
         }
@@ -1577,9 +1782,15 @@ fn walk_bookmarks(
     }
 }
 
-/// Everything one profile knows that matches.
-fn from_profile(profile: &Profile, query: &str, want: Want, scratch: &Path) -> Vec<Hit> {
-    let pattern = like(query);
+/// Everything one profile knows that matches, its copy made within what `copies` leaves.
+fn from_profile(
+    profile: &Profile,
+    query: &str,
+    want: Want,
+    scratch: &Path,
+    copies: &CopyBudget,
+) -> Vec<Hit> {
+    let filters = filters(query);
     let icon = profile
         .program
         .as_ref()
@@ -1594,20 +1805,28 @@ fn from_profile(profile: &Profile, query: &str, want: Want, scratch: &Path) -> V
                     .history
                     .as_ref()
                     .and_then(|p| Held::of(p, scratch))
-                    .filter(|held| held.fresh(STALE_AFTER).is_some());
+                    .filter(|held| held.fresh(STALE_AFTER, copies).is_some());
                 if let Some(held) = held {
                     out.extend(
-                        held.asked(|db| {
-                            rows(
-                                db,
-                                "SELECT url, title, visit_count FROM urls \
-                                 WHERE (title LIKE ?1 ESCAPE '\\' OR url LIKE ?1 ESCAPE '\\') \
-                                 ORDER BY visit_count DESC LIMIT ?2",
-                                &pattern,
-                                &profile.browser,
-                                icon,
-                                false,
-                            )
+                        held.asked(copies, |db| {
+                            let mut found = Vec::new();
+                            for patterns in &filters {
+                                let sql = format!(
+                                    "SELECT url, title, visit_count FROM urls WHERE {} \
+                                     ORDER BY visit_count DESC LIMIT ?{}",
+                                    holding("title", "url", patterns.len()),
+                                    patterns.len() + 1
+                                );
+                                found.extend(rows(
+                                    db,
+                                    &sql,
+                                    patterns,
+                                    &profile.browser,
+                                    icon,
+                                    false,
+                                )?);
+                            }
+                            Ok(found)
                         })
                         .unwrap_or_default(),
                     );
@@ -1628,38 +1847,33 @@ fn from_profile(profile: &Profile, query: &str, want: Want, scratch: &Path) -> V
                 .history
                 .as_ref()
                 .and_then(|p| Held::of(p, scratch))
-                .filter(|held| held.fresh(STALE_AFTER).is_some())
+                .filter(|held| held.fresh(STALE_AFTER, copies).is_some())
             else {
                 return out;
             };
-            let found = held.asked(|db| {
+            let found = held.asked(copies, |db| {
                 let mut found = Vec::new();
-                if want.bookmarks {
-                    found.extend(rows(
-                        db,
-                        "SELECT p.url, COALESCE(b.title, p.title), p.visit_count \
-                         FROM moz_bookmarks b JOIN moz_places p ON b.fk = p.id \
-                         WHERE b.type = 1 AND (b.title LIKE ?1 ESCAPE '\\' OR p.url LIKE ?1 ESCAPE '\\') \
-                         ORDER BY p.visit_count DESC LIMIT ?2",
-                        &pattern,
-                        &profile.browser,
-                        icon,
-                        true,
-                    )?);
-                }
-                if want.history {
-                    // `hidden` marks redirects and framed pages, which are visits
-                    // nobody made on purpose and would not recognise in a list.
-                    found.extend(rows(
-                        db,
-                        "SELECT url, title, visit_count FROM moz_places \
-                         WHERE hidden = 0 AND (title LIKE ?1 ESCAPE '\\' OR url LIKE ?1 ESCAPE '\\') \
-                         ORDER BY visit_count DESC LIMIT ?2",
-                        &pattern,
-                        &profile.browser,
-                        icon,
-                        false,
-                    )?);
+                for patterns in &filters {
+                    let limit = patterns.len() + 1;
+                    if want.bookmarks {
+                        let sql = format!(
+                            "SELECT p.url, COALESCE(b.title, p.title), p.visit_count \
+                             FROM moz_bookmarks b JOIN moz_places p ON b.fk = p.id \
+                             WHERE b.type = 1 AND {} ORDER BY p.visit_count DESC LIMIT ?{limit}",
+                            holding("b.title", "p.url", patterns.len())
+                        );
+                        found.extend(rows(db, &sql, patterns, &profile.browser, icon, true)?);
+                    }
+                    if want.history {
+                        // `hidden` marks redirects and framed pages, which are visits
+                        // nobody made on purpose and would not recognise in a list.
+                        let sql = format!(
+                            "SELECT url, title, visit_count FROM moz_places \
+                             WHERE hidden = 0 AND {} ORDER BY visit_count DESC LIMIT ?{limit}",
+                            holding("title", "url", patterns.len())
+                        );
+                        found.extend(rows(db, &sql, patterns, &profile.browser, icon, false)?);
+                    }
                 }
                 Ok(found)
             });
@@ -1667,6 +1881,9 @@ fn from_profile(profile: &Profile, query: &str, want: Want, scratch: &Path) -> V
         }
     }
 
+    // A page both filters reached is one page.
+    let mut seen = std::collections::HashSet::new();
+    out.retain(|hit| seen.insert((hit.url.clone(), hit.bookmark)));
     out
 }
 
@@ -1676,12 +1893,22 @@ fn from_profile(profile: &Profile, query: &str, want: Want, scratch: &Path) -> V
 /// well, and in more than one browser. Collapsing on the address means one row
 /// per page; keeping the bookmark when there is one means the row says it is
 /// saved, which is the more useful of the two things to know.
-pub fn rank(mut hits: Vec<Hit>, query: &str, limit: usize) -> Vec<Hit> {
-    let needle = query.to_lowercase();
+pub fn rank(hits: Vec<Hit>, query: &str, limit: usize) -> Vec<Hit> {
+    // A page the matcher does not take is not shown: the database's coarse filter reaches every
+    // page a skipped letter could, and more.
+    let mut hits: Vec<(Answer, Hit)> = hits
+        .into_iter()
+        .filter_map(|hit| answers(query, &hit.title, &hit.url).map(|answer| (answer, hit)))
+        .collect();
 
-    hits.sort_by(|a, b| {
-        score(b, &needle)
-            .cmp(&score(a, &needle))
+    // By how well it matched; then, saving a page being a deliberate act and visiting one not,
+    // a bookmark above history of the same strength without outranking a better match; then
+    // the visits, then the shorter title.
+    hits.sort_by(|(a_answer, a), (b_answer, b)| {
+        a_answer
+            .rank
+            .cmp(&b_answer.rank)
+            .then_with(|| b.bookmark.cmp(&a.bookmark))
             .then_with(|| b.visits.cmp(&a.visits))
             .then_with(|| a.title.len().cmp(&b.title.len()))
     });
@@ -1689,7 +1916,7 @@ pub fn rank(mut hits: Vec<Hit>, query: &str, limit: usize) -> Vec<Hit> {
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::with_capacity(limit.min(hits.len()));
 
-    for hit in hits {
+    for (_, hit) in hits {
         if out.len() >= limit {
             break;
         }
@@ -1701,35 +1928,84 @@ pub fn rank(mut hits: Vec<Hit>, query: &str, limit: usize) -> Vec<Hit> {
     out
 }
 
-/// How well a page answers what was typed.
-///
-/// Deliberately coarse. It only has to separate the obvious from the
-/// incidental, because within a band the visit count decides, and that is a
-/// better signal than any arithmetic over the title.
-fn score(hit: &Hit, needle: &str) -> i32 {
-    let title = hit.title.to_lowercase();
-    let url = hit.url.to_lowercase();
-
-    let mut score = match () {
-        _ if title == *needle => 100,
-        _ if title.starts_with(needle) => 80,
-        // The host is what somebody means by "the site", so matching there
-        // beats matching somewhere down a path.
-        _ if host_of(&url).starts_with(needle) => 70,
-        _ if title.contains(needle) => 50,
-        _ if url.contains(needle) => 30,
-        _ => 0,
-    };
-
-    // Saving a page is a deliberate act and visiting one is not, so a bookmark
-    // outranks history of the same strength without outranking a better match.
-    if hit.bookmark {
-        score += 15;
-    }
-
-    score
+/// How a tab or a remembered page answers what was typed (D217 d), the same for both so the two
+/// sort by relevance together: through the index's own matcher
+/// ([`crate::registry::match_name`]: the title exact, a word of it, its initials, a near
+/// subsequence, so a skipped letter still matches), on the title and on the address; a query
+/// of several words that matches neither whole matches when each word matches one of them, in
+/// any order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Answer {
+    /// How well, best first: the matcher's class, then the title before the address.
+    pub rank: (crate::registry::MatchClass, bool),
+    /// The title's characters matched, as indices.
+    pub title: Vec<usize>,
+    /// The address's characters matched, as indices.
+    pub address: Vec<usize>,
 }
 
+/// How `title` and `address` answer `query` ([`Answer`]); `None` when they do not.
+pub fn answers(query: &str, title: &str, address: &str) -> Option<Answer> {
+    use crate::registry::match_name;
+    let lowered = |text: &str| -> Vec<char> { text.to_lowercase().chars().collect() };
+    let needle = lowered(query.trim());
+    if needle.is_empty() {
+        return None;
+    }
+    let on_address = |needle: &[char]| {
+        (!address.is_empty())
+            .then(|| match_name(needle, address))
+            .flatten()
+    };
+    let on_title = match_name(&needle, title);
+    let in_address = on_address(&needle);
+    if on_title.is_some() || in_address.is_some() {
+        let rank = match (&on_title, &in_address) {
+            (Some((by_title, _)), Some((by_address, _))) if by_address < by_title => {
+                (*by_address, true)
+            }
+            (Some((by_title, _)), _) => (*by_title, false),
+            (None, Some((by_address, _))) => (*by_address, true),
+            (None, None) => unreachable!("one of them matched"),
+        };
+        return Some(Answer {
+            rank,
+            title: on_title.map(|(_, at)| at).unwrap_or_default(),
+            address: in_address.map(|(_, at)| at).unwrap_or_default(),
+        });
+    }
+    let words: Vec<Vec<char>> = query.split_whitespace().map(lowered).collect();
+    if words.len() < 2 {
+        return None;
+    }
+    let mut answer = Answer {
+        rank: (crate::registry::MatchClass::ExactTitle, false),
+        title: Vec::new(),
+        address: Vec::new(),
+    };
+    for word in &words {
+        let on_title = match_name(word, title);
+        let in_address = on_address(word);
+        let class = match (&on_title, &in_address) {
+            (Some((a, _)), Some((b, _))) => (*a).min(*b),
+            (Some((a, _)), None) | (None, Some((a, _))) => *a,
+            (None, None) => return None,
+        };
+        // As good as its worst word, and below a match of the whole query of that class.
+        answer.rank = answer.rank.max((class, true));
+        answer.title.extend(on_title.map(|(_, at)| at).unwrap_or_default());
+        answer
+            .address
+            .extend(in_address.map(|(_, at)| at).unwrap_or_default());
+    }
+    for marks in [&mut answer.title, &mut answer.address] {
+        marks.sort_unstable();
+        marks.dedup();
+    }
+    Some(answer)
+}
+
+#[cfg(test)]
 fn host_of(url: &str) -> &str {
     url.split_once("://")
         .map(|(_, rest)| rest)
@@ -1740,8 +2016,15 @@ fn host_of(url: &str) -> &str {
         .trim_start_matches("www.")
 }
 
-/// Searches every profile of every browser that is present.
-pub fn search(query: &str, limit: usize, want: Want, scratch: &Path) -> Vec<Hit> {
+/// Searches every profile of every browser that is present, each copy made within what
+/// `copies` leaves for the day.
+pub fn search(
+    query: &str,
+    limit: usize,
+    want: Want,
+    scratch: &Path,
+    copies: &CopyBudget,
+) -> Vec<Hit> {
     if query.trim().is_empty() || (!want.history && !want.bookmarks) {
         return Vec::new();
     }
@@ -1761,7 +2044,7 @@ pub fn search(query: &str, limit: usize, want: Want, scratch: &Path) -> Vec<Hit>
 
     let mut hits = Vec::new();
     for profile in &found {
-        hits.extend(from_profile(profile, query, want, scratch));
+        hits.extend(from_profile(profile, query, want, scratch, copies));
     }
 
     rank(hits, query, limit)
@@ -1775,16 +2058,17 @@ pub fn search(query: &str, limit: usize, want: Want, scratch: &Path) -> Vec<Hit>
 /// **A miss is asked again of a fresh copy** when the copy is older than `since` (the summon
 /// the question belongs to): the tab in front is usually the page opened last, which a copy
 /// taken before it cannot hold. A profile's copy is renewed so at most once a
-/// [`RENEW_AT_MOST`], and renewals write at most [`RENEW_BYTES_A_DAY`] in any day (`renewals`
-/// keeps both), so a run of misses copies nothing more.
+/// [`RENEW_AT_MOST`], renewals write at most [`RENEW_BYTES_A_DAY`] in any day, and every copy
+/// together at most [`COPY_BYTES_A_DAY`] (`copies` keeps all three), so a run of misses copies
+/// nothing more.
 pub fn visited(
     browser: &str,
     forms: &[String],
     scratch: &Path,
     since: SystemTime,
-    renewals: &Renewals,
+    copies: &CopyBudget,
 ) -> bool {
-    visited_in(&profiles(), browser, forms, scratch, since, renewals)
+    visited_in(&profiles(), browser, forms, scratch, since, copies)
 }
 
 /// [`visited`] over `profiles`.
@@ -1794,7 +2078,7 @@ pub fn visited_in(
     forms: &[String],
     scratch: &Path,
     since: SystemTime,
-    renewals: &Renewals,
+    copies: &CopyBudget,
 ) -> bool {
     profiles
         .iter()
@@ -1806,124 +2090,328 @@ pub fn visited_in(
             let Some(held) = Held::of(source, scratch) else {
                 return false;
             };
-            if held.fresh(STALE_AFTER).is_none() {
+            if held.fresh(STALE_AFTER, copies).is_none() {
                 return false;
             }
-            if held.holds(profile.family, forms) {
+            if held.holds(profile.family, forms, copies) {
                 return true;
             }
             let older = std::fs::metadata(&held.copy)
                 .and_then(|meta| meta.modified())
                 .is_ok_and(|made| made < since);
             older
-                && renewals
-                    .renew(source, |allowance| {
+                && copies
+                    .renew(held.folder(), source, |allowance| {
                         held.fresh_within(Duration::ZERO, allowance)
                     })
                     .flatten()
                     .is_some()
-                && held.holds(profile.family, forms)
+                && held.holds(profile.family, forms, copies)
         })
 }
 
 /// How often one profile's history copy may be made again for a tab's address: once a minute.
 pub const RENEW_AT_MOST: Duration = Duration::from_secs(60);
 
-/// How many bytes renewals may write in any 24 hours, every profile's together (D231 a), so no
-/// day passes it however the person browses: a renewal stops short of it rather than pass it.
-/// Once it is spent, a profile's copy is made again only at the page search's pace
-/// ([`STALE_AFTER`]) until the oldest of those bytes are a day old.
+/// How many bytes renewals may write in any 24 hours, every profile's together (D231 a), inside
+/// [`COPY_BYTES_A_DAY`]. Once it is spent, a profile's copy is made again only at the page
+/// search's pace ([`STALE_AFTER`]) until the oldest of those bytes are a day old.
 pub const RENEW_BYTES_A_DAY: u64 = 60_000_000;
 
-/// The window [`RENEW_BYTES_A_DAY`] counts over.
+/// How many bytes every history copy may write in any 24 hours (D233): renewals, page-search
+/// copies and first copies, every profile's together. Past it no copy is made until the window
+/// gives bytes back, and answers come from the copy already on disk: a day of browsing nonstop
+/// costs freshness, never bytes.
+pub const COPY_BYTES_A_DAY: u64 = 80_000_000;
+
+/// The window [`COPY_BYTES_A_DAY`] and [`RENEW_BYTES_A_DAY`] count over.
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// When each profile's history copy was last made again for a tab's address, by its source, and
-/// the bytes renewals wrote in the last day. One entry per profile asked about (at most a
-/// handful) and one per renewal that wrote anything in the day (at most 1,440 a profile), held
-/// by the core.
-pub struct Renewals {
-    kept: std::sync::Mutex<Spent>,
-    budget: u64,
+/// The bytes every history copy in a folder wrote in the last day, kept on the disk beside the
+/// copies ([`LEDGER`]) so a restart, a relaunch after a crash and a second Flashrail sharing the
+/// folder spend one budget (CB1B M1); and, in memory, when each profile's copy was last made again
+/// for a tab's address, by its source.
+///
+/// **A making reserves before it writes**: the ledger records the allowance it is given, under a
+/// lock every process takes ([`LEDGER`]`.lock`), flushed before the making begins, and is settled
+/// to the bytes it wrote once it ends; a making killed part way leaves its reservation counted.
+/// Every making runs under that lock, one at a time, so two never spend the same bytes; a making
+/// writes only the blocks that changed, 20 ms here. What is left below one block ([`BLOCK`]) is
+/// spent: no making can write less (CB1B C1). Held by the core; one ledger line per making that
+/// wrote anything in the day (a renewal at most once a minute a profile, a page-search making at
+/// most once in five).
+pub struct CopyBudget {
+    kept: std::sync::Mutex<Kept>,
+    /// Every copy's bytes in a window.
+    total: u64,
+    /// Renewals' bytes in a window, inside `total`.
+    renewals: u64,
     window: Duration,
     at_most: Duration,
+    /// The cases that are not about the budget keep no ledger.
+    on_disk: bool,
 }
 
 #[derive(Default)]
-struct Spent {
+struct Kept {
     last: std::collections::HashMap<PathBuf, std::time::Instant>,
-    /// Each renewal in the window that wrote anything: when it ended, and its bytes.
-    writes: std::collections::VecDeque<(std::time::Instant, u64)>,
     /// How far a case has moved the clock on; zero outside the cases.
     ahead: Duration,
+    /// Makings this process has reserved, for each one's name in the ledger.
+    made: u64,
 }
 
-impl Default for Renewals {
-    fn default() -> Self {
-        Self::within(RENEW_BYTES_A_DAY, DAY, RENEW_AT_MOST)
+/// The ledger of a folder's copies: one line a making, `<name> <ms since 1970> <bytes> <r|c>`
+/// (a renewal, or any other copy), written whole through `.part`, flushed and renamed.
+const LEDGER: &str = "copies.ledger";
+
+/// One making in a ledger.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Entry {
+    name: String,
+    /// When it was reserved, or when it ended once settled.
+    at: SystemTime,
+    bytes: u64,
+    renewal: bool,
+}
+
+/// The makings `into`'s ledger holds within `window` of `now`: an entry dated after `now` (the
+/// clock set back) as `now`; a line that does not read, none.
+fn ledger(into: &Path, now: SystemTime, window: Duration) -> Vec<Entry> {
+    let Ok(text) = std::fs::read_to_string(into.join(LEDGER)) else {
+        return Vec::new();
+    };
+    text.lines()
+        .filter_map(|line| {
+            let mut parts = line.split_whitespace();
+            let name = parts.next()?.to_string();
+            let ms: u64 = parts.next()?.parse().ok()?;
+            let bytes = parts.next()?.parse().ok()?;
+            let renewal = match parts.next()? {
+                "r" => true,
+                "c" => false,
+                _ => return None,
+            };
+            let at = (SystemTime::UNIX_EPOCH + Duration::from_millis(ms)).min(now);
+            Some(Entry {
+                name,
+                at,
+                bytes,
+                renewal,
+            })
+        })
+        .filter(|entry| now.duration_since(entry.at).is_ok_and(|age| age < window))
+        .collect()
+}
+
+/// `entries` written as `into`'s ledger, whole, flushed before it replaces the one before.
+fn write_ledger(into: &Path, entries: &[Entry]) -> std::io::Result<()> {
+    use std::io::Write;
+    let text: String = entries
+        .iter()
+        .map(|entry| {
+            let ms = entry
+                .at
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map_or(0, |since| since.as_millis());
+            let kind = if entry.renewal { "r" } else { "c" };
+            format!("{} {ms} {} {kind}\n", entry.name, entry.bytes)
+        })
+        .collect();
+    let part = into.join(format!("{LEDGER}.part"));
+    let mut file = std::fs::File::create(&part)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(&part, into.join(LEDGER))
+}
+
+/// The lock on `into`'s ledger, which every process spending it takes, waited for
+/// [`LOCK_WAIT`] at most; `None` when it was not had.
+fn lock_ledger(into: &Path) -> Option<std::fs::File> {
+    std::fs::create_dir_all(into).ok()?;
+    let lock = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(into.join(format!("{LEDGER}.lock")))
+        .ok()?;
+    let until = std::time::Instant::now() + LOCK_WAIT;
+    loop {
+        match lock.try_lock() {
+            Ok(()) => return Some(lock),
+            Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < until => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(_) => return None,
+        }
     }
 }
 
-impl Renewals {
-    /// Renewals writing at most `budget` bytes in any `window`, each profile's at most once an
-    /// `at_most`.
-    fn within(budget: u64, window: Duration, at_most: Duration) -> Self {
+/// The bytes of `entries`, and renewals' part of them.
+fn summed(entries: &[Entry]) -> (u64, u64) {
+    entries.iter().fold((0u64, 0u64), |(every, renewed), entry| {
+        (
+            every.saturating_add(entry.bytes),
+            if entry.renewal {
+                renewed.saturating_add(entry.bytes)
+            } else {
+                renewed
+            },
+        )
+    })
+}
+
+impl Default for CopyBudget {
+    fn default() -> Self {
+        Self::within(COPY_BYTES_A_DAY, RENEW_BYTES_A_DAY, DAY, RENEW_AT_MOST)
+    }
+}
+
+impl CopyBudget {
+    /// Every copy writing at most `total` bytes in any `window`, renewals at most `renewals` of
+    /// them, each profile's renewal at most once an `at_most`.
+    fn within(total: u64, renewals: u64, window: Duration, at_most: Duration) -> Self {
         Self {
             kept: std::sync::Mutex::default(),
-            budget,
+            total,
+            renewals,
             window,
             at_most,
+            on_disk: true,
         }
     }
 
-    /// `make` run as a renewal of `source`'s copy, given what is left of the budget to write,
-    /// when one may run now: `None` when none may (one ran within the `at_most`, or the
-    /// window's bytes are spent). The bytes `make` wrote are counted whether or not it
-    /// succeeded. Renewals run one at a time, so two never spend the same bytes; a renewal
-    /// writes only the blocks that changed, 20 ms here.
+    /// No bound and no ledger, for the cases that are not about the budget.
+    #[cfg(test)]
+    fn unbounded() -> Self {
+        Self {
+            on_disk: false,
+            ..Self::within(u64::MAX, u64::MAX, DAY, Duration::ZERO)
+        }
+    }
+
+    /// What `entries` leave every copy, and renewals (never more than every copy): below one
+    /// block, nothing.
+    fn left(&self, entries: &[Entry]) -> (u64, u64) {
+        let (every, renewed) = summed(entries);
+        let spent_below_a_block = |left: u64| if left < BLOCK as u64 { 0 } else { left };
+        let total = self.total.saturating_sub(every);
+        (
+            spent_below_a_block(total),
+            spent_below_a_block(self.renewals.saturating_sub(renewed).min(total)),
+        )
+    }
+
+    /// `make` run with `left` reserved in `into`'s ledger first (its lock held by the caller),
+    /// and the ledger settled to what it wrote after; with nothing when the reservation could not
+    /// be written.
+    fn reserved<T>(
+        &self,
+        into: &Path,
+        kept: &mut Kept,
+        left: u64,
+        renewal: bool,
+        make: impl FnOnce(&Allowance) -> T,
+    ) -> T {
+        if !self.on_disk {
+            return make(&Allowance::of(left));
+        }
+        let now = SystemTime::now() + kept.ahead;
+        kept.made += 1;
+        let ms = now
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_or(0, |since| since.as_millis());
+        let name = format!("{}-{ms}-{}", std::process::id(), kept.made);
+        let mut entries = ledger(into, now, self.window);
+        entries.push(Entry {
+            name: name.clone(),
+            at: now,
+            bytes: left,
+            renewal,
+        });
+        let reserved = left > 0 && write_ledger(into, &entries).is_ok();
+        let allowance = Allowance::of(if reserved { left } else { 0 });
+        let made = make(&allowance);
+        if reserved {
+            let ended = SystemTime::now() + kept.ahead;
+            let mut entries = ledger(into, ended, self.window);
+            entries.retain(|entry| entry.name != name);
+            if allowance.used() > 0 {
+                entries.push(Entry {
+                    name,
+                    at: ended,
+                    bytes: allowance.used(),
+                    renewal,
+                });
+            }
+            // Not settled, the reservation stays counted: never fewer bytes than were written.
+            let _ = write_ledger(into, &entries);
+        }
+        made
+    }
+
+    /// `make` run as a making of a copy in `into` for the page search, a first copy or a copy
+    /// made again whole, given what the window leaves every copy: nothing once that is spent (or
+    /// the ledger's lock was not had), so `make` writes nothing and answers from the copy already
+    /// on disk. The bytes it wrote are counted whether or not it succeeded.
+    fn spend<T>(&self, into: &Path, make: impl FnOnce(&Allowance) -> T) -> T {
+        let mut kept = self.kept.lock().unwrap_or_else(|p| p.into_inner());
+        if !self.on_disk {
+            return make(&Allowance::unbounded());
+        }
+        let Some(_lock) = lock_ledger(into) else {
+            return make(&Allowance::of(0));
+        };
+        // Read once the lock is had: a making that held it settled after any time read before.
+        let now = SystemTime::now() + kept.ahead;
+        let (left, _) = self.left(&ledger(into, now, self.window));
+        self.reserved(into, &mut kept, left, false, make)
+    }
+
+    /// `make` run as a renewal of `source`'s copy in `into`, given what the window leaves
+    /// renewals, when one may run now: `None` when none may (one ran within the `at_most`, the
+    /// window's bytes are spent, or the ledger's lock was not had). The bytes `make` wrote are
+    /// counted whether or not it succeeded.
     fn renew(
         &self,
+        into: &Path,
         source: &Path,
         make: impl FnOnce(&Allowance) -> Option<u64>,
     ) -> Option<Option<u64>> {
-        let mut spent = self.kept.lock().unwrap_or_else(|p| p.into_inner());
-        let now = std::time::Instant::now() + spent.ahead;
-        if spent
+        let mut kept = self.kept.lock().unwrap_or_else(|p| p.into_inner());
+        let instant = std::time::Instant::now() + kept.ahead;
+        if kept
             .last
             .get(source)
-            .is_some_and(|at| now.duration_since(*at) < self.at_most)
+            .is_some_and(|at| instant.duration_since(*at) < self.at_most)
         {
             return None;
         }
-        let window = self.window;
-        while spent
-            .writes
-            .front()
-            .is_some_and(|(at, _)| now.duration_since(*at) >= window)
-        {
-            spent.writes.pop_front();
-        }
-        let used: u64 = spent.writes.iter().map(|(_, bytes)| bytes).sum();
-        let left = self.budget.saturating_sub(used);
+        let _lock = if self.on_disk {
+            Some(lock_ledger(into)?)
+        } else {
+            None
+        };
+        let now = SystemTime::now() + kept.ahead;
+        let (_, left) = if self.on_disk {
+            self.left(&ledger(into, now, self.window))
+        } else {
+            (u64::MAX, u64::MAX)
+        };
         if left == 0 {
             return None;
         }
-        spent.last.insert(source.to_path_buf(), now);
-        let allowance = Allowance::of(left);
-        let made = make(&allowance);
-        if allowance.used() > 0 {
-            // Counted from when the last of them was written.
-            let ended = std::time::Instant::now() + spent.ahead;
-            spent.writes.push_back((ended, allowance.used()));
-        }
-        Some(made)
+        kept.last.insert(source.to_path_buf(), instant);
+        Some(self.reserved(into, &mut kept, left, true, make))
     }
 
-    /// The bytes renewals wrote in the window.
+    /// The bytes every copy in `into` wrote in the window, and renewals' part of them.
     #[cfg(test)]
-    fn spent(&self) -> u64 {
-        let spent = self.kept.lock().unwrap_or_else(|p| p.into_inner());
-        spent.writes.iter().map(|(_, bytes)| bytes).sum()
+    fn spent(&self, into: &Path) -> (u64, u64) {
+        let kept = self.kept.lock().unwrap_or_else(|p| p.into_inner());
+        summed(&ledger(into, SystemTime::now() + kept.ahead, self.window))
     }
 
     /// The clock moved on by `by`, for a case.
@@ -1957,11 +2445,12 @@ fn holds(db: &rusqlite::Connection, family: Family, forms: &[String]) -> rusqlit
 
 impl Held {
     /// [`holds`], asked of this copy ([`Held::asked`]); no when it cannot be read.
-    fn holds(&self, family: Family, forms: &[String]) -> bool {
+    fn holds(&self, family: Family, forms: &[String], copies: &CopyBudget) -> bool {
         if lookup(family, forms).is_none() {
             return false;
         }
-        self.asked(|db| holds(db, family, forms)).unwrap_or(false)
+        self.asked(copies, |db| holds(db, family, forms))
+            .unwrap_or(false)
     }
 }
 
@@ -2468,7 +2957,7 @@ mod tests {
             history: Some(source.clone()),
             bookmarks: None,
         }];
-        let renewals = Renewals::default();
+        let copies = CopyBudget::default();
         let copy = readable_copy(&source, &scratch, STALE_AFTER).expect("the first copy");
         // A summon that began after every copy here is made, so only the minute's cap can stop a
         // second renewal.
@@ -2483,7 +2972,7 @@ mod tests {
         }
         let forms = crate::uia::history_forms;
         let ask = |address: &str| {
-            visited_in(&profiles, "Zen", &forms(address), &scratch, summoned, &renewals)
+            visited_in(&profiles, "Zen", &forms(address), &scratch, summoned, &copies)
         };
         assert!(ask("new.example"), "the page newer than the copy was not found");
         let made = std::fs::metadata(&copy).and_then(|meta| meta.modified()).expect("made");
@@ -2525,8 +3014,8 @@ mod tests {
         );
     }
 
-    /// A stale copy whose source has no log and is as it was when the copy was made, last
-    /// written well before that making, is not copied again: what the copy holds stays (a mark
+    /// A stale copy whose source has no log and is as it was when the copy was made, which this
+    /// PC saw so well before that making, is not copied again: what the copy holds stays (a mark
     /// of the same length written into it here survives), and it is fresh again.
     #[test]
     fn an_unchanged_source_is_not_copied_again() {
@@ -2540,6 +3029,14 @@ mod tests {
             .expect("an old write time");
         let into = dir.path().join("copies");
         let copy = readable_copy(&source, &into, STALE_AFTER).expect("a copy");
+        // This PC first saw the source as it is an hour before the making compared it.
+        let made = Made::read(&copy).expect("a record");
+        Made {
+            seen: made.compared - Duration::from_secs(3600),
+            ..made
+        }
+        .write(&copy)
+        .expect("the record");
         std::fs::write(&copy, b"marked, same").expect("the copy marked");
         std::fs::File::options()
             .write(true)
@@ -3001,7 +3498,7 @@ mod tests {
             history: Some(browser.path.clone()),
             bookmarks: None,
         }];
-        let renewals = Renewals::default();
+        let copies = CopyBudget::default();
         let ask = |address: &str| {
             visited_in(
                 &profiles,
@@ -3009,7 +3506,7 @@ mod tests {
                 &crate::uia::history_forms(address),
                 &scratch,
                 SystemTime::UNIX_EPOCH,
-                &renewals,
+                &copies,
             )
         };
         assert!(ask("kept.example"));
@@ -3028,7 +3525,7 @@ mod tests {
             history: true,
             bookmarks: false,
         };
-        let found = from_profile(&profiles[0], "kept", history, &scratch);
+        let found = from_profile(&profiles[0], "kept", history, &scratch, &copies);
         assert!(
             found.iter().any(|hit| hit.url == "https://kept.example/"),
             "the page search read nothing from a damaged copy: {found:?}"
@@ -3039,11 +3536,13 @@ mod tests {
         let source = broken.join("places.sqlite");
         std::fs::write(&source, vec![0x33; 8192]).expect("a source no database reads");
         let held = Held::of(&source, &scratch).expect("held");
-        assert_eq!(held.fresh(STALE_AFTER), Some(8192));
-        assert_eq!(
-            held.asked(|db| holds(db, Family::Firefox, &crate::uia::history_forms("a.example"))),
-            None
-        );
+        assert_eq!(held.fresh(STALE_AFTER, &copies), Some(8192));
+        let asked = || {
+            held.asked(&copies, |db| {
+                holds(db, Family::Firefox, &crate::uia::history_forms("a.example"))
+            })
+        };
+        assert_eq!(asked(), None);
         assert!(
             Made::read(&held.copy).expect("a record").failed,
             "the failure was not noted"
@@ -3052,10 +3551,7 @@ mod tests {
             .and_then(|meta| meta.modified())
             .expect("made");
         std::thread::sleep(Duration::from_millis(30));
-        assert_eq!(
-            held.asked(|db| holds(db, Family::Firefox, &crate::uia::history_forms("a.example"))),
-            None
-        );
+        assert_eq!(asked(), None);
         assert_eq!(
             std::fs::metadata(&held.copy)
                 .and_then(|meta| meta.modified())
@@ -3400,11 +3896,21 @@ mod tests {
         let copy = readable_copy(&browser.path, &into, STALE_AFTER).expect("a copy");
         browser.visit("https://b.example/");
         readable_copy(&browser.path, &into, Duration::ZERO).expect("folded");
-        let one = ["copy flushed", "record flushed", "record in place"];
+        // The first making has no record to void; the fold voids the one before on the disk
+        // before its first block (CB1B M3).
+        let first = ["copy written", "copy flushed", "record flushed", "record in place"];
+        let fold = [
+            "record voided",
+            "copy written",
+            "copy flushed",
+            "record flushed",
+            "record in place",
+        ];
         assert_eq!(
             STEPS.with(|steps| steps.borrow().clone()),
-            [one, one].concat(),
-            "a record was written before its copy was on the disk"
+            [&first[..], &fold[..]].concat(),
+            "a record was written before its copy was on the disk, or the record before was \
+             not void on the disk before the copy's first block"
         );
         assert!(Made::read(&copy).is_some());
         assert!(!with_suffix(&copy, ".made.part").exists());
@@ -3444,39 +3950,241 @@ mod tests {
     /// are given back.
     #[test]
     fn renewals_write_at_most_their_budget_in_a_day() {
-        /// A making that writes `bytes`, all of them or none.
-        fn write(bytes: u64) -> impl FnOnce(&Allowance) -> Option<u64> {
-            move |allowance| allowance.take(bytes).ok().map(|()| bytes)
-        }
-        let renewals = Renewals::within(10_000, DAY, Duration::ZERO);
+        let dir = tempfile::tempdir().expect("a folder");
+        let into = dir.path();
+        let copies = CopyBudget::within(u64::MAX, 12_288, DAY, Duration::ZERO);
         let source = Path::new("places.sqlite");
-        assert_eq!(renewals.renew(source, write(6_000)), Some(Some(6_000)));
-        assert_eq!(renewals.renew(source, write(6_000)), Some(None));
-        assert_eq!(renewals.renew(source, write(4_000)), Some(Some(4_000)));
-        assert_eq!(renewals.spent(), 10_000);
+        assert_eq!(copies.renew(into, source, write(8_192)), Some(Some(8_192)));
+        assert_eq!(copies.renew(into, source, write(8_192)), Some(None));
+        assert_eq!(copies.renew(into, source, write(4_096)), Some(Some(4_096)));
+        assert_eq!(copies.spent(into), (12_288, 12_288));
         let ran = std::cell::Cell::new(false);
-        let tried = renewals.renew(source, |_| {
+        let tried = copies.renew(into, source, |_| {
             ran.set(true);
             Some(0)
         });
         assert_eq!(tried, None, "a renewal ran with the day's bytes spent");
         assert!(!ran.get());
-        renewals.later(DAY - Duration::from_secs(1));
+        copies.later(DAY - Duration::from_secs(1));
         assert_eq!(
-            renewals.renew(source, write(1)),
+            copies.renew(into, source, write(1)),
             None,
             "bytes given back early"
         );
-        renewals.later(Duration::from_secs(1));
-        assert_eq!(renewals.renew(source, write(6_000)), Some(Some(6_000)));
+        copies.later(Duration::from_secs(1));
+        assert_eq!(copies.renew(into, source, write(8_192)), Some(Some(8_192)));
     }
 
-    /// **A renewal stops short of the day's budget** (D231 a): with 8 KB of it left and a
-    /// browser that changed more than that, the renewal writes no more than 8 KB, its copy part
-    /// made is not read (the page is not vouched for from it), and the page search's next
-    /// making makes the copy whole.
+    /// A making that writes `bytes`, all of them or none.
+    fn write(bytes: u64) -> impl FnOnce(&Allowance) -> Option<u64> {
+        move |allowance| allowance.take(bytes).ok().map(|()| bytes)
+    }
+
+    /// **Every copy together writes at most the day's budget** (D233), at its boundary: page
+    /// searches and renewals spend one budget; with a block and a byte left a making of both
+    /// still writes and one a byte more none; with less than a block left nothing may be
+    /// written (CB1B C1: no making writes less) and no renewal runs, though renewals' own budget
+    /// is not spent; renewals stop at their own budget inside it while page searches go on; and a
+    /// day after, the bytes are given back.
     #[test]
-    fn a_renewal_past_its_budget_stops_short_and_is_not_read() {
+    fn every_copy_together_writes_at_most_the_days_budget() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let into = dir.path();
+        let copies = CopyBudget::within(20_480, 12_288, DAY, Duration::ZERO);
+        let source = Path::new("places.sqlite");
+        assert_eq!(copies.spend(into, write(8_192)), Some(8_192));
+        assert_eq!(copies.renew(into, source, write(8_191)), Some(Some(8_191)));
+        assert_eq!(copies.spent(into), (16_383, 8_191));
+        assert_eq!(copies.spend(into, write(4_098)), None, "a byte past the budget");
+        assert_eq!(copies.spend(into, write(4_097)), Some(4_097), "the budget's last bytes");
+        assert_eq!(copies.spent(into), (20_480, 8_191));
+        assert_eq!(copies.spend(into, write(1)), None, "a page search past the budget");
+        assert!(
+            copies.spend(into, |allowance| !allowance.holds(1)),
+            "a making was given room past the budget"
+        );
+        let ran = std::cell::Cell::new(false);
+        let tried = copies.renew(into, source, |_| {
+            ran.set(true);
+            Some(0)
+        });
+        assert_eq!(tried, None, "a renewal ran with every copy's bytes spent");
+        assert!(!ran.get());
+        assert_eq!(copies.spent(into), (20_480, 8_191));
+        copies.later(DAY);
+        assert_eq!(copies.renew(into, source, write(12_288)), Some(Some(12_288)));
+        assert_eq!(
+            copies.renew(into, source, write(1)),
+            None,
+            "a renewal past renewals' own budget"
+        );
+        assert_eq!(
+            copies.spend(into, write(8_192)),
+            Some(8_192),
+            "page searches stopped too"
+        );
+        assert_eq!(copies.spent(into), (20_480, 12_288));
+
+        // 1,792 bytes left (what 60,000,000 leaves of whole blocks): spent.
+        let other = tempfile::tempdir().expect("a folder");
+        let copies = CopyBudget::within(8_192 + 1_792, 8_192 + 1_792, DAY, Duration::ZERO);
+        assert_eq!(copies.spend(other.path(), write(8_192)), Some(8_192));
+        assert!(
+            copies.spend(other.path(), |allowance| !allowance.holds(1)),
+            "less than a block was given to a making"
+        );
+        assert_eq!(copies.renew(other.path(), source, write(1)), None);
+    }
+
+    /// **The budget is kept on the disk, for every process spending it** (CB1B M1): a second
+    /// budget over the same folder (a restart, or a second Flashrail sharing it) sees what the
+    /// first spent; two spending at once share one budget, one of them refused; a making killed
+    /// part way (here, one that panics) leaves its reservation counted; and an entry dated after
+    /// now (the clock set back) counts as now.
+    #[test]
+    fn the_budget_is_kept_on_the_disk_for_every_process_spending_it() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let into = dir.path();
+        let budget = || CopyBudget::within(20_480, 20_480, DAY, Duration::ZERO);
+        assert_eq!(budget().spend(into, write(8_192)), Some(8_192));
+        let again = budget();
+        assert_eq!(again.spent(into), (8_192, 0), "a restart forgot what was spent");
+        assert_eq!(again.spend(into, write(16_384)), None, "a restart spent the day again");
+
+        let both = tempfile::tempdir().expect("a folder");
+        let at_once = |_: usize| {
+            let into = both.path().to_path_buf();
+            std::thread::spawn(move || {
+                budget().spend(&into, |allowance| {
+                    std::thread::sleep(Duration::from_millis(100));
+                    write(12_288)(allowance)
+                })
+            })
+        };
+        let made: Vec<Option<u64>> = (0..2)
+            .map(at_once)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|one| one.join().expect("a making"))
+            .collect();
+        assert_eq!(
+            made.iter().filter(|one| one.is_some()).count(),
+            1,
+            "two spending at once both spent: {made:?}"
+        );
+
+        let killed = tempfile::tempdir().expect("a folder");
+        let dies = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            budget().spend(killed.path(), |allowance| {
+                allowance.take(4_096).expect("a block");
+                panic!("killed part way");
+            })
+        }));
+        assert!(dies.is_err());
+        assert_eq!(
+            budget().spent(killed.path()),
+            (20_480, 0),
+            "a making killed part way left its reservation uncounted"
+        );
+
+        let ahead = tempfile::tempdir().expect("a folder");
+        let later = SystemTime::now() + DAY * 30;
+        let ms = later
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .expect("after 1970")
+            .as_millis();
+        std::fs::write(ahead.path().join(LEDGER), format!("x {ms} 16384 c\n")).expect("a ledger");
+        let copies = budget();
+        assert_eq!(copies.spent(ahead.path()), (16_384, 0), "a later entry was not counted");
+        assert_eq!(copies.spend(ahead.path(), write(8_192)), None);
+        copies.later(DAY);
+        assert_eq!(
+            copies.spend(ahead.path(), write(8_192)),
+            Some(8_192),
+            "an entry dated after now was counted past a day"
+        );
+    }
+
+    /// The Zen stand-in's profile for `browser`, read as a search reads it.
+    fn zen_profile(browser: &Browser) -> Profile {
+        Profile {
+            browser: "Zen".to_string(),
+            family: Family::Firefox,
+            name: "scratch".to_string(),
+            program: None,
+            history: Some(browser.path.clone()),
+            bookmarks: None,
+        }
+    }
+
+    /// `copy` made as if `by` ago, so the page search makes it again.
+    fn aged(copy: &Path, by: Duration) {
+        std::fs::File::options()
+            .write(true)
+            .open(copy)
+            .and_then(|file| file.set_modified(SystemTime::now() - by))
+            .expect("an older copy");
+    }
+
+    /// **Past the day's budget no copy is made, and the copy on disk answers** (D233): a first
+    /// copy and a page search spend one budget; with 1,792 bytes of it left (less than a block)
+    /// the page search's making of a stale copy writes nothing, and its
+    /// answers come from the copy already made, its record kept; once the window gives the
+    /// bytes back, the next making brings the copy up to its source.
+    #[test]
+    fn past_the_days_budget_no_copy_is_made_and_the_copy_on_disk_answers() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let profile_dir = dir.path().join("profile");
+        std::fs::create_dir_all(&profile_dir).expect("a profile");
+        let browser = Browser::new(&profile_dir.join("places.sqlite"), 4096);
+        browser.visit_many(50, "old");
+        let profile = zen_profile(&browser);
+        let scratch = dir.path().join("copies");
+        let copies = CopyBudget::within(1_000_000, 600_000, DAY, Duration::ZERO);
+        let history = Want {
+            history: true,
+            bookmarks: false,
+        };
+        let urls = |hits: Vec<Hit>| hits.into_iter().map(|hit| hit.url).collect::<Vec<_>>();
+        let found = urls(from_profile(&profile, "old", history, &scratch, &copies));
+        assert!(found.iter().any(|url| url.contains("old.example")), "{found:?}");
+        let (first, _) = copies.spent(&scratch);
+        assert!(first > 0, "the first copy was not counted");
+        // Every byte of the day but 1,792 spent: less than a block.
+        let rest = 1_000_000 - first - 1_792;
+        assert_eq!(copies.spend(&scratch, write(rest)), Some(rest));
+        browser.visit_many(50, "new");
+        let copy = copy_path(&browser.path, &scratch);
+        aged(&copy, STALE_AFTER * 2);
+        let found = urls(from_profile(&profile, "example", history, &scratch, &copies));
+        assert_eq!(
+            copies.spent(&scratch).0,
+            1_000_000 - 1_792,
+            "a making past the budget wrote"
+        );
+        assert!(Made::read(&copy).is_some(), "the copy's record was dropped");
+        assert!(
+            found.iter().any(|url| url.contains("old.example")),
+            "the copy on disk did not answer: {found:?}"
+        );
+        assert!(
+            !found.iter().any(|url| url.contains("new.example")),
+            "a copy was made past the budget: {found:?}"
+        );
+        copies.later(DAY);
+        let found = urls(from_profile(&profile, "new", history, &scratch, &copies));
+        assert!(
+            found.iter().any(|url| url.contains("new.example")),
+            "the copy was not made once the budget gave bytes back: {found:?}"
+        );
+    }
+
+    /// **A renewal past its budget writes nothing** (D231 a inside D233): with 8 KB of it left and
+    /// a browser that changed more than that, the renewal does not begin, so the copy and its
+    /// record stay as they were and still answer what they hold (the page newer than them is
+    /// not vouched for); the page search's next making brings the copy up to its source.
+    #[test]
+    fn a_renewal_past_its_budget_writes_nothing_and_the_copy_as_it_was_answers() {
         let dir = tempfile::tempdir().expect("a folder");
         let profile_dir = dir.path().join("profile");
         std::fs::create_dir_all(&profile_dir).expect("a profile");
@@ -3485,32 +4193,151 @@ mod tests {
         let scratch = dir.path().join("copies");
         let copy = readable_copy(&browser.path, &scratch, STALE_AFTER).expect("a copy");
         browser.visit_many(300, "new");
-        let profiles = [Profile {
-            browser: "Zen".to_string(),
-            family: Family::Firefox,
-            name: "scratch".to_string(),
-            program: None,
-            history: Some(browser.path.clone()),
-            bookmarks: None,
-        }];
-        let renewals = Renewals::within(8192, DAY, Duration::ZERO);
+        let profiles = [zen_profile(&browser)];
+        let copies = CopyBudget::within(u64::MAX, 8192, DAY, Duration::ZERO);
         let forms = crate::uia::history_forms("https://new.example/page/299");
         let summoned = SystemTime::now() + Duration::from_secs(3600);
         assert!(
-            !visited_in(&profiles, "Zen", &forms, &scratch, summoned, &renewals),
-            "a copy part made by a renewal past its budget was read"
+            !visited_in(&profiles, "Zen", &forms, &scratch, summoned, &copies),
+            "a page newer than the copy was vouched for past the budget"
         );
-        let spent = renewals.spent();
+        assert_eq!(copies.spent(&scratch), (0, 0), "a renewal past its budget wrote");
+        assert!(Made::read(&copy).is_some(), "the copy's record was dropped");
+        let old = crate::uia::history_forms("https://old.example/page/299");
         assert!(
-            spent > 0 && spent <= 8192,
-            "a renewal with 8192 bytes left wrote {spent}"
+            visited_in(&profiles, "Zen", &old, &scratch, summoned, &copies),
+            "the copy as it was did not answer"
         );
-        assert!(
-            Made::read(&copy).is_none(),
-            "a part made copy kept a record"
-        );
-        readable_copy(&browser.path, &scratch, STALE_AFTER).expect("made whole");
+        readable_copy(&browser.path, &scratch, Duration::ZERO).expect("made whole");
         assert!(holds_at(&copy, Family::Firefox, &forms));
+    }
+
+    /// **A spent renewal budget stops copies** (CB1B C1): with 1,792 bytes of renewals left,
+    /// five rounds of visits, each followed by a renewal and the page search's making within five
+    /// minutes of the last making: no making writes, the record stays, and the old copy is read;
+    /// the newer visits are found only once a making may write again.
+    #[test]
+    fn a_spent_renewal_budget_stops_copies_and_keeps_the_record() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let profile_dir = dir.path().join("profile");
+        std::fs::create_dir_all(&profile_dir).expect("a profile");
+        let browser = Browser::new(&profile_dir.join("places.sqlite"), 4096);
+        browser.visit_many(50, "old");
+        let scratch = dir.path().join("copies");
+        let profiles = [zen_profile(&browser)];
+        let copies = CopyBudget::within(u64::MAX, 8_192 + 1_792, DAY, Duration::ZERO);
+        let summoned = SystemTime::now() + Duration::from_secs(3600);
+        let history = Want {
+            history: true,
+            bookmarks: false,
+        };
+        // The first copy, then renewals' budget spent to 1,792 bytes.
+        from_profile(&profiles[0], "old", history, &scratch, &copies);
+        assert_eq!(
+            copies.renew(&scratch, Path::new("other"), write(8_192)),
+            Some(Some(8_192))
+        );
+        let copy = copy_path(&browser.path, &scratch);
+        let spent = copies.spent(&scratch);
+        for round in 0..5 {
+            browser.visit_many(50, &format!("round{round}"));
+            let forms = crate::uia::history_forms(&format!("https://round{round}.example/page/49"));
+            assert!(
+                !visited_in(&profiles, "Zen", &forms, &scratch, summoned, &copies),
+                "round {round}: a renewal ran past its budget"
+            );
+            assert!(Made::read(&copy).is_some(), "round {round}: the record was dropped");
+            let found = from_profile(&profiles[0], "example", history, &scratch, &copies);
+            assert!(
+                found.iter().all(|hit| !hit.url.contains("round")),
+                "round {round}: the page search made the copy: {found:?}"
+            );
+            assert!(found.iter().any(|hit| hit.url.contains("old.example")));
+            assert_eq!(copies.spent(&scratch), spent, "round {round}: a making wrote");
+        }
+    }
+
+    /// **The record is dropped only at the first write that changes the copy** (CB1B M2): a whole
+    /// making of an unchanged source with no log, its journal in flight from the moment the
+    /// database was compared, gives up with nothing written, its record kept and the copy
+    /// answered; a fold that writes nothing (its pages already in the copy) and meets the log
+    /// started over gives up the same way.
+    #[test]
+    fn a_making_that_writes_nothing_keeps_the_record() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let source = dir.path().join("History");
+        std::fs::write(&source, b"a history").expect("a source");
+        let into = dir.path().join("copies");
+        let copy = readable_copy(&source, &into, STALE_AFTER).expect("a copy");
+        let mut hot = vec![0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7];
+        hot.extend_from_slice(&[0; 20]);
+        let journal = with_suffix(&source, "-journal");
+        let commit = || std::fs::write(&journal, &hot).expect("a journal in flight");
+        assert_eq!(
+            resync(&source, &copy, &commit, &Allowance::unbounded()),
+            Err(Failed::Stale)
+        );
+        assert!(Made::read(&copy).is_some(), "a whole making that wrote nothing dropped it");
+        assert_eq!(std::fs::read(&copy).expect("the copy"), b"a history");
+        std::fs::remove_file(&journal).expect("the journal gone");
+
+        let browser = Browser::new(&dir.path().join("places.sqlite"), 4096);
+        browser.visit_many(20, "site");
+        let copy = readable_copy(&browser.path, &into, STALE_AFTER).expect("a copy");
+        let made = Made::read(&copy).expect("a record");
+        let at = made.log.clone().expect("a log");
+        // Changed in place (no page added), and the change already in the copy.
+        browser
+            .db
+            .execute_batch("UPDATE moz_places SET title = 'https://site.example/page/X'")
+            .expect("a change");
+        let committed = frames(&browser.log(), &at).expect("the frames");
+        let mut to = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .open(&copy)
+            .expect("the copy");
+        fold(&browser.log(), &mut to, &committed, &Allowance::unbounded()).expect("folded");
+        drop(to);
+        let restart = || {
+            browser.checkpoint("RESTART");
+            browser.visit("https://after.example/");
+        };
+        assert_eq!(
+            fold_since(&copy, &browser.log(), made, &at, &restart, &Allowance::unbounded()),
+            Err(Failed::Stale)
+        );
+        assert!(Made::read(&copy).is_some(), "a fold that wrote nothing dropped it");
+    }
+
+    /// **A source on a clock behind this PC's is compared by this PC's clock** (CB1B m4): a
+    /// source with no log whose write time is an hour behind (a share's server clock) and that
+    /// is written again at its length with that same time is compared again at the next making,
+    /// not skipped; a record this PC saw unchanged for longer than a tick is skipped.
+    #[test]
+    fn a_source_on_a_clock_behind_is_compared_by_this_pcs_clock() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let source = dir.path().join("History");
+        std::fs::write(&source, b"first version").expect("a source");
+        let behind = SystemTime::now() - Duration::from_secs(3600);
+        let set = |when: SystemTime| {
+            std::fs::File::options()
+                .write(true)
+                .open(&source)
+                .and_then(|file| file.set_modified(when))
+                .expect("a write time")
+        };
+        set(behind);
+        let into = dir.path().join("copies");
+        readable_copy(&source, &into, STALE_AFTER).expect("a copy");
+        std::fs::write(&source, b"other version").expect("written again");
+        set(behind);
+        let again = readable_copy(&source, &into, Duration::ZERO).expect("the copy");
+        assert_eq!(
+            std::fs::read(&again).expect("the copy"),
+            b"other version",
+            "a write on a clock behind this PC's was skipped"
+        );
     }
 
     /// **SQLite's lock bytes are never read** (CB1 m4): Chromium holds its history in exclusive
@@ -3725,13 +4552,48 @@ mod tests {
                 vec![
                     hit("Example", "https://example.com", false, 3),
                     hit("Example", "https://example.com", false, 3),
-                    hit("Other", "https://other.com", false, 1),
+                    hit("Other example", "https://other.com", false, 1),
+                    hit("Unmatched", "https://other.org", false, 1),
                 ],
                 "example",
                 10,
             );
 
             assert_eq!(out.len(), 2);
+        }
+
+        /// **Pages rank through the index's matcher** (D217 d): a letter skipped still finds the
+        /// page, a word of its address finds it, the words of a query in any order find it, and a
+        /// page the matcher does not take is not shown however the database filtered it.
+        #[test]
+        fn a_page_is_matched_as_the_index_matches() {
+            let titles = |query: &str| {
+                rank(
+                    vec![
+                        hit("StreamNook", "https://streamnook.example/", false, 1),
+                        hit("Zen Browser", "https://zen-browser.app/", false, 1),
+                        hit("Inbox", "https://mail.example.com/inbox", false, 1),
+                        hit("Unrelated", "https://other.org/", false, 1),
+                    ],
+                    query,
+                    10,
+                )
+                .into_iter()
+                .map(|hit| hit.title)
+                .collect::<Vec<_>>()
+            };
+            assert_eq!(titles("strnook"), ["StreamNook"], "a skipped letter");
+            assert_eq!(titles("streamnok"), ["StreamNook"], "a skipped letter");
+            assert_eq!(titles("mail"), ["Inbox"], "a word of the address");
+            assert_eq!(titles("browser zen"), ["Zen Browser"], "words in another order");
+            assert!(titles("qqzzv").is_empty());
+            let marked = answers("strnook", "StreamNook", "https://streamnook.example/")
+                .expect("a match");
+            assert_eq!(marked.title, [0, 1, 2, 6, 7, 8, 9]);
+            let by_address =
+                answers("mail", "Inbox", "https://mail.example.com/inbox").expect("a match");
+            assert!(by_address.title.is_empty());
+            assert_eq!(by_address.address, [8, 9, 10, 11]);
         }
 
         /// Saving a page is deliberate. Visiting one is not.
@@ -3924,22 +4786,44 @@ mod tests {
             }
         }
 
+        /// [`from_profile`] with no budget to mind.
+        fn read(it: &Profile, query: &str, want: Want, scratch: &Path) -> Vec<Hit> {
+            from_profile(it, query, want, scratch, &CopyBudget::unbounded())
+        }
+
         #[test]
         fn a_chromium_history_is_searched_by_title_and_by_address() {
             let dir = scratch("chromium-read");
             let it = profile(Family::Chromium, &dir);
 
-            let by_title = from_profile(&it, "GitHub", Want::default(), &dir.join("copies"));
+            let by_title = read(&it, "GitHub", Want::default(), &dir.join("copies"));
             assert!(
                 !by_title.is_empty(),
                 "nothing matched a title that is there"
             );
 
-            let by_url = from_profile(&it, "rust-lang", Want::default(), &dir.join("copies"));
+            let by_url = read(&it, "rust-lang", Want::default(), &dir.join("copies"));
             assert!(
                 !by_url.is_empty(),
                 "nothing matched an address that is there"
             );
+        }
+
+        /// **A letter skipped still reaches the page in the database** (D217 d): the coarse
+        /// filter asks for the letters in order, and the matcher takes the page.
+        #[test]
+        fn a_page_typed_with_a_letter_skipped_is_found() {
+            let dir = scratch("chromium-skipped");
+            let it = profile(Family::Chromium, &dir);
+            let titles = |query: &str| {
+                rank(read(&it, query, Want::default(), &dir.join("copies")), query, 10)
+                    .into_iter()
+                    .map(|hit| hit.title)
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(titles("gthub").first().map(String::as_str), Some("GitHub"));
+            assert!(titles("rustlang").contains(&"rust-lang/rust".to_string()));
+            assert!(titles("qqzzv").is_empty());
         }
 
         /// A page can be stored with no title, and an empty row is unusable.
@@ -3948,7 +4832,7 @@ mod tests {
             let dir = scratch("chromium-untitled");
             let it = profile(Family::Chromium, &dir);
 
-            let found = from_profile(
+            let found = read(
                 &it,
                 "untitled.example",
                 Want::default(),
@@ -3966,7 +4850,7 @@ mod tests {
             let dir = scratch("firefox-hidden");
             let it = profile(Family::Firefox, &dir);
 
-            let found = from_profile(&it, "Redirected", Want::default(), &dir.join("copies"));
+            let found = read(&it, "Redirected", Want::default(), &dir.join("copies"));
 
             assert!(found.is_empty(), "a hidden visit was offered: {found:?}");
         }
@@ -3977,7 +4861,7 @@ mod tests {
             let dir = scratch("firefox-saved");
             let it = profile(Family::Firefox, &dir);
 
-            let found = from_profile(&it, "Saved Page", Want::default(), &dir.join("copies"));
+            let found = read(&it, "Saved Page", Want::default(), &dir.join("copies"));
 
             assert!(
                 found.iter().any(|h| h.bookmark),
@@ -3991,7 +4875,7 @@ mod tests {
             let dir = scratch("firefox-only-saved");
             let it = profile(Family::Firefox, &dir);
 
-            let found = from_profile(
+            let found = read(
                 &it,
                 "GitHub",
                 Want {
@@ -4014,7 +4898,7 @@ mod tests {
             let copies = dir.join("copies");
             let it = profile(Family::Chromium, &dir);
 
-            let _ = from_profile(&it, "GitHub", Want::default(), &copies);
+            let _ = read(&it, "GitHub", Want::default(), &copies);
 
             let made: Vec<_> = std::fs::read_dir(&copies)
                 .expect("the copy directory")
@@ -4157,8 +5041,9 @@ mod tests {
         fn an_empty_query_reads_nothing() {
             let dir = scratch("search-empty");
 
-            assert!(search("", 10, Want::default(), &dir).is_empty());
-            assert!(search("   ", 10, Want::default(), &dir).is_empty());
+            let copies = CopyBudget::unbounded();
+            assert!(search("", 10, Want::default(), &dir, &copies).is_empty());
+            assert!(search("   ", 10, Want::default(), &dir, &copies).is_empty());
         }
 
         /// Both switched off means the feature is off, so no file is touched.
@@ -4170,7 +5055,7 @@ mod tests {
                 bookmarks: false,
             };
 
-            assert!(search("github", 10, want, &dir).is_empty());
+            assert!(search("github", 10, want, &dir, &CopyBudget::unbounded()).is_empty());
             assert!(!dir.join("copies").exists(), "a copy was taken anyway");
         }
     }

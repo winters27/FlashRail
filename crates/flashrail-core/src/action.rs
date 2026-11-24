@@ -433,6 +433,12 @@ pub trait Action: Send + Sync {
         None
     }
 
+    /// Whether it takes something away that the person may not get back (a tab closed), which
+    /// the panel draws in the danger ink, last, and never on Enter.
+    fn destructive(&self) -> bool {
+        false
+    }
+
     async fn run(&self, ctx: &ActionCtx, object: &Object) -> Result<Outcome, String>;
 }
 
@@ -451,6 +457,8 @@ pub struct ActionInfo {
     /// the matcher that reads it are looking at one answer.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shortcut: Option<crate::action_keys::Shortcut>,
+    /// Drawn in the danger ink ([`Action::destructive`]).
+    pub destructive: bool,
 }
 
 /// Every action Flashrail knows.
@@ -617,6 +625,7 @@ impl ActionRegistry {
                 icon: a.icon(),
                 primary: a.is_primary(kind),
                 shortcut: crate::action_keys::effective(keys, a.id(), a.shortcut()),
+                destructive: a.destructive(),
             })
             .collect()
     }
@@ -643,6 +652,7 @@ impl ActionRegistry {
                 icon: a.icon(),
                 primary: a.is_primary(row.object.kind),
                 shortcut: crate::action_keys::effective(keys, a.id(), a.shortcut()),
+                destructive: a.destructive(),
             })
             .collect()
     }

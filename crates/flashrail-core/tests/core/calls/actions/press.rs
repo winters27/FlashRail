@@ -58,6 +58,8 @@ fn a_press_that_outlives_its_wait_is_answered_at_the_bound_and_presses_nothing_a
         target: "1:1.2.3:Save".into(),
         title: "Save".into(),
         mode: String::new(),
+        address: None,
+        program: None,
     };
 
     let began = Instant::now();

@@ -27,6 +27,8 @@ fn text(words: &str) -> ObjectRef {
         mode: "text".into(),
         target: words.into(),
         title: words.into(),
+        address: None,
+        program: None,
     }
 }
 
@@ -239,6 +241,8 @@ fn run_action() {
         mode: "app".into(),
         target: r"C:\Quill\quill.exe".into(),
         title: "Quill".into(),
+        address: None,
+        program: None,
     };
     assert_eq!(
         runtime

@@ -136,6 +136,8 @@ fn perform() {
         target: r"C:\notes.txt".into(),
         title: "notes.txt".into(),
         mode: "file".into(),
+        address: None,
+        program: None,
     };
 
     let ctx = ActionCtx::answering(built.core, Some("  yes  ".into()));

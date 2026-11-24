@@ -226,7 +226,8 @@ fn the_escape_that_drops_a_composition_leaves_the_launcher_up(cx: &mut TestAppCo
 }
 
 /// A composition still marked when the launcher is put away, or one that ended on the last
-/// message before it, answers for no key of the next summon: its first Escape puts it away.
+/// message before it, answers for no key of the next summon: its first Escape is the
+/// launcher's, which empties the field.
 #[gpui::test]
 fn nothing_composed_before_a_dismissal_takes_a_key_of_the_next_summon(cx: &mut TestAppContext) {
     let mut launcher = seven_zip(cx);
@@ -246,16 +247,18 @@ fn nothing_composed_before_a_dismissal_takes_a_key_of_the_next_summon(cx: &mut T
     steps.handling(80);
     composing(&mut launcher, "\u{306b}\u{307b}");
     away_and_back(&mut launcher);
-    steps.handling(81);
-    launcher.pressed("escape");
-    assert!(
-        hid(&launcher),
-        "marked text left at the dismissal made the next summon's Escape the IME's"
-    );
     assert_eq!(
         launcher.query(),
         "\u{306b}\u{307b}",
         "the composition is kept as typed text"
+    );
+    steps.handling(81);
+    // The launcher's Escape: with text typed it empties the field (D217 a).
+    launcher.pressed("escape");
+    assert_eq!(
+        launcher.query(),
+        "",
+        "marked text left at the dismissal made the next summon's Escape the IME's"
     );
 
     steps.handling(90);
@@ -265,8 +268,9 @@ fn nothing_composed_before_a_dismissal_takes_a_key_of_the_next_summon(cx: &mut T
     away_and_back(&mut launcher);
     steps.handling(91);
     launcher.pressed("escape");
-    assert!(
-        hid(&launcher),
+    assert_eq!(
+        launcher.query(),
+        "",
         "a commit just before the dismissal made the next summon's Escape the IME's"
     );
 }
@@ -283,9 +287,11 @@ fn marked_text_in_a_field_without_the_keyboard_takes_no_key(cx: &mut TestAppCont
     launcher.cx.run_until_parked();
     let _ = launcher.commands();
     steps.handling(101);
+    // The launcher's Escape: with text in the field it empties it (D217 a).
     launcher.pressed("escape");
-    assert!(
-        hid(&launcher),
+    assert_eq!(
+        launcher.query(),
+        "",
         "marked text in a field without the keyboard made Escape the IME's"
     );
 }

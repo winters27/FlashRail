@@ -45,6 +45,7 @@ fn long_words() -> FakeBrain {
             icon: "Folder",
             primary: false,
             shortcut: None,
+            destructive: false,
         }],
         (String::new(), None),
     );

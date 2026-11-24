@@ -22,6 +22,8 @@ pub struct Entry {
     pub primary: bool,
     /// The chord that runs it; Enter for the primary.
     pub shortcut: Option<Shortcut>,
+    /// Drawn in the danger ink: it takes something away (a tab closed).
+    pub danger: bool,
 }
 
 /// The panel's entries for `actions`.
@@ -41,8 +43,14 @@ pub fn entries(actions: &[ActionInfo]) -> Vec<Entry> {
             } else {
                 action.shortcut.clone()
             },
+            danger: action.destructive,
         })
         .collect()
+}
+
+/// The panel's header: what it acts on, the row's title (D217 b); none with no row.
+pub fn header(row: Option<&Row>) -> Option<String> {
+    row.map(|row| row.title.clone()).filter(|title| !title.is_empty())
 }
 
 /// The entries the filter shows, as indices into `entries`: those whose title holds the
@@ -285,6 +293,7 @@ mod tests {
             icon: "Gear",
             primary,
             shortcut,
+            destructive: false,
         }
     }
 
@@ -293,6 +302,19 @@ mod tests {
             modifiers: vec![Modifier::Ctrl],
             key: key.to_string(),
         }
+    }
+
+    /// The panel's header names the row it acts on (D217 b); with no row, or a row with no
+    /// title, there is none.
+    #[test]
+    fn the_panels_header_is_its_rows_title() {
+        let tab = Row {
+            title: "Weekly report".into(),
+            ..Row::default()
+        };
+        assert_eq!(header(Some(&tab)).as_deref(), Some("Weekly report"));
+        assert_eq!(header(Some(&Row::default())), None);
+        assert_eq!(header(None), None);
     }
 
     #[test]

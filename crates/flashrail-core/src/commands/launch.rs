@@ -289,6 +289,12 @@ pub struct ObjectRef {
     /// The result's `entrypoint`: a path, a panel, a stored id, a value.
     pub target: String,
     pub title: String,
+    /// An open tab's address, when it is known.
+    #[serde(default)]
+    pub address: Option<String>,
+    /// The browser a remembered page or an open tab came from.
+    #[serde(default)]
+    pub program: Option<String>,
 }
 
 impl ObjectRef {
@@ -302,6 +308,8 @@ impl ObjectRef {
             target: self.target,
             title: self.title,
             mode: self.mode,
+            address: self.address,
+            program: self.program,
         })
     }
 }

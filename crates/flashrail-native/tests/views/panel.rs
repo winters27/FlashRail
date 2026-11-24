@@ -16,6 +16,7 @@ fn actions() -> Vec<ActionInfo> {
         icon: "Gear",
         primary,
         shortcut,
+        destructive: false,
     };
     vec![
         action("flashrail.open", "Open", true, None),
@@ -154,6 +155,7 @@ fn the_filter_is_a_field_with_a_caret(cx: &mut TestAppContext) {
             icon: "Gear",
             primary: false,
             shortcut: None,
+            destructive: false,
         });
     }
     brain.set_actions(many, (String::new(), None));
@@ -452,6 +454,7 @@ fn the_filter_sits_on_the_entries_columns_and_lights_their_matches(cx: &mut Test
             icon: "Gear",
             primary: false,
             shortcut: None,
+            destructive: false,
         });
     }
     brain.set_actions(many, (String::new(), None));
@@ -478,4 +481,48 @@ fn the_filter_sits_on_the_entries_columns_and_lights_their_matches(cx: &mut Test
         .view
         .read_with(launcher.cx, |view, _| view.panel_lit().to_vec());
     assert_eq!(lit, [Some(5..7)], "Copy Path's \"Pa\" is not lit");
+}
+
+/// **The panel is headed with the row it acts on, and what takes something away is drawn in
+/// the danger ink** (D217 b): the header names the selected row above the entries, and Close
+/// Tab's words are the danger ink, the others' not.
+#[gpui::test]
+fn the_panel_names_its_row_and_draws_a_closing_entry_in_the_danger_ink(cx: &mut TestAppContext) {
+    let brain = std::sync::Arc::new(FakeBrain::new());
+    brain.set_rows(vec![row("browser-tab", "Weekly report", "Edge", "Tab")]);
+    let entry = |id: &str, title: &str, primary, destructive| ActionInfo {
+        id: id.to_string(),
+        title: title.to_string(),
+        icon: "Globe",
+        primary,
+        shortcut: None,
+        destructive,
+    };
+    brain.set_actions(
+        vec![
+            entry("flashrail.browser.tab.focus", "Switch to Tab", true, false),
+            entry("flashrail.browser.tab.close", "Close Tab", false, true),
+        ],
+        (String::new(), None),
+    );
+    let mut launcher = open_over(cx, brain);
+    launcher.pressed("ctrl-k");
+    launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
+    let header = launcher
+        .cx
+        .debug_bounds("action-panel-header")
+        .expect("the panel's header is drawn");
+    let first = launcher
+        .cx
+        .debug_bounds("action-panel-entry-0")
+        .expect("an entry is drawn");
+    assert!(header.origin.y < first.origin.y, "the header is not above the entries");
+    let entries = launcher
+        .view
+        .read_with(launcher.cx, |view, _| view.panel().0.to_vec());
+    assert_eq!(
+        entries.iter().map(|one| one.danger).collect::<Vec<_>>(),
+        [false, true],
+        "Close Tab is not the one drawn in the danger ink"
+    );
 }

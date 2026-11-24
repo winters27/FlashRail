@@ -1227,6 +1227,8 @@ const DECLARED: &[(&str, &str)] = &[
     ("flashrail.file.terminal", "Ctrl+Shift+T"),
     ("flashrail.copyUrl", "Ctrl+Shift+C"),
     ("flashrail.text.readAloud", "Ctrl+Shift+S"),
+    // D217 b: Close Tab with its own chord, Raycast's Close Window's.
+    ("flashrail.browser.tab.close", "Ctrl+Shift+W"),
 ];
 
 #[test]
@@ -1263,10 +1265,15 @@ fn nothing_destructive_ships_with_a_key() {
     // A key that recycles a file, quits a program or uninstalls one, given
     // rather than chosen, is worse than no key. Everything here can still be
     // bound by hand in Settings; none of it happens by default.
+    //
+    // One was chosen, and is named: Close Tab's Ctrl+Shift+W (D217 b, Brandon's
+    // "Add Close Tab", in Raycast's way), drawn in the danger ink and never on
+    // Enter, which the browser itself carries out as a click on its close button.
+    const CHOSEN: &[&str] = &["flashrail.browser.tab.close"];
     let registry = builtins();
 
     for (id, _, shortcut) in registry.all() {
-        if shortcut.is_none() {
+        if shortcut.is_none() || CHOSEN.contains(&id.as_str()) {
             continue;
         }
 
@@ -2489,6 +2496,8 @@ mod naming_a_row {
             target: "whatever".into(),
             title: "Something".into(),
             mode: mode.to_string(),
+            address: None,
+            program: None,
         }
     }
 
@@ -2551,5 +2560,87 @@ mod naming_a_row {
                 "offered to forget a window's name: {drawn:?}",
             );
         }
+    }
+}
+
+/// **A tab's panel is Raycast's** (D217 b): Switch to Tab on Enter, Copy Address on
+/// Ctrl+Shift+C, Copy Title, Open in Default Browser, and Close Tab last, in the danger ink, on
+/// Ctrl+Shift+W and never on Enter; with no address known, nothing that needs one is offered.
+/// A remembered page offers Open in Default Browser beside its own Open in Browser.
+mod a_tabs_panel {
+    use super::*;
+    use flashrail_core::action::Row;
+    use flashrail_core::object::Object;
+
+    fn tab(address: Option<&str>) -> Object {
+        Object {
+            kind: ObjectKind::BrowserTab,
+            id: "browser-tab:1:k".into(),
+            target: "1:0::Inbox".into(),
+            title: "Inbox".into(),
+            mode: "browser-tab".into(),
+            address: address.map(str::to_string),
+            program: Some(r"C:\Edge\msedge.exe".into()),
+        }
+    }
+
+    fn offered(object: &Object) -> Vec<flashrail_core::action::ActionInfo> {
+        builtins().describe_for(&Row { object, alias: None }, &Default::default())
+    }
+
+    #[test]
+    fn switch_copy_address_copy_title_open_in_default_and_close_last() {
+        let panel = offered(&tab(Some("https://mail.example.com/inbox")));
+        let titles: Vec<&str> = panel.iter().map(|a| a.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            [
+                "Switch to Tab",
+                "Copy Address",
+                "Copy Title",
+                "Open in Default Browser",
+                "Close Tab"
+            ]
+        );
+        assert!(panel[0].primary);
+        let chord = |at: usize| {
+            panel[at]
+                .shortcut
+                .as_ref()
+                .map(|one| flashrail_core::launcher::panel::keycaps(one).join("+"))
+        };
+        assert_eq!(chord(1).as_deref(), Some("Ctrl+Shift+C"));
+        let close = panel.last().expect("Close Tab");
+        assert!(close.destructive && !close.primary);
+        assert_eq!(chord(panel.len() - 1).as_deref(), Some("Ctrl+Shift+W"));
+        assert_eq!(
+            panel.iter().filter(|a| a.destructive).count(),
+            1,
+            "another entry is drawn as destructive"
+        );
+
+        let unknown: Vec<String> = offered(&tab(None)).into_iter().map(|a| a.title).collect();
+        assert_eq!(unknown, ["Switch to Tab", "Copy Title", "Close Tab"]);
+
+        // A Gecko tab has no close button UI Automation reaches: no Close Tab to press.
+        let zen = Object {
+            program: Some(r"C:\Program Files\Zen Browser\zen.exe".into()),
+            ..tab(Some("https://mail.example.com/inbox"))
+        };
+        let zen: Vec<String> = offered(&zen).into_iter().map(|a| a.title).collect();
+        assert!(!zen.iter().any(|title| title == "Close Tab"), "{zen:?}");
+
+        let page = Object {
+            kind: ObjectKind::Url,
+            id: "browser:https://a.example/".into(),
+            target: "https://a.example/".into(),
+            title: "A".into(),
+            mode: "url".into(),
+            address: None,
+            program: Some(r"C:\Zen\zen.exe".into()),
+        };
+        let page: Vec<String> = offered(&page).into_iter().map(|a| a.title).collect();
+        assert_eq!(page.first().map(String::as_str), Some("Open in Browser"));
+        assert!(page.iter().any(|title| title == "Open in Default Browser"), "{page:?}");
     }
 }

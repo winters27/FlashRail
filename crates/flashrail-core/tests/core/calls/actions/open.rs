@@ -35,6 +35,8 @@ fn search_web() {
         target: "flashrail".into(),
         title: "Search for flashrail".into(),
         mode: "test".into(),
+        address: None,
+        program: None,
     };
 
     assert_eq!(run(&built, "flashrail.searchWeb", &words), Ok("Searched for flashrail".to_string()));
@@ -59,6 +61,8 @@ fn open_url() {
         target: "https://example.com/page".into(),
         title: "Example".into(),
         mode: "test".into(),
+        address: None,
+        program: None,
     };
 
     assert!(run(&built, "flashrail.openUrl", &page).is_ok());
@@ -77,6 +81,70 @@ fn open_url() {
     };
     assert!(run(&built, "flashrail.openUrl", &refused).is_err());
     assert_eq!(built.platform.calls().len(), 1, "a refused address is never handed over");
+}
+
+/// **A remembered page opens in the browser it came from** (D217 h), and Open in Default
+/// Browser hands it to whatever Windows has for addresses.
+#[test]
+fn a_remembered_page_opens_in_the_browser_it_came_from() {
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let zen = r"C:\Program Files\Zen Browser\zen.exe";
+    let page = Object {
+        kind: ObjectKind::Url,
+        id: "browser:https://example.com/page".into(),
+        target: "https://example.com/page".into(),
+        title: "Example".into(),
+        mode: "url".into(),
+        address: None,
+        program: Some(zen.into()),
+    };
+
+    assert!(run(&built, "flashrail.openUrl", &page).is_ok());
+    assert!(run(&built, "flashrail.browser.openInDefault", &page).is_ok());
+    // A program that is no browser Flashrail knows is never started with the address.
+    let stranger = Object {
+        program: Some(r"C:\Tools\notabrowser.exe".into()),
+        ..page.clone()
+    };
+    assert!(run(&built, "flashrail.openUrl", &stranger).is_ok());
+    let open = |with: Option<&str>| PlatformCall::Open {
+        target: "https://example.com/page".into(),
+        with: with.map(str::to_string),
+    };
+    assert_eq!(built.platform.calls(), vec![open(Some(zen)), open(None), open(None)]);
+}
+
+/// An open tab's address is copied and opened in the default browser from the address its row
+/// carries, and its title copied as it is (D217 b).
+#[test]
+fn a_tabs_address_and_title_are_copied_and_opened() {
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let tab = Object {
+        kind: ObjectKind::BrowserTab,
+        id: "browser-tab:1:k".into(),
+        target: "1:0::Inbox".into(),
+        title: "Inbox".into(),
+        mode: "browser-tab".into(),
+        address: Some("https://mail.example.com/inbox".into()),
+        program: Some(r"C:\Edge\msedge.exe".into()),
+    };
+
+    assert!(run(&built, "flashrail.copyUrl", &tab).is_ok());
+    assert!(run(&built, "flashrail.copyName", &tab).is_ok());
+    assert!(run(&built, "flashrail.browser.openInDefault", &tab).is_ok());
+    let calls = built.platform.calls();
+    for wanted in [
+        PlatformCall::SetClipboardText("https://mail.example.com/inbox".into()),
+        PlatformCall::SetClipboardText("Inbox".into()),
+        PlatformCall::Open {
+            target: "https://mail.example.com/inbox".into(),
+            with: None,
+        },
+    ] {
+        assert!(calls.contains(&wanted), "{wanted:?} not in {calls:?}");
+    }
 }
 
 /// A file is opened through the platform, as the shell would open it.
@@ -98,6 +166,8 @@ fn launch() {
                 target: file.clone(),
                 title: "notes.txt".into(),
                 mode: "test".into(),
+                address: None,
+                program: None,
             },
         ),
         Ok("Opened notes.txt".to_string())
@@ -128,6 +198,8 @@ fn look_up_file() {
             target: file.to_string_lossy().into_owned(),
             title: "hello.txt".into(),
             mode: "test".into(),
+            address: None,
+            program: None,
         },
     )
     .expect("the look-up opens");

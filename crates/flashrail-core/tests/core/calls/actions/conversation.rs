@@ -25,6 +25,8 @@ fn conversation() -> Object {
         target: "c1".into(),
         title: "Plans".into(),
         mode: "test".into(),
+        address: None,
+        program: None,
     }
 }
 

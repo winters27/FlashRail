@@ -282,9 +282,10 @@ mod settings_reach_the_window {
             .get("browsers")
             .unwrap_or_else(|| panic!("no browsers key, only: {:?}", keys(&json)));
 
+        // On by default (D217 c).
         assert_eq!(
             section.get("enabled").and_then(|v| v.as_bool()),
-            Some(false)
+            Some(true)
         );
     }
 

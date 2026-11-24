@@ -548,3 +548,36 @@ fn a_move_pressed_under_a_failing_search_is_dropped_not_kept_for_the_next_answer
         "a key pressed under the failing search moved the next answer's selection"
     );
 }
+
+/// **The rows' digits show only while Ctrl is held** (D217 g): none at rest; Ctrl down, the
+/// first nine rows show theirs; Ctrl up, they go; and Ctrl and a digit opens that row.
+#[gpui::test]
+fn the_digits_show_only_while_ctrl_is_held(cx: &mut gpui::TestAppContext) {
+    let brain = std::sync::Arc::new(flashrail_native::ui::brain::FakeBrain::new());
+    brain.set_rows(vec![
+        row("app", "Firefox", "", "Application"),
+        row("app", "Files", "", "Application"),
+    ]);
+    brain.set_numeric(true);
+    let mut launcher = crate::open_over(cx, brain);
+    let drawn = |launcher: &mut Launcher, selector: &'static str| {
+        launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
+        launcher.cx.debug_bounds(selector).is_some()
+    };
+    assert!(!drawn(&mut launcher, "badge-0"), "a digit shows with Ctrl up");
+    launcher.cx.simulate_modifiers_change(gpui::Modifiers::control());
+    launcher.cx.run_until_parked();
+    assert!(drawn(&mut launcher, "badge-0") && drawn(&mut launcher, "badge-1"));
+    launcher.cx.simulate_modifiers_change(gpui::Modifiers::default());
+    launcher.cx.run_until_parked();
+    assert!(!drawn(&mut launcher, "badge-0"), "a digit stayed with Ctrl let go");
+    launcher.pressed("ctrl-2");
+    assert!(
+        launcher
+            .calls()
+            .iter()
+            .any(|call| matches!(call, BrainCall::Open(id, _) if id == "app:Files")),
+        "Ctrl and 2 did not open the second row: {:?}",
+        launcher.calls()
+    );
+}

@@ -168,7 +168,7 @@
     "index": true
   },
   "browsers": {
-    "enabled": false,
+    "enabled": true,
     "history": true,
     "bookmarks": true,
     "maxResults": 6,
@@ -216,7 +216,7 @@
   "aliases": [],
   "navigation": {
     "preset": "standard",
-    "numeric": false,
+    "numeric": true,
     "overrides": {}
   },
   "actionKeys": {

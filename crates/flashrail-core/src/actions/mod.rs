@@ -146,7 +146,14 @@ pub fn builtins() -> ActionRegistry {
     ActionRegistry::new(
         core.into_iter()
             .chain(transforms())
-            .chain(std::iter::once(Box::new(SwitchToTab) as Box<dyn Action>))
+            // A tab's panel, in Raycast's order (D217 b): Switch to Tab on Enter, Copy Address
+            // and Copy Title (Copy Name, retitled; above, with the other copies), Open in
+            // Default Browser, and Close Tab last, the one that takes something away.
+            .chain([
+                Box::new(SwitchToTab) as Box<dyn Action>,
+                Box::new(OpenInDefaultBrowser),
+                Box::new(CloseTab),
+            ])
             .chain(std::iter::once(press_control_with(
                 crate::controls::press_until,
             )))
@@ -2371,12 +2378,22 @@ impl Action for CopyName {
         !matches!(kind, ObjectKind::Answer | ObjectKind::ScreenControl)
     }
 
+    /// A tab's name is its title, and its panel says so, as Raycast's does (D217 b).
+    fn title_for(&self, row: &crate::action::Row<'_>) -> Option<String> {
+        (row.object.kind == ObjectKind::BrowserTab).then(|| "Copy Title".to_string())
+    }
+
     fn capabilities(&self) -> &'static [Capability] {
         &[Capability::ClipboardRead, Capability::ClipboardWrite]
     }
 
     async fn run(&self, ctx: &ActionCtx, object: &Object) -> Result<Outcome, String> {
-        copy_with_undo(ctx, &object.title, "Copied the name")
+        let said = if object.kind == ObjectKind::BrowserTab {
+            "Copied the title"
+        } else {
+            "Copied the name"
+        };
+        copy_with_undo(ctx, &object.title, said)
     }
 }
 
@@ -3352,12 +3369,7 @@ impl Action for NextDisplay {
     }
 }
 
-/// Brings one browser tab to the front of its browser.
-///
-/// The only action a tab has, and that is the whole of what a tab is for in a
-/// launcher. Copying its address would need the address, which a tab strip does
-/// not carry: a tab exposes what it is called and nothing else, and inventing
-/// an address from a title would be a row that lies.
+/// Brings one browser tab to the front of its browser: what Enter does on a tab.
 struct SwitchToTab;
 
 #[async_trait]
@@ -3367,7 +3379,7 @@ impl Action for SwitchToTab {
     }
 
     fn title(&self) -> &str {
-        "Switch To Tab"
+        "Switch to Tab"
     }
     fn icon(&self) -> &'static str {
         "Globe"
@@ -3404,6 +3416,117 @@ impl Action for SwitchToTab {
         // search and no quit.
         ctx.core.open_tabs.switch(&want).await?;
         Ok(Outcome::done(format!("Switched to {}", object.title)))
+    }
+}
+
+/// Opens a tab's page or a remembered page in the default browser, whichever browser it came
+/// from: offered only where that address is known, and for a page only where it came from a
+/// browser of its own (Enter opens it there, D217 h).
+struct OpenInDefaultBrowser;
+
+/// The address `object` opens: an open tab's, when known; any other's target.
+fn web_address(object: &Object) -> Option<&str> {
+    match object.kind {
+        ObjectKind::BrowserTab => object.address.as_deref().filter(|it| !it.is_empty()),
+        _ => Some(object.target.as_str()),
+    }
+}
+
+#[async_trait]
+impl Action for OpenInDefaultBrowser {
+    fn id(&self) -> &str {
+        "flashrail.browser.openInDefault"
+    }
+
+    fn title(&self) -> &str {
+        "Open in Default Browser"
+    }
+    fn icon(&self) -> &'static str {
+        "Globe"
+    }
+
+    fn accepts(&self, kind: ObjectKind) -> bool {
+        matches!(kind, ObjectKind::BrowserTab | ObjectKind::Url)
+    }
+
+    fn shown(&self, row: &crate::action::Row<'_>) -> bool {
+        match row.object.kind {
+            ObjectKind::BrowserTab => web_address(row.object).is_some(),
+            _ => row.object.program.is_some(),
+        }
+    }
+
+    fn capabilities(&self) -> &'static [Capability] {
+        &[Capability::ProcessLaunch]
+    }
+
+    async fn run(&self, ctx: &ActionCtx, object: &Object) -> Result<Outcome, String> {
+        let address = web_address(object)
+            .ok_or_else(|| format!("{} has no address to open", object.title))?;
+        let address = crate::reach::url(address)?;
+        ctx.core
+            .platform
+            .open(&address, None)
+            .map_err(|err| format!("Could not open that address: {err}"))?;
+        crate::dismiss_main(ctx.core);
+        Ok(Outcome::done(format!("Opened {}", object.title)))
+    }
+}
+
+/// Closes an open tab, by pressing its own close button in its browser through UI Automation
+/// (D217 b): the browser decides what closing means (a page asking to keep unsaved work still
+/// asks). Never on Enter, drawn in the danger ink, and with its own chord, Raycast's Close
+/// Window's.
+struct CloseTab;
+
+#[async_trait]
+impl Action for CloseTab {
+    fn id(&self) -> &str {
+        "flashrail.browser.tab.close"
+    }
+
+    fn title(&self) -> &str {
+        "Close Tab"
+    }
+    fn icon(&self) -> &'static str {
+        "XMarkCircle"
+    }
+
+    fn accepts(&self, kind: ObjectKind) -> bool {
+        kind == ObjectKind::BrowserTab
+    }
+
+    /// Only where the browser draws a close button UI Automation reaches: Chromium's tabs carry
+    /// one (`TabCloseButton`, Edge's `EdgeTabCloseButton`, measured 2026-11-24); Zen's carry
+    /// none (its tab is one element, its close button drawn only under the pointer), so a Gecko
+    /// tab is not offered a Close Tab that cannot press anything.
+    fn shown(&self, row: &crate::action::Row<'_>) -> bool {
+        row.object
+            .program
+            .as_deref()
+            .and_then(|program| std::path::Path::new(program).file_name()?.to_str())
+            .and_then(crate::browsers::known_by_exe)
+            .is_some_and(|(_, family)| family == crate::browsers::Family::Chromium)
+    }
+
+    fn capabilities(&self) -> &'static [Capability] {
+        &[Capability::WindowControl]
+    }
+
+    fn shortcut(&self) -> Option<crate::action_keys::Shortcut> {
+        chord("Ctrl+Shift+W")
+    }
+
+    fn destructive(&self) -> bool {
+        true
+    }
+
+    /// Reads the strip again, as switching does, and presses nothing when the tab is gone.
+    async fn run(&self, ctx: &ActionCtx, object: &Object) -> Result<Outcome, String> {
+        let want = crate::uia::Where::parse(&object.target)
+            .ok_or_else(|| format!("{} is not a tab", object.title))?;
+        ctx.core.open_tabs.close(&want).await?;
+        Ok(Outcome::done(format!("Closed {}", object.title)))
     }
 }
 
@@ -3815,8 +3938,9 @@ impl Action for SearchWeb {
 /// Opens a web address.
 ///
 /// The address already exists somewhere else, which is what separates this from
-/// opening a saved link: there is no name, no owner and nothing to fill in, so
-/// there is nothing to do but hand it to whichever browser is the default.
+/// opening a saved link: there is no name, no owner and nothing to fill in. A page a browser
+/// remembers opens in that browser, the one its row names (D217 h); anything else goes to
+/// whichever browser is the default.
 struct OpenUrl;
 
 #[async_trait]
@@ -3850,10 +3974,19 @@ impl Action for OpenUrl {
         // or a model that has just read a web page telling it what to open.
         // None of those is Flashrail's own text.
         let address = crate::reach::url(&object.target)?;
+        // Only a browser Flashrail knows by its program's name: a row's program is never a way
+        // to start anything else with an address.
+        let browser = object.program.as_deref().filter(|program| {
+            std::path::Path::new(program)
+                .file_name()
+                .and_then(|name| name.to_str())
+                .and_then(crate::browsers::known_by_exe)
+                .is_some()
+        });
 
         ctx.core
             .platform
-            .open(&address, None)
+            .open(&address, browser)
             .map_err(|err| format!("Could not open that address: {err}"))?;
 
         crate::dismiss_main(ctx.core);
@@ -3887,8 +4020,13 @@ impl Action for CopyUrl {
         chord("Ctrl+Shift+C")
     }
 
+    /// A page's address, or an open tab's when it is known (D217 b).
     fn accepts(&self, kind: ObjectKind) -> bool {
-        kind == ObjectKind::Url
+        matches!(kind, ObjectKind::Url | ObjectKind::BrowserTab)
+    }
+
+    fn shown(&self, row: &crate::action::Row<'_>) -> bool {
+        web_address(row.object).is_some()
     }
 
     fn capabilities(&self) -> &'static [Capability] {
@@ -3896,9 +4034,11 @@ impl Action for CopyUrl {
     }
 
     async fn run(&self, ctx: &ActionCtx, object: &Object) -> Result<Outcome, String> {
+        let address = web_address(object)
+            .ok_or_else(|| format!("{} has no address to copy", object.title))?;
         ctx.core
             .platform
-            .set_clipboard_text(&object.target)
+            .set_clipboard_text(address)
             .map_err(|err| format!("Could not copy the address: {err}"))?;
 
         Ok(Outcome::done("Copied the address".to_string()))
@@ -5118,6 +5258,8 @@ impl Action for ShowReminder {
                 target: message.clone(),
                 title: message.clone(),
                 mode: "reminder-shown".to_string(),
+                address: None,
+                program: None,
             }],
         );
 

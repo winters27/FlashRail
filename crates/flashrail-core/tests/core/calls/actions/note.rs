@@ -23,6 +23,8 @@ fn note(id: &str) -> Object {
         target: id.into(),
         title: "a note".into(),
         mode: "test".into(),
+        address: None,
+        program: None,
     }
 }
 

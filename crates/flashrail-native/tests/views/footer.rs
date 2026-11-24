@@ -35,6 +35,7 @@ fn the_actions_trigger_stays_lit_while_its_panel_is_open(cx: &mut TestAppContext
             icon: "Gear",
             primary: true,
             shortcut: None,
+            destructive: false,
         }],
         (String::new(), None),
     );
@@ -812,6 +813,7 @@ fn open_keeps_its_place_with_or_without_actions(cx: &mut TestAppContext) {
             icon: "Gear",
             primary: true,
             shortcut: None,
+            destructive: false,
         }],
         (String::new(), None),
     );

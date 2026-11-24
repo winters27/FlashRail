@@ -440,6 +440,8 @@ pub async fn resolve(
                     title: preview(&captured.text),
                     target: captured.text,
                     mode: "text".to_string(),
+                    address: None,
+                    program: None,
                 }],
                 Some(origin),
             ))
@@ -473,6 +475,8 @@ pub async fn resolve(
                     title: crate::files_ops::name_of(std::path::Path::new(&path)),
                     target: path,
                     mode: "folder".to_string(),
+                    address: None,
+                    program: None,
                 }],
                 None,
             ))
@@ -530,6 +534,8 @@ pub fn last_image(core: &crate::core::Core) -> Result<Object, String> {
         title: "the last picture copied".to_string(),
         target: String::new(),
         mode: "clipboard".to_string(),
+        address: None,
+        program: None,
     })
 }
 

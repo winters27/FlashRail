@@ -493,6 +493,8 @@ pub struct LauncherView {
     /// inside as where it is, and a summon finds the point of the last press before the hide.
     pointer_moved: bool,
     pointer_here: bool,
+    /// Ctrl is held: the rows Ctrl and a digit reach show their digit (D217 g).
+    ctrl_held: bool,
     under_pointer: Option<usize>,
     fills: std::collections::HashMap<usize, Hsla>,
     /// Each Flashrail menu entry's fill as drawn, in order, while the menu is drawn.
@@ -848,6 +850,7 @@ impl LauncherView {
             pointer_in_list: false,
             pointer_moved: false,
             pointer_here: false,
+            ctrl_held: false,
             under_pointer: None,
             fills: Default::default(),
             menu_fills: Vec::new(),
@@ -939,6 +942,16 @@ impl LauncherView {
             .await
         })
         .detach();
+    }
+
+    /// Ctrl went down or up: the rows' digits show while it is held and numeric picking is on.
+    pub fn ctrl_changed(&mut self, held: bool, cx: &mut Context<Self>) {
+        if self.ctrl_held != held {
+            self.ctrl_held = held;
+            if self.keys.numeric {
+                cx.notify();
+            }
+        }
     }
 
     /// Puts `text` in the field, as if it had been typed over what was there.
@@ -1540,6 +1553,8 @@ impl LauncherView {
         self.away = false;
         self.closing = None;
         self.favorite_at = None;
+        // A Ctrl let go while the window was away sends it nothing.
+        self.ctrl_held = false;
         // Nothing moves while it is away; the next summon draws every state where it is.
         self.tweens.clear();
         // A hidden launcher holds no look inside anybody's file; the next summon looks again.
@@ -3323,6 +3338,7 @@ impl LauncherView {
         let bar = self.bar_only(cx);
         match action {
             KeyAction::Move(Move::Back) => self.send.send(Command::Hide),
+            KeyAction::Clear => self.set_query("", window, cx),
             KeyAction::Move(Move::Open | Move::Actions) | KeyAction::Jump(_) if bar => {}
             KeyAction::Move(Move::Open) => self.open_selected(cx),
             KeyAction::Move(Move::Actions) => self.open_panel(cx),
@@ -3909,7 +3925,8 @@ impl LauncherView {
     fn row_element(&mut self, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let colours = self.colours;
         let selected = index == self.selected;
-        let numeric = self.keys.numeric && index < 9;
+        // Its digit, while Ctrl is held, where its kind is: Raycast's grammar (D217 g).
+        let numeric = self.keys.numeric && self.ctrl_held && index < 9;
         let icon = self.icon_slot(index, cx);
         let now = cx.background_executor().now();
         let reduced = self.reduce_motion;
@@ -4016,15 +4033,27 @@ impl LauncherView {
                 .text_size(px(META_SIZE))
                 .line_height(px(META_LINE))
                 .text_color(secondary)
-                .child(row.source.clone());
+                // A page's or a tab's address marked where it matched (D217 d), as a title is.
+                .child(highlighted(&row.source, &row.source_matched, colours.matched));
             if row.keep_tail {
                 text.text_ellipsis_start()
             } else {
                 text.text_ellipsis()
             }
         });
+        let toggled = row.toggle.is_some();
+        let badge = numeric.then(|| {
+            let badge = keycap(format!("{}", index + 1), colours)
+                .debug_selector(move || format!("badge-{index}"));
+            if toggled {
+                badge.ml(px(CAP_GAP))
+            } else {
+                badge
+            }
+        });
         let right = match row.toggle {
             Some(on) => switch(&row.id, on, colours, &mut self.tweens, now, reduced),
+            None if numeric => div().flex_none(),
             None => div()
                 .flex_none()
                 .flex()
@@ -4132,9 +4161,7 @@ impl LauncherView {
                     .flex()
                     .items_center()
                     .child(right)
-                    .when(numeric, |this| {
-                        this.child(keycap(format!("Ctrl {}", index + 1), colours).ml(px(CAP_GAP)))
-                    }),
+                    .children(badge),
             )
             .into_any_element()
     }
@@ -4771,6 +4798,14 @@ impl LauncherView {
             .capture_any_mouse_down(cx.listener(|view, _: &MouseDownEvent, _, cx| {
                 guard("a press in the launcher", || view.clear_not_drawn(cx))
             }))
+            // Ctrl held shows the digits Ctrl and a digit reach; let go, they go (D217 g).
+            .on_modifiers_changed(cx.listener(
+                |view, event: &gpui_kit::ModifiersChangedEvent, _, cx| {
+                    guard("a modifier pressed in the launcher", || {
+                        view.ctrl_changed(event.modifiers.control, cx)
+                    })
+                },
+            ))
             .children(moved)
             // The theme's chroma wash, over the surface and under everything drawn on it.
             .children(wash.map(|wash| {
@@ -5309,9 +5344,45 @@ impl LauncherView {
         let shown = panel::shown(&self.actions, &open.filter);
         self.panel_lit.clear();
         let mut entries: Vec<AnyElement> = Vec::new();
+        // What the panel acts on, named above its entries (D217 b), quieter than they are.
+        if let Some(title) = panel::header(self.rows.get(self.selected)) {
+            entries.push(
+                div()
+                    .debug_selector(|| "action-panel-header".to_string())
+                    .flex_none()
+                    .h(px(MENU_ITEM))
+                    .px(px(CONTROL_INSET))
+                    .flex()
+                    .items_center()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_size(px(META_SIZE))
+                    .text_color(colours.meta)
+                    .child(title)
+                    .into_any_element(),
+            );
+        }
         for (at, index) in shown.iter().copied().enumerate() {
             let entry = self.actions[index].clone();
             let chosen = at == open.selected;
+            // The entry that takes something away sits last, a line above it, in the danger ink.
+            if entry.danger && at > 0 {
+                entries.push(
+                    div()
+                        .flex_none()
+                        .h(px(1.))
+                        .mx(px(SEPARATOR_MARGIN_X))
+                        .my(px(SEPARATOR_MARGIN_Y))
+                        .bg(colours.hairline)
+                        .into_any_element(),
+                );
+            }
+            let words = if entry.danger {
+                colours.danger
+            } else {
+                colours.text
+            };
             // How chosen the entry is drawn, easing over 120 ms: its fill and its glyph, which
             // lifts to the words' ink as the Flashrail menu's chosen glyph does.
             let lit = self
@@ -5328,7 +5399,7 @@ impl LauncherView {
                 outline,
                 MENU_GLYPH_BOX,
                 MENU_GLYPH_BOX,
-                (colours.tile_text, colours.text),
+                (if entry.danger { words } else { colours.tile_text }, words),
                 lit,
             );
             let caps = entry
@@ -5389,7 +5460,7 @@ impl LauncherView {
                             .text_ellipsis()
                             .text_size(px(MENU_TEXT))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(colours.text)
+                            .text_color(words)
                             // The letters the filter matched, lit as a row's are.
                             .child(StyledText::new(entry.title.clone()).with_highlights(
                                 lit_letters.map(|range| {

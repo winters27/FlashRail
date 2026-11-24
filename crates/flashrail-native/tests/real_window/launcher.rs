@@ -505,11 +505,12 @@ fn found_elsewhere() -> Vec<Row> {
     vec![
         file("Quarterly report.pdf", &report, false),
         file("Reports", &folder, true),
+        // An Edge tab, whose panel can offer Close Tab (D217 b).
         tab_row(
             "tab:firefox:7",
             "Weekly report - Team wiki",
-            "Firefox",
-            None,
+            "Edge",
+            Some(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"),
             Some("https://wiki.example.com/team/weekly-report"),
             "firefox:7",
         ),
@@ -608,7 +609,18 @@ impl Brain for Counting {
             )));
         }
         if self.scripted {
-            return Box::pin(std::future::ready(Ok(scripted(&query))));
+            // A typed address at the top, as the core's brain puts it (D217 f).
+            let browser = flashrail_core::launcher::elsewhere::is_url(&query)
+                .then(flashrail_core::browsers::default_browser)
+                .flatten()
+                .map(|path| path.to_string_lossy().into_owned());
+            return Box::pin(std::future::ready(Ok(
+                flashrail_core::launcher::elsewhere::with_typed_address(
+                    scripted(&query),
+                    &query,
+                    browser.as_deref(),
+                ),
+            )));
         }
         self.inner.search(query)
     }
@@ -3994,6 +4006,28 @@ async fn shots(test: &Case, cx: &mut AsyncApp, theme: &str) {
     .await;
     pause(cx, 500).await;
     take(rect, "22-files-tab-pages");
+    // The tab selected: the footer names Switch to Tab; its panel, headed with its title, Close
+    // Tab last in the danger ink (D217 b, e). Then Ctrl held over the list: the digits Ctrl and a
+    // digit reach, where the kinds are (D217 g).
+    let tab_at = rows(cx)
+        .0
+        .iter()
+        .position(|id| id.starts_with("tab:"))
+        .expect("the tab row");
+    for _ in 0..tab_at {
+        press(launcher(test), VK_DOWN.0);
+    }
+    until(cx, "the tab is selected", |cx| rows(cx).1 == tab_at).await;
+    pause(cx, 400).await;
+    take(rect, "32-tab-selected-footer");
+    on_view(cx, |view, _, cx| view.toggle_panel(cx));
+    pause(cx, 600).await;
+    take(rect, "33-tab-action-panel");
+    on_view(cx, |view, _, cx| view.toggle_panel(cx));
+    on_view(cx, |view, _, cx| view.ctrl_changed(true, cx));
+    pause(cx, 400).await;
+    take(rect, "34-ctrl-held-badges");
+    on_view(cx, |view, _, cx| view.ctrl_changed(false, cx));
     for (typed, name) in
         OFFERED
             .iter()

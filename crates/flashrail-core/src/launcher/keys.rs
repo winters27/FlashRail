@@ -176,6 +176,8 @@ pub enum KeyAction {
     KeySheet,
     /// Select the row at this index and open it.
     Jump(usize),
+    /// Back with text in the field: the field emptied, and the launcher stays (D217 a).
+    Clear,
     /// A movement of the navigation map.
     Move(Move),
 }
@@ -300,8 +302,10 @@ pub const TABLE: &[Row] = &[
     Row {
         name: "chord map",
         // v0.4.8 built the chord from the shifted character only, so a preset's
-        // `Alt+Shift+,` never matched; the key's own character is tried after it.
-        source: "+page.svelte:4382-4386, fixed for Shift with punctuation",
+        // `Alt+Shift+,` never matched; the key's own character is tried after it. Back with
+        // text typed empties the field and a second Back hides, as Raycast's Escape does
+        // (D217 a, superseding R64).
+        source: "+page.svelte:4382-4386, fixed for Shift with punctuation; Back clears first",
         rule: |input, state, _| {
             state
                 .navigation
@@ -312,7 +316,10 @@ pub const TABLE: &[Row] = &[
                         .as_ref()
                         .and_then(|base| state.navigation.get(base))
                 })
-                .map(|movement| Outcome::Handled(KeyAction::Move(*movement)))
+                .map(|movement| match movement {
+                    Move::Back if state.has_query => Outcome::Handled(KeyAction::Clear),
+                    movement => Outcome::Handled(KeyAction::Move(*movement)),
+                })
         },
     },
 ];
@@ -587,6 +594,32 @@ mod tests {
         assert_eq!(
             route(&input("escape", false, false, false, None), &s),
             Outcome::Handled(KeyAction::Move(Move::Back))
+        );
+    }
+
+    /// **Escape with text typed empties the field, and only an empty field's hides** (D217 a):
+    /// whatever chord a preset gives Back (the Emacs preset's Ctrl+G too).
+    #[test]
+    fn back_with_text_typed_clears_the_field_and_back_on_an_empty_one_hides() {
+        let map = standard();
+        let mut s = state(&map, &[]);
+        s.has_query = true;
+        let escape = input("escape", false, false, false, None);
+        assert_eq!(route(&escape, &s), Outcome::Handled(KeyAction::Clear));
+        s.has_query = false;
+        assert_eq!(
+            route(&escape, &s),
+            Outcome::Handled(KeyAction::Move(Move::Back))
+        );
+        let emacs = crate::navigation::chords(&crate::navigation::Navigation {
+            preset: crate::navigation::Preset::Emacs,
+            ..Default::default()
+        });
+        let mut e = state(&emacs, &[]);
+        e.has_query = true;
+        assert_eq!(
+            route(&input("g", true, false, false, None), &e),
+            Outcome::Handled(KeyAction::Clear)
         );
     }
 

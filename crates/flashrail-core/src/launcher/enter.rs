@@ -89,6 +89,8 @@ fn target(row: &Row) -> ObjectRef {
         mode: row.mode.clone(),
         target: row.target.clone(),
         title: row.title.clone(),
+        address: row.address.clone(),
+        program: row.program.clone(),
     }
 }
 

@@ -38,6 +38,8 @@ fn acting_on_a_selection_summons_its_actions_and_nothing_for_none() {
         target: "hello".to_string(),
         title: "hello".to_string(),
         mode: String::new(),
+        address: None,
+        program: None,
     };
     flashrail_core::summon::show_actions(built.core, std::slice::from_ref(&object));
     assert_eq!(built.shell.calls(), vec![Call::Summon(Summon::ActOn(vec![object]))]);

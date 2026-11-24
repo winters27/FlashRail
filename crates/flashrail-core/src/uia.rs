@@ -97,6 +97,37 @@ pub(crate) fn is_address_field(family: Family, class_name: &str, automation_id: 
     }
 }
 
+/// Whether an element of a `family` browser's window, of UI Automation control type `kind`, is
+/// its address field: an edit field for Chromium; for Gecko (Firefox, Zen and the rest), whose
+/// address box is a combo box holding its text as its Value (`urlbar-input` carries
+/// `role="combobox"`), a combo box or an edit field (D230 b, D231 c).
+pub(crate) fn address_field(
+    family: Family,
+    kind: i32,
+    class_name: &str,
+    automation_id: &str,
+) -> bool {
+    let shaped = kind == EDIT_CONTROL || (family == Family::Firefox && kind == COMBO_BOX_CONTROL);
+    shaped && is_address_field(family, class_name, automation_id)
+}
+
+/// UI Automation's control types for an edit field and a combo box (`UIA_EditControlTypeId`,
+/// `UIA_ComboBoxControlTypeId`).
+const EDIT_CONTROL: i32 = 50004;
+const COMBO_BOX_CONTROL: i32 = 50003;
+
+/// Whether a button on a tab is its close button: by its class where the browser names one
+/// (Chromium's `TabCloseButton`, Gecko's `tab-close-button`), whatever the language, else by
+/// its English name ("Close", "Close Tab").
+pub(crate) fn is_close_button(name: &str, class_name: &str) -> bool {
+    let class = class_name.to_lowercase();
+    if class.contains("tabclosebutton") || class.contains("tab-close-button") {
+        return true;
+    }
+    let name = name.trim().to_lowercase();
+    name == "close" || name.starts_with("close ")
+}
+
 /// The address the tab in front of a window may be given: the address field's text, only when
 /// exactly one of its tabs is selected (two selected, as in a split view or a multi-selection,
 /// would give one address to both). Whether it is shown is the browser's history's to say
@@ -338,47 +369,6 @@ pub fn pick(strip: &[Found], want: &Where) -> Option<usize> {
         .map(|(at, _)| at)
 }
 
-/// How a tab scores against what somebody typed.
-///
-/// The same shape as a history hit's score, and deliberately so: a tab and a
-/// remembered page are the same kind of thing to the person typing, and two
-/// scoring schemes would sort them into two blocks by accident rather than by
-/// relevance.
-fn score(tab: &Tab, needle: &str) -> i32 {
-    let title = tab.title.to_lowercase();
-
-    let mut points = if title == needle {
-        1000
-    } else if title.starts_with(needle) {
-        700
-    } else if title
-        .split(|c: char| !c.is_alphanumeric())
-        .any(|word| word.starts_with(needle))
-    {
-        500
-    } else if title.contains(needle) {
-        300
-    } else {
-        return i32::MIN;
-    };
-
-    // A shorter title containing the query is a closer match than a long one.
-    points -= (title.len() as i32).min(200);
-
-    /*
-     * The tab already in front loses a little.
-     *
-     * Not much, and not nothing. Somebody typing a launcher query for the tab
-     * they are already looking at is the one case where the answer is "you are
-     * already there", so it should not sit above the tab they cannot see.
-     */
-    if tab.active {
-        points -= 20;
-    }
-
-    points
-}
-
 /// The best of them for a query, most useful first.
 pub fn rank(mut tabs: Vec<Tab>, query: &str, limit: usize) -> Vec<Tab> {
     let needle = query.trim().to_lowercase();
@@ -388,17 +378,31 @@ pub fn rank(mut tabs: Vec<Tab>, query: &str, limit: usize) -> Vec<Tab> {
         return tabs;
     }
 
-    let mut scored: Vec<(i32, Tab)> = tabs
+    // Through the matcher a remembered page goes through, on the title and the address
+    // (D217 d); then the shorter title, a closer match.
+    let mut scored: Vec<(crate::browsers::Answer, Tab)> = tabs
         .drain(..)
         .filter_map(|tab| {
-            let points = score(&tab, &needle);
-            (points != i32::MIN).then_some((points, tab))
+            let address = tab.address.as_deref().unwrap_or_default();
+            crate::browsers::answers(query, &tab.title, address).map(|answer| (answer, tab))
         })
         .collect();
 
-    // Stable beneath the score, so two tabs that score the same keep the order
-    // the browser has them in rather than an order that changes per keystroke.
-    scored.sort_by(|a, b| b.0.cmp(&a.0));
+    /*
+     * The tab already in front comes after the others of its strength.
+     *
+     * Somebody typing a launcher query for the tab they are already looking at is the one
+     * case where the answer is "you are already there", so it should not sit above the tab
+     * they cannot see. Stable beneath that, so two tabs that match alike keep the order the
+     * browser has them in rather than an order that changes per keystroke.
+     */
+    scored.sort_by(|(a_answer, a), (b_answer, b)| {
+        a_answer
+            .rank
+            .cmp(&b_answer.rank)
+            .then_with(|| a.active.cmp(&b.active))
+            .then_with(|| a.title.len().cmp(&b.title.len()))
+    });
     scored.truncate(limit);
     scored.into_iter().map(|(_, tab)| tab).collect()
 }
@@ -559,6 +563,8 @@ pub struct OpenTabs {
     held: Arc<std::sync::Mutex<Held>>,
     reader: Reader,
     switcher: Switcher,
+    /// What closes one tab, as `switcher` brings one forward.
+    closer: Switcher,
     /// The session files a Gecko window's addresses come from, held for the summon.
     sessions: Arc<crate::gecko_sessions::Sessions>,
     /// Where the Gecko profiles are.
@@ -623,6 +629,7 @@ impl OpenTabs {
             held: Arc::default(),
             reader,
             switcher,
+            closer: Arc::new(close_until),
             sessions: Arc::default(),
             profiles: Arc::new(|_: &[u32]| Vec::new()),
             current: Arc::default(),
@@ -633,6 +640,35 @@ impl OpenTabs {
     pub fn with_profiles(mut self, profiles: Profiles) -> Self {
         self.profiles = profiles;
         self
+    }
+
+    /// Closes tabs with `closer`, for a case that stands in for a browser.
+    pub fn closing_with(mut self, closer: Switcher) -> Self {
+        self.closer = closer;
+        self
+    }
+
+    /// Closes the tab `want` describes by pressing its own close button (D217 b), as
+    /// [`OpenTabs::switch`] brings one forward: on a thread of its own, one in flight per tab,
+    /// pressing nothing past [`SWITCH_WAIT`].
+    pub async fn close(&self, want: &Where) -> Result<(), String> {
+        let (closer, one) = (Arc::clone(&self.closer), want.clone());
+        let key = format!("close:{}", want.to_entrypoint());
+        let until = Deadline::after(SWITCH_WAIT);
+        let closing = self
+            .switches
+            .of(&key, Box::new(move || closer(&one, &until)));
+        let closed = match tokio::time::timeout(SWITCH_WAIT, closing).await {
+            Ok(Some(done)) => (*done).clone(),
+            Ok(None) => Err("Flashrail is stopping".to_string()),
+            Err(_) => Err("that browser is not answering".to_string()),
+        };
+        // The strip read this summon no longer holds that tab.
+        if closed.is_ok() {
+            let mut held = self.held.lock().unwrap_or_else(|p| p.into_inner());
+            held.tabs.remove(&want.window);
+        }
+        closed
     }
 
     /// How many session files this summon holds.
@@ -866,7 +902,9 @@ fn window_process(_window: isize) -> Vec<u32> {
 }
 
 #[cfg(windows)]
-pub use windows_impl::{activate, activate_until, read, read_window, read_window_until};
+pub use windows_impl::{
+    activate, activate_until, close_until, read, read_window, read_window_until,
+};
 
 /// The plumbing, for the other thing in this codebase that talks to UI
 /// Automation.
@@ -1158,11 +1196,11 @@ mod windows_impl {
                                 walked.tabs.push(one);
                             }
                         } else if kind != UIA_DocumentControlTypeId.0 {
-                            if kind == UIA_EditControlTypeId.0
-                                && walked.field.is_none()
+                            if walked.field.is_none()
                                 && address.is_some_and(|family| {
-                                    super::is_address_field(
+                                    super::address_field(
                                         family,
+                                        kind,
                                         &cached_text(one.CachedClassName()),
                                         &cached_text(one.CachedAutomationId()),
                                     )
@@ -1424,6 +1462,77 @@ mod windows_impl {
         })
     }
 
+    /// Closes one tab by pressing its own close button, the one the browser draws on the tab
+    /// (Chromium's "Close", Gecko's "Close Tab"), through its Invoke pattern: the browser closes
+    /// it as a click would, asking first where the page asks. Reads the strip again and picks
+    /// the tab as [`activate_until`] does ([`super::pick`]); a tab that is gone, or one with no
+    /// close button to press, is said, and nothing is pressed. Past `until` nothing is pressed.
+    pub fn close_until(want: &Where, until: &Deadline) -> Result<(), String> {
+        use windows::Win32::UI::Accessibility::{
+            IUIAutomationInvokePattern, UIA_ButtonControlTypeId, UIA_InvokePatternId,
+        };
+        let late = || "that browser is not answering".to_string();
+        with_com(|| {
+            // SAFETY: as `read`.
+            unsafe {
+                let automation: IUIAutomation = client()?.cast()?;
+                let asking = asking_for(&automation)?;
+                let root = automation.ElementFromHandle(HWND(want.window as *mut _))?;
+                let walked = walk(&automation, &asking, &root, None, until);
+                if walked.timed_out || !until.allows() {
+                    return Ok(Err(late()));
+                }
+                let items = walked.tabs;
+                let strip: Vec<super::Found> = items
+                    .iter()
+                    .map(|item| super::Found {
+                        key: runtime_id(item).unwrap_or_default(),
+                        title: cached_name(item),
+                    })
+                    .collect();
+                let Some(at) = super::pick(&strip, want) else {
+                    return Ok(Err(format!("{} is no longer open", want.title)));
+                };
+                let anything = automation.CreateTrueCondition()?;
+                let below = items[at].FindAllBuildCache(
+                    windows::Win32::UI::Accessibility::TreeScope_Descendants,
+                    &anything,
+                    &asking,
+                )?;
+                let mut button = None;
+                for index in 0..below.Length().unwrap_or(0) {
+                    let Ok(one) = below.GetElement(index) else {
+                        continue;
+                    };
+                    if cached_kind(&one) == UIA_ButtonControlTypeId.0
+                        && super::is_close_button(
+                            &cached_name(&one),
+                            &cached_text(one.CachedClassName()),
+                        )
+                    {
+                        button = Some(one);
+                        break;
+                    }
+                }
+                let Some(button) = button else {
+                    return Ok(Err(format!(
+                        "{} has no close button Flashrail can press",
+                        want.title
+                    )));
+                };
+                let pattern = button
+                    .GetCurrentPattern(UIA_InvokePatternId)?
+                    .cast::<IUIAutomationInvokePattern>()?;
+                if !until.allows() {
+                    return Ok(Err(late()));
+                }
+                pattern.Invoke()?;
+                Ok(Ok(()))
+            }
+        })
+        .map_err(|err| format!("that browser would not answer: {err}"))?
+    }
+
     /// Where the time in a read goes, for a probe to print.
     ///
     /// The phases are separately interesting because they are separately
@@ -1546,7 +1655,11 @@ mod windows_impl {
                                 name_of(&one)
                             ));
 
-                            if control_type(&one) == UIA_EditControlTypeId.0 {
+                            if control_type(&one) == UIA_EditControlTypeId.0
+                                || control_type(&one) == super::COMBO_BOX_CONTROL
+                                || control_type(&one)
+                                    == windows::Win32::UI::Accessibility::UIA_ButtonControlTypeId.0
+                            {
                                 out.push_str(&format!(
                                     " id {:?} class {:?}",
                                     cached_text(one.CachedAutomationId()),
@@ -1612,6 +1725,11 @@ pub fn activate(_want: &Where) -> Result<(), String> {
 
 #[cfg(not(windows))]
 pub fn activate_until(_want: &Where, _until: &Deadline) -> Result<(), String> {
+    Err("browser tabs are a Windows feature".to_string())
+}
+
+#[cfg(not(windows))]
+pub fn close_until(_want: &Where, _until: &Deadline) -> Result<(), String> {
     Err("browser tabs are a Windows feature".to_string())
 }
 
@@ -1761,6 +1879,198 @@ mod tests {
         assert_eq!(tabs.sessions_held(), 1);
         tabs.forget();
         assert_eq!(tabs.sessions_held(), 0, "the session file is held past the summon");
+    }
+
+    /// A window of this process that receives no messages, destroyed when dropped.
+    #[cfg(windows)]
+    struct OwnWindow(isize);
+
+    #[cfg(windows)]
+    impl OwnWindow {
+        fn new() -> Self {
+            use windows::core::w;
+            use windows::Win32::UI::WindowsAndMessaging::{
+                CreateWindowExW, HWND_MESSAGE, WINDOW_EX_STYLE, WINDOW_STYLE,
+            };
+            // SAFETY: a predefined class, no creation data; destroyed by Drop on this thread.
+            let window = unsafe {
+                CreateWindowExW(
+                    WINDOW_EX_STYLE(0),
+                    w!("STATIC"),
+                    w!(""),
+                    WINDOW_STYLE(0),
+                    0,
+                    0,
+                    0,
+                    0,
+                    Some(HWND_MESSAGE),
+                    None,
+                    None,
+                    None,
+                )
+            }
+            .expect("a window");
+            OwnWindow(window.0 as isize)
+        }
+    }
+
+    #[cfg(windows)]
+    impl Drop for OwnWindow {
+        fn drop(&mut self) {
+            use windows::Win32::UI::WindowsAndMessaging::DestroyWindow;
+            // SAFETY: a window this value made, on the thread that made it.
+            let _ = unsafe { DestroyWindow(windows::Win32::Foundation::HWND(self.0 as *mut _)) };
+        }
+    }
+
+    /// **A Gecko address box is a combo box** (D230 b, D231 c): Firefox's and Zen's
+    /// `urlbar-input` is taken as a combo box or an edit field, Chromium's omnibox only as an
+    /// edit field, and a combo box of another id is not an address field.
+    #[test]
+    #[cfg(windows)]
+    fn a_gecko_address_box_is_a_combo_box() {
+        use windows::Win32::UI::Accessibility::{
+            UIA_ButtonControlTypeId, UIA_ComboBoxControlTypeId, UIA_EditControlTypeId,
+        };
+        let (combo, edit) = (UIA_ComboBoxControlTypeId.0, UIA_EditControlTypeId.0);
+        assert!(address_field(Family::Firefox, combo, "", "urlbar-input"));
+        assert!(address_field(Family::Firefox, edit, "", "urlbar-input"));
+        assert!(!address_field(Family::Firefox, combo, "", "searchbar"));
+        assert!(!address_field(Family::Firefox, UIA_ButtonControlTypeId.0, "", "urlbar-input"));
+        assert!(address_field(Family::Chromium, edit, "OmniboxViewViews", ""));
+        assert!(!address_field(Family::Chromium, combo, "OmniboxViewViews", ""));
+    }
+
+    /// A tab's close button is known by its class in any language (Chromium's, Gecko's) and by
+    /// its English name; another button on the tab is not it.
+    #[test]
+    fn a_tabs_close_button_is_known_by_its_class_or_its_name() {
+        assert!(is_close_button("Schließen", "TabCloseButton"));
+        assert!(is_close_button("", "tab-close-button close-icon"));
+        assert!(is_close_button("Close", ""));
+        assert!(is_close_button("Close Tab", ""));
+        assert!(!is_close_button("Mute tab", "TabAlertIndicator"));
+        assert!(!is_close_button("Closed captions", ""));
+    }
+
+    /// **Closing a tab presses through the browser, and the summon's strip forgets it** (D217 b):
+    /// the closer is asked with the tab's description, and the tabs this summon held for that
+    /// window are read again at the next ask.
+    #[test]
+    fn closing_a_tab_presses_its_close_button_and_reads_the_strip_again() {
+        let pressed: Arc<std::sync::Mutex<Vec<Where>>> = Arc::default();
+        let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let reader: Reader = {
+            let reads = Arc::clone(&reads);
+            Arc::new(move |open: &Open, _: &Deadline| {
+                reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let mut one = tab(0, "Inbox");
+                one.window = open.window;
+                vec![one]
+            })
+        };
+        let threads = crate::threads::Threads::new().expect("the threads");
+        let tabs = OpenTabs::reading_with(
+            threads.quitting(),
+            reader,
+            Arc::new(|_: &Where, _: &Deadline| Ok(())),
+        )
+        .closing_with({
+            let pressed = Arc::clone(&pressed);
+            Arc::new(move |want: &Where, _: &Deadline| {
+                pressed.lock().expect("pressed").push(want.clone());
+                Ok(())
+            })
+        });
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        let windows = [Open {
+            window: 5,
+            browser: "Some Chromium".to_string(),
+            family: Family::Chromium,
+            program: None,
+        }];
+        let vouch: Vouch = Arc::new(|_: &str, _: &[String]| false);
+        let want = tab(0, "Inbox").located();
+        let want = Where { window: 5, ..want };
+        runtime.block_on(async {
+            tabs.landed(&windows, &vouch).await;
+            tabs.close(&want).await.expect("closed");
+            tabs.landed(&windows, &vouch).await;
+        });
+        assert_eq!(pressed.lock().expect("pressed").as_slice(), [want]);
+        assert_eq!(
+            reads.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "the strip was not read again after a tab closed"
+        );
+    }
+
+    /// **The process a window belongs to** is the one Windows names for it: this process for a
+    /// window it made, none once the window is gone.
+    #[test]
+    #[cfg(windows)]
+    fn a_windows_process_is_the_one_that_owns_it() {
+        let window = OwnWindow::new();
+        let handle = window.0;
+        assert_eq!(window_process(handle), [std::process::id()]);
+        drop(window);
+        assert_eq!(window_process(handle), Vec::<u32>::new(), "a gone window had a process");
+    }
+
+    /// **A Gecko window's read asks for the profiles of its own process** (CB1B M5): a window of
+    /// this process read as a Gecko window asks the profile finder with this process's id and
+    /// nothing else.
+    #[test]
+    #[cfg(windows)]
+    fn a_gecko_windows_read_asks_for_the_profiles_of_its_own_process() {
+        let window = OwnWindow::new();
+        let reader: Reader = Arc::new(|open: &Open, _: &Deadline| {
+            let mut one = tab(0, "A page");
+            one.window = open.window;
+            one.active = true;
+            vec![one]
+        });
+        let asked: Arc<std::sync::Mutex<Vec<Vec<u32>>>> = Arc::default();
+        let profiles: Profiles = {
+            let asked = Arc::clone(&asked);
+            Arc::new(move |pids: &[u32]| {
+                asked.lock().expect("asked").push(pids.to_vec());
+                Vec::new()
+            })
+        };
+        let threads = crate::threads::Threads::new().expect("the threads");
+        let tabs = OpenTabs::reading_with(
+            threads.quitting(),
+            reader,
+            Arc::new(|_: &Where, _: &Deadline| Ok(())),
+        )
+        .with_profiles(profiles);
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        let windows = [Open {
+            window: window.0,
+            browser: "Some Gecko".to_string(),
+            family: Family::Firefox,
+            program: None,
+        }];
+        let vouch: Vouch = Arc::new(|_: &str, _: &[String]| false);
+        runtime.block_on(async {
+            if tabs.of(&windows, &vouch).await.late {
+                tabs.landed(&windows, &vouch).await;
+            }
+        });
+        assert_eq!(
+            asked.lock().expect("asked").as_slice(),
+            [vec![std::process::id()]],
+            "the profiles were not asked for with the window's own process"
+        );
     }
 
     /// A strip as a provider that identifies its tabs reports it.
@@ -1990,6 +2300,26 @@ mod tests {
             "an exact title should beat a word start, which should beat a \
              substring"
         );
+    }
+
+    /// **Tabs rank through the index's matcher** (D217 d), as remembered pages do: a letter
+    /// skipped still finds the tab, a word of the address in front finds it, and the words of a
+    /// query match in any order.
+    #[test]
+    fn a_tab_is_matched_as_the_index_matches() {
+        let mut inbox = tab(2, "Inbox (3)");
+        inbox.address = Some("https://mail.example.com/inbox".to_string());
+        let tabs = vec![tab(0, "StreamNook"), tab(1, "Zen Browser"), inbox];
+        let titles = |query: &str| {
+            rank(tabs.clone(), query, 10)
+                .into_iter()
+                .map(|tab| tab.title)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(titles("strnook"), ["StreamNook"]);
+        assert_eq!(titles("streamnok"), ["StreamNook"]);
+        assert_eq!(titles("mail"), ["Inbox (3)"]);
+        assert_eq!(titles("browser zen"), ["Zen Browser"]);
     }
 
     #[test]
