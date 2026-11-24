@@ -2387,8 +2387,10 @@ mod tests {
             .expect("a rewrite at the same length");
         let (_, bytes) =
             readable_copy_counted(&browser.path, &into, Duration::ZERO).expect("again");
+        // Two blocks of a volume's 4 KB at most, written as a literal so the bound does not
+        // follow the block size it checks.
         assert!(
-            bytes > 0 && bytes <= 2 * BLOCK as u64,
+            bytes > 0 && bytes <= 8192,
             "a change of one byte wrote {bytes} bytes"
         );
         assert_eq!(
