@@ -1173,6 +1173,7 @@ impl Generator {
             link: node.link,
             content: node.content.clone(),
             children: Vec::new(),
+            names: Default::default(),
         };
         Some((unit.id, path, alone))
     }

@@ -58,6 +58,95 @@ pub struct Node {
     /// A file's bytes, kept for the files the rules read.
     pub content: Vec<u8>,
     pub children: Vec<Node>,
+    /// The children by name, once there are more than [`INDEXED`] of them.
+    pub names: NameIndex,
+}
+
+/// How many children a folder holds before its lookups go through a [`NameIndex`].
+pub const INDEXED: usize = 256;
+
+/// A wide folder's children by name: built at the first lookup past [`INDEXED`] children, kept
+/// current by [`Node::push_child`] and dropped by [`Node::remove_child`], so a lookup is one
+/// hash probe and an operation that adds 65,536 entries to one folder stays linear. It is a
+/// cache, never compared, cloned or printed. It is built again whenever the number of children
+/// is not the one it was built for, which catches a push made straight onto `children`; a change
+/// that keeps the number (a rename in place) must go through `remove_child` and `push_child`, as
+/// every change [`Model::apply`] makes does.
+#[derive(Default)]
+pub struct NameIndex(std::cell::RefCell<Option<Names>>);
+
+struct Names {
+    len: usize,
+    exact: HashMap<Vec<u16>, usize>,
+    upcased: HashMap<Vec<u16>, usize>,
+}
+
+impl NameIndex {
+    /// The first child with `name`: as written, or by the upcase table when `upcased`.
+    fn find(&self, children: &[Node], name: &Name, upcased: bool) -> Option<usize> {
+        let mut held = self.0.borrow_mut();
+        if held
+            .as_ref()
+            .is_none_or(|names| names.len != children.len())
+        {
+            let mut names = Names {
+                len: 0,
+                exact: HashMap::with_capacity(children.len()),
+                upcased: HashMap::with_capacity(children.len()),
+            };
+            for child in children {
+                names.add(&child.name);
+            }
+            *held = Some(names);
+        }
+        let names = held.as_ref().expect("built");
+        if upcased {
+            names.upcased.get(&name.upcased()).copied()
+        } else {
+            names.exact.get(name.units()).copied()
+        }
+    }
+
+    /// A child named `name` was added at position `at`.
+    fn pushed(&self, at: usize, name: &Name) {
+        let mut held = self.0.borrow_mut();
+        match held.as_mut() {
+            Some(names) if names.len == at => names.add(name),
+            _ => *held = None,
+        }
+    }
+
+    fn clear(&self) {
+        *self.0.borrow_mut() = None;
+    }
+}
+
+impl Names {
+    fn add(&mut self, name: &Name) {
+        self.exact.entry(name.units().to_vec()).or_insert(self.len);
+        self.upcased.entry(name.upcased()).or_insert(self.len);
+        self.len += 1;
+    }
+}
+
+impl Clone for NameIndex {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl PartialEq for NameIndex {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for NameIndex {}
+
+impl std::fmt::Debug for NameIndex {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str("..")
+    }
 }
 
 impl Node {
@@ -76,6 +165,7 @@ impl Node {
             link: 0,
             content: Vec::new(),
             children: Vec::new(),
+            names: NameIndex::default(),
         }
     }
 
@@ -90,6 +180,9 @@ impl Node {
     /// The child named `name` as this folder compares names: exactly in a case-sensitive
     /// folder, by the upcase table otherwise.
     pub fn child(&self, name: &Name) -> Option<usize> {
+        if self.children.len() > INDEXED {
+            return self.names.find(&self.children, name, !self.case_sensitive);
+        }
         self.children.iter().position(|child| {
             if self.case_sensitive {
                 child.name == *name
@@ -101,7 +194,22 @@ impl Node {
 
     /// The child with exactly this name.
     pub fn exact(&self, name: &Name) -> Option<usize> {
+        if self.children.len() > INDEXED {
+            return self.names.find(&self.children, name, false);
+        }
         self.children.iter().position(|child| child.name == *name)
+    }
+
+    /// Adds a child last, keeping the name index current.
+    pub fn push_child(&mut self, child: Node) {
+        self.names.pushed(self.children.len(), &child.name);
+        self.children.push(child);
+    }
+
+    /// Removes the child at `index`; the name index is built again at the next lookup.
+    pub fn remove_child(&mut self, index: usize) -> Node {
+        self.names.clear();
+        self.children.remove(index)
     }
 
     /// Whether the walk enters it: a folder that is not a link.
@@ -748,7 +856,7 @@ impl Model {
                 };
                 node.hidden = *hidden;
                 node.content = content.clone();
-                folder.children.push(node);
+                folder.push_child(node);
                 folder.time = at;
             }
             Action::Link {
@@ -778,7 +886,7 @@ impl Model {
                 node.name = name.clone();
                 node.link = link;
                 node.hidden = false;
-                folder.children.push(node);
+                folder.push_child(node);
                 folder.time = at;
             }
             Action::Write { unit, path, kib } => {
@@ -851,16 +959,16 @@ impl Model {
                 }
                 let source = self.folder_mut(*unit, above)?;
                 let index = source.exact(last).expect("found");
-                let mut node = source.children.remove(index);
+                let mut node = source.remove_child(index);
                 source.time = at;
                 let target = self.folder_mut(*unit, parent).expect("checked");
                 if !same_entry {
                     if let Some(index) = target.child(name) {
-                        target.children.remove(index);
+                        target.remove_child(index);
                     }
                 }
                 node.name = name.clone();
-                target.children.push(node);
+                target.push_child(node);
                 target.time = at;
             }
             Action::Delete { unit, path } => {
@@ -869,7 +977,7 @@ impl Model {
                 };
                 let folder = self.folder_mut(*unit, above)?;
                 let index = folder.exact(last).ok_or(Refused("no such entry"))?;
-                folder.children.remove(index);
+                folder.remove_child(index);
                 folder.time = at;
             }
             Action::Hidden { unit, path, on } => {
@@ -906,15 +1014,16 @@ impl Model {
                 if node.kind != Kind::Folder {
                     return Err(Refused("not a folder"));
                 }
+                // Two names are one to a folder that is not case-sensitive when their upcased
+                // units are equal: one pass over a set, however wide the folder.
                 if !on {
-                    let names = &node.children;
-                    for (at, one) in names.iter().enumerate() {
-                        if names[at + 1..]
-                            .iter()
-                            .any(|two| same_name(&one.name, &two.name))
-                        {
-                            return Err(Refused("a case pair is in it"));
-                        }
+                    let mut upcased = std::collections::HashSet::with_capacity(node.children.len());
+                    if !node
+                        .children
+                        .iter()
+                        .all(|child| upcased.insert(child.name.upcased()))
+                    {
+                        return Err(Refused("a case pair is in it"));
                     }
                 }
                 node.case_sensitive = *on;

@@ -235,6 +235,7 @@ fn to_fake(node: &Node, disk: &mut Disk, keys: &mut Vec<(u64, u128)>) -> FakeNod
             .iter()
             .map(|child| to_fake(child, disk, keys))
             .collect(),
+        names: Default::default(),
     }
 }
 
@@ -530,21 +531,121 @@ fn action_paths(action: &Action) -> Vec<(UnitId, Rel)> {
     }
 }
 
-/// Where an action reaches through the rules, as the model stands (called before and after it
-/// applies): a `.gitignore` or `.ignore` in F reaches below F; `.git` or `.jj` appearing,
-/// changing or vanishing in F reaches below F; anything a repository's exclude is read through
-/// (its `.git`, its `commondir`, its `info\exclude`) reaches below that repository; a git
-/// config or the global excludes file reaches below every repository root.
-fn rule_reach(action: &Action, model: &Model) -> Vec<Reach> {
-    let mut out = Vec::new();
-    let touched: Vec<(UnitId, String)> = action_paths(action)
+/// A chain names a worktree's common folder through `commondir`, which is relative (`..\..`):
+/// resolved before comparing.
+fn resolved(path: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for part in path.split(['\\', '/']) {
+        match part {
+            "" | "." => {}
+            ".." => {
+                if parts.len() > 1 {
+                    parts.pop();
+                }
+            }
+            _ => parts.push(part),
+        }
+    }
+    parts.join("\\")
+}
+
+/// What the rules read as the model stands, folded: each repository root, the exclude chain
+/// read through it (its `.git` included), and the git configs with the global excludes file
+/// they name. Worked out once for an operation, and again only after an action that can change
+/// it ([`RuleInputs::moved_by`]), so an operation of 65,536 actions walks the tree twice, not
+/// twice an action.
+struct RuleInputs {
+    /// Each root: its unit, its path, and its chain.
+    roots: Vec<(UnitId, String, Vec<String>)>,
+    globals: Vec<String>,
+}
+
+impl RuleInputs {
+    fn of(model: &Model) -> Self {
+        let reader = ModelReader { model };
+        let fold = |inputs: Vec<PathBuf>| -> Vec<String> {
+            inputs
+                .iter()
+                .map(|input| folded(&resolved(&input.to_string_lossy())))
+                .collect()
+        };
+        let roots = repositories(model)
+            .into_iter()
+            .map(|(unit, root)| {
+                let mut chain = rules::exclude_chain(std::path::Path::new(&root), &reader);
+                chain.push(PathBuf::from(format!("{root}\\.git")));
+                (unit, folded(&root), fold(chain))
+            })
+            .collect();
+        let mut globals = model.scope.env.configs();
+        globals.extend(rules::global(&model.scope.env, &reader).excludes);
+        Self {
+            roots,
+            globals: fold(globals),
+        }
+    }
+
+    /// Whether an action that touched `paths` (folded, before and after it applied) can have
+    /// changed what the rules read: it is not a plain change of entries (a scope change, a unit
+    /// coming or going, a case flag, which decides how `.git` is found), or a path it touched
+    /// has a rule file's name in it, or holds a repository root or a file the rules read.
+    fn moved_by(&self, action: &Action, paths: &[(UnitId, String)]) -> bool {
+        let plain = matches!(
+            action,
+            Action::Create { .. }
+                | Action::Link { .. }
+                | Action::Write { .. }
+                | Action::Touch { .. }
+                | Action::Content { .. }
+                | Action::Rename { .. }
+                | Action::Delete { .. }
+                | Action::Hidden { .. }
+                | Action::Recall { .. }
+                | Action::Reparse { .. }
+                | Action::Refused { .. }
+        );
+        if !plain {
+            return true;
+        }
+        let ruled = action_paths(action).iter().any(|(_, rel)| {
+            rel.iter().any(|name| {
+                let text = name.lossy().to_ascii_lowercase();
+                RULE_FILES.contains(&text.as_str()) || text == ".jj"
+            })
+        });
+        ruled
+            || paths.iter().any(|(_, path)| {
+                self.roots.iter().any(|(_, root, chain)| {
+                    within(root, path) || chain.iter().any(|input| within(input, path))
+                }) || self.globals.iter().any(|input| within(input, path))
+            })
+    }
+}
+
+/// The paths (folded) an action changes, as the model stands.
+fn touched_paths(action: &Action, model: &Model) -> Vec<(UnitId, String)> {
+    action_paths(action)
         .into_iter()
         .filter_map(|(unit, rel)| path_text(model, unit, &rel).map(|path| (unit, folded(&path))))
-        .collect();
+        .collect()
+}
+
+/// Where an action reaches through the rules, as the model stands (called before and after it
+/// applies, with what the rules read then and the paths it touched then): a `.gitignore` or
+/// `.ignore` in F reaches below F; `.git` or `.jj` appearing, changing or vanishing in F reaches
+/// below F; anything a repository's exclude is read through (its `.git`, its `commondir`, its
+/// `info\exclude`) reaches below that repository; a git config or the global excludes file
+/// reaches below every repository root.
+fn rule_reach(
+    action: &Action,
+    model: &Model,
+    touched: &[(UnitId, String)],
+    inputs: &RuleInputs,
+) -> Vec<Reach> {
+    let mut out = Vec::new();
     if touched.is_empty() {
         return out;
     }
-    let reader = ModelReader { model };
     for (unit, rel) in action_paths(action) {
         if let Some((last, above)) = rel.split_last() {
             let text = last.lossy().to_ascii_lowercase();
@@ -555,42 +656,19 @@ fn rule_reach(action: &Action, model: &Model) -> Vec<Reach> {
             }
         }
     }
-    // A chain names a worktree's common folder through `commondir`, which is relative
-    // (`..\..`): resolved before comparing.
-    fn resolved(path: &str) -> String {
-        let mut parts: Vec<&str> = Vec::new();
-        for part in path.split(['\\', '/']) {
-            match part {
-                "" | "." => {}
-                ".." => {
-                    if parts.len() > 1 {
-                        parts.pop();
-                    }
-                }
-                _ => parts.push(part),
-            }
-        }
-        parts.join("\\")
-    }
-    let reaches = |inputs: &[PathBuf]| {
-        inputs.iter().any(|input| {
-            let input = folded(&resolved(&input.to_string_lossy()));
-            touched.iter().any(|(_, path)| within(&input, path))
-        })
+    let reaches = |inputs: &[String]| {
+        inputs
+            .iter()
+            .any(|input| touched.iter().any(|(_, path)| within(input, path)))
     };
-    let roots = repositories(model);
-    for (unit, root) in &roots {
-        let mut chain = rules::exclude_chain(std::path::Path::new(root), &reader);
-        chain.push(PathBuf::from(format!("{root}\\.git")));
-        if reaches(&chain) {
-            out.push(Reach::Below(*unit, folded(root)));
+    for (unit, root, chain) in &inputs.roots {
+        if reaches(chain) {
+            out.push(Reach::Below(*unit, root.clone()));
         }
     }
-    let mut globals = model.scope.env.configs();
-    globals.extend(rules::global(&model.scope.env, &reader).excludes);
-    if reaches(&globals) {
-        for (unit, root) in &roots {
-            out.push(Reach::Below(*unit, folded(root)));
+    if reaches(&inputs.globals) {
+        for (unit, root, _) in &inputs.roots {
+            out.push(Reach::Below(*unit, root.clone()));
         }
     }
     out
@@ -705,9 +783,11 @@ fn apply_op(model: &mut Model, disk: &mut Disk, keys: &mut KeyMap, op: &Op, at: 
         whole: true,
         disagreed: None,
     };
+    let mut inputs = RuleInputs::of(model);
     for action in &op.actions {
+        let before = touched_paths(action, model);
         let mut reach = plain_reach(action, model);
-        reach.extend(rule_reach(action, model));
+        reach.extend(rule_reach(action, model, &before, &inputs));
         let moved_from = match action {
             Action::Rename { unit, from, .. }
                 if model
@@ -726,6 +806,14 @@ fn apply_op(model: &mut Model, disk: &mut Disk, keys: &mut KeyMap, op: &Op, at: 
             Some(change) => disk.apply(&change, at),
             None => model_ok,
         };
+        let after = if model_ok {
+            touched_paths(action, model)
+        } else {
+            Vec::new()
+        };
+        if model_ok && (inputs.moved_by(action, &before) || inputs.moved_by(action, &after)) {
+            inputs = RuleInputs::of(model);
+        }
         if model_ok != fake_ok {
             out.disagreed = Some(format!(
                 "the model and the fake disagree on {action:?}: model {model_ok}, fake {fake_ok}"
@@ -738,7 +826,7 @@ fn apply_op(model: &mut Model, disk: &mut Disk, keys: &mut KeyMap, op: &Op, at: 
             continue;
         }
         out.count += 1;
-        reach.extend(rule_reach(action, model));
+        reach.extend(rule_reach(action, model, &after, &inputs));
         if let Action::Create {
             unit,
             parent,
@@ -969,6 +1057,9 @@ struct Stats {
     pairs: u64,
     /// The most busy windows open at once.
     most_busy: usize,
+    /// The operation that took longest to apply to the model and the fake and take into the
+    /// versions: its seconds, its kind and its number of actions.
+    slowest: (f64, Option<OpKind>, usize),
 }
 
 /// The model, what it held since the last rest, the windows' events, and what the checks found.
@@ -1036,22 +1127,41 @@ impl World {
 
     /// Takes the entries `reaches` covers, as [`World::take_entries`] does.
     fn take_entries_in(&mut self, reaches: &[Reach]) {
-        // Whether the folder at `path` (folded) holds anything a reach covers.
+        // The paths the reaches name, and every folder on the way to one, in sets: an entry is
+        // tested by its own path and the folders above it, never against every reach, so an
+        // operation of 65,536 actions on one folder stays linear.
+        let all = reaches.contains(&Reach::All);
+        let mut below: HashSet<(UnitId, &str)> = HashSet::new();
+        let mut exact: HashSet<(UnitId, &str)> = HashSet::new();
+        let mut toward: HashSet<(UnitId, &str)> = HashSet::new();
+        for reach in reaches {
+            let (unit, path, set) = match reach {
+                Reach::All => continue,
+                Reach::Below(unit, path) => (*unit, path.as_str(), &mut below),
+                Reach::Exact(unit, path) => (*unit, path.as_str(), &mut exact),
+            };
+            set.insert((unit, path));
+            toward.insert((unit, path));
+            for (at, _) in path.match_indices('\\') {
+                toward.insert((unit, &path[..at]));
+            }
+        }
+        // Whether `path` or a folder above it is in `set`, as `within` matches.
+        let at_or_above = |set: &HashSet<(UnitId, &str)>, unit: UnitId, path: &str| {
+            set.contains(&(unit, path))
+                || path
+                    .match_indices('\\')
+                    .any(|(at, _)| set.contains(&(unit, &path[..at])))
+        };
+        // Whether the folder at `path` (folded) holds anything a reach covers, or lies below one.
         let opens = |unit: UnitId, path: &str| {
-            reaches.iter().any(|reach| match reach {
-                Reach::All => true,
-                Reach::Below(at, prefix) | Reach::Exact(at, prefix) => {
-                    *at == unit && (within(prefix, path) || within(path, prefix))
-                }
-            })
+            all || toward.contains(&(unit, path))
+                || at_or_above(&below, unit, path)
+                || at_or_above(&exact, unit, path)
         };
         // Whether the entry at `path` (folded) is one a reach covers.
         let covers = |unit: UnitId, path: &str| {
-            reaches.iter().any(|reach| match reach {
-                Reach::All => true,
-                Reach::Below(at, prefix) => *at == unit && within(path, prefix),
-                Reach::Exact(at, exact) => *at == unit && path == exact,
-            })
+            all || exact.contains(&(unit, path)) || at_or_above(&below, unit, path)
         };
         let units: Vec<(UnitId, &Node, &str)> = self
             .model
@@ -1157,6 +1267,7 @@ impl World {
     /// Applies one operation's changes to the model and the fake: the same verdict from both.
     fn apply(&mut self, index: usize, op: &Op, disk: &mut Disk, at: u32) {
         self.order.push((self.step, index, self.in_burst));
+        let began = Instant::now();
         let applied = apply_op(&mut self.model, disk, &mut self.keys, op, at);
         if let Some(disagreed) = applied.disagreed {
             self.fail(disagreed);
@@ -1195,6 +1306,10 @@ impl World {
         if !op.actions.is_empty() {
             self.take_entries_in(&reaches);
             self.narrow_closed();
+        }
+        let took = began.elapsed().as_secs_f64();
+        if took > self.stats.slowest.0 {
+            self.stats.slowest = (took, Some(op.kind), op.actions.len());
         }
     }
 
@@ -5073,21 +5188,44 @@ fn windows_come_from_the_model() {
     assert!(checks >= 2_000, "only {checks} rests compared");
 }
 
-/// The wide seed class (D223 (b)): folders of 65,536, 131,072 and 71,172 entries, edited.
+/// The wide seed class (D223 (b)): folders of 65,536, 131,072 and 71,172 entries, edited, every
+/// width on the same three seeds, so a width's time differs from another's by the width alone
+/// and never by a seed's path (D228 (b)). Each run prints its slowest operation. The times are
+/// bench lines, never asserts.
 #[test]
 #[ignore = "the wide seed class: release, through build-slot"]
 fn index_equals_model_wide() {
-    for (seed, entries) in WIDE_CLASS.iter().enumerate() {
-        let began = Instant::now();
-        let mut config = Config::of(Flaw::None);
-        config.wide = Some(*entries);
-        let ran = run::<Toy>(seed as u64, 8, &config);
-        if let Some(failure) = ran.failure {
-            panic!("{entries} entries: {failure}");
+    let mut by_width = Vec::new();
+    for entries in WIDE_CLASS {
+        let mut total = 0.0;
+        for seed in 0..3 {
+            let began = Instant::now();
+            let mut config = Config::of(Flaw::None);
+            config.wide = Some(entries);
+            let ran = run::<Toy>(seed, 8, &config);
+            if let Some(failure) = ran.failure {
+                panic!("{entries} entries: {failure}");
+            }
+            let took = began.elapsed().as_secs_f64();
+            total += took;
+            let (secs, kind, actions) = ran.stats.slowest;
+            println!(
+                "BENCH index_equals_model_wide entries={entries} seed={seed} steps=8 wall {took:.2} s, slowest operation {kind:?} of {actions} actions {secs:.2} s"
+            );
         }
-        println!(
-            "BENCH index_equals_model_wide entries={entries} steps=8 wall {:.2} s",
-            began.elapsed().as_secs_f64()
-        );
+        by_width.push((entries, total));
     }
+    let of = |width: u32| {
+        by_width
+            .iter()
+            .find(|(entries, _)| *entries == width)
+            .map_or(0.0, |(_, total)| *total)
+    };
+    println!(
+        "BENCH index_equals_model_wide on the same seeds: 65536 entries {:.2} s, 131072 entries {:.2} s, 71172 entries {:.2} s: {}",
+        of(65_536),
+        of(131_072),
+        of(71_172),
+        if of(65_536) <= of(131_072) { "ok" } else { "FAIL" }
+    );
 }
