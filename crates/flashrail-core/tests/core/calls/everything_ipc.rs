@@ -20,7 +20,9 @@ fn search_newest_answered() {
             == expected
     };
 
-    let answered = flashrail_core::everything_ipc::search_newest_answered(built.core, "*.rs", 5, 0);
+    let token = built.core.searching.begin();
+    let answered =
+        flashrail_core::everything_ipc::search_newest_answered(built.core, "*.rs", 5, 0, token);
 
     if !flashrail_core::everything_ipc::available() {
         assert!(answered.is_none(), "an Everything that is not running was not asked");
@@ -61,7 +63,7 @@ fn the_newest_keystroke_never_waits_behind_a_stale_question() {
     let built = core_in(temp.path());
     let class = format!("FlashrailEverythingStub{}", std::process::id());
     let (seen_by, seen) = std::sync::mpsc::channel();
-    let stub = stub::start(&class, "keystroke7", seen_by);
+    let stub = stub::start(&class, stub::Release::Newest("keystroke7"), seen_by);
     built.core.everything.answering_as(&class);
     let core = built.core;
     let handle = core.threads.handle();
@@ -104,9 +106,146 @@ fn the_newest_keystroke_never_waits_behind_a_stale_question() {
     let _ = core.shutdown();
 }
 
-/// A window standing in for Everything: it holds every question until `newest` is asked, then
-/// answers all it holds in the order they came, each with one hit named after the question.
-/// Each question is told to `seen` with the time it arrived.
+/// The paths of the hits a search found.
+fn paths(hits: Vec<flashrail_core::files::FileHit>) -> Vec<String> {
+    hits.into_iter().map(|hit| hit.path).collect()
+}
+
+/// **The AI's file search is never given up for typing** (L1FIX7 M4): with an Everything that
+/// answers each question 600 ms after it comes, the AI's `find_files` is asked, and a keystroke
+/// 100 ms later; both get their own hits, the AI's first.
+#[test]
+#[cfg(windows)]
+fn the_ais_file_search_is_answered_while_somebody_types() {
+    const HANG: std::time::Duration = std::time::Duration::from_secs(30);
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let class = format!("FlashrailEverythingStubAi{}", std::process::id());
+    let (seen_by, seen) = std::sync::mpsc::channel();
+    let stub = stub::start(
+        &class,
+        stub::Release::After(std::time::Duration::from_millis(600)),
+        seen_by,
+    );
+    built.core.everything.answering_as(&class);
+    let core = built.core;
+    let ai = std::thread::spawn(move || flashrail_core::files::search(core, "report", 5));
+    let (question, _) = seen
+        .recv_timeout(HANG)
+        .expect("the AI's question was asked");
+    assert_eq!(question, "report");
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let handle = core.threads.handle();
+    let token = core.searching.begin();
+    let typed = handle.block_on(async {
+        tokio::time::timeout(
+            HANG,
+            flashrail_core::commands::search::files_from_everything(
+                core,
+                token,
+                "rep".to_string(),
+                10,
+                (false, false, false),
+            ),
+        )
+        .await
+    });
+    let typed = typed.expect("the keystroke was answered");
+    assert_eq!(
+        paths(ai.join().expect("the AI's search")),
+        [r"C:\stub\report.txt"],
+        "the AI's search was given up for a keystroke"
+    );
+    assert_eq!(
+        paths(typed),
+        [r"C:\stub\rep.txt"],
+        "the keystroke lost its hits"
+    );
+    drop(stub);
+    let _ = core.shutdown();
+}
+
+/// **A keystroke is overtaken only by a newer keystroke, newer by when its search began**
+/// (L1FIX7 M4): two searches take their tokens, then (past a barrier) the newer one's question
+/// reaches Everything first and the older one's after it. The newer keystroke still gets its
+/// hit.
+#[test]
+#[cfg(windows)]
+fn the_newest_keystroke_is_answered_whichever_question_comes_first() {
+    const HANG: std::time::Duration = std::time::Duration::from_secs(30);
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let class = format!("FlashrailEverythingStubOrder{}", std::process::id());
+    let (seen_by, seen) = std::sync::mpsc::channel();
+    let stub = stub::start(
+        &class,
+        stub::Release::After(std::time::Duration::from_millis(300)),
+        seen_by,
+    );
+    built.core.everything.answering_as(&class);
+    let core = built.core;
+    let older = core.searching.begin();
+    let newer = core.searching.begin();
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let newest = {
+        let barrier = std::sync::Arc::clone(&barrier);
+        std::thread::spawn(move || {
+            barrier.wait();
+            flashrail_core::everything_ipc::search_newest_answered(core, "newer", 10, 0, newer)
+        })
+    };
+    barrier.wait();
+    let (first, _) = seen
+        .recv_timeout(HANG)
+        .expect("the newer question was asked");
+    assert_eq!(first, "newer");
+    let _stale =
+        flashrail_core::everything_ipc::search_newest_answered(core, "older", 10, 0, older);
+    let newest = newest
+        .join()
+        .expect("the newer search")
+        .expect("Everything was asked");
+    assert_eq!(
+        paths(newest),
+        [r"C:\stub\newer.txt"],
+        "the newest keystroke lost its hit"
+    );
+    drop(stub);
+    let _ = core.shutdown();
+}
+
+/// **Everything is looked for again until it is found** (L1FIX7 M5): a search made before
+/// Everything's window exists could not ask it; once the window is there, the next search
+/// does.
+#[test]
+#[cfg(windows)]
+fn everything_started_after_the_first_search_is_asked_by_the_next() {
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let class = format!("FlashrailEverythingStubLate{}", std::process::id());
+    built.core.everything.answering_as(&class);
+    let core = built.core;
+    assert!(
+        flashrail_core::everything_ipc::page_with(core, "early", 0, 5, 0).is_none(),
+        "an Everything not running was asked"
+    );
+    let (seen_by, _seen) = std::sync::mpsc::channel();
+    let stub = stub::start(
+        &class,
+        stub::Release::After(std::time::Duration::ZERO),
+        seen_by,
+    );
+    let found = flashrail_core::everything_ipc::page_with(core, "later", 0, 5, 0)
+        .expect("Everything, running now, was not asked");
+    assert_eq!(paths(found.hits), [r"C:\stub\later.txt"]);
+    drop(stub);
+    let _ = core.shutdown();
+}
+
+/// A window standing in for Everything: it holds every question until it is released (the
+/// question `Newest` names is asked, which releases all it holds, or `After` a time from when
+/// each came), then answers in the order they came, each with one hit named after the
+/// question. Each question is told to `seen` with the time it arrived.
 #[cfg(windows)]
 mod stub {
     use std::cell::RefCell;
@@ -128,9 +267,19 @@ mod stub {
         lp_data: *const core::ffi::c_void,
     }
 
-    /// A question waiting for its answer: whether it is due, where it goes, the reply's `dwData`
-    /// and the question.
+    /// When the stand-in answers what it holds.
+    #[derive(Clone, Copy)]
+    pub enum Release {
+        /// Everything held, once this question is asked.
+        Newest(&'static str),
+        /// Each question, this long after it came.
+        After(Duration),
+    }
+
+    /// A question waiting for its answer: when it came, whether it is due, where it goes, the
+    /// reply's `dwData` and the question.
     struct Asked {
+        came: Instant,
         due: bool,
         reply_to: isize,
         id: usize,
@@ -139,8 +288,8 @@ mod stub {
 
     thread_local! {
         static WAITING: RefCell<Vec<Asked>> = const { RefCell::new(Vec::new()) };
-        /// The question whose arrival releases every answer.
-        static NEWEST: RefCell<&'static str> = const { RefCell::new("") };
+        /// When the answers are given.
+        static RELEASE: RefCell<Release> = const { RefCell::new(Release::Newest("")) };
         /// Where each question is told, with when it arrived.
         static SEEN: RefCell<Option<std::sync::mpsc::Sender<(String, Instant)>>> =
             const { RefCell::new(None) };
@@ -166,13 +315,13 @@ mod stub {
 
     pub fn start(
         class: &str,
-        newest: &'static str,
+        release: Release,
         seen: std::sync::mpsc::Sender<(String, Instant)>,
     ) -> Stub {
         let class: Vec<u16> = class.encode_utf16().chain(std::iter::once(0)).collect();
         let (ready, up) = std::sync::mpsc::channel();
         let joined = std::thread::spawn(move || {
-            NEWEST.with(|it| *it.borrow_mut() = newest);
+            RELEASE.with(|it| *it.borrow_mut() = release);
             SEEN.with(|it| *it.borrow_mut() = Some(seen));
             // SAFETY: the class name outlives the window; the procedure has the signature;
             // the window is destroyed on this thread before it ends.
@@ -239,7 +388,10 @@ mod stub {
                     let _ = seen.send((query.clone(), arrived));
                 }
             });
-            let releasing = query == NEWEST.with(|it| *it.borrow());
+            let releasing = matches!(
+                RELEASE.with(|it| *it.borrow()),
+                Release::Newest(newest) if query == newest
+            );
             WAITING.with(|waiting| {
                 let mut waiting = waiting.borrow_mut();
                 if releasing {
@@ -248,6 +400,7 @@ mod stub {
                     }
                 }
                 waiting.push(Asked {
+                    came: arrived,
                     due: releasing,
                     reply_to: dword(0) as isize,
                     id: dword(4) as usize,
@@ -257,9 +410,13 @@ mod stub {
             return LRESULT(1);
         }
         if message == WM_TIMER {
+            let release = RELEASE.with(|it| *it.borrow());
             let due: Vec<Asked> = WAITING.with(|waiting| {
                 let mut waiting = waiting.borrow_mut();
-                let (due, later) = waiting.drain(..).partition(|one| one.due);
+                let (due, later) = waiting.drain(..).partition(|one| match release {
+                    Release::Newest(_) => one.due,
+                    Release::After(wait) => one.came.elapsed() >= wait,
+                });
                 *waiting = later;
                 due
             });

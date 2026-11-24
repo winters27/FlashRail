@@ -413,7 +413,18 @@ impl Helper {
     /// after the helper itself is gone. Once the program has ended, what is
     /// left in the pipes is read for at most [`DRAIN`]. At `limit` the
     /// program is ended and the error is `TimedOut`.
-    pub fn wait_with_output(mut self, limit: Duration) -> io::Result<Output> {
+    pub fn wait_with_output(self, limit: Duration) -> io::Result<Output> {
+        self.wait_with_output_while(limit, &|| true)
+    }
+
+    /// [`Helper::wait_with_output`], ending the program as soon as `still_wanted` says its
+    /// answer is not wanted any more, asked between short waits: the error is then
+    /// `Interrupted`.
+    pub fn wait_with_output_while(
+        mut self,
+        limit: Duration,
+        still_wanted: &dyn Fn() -> bool,
+    ) -> io::Result<Output> {
         drop(self.stdin.take());
         let started = Instant::now();
         let mut out = Vec::new();
@@ -431,6 +442,13 @@ impl Helper {
                     format!("the helper did not finish within {} ms", limit.as_millis()),
                 ));
             };
+            if !still_wanted() {
+                terminate(&self.process)?;
+                return Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "the helper's answer is not wanted any more",
+                ));
+            }
             // Short waits only while output may still be arriving, so a pipe
             // that fills is emptied before the program blocks on it.
             let slice = left.min(OUTPUT_SLICE);

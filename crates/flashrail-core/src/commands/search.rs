@@ -1524,10 +1524,20 @@ fn vouch(
     let since = core.open_tabs.summon_began();
     std::sync::Arc::new(move |browser: &str, forms: &[String]| {
         let (browser, forms, scratch) = (browser.to_string(), forms.to_vec(), scratch.clone());
+        // Bounded, so a read's late answer is bounded too (`uia::LATE_WAIT`): a lookup still
+        // queued behind a page search at the bound shows no address.
         handle
-            .block_on(core.threads.lanes.browsers.run(move || {
-                browsers::visited(&browser, &forms, &scratch, since, &core.history_renewals)
-            }))
+            .block_on(async {
+                tokio::time::timeout(
+                    crate::uia::VOUCH_WAIT,
+                    core.threads.lanes.browsers.run(move || {
+                        browsers::visited(&browser, &forms, &scratch, since, &core.history_renewals)
+                    }),
+                )
+                .await
+            })
+            .ok()
+            .and_then(Result::ok)
             .unwrap_or(false)
     })
 }
@@ -1802,7 +1812,7 @@ pub async fn files_from_everything(
         .run_if(
             || core.searching.is_current(token),
             move || {
-                files::search_while(core, &scoped, wanted, matching, &|| {
+                files::search_while(core, &scoped, wanted, matching, token, &|| {
                     core.searching.is_current(token)
                 })
             },

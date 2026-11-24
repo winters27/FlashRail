@@ -20,9 +20,9 @@
 #![cfg(windows)]
 
 use std::cell::{Cell, RefCell};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::collections::VecDeque;
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Mutex, OnceLock};
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -113,8 +113,11 @@ struct Job {
     offset: usize,
     limit: usize,
     flags: u32,
-    /// For a keystroke, which may be thrown away when a newer one arrives ([`newest`]) or
-    /// given up while it is answered: its place in the order keystrokes were sent.
+    /// For a keystroke, its search's token (`commands::search::Searching`, taken when the
+    /// keystroke's search began, so a higher one is a later keystroke whatever order the
+    /// questions reach the worker in): it may be thrown away, or given up while it is
+    /// answered, once the worker has received a later keystroke's ([`next_job`]). `None` for
+    /// anybody else (the AI's `find_files`, a test), who is always answered.
     keystroke: Option<u64>,
     reply: Sender<Page>,
 }
@@ -124,15 +127,14 @@ const EVERYTHING_CLASS: &str = "EVERYTHING_TASKBAR_NOTIFICATION";
 
 /// The channel into the thread that owns the reply window, held by the core.
 ///
-/// Made by the first search: with Everything running, that search starts the
-/// thread in the core's register; without it, nothing is started and every
-/// later search answers nothing the same way.
+/// Made by the first search that finds Everything running, which starts the thread in the
+/// core's register. A search that finds it not running starts nothing and answers that it
+/// could not be asked; the next search looks again (L1FIX7 M5: Flashrail and Everything both
+/// start at sign-in, and a session whose first keystroke came before Everything's window stayed
+/// on the command-line client for good).
 #[derive(Default)]
 pub struct Everything {
-    queries: OnceLock<Option<Sender<Job>>>,
-    /// How many keystroke queries were sent: the worker gives up the one it is answering
-    /// once a later one is sent.
-    keystrokes: Arc<AtomicU64>,
+    queries: Mutex<Option<Sender<Job>>>,
     /// The window class asked: Everything's, or a stand-in's a case names.
     class: OnceLock<String>,
 }
@@ -180,8 +182,9 @@ pub fn search_newest(
     query: &str,
     limit: usize,
     flags: u32,
+    keystroke: u64,
 ) -> Vec<FileHit> {
-    ask(core, query, limit, flags, true)
+    ask(core, query, limit, flags, Some(keystroke))
 }
 
 /// A search with Everything's own match flags applied.
@@ -191,7 +194,7 @@ pub fn search_with(
     limit: usize,
     flags: u32,
 ) -> Vec<FileHit> {
-    ask(core, query, limit, flags, false)
+    ask(core, query, limit, flags, None)
 }
 
 /**
@@ -210,8 +213,9 @@ pub fn search_newest_answered(
     query: &str,
     limit: usize,
     flags: u32,
+    keystroke: u64,
 ) -> Option<Vec<FileHit>> {
-    search_newest_answered_while(core, query, limit, flags, &|| true)
+    search_newest_answered_while(core, query, limit, flags, keystroke, &|| true)
 }
 
 /// [`search_newest_answered`], whose wait for the answer ends, with nothing, as soon as
@@ -222,22 +226,33 @@ pub fn search_newest_answered_while(
     query: &str,
     limit: usize,
     flags: u32,
+    keystroke: u64,
     still_wanted: &dyn Fn() -> bool,
 ) -> Option<Vec<FileHit>> {
-    page_newest_answered_while(core, query, 0, limit, flags, still_wanted).map(|page| page.hits)
+    page_newest_answered_while(core, query, 0, limit, flags, keystroke, still_wanted)
+        .map(|page| page.hits)
 }
 
 /// [`search_newest_answered_while`] of the page of `limit` hits that starts at `offset`, with
-/// how many hits there are in all.
+/// how many hits there are in all, for the keystroke whose search's token is `keystroke`.
 pub fn page_newest_answered_while(
     core: &'static crate::core::Core,
     query: &str,
     offset: usize,
     limit: usize,
     flags: u32,
+    keystroke: u64,
     still_wanted: &dyn Fn() -> bool,
 ) -> Option<Page> {
-    ask_answered(core, query, offset, limit, flags, true, still_wanted)
+    ask_answered(
+        core,
+        query,
+        offset,
+        limit,
+        flags,
+        Some(keystroke),
+        still_wanted,
+    )
 }
 
 /// [`search_with`] of the page of `limit` hits that starts at `offset`, with how many hits
@@ -249,7 +264,7 @@ pub fn page_with(
     limit: usize,
     flags: u32,
 ) -> Option<Page> {
-    ask_answered(core, query, offset, limit, flags, false, &|| true)
+    ask_answered(core, query, offset, limit, flags, None, &|| true)
 }
 
 fn ask(
@@ -257,9 +272,9 @@ fn ask(
     query: &str,
     limit: usize,
     flags: u32,
-    supersedable: bool,
+    keystroke: Option<u64>,
 ) -> Vec<FileHit> {
-    ask_answered(core, query, 0, limit, flags, supersedable, &|| true)
+    ask_answered(core, query, 0, limit, flags, keystroke, &|| true)
         .unwrap_or_default()
         .hits
 }
@@ -291,7 +306,7 @@ fn ask_answered(
     offset: usize,
     limit: usize,
     flags: u32,
-    supersedable: bool,
+    keystroke: Option<u64>,
     still_wanted: &dyn Fn() -> bool,
 ) -> Option<Page> {
     let query = query.trim();
@@ -299,30 +314,38 @@ fn ask_answered(
         return Some(Page::default());
     }
 
-    // Not running: the one case a caller with a fallback should use it.
-    let sender = core
-        .everything
-        .queries
-        .get_or_init(|| start_worker(core))
-        .as_ref()?;
+    // Not running: the one case a caller with a fallback should use it. Looked for again at
+    // every search until it is found; the sender is kept only once a worker exists.
+    let sender = {
+        let mut queries = core
+            .everything
+            .queries
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if queries.is_none() {
+            *queries = start_worker(core);
+        }
+        queries.clone()?
+    };
 
     let (reply_tx, reply_rx) = mpsc::channel();
-    let keystroke = supersedable.then(|| {
-        core.everything
-            .keystrokes
-            .fetch_add(1, Ordering::AcqRel)
-            .wrapping_add(1)
+    let sent = sender.send(Job {
+        query: query.to_string(),
+        offset,
+        limit,
+        flags,
+        keystroke,
+        reply: reply_tx,
     });
-    sender
-        .send(Job {
-            query: query.to_string(),
-            offset,
-            limit,
-            flags,
-            keystroke,
-            reply: reply_tx,
-        })
-        .ok()?;
+    if sent.is_err() {
+        // The worker is gone (it could not make its window): the next search starts another.
+        *core
+            .everything
+            .queries
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = None;
+        return None;
+    }
 
     // Bounded so a wedged Everything cannot hang a keystroke. A timeout is an
     // answer of nothing rather than an absence: Everything is there, and the
@@ -352,7 +375,6 @@ fn start_worker(core: &'static crate::core::Core) -> Option<Sender<Job>> {
 
     let (tx, rx) = mpsc::channel::<Job>();
     let wake = tx.clone();
-    let keystrokes = Arc::clone(&core.everything.keystrokes);
 
     let started = core.threads.spawn(
         "flashrail-everything",
@@ -365,7 +387,7 @@ fn start_worker(core: &'static crate::core::Core) -> Option<Sender<Job>> {
                     offset: 0,
                     limit: 0,
                     flags: 0,
-                    keystroke: Some(u64::MAX),
+                    keystroke: None,
                     reply: nobody,
                 });
             });
@@ -376,17 +398,27 @@ fn start_worker(core: &'static crate::core::Core) -> Option<Sender<Job>> {
             };
             trace!("reply window {:?}", window.0);
 
-            while let Ok(job) = rx.recv() {
-                let job = newest(job, &rx);
+            // What has been received and not yet run, in the order it came.
+            let waiting = RefCell::new(VecDeque::new());
+            loop {
+                // Its own statement, so the borrow ends before `overtaken` takes it.
+                let next = next_job(&mut waiting.borrow_mut(), &rx);
+                let Some(job) = next else { break };
                 if stop.requested() {
                     let _ = job.reply.send(Page::default());
+                    for left in waiting.borrow_mut().drain(..) {
+                        let _ = left.reply.send(Page::default());
+                    }
                     return;
                 }
-                // A keystroke's question is given up once a later keystroke's is sent: only
-                // the newest is shown, and it would otherwise wait behind this one's answer.
+                // A keystroke's question is given up once a later keystroke's has been
+                // received: only the newest is shown, and it would otherwise wait behind this
+                // one's answer. Decided here, from what came, never from a count taken before
+                // a send.
                 let overtaken = || {
-                    job.keystroke
-                        .is_some_and(|sent| keystrokes.load(Ordering::Acquire) > sent)
+                    let mut waiting = waiting.borrow_mut();
+                    waiting.extend(rx.try_iter());
+                    stop.requested() || overtaken_by(&job, &waiting)
                 };
                 let page = run_query(
                     window,
@@ -410,13 +442,22 @@ fn start_worker(core: &'static crate::core::Core) -> Option<Sender<Job>> {
 }
 
 /**
-The only query worth answering: the newest one waiting.
+The next query worth answering, from what has been received (`waiting`, in the
+order it came, with everything `rx` holds now added): the first, unless it is a
+keystroke a later keystroke has overtaken; `None` once the channel has closed and
+nothing is left.
 
 One thread serves every search and each query pumps messages for up to a second
 and a half, so typing eight characters queued eight of them and the eighth
 waited behind seven answers nobody would ever look at. The window discards a
 stale result already, which hides the cost without removing it: a wedged
 Everything turned one slow keystroke into ten slow ones.
+
+**Only a newer keystroke overtakes a keystroke** (L1FIX7 M4). A caller that is
+not typing (the AI's `find_files`) asked a question of its own and is owed an
+answer whatever anybody types, and is never itself overtaken; a keystroke is
+newer by its search's token, so two keystrokes reaching the worker in the other
+order still leave the newer one answered.
 
 **A skipped job is answered, not dropped.** Its caller is sitting on a
 two-second timeout, and an empty answer now is the same result it would have
@@ -426,18 +467,28 @@ make every superseded keystroke look like a failure in the log.
 Its own function so it can be tested: the loop it came out of needs a real
 Everything window and a message pump, and this needs neither.
 */
-fn newest(mut job: Job, rx: &Receiver<Job>) -> Job {
-    // Only a keystroke may be thrown away. A caller that is not typing asked a
-    // question of its own and is owed an answer, and this worker is shared by
-    // everything, so it runs and whatever is queued behind it waits its turn.
-    while job.keystroke.is_some() {
-        let Ok(newer) = rx.try_recv() else { break };
-
-        let _ = job.reply.send(Page::default());
-        job = newer;
+fn next_job(waiting: &mut VecDeque<Job>, rx: &Receiver<Job>) -> Option<Job> {
+    loop {
+        if waiting.is_empty() {
+            waiting.push_back(rx.recv().ok()?);
+        }
+        waiting.extend(rx.try_iter());
+        let job = waiting.pop_front()?;
+        if overtaken_by(&job, waiting) {
+            let _ = job.reply.send(Page::default());
+            continue;
+        }
+        return Some(job);
     }
+}
 
-    job
+/// Whether a keystroke's `job` is overtaken by one of `waiting`: a later keystroke's.
+fn overtaken_by(job: &Job, waiting: &VecDeque<Job>) -> bool {
+    job.keystroke.is_some_and(|mine| {
+        waiting
+            .iter()
+            .any(|other| other.keystroke.is_some_and(|theirs| theirs > mine))
+    })
 }
 
 /// A message-only window, which exists purely to receive the reply.
@@ -748,14 +799,19 @@ mod tests {
         )
     }
 
-    /// A keystroke, which may be superseded.
-    fn job(query: &str) -> (Job, mpsc::Receiver<Page>) {
-        a_job(query, Some(1))
+    /// The keystroke whose search's token is `token`, which may be superseded.
+    fn job(query: &str, token: u64) -> (Job, mpsc::Receiver<Page>) {
+        a_job(query, Some(token))
     }
 
     /// Somebody who is not typing, and is owed an answer.
     fn asked(query: &str) -> (Job, mpsc::Receiver<Page>) {
         a_job(query, None)
+    }
+
+    /// [`next_job`] over a fresh list of what was received.
+    fn newest(rx: &mpsc::Receiver<Job>) -> Job {
+        next_job(&mut VecDeque::new(), rx).expect("a job")
     }
 
     /// Eight keystrokes queued, one search run.
@@ -767,14 +823,13 @@ mod tests {
         let (tx, rx) = mpsc::channel::<Job>();
 
         let mut waiting = Vec::new();
-        for query in ["c", "cl", "cli", "clip", "clipb"] {
-            let (one, reply) = job(query);
+        for (token, query) in ["c", "cl", "cli", "clip", "clipb"].into_iter().enumerate() {
+            let (one, reply) = job(query, token as u64 + 1);
             tx.send(one).expect("queued");
             waiting.push(reply);
         }
 
-        let first = rx.recv().expect("something was queued");
-        let query = newest(first, &rx).query;
+        let query = newest(&rx).query;
 
         assert_eq!(query, "clipb", "the newest query is the one that runs");
 
@@ -794,10 +849,10 @@ mod tests {
     fn a_lone_query_is_left_to_run() {
         let (tx, rx) = mpsc::channel::<Job>();
 
-        let (one, reply) = job("clipboard");
+        let (one, reply) = job("clipboard", 1);
         tx.send(one).expect("queued");
 
-        let kept = newest(rx.recv().expect("queued"), &rx);
+        let kept = newest(&rx);
 
         assert_eq!(kept.query, "clipboard");
         assert!(
@@ -832,7 +887,7 @@ mod tests {
         let (other, _theirs) = asked("*.rs");
         tx.send(other).expect("queued");
 
-        let query = newest(rx.recv().expect("queued"), &rx).query;
+        let query = newest(&rx).query;
 
         assert_eq!(
             query, "*.md",
@@ -841,6 +896,54 @@ mod tests {
         assert!(
             reply.try_recv().is_err(),
             "it was answered early, so its search never happened"
+        );
+    }
+
+    /// **Only a newer keystroke overtakes a keystroke** (L1FIX7 M4): a question that is not a
+    /// keystroke (the AI's) is never overtaken by keystrokes behind it, and does not overtake
+    /// the keystroke before it; a keystroke received after a newer one (its search began
+    /// earlier, its question came later) overtakes nothing, and is itself overtaken.
+    #[test]
+    fn only_a_newer_keystroke_overtakes_a_keystroke() {
+        let (tx, rx) = mpsc::channel::<Job>();
+        let (ai, _ai_reply) = asked("report");
+        let (newer, _newer_reply) = job("rep", 6);
+        let (older, older_reply) = job("re", 5);
+        let queued = |jobs: Vec<Job>| -> VecDeque<Job> { jobs.into_iter().collect() };
+
+        let ai_first = queued(vec![job("re", 7).0, newer]);
+        assert!(
+            !overtaken_by(&ai, &ai_first),
+            "the AI's question was overtaken by typing"
+        );
+        let (keystroke, _) = job("r", 4);
+        assert!(
+            !overtaken_by(&keystroke, &queued(vec![asked("report").0])),
+            "a question that is not a keystroke overtook one"
+        );
+
+        // The newer keystroke's question came first, the older one's after it.
+        let (newer, newer_reply) = job("rep", 6);
+        tx.send(newer).expect("queued");
+        tx.send(older).expect("queued");
+        let mut waiting = VecDeque::new();
+        let running = next_job(&mut waiting, &rx).expect("a job");
+        assert_eq!(
+            running.query, "rep",
+            "the newer keystroke was dropped for the older"
+        );
+        assert!(
+            !overtaken_by(&running, &waiting),
+            "an older keystroke overtook the newer one"
+        );
+        assert!(
+            newer_reply.try_recv().is_err(),
+            "the newer keystroke was answered empty"
+        );
+        drop(running);
+        assert!(
+            older_reply.try_recv().is_err(),
+            "the older keystroke was answered before its turn"
         );
     }
 }

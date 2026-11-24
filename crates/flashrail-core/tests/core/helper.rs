@@ -285,6 +285,29 @@ fn a_helper_past_its_limit_is_ended() {
     );
 }
 
+/// A helper whose answer stops being wanted is ended then, not at its limit (L1FIX7 M5: an
+/// overtaken keystroke's `es.exe` page).
+#[test]
+fn a_helper_whose_answer_is_not_wanted_any_more_is_ended() {
+    let _alone = SPAWNING.lock().unwrap_or_else(|p| p.into_inner());
+    let tree = Job::new().expect("a tree job");
+    let started = Instant::now();
+    let wanted_until = started + Duration::from_millis(200);
+    let err = match spawn_helper(None, Some(&tree), &cmd("ping -n 60 127.0.0.1 >nul"))
+        .expect("the helper starts")
+        .wait_with_output_while(Duration::from_secs(60), &|| Instant::now() < wanted_until)
+    {
+        Ok(output) => panic!("a 60 s helper finished: {output:?}"),
+        Err(err) => err,
+    };
+    assert_eq!(err.kind(), std::io::ErrorKind::Interrupted);
+    assert!(
+        started.elapsed() < Duration::from_secs(20),
+        "the wait ran on after the answer stopped being wanted: {:?}",
+        started.elapsed()
+    );
+}
+
 /// A batch file that prints its arguments the way a script reads them.
 fn echo_script(dir: &Path) -> PathBuf {
     let script = dir.join("echo-args.cmd");

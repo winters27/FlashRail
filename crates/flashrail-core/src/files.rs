@@ -236,17 +236,38 @@ pub fn search_with(
     match_case: bool,
     regex: bool,
 ) -> Vec<FileHit> {
-    search_while(core, query, limit, (match_path, match_case, regex), &|| true)
+    // Not a keystroke (the AI's `find_files`, settings): answered whatever anybody types.
+    search_for(
+        core,
+        query,
+        limit,
+        (match_path, match_case, regex),
+        None,
+        &|| true,
+    )
 }
 
-/// [`search_with`] for a keystroke: `matching` is the match settings (path, case, regex), and
-/// the wait for Everything ends with nothing as soon as `still_wanted` says the keystroke was
-/// overtaken, so the newest keystroke never waits behind a stale one.
+/// [`search_with`] for the keystroke whose search's token is `keystroke`: `matching` is the
+/// match settings (path, case, regex), and the wait for Everything ends with nothing as soon
+/// as `still_wanted` says the keystroke was overtaken, so the newest keystroke never waits
+/// behind a stale one.
 pub fn search_while(
     core: &'static crate::core::Core,
     query: &str,
     limit: usize,
     matching: (bool, bool, bool),
+    keystroke: u64,
+    still_wanted: &dyn Fn() -> bool,
+) -> Vec<FileHit> {
+    search_for(core, query, limit, matching, Some(keystroke), still_wanted)
+}
+
+fn search_for(
+    core: &'static crate::core::Core,
+    query: &str,
+    limit: usize,
+    matching: (bool, bool, bool),
+    keystroke: Option<u64>,
     still_wanted: &dyn Fn() -> bool,
 ) -> Vec<FileHit> {
     let query = query.trim();
@@ -256,7 +277,15 @@ pub fn search_while(
     // A folder left out of Flashrail's index is left out of every file source, Everything's
     // answers included, by the scope the index is wanted for now.
     let left_out = core.catalog.wanted.load().folded();
-    everything(core, query, limit, matching, still_wanted, &left_out)
+    everything(
+        core,
+        query,
+        limit,
+        matching,
+        keystroke,
+        still_wanted,
+        &left_out,
+    )
 }
 
 /// `hits` less those inside a folder `left_out` leaves out ([`crate::catalog::Scope::excludes`]).
@@ -313,18 +342,24 @@ pub struct Page {
     pub total: usize,
 }
 
-fn everything(
-    core: &'static crate::core::Core,
-    query: &str,
+/// Up to `limit` hits from the command-line client that `left_out` keeps, a page at a time
+/// ([`survivors`]): `page` answers the client's page from an offset, or `None` when it was
+/// given up. **Each page is asked only while `still_wanted`** (L1FIX7 M5): a client page is a
+/// process up to [`CLIENT_PATIENCE`] long, on the file lane, and a keystroke already
+/// overtaken would otherwise spawn every page it has left, holding the newest keystroke behind
+/// it. The client does not say how many hits there are in all, so a page shorter than asked
+/// is the last.
+pub fn client_survivors(
     limit: usize,
-    (match_path, match_case, regex): (bool, bool, bool),
-    still_wanted: &dyn Fn() -> bool,
     left_out: &crate::catalog::Folded,
+    still_wanted: &dyn Fn() -> bool,
+    mut page: impl FnMut(usize) -> Option<Vec<FileHit>>,
 ) -> Vec<FileHit> {
-    // The command-line client's pages: it does not say how many there are in all, so a page
-    // shorter than asked is the last.
-    let client_pages = |offset: usize| {
-        let hits = search_via_client(core, query, offset, limit, match_case, regex);
+    survivors(limit, left_out, |offset| {
+        if !still_wanted() {
+            return None;
+        }
+        let hits = page(offset)?;
         Some(Page {
             total: if hits.len() < limit {
                 offset + hits.len()
@@ -332,6 +367,23 @@ fn everything(
                 usize::MAX
             },
             hits,
+        })
+    })
+    .unwrap_or_default()
+}
+
+fn everything(
+    core: &'static crate::core::Core,
+    query: &str,
+    limit: usize,
+    (match_path, match_case, regex): (bool, bool, bool),
+    keystroke: Option<u64>,
+    still_wanted: &dyn Fn() -> bool,
+    left_out: &crate::catalog::Folded,
+) -> Vec<FileHit> {
+    let client = || {
+        client_survivors(limit, left_out, still_wanted, |offset| {
+            search_via_client(core, query, offset, limit, match_case, regex, still_wanted)
         })
     };
     // Direct IPC first: no process, no bundled DLL.
@@ -350,30 +402,33 @@ fn everything(
             flags |= ipc::REGEX;
         }
 
-        // Supersedable: this is the keystroke path, and the window keeps only
-        // the answer to the last one anybody typed.
+        // A keystroke's question may be given up for a newer keystroke's, since the window
+        // keeps only the answer to the last one anybody typed; anybody else's is answered.
         //
         // Any answer is final, including an empty one. See
         // `search_newest_answered` for why an empty answer is not a reason to
         // ask the command-line client the same question.
         answered_or_client(
-            survivors(limit, left_out, |offset| {
-                ipc::page_newest_answered_while(core, query, offset, limit, flags, still_wanted)
+            survivors(limit, left_out, |offset| match keystroke {
+                Some(token) => ipc::page_newest_answered_while(
+                    core,
+                    query,
+                    offset,
+                    limit,
+                    flags,
+                    token,
+                    still_wanted,
+                ),
+                None => ipc::page_with(core, query, offset, limit, flags),
             }),
-            || {
-                if still_wanted() {
-                    survivors(limit, left_out, client_pages).unwrap_or_default()
-                } else {
-                    Vec::new()
-                }
-            },
+            client,
         )
     }
 
     #[cfg(not(windows))]
     {
-        let _ = (still_wanted, match_path);
-        survivors(limit, left_out, client_pages).unwrap_or_default()
+        let _ = (keystroke, match_path);
+        client()
     }
 }
 
@@ -402,8 +457,8 @@ const CLIENT_PATIENCE: std::time::Duration = std::time::Duration::from_millis(15
 /// `everything_ipc::search_newest_answered`.
 ///
 /// A helper the core starts, inside the session job, read through
-/// `wait_with_output`: a client still running at [`CLIENT_PATIENCE`] is ended
-/// and answers nothing.
+/// `wait_with_output_while`: a client still running at [`CLIENT_PATIENCE`], or once
+/// `still_wanted` says no, is ended and answers nothing (`None`).
 fn search_via_client(
     core: &'static crate::core::Core,
     query: &str,
@@ -411,9 +466,10 @@ fn search_via_client(
     limit: usize,
     match_case: bool,
     regex: bool,
-) -> Vec<FileHit> {
+    still_wanted: &dyn Fn() -> bool,
+) -> Option<Vec<FileHit>> {
     let Some(client) = client() else {
-        return Vec::new();
+        return Some(Vec::new());
     };
 
     let mut command = crate::helper::Spec::new(client);
@@ -445,18 +501,20 @@ fn search_via_client(
     // its own unless told otherwise, and this runs on a keystroke.
     command.creation_flags(crate::helper::CREATE_NO_WINDOW);
 
-    let Ok(said) = core
+    let said = core
         .spawn_helper(&command, None)
         .map_err(std::io::Error::from)
-        .and_then(|client| client.wait_with_output(CLIENT_PATIENCE))
-    else {
-        return Vec::new();
+        .and_then(|client| client.wait_with_output_while(CLIENT_PATIENCE, still_wanted));
+    let said = match said {
+        Ok(said) => said,
+        Err(err) if err.kind() == std::io::ErrorKind::Interrupted => return None,
+        Err(_) => return Some(Vec::new()),
     };
 
     // Everything's output is not guaranteed UTF-8 on every locale.
     let text = String::from_utf8_lossy(&said.stdout);
 
-    text.lines().filter_map(parse_line).take(limit).collect()
+    Some(text.lines().filter_map(parse_line).take(limit).collect())
 }
 
 /// Parses one `es -attributes` line: attributes, whitespace, then the path.
@@ -775,6 +833,59 @@ mod tests {
         );
         assert_eq!(pages, super::PAGES, "a source never left was asked without end");
         assert!(survivors(limit, &scope.folded(), |_| None).is_none());
+    }
+
+    /// **A command-line client page is asked only while its keystroke is wanted** (L1FIX7
+    /// M5): a query whose pages all fall in an excluded folder would ask four, each a process
+    /// up to 1.5 s long; overtaken after the first, it asks no more.
+    #[test]
+    fn an_overtaken_keystroke_asks_the_client_for_no_more_pages() {
+        let scope = crate::catalog::Scope {
+            roots: Vec::new(),
+            excluded: vec![r"C:\Users\me\Apple\MobileSync".into()],
+        };
+        let limit = 10;
+        let wanted = std::cell::Cell::new(true);
+        let pages = std::cell::Cell::new(0);
+        let page = |offset: usize| {
+            pages.set(pages.get() + 1);
+            // The person typed on while this page ran.
+            wanted.set(false);
+            Some(
+                (0..limit)
+                    .map(|n| {
+                        parse_line(&format!(r"C:\Users\me\Apple\MobileSync\{offset}-{n}"))
+                            .expect("a hit")
+                    })
+                    .collect(),
+            )
+        };
+        let kept = super::client_survivors(limit, &scope.folded(), &|| wanted.get(), page);
+        assert!(kept.is_empty());
+        assert_eq!(
+            pages.get(),
+            1,
+            "an overtaken keystroke spawned more client pages"
+        );
+        wanted.set(true);
+        pages.set(0);
+        let every = super::client_survivors(limit, &scope.folded(), &|| true, |offset| {
+            pages.set(pages.get() + 1);
+            Some(
+                (0..limit)
+                    .map(|n| {
+                        parse_line(&format!(r"C:\Users\me\Apple\MobileSync\{offset}-{n}"))
+                            .expect("a hit")
+                    })
+                    .collect(),
+            )
+        });
+        assert!(every.is_empty());
+        assert_eq!(
+            pages.get(),
+            super::PAGES,
+            "a wanted keystroke stopped short"
+        );
     }
 
     /// A Recent shortcut inside an excluded folder is passed over before the cut, so the
