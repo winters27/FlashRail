@@ -47,6 +47,8 @@ pub struct Fake {
     /// Listings and record reads since the index began its batch.
     pub listings: u32,
     pub records: u32,
+    /// The most entries one listing returned since the harness last set it to 0.
+    pub widest: u32,
     /// Called before every read of the disk, and after every operation a point applied, so
     /// the harness can record each version a read can return.
     pub observer: Option<Box<dyn FnMut(&Disk)>>,
@@ -74,6 +76,7 @@ impl Fake {
             cursors: HashMap::new(),
             listings: 0,
             records: 0,
+            widest: 0,
             observer: None,
             rereads: true,
             keys: std::cell::RefCell::new(None),
@@ -112,6 +115,34 @@ impl Fake {
         }
         keys.as_ref()
             .and_then(|(_, out)| out.get(&(unit, key)).cloned())
+    }
+
+    /// The volume restored under the same journal id, as far as the fake can make it: a restore
+    /// rolls the disk back with its journal, and the fake's disk stays, so only records the
+    /// index has already read are rolled back (their USNs then go to new records). With records
+    /// it has not read, the journal is truncated instead: a gap the index can see, never a
+    /// change on disk with no record.
+    pub fn roll_back_journal(&mut self, unit: UnitId, records: usize) {
+        let cursor = self.cursors.get(&unit).copied();
+        let Some(fake) = self.disk.unit_mut(unit) else {
+            return;
+        };
+        let read_all = cursor.is_some_and(|cursor| {
+            cursor.journal == fake.journal.id && cursor.usn >= fake.journal.next
+        });
+        if read_all {
+            fake.journal.roll_back(records);
+        } else {
+            fake.journal.truncate();
+        }
+    }
+
+    /// The index's process ended: its watches end with it (a watch is a handle the process
+    /// held), so nothing is recorded until the next process arms them again.
+    pub fn process_ended(&mut self) {
+        for fake in &mut self.disk.units {
+            fake.watch.disarm();
+        }
     }
 
     /// The index began a batch: listings and record reads count from 0 again.

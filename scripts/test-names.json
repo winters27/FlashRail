@@ -6576,12 +6576,17 @@
       "run": []
     },
     "flashrail-index/test/harness": {
-      "ignored": [],
+      "ignored": [
+        "index_equals_model_wide"
+      ],
       "run": [
+        "a_real_index_is_asked_every_query",
         "crash_points_reach_every_write",
+        "harness_catches_each_new_rule",
         "harness_catches_each_window_breach",
         "in_step_points_reach_the_index",
         "index_equals_model",
+        "sabotage_crashes_skip_renames",
         "windows_come_from_the_model"
       ]
     },
@@ -6632,6 +6637,7 @@
         "matcher::tests::a_query_is_looked_up_by_its_first_letter",
         "matcher::tests::a_query_with_no_letters_has_no_bucket",
         "matcher::tests::an_extension_is_looked_up_by_the_extension_not_the_dot",
+        "reference::model::tests::system_rows_rank_after_every_other_row_of_their_class",
         "reference::names::tests::lowercase_equality_is_not_ntfs",
         "reference::names::tests::names_round_trip",
         "rules::tests::excludes_file_is_read_as_the_ignore_crate_reads_it",

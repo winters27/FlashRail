@@ -112,6 +112,9 @@ pub struct FakeStore {
     /// When false `stop_at` never fires (a harness toy's flaw reached only through a stop goes
     /// green).
     pub stops: bool,
+    /// A kind of write `stop_at` never fires at (the sabotage `crash_points_reach_every_write`
+    /// turns red on).
+    pub skips: Option<WriteKind>,
     /// When true `stop_at` is noted and not obeyed: the log index of each write a stop would
     /// have hit, so a survey reads where the crash points land in the writes around them.
     pub survey: bool,
@@ -141,6 +144,7 @@ impl FakeStore {
             holds: true,
             fills: true,
             stops: true,
+            skips: None,
             survey: false,
             would_stop: Vec::new(),
             rng: seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1,
@@ -165,7 +169,7 @@ impl FakeStore {
             site: self.site,
         });
         if let Some((at, nth, how)) = self.stop_at {
-            if at == kind && self.stops {
+            if at == kind && self.stops && self.skips != Some(kind) {
                 if nth == 0 {
                     self.stop_at = None;
                     if self.survey {

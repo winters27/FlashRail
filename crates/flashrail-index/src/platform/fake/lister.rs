@@ -173,6 +173,7 @@ impl Lister for Fake {
             .resolve(unit, &Target::Key(key))
             .map(|(path, _)| path)
             .unwrap_or(path);
+        self.widest = self.widest.max(out.len() as u32);
         self.listing_of(unit, &path, Outcome::Listed, out)
     }
 
