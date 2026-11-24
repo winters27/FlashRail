@@ -714,8 +714,12 @@ fn mirror(
     Ok(written)
 }
 
-/// `bytes` written at `at` in `to` (whose length was `had`) unless they are there already;
-/// answers the bytes written.
+/// What a copy writes at a time: the 4 KB a volume's cluster holds, so a change to a few bytes of
+/// a 32 KB page (Firefox's) writes one block of it, not the page.
+const BLOCK: usize = 4096;
+
+/// `bytes` (a page) written at `at` in `to` (whose length was `had`), block by block
+/// ([`BLOCK`]), each block only where it is not there already; answers the bytes written.
 fn write_if_differs(
     to: &mut std::fs::File,
     at: u64,
@@ -723,17 +727,24 @@ fn write_if_differs(
     had: u64,
 ) -> std::io::Result<u64> {
     use std::io::{Seek, SeekFrom, Write};
-    let same = at + bytes.len() as u64 <= had && {
-        let mut ours = vec![0u8; bytes.len()];
+    let mut ours = vec![0u8; bytes.len()];
+    let held = if at < had {
         to.seek(SeekFrom::Start(at))?;
-        read_full(to, &mut ours)? == bytes.len() && ours == bytes
+        read_full(to, &mut ours)?
+    } else {
+        0
     };
-    if same {
-        return Ok(0);
+    let mut written = 0;
+    for (n, theirs) in bytes.chunks(BLOCK).enumerate() {
+        let from = n * BLOCK;
+        let there = from + theirs.len() <= held && ours[from..from + theirs.len()] == *theirs;
+        if !there {
+            to.seek(SeekFrom::Start(at + from as u64))?;
+            to.write_all(theirs)?;
+            written += theirs.len() as u64;
+        }
     }
-    to.seek(SeekFrom::Start(at))?;
-    to.write_all(bytes)?;
-    Ok(bytes.len() as u64)
+    Ok(written)
 }
 
 /// Reads until `buf` is full or the file ends; answers how much was read.
@@ -2264,7 +2275,7 @@ mod tests {
         let (_, bytes) =
             readable_copy_counted(&browser.path, &into, Duration::ZERO).expect("again");
         assert!(
-            bytes > 0 && bytes % 32_768 == 0 && bytes <= 6 * 32_768,
+            bytes > 0 && bytes % 4096 == 0 && bytes <= 6 * 32_768,
             "a visit and its rewrites are a page or a few, not {bytes} bytes"
         );
         assert!(
@@ -2353,6 +2364,36 @@ mod tests {
             std::fs::read(&copy).expect("the copy")
                 == std::fs::read(&browser.path).expect("the database"),
             "the copy's database is not the browser's"
+        );
+    }
+
+    /// A change to a few bytes of a 32 KB page (a title rewritten at its own length, in place)
+    /// writes the 4 KB block holding them, not the page.
+    #[test]
+    fn a_change_inside_a_page_writes_only_its_block() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let browser = Browser::new(&dir.path().join("places.sqlite"), 32_768);
+        browser.visit_many(300, "site");
+        browser.checkpoint("TRUNCATE");
+        let into = dir.path().join("copies");
+        let copy = readable_copy(&browser.path, &into, STALE_AFTER).expect("a copy");
+        let url = "https://site.example/page/150";
+        browser
+            .db
+            .execute(
+                "UPDATE moz_places SET title = ?1 WHERE url = ?2",
+                ["https://site.example/page/15X", url],
+            )
+            .expect("a rewrite at the same length");
+        let (_, bytes) =
+            readable_copy_counted(&browser.path, &into, Duration::ZERO).expect("again");
+        assert!(
+            bytes > 0 && bytes <= 2 * BLOCK as u64,
+            "a change of one byte wrote {bytes} bytes"
+        );
+        assert_eq!(
+            titles_in(&copy, &[url]),
+            [Some("https://site.example/page/15X".into())]
         );
     }
 
