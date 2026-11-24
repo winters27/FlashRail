@@ -37,13 +37,36 @@ pub struct ShellStart {
 
 /// The request that starts `program` on `target`.
 pub fn with_program(target: &str, program: &str) -> Result<ShellStart, PlatformError> {
-    let parameters = crate::helper::quoted_arg(std::ffi::OsStr::new(target))
-        .map_err(|err| PlatformError(format!("that cannot be handed to {program}: {err}")))?;
+    with_program_args(target, program, &[])
+}
+
+/// The request that starts `program` with `args` before `target`, each quoted as the program's
+/// command line reads it back.
+pub fn with_program_args(
+    target: &str,
+    program: &str,
+    args: &[String],
+) -> Result<ShellStart, PlatformError> {
+    let quoted = |text: &str| {
+        crate::helper::quoted_arg(std::ffi::OsStr::new(text))
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .map_err(|err| PlatformError(format!("that cannot be handed to {program}: {err}")))
+    };
+    let mut parameters: Vec<String> = args
+        .iter()
+        .map(|arg| quoted(arg))
+        .collect::<Result<_, _>>()?;
+    parameters.push(quoted(target)?);
     Ok(ShellStart {
         file: program.to_string(),
-        parameters: parameters.to_string_lossy().into_owned(),
+        parameters: parameters.join(" "),
         verb: None,
     })
+}
+
+/// Opens `target` with `program`, `args` before it on its command line.
+pub fn open_with_args(target: &str, program: &str, args: &[String]) -> Result<(), PlatformError> {
+    shell_start(&with_program_args(target, program, args)?)
 }
 
 /// Hands a [`ShellStart`] to the shell.
@@ -173,6 +196,22 @@ mod tests {
             with_program(r#"say "hi""#, "echo.exe").expect("a request").parameters,
             r#""say \"hi\"""#,
             "an inner quote is escaped"
+        );
+    }
+
+    /// Arguments go before the target, each quoted on its own (CB2 m6: a Chromium profile's
+    /// folder, which may hold a space).
+    #[test]
+    fn arguments_go_before_the_target_each_quoted() {
+        assert_eq!(
+            with_program_args(
+                "https://example.org/a",
+                r"C:\Edge\msedge.exe",
+                &["--profile-directory=Profile 1".to_string()]
+            )
+            .expect("a request")
+            .parameters,
+            r#""--profile-directory=Profile 1" https://example.org/a"#
         );
     }
 }

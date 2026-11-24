@@ -3473,8 +3473,10 @@ impl Action for OpenInDefaultBrowser {
     }
 }
 
-/// Closes an open tab, by pressing its own close button in its browser through UI Automation
-/// (D217 b): the browser decides what closing means (a page asking to keep unsaved work still
+/// Closes an open tab in its browser (D217 b, D236 a): a Chromium tab by pressing its own close
+/// button through UI Automation, a Gecko tab (Zen, Firefox: no close button UI Automation can
+/// press) by bringing it forward and sending Ctrl+W to its window, which then shows the next tab.
+/// Either way the browser decides what closing means (a page asking to keep unsaved work still
 /// asks). Never on Enter, drawn in the danger ink, and with its own chord, Raycast's Close
 /// Window's.
 struct CloseTab;
@@ -3496,17 +3498,17 @@ impl Action for CloseTab {
         kind == ObjectKind::BrowserTab
     }
 
-    /// Only where the browser draws a close button UI Automation reaches: Chromium's tabs carry
-    /// one (`TabCloseButton`, Edge's `EdgeTabCloseButton`, measured 2026-11-24); Zen's carry
-    /// none (its tab is one element, its close button drawn only under the pointer), so a Gecko
-    /// tab is not offered a Close Tab that cannot press anything.
+    /// On a tab of a browser Flashrail knows, of either family: Chromium's tabs carry a close
+    /// button (`TabCloseButton`, Edge's `EdgeTabCloseButton`, measured 2026-11-24); Zen's carry
+    /// none (its tab is one element, its close button drawn only under the pointer), and are
+    /// closed by the keyboard.
     fn shown(&self, row: &crate::action::Row<'_>) -> bool {
         row.object
             .program
             .as_deref()
             .and_then(|program| std::path::Path::new(program).file_name()?.to_str())
             .and_then(crate::browsers::known_by_exe)
-            .is_some_and(|(_, family)| family == crate::browsers::Family::Chromium)
+            .is_some()
     }
 
     fn capabilities(&self) -> &'static [Capability] {
@@ -3525,8 +3527,11 @@ impl Action for CloseTab {
     async fn run(&self, ctx: &ActionCtx, object: &Object) -> Result<Outcome, String> {
         let want = crate::uia::Where::parse(&object.target)
             .ok_or_else(|| format!("{} is not a tab", object.title))?;
-        ctx.core.open_tabs.close(&want).await?;
-        Ok(Outcome::done(format!("Closed {}", object.title)))
+        Ok(Outcome::done(match ctx.core.open_tabs.close(&want).await? {
+            crate::uia::Closed::Done => format!("Closed {}", object.title),
+            // Asked, and not seen to finish: the browser may still close it (CB2 m5).
+            crate::uia::Closed::Asked => format!("Asked the browser to close {}", object.title),
+        }))
     }
 }
 
@@ -3975,19 +3980,49 @@ impl Action for OpenUrl {
         // None of those is Flashrail's own text.
         let address = crate::reach::url(&object.target)?;
         // Only a browser Flashrail knows by its program's name: a row's program is never a way
-        // to start anything else with an address.
+        // to start anything else with an address. One whose program has gone since the search
+        // (uninstalled) leaves the page to the default browser (CB2 m7).
         let browser = object.program.as_deref().filter(|program| {
             std::path::Path::new(program)
                 .file_name()
                 .and_then(|name| name.to_str())
                 .and_then(crate::browsers::known_by_exe)
                 .is_some()
+                && std::path::Path::new(program).is_file()
         });
+        // In the Chromium profile whose history holds the page, when the browser has several
+        // (CB2 m6); read on the browsers' lane, from the copies the search keeps.
+        let profile = match browser {
+            Some(program) => {
+                let (core, program, url) = (ctx.core, program.to_string(), address.clone());
+                let scratch = crate::state::data_dir(core).join("browser-copies");
+                core.threads
+                    .lanes
+                    .browsers
+                    .run(move || {
+                        crate::browsers::chromium_profile_of(
+                            &program,
+                            &url,
+                            &scratch,
+                            &core.history_copies,
+                        )
+                    })
+                    .await
+                    .ok()
+                    .flatten()
+            }
+            None => None,
+        };
 
-        ctx.core
-            .platform
-            .open(&address, browser)
-            .map_err(|err| format!("Could not open that address: {err}"))?;
+        match (browser, profile) {
+            (Some(program), Some(profile)) => ctx.core.platform.open_with_args(
+                &address,
+                program,
+                &[format!("--profile-directory={profile}")],
+            ),
+            _ => ctx.core.platform.open(&address, browser),
+        }
+        .map_err(|err| format!("Could not open that address: {err}"))?;
 
         crate::dismiss_main(ctx.core);
 

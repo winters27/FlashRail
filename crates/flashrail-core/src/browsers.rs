@@ -2316,6 +2316,62 @@ pub fn visited(
     visited_in(&profiles(), browser, forms, scratch, since, copies)
 }
 
+/// The profile folder of `program`'s browser whose history holds `url`, when the browser is of
+/// the Chromium family and has more than one profile (CB2 m6): a remembered page opens in the
+/// profile it came from, which Chromium is told with `--profile-directory`. Read from the copies
+/// the page search keeps in `scratch`. `None` for a browser with one profile (it opens there
+/// anyway), a Gecko browser (whose `-P` with a running instance is not measured), or a page no
+/// profile's copy holds.
+pub fn chromium_profile_of(
+    program: &str,
+    url: &str,
+    scratch: &Path,
+    copies: &CopyBudget,
+) -> Option<String> {
+    let exe = Path::new(program).file_name()?.to_str()?;
+    if known_by_exe(exe)?.1 != Family::Chromium {
+        return None;
+    }
+    chromium_profile_in(&profiles(), program, url, scratch, copies)
+}
+
+/// [`chromium_profile_of`] over `profiles`.
+fn chromium_profile_in(
+    profiles: &[Profile],
+    program: &str,
+    url: &str,
+    scratch: &Path,
+    copies: &CopyBudget,
+) -> Option<String> {
+    let exe = Path::new(program).file_name()?.to_str()?;
+    let (browser, family) = known_by_exe(exe)?;
+    if family != Family::Chromium {
+        return None;
+    }
+    let theirs: Vec<&Profile> = profiles
+        .iter()
+        .filter(|profile| profile.browser == browser)
+        .collect();
+    if theirs.len() < 2 {
+        return None;
+    }
+    let forms = [url.to_string()];
+    theirs
+        .into_iter()
+        .find(|profile| {
+            let Some(held) = profile
+                .history
+                .as_ref()
+                .and_then(|source| Held::of(source, scratch))
+            else {
+                return false;
+            };
+            held.fresh(STALE_AFTER, copies).is_some()
+                && held.holds(Family::Chromium, &forms, copies)
+        })
+        .map(|profile| profile.name.clone())
+}
+
 /// [`visited`] over `profiles`.
 pub fn visited_in(
     profiles: &[Profile],
@@ -4809,6 +4865,62 @@ mod tests {
             "a copy made again was let through: {found:?}"
         );
         assert_eq!(copies.spent(&scratch).0, spent, "a refused making spent");
+    }
+
+    /// **A remembered page opens in the Chromium profile it came from** (CB2 m6): of two Edge
+    /// profiles, the one whose history holds the page is named; a browser with one profile, a
+    /// Gecko browser and a page no profile holds name none.
+    #[test]
+    fn a_page_is_opened_in_the_chromium_profile_that_holds_it() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let profile = |name: &str, url: &str| {
+            let folder = dir.path().join(name);
+            std::fs::create_dir_all(&folder).expect("a profile");
+            let history = folder.join("History");
+            let db = rusqlite::Connection::open(&history).expect("a history");
+            db.execute_batch(
+                "CREATE TABLE urls (id INTEGER PRIMARY KEY, url TEXT, title TEXT, visit_count INTEGER)",
+            )
+            .expect("its table");
+            db.execute(
+                "INSERT INTO urls (url, title, visit_count) VALUES (?1, 'a', 1)",
+                [url],
+            )
+            .expect("a visit");
+            Profile {
+                browser: "Edge".to_string(),
+                family: Family::Chromium,
+                name: name.to_string(),
+                program: None,
+                history: Some(history),
+                bookmarks: None,
+            }
+        };
+        let both = [
+            profile("Default", "https://home.example/"),
+            profile("Profile 1", "https://work.example/"),
+        ];
+        let scratch = dir.path().join("copies");
+        let copies = CopyBudget::unbounded();
+        let edge = r"C:\Edge\msedge.exe";
+        let of = |profiles: &[Profile], program: &str, url: &str| {
+            chromium_profile_in(profiles, program, url, &scratch, &copies)
+        };
+        assert_eq!(
+            of(&both, edge, "https://work.example/").as_deref(),
+            Some("Profile 1")
+        );
+        assert_eq!(
+            of(&both, edge, "https://home.example/").as_deref(),
+            Some("Default")
+        );
+        assert_eq!(of(&both, edge, "https://nowhere.example/"), None);
+        assert_eq!(
+            of(&both[..1], edge, "https://home.example/"),
+            None,
+            "one profile"
+        );
+        assert_eq!(of(&both, r"C:\Zen\zen.exe", "https://work.example/"), None);
     }
 
     /// The Zen stand-in's profile for `browser`, read as a search reads it.

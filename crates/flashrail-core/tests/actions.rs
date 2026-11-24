@@ -2622,13 +2622,21 @@ mod a_tabs_panel {
         let unknown: Vec<String> = offered(&tab(None)).into_iter().map(|a| a.title).collect();
         assert_eq!(unknown, ["Switch to Tab", "Copy Title", "Close Tab"]);
 
-        // A Gecko tab has no close button UI Automation reaches: no Close Tab to press.
+        // A Gecko tab has no close button UI Automation reaches, and is closed by the keyboard
+        // (D236 a): Close Tab is offered there too; a tab of a program Flashrail does not know
+        // as a browser gets none.
         let zen = Object {
             program: Some(r"C:\Program Files\Zen Browser\zen.exe".into()),
             ..tab(Some("https://mail.example.com/inbox"))
         };
         let zen: Vec<String> = offered(&zen).into_iter().map(|a| a.title).collect();
-        assert!(!zen.iter().any(|title| title == "Close Tab"), "{zen:?}");
+        assert_eq!(zen.last().map(String::as_str), Some("Close Tab"), "{zen:?}");
+        let other = Object {
+            program: Some(r"C:\Tools\notabrowser.exe".into()),
+            ..tab(Some("https://mail.example.com/inbox"))
+        };
+        let other: Vec<String> = offered(&other).into_iter().map(|a| a.title).collect();
+        assert!(!other.iter().any(|title| title == "Close Tab"), "{other:?}");
 
         let page = Object {
             kind: ObjectKind::Url,

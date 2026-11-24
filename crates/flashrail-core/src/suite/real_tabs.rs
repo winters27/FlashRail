@@ -547,6 +547,7 @@ fn closing_a_real_tab_presses_its_close_button() {
     crate::uia::close_until(
         &doomed.located(),
         &crate::uia::Deadline::after(std::time::Duration::from_secs(3)),
+        &crate::uia::Asking::default(),
     )
     .expect("closed");
     let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -557,6 +558,61 @@ fn closing_a_real_tab_presses_its_close_button() {
     }
     assert_eq!(after.len(), before.len() - 1, "{after:#?}");
     assert!(!after.iter().any(|tab| tab.title == doomed.title));
+}
+
+/// **A Gecko tab is closed by the keyboard** (D236 a): its tabs carry no close button UI
+/// Automation reaches, so the tab is selected, its window brought to the front, and Ctrl+W sent
+/// to that window: one tab fewer, the one named gone, and the window in front. Takes the
+/// keyboard for a moment. Run against a scratch Zen (`zen.exe -no-remote -profile <scratch>`)
+/// holding at least two tabs, never the person's:
+///
+/// ```text
+/// FLASHRAIL_TABS_WINDOW=<the scratch window, hex> FLASHRAIL_CLOSE_TITLE=<a tab's title> \
+/// cargo test --lib real_tabs::closing_a_gecko_tab -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore]
+#[cfg(windows)]
+fn closing_a_gecko_tab_sends_ctrl_w_to_its_window() {
+    let window = std::env::var("FLASHRAIL_TABS_WINDOW").expect("the scratch window");
+    let window = isize::from_str_radix(window.trim_start_matches("0x"), 16).expect("a handle");
+    let title = std::env::var("FLASHRAIL_CLOSE_TITLE").expect("the tab's title");
+    let open = crate::uia::Open {
+        window,
+        browser: "Zen".to_string(),
+        family: Family::Firefox,
+        program: None,
+    };
+    let before = crate::uia::read_window(&open);
+    let doomed = before
+        .iter()
+        .find(|tab| tab.title.starts_with(&title))
+        .expect("the tab to close");
+    println!(
+        "closing {:?} of {} tabs by the keyboard",
+        doomed.title,
+        before.len()
+    );
+    crate::uia::close_until(
+        &doomed.located(),
+        &crate::uia::Deadline::after(std::time::Duration::from_secs(3)),
+        &crate::uia::Asking::default(),
+    )
+    .expect("closed");
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut after = crate::uia::read_window(&open);
+    while after.len() >= before.len() && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        after = crate::uia::read_window(&open);
+    }
+    assert_eq!(after.len(), before.len() - 1, "{after:#?}");
+    assert!(!after.iter().any(|tab| tab.title == doomed.title));
+    // SAFETY: takes nothing and returns a handle or null.
+    let front = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+    assert_eq!(
+        front.0 as isize, window,
+        "the browser's window is not in front"
+    );
 }
 
 /// **A Gecko window's tab in front, newer than its session file, shows its address** (D230 b,

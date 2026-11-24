@@ -174,6 +174,15 @@ pub trait Platform: Send + Sync {
     /// nothing says whether what opened it showed anything.
     fn open(&self, target: &str, with: Option<&str>) -> Result<(), PlatformError>;
 
+    /// Opens an address with the program `with`, `args` before it on the program's command line
+    /// (a browser's profile). The target arrives checked by `reach`, the program known.
+    fn open_with_args(
+        &self,
+        target: &str,
+        with: &str,
+        args: &[String],
+    ) -> Result<(), PlatformError>;
+
     /// The rectangle every screen together covers, as left, top, width and
     /// height in the screen's own pixels. It can start at a negative x and y.
     fn virtual_screen(&self) -> (i32, i32, i32, i32);
@@ -363,6 +372,12 @@ pub enum PlatformCall {
     Paste,
     /// Something was opened, with the program named or the shell's choice.
     Open { target: String, with: Option<String> },
+    /// An address was opened with a program and arguments before it.
+    OpenWithArgs {
+        target: String,
+        with: String,
+        args: Vec<String>,
+    },
     /// A rectangle of the screen was read: left, top, width, height.
     CaptureRegion((i32, i32, i32, i32)),
     /// One window was read, with the rectangle to fall back on.
@@ -833,6 +848,20 @@ impl Platform for FakePlatform {
         self.record(PlatformCall::Open {
             target: target.to_string(),
             with: with.map(str::to_string),
+        });
+        Ok(())
+    }
+
+    fn open_with_args(
+        &self,
+        target: &str,
+        with: &str,
+        args: &[String],
+    ) -> Result<(), PlatformError> {
+        self.record(PlatformCall::OpenWithArgs {
+            target: target.to_string(),
+            with: with.to_string(),
+            args: args.to_vec(),
         });
         Ok(())
     }

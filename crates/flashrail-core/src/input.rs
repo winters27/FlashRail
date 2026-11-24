@@ -18,7 +18,30 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 
 #[cfg(windows)]
-pub use windows::Win32::UI::Input::KeyboardAndMouse::{VK_C, VK_V};
+pub use windows::Win32::UI::Input::KeyboardAndMouse::{VK_C, VK_V, VK_W};
+
+/// Holds Ctrl, taps `key`, releases Ctrl, for `window` alone: modifiers the person still holds
+/// are let go first, and nothing is sent unless `window` is the foreground window right then,
+/// so the keys never land in a window that took the keyboard meanwhile. Answers whether all
+/// four were delivered to it.
+#[cfg(windows)]
+pub fn ctrl_to(window: isize, key: VIRTUAL_KEY) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    release_held_modifiers();
+    // SAFETY: takes nothing and returns a handle or null.
+    if unsafe { GetForegroundWindow() }.0 as isize != window {
+        return false;
+    }
+    let events = [
+        stroke(VK_CONTROL, false),
+        stroke(key, false),
+        stroke(key, true),
+        stroke(VK_CONTROL, true),
+    ];
+    // SAFETY: a live array of correctly sized INPUT records, size from the type.
+    let sent = unsafe { SendInput(&events, std::mem::size_of::<INPUT>() as i32) };
+    sent as usize == events.len()
+}
 
 /// Holds Ctrl, taps `key`, releases Ctrl.
 ///

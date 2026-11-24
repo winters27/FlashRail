@@ -393,6 +393,15 @@ impl Platform for RealPlatform {
         crate::opener::open(target, with)
     }
 
+    fn open_with_args(
+        &self,
+        target: &str,
+        with: &str,
+        args: &[String],
+    ) -> Result<(), PlatformError> {
+        crate::opener::open_with_args(target, with, args)
+    }
+
     fn virtual_screen(&self) -> (i32, i32, i32, i32) {
         crate::capture::virtual_screen()
     }

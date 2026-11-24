@@ -84,12 +84,17 @@ fn open_url() {
 }
 
 /// **A remembered page opens in the browser it came from** (D217 h), and Open in Default
-/// Browser hands it to whatever Windows has for addresses.
+/// Browser hands it to whatever Windows has for addresses; a browser whose program has gone since
+/// the search leaves the page to the default browser (CB2 m7).
 #[test]
 fn a_remembered_page_opens_in_the_browser_it_came_from() {
     let temp = crate::support::data_dir();
     let built = core_in(temp.path());
-    let zen = r"C:\Program Files\Zen Browser\zen.exe";
+    let installed = temp.path().join("Zen Browser");
+    std::fs::create_dir_all(&installed).expect("a folder");
+    std::fs::write(installed.join("zen.exe"), b"").expect("a program");
+    let zen = installed.join("zen.exe");
+    let zen = zen.to_str().expect("a path");
     let page = Object {
         kind: ObjectKind::Url,
         id: "browser:https://example.com/page".into(),
@@ -108,11 +113,25 @@ fn a_remembered_page_opens_in_the_browser_it_came_from() {
         ..page.clone()
     };
     assert!(run(&built, "flashrail.openUrl", &stranger).is_ok());
+    let gone = Object {
+        program: Some(
+            temp.path()
+                .join("Gone")
+                .join("zen.exe")
+                .to_string_lossy()
+                .into_owned(),
+        ),
+        ..page.clone()
+    };
+    assert!(run(&built, "flashrail.openUrl", &gone).is_ok());
     let open = |with: Option<&str>| PlatformCall::Open {
         target: "https://example.com/page".into(),
         with: with.map(str::to_string),
     };
-    assert_eq!(built.platform.calls(), vec![open(Some(zen)), open(None), open(None)]);
+    assert_eq!(
+        built.platform.calls(),
+        vec![open(Some(zen)), open(None), open(None), open(None)]
+    );
 }
 
 /// An open tab's address is copied and opened in the default browser from the address its row

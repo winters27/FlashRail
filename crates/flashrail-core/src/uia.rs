@@ -369,6 +369,16 @@ pub fn pick(strip: &[Found], want: &Where) -> Option<usize> {
         .map(|(at, _)| at)
 }
 
+/// The tab `want` names in `strip` by the browser's own identifier alone (CB2 m4): what a close
+/// acts on. The title and position [`pick`] falls back to can name another tab of the same title
+/// once the one wanted has gone, and a wrong close is not harmless as a wrong switch is.
+pub fn pick_exact(strip: &[Found], want: &Where) -> Option<usize> {
+    if want.key.is_empty() {
+        return None;
+    }
+    strip.iter().position(|tab| tab.key == want.key)
+}
+
 /// The best of them for a query, most useful first.
 pub fn rank(mut tabs: Vec<Tab>, query: &str, limit: usize) -> Vec<Tab> {
     let needle = query.trim().to_lowercase();
@@ -564,7 +574,7 @@ pub struct OpenTabs {
     reader: Reader,
     switcher: Switcher,
     /// What closes one tab, as `switcher` brings one forward.
-    closer: Switcher,
+    closer: Closer,
     /// The session files a Gecko window's addresses come from, held for the summon.
     sessions: Arc<crate::gecko_sessions::Sessions>,
     /// Where the Gecko profiles are.
@@ -583,6 +593,53 @@ pub type Reader = Arc<dyn Fn(&Open, &Deadline) -> Vec<Tab> + Send + Sync>;
 
 /// What brings one tab to the front, acting only while its [`Deadline`] allows.
 pub type Switcher = Arc<dyn Fn(&Where, &Deadline) -> Result<(), String> + Send + Sync>;
+
+/// What closes one tab, acting only while its [`Deadline`] allows and only once its [`Asking`]
+/// says it may ask the browser.
+pub type Closer = Arc<dyn Fn(&Where, &Deadline, &Asking) -> Result<(), String> + Send + Sync>;
+
+/// Whether a close has asked the browser yet, settled once between the closer and the wait for
+/// it (CB2 m5): the closer asks only while the wait has not given up, and a wait that gives up
+/// after the closer asked says that it asked, never that nothing happened.
+#[derive(Default)]
+pub struct Asking(std::sync::atomic::AtomicU8);
+
+impl Asking {
+    const WAITING: u8 = 0;
+    const ASKED: u8 = 1;
+    const GIVEN_UP: u8 = 2;
+
+    /// The closer is about to press or send its keys: true, and from then on it has asked,
+    /// unless the wait gave up first, when it must do nothing.
+    pub fn ask(&self) -> bool {
+        use std::sync::atomic::Ordering::SeqCst;
+        self.0
+            .compare_exchange(Self::WAITING, Self::ASKED, SeqCst, SeqCst)
+            .is_ok()
+    }
+
+    /// The wait ends: whether the closer had asked the browser by then. A closer that has not
+    /// asked yet never will.
+    fn give_up(&self) -> bool {
+        use std::sync::atomic::Ordering::SeqCst;
+        match self
+            .0
+            .compare_exchange(Self::WAITING, Self::GIVEN_UP, SeqCst, SeqCst)
+        {
+            Ok(_) => false,
+            Err(now) => now == Self::ASKED,
+        }
+    }
+}
+
+/// How a close ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Closed {
+    /// The browser closed it, as far as Flashrail waited to hear.
+    Done,
+    /// The browser was asked to close it, and had not answered when the wait ended.
+    Asked,
+}
 
 /// What this summon has read, by window, which summon it is, and when it began.
 struct Held {
@@ -643,27 +700,32 @@ impl OpenTabs {
     }
 
     /// Closes tabs with `closer`, for a case that stands in for a browser.
-    pub fn closing_with(mut self, closer: Switcher) -> Self {
+    pub fn closing_with(mut self, closer: Closer) -> Self {
         self.closer = closer;
         self
     }
 
-    /// Closes the tab `want` describes by pressing its own close button (D217 b), as
+    /// Closes the tab `want` describes (D217 b, D236 a: its own close button where the browser
+    /// draws one, else the tab brought forward and Ctrl+W sent to its window), as
     /// [`OpenTabs::switch`] brings one forward: on a thread of its own, one in flight per tab,
-    /// pressing nothing past [`SWITCH_WAIT`].
-    pub async fn close(&self, want: &Where) -> Result<(), String> {
+    /// asking the browser nothing past [`SWITCH_WAIT`]. A browser asked that has not answered by
+    /// then is said to have been asked (CB2 m5).
+    pub async fn close(&self, want: &Where) -> Result<Closed, String> {
         let (closer, one) = (Arc::clone(&self.closer), want.clone());
         let key = format!("close:{}", want.to_entrypoint());
         let until = Deadline::after(SWITCH_WAIT);
+        let asking = Arc::new(Asking::default());
+        let asked = Arc::clone(&asking);
         let closing = self
             .switches
-            .of(&key, Box::new(move || closer(&one, &until)));
+            .of(&key, Box::new(move || closer(&one, &until, &asked)));
         let closed = match tokio::time::timeout(SWITCH_WAIT, closing).await {
-            Ok(Some(done)) => (*done).clone(),
+            Ok(Some(done)) => (*done).clone().map(|()| Closed::Done),
             Ok(None) => Err("Flashrail is stopping".to_string()),
+            Err(_) if asking.give_up() => Ok(Closed::Asked),
             Err(_) => Err("that browser is not answering".to_string()),
         };
-        // The strip read this summon no longer holds that tab.
+        // The strip read this summon may no longer hold that tab: the next ask reads it again.
         if closed.is_ok() {
             let mut held = self.held.lock().unwrap_or_else(|p| p.into_inner());
             held.tabs.remove(&want.window);
@@ -1462,17 +1524,34 @@ mod windows_impl {
         })
     }
 
-    /// Closes one tab by pressing its own close button, the one the browser draws on the tab
-    /// (Chromium's "Close", Gecko's "Close Tab"), through its Invoke pattern: the browser closes
-    /// it as a click would, asking first where the page asks. Reads the strip again and picks
-    /// the tab as [`activate_until`] does ([`super::pick`]); a tab that is gone, or one with no
-    /// close button to press, is said, and nothing is pressed. Past `until` nothing is pressed.
-    pub fn close_until(want: &Where, until: &Deadline) -> Result<(), String> {
+    /// How long a close by the keyboard waits for its tab to be selected and its window to come
+    /// to the front, inside the close's own deadline.
+    const IN_FRONT_WAIT: std::time::Duration = std::time::Duration::from_millis(1500);
+
+    /// How a close is made, once the tab is found.
+    enum Closing {
+        /// Its close button was pressed.
+        Pressed,
+        /// It has no close button UI Automation can press (Zen's and Firefox's tabs): it was
+        /// selected, and its window takes Ctrl+W.
+        ByKeys,
+    }
+
+    /// Closes one tab (D217 b, D236 a). Where the browser draws a close button on the tab that UI
+    /// Automation reaches (Chromium's "Close"), it is pressed through its Invoke pattern: the
+    /// browser closes the tab as a click would, asking first where the page asks. Where it draws
+    /// none (Zen's tabs are one element, the button drawn only under the pointer), the tab is
+    /// selected, its window brought to the front, and once both hold, Ctrl+W is sent to that
+    /// window alone ([`crate::input::ctrl_to`]): the browser closes the tab in front and shows the
+    /// next. Reads the strip again and acts only on the tab whose identifier the row recorded
+    /// ([`super::pick_exact`]); a tab that is gone is said, and nothing is pressed or sent. Past
+    /// `until`, or once the wait for it gave up (`gate`), nothing is pressed or sent.
+    pub fn close_until(want: &Where, until: &Deadline, gate: &super::Asking) -> Result<(), String> {
         use windows::Win32::UI::Accessibility::{
             IUIAutomationInvokePattern, UIA_ButtonControlTypeId, UIA_InvokePatternId,
         };
         let late = || "that browser is not answering".to_string();
-        with_com(|| {
+        let closing = with_com(|| {
             // SAFETY: as `read`.
             unsafe {
                 let automation: IUIAutomation = client()?.cast()?;
@@ -1490,7 +1569,7 @@ mod windows_impl {
                         title: cached_name(item),
                     })
                     .collect();
-                let Some(at) = super::pick(&strip, want) else {
+                let Some(at) = super::pick_exact(&strip, want) else {
                     return Ok(Err(format!("{} is no longer open", want.title)));
                 };
                 let anything = automation.CreateTrueCondition()?;
@@ -1515,22 +1594,74 @@ mod windows_impl {
                     }
                 }
                 let Some(button) = button else {
-                    return Ok(Err(format!(
-                        "{} has no close button Flashrail can press",
-                        want.title
-                    )));
+                    // Selected, then seen selected, before any key is sent.
+                    let pattern = items[at]
+                        .GetCurrentPattern(UIA_SelectionItemPatternId)?
+                        .cast::<IUIAutomationSelectionItemPattern>()?;
+                    if !until.allows() {
+                        return Ok(Err(late()));
+                    }
+                    pattern.Select()?;
+                    let seen = std::time::Instant::now() + IN_FRONT_WAIT;
+                    while !pattern.CurrentIsSelected()?.as_bool() {
+                        if !until.allows() || std::time::Instant::now() > seen {
+                            return Ok(Err(format!(
+                                "{} could not be brought forward, so nothing was closed",
+                                want.title
+                            )));
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    return Ok(Ok(Closing::ByKeys));
                 };
                 let pattern = button
                     .GetCurrentPattern(UIA_InvokePatternId)?
                     .cast::<IUIAutomationInvokePattern>()?;
-                if !until.allows() {
+                if !until.allows() || !gate.ask() {
                     return Ok(Err(late()));
                 }
                 pattern.Invoke()?;
-                Ok(Ok(()))
+                Ok(Ok(Closing::Pressed))
             }
         })
-        .map_err(|err| format!("that browser would not answer: {err}"))?
+        .map_err(|err| format!("that browser would not answer: {err}"))??;
+        match closing {
+            Closing::Pressed => Ok(()),
+            Closing::ByKeys => close_by_keys(want, until, gate),
+        }
+    }
+
+    /// The selected tab's window brought to the front, then Ctrl+W sent to it once it is the
+    /// window in front, never to another (D236 a).
+    fn close_by_keys(want: &Where, until: &Deadline, asking: &super::Asking) -> Result<(), String> {
+        use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+        let late = || "that browser is not answering".to_string();
+        if !until.allows() {
+            return Err(late());
+        }
+        crate::windowing::focus(want.window)?;
+        let seen = std::time::Instant::now() + IN_FRONT_WAIT;
+        // SAFETY: takes nothing and returns a handle or null.
+        while unsafe { GetForegroundWindow() }.0 as isize != want.window {
+            if !until.allows() || std::time::Instant::now() > seen {
+                return Err(format!(
+                    "the window holding {} did not come to the front, so nothing was closed",
+                    want.title
+                ));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        if !until.allows() || !asking.ask() {
+            return Err(late());
+        }
+        if crate::input::ctrl_to(want.window, crate::input::VK_W) {
+            Ok(())
+        } else {
+            Err(format!(
+                "another window took the keyboard before {} could be closed",
+                want.title
+            ))
+        }
     }
 
     /// Where the time in a read goes, for a probe to print.
@@ -1729,7 +1860,7 @@ pub fn activate_until(_want: &Where, _until: &Deadline) -> Result<(), String> {
 }
 
 #[cfg(not(windows))]
-pub fn close_until(_want: &Where, _until: &Deadline) -> Result<(), String> {
+pub fn close_until(_want: &Where, _until: &Deadline, _asking: &Asking) -> Result<(), String> {
     Err("browser tabs are a Windows feature".to_string())
 }
 
@@ -1977,7 +2108,8 @@ mod tests {
         )
         .closing_with({
             let pressed = Arc::clone(&pressed);
-            Arc::new(move |want: &Where, _: &Deadline| {
+            Arc::new(move |want: &Where, _: &Deadline, asking: &Asking| {
+                assert!(asking.ask());
                 pressed.lock().expect("pressed").push(want.clone());
                 Ok(())
             })
@@ -2006,6 +2138,82 @@ mod tests {
             reads.load(std::sync::atomic::Ordering::SeqCst),
             2,
             "the strip was not read again after a tab closed"
+        );
+    }
+
+    /// **A close acts only on the tab whose identifier the row recorded** (CB2 m4): with the key
+    /// read, another tab of the same title at the same place is never the one closed; with no
+    /// key, none is, where a switch would still take the title's nearest.
+    #[test]
+    fn a_close_picks_a_tab_by_its_identifier_alone() {
+        let found = |key: &str, title: &str| Found {
+            key: key.to_string(),
+            title: title.to_string(),
+        };
+        let strip = [found("7", "Inbox"), found("9", "Inbox")];
+        let want = |key: &str| Where {
+            window: 1,
+            index: 0,
+            title: "Inbox".to_string(),
+            key: key.to_string(),
+        };
+        assert_eq!(pick_exact(&strip, &want("9")), Some(1));
+        assert_eq!(
+            pick_exact(&strip, &want("3")),
+            None,
+            "a gone tab named another"
+        );
+        assert_eq!(
+            pick_exact(&strip, &want("")),
+            None,
+            "a tab with no key was closed"
+        );
+        assert_eq!(pick(&strip, &want("")), Some(0));
+    }
+
+    /// **A close the browser answers late is said to have asked** (CB2 m5): a closer that asks and
+    /// then takes past [`SWITCH_WAIT`] is answered "asked", and the strip is read again; one still
+    /// waiting to ask when the wait ends is answered "not answering" and, waking, asks nothing.
+    #[test]
+    fn a_close_answered_late_says_it_asked() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        let threads = crate::threads::Threads::new().expect("the threads");
+        let reader: Reader = Arc::new(|_: &Open, _: &Deadline| Vec::new());
+        let still: Switcher = Arc::new(|_: &Where, _: &Deadline| Ok(()));
+        let late = SWITCH_WAIT + std::time::Duration::from_millis(300);
+        let asked = OpenTabs::reading_with(threads.quitting(), reader.clone(), still.clone())
+            .closing_with(Arc::new(move |_: &Where, _: &Deadline, asking: &Asking| {
+                assert!(asking.ask());
+                std::thread::sleep(late);
+                Ok(())
+            }));
+        let want = Where {
+            window: 5,
+            ..tab(0, "Inbox").located()
+        };
+        assert_eq!(runtime.block_on(asked.close(&want)), Ok(Closed::Asked));
+
+        let refused = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let waking = Arc::clone(&refused);
+        let slow = OpenTabs::reading_with(threads.quitting(), reader, still).closing_with(
+            Arc::new(move |_: &Where, _: &Deadline, asking: &Asking| {
+                std::thread::sleep(late);
+                waking.store(!asking.ask(), std::sync::atomic::Ordering::SeqCst);
+                Ok(())
+            }),
+        );
+        assert_eq!(
+            runtime.block_on(slow.close(&want)),
+            Err("that browser is not answering".to_string())
+        );
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        assert!(
+            refused.load(std::sync::atomic::Ordering::SeqCst),
+            "a closer that woke after the wait gave up was let ask"
         );
     }
 
