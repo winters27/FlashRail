@@ -547,12 +547,23 @@ enum Failed {
 /// `copy` brought up to `source`, writing only the pages that changed ([`Held`]); answers the
 /// bytes written.
 fn sync(source: &Path, copy: &Path) -> Result<u64, Failed> {
+    sync_with(source, copy, &|| {})
+}
+
+/// [`sync`], running `folded` after a log's pages are folded in and before its header is read
+/// again: the moment a case starts the browser's log over.
+fn sync_with(source: &Path, copy: &Path, folded: &dyn Fn()) -> Result<u64, Failed> {
     let log = with_suffix(source, "-wal");
     if let Some(made) = Made::read(copy).filter(|made| made.fits(copy)) {
         match (&made.log, log_header(&log)) {
-            // The same log: only the pages of the frames committed since.
+            // The same log: only the pages of the frames committed since. A log that started
+            // over while they were folded in leaves the copy part made, with no record: it is
+            // made again whole below.
             (Some(at), Some(header)) if header == at.header => {
-                return fold_since(copy, &log, made.clone(), at);
+                match fold_since(copy, &log, made.clone(), at, folded) {
+                    Err(Failed::Unfit) => {}
+                    done => return done,
+                }
             }
             // No log then or now (a browser that is not running, or a database without one),
             // and the database as it was.
@@ -569,7 +580,13 @@ fn sync(source: &Path, copy: &Path) -> Result<u64, Failed> {
 /// The frames the source's log committed after `at` folded into `copy` ([`Held`]), between two
 /// readings of the log's header that agree; nothing written when the copy cannot be opened,
 /// and no record while pages are written.
-fn fold_since(copy: &Path, log: &Path, made: Made, at: &LogAt) -> Result<u64, Failed> {
+fn fold_since(
+    copy: &Path,
+    log: &Path,
+    made: Made,
+    at: &LogAt,
+    folded: &dyn Fn(),
+) -> Result<u64, Failed> {
     let committed = frames(log, at).map_err(|_| Failed::Stale)?;
     if committed.pages.is_empty() && committed.end == *at {
         stamp(copy);
@@ -582,6 +599,7 @@ fn fold_since(copy: &Path, log: &Path, made: Made, at: &LogAt) -> Result<u64, Fa
         .map_err(|_| Failed::Stale)?;
     Made::forget(copy);
     let written = fold(log, &mut to, &committed).map_err(|_| Failed::Unfit)?;
+    folded();
     if log_header(log) != Some(at.header) {
         // The log started over while its pages were read: they may be another log's.
         return Err(Failed::Unfit);
@@ -2364,6 +2382,37 @@ mod tests {
             std::fs::read(&copy).expect("the copy")
                 == std::fs::read(&browser.path).expect("the database"),
             "the copy's database is not the browser's"
+        );
+    }
+
+    /// A log that starts over while its new pages are folded into the copy leaves the copy part
+    /// made: the making does not answer with it, it makes the copy again whole, and every visit
+    /// is read through it.
+    #[test]
+    fn a_log_started_over_while_it_was_folded_in_makes_the_copy_again() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let browser = Browser::new(&dir.path().join("places.sqlite"), 4096);
+        browser.visit_many(100, "site");
+        let into = dir.path().join("copies");
+        let copy = readable_copy(&browser.path, &into, STALE_AFTER).expect("a copy");
+        browser.visit("https://during.example/");
+        let restart = || {
+            browser.checkpoint("RESTART");
+            browser.visit("https://after.example/");
+        };
+        assert!(
+            sync_with(&browser.path, &copy, &restart).is_ok(),
+            "a copy left part made was answered"
+        );
+        assert_eq!(
+            titles_in(
+                &copy,
+                &["https://during.example/", "https://after.example/"]
+            ),
+            [
+                Some("https://during.example/".into()),
+                Some("https://after.example/".into())
+            ]
         );
     }
 
