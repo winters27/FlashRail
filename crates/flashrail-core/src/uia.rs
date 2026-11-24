@@ -447,8 +447,25 @@ const TRANSACTION_TIMEOUT_MS: u32 = 2000;
 
 /// The longest one read of a window walks, whatever each call costs: a browser that answers
 /// every call slowly but within its wait gives no tabs past this, rather than holding its
-/// late answer past [`LATE_WAIT`].
+/// late answer past [`LATE_WAIT`]. Each step of a read (a call into the browser, the session
+/// file's parse, the history's vouch) starts only while the read's [`Deadline`] allows it.
 const READ_DEADLINE: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// The longest a vouch for one address waits for the history's lookup ([`Vouch`]), which runs
+/// on the page search's lane, behind a copy being made: past it the address is not shown.
+pub const VOUCH_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The longest one step of a read runs past the moment its [`Deadline`] stops allowing: a call
+/// into the browser (its transaction wait) or a vouch ([`VOUCH_WAIT`]); a session file's parse
+/// stops within one read of its file.
+const STEP_AT_MOST: std::time::Duration = {
+    let call = std::time::Duration::from_millis(TRANSACTION_TIMEOUT_MS as u64);
+    if call.as_millis() > VOUCH_WAIT.as_millis() {
+        call
+    } else {
+        VOUCH_WAIT
+    }
+};
 
 /// The longest the keystroke that starts a window's read waits for it, so the tabs of a
 /// browser that answers come in the same answer as the files: a Chromium strip read in 35 to
@@ -457,10 +474,14 @@ const READ_DEADLINE: std::time::Duration = std::time::Duration::from_secs(8);
 /// wait at all.
 const FIRST_WAIT: std::time::Duration = std::time::Duration::from_millis(150);
 
-/// The longest a late answer waits for the reads still in flight: a read walks for
-/// [`READ_DEADLINE`] at most (one call per parent element walked, each under its transaction
-/// wait), then the history's lookup, with room.
-const LATE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+/// The longest a late answer waits for the reads still in flight, **derived from what it waits
+/// for** (L1FIX7 M11): a read begun in an earlier summon, which stops at its next step once its
+/// summon has ended ([`Deadline::while_summon`]), so it leaves within [`STEP_AT_MOST`]; then
+/// this summon's read, [`READ_DEADLINE`] and the one step that may run past it; and a second
+/// of room.
+const LATE_WAIT: std::time::Duration = std::time::Duration::from_millis(
+    READ_DEADLINE.as_millis() as u64 + 2 * STEP_AT_MOST.as_millis() as u64 + 1000,
+);
 
 /// How many levels below the strip's the address field is still looked for, and how many
 /// elements at most down there: the largest gap measured, plus one. Measured 2026-11-22 on
@@ -479,19 +500,37 @@ const SWITCH_WAIT: std::time::Duration = std::time::Duration::from_millis(2500);
 
 /// The moment past which work that was given up must not act: an abandoned wait does not stop
 /// its thread, so a thread with a side effect to make (select a tab, bring a window forward,
-/// press a control) asks this immediately before making it.
-#[derive(Debug, Clone, Copy)]
-pub struct Deadline(std::time::Instant);
+/// press a control) asks this immediately before making it. A tab read's deadline also ends
+/// once the summon it reads for has ended ([`Deadline::while_summon`]).
+#[derive(Debug, Clone)]
+pub struct Deadline {
+    at: std::time::Instant,
+    summon: Option<(Arc<std::sync::atomic::AtomicU64>, u64)>,
+}
 
 impl Deadline {
     /// `wait` from now.
     pub fn after(wait: std::time::Duration) -> Self {
-        Self(std::time::Instant::now() + wait)
+        Self {
+            at: std::time::Instant::now() + wait,
+            summon: None,
+        }
+    }
+
+    /// This deadline, ending too once `current` (the summon now) is no longer `summon`.
+    pub fn while_summon(self, current: Arc<std::sync::atomic::AtomicU64>, summon: u64) -> Self {
+        Self {
+            summon: Some((current, summon)),
+            ..self
+        }
     }
 
     /// Whether it is not yet past.
     pub fn allows(&self) -> bool {
-        std::time::Instant::now() < self.0
+        std::time::Instant::now() < self.at
+            && self.summon.as_ref().is_none_or(|(current, summon)| {
+                current.load(std::sync::atomic::Ordering::Acquire) == *summon
+            })
     }
 }
 
@@ -517,13 +556,16 @@ pub struct OpenTabs {
     sessions: Arc<crate::gecko_sessions::Sessions>,
     /// Where the Gecko profiles are.
     profiles: Profiles,
+    /// The summon now, as [`Held::summon`], for a read's [`Deadline`] to end with its summon.
+    current: Arc<std::sync::atomic::AtomicU64>,
 }
 
 /// The Gecko profile folders whose session files are read.
 pub type Profiles = Arc<dyn Fn() -> Vec<std::path::PathBuf> + Send + Sync>;
 
-/// What reads one window's tabs.
-pub type Reader = Arc<dyn Fn(&Open) -> Vec<Tab> + Send + Sync>;
+/// What reads one window's tabs, making each call into the browser only while the
+/// [`Deadline`] allows.
+pub type Reader = Arc<dyn Fn(&Open, &Deadline) -> Vec<Tab> + Send + Sync>;
 
 /// What brings one tab to the front, acting only while its [`Deadline`] allows.
 pub type Switcher = Arc<dyn Fn(&Where, &Deadline) -> Result<(), String> + Send + Sync>;
@@ -549,8 +591,12 @@ impl OpenTabs {
     /// Reads with [`read_window`] and switches with [`activate`], every wait ending once
     /// `quitting` is raised.
     pub fn new(quitting: crate::threads::Stop) -> Self {
-        Self::reading_with(quitting, Arc::new(read_window), Arc::new(activate_until))
-            .with_profiles(Arc::new(crate::gecko_sessions::profiles_on_disk))
+        Self::reading_with(
+            quitting,
+            Arc::new(read_window_until),
+            Arc::new(activate_until),
+        )
+        .with_profiles(Arc::new(crate::gecko_sessions::profiles_on_disk))
     }
 
     /// Reads with `reader` and switches with `switcher`, for a case that stands in for a
@@ -569,6 +615,7 @@ impl OpenTabs {
             switcher,
             sessions: Arc::default(),
             profiles: Arc::new(Vec::new),
+            current: Arc::default(),
         }
     }
 
@@ -609,6 +656,9 @@ impl OpenTabs {
         held.summon += 1;
         held.began = std::time::SystemTime::now();
         held.tabs = std::collections::HashMap::new();
+        // A read for the summon that ended stops at its next step.
+        self.current
+            .store(held.summon, std::sync::atomic::Ordering::Release);
         drop(held);
         self.sessions.forget();
     }
@@ -722,22 +772,38 @@ impl OpenTabs {
         vouch: &Vouch,
         summon: u64,
     ) -> impl std::future::Future<Output = Option<(u64, Arc<Vec<Tab>>)>> + '_ {
-        let (reader, vouch, one) = (Arc::clone(&self.reader), Arc::clone(vouch), open.clone());
+        let (reader, one) = (Arc::clone(&self.reader), open.clone());
         let (sessions, profiles) = (Arc::clone(&self.sessions), Arc::clone(&self.profiles));
         let held = Arc::clone(&self.held);
         let key = read_key(open.window);
+        // Every step of the read starts only while this allows: past READ_DEADLINE, or once
+        // the summon it reads for has ended, the read leaves within one step (LATE_WAIT).
+        let until = Deadline::after(READ_DEADLINE).while_summon(Arc::clone(&self.current), summon);
+        let vouch: Vouch = {
+            let (vouch, until) = (Arc::clone(vouch), until.clone());
+            Arc::new(move |browser: &str, forms: &[String]| until.allows() && vouch(browser, forms))
+        };
         async move {
             self.reads
                 .of(&key, Box::new(move || {
-                    let read = reader(&one);
+                    let read = reader(&one, &until);
                     // A Gecko window's addresses from its session file; a window none holds
                     // (Chromium's are unshared) keeps its address field, vouched.
                     let saved = match one.family {
-                        Family::Firefox => sessions.of(&profiles()),
-                        Family::Chromium => Vec::new(),
+                        Family::Firefox if until.allows() => {
+                            sessions.of_until(&profiles(), &|| until.allows())
+                        }
+                        _ => Vec::new(),
                     };
                     let tabs = match crate::gecko_sessions::addressed(read, &saved) {
-                        Ok(tabs) => tabs,
+                        Ok(found) => {
+                            let mut tabs = found.tabs;
+                            for at in found.to_vouch {
+                                let mut kept = vouched(vec![tabs[at].clone()], &vouch);
+                                tabs[at].address = kept.pop().and_then(|tab| tab.address);
+                            }
+                            tabs
+                        }
                         Err(tabs) => vouched(tabs, &vouch),
                     };
                     let tabs = Arc::new(tabs);
@@ -769,7 +835,7 @@ fn read_key(window: isize) -> String {
 }
 
 #[cfg(windows)]
-pub use windows_impl::{activate, activate_until, read, read_window};
+pub use windows_impl::{activate, activate_until, read, read_window, read_window_until};
 
 /// The plumbing, for the other thing in this codebase that talks to UI
 /// Automation.
@@ -1190,13 +1256,21 @@ mod windows_impl {
     /// Automation's own 20 s per call; the walk ends at [`READ_DEADLINE`] whatever its calls
     /// cost. A walk that timed out twice gives no tabs: a partial strip is not answered.
     pub fn read_window(open: &super::Open) -> Vec<Tab> {
-        read_window_then(open, &|| {})
+        read_window_until(open, &Deadline::after(READ_DEADLINE))
     }
 
-    /// [`read_window`], running `again` before it walks a second time after a call ran out:
-    /// the moment a case's stand-in browser, slow once, is let go.
-    pub(crate) fn read_window_then(open: &super::Open, again: &dyn Fn()) -> Vec<Tab> {
-        let until = Deadline::after(READ_DEADLINE);
+    /// [`read_window`], each call into the browser made only while `until` allows.
+    pub fn read_window_until(open: &super::Open, until: &Deadline) -> Vec<Tab> {
+        read_window_then(open, until, &|| {})
+    }
+
+    /// [`read_window_until`], running `again` before it walks a second time after a call ran
+    /// out: the moment a case's stand-in browser, slow once, is let go.
+    pub(crate) fn read_window_then(
+        open: &super::Open,
+        until: &Deadline,
+        again: &dyn Fn(),
+    ) -> Vec<Tab> {
         with_com(|| {
             // SAFETY: every interface below comes from the call above it and
             // releases on Drop before COM is torn down.
@@ -1496,6 +1570,11 @@ pub fn read_window(_open: &Open) -> Vec<Tab> {
 }
 
 #[cfg(not(windows))]
+pub fn read_window_until(_open: &Open, _until: &Deadline) -> Vec<Tab> {
+    Vec::new()
+}
+
+#[cfg(not(windows))]
 pub fn activate(_want: &Where) -> Result<(), String> {
     Err("browser tabs are a Windows feature".to_string())
 }
@@ -1539,8 +1618,17 @@ mod tests {
             crate::gecko_sessions::tests::compressed(json.as_bytes()),
         )
         .expect("a session file");
-        let reader: Reader = Arc::new(|open: &Open| {
-            ["Inbox", "Board"]
+        let reader: Reader = Arc::new(|open: &Open, _: &Deadline| {
+            // Windows 9 and 10 have a tab in front opened since the browser last saved.
+            let (titles, field): (&[&str], &str) = match open.window {
+                9 => (&["New page", "Inbox", "Board"], "https://new.example/"),
+                10 => (
+                    &["Private page", "Inbox", "Board"],
+                    "https://private.example/",
+                ),
+                _ => (&["Inbox", "Board"], "https://field.example/"),
+            };
+            titles
                 .iter()
                 .enumerate()
                 .map(|(index, title)| {
@@ -1549,7 +1637,7 @@ mod tests {
                     one.browser = open.browser.clone();
                     one.active = index == 0;
                     // What the address field held for the tab in front.
-                    one.address = (index == 0).then(|| "https://field.example/".to_string());
+                    one.address = (index == 0).then(|| field.to_string());
                     one
                 })
                 .collect()
@@ -1583,8 +1671,23 @@ mod tests {
                 family: Family::Chromium,
                 program: None,
             },
+            Open {
+                window: 9,
+                browser: "Some Gecko".to_string(),
+                family: Family::Firefox,
+                program: None,
+            },
+            Open {
+                window: 10,
+                browser: "Some Gecko".to_string(),
+                family: Family::Firefox,
+                program: None,
+            },
         ];
-        let vouch: Vouch = Arc::new(|_: &str, _: &[String]| true);
+        // The history holds every page but the private one.
+        let vouch: Vouch = Arc::new(|_: &str, forms: &[String]| {
+            !forms.iter().any(|form| form.contains("private.example"))
+        });
         // The keystroke waits a moment for the reads it starts; one that outlasts it (a loaded
         // machine, the session file read cold) gives its tabs in the late answer instead.
         let asked = runtime.block_on(async {
@@ -1610,6 +1713,20 @@ mod tests {
             ]
         );
         assert_eq!(of(8), [Some("https://field.example/".to_string()), None]);
+        // L1PASSB M10: a Gecko window the file holds, whose tab in front is newer than the file,
+        // keeps that tab's address field's address when the history vouches for it.
+        let inbox_and_board = [
+            Some("https://inbox.example/".to_string()),
+            Some("https://board.example/".to_string()),
+        ];
+        assert_eq!(of(9)[0].as_deref(), Some("https://new.example/"));
+        assert_eq!(of(9)[1..], inbox_and_board);
+        assert_eq!(
+            of(10)[0],
+            None,
+            "a page the history does not hold was shown"
+        );
+        assert_eq!(of(10)[1..], inbox_and_board);
         assert_eq!(tabs.sessions_held(), 1);
         tabs.forget();
         assert_eq!(tabs.sessions_held(), 0, "the session file is held past the summon");
@@ -2048,7 +2165,7 @@ mod tests {
                 Arc::clone(&stuck_reads),
                 Arc::clone(&let_stuck_go),
             );
-            Arc::new(move |open: &Open| {
+            Arc::new(move |open: &Open, _: &Deadline| {
                 if open.window == 2 {
                     stuck.fetch_add(1, Ordering::SeqCst);
                     while !go.load(Ordering::SeqCst) {
@@ -2175,7 +2292,7 @@ mod tests {
         );
         let reader: Reader = {
             let (reads, go) = (Arc::clone(&reads), Arc::clone(&go));
-            Arc::new(move |open: &Open| {
+            Arc::new(move |open: &Open, _: &Deadline| {
                 let read = reads.fetch_add(1, Ordering::SeqCst) + 1;
                 while !go.load(Ordering::SeqCst) {
                     std::thread::sleep(std::time::Duration::from_millis(5));
@@ -2242,6 +2359,68 @@ mod tests {
         assert_eq!(reads.load(Ordering::SeqCst), 2, "the summon read again");
     }
 
+    /// **A read whose summon ended leaves, so the next summon's tabs come within its late
+    /// wait** (L1FIX7 M11): a browser read slowly (a call every 50 ms for 7.5 s, each made
+    /// only while the read's deadline allows), the summon ended a second in, and the next
+    /// summon's late answer has its own read's tabs. Were the first read left to walk on, its
+    /// rest and the second read (14 s) would outlast `LATE_WAIT` (13 s).
+    #[test]
+    fn a_read_for_a_summon_that_ended_leaves_so_the_next_summons_tabs_come() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::{Duration, Instant};
+        const WALK: Duration = Duration::from_millis(7500);
+        assert!(WALK < READ_DEADLINE && Duration::from_secs(14) > LATE_WAIT);
+        let reads = Arc::new(AtomicUsize::new(0));
+        let reader: Reader = {
+            let reads = Arc::clone(&reads);
+            Arc::new(move |open: &Open, until: &Deadline| {
+                let read = reads.fetch_add(1, Ordering::SeqCst) + 1;
+                let began = Instant::now();
+                while began.elapsed() < WALK {
+                    if !until.allows() {
+                        return Vec::new();
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                let mut one = tab(0, &format!("read {read}"));
+                one.window = open.window;
+                vec![one]
+            })
+        };
+        let threads = crate::threads::Threads::new().expect("the threads");
+        let tabs = OpenTabs::reading_with(
+            threads.quitting(),
+            reader,
+            Arc::new(|_: &Where, _: &Deadline| Ok(())),
+        );
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        let window = [Open {
+            window: 7,
+            browser: "Zen".to_string(),
+            family: Family::Firefox,
+            program: None,
+        }];
+        let vouch: Vouch = Arc::new(|_: &str, _: &[String]| true);
+        assert!(runtime.block_on(tabs.of(&window, &vouch)).late);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while reads.load(Ordering::SeqCst) == 0 {
+            assert!(Instant::now() < deadline, "the read never began");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_secs(1));
+        tabs.forget();
+        let landed = runtime.block_on(tabs.landed(&window, &vouch));
+        assert_eq!(
+            landed.into_iter().map(|tab| tab.title).collect::<Vec<_>>(),
+            ["read 2"],
+            "the next summon's tabs did not come within its late wait"
+        );
+    }
+
     /// A switch to a tab of a browser that has stopped answering says so within its wait,
     /// holding no runtime worker, and a second switch to the same tab starts nothing more;
     /// the switch's thread, answering after that, selects nothing and brings nothing forward.
@@ -2280,7 +2459,7 @@ mod tests {
         let threads = crate::threads::Threads::new().expect("the threads");
         let tabs = OpenTabs::reading_with(
             threads.quitting(),
-            Arc::new(|_: &Open| Vec::new()),
+            Arc::new(|_: &Open, _: &Deadline| Vec::new()),
             switcher,
         );
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -2751,7 +2930,8 @@ mod tests {
             provider.arm();
             let tried_again = AtomicUsize::new(0);
             let asked = std::time::Instant::now();
-            let tabs = crate::uia::read_window_then(&open(provider.window), &|| {
+            let until = crate::uia::Deadline::after(super::super::READ_DEADLINE);
+            let tabs = crate::uia::read_window_then(&open(provider.window), &until, &|| {
                 tried_again.fetch_add(1, Ordering::SeqCst);
                 provider.release();
             });

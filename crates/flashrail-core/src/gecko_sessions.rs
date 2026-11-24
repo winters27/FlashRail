@@ -56,8 +56,7 @@ pub struct Saved {
 /// The session file of `profile` (a profile's own folder), read; `None` when there is none or
 /// it is not one.
 pub fn read(profile: &Path) -> Option<Saved> {
-    let file = std::fs::File::open(profile.join(RECOVERY)).ok()?;
-    parse(std::io::BufReader::with_capacity(64 * 1024, file))
+    read_file(&session_file(profile)?.0)
 }
 
 /// A `mozLz40` stream, read.
@@ -74,14 +73,27 @@ pub fn parse(input: impl BufRead) -> Option<Saved> {
     })
 }
 
+/// One window's tabs with the addresses its session file gave them.
+#[derive(Debug)]
+pub struct Addressed {
+    pub tabs: Vec<crate::uia::Tab>,
+    /// The tabs the file did not answer that keep their address field's address (the tab in
+    /// front, its page opened since the browser last saved): each is shown only once the
+    /// browser's history vouches for it ([`crate::uia::vouched`]).
+    pub to_vouch: Vec<usize>,
+}
+
 /// The addresses of `tabs` (one window's, as UI Automation read them, in order) from the saved
-/// windows of `saved`: `Ok` with each matched tab given its saved tab's address and the rest
-/// none, or `Err` with `tabs` as they came when no tab of the window is in any session file
-/// (a browser with none, a private window), for the address field to answer instead.
+/// windows of `saved`: `Ok` with each matched tab given its saved tab's address, the tab in
+/// front that the file does not answer keeping its address field's for the history to vouch
+/// for (L1PASSB M10: the session file is written at most every 15 s, and the newest tab is the
+/// one most looked for), and every other tab none; or `Err` with `tabs` as they came when no
+/// tab of the window is in any session file (a browser with none, a private window), for the
+/// address field to answer instead.
 pub fn addressed(
     mut tabs: Vec<crate::uia::Tab>,
     saved: &[Arc<Saved>],
-) -> Result<Vec<crate::uia::Tab>, Vec<crate::uia::Tab>> {
+) -> Result<Addressed, Vec<crate::uia::Tab>> {
     let mut found: Vec<Option<String>> = vec![None; tabs.len()];
     let mut any = false;
 
@@ -123,10 +135,16 @@ pub fn addressed(
     if !any {
         return Err(tabs);
     }
-    for (tab, found) in tabs.iter_mut().zip(found) {
-        tab.address = found.filter(|address| shown(address));
+    let mut to_vouch = Vec::new();
+    for (at, (tab, found)) in tabs.iter_mut().zip(found).enumerate() {
+        match found {
+            Some(address) => tab.address = Some(address).filter(|address| shown(address)),
+            // The field's address, which only the tab in front carries.
+            None if tab.active && tab.address.is_some() => to_vouch.push(at),
+            None => tab.address = None,
+        }
     }
-    Ok(tabs)
+    Ok(Addressed { tabs, to_vouch })
 }
 
 /// Whether a tab UI Automation calls `title` still shows the page saved for it: the saved title,
@@ -187,62 +205,251 @@ fn shown(address: &str) -> bool {
         })
 }
 
+/// Where a profile keeps the session before the one being written: Firefox moves
+/// [`RECOVERY`] here before it renames the new one in, so for a moment this is the only one.
+pub const RECOVERY_BACKUP: &str = r"sessionstore-backups\recovery.baklz4";
+
+/// The session file a profile's tabs are read from, with its length and write time:
+/// [`RECOVERY`], or [`RECOVERY_BACKUP`] in the moment the browser is replacing it; `None` when
+/// it has neither.
+pub fn session_file(profile: &Path) -> Option<(PathBuf, Stamp)> {
+    [RECOVERY, RECOVERY_BACKUP].iter().find_map(|name| {
+        let file = profile.join(name);
+        let meta = std::fs::metadata(&file)
+            .ok()
+            .filter(|meta| meta.is_file())?;
+        let stamp = (meta.len(), meta.modified().ok());
+        Some((file, stamp))
+    })
+}
+
+/// A session file's length and write time when it was read.
+pub type Stamp = (u64, Option<SystemTime>);
+
+/// Whether a Gecko browser is running on `profile`: another process holds its `parent.lock`.
+///
+/// Gecko opens `parent.lock` with no sharing for as long as it runs (and deletes it when it
+/// closes; a power loss leaves it). Asked without opening the file for its data: the file is
+/// opened for its attributes only, which takes no part in sharing, so a browser starting at that
+/// moment still gets its lock, and Windows is asked which processes have the file open
+/// (`FileProcessIdsUsingFileInformation`). Opening it with no sharing to see whether that is
+/// refused would refuse the browser instead, were it starting then.
+#[cfg(windows)]
+pub fn running(profile: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+
+    #[repr(C)]
+    struct IoStatus {
+        status: isize,
+        information: usize,
+    }
+
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn NtQueryInformationFile(
+            file: *mut core::ffi::c_void,
+            status: *mut IoStatus,
+            info: *mut core::ffi::c_void,
+            length: u32,
+            class: u32,
+        ) -> i32;
+    }
+    const FILE_READ_ATTRIBUTES: u32 = 0x80;
+    const FILE_SHARE_ALL: u32 = 0x7;
+    const FILE_PROCESS_IDS_USING_FILE_INFORMATION: u32 = 47;
+
+    let Ok(lock) = std::fs::File::options()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .share_mode(FILE_SHARE_ALL)
+        .open(profile.join("parent.lock"))
+    else {
+        return false;
+    };
+    // A count, then the process ids; room for 64, more than ever hold one profile's lock.
+    let mut ids = [0usize; 65];
+    let mut status = IoStatus {
+        status: 0,
+        information: 0,
+    };
+    // SAFETY: the handle is live for the call, and the buffer and the status block are owned
+    // and as large as said.
+    let failed = unsafe {
+        NtQueryInformationFile(
+            lock.as_raw_handle(),
+            &mut status,
+            ids.as_mut_ptr().cast(),
+            std::mem::size_of_val(&ids) as u32,
+            FILE_PROCESS_IDS_USING_FILE_INFORMATION,
+        )
+    } < 0;
+    if failed {
+        // Not asked: the file is there, which is what a running browser leaves.
+        return true;
+    }
+    let count = (ids[0] & 0xffff_ffff).min(64);
+    let own = std::process::id() as usize;
+    ids[1..=count].iter().any(|id| *id != own)
+}
+
+#[cfg(not(windows))]
+pub fn running(profile: &Path) -> bool {
+    profile.join("parent.lock").exists() || profile.join(".parentlock").exists()
+}
+
 /// The session files of a browser's profiles, each read once until it changes: by its folder,
-/// its length and write time, and what it held. Let go with [`Sessions::forget`] when a summon
-/// ends, so nothing is held at rest.
+/// the file read, its length and write time, and what it held. Let go with
+/// [`Sessions::forget`] when a summon ends, so nothing is held at rest.
+///
+/// **No lock is held across a read** (L1PASSB M1): `forget` runs on the summon's way in and
+/// out, on the interface thread, and a session file is megabytes to parse, or a read of a
+/// share. What is held is looked up under the map's lock, the file read and parsed with none,
+/// and put in only when no `forget` came in between (a generation counter); a read in flight
+/// when `forget` came keeps its answer to itself. Two windows of one browser read together
+/// still share one read: each profile has a gate of its own that a second reader waits at,
+/// which `forget` never takes.
 #[derive(Default)]
 pub struct Sessions {
-    held: Mutex<HashMap<PathBuf, (u64, Option<SystemTime>, Arc<Saved>)>>,
+    held: Mutex<Kept>,
+    gates: Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>,
+}
+
+#[derive(Default)]
+struct Kept {
+    generation: u64,
+    files: HashMap<PathBuf, (PathBuf, Stamp, Arc<Saved>)>,
 }
 
 impl Sessions {
     /// What the session files of `profiles` (profile folders) hold now, each read again only
-    /// when it changed since it was last read. One reader at a time: two windows of one browser
-    /// read together share one read of its file.
+    /// when it changed since it was last read.
     pub fn of(&self, profiles: &[PathBuf]) -> Vec<Arc<Saved>> {
-        let mut held = self.held.lock().unwrap_or_else(|p| p.into_inner());
+        self.of_with(profiles, &read_file, &session_file)
+    }
+
+    /// [`Sessions::of`], each file's read given up (that file answering nothing) within one read
+    /// of 64 KB once `allows` says no: a tab read's deadline ([`crate::uia::Deadline`]).
+    pub fn of_until(&self, profiles: &[PathBuf], allows: &dyn Fn() -> bool) -> Vec<Arc<Saved>> {
+        let reader = |file: &Path| -> Option<Saved> {
+            let file = std::fs::File::open(file).ok()?;
+            parse(std::io::BufReader::with_capacity(
+                64 * 1024,
+                While {
+                    inner: file,
+                    allows,
+                },
+            ))
+        };
+        self.of_with(profiles, &reader, &session_file)
+    }
+
+    /// [`Sessions::of`], reading each file with `reader` and finding it with `found`.
+    pub fn of_with(
+        &self,
+        profiles: &[PathBuf],
+        reader: &dyn Fn(&Path) -> Option<Saved>,
+        found: &dyn Fn(&Path) -> Option<(PathBuf, Stamp)>,
+    ) -> Vec<Arc<Saved>> {
         let mut out = Vec::new();
         for profile in profiles {
-            let Ok(meta) = std::fs::metadata(profile.join(RECOVERY)) else {
-                held.remove(profile);
+            let gate = Arc::clone(
+                self.gates
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .entry(profile.clone())
+                    .or_default(),
+            );
+            let _reading = gate.lock().unwrap_or_else(|p| p.into_inner());
+            let Some((file, stamp)) = found(profile) else {
+                self.kept().files.remove(profile);
                 continue;
             };
-            let stamp = (meta.len(), meta.modified().ok());
-            if let Some((len, written, saved)) = held.get(profile) {
-                if (*len, *written) == stamp {
-                    out.push(Arc::clone(saved));
-                    continue;
+            let generation = {
+                let kept = self.kept();
+                match kept.files.get(profile) {
+                    Some((was, then, saved)) if *was == file && *then == stamp => {
+                        out.push(Arc::clone(saved));
+                        continue;
+                    }
+                    _ => kept.generation,
+                }
+            };
+            let read = reader(&file).map(Arc::new);
+            let mut kept = self.kept();
+            if kept.generation != generation {
+                // A forget came during the read: it answers this read only.
+                if let Some(saved) = read {
+                    out.push(saved);
+                }
+                continue;
+            }
+            match read {
+                Some(saved) => {
+                    kept.files
+                        .insert(profile.clone(), (file, stamp, Arc::clone(&saved)));
+                    out.push(saved);
+                }
+                None => {
+                    kept.files.remove(profile);
                 }
             }
-            let Some(saved) = read(profile).map(Arc::new) else {
-                held.remove(profile);
-                continue;
-            };
-            held.insert(profile.clone(), (stamp.0, stamp.1, Arc::clone(&saved)));
-            out.push(saved);
         }
         out
     }
 
-    /// Everything read is let go.
+    fn kept(&self) -> std::sync::MutexGuard<'_, Kept> {
+        self.held.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Everything read is let go, without waiting for a read in flight.
     pub fn forget(&self) {
-        *self.held.lock().unwrap_or_else(|p| p.into_inner()) = HashMap::new();
+        let mut kept = self.kept();
+        kept.generation += 1;
+        kept.files = HashMap::new();
+        drop(kept);
+        *self.gates.lock().unwrap_or_else(|p| p.into_inner()) = HashMap::new();
     }
 
     /// How many session files are held.
     pub fn held(&self) -> usize {
-        self.held.lock().unwrap_or_else(|p| p.into_inner()).len()
+        self.kept().files.len()
     }
 }
 
-/// Every Gecko profile folder on this machine, found by layout: each folder a `profiles.ini`
-/// lists, for a `profiles.ini` in a folder directly in the roaming application data folder
-/// (`zen`, `librewolf`) or one level below it (`Mozilla\Firefox`, `Floorp\Floorp`), whatever
-/// the browser is called.
+/// A reader that refuses to read once `allows` says no.
+struct While<'a, R> {
+    inner: R,
+    allows: &'a dyn Fn() -> bool,
+}
+
+impl<R: Read> Read for While<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if !(self.allows)() {
+            return Err(std::io::Error::other("the read was given up"));
+        }
+        self.inner.read(buf)
+    }
+}
+
+/// The session file at `file`, read.
+fn read_file(file: &Path) -> Option<Saved> {
+    let file = std::fs::File::open(file).ok()?;
+    parse(std::io::BufReader::with_capacity(64 * 1024, file))
+}
+
+/// Every Gecko profile folder on this machine a browser is running on ([`running`]), found by
+/// layout: each folder a `profiles.ini` lists, for a `profiles.ini` in a folder directly in the
+/// roaming application data folder (`zen`, `librewolf`) or one level below it
+/// (`Mozilla\Firefox`, `Floorp\Floorp`), whatever the browser is called. A profile a crash or a
+/// power loss left keeps its last session file, whose windows could match a live browser's:
+/// it is not read.
 pub fn profiles_on_disk() -> Vec<PathBuf> {
     std::env::var_os("APPDATA")
         .map(|roaming| profiles_below(Path::new(&roaming)))
         .unwrap_or_default()
+        .into_iter()
+        .filter(|profile| running(profile))
+        .collect()
 }
 
 /// [`profiles_on_disk`] below `roaming`.
@@ -768,11 +975,11 @@ pub(crate) mod tests {
                 tab("Settings", 3),
                 tab("Changed", 4),
             ],
-            &[file],
+            &[Arc::clone(&file)],
         )
         .expect("the window matched");
         assert_eq!(
-            addresses(&tabs),
+            addresses(&tabs.tabs),
             [
                 Some("https://docs.example/"),
                 Some("https://same.example/1"),
@@ -781,6 +988,37 @@ pub(crate) mod tests {
                 None
             ]
         );
+        assert!(
+            tabs.to_vouch.is_empty(),
+            "a tab the file answered is vouched for again"
+        );
+
+        // The tab in front opened since the last save: it keeps the field's address, to be
+        // vouched for; a tab behind it that the file does not answer has none.
+        let mut front = tab("Opened since", 0);
+        front.address = Some("https://field.example/".into());
+        let tabs = addressed(
+            vec![
+                front,
+                tab("Docs", 1),
+                tab("Same", 2),
+                tab("Same", 3),
+                tab("Gone since", 4),
+            ],
+            &[file],
+        )
+        .expect("the window matched");
+        assert_eq!(
+            addresses(&tabs.tabs),
+            [
+                Some("https://field.example/"),
+                Some("https://docs.example/"),
+                Some("https://same.example/1"),
+                Some("https://same.example/2"),
+                None
+            ]
+        );
+        assert_eq!(tabs.to_vouch, [0]);
     }
 
     /// A tab whose id is a saved tab's id takes its address wherever that tab is saved, when its
@@ -815,7 +1053,7 @@ pub(crate) mod tests {
         for (tab, id) in tabs.iter_mut().zip(["1-a", "1-b", "1-c"]) {
             tab.id = id.into();
         }
-        let tabs = addressed(tabs, &[file]).expect("found by id");
+        let tabs = addressed(tabs, &[file]).expect("found by id").tabs;
         assert_eq!(
             addresses(&tabs),
             [
@@ -856,7 +1094,10 @@ pub(crate) mod tests {
             "no session file matched"
         );
         let sure = addressed(vec![tab("Mail", 0), tab("Shop", 1)], &[file]).expect("sure");
-        assert_eq!(sure[0].address.as_deref(), Some("https://mail.example/2"));
+        assert_eq!(
+            sure.tabs[0].address.as_deref(),
+            Some("https://mail.example/2")
+        );
     }
 
     /// A `profiles.ini` names its profiles by a path below it or a whole path, in any folder
@@ -917,6 +1158,128 @@ pub(crate) mod tests {
         assert_eq!(sessions.held(), 1);
         sessions.forget();
         assert_eq!(sessions.held(), 0);
+    }
+
+    /// **`forget` never waits on a read** (L1PASSB M1): with a read of a session file held
+    /// part way (a reader stand-in that blocks, as a large file or a share does), `forget`
+    /// returns at once, and what that read finds is not kept past it.
+    #[test]
+    fn forget_never_waits_for_a_read_in_flight() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let profile = dir.path().join("profile");
+        std::fs::create_dir_all(profile.join("sessionstore-backups")).expect("a profile");
+        std::fs::write(
+            profile.join(RECOVERY),
+            session(
+                r#"{"tabs":[{"entries":[{"url":"https://x.example/","title":"X"}],"index":1}]}"#,
+            ),
+        )
+        .expect("a session file");
+        let sessions = Arc::new(Sessions::default());
+        let (began, reading) = std::sync::mpsc::channel::<()>();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let released = Mutex::new(released);
+        let reader = move |file: &Path| {
+            let _ = began.send(());
+            let _ = released
+                .lock()
+                .expect("the gate")
+                .recv_timeout(std::time::Duration::from_secs(30));
+            read_file(file)
+        };
+        let (asking, one) = (Arc::clone(&sessions), profile.clone());
+        let read = std::thread::spawn(move || {
+            asking
+                .of_with(std::slice::from_ref(&one), &reader, &session_file)
+                .len()
+        });
+        reading
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the read began");
+        let at = std::time::Instant::now();
+        sessions.forget();
+        let took = at.elapsed();
+        assert!(
+            took < std::time::Duration::from_millis(10),
+            "forget waited {took:?} for a read in flight"
+        );
+        release.send(()).expect("the read let go");
+        assert_eq!(
+            read.join().expect("the read"),
+            1,
+            "the read in flight lost its answer"
+        );
+        assert_eq!(
+            sessions.held(),
+            0,
+            "a read begun before forget was kept past it"
+        );
+    }
+
+    /// **The backup is read while the session file is replaced** (L1PASSB m6): Gecko moves
+    /// `recovery.jsonlz4` to `recovery.baklz4` before it renames the new one in, and a read in
+    /// that moment takes the backup; once the new file is there, it is read.
+    #[test]
+    fn the_backup_is_read_while_the_session_file_is_replaced() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let profile = dir.path().join("profile");
+        std::fs::create_dir_all(profile.join("sessionstore-backups")).expect("a profile");
+        let one = |title: &str| {
+            session(&format!(
+                r#"{{"tabs":[{{"entries":[{{"url":"https://x.example/","title":"{title}"}}],"index":1}}]}}"#
+            ))
+        };
+        std::fs::write(profile.join(RECOVERY_BACKUP), one("Before")).expect("the backup");
+        let sessions = Sessions::default();
+        let saved = sessions.of(std::slice::from_ref(&profile));
+        assert_eq!(saved.len(), 1, "the backup was not read");
+        assert_eq!(saved[0].windows[0][0].title, "Before");
+        std::fs::write(profile.join(RECOVERY), one("Now")).expect("the new file");
+        let saved = sessions.of(std::slice::from_ref(&profile));
+        assert_eq!(
+            saved[0].windows[0][0].title, "Now",
+            "the backup was read over the file"
+        );
+    }
+
+    /// **A profile is read only while a browser holds its lock** (L1PASSB m6): no
+    /// `parent.lock`, or one nobody holds (a power loss left it), is a profile not running;
+    /// one another process holds with no sharing, as Gecko does, is running, and asking does
+    /// not stop that process opening it again.
+    #[test]
+    #[cfg(windows)]
+    fn a_profile_is_running_only_while_another_process_holds_its_lock() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let profile = dir.path().join("profile");
+        std::fs::create_dir_all(&profile).expect("a profile");
+        assert!(!running(&profile), "a profile with no lock runs");
+        let lock = profile.join("parent.lock");
+        std::fs::write(&lock, b"").expect("a lock left behind");
+        assert!(!running(&profile), "a lock nobody holds runs");
+        let script = format!(
+            "$f = [IO.File]::Open('{}', 'OpenOrCreate', 'ReadWrite', 'None'); 'held'; Start-Sleep 60",
+            lock.display()
+        );
+        let mut spec = crate::helper::Spec::new("powershell.exe");
+        spec.args(["-NoProfile", "-NonInteractive", "-Command", &script])
+            .stdout(crate::helper::Io::Piped)
+            .creation_flags(crate::helper::CREATE_NO_WINDOW);
+        let mut holder = crate::helper::spawn_helper(None, None, &spec).expect("a holder");
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !running(&profile) {
+            assert!(
+                std::time::Instant::now() < until,
+                "the holder never held the lock"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        // Asked again and again, the holder's own lock is never refused by the asking.
+        for _ in 0..20 {
+            assert!(running(&profile));
+        }
+        holder.kill().expect("the holder ended");
+        let _ = holder.wait();
+        assert!(!running(&profile), "a lock let go still runs");
     }
 
     /// What reading a large session file costs: 1,000 tabs, each with 20 pages of history and
