@@ -111,16 +111,38 @@ fn paths(hits: Vec<flashrail_core::files::FileHit>) -> Vec<String> {
     hits.into_iter().map(|hit| hit.path).collect()
 }
 
-/// How long the stand-in takes to answer each question in the cases of two questions at once:
-/// an Everything with a large index or network drives (CB1 M6). Two of them one after the other
-/// end past two seconds from the second's send.
+/// How long an Everything with a large index or network drives (CB1 M6) takes over the first of
+/// two questions at once, in the stand-in: under the worker's 1.5 s wait for one answer.
 #[cfg(windows)]
-const SLOW_ANSWER: std::time::Duration = std::time::Duration::from_millis(1100);
+const FIRST_HELD: std::time::Duration = std::time::Duration::from_millis(1050);
 
-/// **The AI's file search is never given up for typing** (L1FIX7 M4, CB1 M6): with an Everything
-/// that answers each question 1.1 s after it comes, the AI's `find_files` is asked, and a
-/// keystroke 100 ms later; both get their own hits, the AI's first, the keystroke's waiting its
-/// turn behind it.
+/// The second of two questions at once is let go once it has come and this long has passed since
+/// its send (CB1B m3): past a 2 s wait counted from the send, inside one counted from its start.
+#[cfg(windows)]
+const SECOND_PAST_ITS_SEND: std::time::Duration = std::time::Duration::from_millis(2100);
+
+/// Lets the stand-in answer two questions in turn, from the case's own events: the first
+/// ([`FIRST_HELD`] after it came, `first_came`), then the second once it has come and more than
+/// [`SECOND_PAST_ITS_SEND`] has passed since `second_sent`. Answers the second's question.
+#[cfg(windows)]
+fn let_two_go(
+    stub: &stub::Stub,
+    seen: &std::sync::mpsc::Receiver<(String, std::time::Instant)>,
+    first_came: std::time::Instant,
+    second_sent: std::time::Instant,
+) -> String {
+    const HANG: std::time::Duration = std::time::Duration::from_secs(30);
+    std::thread::sleep(FIRST_HELD.saturating_sub(first_came.elapsed()));
+    stub.let_go();
+    let (second, _) = seen.recv_timeout(HANG).expect("the second question was asked");
+    std::thread::sleep(SECOND_PAST_ITS_SEND.saturating_sub(second_sent.elapsed()));
+    stub.let_go();
+    second
+}
+
+/// **The AI's file search is never given up for typing** (L1FIX7 M4, CB1 M6): the AI's
+/// `find_files` is asked, and a keystroke 100 ms later; the stand-in answers the AI's first and
+/// the keystroke's past 2 s from its send; both get their own hits.
 #[test]
 #[cfg(windows)]
 fn the_ais_file_search_is_answered_while_somebody_types() {
@@ -129,31 +151,30 @@ fn the_ais_file_search_is_answered_while_somebody_types() {
     let built = core_in(temp.path());
     let class = format!("FlashrailEverythingStubAi{}", std::process::id());
     let (seen_by, seen) = std::sync::mpsc::channel();
-    let stub = stub::start(&class, stub::Release::After(SLOW_ANSWER), seen_by);
+    let stub = stub::start(&class, stub::Release::WhenLetGo, seen_by);
     built.core.everything.answering_as(&class);
     let core = built.core;
     let ai = std::thread::spawn(move || flashrail_core::files::search(core, "report", 5));
-    let (question, _) = seen
+    let (question, came) = seen
         .recv_timeout(HANG)
         .expect("the AI's question was asked");
     assert_eq!(question, "report");
     std::thread::sleep(std::time::Duration::from_millis(100));
     let handle = core.threads.handle();
     let token = core.searching.begin();
-    let typed = handle.block_on(async {
-        tokio::time::timeout(
-            HANG,
-            flashrail_core::commands::search::files_from_everything(
-                core,
-                token,
-                "rep".to_string(),
-                10,
-                (false, false, false),
-            ),
-        )
-        .await
-    });
-    let typed = typed.expect("the keystroke was answered");
+    let sent = std::time::Instant::now();
+    let typed = handle.spawn(flashrail_core::commands::search::files_from_everything(
+        core,
+        token,
+        "rep".to_string(),
+        10,
+        (false, false, false),
+    ));
+    assert_eq!(let_two_go(&stub, &seen, came, sent), "rep");
+    let typed = handle
+        .block_on(async { tokio::time::timeout(HANG, typed).await })
+        .expect("the keystroke was answered")
+        .expect("the search ran");
     assert_eq!(
         paths(ai.join().expect("the AI's search")),
         [r"C:\stub\report.txt"],
@@ -168,9 +189,9 @@ fn the_ais_file_search_is_answered_while_somebody_types() {
     let _ = core.shutdown();
 }
 
-/// **The AI's file search waits its turn behind a keystroke's** (CB1 M6): with an Everything
-/// that answers each question 1.1 s after it comes, a keystroke is asked, and the AI's
-/// `find_files` 100 ms later while nobody types on; both get their own hits.
+/// **The AI's file search waits its turn behind a keystroke's** (CB1 M6): a keystroke is asked,
+/// and the AI's `find_files` 100 ms later while nobody types on; the stand-in answers the
+/// keystroke's first and the AI's past 2 s from its send; both get their own hits.
 #[test]
 #[cfg(windows)]
 fn the_ais_file_search_asked_during_a_keystrokes_is_answered() {
@@ -179,7 +200,7 @@ fn the_ais_file_search_asked_during_a_keystrokes_is_answered() {
     let built = core_in(temp.path());
     let class = format!("FlashrailEverythingStubAfter{}", std::process::id());
     let (seen_by, seen) = std::sync::mpsc::channel();
-    let stub = stub::start(&class, stub::Release::After(SLOW_ANSWER), seen_by);
+    let stub = stub::start(&class, stub::Release::WhenLetGo, seen_by);
     built.core.everything.answering_as(&class);
     let core = built.core;
     let handle = core.threads.handle();
@@ -191,12 +212,14 @@ fn the_ais_file_search_asked_during_a_keystrokes_is_answered() {
         10,
         (false, false, false),
     ));
-    let (question, _) = seen
+    let (question, came) = seen
         .recv_timeout(HANG)
         .expect("the keystroke's question was asked");
     assert_eq!(question, "rep");
     std::thread::sleep(std::time::Duration::from_millis(100));
+    let sent = std::time::Instant::now();
     let ai = std::thread::spawn(move || flashrail_core::files::search(core, "report", 5));
+    assert_eq!(let_two_go(&stub, &seen, came, sent), "report");
     let typed = handle
         .block_on(async { tokio::time::timeout(HANG, typed).await })
         .expect("the keystroke was answered")
@@ -212,6 +235,100 @@ fn the_ais_file_search_asked_during_a_keystrokes_is_answered() {
         "the AI's search behind a keystroke's was answered empty"
     );
     drop(stub);
+    let _ = core.shutdown();
+}
+
+/// **Several askers at once are each answered** (CB1B M4): four askers that are not typing (two
+/// MCP clients, the chat AI and one more, each on its own thread) and a keystroke ask together;
+/// the stand-in answers each question a second after it comes, one after another, so the last
+/// is started past 3.5 s from its send; every one gets its own hit.
+#[test]
+#[cfg(windows)]
+fn several_askers_at_once_are_each_answered() {
+    const HANG: std::time::Duration = std::time::Duration::from_secs(30);
+    const HELD: std::time::Duration = std::time::Duration::from_millis(1000);
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let class = format!("FlashrailEverythingStubMany{}", std::process::id());
+    let (seen_by, seen) = std::sync::mpsc::channel();
+    let stub = stub::start(&class, stub::Release::WhenLetGo, seen_by);
+    built.core.everything.answering_as(&class);
+    let core = built.core;
+    let handle = core.threads.handle();
+    let sent = std::time::Instant::now();
+    let askers: Vec<_> = (0..4)
+        .map(|n| std::thread::spawn(move || flashrail_core::files::search(core, &format!("asker{n}"), 5)))
+        .collect();
+    let token = core.searching.begin();
+    let typed = handle.spawn(flashrail_core::commands::search::files_from_everything(
+        core,
+        token,
+        "typed".to_string(),
+        10,
+        (false, false, false),
+    ));
+    let mut last_came = sent;
+    for _ in 0..5 {
+        let (_, came) = seen.recv_timeout(HANG).expect("a question was asked");
+        last_came = came;
+        std::thread::sleep(HELD.saturating_sub(came.elapsed()));
+        stub.let_go();
+    }
+    assert!(
+        last_came.duration_since(sent) > std::time::Duration::from_millis(3_500),
+        "the last question was started {:?} after the first was sent",
+        last_came.duration_since(sent)
+    );
+    for (n, asker) in askers.into_iter().enumerate() {
+        assert_eq!(
+            paths(asker.join().expect("an asker")),
+            [format!(r"C:\stub\asker{n}.txt")],
+            "asker {n} was answered empty while Everything answered"
+        );
+    }
+    let typed = handle
+        .block_on(async { tokio::time::timeout(HANG, typed).await })
+        .expect("the keystroke was answered")
+        .expect("the search ran");
+    assert_eq!(paths(typed), [r"C:\stub\typed.txt"]);
+    drop(stub);
+    let _ = core.shutdown();
+}
+
+/// **A question queued behind a hung Everything is given up** (CB1B M4): Everything holds the
+/// first question inside its message and never answers; a question queued behind it is answered
+/// empty within 2.25 s of when the hung one was started, and not before about 2 s.
+#[test]
+#[cfg(windows)]
+fn a_question_queued_behind_a_hung_everything_is_given_up() {
+    const HANG: std::time::Duration = std::time::Duration::from_secs(30);
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let class = format!("FlashrailEverythingStubHung{}", std::process::id());
+    let (seen_by, seen) = std::sync::mpsc::channel();
+    let stub = stub::start(&class, stub::Release::Hang, seen_by);
+    built.core.everything.answering_as(&class);
+    let core = built.core;
+    let first = std::thread::spawn(move || flashrail_core::files::search(core, "hung", 5));
+    let (_, hung_at) = seen.recv_timeout(HANG).expect("the first question was asked");
+    let queued = std::thread::spawn(move || {
+        let found = flashrail_core::everything_ipc::page_with(core, "queued", 0, 5, 0);
+        (found, std::time::Instant::now())
+    });
+    let (found, answered_at) = queued.join().expect("the queued question");
+    let waited = answered_at.duration_since(hung_at);
+    assert!(
+        found.is_some_and(|page| page.hits.is_empty()),
+        "the queued question was not answered empty"
+    );
+    // The worker marks the start just before the stand-in sees the question.
+    assert!(
+        waited >= std::time::Duration::from_millis(1_900)
+            && waited < std::time::Duration::from_millis(2_250),
+        "the queued question was given up {waited:?} after the hung one started"
+    );
+    drop(stub);
+    let _ = first.join();
     let _ = core.shutdown();
 }
 
@@ -324,7 +441,15 @@ mod stub {
         Newest(&'static str),
         /// Each question, this long after it came.
         After(Duration),
+        /// The oldest question held, each time the case lets one go ([`Stub::let_go`]).
+        WhenLetGo,
+        /// Never: the first question is held inside its `WM_COPYDATA`, so the worker's
+        /// `SendMessageW` does not return (a hung Everything), until the stand-in is dropped.
+        Hang,
     }
+
+    /// Posted to the stand-in's thread: let the oldest question held go.
+    const LET_GO: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 1;
 
     /// A question waiting for its answer: when it came, whether it is due, where it goes, the
     /// reply's `dwData` and the question.
@@ -343,16 +468,34 @@ mod stub {
         /// Where each question is told, with when it arrived.
         static SEEN: RefCell<Option<std::sync::mpsc::Sender<(String, Instant)>>> =
             const { RefCell::new(None) };
+        /// How many questions the case has let go and none was answered for yet.
+        static LET_GO_LEFT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        /// Raised when the stand-in is dropped, which ends a hang.
+        static HANG_ENDS: RefCell<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>> =
+            const { RefCell::new(None) };
     }
 
     /// The stand-in's thread; dropping it ends the thread and its window.
     pub struct Stub {
         thread: u32,
         joined: Option<std::thread::JoinHandle<()>>,
+        hang_ends: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl Stub {
+        /// Lets the oldest question held go ([`Release::WhenLetGo`]).
+        pub fn let_go(&self) {
+            // SAFETY: posts to a thread id this value started.
+            unsafe {
+                let _ = PostThreadMessageW(self.thread, LET_GO, WPARAM(0), LPARAM(0));
+            }
+        }
     }
 
     impl Drop for Stub {
         fn drop(&mut self) {
+            self.hang_ends
+                .store(true, std::sync::atomic::Ordering::Release);
             // SAFETY: posts to a thread id this value started.
             unsafe {
                 let _ = PostThreadMessageW(self.thread, WM_QUIT, WPARAM(0), LPARAM(0));
@@ -370,9 +513,12 @@ mod stub {
     ) -> Stub {
         let class: Vec<u16> = class.encode_utf16().chain(std::iter::once(0)).collect();
         let (ready, up) = std::sync::mpsc::channel();
+        let hang_ends = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let ends = std::sync::Arc::clone(&hang_ends);
         let joined = std::thread::spawn(move || {
             RELEASE.with(|it| *it.borrow_mut() = release);
             SEEN.with(|it| *it.borrow_mut() = Some(seen));
+            HANG_ENDS.with(|it| *it.borrow_mut() = Some(ends));
             // SAFETY: the class name outlives the window; the procedure has the signature;
             // the window is destroyed on this thread before it ends.
             unsafe {
@@ -402,6 +548,10 @@ mod stub {
                 let _ = ready.send(windows::Win32::System::Threading::GetCurrentThreadId());
                 let mut message = MSG::default();
                 while GetMessageW(&mut message, None, 0, 0).as_bool() {
+                    if message.hwnd.is_invalid() && message.message == LET_GO {
+                        LET_GO_LEFT.with(|left| left.set(left.get() + 1));
+                        continue;
+                    }
                     DispatchMessageW(&message);
                 }
                 let _ = DestroyWindow(window);
@@ -413,6 +563,7 @@ mod stub {
         Stub {
             thread,
             joined: Some(joined),
+            hang_ends,
         }
     }
 
@@ -438,6 +589,16 @@ mod stub {
                     let _ = seen.send((query.clone(), arrived));
                 }
             });
+            if matches!(RELEASE.with(|it| *it.borrow()), Release::Hang) {
+                let ends = HANG_ENDS.with(|it| it.borrow().clone());
+                while ends
+                    .as_ref()
+                    .is_some_and(|ends| !ends.load(std::sync::atomic::Ordering::Acquire))
+                {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                return LRESULT(1);
+            }
             let releasing = matches!(
                 RELEASE.with(|it| *it.borrow()),
                 Release::Newest(newest) if query == newest
@@ -463,9 +624,15 @@ mod stub {
             let release = RELEASE.with(|it| *it.borrow());
             let due: Vec<Asked> = WAITING.with(|waiting| {
                 let mut waiting = waiting.borrow_mut();
+                if matches!(release, Release::WhenLetGo) {
+                    let count = LET_GO_LEFT.with(|left| left.get()).min(waiting.len());
+                    LET_GO_LEFT.with(|left| left.set(left.get() - count));
+                    return waiting.drain(..count).collect();
+                }
                 let (due, later) = waiting.drain(..).partition(|one| match release {
                     Release::Newest(_) => one.due,
                     Release::After(wait) => one.came.elapsed() >= wait,
+                    Release::WhenLetGo | Release::Hang => false,
                 });
                 *waiting = later;
                 due

@@ -137,6 +137,9 @@ const EVERYTHING_CLASS: &str = "EVERYTHING_TASKBAR_NOTIFICATION";
 #[derive(Default)]
 pub struct Everything {
     queries: Mutex<Option<Sender<Job>>>,
+    /// When the worker started the question it is running, none between questions: what a
+    /// question queued behind it measures the worker's progress by ([`answer_while`]).
+    running: std::sync::Arc<Mutex<Option<std::time::Instant>>>,
     /// The window class asked: Everything's, or a stand-in's a case names.
     class: OnceLock<String>,
 }
@@ -287,30 +290,40 @@ const PUMP_AT_MOST: std::time::Duration = std::time::Duration::from_millis(1500)
 /// How long past the worker's own wait a caller still waits, for the answer to reach it.
 const REPLY_ROOM: std::time::Duration = std::time::Duration::from_millis(250);
 
-/// How long a question may wait for the worker to start it before its caller gives up: room for
-/// two questions ahead of it, each waiting its [`PUMP_AT_MOST`], and half a second more. Only a
-/// worker that has stopped (a hung Everything holding `SendMessageW`) leaves one waiting so long.
-const QUEUED_AT_MOST: std::time::Duration =
-    std::time::Duration::from_millis(2 * PUMP_AT_MOST.as_millis() as u64 + 500);
+/// How far past its own wait ([`PUMP_AT_MOST`] and [`REPLY_ROOM`]) the question the worker is
+/// running may go before a question queued behind it gives up: only a worker that has stopped
+/// (a hung Everything holding `SendMessageW`) runs one so long.
+const WEDGED_AFTER: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// The answer on `reply`, waited for in short slices and ending with nothing as soon as
 /// `still_wanted` says no: up to [`PUMP_AT_MOST`] and [`REPLY_ROOM`] past when the worker
-/// started the question (`started`), or [`QUEUED_AT_MOST`] past `sent` while it has not.
+/// started the question (`started`); while it has not, for as long as the worker makes progress,
+/// giving up only once the question it is running (`running`, when it started it) has gone
+/// [`WEDGED_AFTER`] past its own wait, or nothing was started for that long since `sent`.
 ///
-/// **Counted from the start, not the send** (CB1 M6): questions wait behind each other on the
-/// one worker, so a wait counted from the send measures the queue, and the AI's question or
-/// the newest keystroke behind another answered empty while Everything was still answering.
+/// **Counted from the start, never the send** (CB1 M6, CB1B M4): questions wait behind each
+/// other on the one worker (MCP clients and the chat AI each ask on their own task), so a wait
+/// counted from the send, or a bound on the time in the queue, measures the queue, and a
+/// question answered empty while Everything was still answering.
 fn answer_while(
     reply: &mpsc::Receiver<Page>,
     started: &OnceLock<std::time::Instant>,
+    running: &Mutex<Option<std::time::Instant>>,
     sent: std::time::Instant,
     still_wanted: &dyn Fn() -> bool,
 ) -> Page {
     let slice = std::time::Duration::from_millis(25);
+    // The last moment the worker was seen to start a question; this one's send until one is.
+    let mut progress: Option<std::time::Instant> = None;
     loop {
         let until = match started.get() {
             Some(at) => *at + PUMP_AT_MOST + REPLY_ROOM,
-            None => sent + QUEUED_AT_MOST,
+            None => {
+                if let Some(at) = *running.lock().unwrap_or_else(|p| p.into_inner()) {
+                    progress = Some(progress.map_or(at, |seen| seen.max(at)));
+                }
+                progress.unwrap_or(sent) + PUMP_AT_MOST + REPLY_ROOM + WEDGED_AFTER
+            }
         };
         let left = until.saturating_duration_since(std::time::Instant::now());
         if left.is_zero() || !still_wanted() {
@@ -377,7 +390,13 @@ fn ask_answered(
     // Bounded so a wedged Everything cannot hang a keystroke. A timeout is an
     // answer of nothing rather than an absence: Everything is there, and the
     // client would wait on the same wedged window.
-    Some(answer_while(&reply_rx, &started, at, still_wanted))
+    Some(answer_while(
+        &reply_rx,
+        &started,
+        &core.everything.running,
+        at,
+        still_wanted,
+    ))
 }
 
 /// Whether Everything is running and answering.
@@ -402,6 +421,7 @@ fn start_worker(core: &'static crate::core::Core) -> Option<Sender<Job>> {
 
     let (tx, rx) = mpsc::channel::<Job>();
     let wake = tx.clone();
+    let running = std::sync::Arc::clone(&core.everything.running);
 
     let started = core.threads.spawn(
         "flashrail-everything",
@@ -450,7 +470,9 @@ fn start_worker(core: &'static crate::core::Core) -> Option<Sender<Job>> {
                     waiting.extend(rx.try_iter());
                     stop.requested() || overtaken_by(&job, &waiting)
                 };
-                let _ = job.started.set(std::time::Instant::now());
+                let now = std::time::Instant::now();
+                *running.lock().unwrap_or_else(|p| p.into_inner()) = Some(now);
+                let _ = job.started.set(now);
                 let page = run_query(
                     window,
                     &class,
@@ -460,6 +482,7 @@ fn start_worker(core: &'static crate::core::Core) -> Option<Sender<Job>> {
                     job.flags,
                     &overtaken,
                 );
+                *running.lock().unwrap_or_else(|p| p.into_inner()) = None;
                 let _ = job.reply.send(page);
             }
         },
@@ -807,14 +830,15 @@ mod tests {
         let (_keep, reply) = mpsc::channel::<Page>();
         let overtaken = std::time::Instant::now() + std::time::Duration::from_millis(100);
         let asked = std::time::Instant::now();
-        let found = answer_while(&reply, &OnceLock::new(), asked, &|| {
+        let idle = Mutex::new(None);
+        let found = answer_while(&reply, &OnceLock::new(), &idle, asked, &|| {
             std::time::Instant::now() < overtaken
         });
         assert!(found.hits.is_empty());
-        // A wait that did not look at its keystroke would run out its whole QUEUED_AT_MOST
-        // (nothing answers, and the sender is kept), and never before it.
+        // A wait that did not look at its keystroke would run out its whole 2 s (nothing
+        // answers, and the sender is kept), and never before it.
         assert!(
-            asked.elapsed() < QUEUED_AT_MOST,
+            asked.elapsed() < std::time::Duration::from_millis(2_000),
             "an overtaken keystroke waited {:?}",
             asked.elapsed()
         );
@@ -822,7 +846,7 @@ mod tests {
         send.send(one_hit()).expect("the answer");
         let at = std::time::Instant::now();
         assert_eq!(
-            answer_while(&reply, &OnceLock::new(), at, &|| true)
+            answer_while(&reply, &OnceLock::new(), &idle, at, &|| true)
                 .hits
                 .len(),
             1
@@ -841,55 +865,91 @@ mod tests {
         }
     }
 
-    /// **A wait counts from when the worker starts the question** (CB1 M6): a question that
-    /// waited in the queue past what a wait from its send would allow, then was answered a
-    /// second after it started, is answered; one never started is given up at
-    /// [`QUEUED_AT_MOST`] from its send, and one started and never answered at
-    /// [`PUMP_AT_MOST`] and [`REPLY_ROOM`] past its start, never before either.
+    /// **A wait counts from when the worker starts the question** (CB1 M6, CB1B M4): a question
+    /// queued behind three others the worker starts in turn is waited for past 3.5 s from its
+    /// send, and answered once the case lets its answer go; one never started, with a worker
+    /// that starts nothing, is given up 2 s from its send; one queued behind a question the
+    /// worker started and is stuck on, 2 s from that start; and one started and never answered,
+    /// 1.75 s from its start; never before any of them. The times are the requirement's.
     #[test]
     fn a_wait_for_an_answer_counts_from_when_the_question_starts() {
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+        const HANG: Duration = Duration::from_secs(20);
         let (send, reply) = mpsc::channel::<Page>();
-        let started = std::sync::Arc::new(OnceLock::new());
-        let sent = std::time::Instant::now();
+        let started = Arc::new(OnceLock::new());
+        let running = Arc::new(Mutex::new(None));
+        let (release, released) = mpsc::channel::<()>();
+        let sent = Instant::now();
         let worker = {
-            let started = std::sync::Arc::clone(&started);
+            let (started, running) = (Arc::clone(&started), Arc::clone(&running));
             std::thread::spawn(move || {
-                // Behind a question ahead of it: started well past PUMP_AT_MOST from its send.
-                std::thread::sleep(PUMP_AT_MOST + std::time::Duration::from_millis(600));
-                let _ = started.set(std::time::Instant::now());
-                std::thread::sleep(std::time::Duration::from_millis(1000));
+                // Three questions ahead of it, each started as the one before ends.
+                for _ in 0..3 {
+                    *running.lock().expect("running") = Some(Instant::now());
+                    std::thread::sleep(Duration::from_millis(1_200));
+                }
+                let now = Instant::now();
+                *running.lock().expect("running") = Some(now);
+                let _ = started.set(now);
+                // Answered when the case lets it go.
+                let _ = released.recv_timeout(HANG);
                 let _ = send.send(one_hit());
             })
         };
-        let found = answer_while(&reply, &started, sent, &|| true);
+        // The case's own event: the answer goes once the question is started and more than
+        // 3.5 s have passed since its send, so only a wait counted from the start takes it.
+        let letting_go = {
+            let started = Arc::clone(&started);
+            std::thread::spawn(move || {
+                let until = Instant::now() + HANG;
+                while (started.get().is_none() || sent.elapsed() <= Duration::from_millis(3_600))
+                    && Instant::now() < until
+                {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                let _ = release.send(());
+            })
+        };
+        let found = answer_while(&reply, &started, &running, sent, &|| true);
         worker.join().expect("the worker");
+        letting_go.join().expect("the release");
         assert_eq!(
             found.hits.len(),
             1,
             "a question that waited its turn lost its answer after {:?}",
             sent.elapsed()
         );
+        assert!(sent.elapsed() > Duration::from_millis(3_500));
 
         let (_keep, reply) = mpsc::channel::<Page>();
-        let sent = std::time::Instant::now();
-        answer_while(&reply, &OnceLock::new(), sent, &|| true);
+        let idle = Mutex::new(None);
+        let sent = Instant::now();
+        answer_while(&reply, &OnceLock::new(), &idle, sent, &|| true);
         let waited = sent.elapsed();
         assert!(
-            waited >= QUEUED_AT_MOST && waited < QUEUED_AT_MOST + std::time::Duration::from_secs(2),
+            waited >= Duration::from_millis(2_000) && waited < Duration::from_millis(4_000),
             "a question never started was waited for {waited:?}"
         );
 
+        let stuck_at = Instant::now();
+        let stuck = Mutex::new(Some(stuck_at));
+        let long_ago = stuck_at.checked_sub(Duration::from_secs(60)).unwrap_or(stuck_at);
+        answer_while(&reply, &OnceLock::new(), &stuck, long_ago, &|| true);
+        let waited = stuck_at.elapsed();
+        assert!(
+            waited >= Duration::from_millis(2_000) && waited < Duration::from_millis(4_000),
+            "a question behind a stuck one was waited for {waited:?} from its start"
+        );
+
         let started = OnceLock::new();
-        let at = std::time::Instant::now();
+        let at = Instant::now();
         let _ = started.set(at);
-        let long_ago = at
-            .checked_sub(std::time::Duration::from_secs(60))
-            .unwrap_or(at);
-        answer_while(&reply, &started, long_ago, &|| true);
+        let long_ago = at.checked_sub(Duration::from_secs(60)).unwrap_or(at);
+        answer_while(&reply, &started, &idle, long_ago, &|| true);
         let waited = at.elapsed();
         assert!(
-            waited >= PUMP_AT_MOST + REPLY_ROOM
-                && waited < PUMP_AT_MOST + REPLY_ROOM + std::time::Duration::from_secs(2),
+            waited >= Duration::from_millis(1_750) && waited < Duration::from_millis(3_750),
             "a question started and never answered was waited for {waited:?}"
         );
     }
