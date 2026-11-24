@@ -484,12 +484,16 @@ const LATE_WAIT: std::time::Duration = std::time::Duration::from_millis(
 );
 
 /// How many levels below the strip's the address field is still looked for, and how many
-/// elements at most down there: the largest gap measured, plus one. Measured 2026-11-22 on
-/// scratch instances (their own profiles): Edge has its omnibox (`OmniboxViewViews`) at the
-/// tab items' own level, the eighth, a gap of none; Zen, in its default layout, has its tabs at
-/// the fifth level and exposes no edit field at all within twelve (its address box is a combo
-/// box with no edit while unfocused), so it gives no gap and no address. A window with no field
-/// (a web app's window, a popup, DevTools) costs about what its strip walk costs.
+/// elements at most down there: the largest gap measured, plus one. Measured on scratch
+/// instances (their own profiles), 2026-11-22 and again 2026-11-24: Edge has its omnibox
+/// (`OmniboxViewViews`) at the tab items' own level, the eighth, a gap of none. Zen, the Gecko
+/// browser here, exposes no edit field at all within twelve levels in either layout: its
+/// address box is a combo box ("Search with Google or enter address"), at the tabs' level (the
+/// fifth) in its default layout and one below them with its toolbar above the page as Firefox
+/// lays it out (`zen.view.use-single-toolbar` off), and the walk takes only an edit, so a Gecko
+/// window gives no field and its addresses come from its session file. Firefox and Chrome are
+/// not installed here. A window with no field (a web app's window, a popup, DevTools) costs
+/// about what its strip walk costs.
 const FIELD_BELOW_STRIP: usize = 1;
 const FIELD_BUDGET: usize = 200;
 
