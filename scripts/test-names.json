@@ -3327,6 +3327,8 @@
         "browsers::tests::a_log_header_is_checked_as_sqlite_checks_it",
         "browsers::tests::a_log_is_kept_with_the_database_it_belongs_to",
         "browsers::tests::a_log_started_over_rewrites_only_the_pages_that_changed",
+        "browsers::tests::a_log_started_over_while_it_was_folded_in_makes_the_copy_again",
+        "browsers::tests::a_log_started_over_while_the_copy_was_made_whole_is_read_again",
         "browsers::tests::a_log_with_no_database_left_is_swept_too",
         "browsers::tests::a_miss_on_a_copy_older_than_the_summon_renews_it_once_a_minute",
         "browsers::tests::a_new_log_is_told_by_its_header_not_the_databases_clock",
