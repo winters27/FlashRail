@@ -119,6 +119,8 @@ struct Job {
     /// answered, once the worker has received a later keystroke's ([`next_job`]). `None` for
     /// anybody else (the AI's `find_files`, a test), who is always answered.
     keystroke: Option<u64>,
+    /// When the worker started it, which its caller's wait counts from ([`answer_while`]).
+    started: std::sync::Arc<OnceLock<std::time::Instant>>,
     reply: Sender<Page>,
 }
 
@@ -279,15 +281,37 @@ fn ask(
         .hits
 }
 
-/// How long a caller waits for Everything's answer.
-const PATIENCE: std::time::Duration = std::time::Duration::from_millis(2000);
+/// How long the worker waits for Everything to answer one question ([`pump_until_reply`]).
+const PUMP_AT_MOST: std::time::Duration = std::time::Duration::from_millis(1500);
 
-/// The answer on `reply`, waited for [`PATIENCE`] at most and in short slices, ending with
-/// nothing as soon as `still_wanted` says no.
-fn answer_while(reply: &mpsc::Receiver<Page>, still_wanted: &dyn Fn() -> bool) -> Page {
+/// How long past the worker's own wait a caller still waits, for the answer to reach it.
+const REPLY_ROOM: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// How long a question may wait for the worker to start it before its caller gives up: room for
+/// two questions ahead of it, each waiting its [`PUMP_AT_MOST`], and half a second more. Only a
+/// worker that has stopped (a hung Everything holding `SendMessageW`) leaves one waiting so long.
+const QUEUED_AT_MOST: std::time::Duration =
+    std::time::Duration::from_millis(2 * PUMP_AT_MOST.as_millis() as u64 + 500);
+
+/// The answer on `reply`, waited for in short slices and ending with nothing as soon as
+/// `still_wanted` says no: up to [`PUMP_AT_MOST`] and [`REPLY_ROOM`] past when the worker
+/// started the question (`started`), or [`QUEUED_AT_MOST`] past `sent` while it has not.
+///
+/// **Counted from the start, not the send** (CB1 M6): questions wait behind each other on the
+/// one worker, so a wait counted from the send measures the queue, and the AI's question or
+/// the newest keystroke behind another answered empty while Everything was still answering.
+fn answer_while(
+    reply: &mpsc::Receiver<Page>,
+    started: &OnceLock<std::time::Instant>,
+    sent: std::time::Instant,
+    still_wanted: &dyn Fn() -> bool,
+) -> Page {
     let slice = std::time::Duration::from_millis(25);
-    let until = std::time::Instant::now() + PATIENCE;
     loop {
+        let until = match started.get() {
+            Some(at) => *at + PUMP_AT_MOST + REPLY_ROOM,
+            None => sent + QUEUED_AT_MOST,
+        };
         let left = until.saturating_duration_since(std::time::Instant::now());
         if left.is_zero() || !still_wanted() {
             return Page::default();
@@ -329,12 +353,15 @@ fn ask_answered(
     };
 
     let (reply_tx, reply_rx) = mpsc::channel();
+    let started = std::sync::Arc::new(OnceLock::new());
+    let at = std::time::Instant::now();
     let sent = sender.send(Job {
         query: query.to_string(),
         offset,
         limit,
         flags,
         keystroke,
+        started: std::sync::Arc::clone(&started),
         reply: reply_tx,
     });
     if sent.is_err() {
@@ -350,7 +377,7 @@ fn ask_answered(
     // Bounded so a wedged Everything cannot hang a keystroke. A timeout is an
     // answer of nothing rather than an absence: Everything is there, and the
     // client would wait on the same wedged window.
-    Some(answer_while(&reply_rx, still_wanted))
+    Some(answer_while(&reply_rx, &started, at, still_wanted))
 }
 
 /// Whether Everything is running and answering.
@@ -388,6 +415,7 @@ fn start_worker(core: &'static crate::core::Core) -> Option<Sender<Job>> {
                     limit: 0,
                     flags: 0,
                     keystroke: None,
+                    started: std::sync::Arc::default(),
                     reply: nobody,
                 });
             });
@@ -398,11 +426,13 @@ fn start_worker(core: &'static crate::core::Core) -> Option<Sender<Job>> {
             };
             trace!("reply window {:?}", window.0);
 
-            // What has been received and not yet run, in the order it came.
+            // What has been received and not yet run, in the order it came, and the newest
+            // keystroke started.
             let waiting = RefCell::new(VecDeque::new());
+            let mut newest = None;
             loop {
                 // Its own statement, so the borrow ends before `overtaken` takes it.
-                let next = next_job(&mut waiting.borrow_mut(), &rx);
+                let next = next_job(&mut waiting.borrow_mut(), &rx, &mut newest);
                 let Some(job) = next else { break };
                 if stop.requested() {
                     let _ = job.reply.send(Page::default());
@@ -420,6 +450,7 @@ fn start_worker(core: &'static crate::core::Core) -> Option<Sender<Job>> {
                     waiting.extend(rx.try_iter());
                     stop.requested() || overtaken_by(&job, &waiting)
                 };
+                let _ = job.started.set(std::time::Instant::now());
                 let page = run_query(
                     window,
                     &class,
@@ -459,24 +490,39 @@ answer whatever anybody types, and is never itself overtaken; a keystroke is
 newer by its search's token, so two keystrokes reaching the worker in the other
 order still leave the newer one answered.
 
+**Nor does a keystroke older than one already started** (CB1 m1): `newest` is
+the highest keystroke token the worker has started, and a keystroke below it
+that came after it is answered empty without running, so it holds up nobody
+behind it. Not one at it: the pages of one keystroke's search share its token.
+
 **A skipped job is answered, not dropped.** Its caller is sitting on a
-two-second timeout, and an empty answer now is the same result it would have
-got then, a great deal sooner. Dropping the sender would work too, and would
-make every superseded keystroke look like a failure in the log.
+timeout, and an empty answer now is the same result it would have got then, a
+great deal sooner. Dropping the sender would work too, and would make every
+superseded keystroke look like a failure in the log.
 
 Its own function so it can be tested: the loop it came out of needs a real
 Everything window and a message pump, and this needs neither.
 */
-fn next_job(waiting: &mut VecDeque<Job>, rx: &Receiver<Job>) -> Option<Job> {
+fn next_job(
+    waiting: &mut VecDeque<Job>,
+    rx: &Receiver<Job>,
+    newest: &mut Option<u64>,
+) -> Option<Job> {
     loop {
         if waiting.is_empty() {
             waiting.push_back(rx.recv().ok()?);
         }
         waiting.extend(rx.try_iter());
         let job = waiting.pop_front()?;
-        if overtaken_by(&job, waiting) {
+        let older = job
+            .keystroke
+            .is_some_and(|mine| newest.is_some_and(|started| mine < started));
+        if older || overtaken_by(&job, waiting) {
             let _ = job.reply.send(Page::default());
             continue;
+        }
+        if let Some(mine) = job.keystroke {
+            *newest = Some(newest.map_or(mine, |started| started.max(mine)));
         }
         return Some(job);
     }
@@ -620,7 +666,7 @@ fn run_query(
 /// Everything answers with its own `WM_COPYDATA`, which only arrives once this
 /// thread dispatches messages.
 fn pump_until_reply(overtaken: &dyn Fn() -> bool) -> Page {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
+    let deadline = std::time::Instant::now() + PUMP_AT_MOST;
 
     loop {
         if let Some(page) = REPLY.with(|r| r.borrow_mut().take()) {
@@ -761,17 +807,30 @@ mod tests {
         let (_keep, reply) = mpsc::channel::<Page>();
         let overtaken = std::time::Instant::now() + std::time::Duration::from_millis(100);
         let asked = std::time::Instant::now();
-        let found = answer_while(&reply, &|| std::time::Instant::now() < overtaken);
+        let found = answer_while(&reply, &OnceLock::new(), asked, &|| {
+            std::time::Instant::now() < overtaken
+        });
         assert!(found.hits.is_empty());
-        // A wait that did not look at its keystroke would run out its whole PATIENCE (nothing
-        // answers, and the sender is kept), and never before it.
+        // A wait that did not look at its keystroke would run out its whole QUEUED_AT_MOST
+        // (nothing answers, and the sender is kept), and never before it.
         assert!(
-            asked.elapsed() < PATIENCE,
+            asked.elapsed() < QUEUED_AT_MOST,
             "an overtaken keystroke waited {:?}",
             asked.elapsed()
         );
         let (send, reply) = mpsc::channel::<Page>();
-        send.send(Page {
+        send.send(one_hit()).expect("the answer");
+        let at = std::time::Instant::now();
+        assert_eq!(
+            answer_while(&reply, &OnceLock::new(), at, &|| true)
+                .hits
+                .len(),
+            1
+        );
+    }
+
+    fn one_hit() -> Page {
+        Page {
             hits: vec![FileHit {
                 name: "a".into(),
                 path: "C:\\a".into(),
@@ -779,9 +838,60 @@ mod tests {
                 snippet: None,
             }],
             total: 1,
-        })
-        .expect("the answer");
-        assert_eq!(answer_while(&reply, &|| true).hits.len(), 1);
+        }
+    }
+
+    /// **A wait counts from when the worker starts the question** (CB1 M6): a question that
+    /// waited in the queue past what a wait from its send would allow, then was answered a
+    /// second after it started, is answered; one never started is given up at
+    /// [`QUEUED_AT_MOST`] from its send, and one started and never answered at
+    /// [`PUMP_AT_MOST`] and [`REPLY_ROOM`] past its start, never before either.
+    #[test]
+    fn a_wait_for_an_answer_counts_from_when_the_question_starts() {
+        let (send, reply) = mpsc::channel::<Page>();
+        let started = std::sync::Arc::new(OnceLock::new());
+        let sent = std::time::Instant::now();
+        let worker = {
+            let started = std::sync::Arc::clone(&started);
+            std::thread::spawn(move || {
+                // Behind a question ahead of it: started well past PUMP_AT_MOST from its send.
+                std::thread::sleep(PUMP_AT_MOST + std::time::Duration::from_millis(600));
+                let _ = started.set(std::time::Instant::now());
+                std::thread::sleep(std::time::Duration::from_millis(1000));
+                let _ = send.send(one_hit());
+            })
+        };
+        let found = answer_while(&reply, &started, sent, &|| true);
+        worker.join().expect("the worker");
+        assert_eq!(
+            found.hits.len(),
+            1,
+            "a question that waited its turn lost its answer after {:?}",
+            sent.elapsed()
+        );
+
+        let (_keep, reply) = mpsc::channel::<Page>();
+        let sent = std::time::Instant::now();
+        answer_while(&reply, &OnceLock::new(), sent, &|| true);
+        let waited = sent.elapsed();
+        assert!(
+            waited >= QUEUED_AT_MOST && waited < QUEUED_AT_MOST + std::time::Duration::from_secs(2),
+            "a question never started was waited for {waited:?}"
+        );
+
+        let started = OnceLock::new();
+        let at = std::time::Instant::now();
+        let _ = started.set(at);
+        let long_ago = at
+            .checked_sub(std::time::Duration::from_secs(60))
+            .unwrap_or(at);
+        answer_while(&reply, &started, long_ago, &|| true);
+        let waited = at.elapsed();
+        assert!(
+            waited >= PUMP_AT_MOST + REPLY_ROOM
+                && waited < PUMP_AT_MOST + REPLY_ROOM + std::time::Duration::from_secs(2),
+            "a question started and never answered was waited for {waited:?}"
+        );
     }
 
     fn a_job(query: &str, keystroke: Option<u64>) -> (Job, mpsc::Receiver<Page>) {
@@ -793,6 +903,7 @@ mod tests {
                 limit: 10,
                 flags: 0,
                 keystroke,
+                started: std::sync::Arc::default(),
                 reply,
             },
             rx,
@@ -811,7 +922,7 @@ mod tests {
 
     /// [`next_job`] over a fresh list of what was received.
     fn newest(rx: &mpsc::Receiver<Job>) -> Job {
-        next_job(&mut VecDeque::new(), rx).expect("a job")
+        next_job(&mut VecDeque::new(), rx, &mut None).expect("a job")
     }
 
     /// Eight keystrokes queued, one search run.
@@ -927,7 +1038,7 @@ mod tests {
         tx.send(newer).expect("queued");
         tx.send(older).expect("queued");
         let mut waiting = VecDeque::new();
-        let running = next_job(&mut waiting, &rx).expect("a job");
+        let running = next_job(&mut waiting, &rx, &mut None).expect("a job");
         assert_eq!(
             running.query, "rep",
             "the newer keystroke was dropped for the older"
@@ -944,6 +1055,43 @@ mod tests {
         assert!(
             older_reply.try_recv().is_err(),
             "the older keystroke was answered before its turn"
+        );
+    }
+
+    /// **A keystroke older than one already started is not run** (CB1 m1): the newer
+    /// keystroke's question came first and ran; the older one's, received meanwhile, is
+    /// answered empty without running, and the AI's question behind it runs next. A second page
+    /// of the keystroke that ran (its token again) still runs.
+    #[test]
+    fn a_keystroke_older_than_one_started_is_answered_without_running() {
+        let (tx, rx) = mpsc::channel::<Job>();
+        let mut waiting = VecDeque::new();
+        let mut started = None;
+        let (newer, _newer_reply) = job("rep", 6);
+        tx.send(newer).expect("queued");
+        let running = next_job(&mut waiting, &rx, &mut started).expect("a job");
+        assert_eq!(running.query, "rep");
+        let (older, older_reply) = job("re", 5);
+        tx.send(older).expect("queued");
+        let (ai, _ai_reply) = asked("report");
+        tx.send(ai).expect("queued");
+        let (page, _page_reply) = job("rep, page two", 6);
+        tx.send(page).expect("queued");
+        let next = next_job(&mut waiting, &rx, &mut started).expect("a job");
+        assert_eq!(
+            next.query, "report",
+            "an older keystroke ran after a newer one"
+        );
+        assert_eq!(
+            older_reply.try_recv().map(|page| page.hits.len()),
+            Ok(0),
+            "the older keystroke's caller was left waiting"
+        );
+        assert_eq!(
+            next_job(&mut waiting, &rx, &mut started)
+                .expect("a job")
+                .query,
+            "rep, page two"
         );
     }
 }

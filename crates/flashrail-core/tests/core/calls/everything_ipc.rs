@@ -111,9 +111,16 @@ fn paths(hits: Vec<flashrail_core::files::FileHit>) -> Vec<String> {
     hits.into_iter().map(|hit| hit.path).collect()
 }
 
-/// **The AI's file search is never given up for typing** (L1FIX7 M4): with an Everything that
-/// answers each question 600 ms after it comes, the AI's `find_files` is asked, and a keystroke
-/// 100 ms later; both get their own hits, the AI's first.
+/// How long the stand-in takes to answer each question in the cases of two questions at once:
+/// an Everything with a large index or network drives (CB1 M6). Two of them one after the other
+/// end past two seconds from the second's send.
+#[cfg(windows)]
+const SLOW_ANSWER: std::time::Duration = std::time::Duration::from_millis(1100);
+
+/// **The AI's file search is never given up for typing** (L1FIX7 M4, CB1 M6): with an Everything
+/// that answers each question 1.1 s after it comes, the AI's `find_files` is asked, and a
+/// keystroke 100 ms later; both get their own hits, the AI's first, the keystroke's waiting its
+/// turn behind it.
 #[test]
 #[cfg(windows)]
 fn the_ais_file_search_is_answered_while_somebody_types() {
@@ -122,11 +129,7 @@ fn the_ais_file_search_is_answered_while_somebody_types() {
     let built = core_in(temp.path());
     let class = format!("FlashrailEverythingStubAi{}", std::process::id());
     let (seen_by, seen) = std::sync::mpsc::channel();
-    let stub = stub::start(
-        &class,
-        stub::Release::After(std::time::Duration::from_millis(600)),
-        seen_by,
-    );
+    let stub = stub::start(&class, stub::Release::After(SLOW_ANSWER), seen_by);
     built.core.everything.answering_as(&class);
     let core = built.core;
     let ai = std::thread::spawn(move || flashrail_core::files::search(core, "report", 5));
@@ -160,6 +163,53 @@ fn the_ais_file_search_is_answered_while_somebody_types() {
         paths(typed),
         [r"C:\stub\rep.txt"],
         "the keystroke lost its hits"
+    );
+    drop(stub);
+    let _ = core.shutdown();
+}
+
+/// **The AI's file search waits its turn behind a keystroke's** (CB1 M6): with an Everything
+/// that answers each question 1.1 s after it comes, a keystroke is asked, and the AI's
+/// `find_files` 100 ms later while nobody types on; both get their own hits.
+#[test]
+#[cfg(windows)]
+fn the_ais_file_search_asked_during_a_keystrokes_is_answered() {
+    const HANG: std::time::Duration = std::time::Duration::from_secs(30);
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let class = format!("FlashrailEverythingStubAfter{}", std::process::id());
+    let (seen_by, seen) = std::sync::mpsc::channel();
+    let stub = stub::start(&class, stub::Release::After(SLOW_ANSWER), seen_by);
+    built.core.everything.answering_as(&class);
+    let core = built.core;
+    let handle = core.threads.handle();
+    let token = core.searching.begin();
+    let typed = handle.spawn(flashrail_core::commands::search::files_from_everything(
+        core,
+        token,
+        "rep".to_string(),
+        10,
+        (false, false, false),
+    ));
+    let (question, _) = seen
+        .recv_timeout(HANG)
+        .expect("the keystroke's question was asked");
+    assert_eq!(question, "rep");
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let ai = std::thread::spawn(move || flashrail_core::files::search(core, "report", 5));
+    let typed = handle
+        .block_on(async { tokio::time::timeout(HANG, typed).await })
+        .expect("the keystroke was answered")
+        .expect("the search ran");
+    assert_eq!(
+        paths(typed),
+        [r"C:\stub\rep.txt"],
+        "the keystroke lost its hits"
+    );
+    assert_eq!(
+        paths(ai.join().expect("the AI's search")),
+        [r"C:\stub\report.txt"],
+        "the AI's search behind a keystroke's was answered empty"
     );
     drop(stub);
     let _ = core.shutdown();
