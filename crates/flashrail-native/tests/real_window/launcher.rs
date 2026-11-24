@@ -1840,7 +1840,8 @@ async fn autohide_off_keeps_it(test: &Case, cx: &mut AsyncApp) {
 }
 
 /// Typing asks the brain and draws its rows; Down selects the next, Enter
-/// opens it with what was typed, and Escape puts the launcher away.
+/// opens it with what was typed, Escape empties the field, and Escape again puts the launcher
+/// away.
 async fn typing_searches_and_enter_opens(test: &Case, cx: &mut AsyncApp) {
     toggle(test, cx).await;
     summoned(test, cx, 0).await;
@@ -1879,8 +1880,13 @@ async fn typing_searches_and_enter_opens(test: &Case, cx: &mut AsyncApp) {
         "fi",
         "a key the table handled reached the field"
     );
+    // Escape with text typed empties the field and keeps the launcher up; on the empty field
+    // it puts the launcher away (D217 a).
     press(launcher(test), VK_ESCAPE.0);
-    put_away(test, cx, "Escape puts it away").await;
+    until(cx, "Escape with text typed empties the field", |cx| field(cx).0.is_empty()).await;
+    assert!(shown(test), "Escape with text typed put the launcher away");
+    press(launcher(test), VK_ESCAPE.0);
+    put_away(test, cx, "Escape on the empty field puts it away").await;
     assert_eq!(test.core.launcher.went_away_count(), 1);
     toggle(test, cx).await;
     summoned(test, cx, 1).await;
