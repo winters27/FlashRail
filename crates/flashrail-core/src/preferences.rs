@@ -1545,9 +1545,36 @@ pub(crate) const MIGRATIONS: crate::json_store::Migrations = crate::json_store::
             what: "browser history and bookmarks search is on by default, unless the person chose its switches",
             apply: browser_search_given,
         },
+        crate::json_store::Migration {
+            to: 5,
+            what: "browser search and Ctrl with a digit are on in every file written before them",
+            apply: browser_search_and_digits_on,
+        },
     ],
     legacy: 3,
 };
+
+/// Level 5 (D236 b): browser search and Ctrl with a digit turned on in a file written before
+/// them, whatever it held. An off the person chose cannot be told from the old default in a file
+/// written whole, and Flashrail was unshipped when these became the defaults, so only a
+/// development file is given them; its owner switches them off again if he wants them off. A
+/// section the file does not have reads as the default, on.
+fn browser_search_and_digits_on(payload: &mut serde_json::Value) -> bool {
+    let mut changed = false;
+    for (section, key) in [("browsers", "enabled"), ("navigation", "numeric")] {
+        let Some(held) = payload
+            .get_mut(section)
+            .and_then(serde_json::Value::as_object_mut)
+        else {
+            continue;
+        };
+        if held.get(key) != Some(&serde_json::Value::from(true)) {
+            held.insert(key.to_string(), serde_json::Value::from(true));
+            changed = true;
+        }
+    }
+    changed
+}
 
 /// Level 4 (D217 c): browser search, off by default until now, is given to a file whose browser
 /// section is as every earlier build wrote it untouched (`enabled` false, history and bookmarks
@@ -1896,31 +1923,27 @@ mod tests {
         assert_eq!(Preferences::load(&file).appearance.visible_rows, 10);
     }
 
-    /// **Browser search is on by default, and an off the person chose stays** (D217 c): a file at
-    /// level 3 whose browser section is as every earlier build wrote it untouched (whole, or with
-    /// keys missing) is given search on once and stamped 4; one with any switch changed (tabs
-    /// on, a count of its own, bookmarks off) keeps its off; one with no section reads on; and
-    /// a file at level 4 holding an off keeps it.
+    /// **Level 4 gives browser search to an untouched section** (D217 c), the step alone (level 5
+    /// follows it): a section as every earlier build wrote it untouched (whole, or with keys
+    /// missing) is turned on; one with any switch changed (tabs on, a count of its own, bookmarks
+    /// off) is left as it is; no section is nothing to change.
     #[test]
-    fn browser_search_is_on_by_default_and_an_off_the_person_chose_stays() {
-        assert!(Preferences::default().browsers.enabled);
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let file = dir.path().join("preferences.json");
-        let read = |text: serde_json::Value| {
-            std::fs::write(&file, text.to_string()).expect("writes");
-            let read = Preferences::read(&file);
-            assert_eq!(read.migrated, 4, "{text}");
-            (read.value.browsers.enabled, written(&file))
+    fn level_four_gives_browser_search_to_an_untouched_section() {
+        let step = |browsers: serde_json::Value| {
+            let mut payload = serde_json::json!({ "browsers": browsers });
+            let changed = browser_search_given(&mut payload);
+            (changed, payload["browsers"]["enabled"].clone())
         };
         let untouched = serde_json::json!({
             "enabled": false, "history": true, "bookmarks": true,
             "maxResults": 6, "tabs": false, "tabsFirefox": true,
         });
-        let (on, on_disk) = read(serde_json::json!({"version": 1, "migrated": 3, "browsers": untouched}));
-        assert!(on, "an untouched off was not given the new default");
-        assert_eq!(on_disk["browsers"]["enabled"], true, "the migration was not written back");
-        let (on, _) = read(serde_json::json!({"version": 1, "migrated": 3, "browsers": {"enabled": false}}));
-        assert!(on, "an untouched section with keys missing was not given it");
+        assert_eq!(step(untouched.clone()), (true, serde_json::json!(true)));
+        assert_eq!(
+            step(serde_json::json!({"enabled": false})),
+            (true, serde_json::json!(true)),
+            "an untouched section with keys missing was not given it"
+        );
         for (key, chosen) in [
             ("tabs", serde_json::json!(true)),
             ("maxResults", serde_json::json!(9)),
@@ -1928,15 +1951,65 @@ mod tests {
         ] {
             let mut browsers = untouched.clone();
             browsers[key] = chosen;
-            let (on, on_disk) =
-                read(serde_json::json!({"version": 1, "migrated": 3, "browsers": browsers}));
-            assert!(!on, "an off chosen beside {key} was turned on");
-            assert_eq!(on_disk["browsers"]["enabled"], false);
+            assert_eq!(
+                step(browsers),
+                (false, serde_json::json!(false)),
+                "an off chosen beside {key} was turned on at level 4"
+            );
         }
-        let (on, _) = read(serde_json::json!({"version": 1, "migrated": 3}));
-        assert!(on, "no section read off");
-        let (on, _) = read(serde_json::json!({"version": 1, "migrated": 4, "browsers": untouched}));
-        assert!(!on, "an off written at level 4 was turned on");
+        assert!(!browser_search_given(&mut serde_json::json!({})));
+    }
+
+    /// **Every file written before level 5 has browser search and Ctrl with a digit on** (D236
+    /// b): files at levels 3 and 4, browser search off (beside switches of their own too) and
+    /// digits off, read with both on and are written back stamped 5; a file with neither section
+    /// reads both on; and a file at level 5 holding both off keeps them off.
+    #[test]
+    fn browser_search_and_digits_are_on_in_every_earlier_file() {
+        assert!(Preferences::default().browsers.enabled);
+        assert!(Preferences::default().navigation.numeric);
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let file = dir.path().join("preferences.json");
+        let read = |text: serde_json::Value| {
+            std::fs::write(&file, text.to_string()).expect("writes");
+            let read = Preferences::read(&file);
+            assert_eq!(read.migrated, 5, "{text}");
+            (
+                read.value.browsers.enabled,
+                read.value.navigation.numeric,
+                written(&file),
+            )
+        };
+        let off = serde_json::json!({ "enabled": false, "tabs": true, "maxResults": 9 });
+        let digits_off = serde_json::json!({ "numeric": false });
+        for level in [3, 4] {
+            let (search, digits, on_disk) = read(serde_json::json!({
+                "version": 1, "migrated": level, "browsers": off, "navigation": digits_off,
+            }));
+            assert!(
+                search && digits,
+                "level {level}: search {search}, digits {digits}"
+            );
+            assert_eq!(
+                on_disk["browsers"]["enabled"], true,
+                "level {level}: not written back"
+            );
+            assert_eq!(on_disk["navigation"]["numeric"], true, "level {level}");
+            assert_eq!(
+                on_disk["browsers"]["maxResults"], 9,
+                "level {level}: a switch was lost"
+            );
+            assert_eq!(on_disk["migrated"], 5, "level {level}");
+        }
+        let (search, digits, _) = read(serde_json::json!({"version": 1, "migrated": 4}));
+        assert!(search && digits, "no sections read off");
+        let (search, digits, _) = read(serde_json::json!({
+            "version": 1, "migrated": 5, "browsers": off, "navigation": digits_off,
+        }));
+        assert!(
+            !search && !digits,
+            "an off written at level 5 was turned on"
+        );
     }
 
     /// Migrations are an ordered list a later change joins at the end, ascending. The version
@@ -1948,7 +2021,7 @@ mod tests {
             levels.windows(2).all(|pair| pair[0] < pair[1]),
             "{levels:?}"
         );
-        assert_eq!(MIGRATIONS.latest(), 4);
+        assert_eq!(MIGRATIONS.latest(), 5);
         assert!(
             SCHEMA.version == 1 || SCHEMA.version > MIGRATIONS.legacy,
             "version {} is a number an earlier build wrote as a migration level",
@@ -1978,7 +2051,7 @@ mod tests {
         let on_disk = written(&file);
         assert_eq!(
             (on_disk["version"].clone(), on_disk["migrated"].clone()),
-            (1.into(), 4.into())
+            (1.into(), 5.into())
         );
         let mut want = vec![r"D:\Mine".to_string()];
         want.extend(
@@ -2048,7 +2121,7 @@ mod tests {
             let read = Preferences::read(&file);
             assert_eq!(
                 (read.migrated, read.refused.as_deref()),
-                (4, None),
+                (5, None),
                 "version {version}"
             );
             assert_eq!(
@@ -2057,7 +2130,7 @@ mod tests {
             );
             let on_disk = written(&file);
             assert_eq!(on_disk["version"], 1, "version {version}");
-            assert_eq!(on_disk["migrated"], 4, "version {version}");
+            assert_eq!(on_disk["migrated"], 5, "version {version}");
             assert_eq!(
                 on_disk["store"]["githubToken"], sealed,
                 "version {version}: the key"
