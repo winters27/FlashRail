@@ -452,6 +452,9 @@ pub struct Counting {
     /// While set, the scripted search for [`ELSEWHERE`] answers its files and pages at once and
     /// says its tabs come late: they arrive when this is sent to, as a browser's read does.
     pub late_gate: Mutex<Option<async_channel::Receiver<()>>>,
+    /// While set with [`Counting::late_gate`], the tab [`ELSEWHERE`] finds is shown at once, in
+    /// view above the pages, and the late read gives it again with a second tab.
+    pub late_keeps_tab: std::sync::atomic::AtomicBool,
     /// Every icon asked for fails, as a shell extraction can under load, until this many
     /// summons have been shown: `FLASHRAIL_CYCLE_ICON_FAILS=<n>`, for the cycle case's
     /// attribution; none fails without it.
@@ -464,6 +467,8 @@ pub struct Counting {
 
 /// The query the scripted brain finds files, tabs and pages for.
 const ELSEWHERE: &str = "report";
+/// A query the scripted brain answers with one group and nothing else, whose tabs can come late.
+const ONE_GROUP: &str = "clip";
 /// What the scripted brain offers to open as an address, as a path, or to search the web for.
 const OFFERED: &[&str] = &["github.com/zed-industries", r"C:\Users", "weather tomorrow"];
 
@@ -611,11 +616,18 @@ impl Brain for Counting {
     // shots' scripted queries get files, tabs, pages and offers as the core makes them.
     fn elsewhere(&self, query: String) -> Answer<Result<FoundElsewhere, String>> {
         let late = self.scripted
-            && query == ELSEWHERE
+            && (query == ELSEWHERE || query == ONE_GROUP)
             && self.late_gate.lock().unwrap_or_else(|p| p.into_inner()).is_some();
         let rows = if self.scripted && query == ELSEWHERE {
             let mut rows = elsewhere_rows();
-            if late {
+            if late && self.late_keeps_tab.load(Ordering::SeqCst) {
+                // The tab as the core's tab rows are, so the late read's copy of it is it.
+                for row in &mut rows {
+                    if row.mode == "browser-tab" {
+                        row.id = "browser-tab:firefox:7".into();
+                    }
+                }
+            } else if late {
                 rows.retain(|row| row.mode != "browser-tab");
             }
             rows
@@ -657,6 +669,18 @@ impl Brain for Counting {
                         "firefox:9",
                     ),
                 ]
+            }),
+            Some(gate) if self.scripted && query == ONE_GROUP => Box::pin(async move {
+                let _ = gate.recv().await;
+                use flashrail_core::launcher::elsewhere::tab_row;
+                vec![tab_row(
+                    "browser-tab:firefox:11",
+                    "Clipping service - Team wiki",
+                    "Firefox",
+                    None,
+                    Some("https://wiki.example.com/team/clipping-service"),
+                    "firefox:11",
+                )]
             }),
             _ => Box::pin(std::future::ready(Vec::new())),
         }
@@ -1077,6 +1101,7 @@ pub fn child(case: &str) {
         gap: std::sync::atomic::AtomicBool::new(false),
         favorites: Mutex::new(None),
         late_gate: Mutex::new(None),
+        late_keeps_tab: std::sync::atomic::AtomicBool::new(false),
         fail_icons_until: AtomicUsize::new(
             std::env::var("FLASHRAIL_CYCLE_ICON_FAILS")
                 .ok()
@@ -4218,6 +4243,42 @@ async fn shots(test: &Case, cx: &mut AsyncApp, theme: &str) {
         .await;
         pause(cx, 500).await;
         take(rect, "49-late-tabs-after");
+        on_view(cx, |view, window, cx| view.set_query("", window, cx));
+        // L1PASSB M8: tabs read late land below a tab already in view, under a heading of
+        // their own; and below a list of one group, whose heading is drawn from the first.
+        let (late_send, late_wait) = async_channel::bounded::<()>(1);
+        *test.brain.late_gate.lock().unwrap() = Some(late_wait);
+        test.brain.late_keeps_tab.store(true, Ordering::SeqCst);
+        on_view(cx, |view, window, cx| view.set_query(ELSEWHERE, window, cx));
+        until(cx, "the files, the tab and the pages are drawn", |cx| {
+            let ids = rows(cx).0;
+            ids.len() >= 4 && ids.iter().any(|id| id == "browser-tab:firefox:7")
+        })
+        .await;
+        pause(cx, 500).await;
+        take(rect, "50-late-tabs-under-a-tab-before");
+        late_send.try_send(()).expect("the late tabs are released");
+        until(cx, "the late tab lands", |cx| {
+            rows(cx).0.iter().any(|id| id == "browser-tab:firefox:9")
+        })
+        .await;
+        pause(cx, 500).await;
+        take(rect, "51-late-tabs-under-a-tab-after");
+        test.brain.late_keeps_tab.store(false, Ordering::SeqCst);
+        on_view(cx, |view, window, cx| view.set_query("", window, cx));
+        let (late_send, late_wait) = async_channel::bounded::<()>(1);
+        *test.brain.late_gate.lock().unwrap() = Some(late_wait);
+        on_view(cx, |view, window, cx| view.set_query(ONE_GROUP, window, cx));
+        until(cx, "the one group is drawn", |cx| !rows(cx).0.is_empty()).await;
+        pause(cx, 500).await;
+        take(rect, "52-late-tabs-one-group-before");
+        late_send.try_send(()).expect("the late tabs are released");
+        until(cx, "the late tab lands", |cx| {
+            rows(cx).0.iter().any(|id| id == "browser-tab:firefox:11")
+        })
+        .await;
+        pause(cx, 500).await;
+        take(rect, "53-late-tabs-one-group-after");
         on_view(cx, |view, window, cx| view.set_query("", window, cx));
     }
     shot_files_removed();

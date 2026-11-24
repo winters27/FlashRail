@@ -2759,7 +2759,7 @@ impl LauncherView {
 
     /// The tabs of a browser read that search `id` left out, put among the rows on screen once
     /// they land, while it is still the latest, where nothing in view moves
-    /// ([`flashrail_core::launcher::elsewhere::landed_late_tabs`]); nothing else waits for them.
+    /// ([`flashrail_core::launcher::elsewhere::landed_late_tabs`], which always finds a place).
     fn take_late_tabs(&mut self, id: u64, query: String, cx: &mut Context<Self>) {
         let late = self.brain.late_tabs(query);
         cx.spawn(async move |view, cx| {
@@ -2769,14 +2769,12 @@ impl LauncherView {
                     if view.searched != id || tabs.is_empty() {
                         return;
                     }
-                    let Some(rows) = flashrail_core::launcher::elsewhere::landed_late_tabs(
+                    let rows = flashrail_core::launcher::elsewhere::landed_late_tabs(
                         &view.rows,
                         tabs,
                         view.scroll_top,
                         view.viewport,
-                    ) else {
-                        return;
-                    };
+                    );
                     view.show(rows, view.showing.clone(), cx);
                 });
             })
@@ -2809,7 +2807,9 @@ impl LauncherView {
         let same_query = query == self.showing;
         let held = self.rows.get(self.selected).map(|row| row.id.as_str());
         self.selected = selection_after(held, self.selected, &rows, same_query);
-        self.lines = list::lines(&rows);
+        // A typed query's list draws its headings from the first paint, so tabs read late
+        // land below it without moving a line.
+        self.lines = list::lines_for(&rows, elsewhere::wanted(&query));
         self.rows = rows;
         self.sync_stacked();
         self.icons.retry_failures();

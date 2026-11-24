@@ -261,21 +261,22 @@ pub fn with_late_tabs(rows: Vec<Row>, late: Vec<Row>) -> Vec<Row> {
     rows
 }
 
+/// The heading of tabs a late read gave that land below rows already in view, under tabs shown
+/// before them: a group of their own at the end of the list.
+pub const MORE_TABS: &str = "More Open Tabs";
+
 /// `rows` (on screen, in display order, the list scrolled to `scroll_top` in a `viewport` that
-/// tall) with the tabs a late read gave (`late`), **placed so nothing on screen moves**: where
-/// tabs go ([`with_late_tabs`]) when that leaves every line in view where it is; else the rows
-/// kept and each tab not on them yet put after the last tab row, or at the end; `None` when no
-/// place keeps the view (the first tabs add the headings a list of one group has not drawn),
-/// so the tabs wait for the next answer, which holds them.
-pub fn landed_late_tabs(
-    rows: &[Row],
-    late: Vec<Row>,
-    scroll_top: f32,
-    viewport: f32,
-) -> Option<Vec<Row>> {
+/// tall, drawn as a typed query's list is, [`crate::launcher::list::lines_for`]) with the tabs
+/// a late read gave (`late`), **placed so nothing on screen moves**, and always placed
+/// (L1PASSB M8): where tabs go ([`with_late_tabs`]) when that leaves every line in view where
+/// it is; else the rows kept and each tab not on them yet put after the last tab row, or at the
+/// end; else, when tabs already in view sit above other rows, at the end under a heading of
+/// their own ([`MORE_TABS`]), which keeps every line where it is since a typed query's list
+/// always draws its headings.
+pub fn landed_late_tabs(rows: &[Row], late: Vec<Row>, scroll_top: f32, viewport: f32) -> Vec<Row> {
     use crate::launcher::list;
     let in_view = |rows: &[Row]| -> Vec<(String, f32)> {
-        let lines = list::lines(rows);
+        let lines = list::lines_for(rows, true);
         let (tops, _) = list::tops(&lines);
         list::visible(&lines, scroll_top, viewport)
             .map(|at| {
@@ -309,9 +310,18 @@ pub fn landed_late_tabs(
         candidates.push(kept);
     }
     let mut at_the_end = rows.to_vec();
-    at_the_end.extend(new);
+    at_the_end.extend(new.iter().cloned());
     candidates.push(at_the_end);
-    candidates.into_iter().find_map(keeps)
+    if let Some(landed) = candidates.into_iter().find_map(keeps) {
+        return landed;
+    }
+    // Below everything, under a heading of their own: lines are only added after the last.
+    let mut below = rows.to_vec();
+    below.extend(new.into_iter().map(|mut tab| {
+        tab.group = MORE_TABS.to_string();
+        tab
+    }));
+    below
 }
 
 /// The offers for `typed`, in order: open it as an address, open it as a path, search the web
@@ -428,10 +438,10 @@ mod tests {
         );
     }
 
-    /// Late tabs never move a line in view: where tabs go when that is below the view (a long
-    /// list of files), else after every row; and nowhere (they wait for the next answer) when
-    /// the tabs already shown sit in view above other rows, or when their heading would push
-    /// the view down (a list of one group).
+    /// Late tabs never move a line in view, and always land (L1PASSB M8): where tabs go when
+    /// that is below the view (a long list of files), else after every row; below everything
+    /// under a heading of their own when the tabs already shown sit in view above other rows;
+    /// and after a list of one group, whose heading a typed query's list draws from the first.
     #[test]
     fn late_tabs_land_where_nothing_in_view_moves() {
         use crate::launcher::list;
@@ -454,8 +464,27 @@ mod tests {
         });
         let ids = |rows: &[Row]| rows.iter().map(|row| row.id.clone()).collect::<Vec<_>>();
         let tall = |rows: &[Row], count: usize| {
-            let (tops, _) = list::tops(&list::lines(rows));
+            let (tops, _) = list::tops(&list::lines_for(rows, true));
             tops[count]
+        };
+        // Every line of `before` still in view at the same height in `after`.
+        let kept = |before: &[Row], after: &[Row], view: f32| {
+            let drawn = |rows: &[Row]| {
+                let lines = list::lines_for(rows, true);
+                let (tops, _) = list::tops(&lines);
+                list::visible(&lines, 0.0, view)
+                    .map(|at| {
+                        let what = match &lines[at] {
+                            list::Line::Heading(label) => format!("heading:{label}"),
+                            list::Line::Row(row) | list::Line::Stacked(row) => {
+                                rows[*row].id.clone()
+                            }
+                        };
+                        (what, tops[at])
+                    })
+                    .collect::<Vec<_>>()
+            };
+            drawn(after).starts_with(&drawn(before))
         };
 
         // Twenty files, the page and the offers below them, the view showing the first six
@@ -465,31 +494,43 @@ mod tests {
         long.extend(offers("a", Some("Google"), None));
         let long = list::in_display_order(long);
         let view = tall(&long, 6);
-        let landed = landed_late_tabs(&long, vec![tab("Mail")], 0.0, view).expect("landed");
+        let landed = landed_late_tabs(&long, vec![tab("Mail")], 0.0, view);
         assert_eq!(ids(&landed)[20], tab("Mail").id, "{:?}", ids(&landed));
 
         // Every row in view: the tabs come after them all.
         let mut short = vec![file(0), page.clone()];
         short.extend(offers("a", Some("Google"), None));
         let short = list::in_display_order(short);
-        let view = tall(&short, list::lines(&short).len() - 1) + 400.0;
-        let landed = landed_late_tabs(&short, vec![tab("Mail")], 0.0, view).expect("landed");
+        let view = tall(&short, list::lines_for(&short, true).len() - 1) + 400.0;
+        let landed = landed_late_tabs(&short, vec![tab("Mail")], 0.0, view);
         let mut wanted = ids(&short);
         wanted.push(tab("Mail").id);
         assert_eq!(ids(&landed), wanted);
 
-        // A tab already shown in view above the page: a new tab has no place below the view.
+        // A tab already shown in view above the page: the new tab goes below everything, under
+        // a heading of its own, and the tab shown is not shown twice.
         let mut shown = vec![file(0), tab("Old"), page.clone()];
         shown.extend(offers("a", Some("Google"), None));
         let shown = list::in_display_order(shown);
-        assert_eq!(
-            landed_late_tabs(&shown, vec![tab("Mail"), tab("Old")], 0.0, view),
-            None
-        );
+        let landed = landed_late_tabs(&shown, vec![tab("Mail"), tab("Old")], 0.0, view);
+        let mut wanted = ids(&shown);
+        wanted.push(tab("Mail").id);
+        assert_eq!(ids(&landed), wanted);
+        assert_eq!(landed.last().expect("a row").group, MORE_TABS);
+        assert!(kept(&shown, &landed, view), "a line in view moved");
 
-        // One group drawn without a heading: a second group would add headings above it.
+        // One group, its heading drawn from the first: the tabs come after it.
         let alone = vec![file(0), file(1)];
-        assert_eq!(landed_late_tabs(&alone, vec![tab("Mail")], 0.0, 400.0), None);
+        assert!(
+            matches!(
+                list::lines_for(&alone, true).first(),
+                Some(list::Line::Heading(_))
+            ),
+            "a typed query's one group drew no heading"
+        );
+        let landed = landed_late_tabs(&alone, vec![tab("Mail")], 0.0, 400.0);
+        assert_eq!(ids(&landed), [file(0).id, file(1).id, tab("Mail").id]);
+        assert!(kept(&alone, &landed, 400.0), "a line in view moved");
     }
 
     #[test]

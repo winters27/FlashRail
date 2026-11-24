@@ -150,6 +150,99 @@ fn the_row_under_the_pointer_stays_put_when_tabs_land(cx: &mut TestAppContext) {
     assert_eq!(pointed, Some(now), "the row pointed at is another row");
 }
 
+/// Where `id`'s row is drawn.
+fn bounds_of(launcher: &mut Launcher, id: &str) -> gpui::Bounds<gpui::Pixels> {
+    let at = launcher
+        .ids()
+        .iter()
+        .position(|one| one == id)
+        .unwrap_or_else(|| panic!("no row {id}"));
+    launcher
+        .cx
+        .debug_bounds(Box::leak(format!("row-{at}").into_boxed_str()))
+        .unwrap_or_else(|| panic!("the row {id} not drawn"))
+}
+
+/// **Late tabs land below a list of one group** (L1PASSB M8): a typed query answered by one
+/// group (an application, no web search) draws that group's heading from its first paint, so
+/// the tabs read late land below it as a group of their own and the application's row stays
+/// where it was.
+#[gpui::test]
+fn late_tabs_land_below_a_list_of_one_group(cx: &mut TestAppContext) {
+    let brain = Arc::new(FakeBrain::new());
+    brain.set_rows(vec![row("app", "Firefox", "", "Application")]);
+    brain.set_elsewhere(Ok(Vec::new()), Vec::new(), None);
+    let mut launcher = open_over(cx, brain.clone());
+    launcher.typed("f");
+    later(&mut launcher, 120);
+    let headed = launcher.view.read_with(launcher.cx, |view, _| {
+        matches!(
+            view.lines().first(),
+            Some(flashrail_core::launcher::list::Line::Heading(_))
+        )
+    });
+    assert!(headed, "a typed query's one group drew no heading");
+    let app = bounds_of(&mut launcher, "app:Firefox");
+    brain.set_late_tabs(Some(vec![row("browser-tab", "Fire map", "Edge", "Edge")]));
+    launcher.typed(" ");
+    later(&mut launcher, 120);
+    assert_eq!(
+        launcher.ids(),
+        ["app:Firefox", "browser-tab:Fire map"],
+        "no tabs landed"
+    );
+    assert_eq!(
+        bounds_of(&mut launcher, "app:Firefox"),
+        app,
+        "the row on screen moved"
+    );
+}
+
+/// **Late tabs land below tabs already in view** (L1PASSB M8): with a tab shown in view above
+/// a page and the web search, a tab read late lands below everything under a heading of its
+/// own, the tab shown is not shown twice, and the page's row stays where it was.
+#[gpui::test]
+fn late_tabs_under_tabs_in_view_land_below_everything(cx: &mut TestAppContext) {
+    let found = vec![
+        row("browser-tab", "Old tab", "Edge", "Edge"),
+        row("browser", "Fire safety", "Edge", "History"),
+    ];
+    let brain = brain(Ok(found));
+    let mut launcher = open_over(cx, brain.clone());
+    launcher.typed("f");
+    later(&mut launcher, 120);
+    let page = bounds_of(&mut launcher, "browser:Fire safety");
+    brain.set_late_tabs(Some(vec![
+        row("browser-tab", "Fire map", "Edge", "Edge"),
+        row("browser-tab", "Old tab", "Edge", "Edge"),
+    ]));
+    launcher.typed(" ");
+    later(&mut launcher, 120);
+    let ids = launcher.ids();
+    assert_eq!(
+        ids.last().map(String::as_str),
+        Some("browser-tab:Fire map"),
+        "{ids:?}"
+    );
+    assert_eq!(
+        ids.iter().filter(|id| *id == "browser-tab:Old tab").count(),
+        1,
+        "a tab shown was shown twice: {ids:?}"
+    );
+    let group = launcher.view.read_with(launcher.cx, |view, _| {
+        view.rows().0.last().map(|row| row.group.clone())
+    });
+    assert_eq!(
+        group.as_deref(),
+        Some(flashrail_core::launcher::elsewhere::MORE_TABS)
+    );
+    assert_eq!(
+        bounds_of(&mut launcher, "browser:Fire safety"),
+        page,
+        "the page's row moved"
+    );
+}
+
 #[gpui::test]
 fn a_blank_query_gets_only_its_commands(cx: &mut TestAppContext) {
     let mut launcher = open_over(cx, brain(Ok(Vec::new())));

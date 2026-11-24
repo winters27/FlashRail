@@ -82,6 +82,14 @@ pub fn in_display_order(rows: Vec<Row>) -> Vec<Row> {
 /// for the web search's: it closes nearly every query's list under its heading, and a web
 /// search left alone keeps it, so it does not jump up the list as the rows above it go.
 pub fn lines(rows: &[Row]) -> Vec<Line> {
+    lines_for(rows, false)
+}
+
+/// [`lines`], for the answer to a typed query when `typed` ([`crate::launcher::elsewhere::wanted`]):
+/// a list of one group then keeps its heading too, from its first paint, because tabs a
+/// browser's read gives late may land below it as a group of their own, and a heading added
+/// above the rows then would move every line in view (L1PASSB M8).
+pub fn lines_for(rows: &[Row], typed: bool) -> Vec<Line> {
     let mut order: Vec<&str> = Vec::new();
     let mut groups: Vec<Vec<usize>> = Vec::new();
     for (at, row) in rows.iter().enumerate() {
@@ -94,7 +102,7 @@ pub fn lines(rows: &[Row]) -> Vec<Line> {
         }
     }
     let web_search = crate::launcher::rows::heading_of("websearch");
-    if order.len() < 2 && order.first().copied() != web_search {
+    if order.len() < 2 && order.first().copied() != web_search && !typed {
         return (0..rows.len()).map(Line::Row).collect();
     }
     let mut lines = Vec::with_capacity(rows.len() + order.len());
