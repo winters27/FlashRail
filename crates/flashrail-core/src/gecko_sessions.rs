@@ -247,10 +247,131 @@ pub type Stamp = (u64, Option<SystemTime>);
 /// its session only after a change, an idle one once an hour, and a browser closed a moment ago
 /// leaves its lock and a fresh session file behind).
 pub fn running(profile: &Path, browsers: &[u32]) -> bool {
-    let written = std::fs::metadata(profile.join("parent.lock"))
-        .and_then(|meta| meta.modified())
-        .ok();
-    decided(browsers, holders(profile), written, &process_started)
+    let lock = holders(profile);
+    // The lock's write time is the volume's clock, the processes' start this PC's: on a share,
+    // the server's clock is read and the write time taken back to this PC's (CB2 m8).
+    let written = (lock == Lock::Unanswered)
+        .then(|| {
+            let written = std::fs::metadata(profile.join("parent.lock"))
+                .and_then(|meta| meta.modified())
+                .ok()?;
+            Some(on_this_clock(written, volume_ahead_ms(profile)))
+        })
+        .flatten();
+    decided(browsers, lock, written, &process_started)
+}
+
+/// `time`, read off a volume whose clock runs `ahead_ms` ahead of this PC's (behind: negative),
+/// as this PC's clock has it.
+fn on_this_clock(time: SystemTime, ahead_ms: i64) -> SystemTime {
+    let by = std::time::Duration::from_millis(ahead_ms.unsigned_abs());
+    if ahead_ms >= 0 {
+        time.checked_sub(by).unwrap_or(time)
+    } else {
+        time.checked_add(by).unwrap_or(time)
+    }
+}
+
+/// The server of a share `path` is on: `\\server\share\...`, `\\?\UNC\server\share\...`, or a
+/// drive letter Windows maps to a share; `None` for a local volume.
+fn share_server(path: &Path) -> Option<String> {
+    let text = path.to_string_lossy();
+    let unc = text
+        .strip_prefix(r"\\?\UNC\")
+        .or_else(|| {
+            text.strip_prefix(r"\\")
+                .filter(|rest| !rest.starts_with(r"?\"))
+        })
+        .map(str::to_string)
+        .or_else(|| mapped_share(&text))?;
+    let server = unc.trim_start_matches('\\').split('\\').next()?;
+    (!server.is_empty()).then(|| server.to_string())
+}
+
+/// The share a mapped drive letter at the start of `path` stands for, without its leading `\\`.
+#[cfg(windows)]
+fn mapped_share(path: &str) -> Option<String> {
+    #[link(name = "mpr")]
+    unsafe extern "system" {
+        fn WNetGetConnectionW(local: *const u16, remote: *mut u16, length: *mut u32) -> u32;
+    }
+    let drive = path.get(..2).filter(|drive| drive.ends_with(':'))?;
+    let local: Vec<u16> = drive.encode_utf16().chain([0]).collect();
+    let mut remote = vec![0u16; 1024];
+    let mut length = remote.len() as u32;
+    // SAFETY: `local` is a terminated string, `remote` a buffer of `length` units.
+    let answered = unsafe { WNetGetConnectionW(local.as_ptr(), remote.as_mut_ptr(), &mut length) };
+    if answered != 0 {
+        return None;
+    }
+    let end = remote
+        .iter()
+        .position(|unit| *unit == 0)
+        .unwrap_or(remote.len());
+    let name = String::from_utf16_lossy(&remote[..end]);
+    name.strip_prefix(r"\\").map(str::to_string)
+}
+
+#[cfg(not(windows))]
+fn mapped_share(_path: &str) -> Option<String> {
+    None
+}
+
+/// How far the clock of the volume `path` is on runs ahead of this PC's, in ms: for a share, its
+/// server's time of day as the server says it (`NetRemoteTOD`), less this PC's; 0 for a local
+/// volume, or a server that does not say.
+fn volume_ahead_ms(path: &Path) -> i64 {
+    share_server(path)
+        .and_then(|server| server_ahead_ms(&server))
+        .unwrap_or(0)
+}
+
+/// [`volume_ahead_ms`] for `server`.
+#[cfg(windows)]
+fn server_ahead_ms(server: &str) -> Option<i64> {
+    #[repr(C)]
+    struct TimeOfDay {
+        elapsed: u32,
+        msecs: u32,
+        hours: u32,
+        mins: u32,
+        secs: u32,
+        hunds: u32,
+        timezone: i32,
+        tinterval: u32,
+        day: u32,
+        month: u32,
+        year: u32,
+        weekday: u32,
+    }
+    #[link(name = "netapi32")]
+    unsafe extern "system" {
+        fn NetRemoteTOD(server: *const u16, buffer: *mut *mut u8) -> u32;
+        fn NetApiBufferFree(buffer: *mut core::ffi::c_void) -> u32;
+    }
+    let name: Vec<u16> = format!(r"\\{server}").encode_utf16().chain([0]).collect();
+    let mut buffer: *mut u8 = std::ptr::null_mut();
+    // SAFETY: `name` is a terminated string; the buffer the call allocates is read once and
+    // freed with the call's own free on the way out.
+    unsafe {
+        let asked = NetRemoteTOD(name.as_ptr(), &mut buffer);
+        if asked != 0 || buffer.is_null() {
+            return None;
+        }
+        let told = &*(buffer as *const TimeOfDay);
+        let theirs = i64::from(told.elapsed) * 1000 + i64::from(told.hunds) * 10;
+        let _ = NetApiBufferFree(buffer.cast());
+        let ours = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .ok()?
+            .as_millis() as i64;
+        Some(theirs - ours)
+    }
+}
+
+#[cfg(not(windows))]
+fn server_ahead_ms(_server: &str) -> Option<i64> {
+    None
 }
 
 /// What Windows says of a profile's `parent.lock`.
@@ -1508,6 +1629,52 @@ pub(crate) mod tests {
             !running(&profile, &[own]),
             "this process's own handles made a profile run"
         );
+    }
+
+    /// **A lock on a share is read by this PC's clock** (CB2 m8): a `parent.lock` written as the
+    /// browser started, by a server whose clock runs 90 s ahead, counts once taken back by the
+    /// server's own time of day; a share's server is found from its path; a local volume and this
+    /// PC's own server are on this PC's clock.
+    #[test]
+    fn a_lock_on_a_share_is_read_by_this_pcs_clock() {
+        use std::time::Duration;
+        let start = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        let started = |id: u32| (id == 7).then_some(start);
+        // Written as the browser started, by a server whose clock runs 90 s ahead.
+        let written = start + Duration::from_secs(90);
+        assert!(
+            !decided(&[7], Lock::Unanswered, Some(written), &started),
+            "the stand-in does not show the skew"
+        );
+        assert!(
+            decided(
+                &[7],
+                Lock::Unanswered,
+                Some(on_this_clock(written, 90_000)),
+                &started
+            ),
+            "a lock on a server 90 s ahead was not taken back to this PC's clock"
+        );
+        assert_eq!(on_this_clock(start, -5_000), start + Duration::from_secs(5));
+        assert_eq!(
+            share_server(Path::new(r"\\nas\home\zen")).as_deref(),
+            Some("nas")
+        );
+        assert_eq!(
+            share_server(Path::new(r"\\?\UNC\nas\home\zen")).as_deref(),
+            Some("nas")
+        );
+        assert_eq!(share_server(Path::new(r"\\?\C:\Users\zen")), None);
+        assert_eq!(share_server(Path::new(r"C:\Users\zen")), None);
+        assert_eq!(volume_ahead_ms(Path::new(r"C:\Users\zen")), 0);
+        // A real server's clock, read the way a share's is: this PC's own, within a few seconds.
+        #[cfg(windows)]
+        if let Some(ahead) = server_ahead_ms("localhost") {
+            assert!(
+                ahead.abs() < 5_000,
+                "this PC's own server is {ahead} ms ahead of it"
+            );
+        }
     }
 
     /// **Where Windows cannot say who holds a lock** (CB1 m3, CB1B m1), a profile counts as
