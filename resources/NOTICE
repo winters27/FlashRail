@@ -223,9 +223,9 @@ publicsuffix.org community, the list of name endings under which domains are
 registered: Flashrail reads it to tell a typed web address from a file name.
 Subject to the Mozilla Public License, v. 2.0 (https://mozilla.org/MPL/2.0/).
 
-It is embedded unmodified in the native build. Its source form is the file in
-this repository, the copy the publicsuffix 2.3.0 crate carries; a case pins
-its SHA-256.
+Its rules are built into the native build as a sorted table, unchanged. Its
+source form is the file in this repository, the copy the publicsuffix 2.3.0
+crate carries; a case pins its SHA-256.
 
 --------------------------------------------------------------------------
 
