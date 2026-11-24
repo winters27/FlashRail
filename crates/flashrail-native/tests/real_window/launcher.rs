@@ -2216,7 +2216,9 @@ async fn a_thousand_dismissals(test: &Case, cx: &mut AsyncApp) {
                 assert_eq!(
                     test.core.launcher.went_away_count(),
                     before,
-                    "round {round}: a loss of the keyboard from before the summon key dismissed it"
+                    "round {round}: a loss of the keyboard from before the summon key dismissed \
+                     it\nthe drain's last applied commands:\n{}",
+                    applied()
                 );
                 drop(flashrail_core::summon::dismiss(test.core, Dismiss::Restore));
                 "the summon key with the keyboard going elsewhere, then the brain's dismissal"
@@ -2232,7 +2234,8 @@ async fn a_thousand_dismissals(test: &Case, cx: &mut AsyncApp) {
         assert_eq!(
             test.core.launcher.went_away_count(),
             before + 1,
-            "round {round}: {kinds} was not counted once"
+            "round {round}: {kinds} was not counted once\nthe drain's last applied commands:\n{}",
+            applied()
         );
     }
     pause(cx, 200).await;
