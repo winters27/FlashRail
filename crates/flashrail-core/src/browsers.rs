@@ -574,7 +574,7 @@ fn sync_with(source: &Path, copy: &Path, folded: &dyn Fn()) -> Result<u64, Faile
             _ => {}
         }
     }
-    resync(source, copy)
+    resync(source, copy, &|| {})
 }
 
 /// The frames the source's log committed after `at` folded into `copy` ([`Held`]), between two
@@ -629,7 +629,10 @@ fn fold_since(
 /// pages the log held before it was read, and the log is read again after: every page a
 /// checkpoint wrote meanwhile (read torn, perhaps) is in that second reading, and is
 /// written over from the log.
-fn resync(source: &Path, copy: &Path) -> Result<u64, Failed> {
+///
+/// `compared` runs after the database's pages are compared and before the log is read again:
+/// the moment a case starts the browser's log over.
+fn resync(source: &Path, copy: &Path, compared: &dyn Fn()) -> Result<u64, Failed> {
     let log = with_suffix(source, "-wal");
     // From here until the record is written, the copy may be part made.
     Made::forget(copy);
@@ -649,9 +652,14 @@ fn resync(source: &Path, copy: &Path) -> Result<u64, Failed> {
             std::thread::sleep(Duration::from_millis(20));
             continue;
         }
+        // A read that fails part way (the log started over between its readings, a frame it
+        // held went) is tried again, as a reading that does not agree is.
         let start = header.as_ref().map(LogAt::start);
         let before = match &start {
-            Some(start) => frames(&log, start).map_err(|_| Failed::Unfit)?.pages,
+            Some(start) => match frames(&log, start) {
+                Ok(committed) => committed.pages,
+                Err(_) => continue,
+            },
             None => std::collections::BTreeMap::new(),
         };
         let mut to = std::fs::File::options()
@@ -661,11 +669,20 @@ fn resync(source: &Path, copy: &Path) -> Result<u64, Failed> {
             .truncate(false)
             .open(copy)
             .map_err(|_| Failed::Unfit)?;
-        written += mirror(source, &mut to, &before).map_err(|_| Failed::Unfit)?;
+        match mirror(source, &mut to, &before) {
+            Ok(bytes) => written += bytes,
+            Err(_) => continue,
+        }
+        compared();
         let at = match &start {
             Some(start) => {
-                let committed = frames(&log, start).map_err(|_| Failed::Unfit)?;
-                written += fold(&log, &mut to, &committed).map_err(|_| Failed::Unfit)?;
+                let Ok(committed) = frames(&log, start) else {
+                    continue;
+                };
+                match fold(&log, &mut to, &committed) {
+                    Ok(bytes) => written += bytes,
+                    Err(_) => continue,
+                }
                 Some(committed.end)
             }
             None => None,
@@ -2416,6 +2433,33 @@ mod tests {
         );
     }
 
+    /// A log that starts over while a copy is made whole (between the database's comparison
+    /// and the log's second reading) is read again, not given up: the making answers with every
+    /// visit in the copy.
+    #[test]
+    fn a_log_started_over_while_the_copy_was_made_whole_is_read_again() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let browser = Browser::new(&dir.path().join("places.sqlite"), 4096);
+        browser.visit_many(100, "site");
+        let copy = copy_path(&browser.path, &dir.path().join("copies"));
+        std::fs::create_dir_all(copy.parent().expect("a folder")).expect("the copies' folder");
+        let once = std::cell::Cell::new(false);
+        let restart = || {
+            if !once.replace(true) {
+                browser.checkpoint("RESTART");
+                browser.visit("https://during.example/");
+            }
+        };
+        assert!(
+            resync(&browser.path, &copy, &restart).is_ok(),
+            "a log started over gave the making up"
+        );
+        assert_eq!(
+            titles_in(&copy, &["https://during.example/"]),
+            [Some("https://during.example/".into())]
+        );
+    }
+
     /// A change to a few bytes of a 32 KB page (a title rewritten at its own length, in place)
     /// writes the 4 KB block holding them, not the page.
     #[test]
@@ -2776,16 +2820,26 @@ mod tests {
         let (every, minutes) = (number("FLASHRAIL_EVERY", 60), number("FLASHRAIL_MINUTES", 10));
         let into = tempfile::tempdir().expect("a folder");
         let until = std::time::Instant::now() + Duration::from_secs(minutes * 60);
-        let (mut copies, mut total) = (0, 0);
+        let (mut copies, mut total, mut unanswered) = (0, 0, 0);
         while std::time::Instant::now() < until {
-            let (_, bytes) =
-                readable_copy_counted(&source, into.path(), Duration::ZERO).expect("a copy");
             copies += 1;
-            total += bytes;
-            println!("copy {copies}: {bytes} bytes");
+            match readable_copy_counted(&source, into.path(), Duration::ZERO) {
+                Some((_, bytes)) => {
+                    total += bytes;
+                    println!("copy {copies}: {bytes} bytes");
+                }
+                None => {
+                    unanswered += 1;
+                    println!("copy {copies}: no copy to read");
+                }
+            }
             std::thread::sleep(Duration::from_secs(every));
         }
-        println!("{copies} copies every {every} s for {minutes} min: {total} bytes in all");
+        println!(
+            "{copies} copies every {every} s for {minutes} min: {total} bytes in all, \
+             {unanswered} with no copy to read"
+        );
+        assert_eq!(unanswered, 0, "a making left no copy to read");
     }
 
     /// The rule the copies stand on: NTFS moves a file's write time at each write through a
