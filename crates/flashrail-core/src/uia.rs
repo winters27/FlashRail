@@ -484,17 +484,20 @@ const LATE_WAIT: std::time::Duration = std::time::Duration::from_millis(
 );
 
 /// How many levels below the strip's the address field is still looked for, and how many
-/// elements at most down there: the largest gap measured, plus one. Measured on scratch
-/// instances (their own profiles), 2026-11-22 and again 2026-11-24: Edge has its omnibox
-/// (`OmniboxViewViews`) at the tab items' own level, the eighth, a gap of none. Zen, the Gecko
-/// browser here, exposes no edit field at all within twelve levels in either layout: its
-/// address box is a combo box ("Search with Google or enter address"), at the tabs' level (the
-/// fifth) in its default layout and one below them with its toolbar above the page as Firefox
-/// lays it out (`zen.view.use-single-toolbar` off), and the walk takes only an edit, so a Gecko
-/// window gives no field and its addresses come from its session file. Firefox and Chrome are
-/// not installed here. A window with no field (a web app's window, a popup, DevTools) costs
-/// about what its strip walk costs.
-const FIELD_BELOW_STRIP: usize = 1;
+/// elements at most down there. Two, the bound before any was measured, until every Chromium
+/// browser read by family is (CB1 M8): Chrome, Brave, Vivaldi, Opera and Arc are not measured,
+/// and a bound of "the largest gap measured, plus one" holds only for what was measured.
+/// Measured on scratch instances (their own profiles), 2026-11-22 and again 2026-11-24: Edge has
+/// its omnibox (`OmniboxViewViews`) at the tab items' own level, the eighth, a gap of none. Zen
+/// exposes no edit field at all within twelve levels in either layout: its address box is a
+/// combo box ("Search with Google or enter address"), at the tabs' level (the fifth) in its
+/// default layout and one below them with its toolbar above the page as Firefox lays it out
+/// (`zen.view.use-single-toolbar` off), and the walk takes only an edit, so a Gecko window gives
+/// no field and its addresses come from its session file. Firefox's address box is a combo box
+/// too (its `urlbar-input` carries `role="combobox"`). The walk below the strip is capped by
+/// [`FIELD_BUDGET`] elements whatever the depth. A window with no field (a web app's window, a
+/// popup, DevTools) costs about what its strip walk costs.
+const FIELD_BELOW_STRIP: usize = 2;
 const FIELD_BUDGET: usize = 200;
 
 /// The longest a switch to a tab waits for its browser: the connection, the strip walk and the
@@ -564,8 +567,9 @@ pub struct OpenTabs {
     current: Arc<std::sync::atomic::AtomicU64>,
 }
 
-/// The Gecko profile folders whose session files are read.
-pub type Profiles = Arc<dyn Fn() -> Vec<std::path::PathBuf> + Send + Sync>;
+/// The Gecko profile folders whose session files are read, given the processes of the windows
+/// being read: only profiles one of them runs on.
+pub type Profiles = Arc<dyn Fn(&[u32]) -> Vec<std::path::PathBuf> + Send + Sync>;
 
 /// What reads one window's tabs, making each call into the browser only while the
 /// [`Deadline`] allows.
@@ -600,7 +604,9 @@ impl OpenTabs {
             Arc::new(read_window_until),
             Arc::new(activate_until),
         )
-        .with_profiles(Arc::new(crate::gecko_sessions::profiles_on_disk))
+        .with_profiles(Arc::new(|browsers: &[u32]| {
+            crate::gecko_sessions::profiles_on_disk(browsers)
+        }))
     }
 
     /// Reads with `reader` and switches with `switcher`, for a case that stands in for a
@@ -618,7 +624,7 @@ impl OpenTabs {
             reader,
             switcher,
             sessions: Arc::default(),
-            profiles: Arc::new(Vec::new),
+            profiles: Arc::new(|_: &[u32]| Vec::new()),
             current: Arc::default(),
         }
     }
@@ -794,9 +800,10 @@ impl OpenTabs {
                     // A Gecko window's addresses from its session file; a window none holds
                     // (Chromium's are unshared) keeps its address field, vouched.
                     let saved = match one.family {
-                        Family::Firefox if until.allows() => {
-                            sessions.of_until(&profiles(), &|| until.allows())
-                        }
+                        Family::Firefox if until.allows() => sessions.of_until(
+                            &profiles(&window_process(one.window)),
+                            &|| until.allows(),
+                        ),
                         _ => Vec::new(),
                     };
                     let tabs = match crate::gecko_sessions::addressed(read, &saved) {
@@ -836,6 +843,26 @@ pub struct Asked {
 /// summon asks; the summon a read belongs to travels with its answer.
 fn read_key(window: isize) -> String {
     window.to_string()
+}
+
+/// The process that owns `window`, alone; none when the window is gone.
+#[cfg(windows)]
+fn window_process(window: isize) -> Vec<u32> {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+    let mut pid = 0u32;
+    // SAFETY: a window handle is only read by the call, and a gone one answers 0.
+    unsafe { GetWindowThreadProcessId(HWND(window as *mut _), Some(&mut pid)) };
+    if pid == 0 {
+        Vec::new()
+    } else {
+        vec![pid]
+    }
+}
+
+#[cfg(not(windows))]
+fn window_process(_window: isize) -> Vec<u32> {
+    Vec::new()
 }
 
 #[cfg(windows)]
@@ -1649,7 +1676,7 @@ mod tests {
         let threads = crate::threads::Threads::new().expect("the threads");
         let profiles: Profiles = {
             let profile = profile.clone();
-            Arc::new(move || vec![profile.clone()])
+            Arc::new(move |_: &[u32]| vec![profile.clone()])
         };
         let tabs = OpenTabs::reading_with(
             threads.quitting(),
@@ -2616,6 +2643,8 @@ mod tests {
             /// One tab control, and beside it a pane holding a second tab control (its tabs a
             /// level below the first's) and a pane holding the address field (a level below).
             Nested,
+            /// One tab control, and the address field two levels below its tabs.
+            TwoBelow,
             /// One tab control, and the address field three levels below its tabs.
             Deep,
         }
@@ -2709,6 +2738,7 @@ mod tests {
                             strip(beside, 0);
                             field(pane(beside));
                         }
+                        Layout::TwoBelow => field(pane(pane(pane(parent)))),
                         Layout::Deep => field(pane(pane(pane(pane(parent))))),
                     }
                     send.send(parent.0 as isize).expect("the case waits");
@@ -2817,6 +2847,16 @@ mod tests {
         fn tabs_below_the_strip_are_not_the_strips() {
             let _one = one_at_a_time();
             let (window, thread) = shown(Layout::Nested);
+            assert_eq!(said(&read_window(&open(window))), the_three_tabs(true));
+            closed(window, thread);
+        }
+
+        /// A field two levels below the strip is inside the field's bound (CB1 M8: two until
+        /// every Chromium browser is measured): the front tab gets its address.
+        #[test]
+        fn a_field_two_levels_below_the_strip_is_found() {
+            let _one = one_at_a_time();
+            let (window, thread) = shown(Layout::TwoBelow);
             assert_eq!(said(&read_window(&open(window))), the_three_tabs(true));
             closed(window, thread);
         }

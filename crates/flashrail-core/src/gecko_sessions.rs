@@ -226,7 +226,8 @@ pub fn session_file(profile: &Path) -> Option<(PathBuf, Stamp)> {
 /// A session file's length and write time when it was read.
 pub type Stamp = (u64, Option<SystemTime>);
 
-/// Whether a Gecko browser is running on `profile`: another process holds its `parent.lock`.
+/// Whether one of `browsers` (the processes of the Gecko windows being read) is running on
+/// `profile`: one of them has its `parent.lock` open.
 ///
 /// Gecko opens `parent.lock` with no sharing for as long as it runs (and deletes it when it
 /// closes; a power loss leaves it). Asked without opening the file for its data: the file is
@@ -234,8 +235,55 @@ pub type Stamp = (u64, Option<SystemTime>);
 /// moment still gets its lock, and Windows is asked which processes have the file open
 /// (`FileProcessIdsUsingFileInformation`). Opening it with no sharing to see whether that is
 /// refused would refuse the browser instead, were it starting then.
+///
+/// **Windows lists every process with a handle open, attribute-only handles too** once any other
+/// handle is open (CB1 M5, measured): this process's own while two of these questions overlap,
+/// and any other's that looks at the file (a second Flashrail, Explorer, a scanner). So only the
+/// windows' own processes count, and never this one. Where the file system does not answer
+/// (CB1 m3), the profile counts only while its session file was written within two of Gecko's
+/// save intervals ([`SAVED_WITHIN`]).
+pub fn running(profile: &Path, browsers: &[u32]) -> bool {
+    decided(profile, browsers, holders(profile), SystemTime::now())
+}
+
+/// What Windows says of a profile's `parent.lock`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Lock {
+    /// There is none.
+    Absent,
+    /// The file system would not say who has it open.
+    Unanswered,
+    /// The processes that have it open, this one's handles included.
+    Held(Vec<u32>),
+}
+
+/// How recently a running Gecko browser has written its session file at the most: two of its
+/// save intervals (`browser.sessionstore.interval`, 15 s).
+const SAVED_WITHIN: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// [`running`], from what Windows said of the lock, at `now`.
+fn decided(profile: &Path, browsers: &[u32], lock: Lock, now: SystemTime) -> bool {
+    match lock {
+        Lock::Absent => false,
+        Lock::Held(ids) => {
+            let own = std::process::id();
+            ids.iter().any(|id| *id != own && browsers.contains(id))
+        }
+        Lock::Unanswered => {
+            !browsers.is_empty()
+                && session_file(profile)
+                    .and_then(|(_, (_, written))| written)
+                    .is_some_and(|written| {
+                        now.duration_since(written)
+                            .is_ok_and(|age| age <= SAVED_WITHIN)
+                    })
+        }
+    }
+}
+
+/// Who has `profile`'s `parent.lock` open.
 #[cfg(windows)]
-pub fn running(profile: &Path) -> bool {
+fn holders(profile: &Path) -> Lock {
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
 
@@ -264,7 +312,7 @@ pub fn running(profile: &Path) -> bool {
         .share_mode(FILE_SHARE_ALL)
         .open(profile.join("parent.lock"))
     else {
-        return false;
+        return Lock::Absent;
     };
     // A count, then the process ids; room for 64, more than ever hold one profile's lock.
     let mut ids = [0usize; 65];
@@ -284,17 +332,20 @@ pub fn running(profile: &Path) -> bool {
         )
     } < 0;
     if failed {
-        // Not asked: the file is there, which is what a running browser leaves.
-        return true;
+        return Lock::Unanswered;
     }
     let count = (ids[0] & 0xffff_ffff).min(64);
-    let own = std::process::id() as usize;
-    ids[1..=count].iter().any(|id| *id != own)
+    Lock::Held(ids[1..=count].iter().map(|id| *id as u32).collect())
 }
 
+/// Elsewhere a lock is a file, and who holds it is not asked.
 #[cfg(not(windows))]
-pub fn running(profile: &Path) -> bool {
-    profile.join("parent.lock").exists() || profile.join(".parentlock").exists()
+fn holders(profile: &Path) -> Lock {
+    if profile.join("parent.lock").exists() || profile.join(".parentlock").exists() {
+        Lock::Unanswered
+    } else {
+        Lock::Absent
+    }
 }
 
 /// The session files of a browser's profiles, each read once until it changes: by its folder,
@@ -437,18 +488,18 @@ fn read_file(file: &Path) -> Option<Saved> {
     parse(std::io::BufReader::with_capacity(64 * 1024, file))
 }
 
-/// Every Gecko profile folder on this machine a browser is running on ([`running`]), found by
-/// layout: each folder a `profiles.ini` lists, for a `profiles.ini` in a folder directly in the
-/// roaming application data folder (`zen`, `librewolf`) or one level below it
-/// (`Mozilla\Firefox`, `Floorp\Floorp`), whatever the browser is called. A profile a crash or a
-/// power loss left keeps its last session file, whose windows could match a live browser's:
-/// it is not read.
-pub fn profiles_on_disk() -> Vec<PathBuf> {
+/// Every Gecko profile folder on this machine that one of `browsers` (the processes of the
+/// Gecko windows being read) is running on ([`running`]), found by layout: each folder a
+/// `profiles.ini` lists, for a `profiles.ini` in a folder directly in the roaming application
+/// data folder (`zen`, `librewolf`) or one level below it (`Mozilla\Firefox`, `Floorp\Floorp`),
+/// whatever the browser is called. A profile a crash or a power loss left keeps its last
+/// session file, whose windows could match a live browser's: it is not read.
+pub fn profiles_on_disk(browsers: &[u32]) -> Vec<PathBuf> {
     std::env::var_os("APPDATA")
         .map(|roaming| profiles_below(Path::new(&roaming)))
         .unwrap_or_default()
         .into_iter()
-        .filter(|profile| running(profile))
+        .filter(|profile| running(profile, browsers))
         .collect()
 }
 
@@ -1239,6 +1290,77 @@ pub(crate) mod tests {
         assert_eq!(Sessions::default().of_until(profiles, &|| true).len(), 1);
     }
 
+    /// **A read stops at the read where its deadline ends** (CB1 m2), not only before it
+    /// starts: over a session file larger than one 64 KB read, a deadline that ends after the
+    /// first read gives nothing, and the reader under it is read once.
+    #[test]
+    fn a_session_files_read_stops_when_its_deadline_ends_during_it() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let profile = dir.path().join("profile");
+        std::fs::create_dir_all(profile.join("sessionstore-backups")).expect("a profile");
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let noise: String = (0..300_000)
+            .map(|_| {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                char::from(
+                    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+                        [(seed % 64) as usize],
+                )
+            })
+            .collect();
+        let file = session(&format!(
+            r#"{{"tabs":[{{"entries":[{{"url":"https://x.example/","title":"{noise}"}}],"index":1}}]}}"#
+        ));
+        assert!(
+            file.len() > 3 * 64 * 1024,
+            "the file is {} bytes",
+            file.len()
+        );
+        std::fs::write(profile.join(RECOVERY), &file).expect("a session file");
+        let profiles = std::slice::from_ref(&profile);
+        let first_only = || {
+            let asked = std::cell::Cell::new(0);
+            move || asked.replace(asked.get() + 1) == 0
+        };
+        assert!(
+            Sessions::default()
+                .of_until(profiles, &first_only())
+                .is_empty(),
+            "a read whose deadline ended during it parsed the whole file"
+        );
+        assert_eq!(
+            Sessions::default().of_until(profiles, &|| true).len(),
+            1,
+            "the file cannot be read at all"
+        );
+
+        /// A reader that counts its reads.
+        struct Counted<'a>(&'a [u8], &'a std::cell::Cell<usize>);
+        impl Read for Counted<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                self.1.set(self.1.get() + 1);
+                self.0.read(buf)
+            }
+        }
+        let reads = std::cell::Cell::new(0);
+        let allows = first_only();
+        let parsed = parse(std::io::BufReader::with_capacity(
+            64 * 1024,
+            While {
+                inner: Counted(&file, &reads),
+                allows: &allows,
+            },
+        ));
+        assert!(parsed.is_none());
+        assert!(
+            reads.get() <= 2,
+            "the reader was read {} times",
+            reads.get()
+        );
+    }
+
     /// **The backup is read while the session file is replaced** (L1PASSB m6): Gecko moves
     /// `recovery.jsonlz4` to `recovery.baklz4` before it renames the new one in, and a read in
     /// that moment takes the backup; once the new file is there, it is read.
@@ -1267,18 +1389,20 @@ pub(crate) mod tests {
 
     /// **A profile is read only while a browser holds its lock** (L1PASSB m6): no
     /// `parent.lock`, or one nobody holds (a power loss left it), is a profile not running;
-    /// one another process holds with no sharing, as Gecko does, is running, and asking does
-    /// not stop that process opening it again.
+    /// one the process of a window being read holds with no sharing, as Gecko does, is
+    /// running, and asking does not stop that process opening it again. Held by a process that
+    /// is not the windows' (CB1 M5), it is not running.
     #[test]
     #[cfg(windows)]
     fn a_profile_is_running_only_while_another_process_holds_its_lock() {
         let dir = tempfile::tempdir().expect("a folder");
         let profile = dir.path().join("profile");
         std::fs::create_dir_all(&profile).expect("a profile");
-        assert!(!running(&profile), "a profile with no lock runs");
+        let own = std::process::id();
+        assert!(!running(&profile, &[own]), "a profile with no lock runs");
         let lock = profile.join("parent.lock");
         std::fs::write(&lock, b"").expect("a lock left behind");
-        assert!(!running(&profile), "a lock nobody holds runs");
+        assert!(!running(&profile, &[own]), "a lock nobody holds runs");
         let script = format!(
             "$f = [IO.File]::Open('{}', 'OpenOrCreate', 'ReadWrite', 'None'); 'held'; Start-Sleep 60",
             lock.display()
@@ -1288,8 +1412,9 @@ pub(crate) mod tests {
             .stdout(crate::helper::Io::Piped)
             .creation_flags(crate::helper::CREATE_NO_WINDOW);
         let mut holder = crate::helper::spawn_helper(None, None, &spec).expect("a holder");
+        let browser = [holder.id()];
         let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
-        while !running(&profile) {
+        while !running(&profile, &browser) {
             assert!(
                 std::time::Instant::now() < until,
                 "the holder never held the lock"
@@ -1298,11 +1423,78 @@ pub(crate) mod tests {
         }
         // Asked again and again, the holder's own lock is never refused by the asking.
         for _ in 0..20 {
-            assert!(running(&profile));
+            assert!(running(&profile, &browser));
         }
+        assert!(
+            !running(&profile, &[own, holder.id() + 4]),
+            "a lock held by a process that is not the windows' runs"
+        );
         holder.kill().expect("the holder ended");
         let _ = holder.wait();
-        assert!(!running(&profile), "a lock let go still runs");
+        assert!(!running(&profile, &browser), "a lock let go still runs");
+    }
+
+    /// **This process's own handles never make a profile run** (CB1 M5): Windows lists the
+    /// asking process too once it has a second handle to the file open (two of these questions
+    /// overlapping), so a lock nobody else holds, asked while this process holds another
+    /// attribute-only handle to it, is not running, whatever processes are asked about.
+    #[test]
+    #[cfg(windows)]
+    fn a_lock_only_this_process_has_open_is_not_running() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().expect("a folder");
+        let profile = dir.path().join("profile");
+        std::fs::create_dir_all(&profile).expect("a profile");
+        std::fs::write(profile.join("parent.lock"), b"").expect("a lock left behind");
+        let _second = std::fs::File::options()
+            .access_mode(0x80)
+            .share_mode(0x7)
+            .open(profile.join("parent.lock"))
+            .expect("a second attribute-only handle");
+        let own = std::process::id();
+        assert_eq!(
+            holders(&profile),
+            Lock::Held(vec![own]),
+            "Windows did not list this process's own handles"
+        );
+        assert!(
+            !running(&profile, &[own]),
+            "this process's own handles made a profile run"
+        );
+    }
+
+    /// **Where Windows cannot say who holds a lock** (CB1 m3), a profile counts as running only
+    /// while a Gecko window is read and its session file was written within two save intervals:
+    /// not with an old session file, none, or no window.
+    #[test]
+    fn a_lock_nobody_can_ask_about_runs_only_while_its_session_is_saved() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let profile = dir.path().join("profile");
+        std::fs::create_dir_all(profile.join("sessionstore-backups")).expect("a profile");
+        let now = SystemTime::now();
+        assert!(
+            !decided(&profile, &[1], Lock::Unanswered, now),
+            "no session file runs"
+        );
+        std::fs::write(profile.join(RECOVERY), b"a session").expect("a session file");
+        let written = std::fs::metadata(profile.join(RECOVERY))
+            .and_then(|meta| meta.modified())
+            .expect("its time");
+        assert!(decided(&profile, &[1], Lock::Unanswered, written));
+        assert!(
+            !decided(&profile, &[], Lock::Unanswered, written),
+            "a profile runs with no Gecko window read"
+        );
+        assert!(
+            !decided(
+                &profile,
+                &[1],
+                Lock::Unanswered,
+                written + SAVED_WITHIN + std::time::Duration::from_secs(1)
+            ),
+            "a session file older than two saves runs"
+        );
+        assert!(!decided(&profile, &[1], Lock::Absent, written));
     }
 
     /// What reading a large session file costs: 1,000 tabs, each with 20 pages of history and
