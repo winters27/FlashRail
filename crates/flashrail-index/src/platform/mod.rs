@@ -1,9 +1,13 @@
 //! The seam between the engine and the operating system (design 13.3): volumes, listings,
-//! change sources, memory, power, mapping faults and storage. The engine is written over these
-//! traits only, so the fake platform in [`fake`] drives the follower, the crawls, the rebuild
-//! and the switch, and the Windows cards (F1.4, F1.5) supply only sources and listers. Win32
-//! lives only under `platform/windows/` (`verify-source`).
+//! change sources, memory, power, time, mapping faults and storage. The engine is written over
+//! these traits only, so the fake platform in [`fake`] drives the follower, the crawls, the
+//! rebuild and the switch, and the Windows cards (F1.4, F1.5) supply only sources and listers.
+//! Win32 lives only under `platform/windows/` (`verify-source`).
+//!
+//! The fakes are built for tests and for builds that ask for the `fake` feature only, so no
+//! shipped library carries them.
 
+#[cfg(any(test, feature = "fake"))]
 pub mod fake;
 
 /// A unit: a volume, or a share or folder root, indexed as one.
@@ -76,6 +80,9 @@ pub enum ChildKind {
 pub struct Child {
     /// The exact name, UTF-16 units (an unpaired surrogate kept).
     pub name: Vec<u16>,
+    /// The 8.3 alias NTFS assigned it in this folder, when it has one: what a watch record may
+    /// name it by, expanded through this listing (design 5.2).
+    pub short: Option<Vec<u16>>,
     pub kind: ChildKind,
     pub kib: u32,
     pub time: u32,
@@ -133,19 +140,37 @@ pub enum Gap {
     Overflow,
 }
 
-/// A journal position: the journal's id and the USN the index has applied up to. A
-/// journal-less source has none worth keeping and answers zeros.
+/// The last record a cursor has applied, as a `COMMIT` keeps it (design 4.1): its USN, the
+/// entry's file reference, its reason bits and its time. Resuming at a cursor whose record now
+/// reads differently is a gap (5.1, "a covered fingerprint mismatch").
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Fingerprint {
+    pub usn: u64,
+    pub file_ref: u128,
+    pub reason: u32,
+    pub time: u32,
+}
+
+/// A journal position: the journal's id, the USN the index has applied up to (the next to
+/// read), and the fingerprint of the record before it. A journal-less source has none worth
+/// keeping and answers zeros.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Cursor {
     pub journal: u64,
     pub usn: u64,
+    pub fingerprint: Option<Fingerprint>,
 }
 
 /// What a change source answers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Change {
-    /// Folders to re-list; `true` asks for a deep re-list.
-    Folders(Vec<(Target, bool)>),
+    /// Folders to re-list (`true` asks for a deep re-list), and the cursor just past the last
+    /// record they came from: what a `COMMIT` may carry once they are all re-listed, so a batch
+    /// cut by its budget commits the position its folders cover (design 4.1's cursor rule).
+    Folders {
+        folders: Vec<(Target, bool)>,
+        through: Cursor,
+    },
     /// Nothing more: caught up to this cursor.
     Caught(Cursor),
     Gap(Gap),
@@ -190,12 +215,16 @@ pub struct Commit {
     pub available: u64,
 }
 
-/// One memory reading (design 13.3): physical memory, the commit headroom or none, an OS
-/// level or none.
+/// One memory reading (design 13.3): physical memory, the OS's own load figure where it keeps
+/// one, the commit headroom or none, an OS level or none.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Reading {
     pub total: u64,
     pub available: u64,
+    /// Windows' `dwMemoryLoad`, the percent in use as the OS rounds it: the figure today's
+    /// `memory_tight` reads, preferred to one worked out from `available` and `total`, which
+    /// can read a point lower at the 90 % edge.
+    pub load: Option<u32>,
     pub commit: Option<Commit>,
     pub level: Option<OsLevel>,
 }
@@ -209,6 +238,15 @@ pub trait PowerSource {
     fn saver(&self) -> bool;
     /// Whether it changed since the last call (on Windows, a packet on the port).
     fn changed(&mut self) -> bool;
+}
+
+/// Time as the engine reads it: never the real clock, so the fake platform's moves it.
+pub trait Clock {
+    /// Milliseconds since the epoch.
+    fn now_ms(&self) -> u64;
+    /// The index's one timer (design 5.1, 9): a wake asked for at `at_ms`, replacing any earlier
+    /// ask; `None` cancels it.
+    fn set_timer(&mut self, at_ms: Option<u64>);
 }
 
 /// One mapped range registered for in-page errors (design 9).
@@ -238,14 +276,33 @@ pub enum StoreError {
     Stopped,
 }
 
-/// Storage of the data folder (design 6.1, 6.3): write, flush, replace by handle, delete, map,
-/// lock, free space. `fake::store` tears, holds, fills and stops.
+/// One mapping of a file the index holds open (design 4.1, 6.3).
+pub type MapId = u32;
+
+/// Storage of the data folder (design 6.1, 6.3): write, grow and truncate, flush, close,
+/// replace by handle, delete, map, lock, allocated size, free space. `fake::store` tears,
+/// holds, fills, and stops as a process kill or a power loss.
 pub trait Storage {
     /// Creates (or truncates) a file; a delete-on-close file goes when its handle closes or
-    /// the process stops.
+    /// the process is killed (a power loss leaves it, since nothing closed it).
     fn create(&mut self, file: &str, delete_on_close: bool) -> Result<(), StoreError>;
     fn write(&mut self, file: &str, offset: u64, bytes: &[u8]) -> Result<(), StoreError>;
+    /// Sets the file's length: a growth (the list's 1 MB steps) zero-fills and fails on a full
+    /// disk; a truncation (a failed append cut back to the last `COMMIT`, design 4.1) drops the
+    /// tail.
+    fn set_len(&mut self, file: &str, len: u64) -> Result<(), StoreError>;
     fn flush(&mut self, file: &str) -> Result<(), StoreError>;
+    /// Closes the index's handle on the file: a delete-on-close file goes now.
+    fn close(&mut self, file: &str) -> Result<(), StoreError>;
+    /// Maps the file for reading, sharing delete or not: a mapping without delete sharing
+    /// refuses a delete of the file and a handle rename over it (32), as a scanner does.
+    fn map(&mut self, file: &str, delete_sharing: bool) -> Result<MapId, StoreError>;
+    /// What a mapping shows now: the file it was made on, even after a rename replaced the
+    /// name it was opened by.
+    fn view(&self, map: MapId) -> Result<Vec<u8>, StoreError>;
+    fn unmap(&mut self, map: MapId);
+    /// The file's `AllocationSize`: its length rounded up to whole clusters.
+    fn allocated(&self, file: &str) -> Result<u64, StoreError>;
     /// Replaces `to` with `from` by a handle rename with POSIX semantics: passes a holder of
     /// `to` that shares delete, refused (32) by one that does not.
     fn replace(&mut self, from: &str, to: &str) -> Result<(), StoreError>;

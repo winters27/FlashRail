@@ -203,12 +203,29 @@ impl Row {
 pub struct Model {
     pub units: Vec<Unit>,
     pub scope: Scope,
+    /// The key the next folder created takes: one counter, so no key is ever used twice and a
+    /// folder found by key is never a deleted one's successor. 0 until the first create reads
+    /// the highest key the trees hold.
+    pub next_key: u64,
 }
 
 /// A path inside a unit: the names from its root.
 pub type Rel = Vec<Name>;
 
+/// Which entry a row is, across versions: a folder by its key (`(key, [])`), a file by its
+/// folder's key and its exact name. Files have no identity but their name in their folder
+/// (design 3.2), so a file renamed is another entry.
+pub type Ident = (u64, Vec<u16>);
+
 impl Model {
+    pub fn new(units: Vec<Unit>, scope: Scope) -> Self {
+        Self {
+            units,
+            scope,
+            next_key: 0,
+        }
+    }
+
     pub fn unit(&self, id: UnitId) -> Option<&Unit> {
         self.units.iter().find(|unit| unit.id == id)
     }
@@ -307,15 +324,50 @@ impl Model {
 
     /// Every entry the scope admits, by today's rules, each once, sorted.
     pub fn entries(&self) -> Vec<Row> {
-        self.entries_where(|_| true)
+        let mut out = Vec::new();
+        self.entries_where(|_| true, &mut |row, _, _| out.push(row));
+        out.sort();
+        out
     }
 
     /// The entries of the given units alone: the rows a change inside them can have changed.
     pub fn entries_of(&self, units: &BTreeSet<UnitId>) -> Vec<Row> {
-        self.entries_where(|unit| units.contains(&unit))
+        let mut out = Vec::new();
+        self.entries_where(|unit| units.contains(&unit), &mut |row, _, _| out.push(row));
+        out.sort();
+        out
     }
 
-    fn entries_where(&self, wanted: impl Fn(UnitId) -> bool) -> Vec<Row> {
+    /// [`Model::entries`] with which entry each row is.
+    pub fn entries_keyed(&self) -> Vec<(Row, Ident)> {
+        self.keyed_where(|_| true)
+    }
+
+    /// [`Model::entries_of`] with which entry each row is.
+    pub fn entries_keyed_of(&self, units: &BTreeSet<UnitId>) -> Vec<(Row, Ident)> {
+        self.keyed_where(|unit| units.contains(&unit))
+    }
+
+    fn keyed_where(&self, wanted: impl Fn(UnitId) -> bool) -> Vec<(Row, Ident)> {
+        let mut out = Vec::new();
+        self.entries_where(wanted, &mut |row, folder, child| {
+            let ident = if child.kind == Kind::Folder {
+                (child.key, Vec::new())
+            } else {
+                (folder.key, child.name.units().to_vec())
+            };
+            out.push((row, ident));
+        });
+        out.sort();
+        out
+    }
+
+    /// Hands `out` every admitted entry once, with its folder and its own node.
+    fn entries_where(
+        &self,
+        wanted: impl Fn(UnitId) -> bool,
+        out: &mut dyn FnMut(Row, &Node, &Node),
+    ) {
         let mut cache = Matchers::default();
         let global = self.global_matcher(&mut cache);
         let left_out = Folded::new(
@@ -333,7 +385,6 @@ impl Model {
                 .collect::<Vec<_>>(),
         );
         let mut seen = BTreeSet::new();
-        let mut out = Vec::new();
         for root in &self.scope.roots {
             let Some((id, rel)) = self.locate(Path::new(root)) else {
                 continue;
@@ -380,14 +431,20 @@ impl Model {
                 written: start.clone(),
                 canon,
             };
-            walk.below(at, &place, 1, false, &mut chain, &mut cache, &mut |row| {
-                if seen.insert((row.unit, row.path.clone())) {
-                    out.push(row);
-                }
-            });
+            walk.below(
+                at,
+                &place,
+                1,
+                false,
+                &mut chain,
+                &mut cache,
+                &mut |row, folder, child| {
+                    if seen.insert((row.unit, row.path.clone())) {
+                        out(row, folder, child);
+                    }
+                },
+            );
         }
-        out.sort();
-        out
     }
 
     /// Every entry of every unit as a row, whatever the scope admits: what a listing of its
@@ -618,22 +675,29 @@ pub enum Action {
 pub struct Refused(pub &'static str);
 
 impl Model {
-    /// The next folder key, above every key the units hold.
-    fn next_key(&self) -> u64 {
-        fn most(node: &Node) -> u64 {
-            node.children
+    /// A new folder key: above every key the trees held when the counter started, and never
+    /// one handed out before.
+    fn take_key(&mut self) -> u64 {
+        if self.next_key == 0 {
+            fn most(node: &Node) -> u64 {
+                node.children
+                    .iter()
+                    .map(most)
+                    .max()
+                    .unwrap_or(0)
+                    .max(node.key)
+            }
+            self.next_key = self
+                .units
                 .iter()
-                .map(most)
+                .map(|unit| most(&unit.root))
                 .max()
                 .unwrap_or(0)
-                .max(node.key)
+                + 1;
         }
-        self.units
-            .iter()
-            .map(|unit| most(&unit.root))
-            .max()
-            .unwrap_or(0)
-            + 1
+        let key = self.next_key;
+        self.next_key += 1;
+        key
     }
 
     fn next_link(&self) -> u64 {
@@ -665,15 +729,15 @@ impl Model {
                 hidden,
                 content,
             } => {
+                if self.folder(*unit, parent)?.child(name).is_some() {
+                    return Err(Refused("the name is taken"));
+                }
                 let key = if *kind == Kind::Folder {
-                    self.next_key()
+                    self.take_key()
                 } else {
                     0
                 };
                 let folder = self.folder_mut(*unit, parent)?;
-                if folder.child(name).is_some() {
-                    return Err(Refused("the name is taken"));
-                }
                 let mut node = match kind {
                     Kind::File => Node::file(name.clone(), *kib, at),
                     Kind::Folder => Node::folder(name.clone(), key, at),
@@ -1231,7 +1295,7 @@ impl Walk<'_> {
         demoted: bool,
         chain: &mut Vec<DirRules>,
         cache: &mut Matchers,
-        out: &mut impl FnMut(Row),
+        out: &mut impl FnMut(Row, &Node, &Node),
     ) {
         let scope = &self.model.scope;
         for child in &folder.children {
@@ -1267,18 +1331,22 @@ impl Walk<'_> {
             let Some(text) = at.to_str() else {
                 continue;
             };
-            out(Row {
-                unit: self.unit,
-                path: text.to_string(),
-                is_dir,
-                kib: if child.kind == Kind::File && !child.reparse {
-                    child.kib
-                } else {
-                    0
+            out(
+                Row {
+                    unit: self.unit,
+                    path: text.to_string(),
+                    is_dir,
+                    kib: if child.kind == Kind::File && !child.reparse {
+                        child.kib
+                    } else {
+                        0
+                    },
+                    time: child.time,
+                    demoted,
                 },
-                time: child.time,
-                demoted,
-            });
+                folder,
+                child,
+            );
             if is_dir && !child.recall && !child.refused {
                 chain.push(self.model.dir_rules(child, at, false, cache));
                 self.below(child, &here, depth + 1, demoted, chain, cache, out);

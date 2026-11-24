@@ -647,7 +647,7 @@ pub fn world(wide: u32) -> Model {
         env,
         PathBuf::from(HOME),
     );
-    Model { units, scope }
+    Model::new(units, scope)
 }
 
 /// A path's written form for scope lists.

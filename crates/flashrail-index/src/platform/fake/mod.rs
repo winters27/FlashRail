@@ -4,13 +4,19 @@
 //! - [`lister`]: listings in a shuffled order, with operations landing between two entries.
 //! - [`journal`] and [`watch`]: the two change sources.
 //! - [`points`]: the queue of operations waiting for a named point.
-//! - [`store`]: storage that tears, holds, fills and stops.
-//! - [`clock`], [`memory`], [`power`].
+//! - [`store`]: storage that tears, holds, fills, and stops as a kill or a power loss.
+//! - [`clock`], [`memory`], [`power`], [`faults`].
 //!
 //! [`Fake`] holds them together and implements `Lister`, `ChangeSource` and `Volumes`, so an
 //! index under test takes it where the Windows platform would go.
+//!
+//! Each behaviour a check stands on has a flag that turns it off (`Disk::holds_busy`,
+//! `per_entry`, `per_folder_aliases`, `Journal::drops`, `FakeStore::tears`, `holds`, `fills`,
+//! `stops`, `Fake::rereads`, `Points::ignoring`): the fake's sabotages are runtime flags, each
+//! flipped by a test that asserts the check it feeds then fails.
 
 pub mod clock;
+pub mod faults;
 pub mod journal;
 pub mod lister;
 pub mod memory;
@@ -36,12 +42,17 @@ pub struct Fake {
     pub clock: clock::FakeClock,
     pub probe: memory::FakeProbe,
     pub power: power::FakePower,
+    pub faults: faults::FakeFaults,
     cursors: HashMap<UnitId, Cursor>,
     /// Listings and record reads since the index began its batch.
     pub listings: u32,
     pub records: u32,
-    /// Called before every read of the disk, so the harness can record the version read.
+    /// Called before every read of the disk, and after every operation a point applied, so
+    /// the harness can record each version a read can return.
     pub observer: Option<Box<dyn FnMut(&Disk)>>,
+    /// When false a listing never reads its folder again after an operation lands inside it
+    /// (the sabotage `fake_lister_mid_listing` turns red on).
+    pub rereads: bool,
     /// Where each folder key is, as of the disk's change count: a listing by key finds its
     /// folder without walking the tree.
     keys: KeyPaths,
@@ -59,16 +70,18 @@ impl Fake {
             clock: clock::FakeClock::default(),
             probe: memory::FakeProbe::new(vec![memory::windows_reading(50, 50)]),
             power: power::FakePower::default(),
+            faults: faults::FakeFaults::default(),
             cursors: HashMap::new(),
             listings: 0,
             records: 0,
             observer: None,
+            rereads: true,
             keys: std::cell::RefCell::new(None),
         }
     }
 
     /// The path of the folder with `key` in `unit`, now.
-    pub(crate) fn path_of_key(&self, unit: UnitId, key: FolderKey) -> Option<Vec<Vec<u16>>> {
+    pub fn path_of_key(&self, unit: UnitId, key: FolderKey) -> Option<Vec<Vec<u16>>> {
         let mut keys = self.keys.borrow_mut();
         let fresh = keys
             .as_ref()
@@ -107,10 +120,12 @@ impl Fake {
         self.records = 0;
     }
 
-    /// The index reached `point`: every operation waiting there applies now.
+    /// The index reached `point`: every operation waiting there applies now, and the version
+    /// each leaves is observed, since a read already under way can return it.
     pub fn reach(&mut self, point: Point) {
         for pending in self.points.take(point) {
             pending(&mut self.disk);
+            self.observe();
         }
     }
 
@@ -140,6 +155,7 @@ impl ChangeSource for Fake {
         let start = cursor.unwrap_or(Cursor {
             journal: fake.journal.id,
             usn: fake.journal.next,
+            fingerprint: None,
         });
         self.cursors.insert(unit, start);
     }
@@ -159,10 +175,11 @@ impl ChangeSource for Fake {
                 let cursor = self.cursors.entry(unit).or_insert(Cursor {
                     journal: journal_id,
                     usn: journal_next,
+                    fingerprint: None,
                 });
                 let before = cursor.usn;
                 let change = fake.journal.step(cursor, budget);
-                let read = if matches!(change, Change::Folders(_)) {
+                let read = if matches!(change, Change::Folders { .. }) {
                     (cursor.usn - before) as u32
                 } else {
                     0
@@ -173,7 +190,7 @@ impl ChangeSource for Fake {
                 let before = fake.watch.records.len();
                 let change = fake.watch.step(budget);
                 let read = match &change {
-                    Change::Folders(_) => (before - fake.watch.records.len()) as u32,
+                    Change::Folders { .. } => (before - fake.watch.records.len()) as u32,
                     _ => 0,
                 };
                 (change, read)

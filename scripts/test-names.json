@@ -6588,12 +6588,28 @@
     "flashrail-index/test/model": {
       "ignored": [],
       "run": [
+        "fake_aliases_are_per_folder",
+        "fake_busy_holds_only_a_folder_that_is_there",
+        "fake_clock_and_faults",
+        "fake_journal_carries_the_cursor_a_partial_read_covers",
         "fake_journal_gaps",
         "fake_lister_mid_listing",
+        "fake_points_count_what_the_index_reached",
+        "fake_store_kill_and_power_loss",
+        "fake_store_maps_and_lengths",
         "fake_store_tears_holds_and_fills",
+        "fake_subtree_delete_writes_every_entry",
         "generator_covers_every_op",
         "linux_mode_0_reads_calm",
-        "memory_state_is_one_reading"
+        "memory_state_is_one_reading",
+        "memory_state_prefers_the_os_load",
+        "sabotage_aliases_all_one",
+        "sabotage_journal_never_drops",
+        "sabotage_lister_never_rereads",
+        "sabotage_store_never_fills",
+        "sabotage_store_never_holds",
+        "sabotage_store_never_tears",
+        "sabotage_subtree_delete_one_record"
       ]
     },
     "flashrail-match/lib/flashrail_match": {

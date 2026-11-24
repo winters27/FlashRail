@@ -1,9 +1,11 @@
 //! The fake disk: units of trees with NTFS's habits (design 11.2). A folder's time moves on
 //! every add, remove and rename inside it; a folder deleted and recreated under one name is a
 //! new key; a case-sensitive flag clears with no record; hide, unhide, recall and reparse
-//! changes write basic-info records only; a unit that goes fails its root handle from that
-//! moment, even after it returns, and its listings fail with a code drawn from 2, 3, 21 and
-//! 1167.
+//! changes write basic-info records only; a subtree deleted writes one record for each entry,
+//! deepest first, each naming its own parent, then the folder's own; an entry whose name is not
+//! 8.3 gets an alias in its folder as NTFS assigns them (`~1` to `~4`, then a hash); a unit that
+//! goes fails its root handle from that moment, even after it returns, and its listings fail
+//! with a code drawn from 2, 3, 21 and 1167.
 
 use super::journal::{Journal, Reason};
 use super::watch::{Watch, WatchAction};
@@ -13,6 +15,8 @@ use crate::platform::{FolderKey, SourceKind, UnitId, UnitInfo, Volumes};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FakeNode {
     pub name: Vec<u16>,
+    /// The 8.3 alias NTFS assigned it in its folder, when its name is not 8.3 itself.
+    pub short: Option<Vec<u16>>,
     pub folder: bool,
     pub kib: u32,
     pub time: u32,
@@ -31,6 +35,7 @@ impl FakeNode {
     pub fn new(name: Vec<u16>, folder: bool, key: FolderKey) -> Self {
         Self {
             name,
+            short: None,
             folder,
             kib: 0,
             time: 0,
@@ -87,6 +92,87 @@ pub fn same(one: &[u16], two: &[u16]) -> bool {
         _ => flashrail_match::scope::upcase(unit),
     };
     one.len() == two.len() && one.iter().zip(two).all(|(a, b)| up(*a) == up(*b))
+}
+
+/// The characters an 8.3 name may hold beside letters and digits.
+const SHORT_EXTRA: &str = "$%'-_@~`!(){}^#&";
+
+fn short_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || SHORT_EXTRA.contains(c)
+}
+
+/// Whether a name is already 8.3 (in any case), so NTFS gives it no alias.
+pub fn is_short(name: &[u16]) -> bool {
+    let Ok(text) = String::from_utf16(name) else {
+        return false;
+    };
+    let (base, ext) = match text.rfind('.') {
+        Some(dot) => (&text[..dot], Some(&text[dot + 1..])),
+        None => (text.as_str(), None),
+    };
+    let fits =
+        |part: &str, most: usize| part.chars().count() <= most && part.chars().all(short_char);
+    !base.is_empty() && fits(base, 8) && ext.is_none_or(|ext| !ext.is_empty() && fits(ext, 3))
+}
+
+/// The alias NTFS gives `name` in a folder whose names and aliases are `taken`: the base's
+/// first six valid characters upper-cased, `~1` to `~4`, the extension's first three; past four,
+/// the base's first two, four hex digits of a hash of the name, then `~1` on.
+pub fn short_name(name: &[u16], taken: &[Vec<u16>]) -> Option<Vec<u16>> {
+    if is_short(name) {
+        return None;
+    }
+    let text = String::from_utf16_lossy(name);
+    let (base, ext) = match text.rfind('.') {
+        Some(dot) if dot > 0 => (&text[..dot], &text[dot + 1..]),
+        _ => (text.as_str(), ""),
+    };
+    let clean = |part: &str| -> String {
+        part.chars()
+            .filter(|c| *c != ' ' && *c != '.')
+            .map(|c| {
+                if short_char(c) {
+                    c.to_ascii_uppercase()
+                } else {
+                    '_'
+                }
+            })
+            .collect()
+    };
+    let mut stem = clean(base);
+    if stem.is_empty() {
+        stem.push('_');
+    }
+    let ext: String = clean(ext).chars().take(3).collect();
+    let dotted = if ext.is_empty() {
+        String::new()
+    } else {
+        format!(".{ext}")
+    };
+    let free = |candidate: &str| {
+        let units: Vec<u16> = candidate.encode_utf16().collect();
+        !taken.iter().any(|one| same(one, &units))
+    };
+    for n in 1..=4 {
+        let candidate = format!("{}~{n}{dotted}", stem.chars().take(6).collect::<String>());
+        if free(&candidate) {
+            return Some(candidate.encode_utf16().collect());
+        }
+    }
+    let mut hash = 0x811C_9DC5u32;
+    for &unit in name {
+        hash ^= u32::from(unit);
+        hash = hash.wrapping_mul(0x0100_0193);
+    }
+    let hex = format!("{:04X}", (hash ^ (hash >> 16)) & 0xFFFF);
+    let prefix: String = stem.chars().take(2).collect();
+    for n in 1..100 {
+        let candidate = format!("{prefix}{hex}~{n}{dotted}");
+        if free(&candidate) {
+            return Some(candidate.encode_utf16().collect());
+        }
+    }
+    None
 }
 
 /// One unit of the fake disk.
@@ -192,6 +278,15 @@ pub struct Disk {
     opened: Vec<(UnitId, u32)>,
     /// How many changes were applied, so a reader knows the disk moved under it.
     pub changes: u64,
+    /// When false a folder is never held busy or failing (a harness toy's flaw reached only
+    /// through busy folders goes green).
+    pub holds_busy: bool,
+    /// When false a subtree delete writes one record for its top folder only (the sabotage
+    /// `fake_subtree_delete_writes_every_entry` turns red on).
+    pub per_entry: bool,
+    /// When false every alias is `~1` whatever the folder holds (the sabotage
+    /// `fake_aliases_are_per_folder` turns red on).
+    pub per_folder_aliases: bool,
 }
 
 impl Disk {
@@ -203,6 +298,9 @@ impl Disk {
             rng: seed.wrapping_mul(0x2545_F491_4F6C_DD1D) | 1,
             opened: Vec::new(),
             changes: 0,
+            holds_busy: true,
+            per_entry: true,
+            per_folder_aliases: true,
         }
     }
 
@@ -219,7 +317,8 @@ impl Disk {
         self.next_key
     }
 
-    pub fn add_unit(&mut self, id: UnitId, mount: &str, source: SourceKind, root: FakeNode) {
+    pub fn add_unit(&mut self, id: UnitId, mount: &str, source: SourceKind, mut root: FakeNode) {
+        self.assign_aliases(&mut root);
         self.units.push(FakeUnit {
             id,
             mount: mount.to_string(),
@@ -231,6 +330,40 @@ impl Disk {
             watch: Watch::new(256),
             busy: Vec::new(),
         });
+    }
+
+    /// Every alias of a tree, each folder's children in their order.
+    fn assign_aliases(&self, node: &mut FakeNode) {
+        let mut taken: Vec<Vec<u16>> = node
+            .children
+            .iter()
+            .map(|child| child.name.clone())
+            .collect();
+        for child in &mut node.children {
+            child.short = self.alias(&child.name, &taken);
+            taken.extend(child.short.clone());
+        }
+        for child in &mut node.children {
+            self.assign_aliases(child);
+        }
+    }
+
+    fn alias(&self, name: &[u16], taken: &[Vec<u16>]) -> Option<Vec<u16>> {
+        if self.per_folder_aliases {
+            short_name(name, taken)
+        } else {
+            short_name(name, &[])
+        }
+    }
+
+    /// The alias a new entry named `name` takes in `folder`.
+    fn alias_in(&self, folder: &FakeNode, name: &[u16]) -> Option<Vec<u16>> {
+        let taken: Vec<Vec<u16>> = folder
+            .children
+            .iter()
+            .flat_map(|child| std::iter::once(child.name.clone()).chain(child.short.clone()))
+            .collect();
+        self.alias(name, &taken)
     }
 
     pub fn unit(&self, id: UnitId) -> Option<&FakeUnit> {
@@ -258,18 +391,34 @@ impl Disk {
         Some(at)
     }
 
-    /// Holds a folder busy (or failing) until `until`.
-    pub fn hold_busy(&mut self, unit: UnitId, path: &[Vec<u16>], until: u64, failing: bool) {
-        let Some(key) = self
+    /// The path of the folder with `key` in `unit` now, walking the tree.
+    pub fn find_key(&self, unit: UnitId, key: FolderKey) -> Option<Vec<Vec<u16>>> {
+        let mut path = Vec::new();
+        self.unit(unit)?.root.find(key, &mut path).map(|_| path)
+    }
+
+    /// Holds a folder busy (or failing) until `until`, and answers its key; `None` when no
+    /// folder is at the path (an earlier change moved or deleted it), so nothing is held.
+    pub fn hold_busy(
+        &mut self,
+        unit: UnitId,
+        path: &[Vec<u16>],
+        until: u64,
+        failing: bool,
+    ) -> Option<FolderKey> {
+        if !self.holds_busy {
+            return None;
+        }
+        let key = self
             .node(unit, path)
             .filter(|node| node.folder)
-            .map(|node| node.key)
-        else {
-            return;
-        };
-        if let Some(unit) = self.unit_mut(unit) {
-            unit.busy.push((key, until, failing));
+            .map(|node| node.key)?;
+        let fake = self.unit_mut(unit)?;
+        if !fake.present {
+            return None;
         }
+        fake.busy.push((key, until, failing));
+        Some(key)
     }
 
     /// Whether a folder answers busy now, and whether it is failing rather than busy.
@@ -282,39 +431,61 @@ impl Disk {
             .next()
     }
 
+    /// Writes the record NTFS (or a root watch) writes for a change to `own` (an entry's path)
+    /// in `parent`, at `at`.
     fn record(
         &mut self,
         unit: UnitId,
         parent: &[Vec<u16>],
         own: Option<&[Vec<u16>]>,
         reason: Reason,
+        at: u32,
     ) {
         let parent_key = self.node(unit, parent).map(|node| node.key).unwrap_or(0);
-        let (own_key, folder, name) = match own {
-            Some(path) => match self.node(unit, path) {
-                Some(node) => (
-                    if node.folder { node.key } else { 0 },
-                    node.folder,
-                    node.name.clone(),
-                ),
-                None => (0, false, Vec::new()),
-            },
-            None => (0, false, Vec::new()),
+        let (own_key, folder, name, short) = match own.and_then(|path| self.node(unit, path)) {
+            Some(node) => (
+                if node.folder { node.key } else { 0 },
+                node.folder,
+                node.name.clone(),
+                node.short.clone(),
+            ),
+            None => (0, false, Vec::new(), None),
         };
-        let watch_path: Vec<Vec<u16>> = match own {
+        // A file's reference: stable for its name in its folder, which is all a fingerprint
+        // needs to tell one record from another at the same USN.
+        let file_ref = if folder {
+            own_key
+        } else {
+            let mut hash = parent_key ^ 0xCBF2_9CE4_8422_2325;
+            for &unit in &name {
+                hash ^= u128::from(unit);
+                hash = hash.wrapping_mul(0x0100_0000_01B3);
+            }
+            hash
+        };
+        let mut watch_path: Vec<Vec<u16>> = match own {
             Some(path) => path.to_vec(),
             None => parent.to_vec(),
         };
-        let _ = name;
-        let short = self.random() % 4 == 0;
+        // A watch record names the entry by its alias one time in four, when it has one.
+        if own.is_some() && self.random() % 4 == 0 {
+            if let (Some(short), Some(last)) = (short, watch_path.last_mut()) {
+                *last = short;
+            }
+        }
         let Some(fake) = self.unit_mut(unit) else {
             return;
         };
         match fake.source {
-            SourceKind::Journal => {
-                fake.journal
-                    .push(parent_key, own_key, folder, reason, Vec::new())
-            }
+            SourceKind::Journal => fake.journal.push(
+                parent_key,
+                own_key,
+                folder,
+                reason,
+                Vec::new(),
+                file_ref,
+                at,
+            ),
             SourceKind::Watch => {
                 let action = match reason {
                     Reason::Create => WatchAction::Added,
@@ -323,15 +494,26 @@ impl Disk {
                     Reason::RenameNew => WatchAction::RenamedNew,
                     _ => WatchAction::Modified,
                 };
-                fake.watch.push(watch_path, action, folder, short);
+                fake.watch.push(watch_path, action, folder);
             }
         }
     }
 
-    fn touch_folder(&mut self, unit: UnitId, path: &[Vec<u16>], at: u32) {
-        if let Some(node) = self.node_mut(unit, path) {
-            node.time = at;
+    /// The paths of every entry below `path`, deepest first, each before its folder.
+    fn below_deepest_first(&self, unit: UnitId, path: &[Vec<u16>]) -> Vec<Vec<Vec<u16>>> {
+        fn visit(node: &FakeNode, path: &mut Vec<Vec<u16>>, out: &mut Vec<Vec<Vec<u16>>>) {
+            for child in &node.children {
+                path.push(child.name.clone());
+                visit(child, path, out);
+                out.push(path.clone());
+                path.pop();
+            }
         }
+        let mut out = Vec::new();
+        if let Some(node) = self.node(unit, path) {
+            visit(node, &mut path.to_vec(), &mut out);
+        }
+        out
     }
 
     /// Applies one change at time `at`, as the model does, writing the records NTFS (or a
@@ -349,13 +531,16 @@ impl Disk {
                 content,
             } => {
                 let key = if *folder { self.key() } else { 0 };
-                let Some(dir) = self.node_mut(*unit, parent).filter(|node| node.folder) else {
+                let Some(dir) = self.node(*unit, parent).filter(|node| node.folder) else {
                     return false;
                 };
                 if dir.child(name).is_some() {
                     return false;
                 }
+                let short = self.alias_in(dir, name);
+                let dir = self.node_mut(*unit, parent).expect("checked");
                 let mut node = FakeNode::new(name.clone(), *folder, key);
+                node.short = short;
                 node.kib = *kib;
                 node.time = at;
                 node.hidden = *hidden;
@@ -363,7 +548,7 @@ impl Disk {
                 dir.children.push(node);
                 dir.time = at;
                 let own: Vec<Vec<u16>> = [parent.as_slice(), &[name.clone()]].concat();
-                self.record(*unit, parent, Some(&own), Reason::Create);
+                self.record(*unit, parent, Some(&own), Reason::Create, at);
             }
             FsOp::Link {
                 unit,
@@ -380,22 +565,24 @@ impl Disk {
                 } else {
                     self.random() | 1
                 };
-                if self
+                let Some(dir) = self
                     .node(*unit, parent)
-                    .is_none_or(|dir| !dir.folder || dir.child(name).is_some())
-                {
+                    .filter(|dir| dir.folder && dir.child(name).is_none())
+                else {
                     return false;
-                }
+                };
+                let short = self.alias_in(dir, name);
                 self.node_mut(*unit, from).expect("found").link = link;
                 let dir = self.node_mut(*unit, parent).expect("checked");
                 let mut node = source;
                 node.name = name.clone();
+                node.short = short;
                 node.link = link;
                 node.hidden = false;
                 dir.children.push(node);
                 dir.time = at;
                 let own: Vec<Vec<u16>> = [parent.as_slice(), &[name.clone()]].concat();
-                self.record(*unit, parent, Some(&own), Reason::Create);
+                self.record(*unit, parent, Some(&own), Reason::Create, at);
             }
             FsOp::Write { unit, path, kib } => {
                 let Some(node) = self.node(*unit, path).filter(|node| !node.folder) else {
@@ -432,27 +619,31 @@ impl Disk {
                     let root = &mut self.unit_mut(*unit).expect("found").root;
                     every(root, link, *kib, at, &mut Vec::new(), &mut folders);
                 }
-                let (_, above) = path.split_last().expect("a file has a parent");
+                let (name, above) = path.split_last().expect("a file has a parent");
                 let others: Vec<FolderKey> = folders
                     .iter()
                     .filter(|folder| folder.as_slice() != above)
                     .filter_map(|folder| self.node(*unit, folder).map(|node| node.key))
                     .collect();
                 let parent_key = self.node(*unit, above).map(|node| node.key).unwrap_or(0);
+                let mut file_ref = parent_key ^ 0xCBF2_9CE4_8422_2325;
+                for &one in name {
+                    file_ref ^= u128::from(one);
+                    file_ref = file_ref.wrapping_mul(0x0100_0000_01B3);
+                }
                 let fake = self.unit_mut(*unit).expect("found");
                 match fake.source {
                     SourceKind::Journal => {
                         fake.journal
-                            .push(parent_key, 0, false, Reason::Data, others)
+                            .push(parent_key, 0, false, Reason::Data, others, file_ref, at)
                     }
                     SourceKind::Watch => {
-                        fake.watch
-                            .push(path.clone(), WatchAction::Modified, false, false);
+                        fake.watch.push(path.clone(), WatchAction::Modified, false);
                         for folder in folders
                             .into_iter()
                             .filter(|folder| folder.as_slice() != above)
                         {
-                            fake.watch.push(folder, WatchAction::Modified, true, false);
+                            fake.watch.push(folder, WatchAction::Modified, true);
                         }
                     }
                 }
@@ -467,7 +658,7 @@ impl Disk {
                     node.kib = (content.len() as u32).div_ceil(1024);
                 }
                 let (_, above) = path.split_last().expect("a file has a parent");
-                self.record(*unit, above, Some(path), Reason::Data);
+                self.record(*unit, above, Some(path), Reason::Data, at);
             }
             FsOp::Rename {
                 unit,
@@ -496,7 +687,7 @@ impl Disk {
                         return false;
                     }
                 }
-                self.record(*unit, above, Some(from), Reason::RenameOld);
+                self.record(*unit, above, Some(from), Reason::RenameOld, at);
                 let source = self.node_mut(*unit, above).expect("found");
                 let index = source.exact(last).expect("found");
                 let mut node = source.children.remove(index);
@@ -507,11 +698,15 @@ impl Disk {
                         target.children.remove(index);
                     }
                 }
+                // The new name takes a new alias in its folder, the old one freed.
+                let target = self.node(*unit, parent).expect("checked");
+                node.short = self.alias_in(target, name);
                 node.name = name.clone();
+                let target = self.node_mut(*unit, parent).expect("checked");
                 target.children.push(node);
                 target.time = at;
                 let own: Vec<Vec<u16>> = [parent.as_slice(), &[name.clone()]].concat();
-                self.record(*unit, parent, Some(&own), Reason::RenameNew);
+                self.record(*unit, parent, Some(&own), Reason::RenameNew, at);
             }
             FsOp::Delete { unit, path } => {
                 let Some((last, above)) = path.split_last() else {
@@ -520,7 +715,15 @@ impl Disk {
                 if self.node(*unit, path).is_none() {
                     return false;
                 }
-                self.record(*unit, above, Some(path), Reason::Delete);
+                // NTFS removes a subtree entry by entry, children before their folder, each
+                // record naming its own parent.
+                if self.per_entry {
+                    for entry in self.below_deepest_first(*unit, path) {
+                        let (_, folder) = entry.split_last().expect("below the folder");
+                        self.record(*unit, folder, Some(&entry), Reason::Delete, at);
+                    }
+                }
+                self.record(*unit, above, Some(path), Reason::Delete, at);
                 let dir = self.node_mut(*unit, above).expect("found");
                 let index = dir.exact(last).expect("found");
                 dir.children.remove(index);
@@ -539,7 +742,7 @@ impl Disk {
                     _ => return false,
                 }
                 if let Some((_, above)) = path.split_last() {
-                    self.record(*unit, above, Some(path), Reason::Basic);
+                    self.record(*unit, above, Some(path), Reason::Basic, at);
                 }
             }
             FsOp::Refused {
@@ -554,7 +757,7 @@ impl Disk {
                 node.refused = *on;
                 if *record {
                     if let Some((_, above)) = path.split_last() {
-                        self.record(*unit, above, Some(path), Reason::Security);
+                        self.record(*unit, above, Some(path), Reason::Security, at);
                     }
                 }
             }

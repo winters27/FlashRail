@@ -19,7 +19,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use flashrail_index::platform::fake::points::Point as FakePoint;
-use flashrail_index::platform::fake::store::WriteKind as StoreKind;
+use flashrail_index::platform::fake::store::{StopKind, WriteKind as StoreKind};
 use flashrail_index::platform::fake::volume::{Disk, FakeNode, FsOp};
 use flashrail_index::platform::fake::Fake;
 use flashrail_index::platform::{
@@ -73,6 +73,7 @@ fn to_fake(node: &Node, disk: &mut Disk) -> FakeNode {
     };
     FakeNode {
         name: node.name.units().to_vec(),
+        short: None,
         folder: node.kind == Kind::Folder,
         kib: node.kib,
         time: node.time,
@@ -1438,6 +1439,7 @@ fn decode(bytes: &[u8]) -> (Vec<Row>, BTreeMap<UnitId, Cursor>) {
                     Cursor {
                         journal: parts[2].parse().unwrap_or(0),
                         usn: parts[3].parse().unwrap_or(0),
+                        fingerprint: None,
                     },
                 );
             }
@@ -1704,10 +1706,7 @@ impl Toy {
                 root: node,
             });
         }
-        Model {
-            units,
-            scope: self.scope.clone(),
-        }
+        Model::new(units, self.scope.clone())
     }
 
     /// Fills a folder from its listing, and each folder below from its own; `above` holds the
@@ -2325,7 +2324,7 @@ impl Toy {
             }
             loop {
                 match fake.step(unit, 1) {
-                    Change::Folders(_) => {
+                    Change::Folders { .. } => {
                         work = true;
                         found_records = true;
                         dirty.insert(unit);
@@ -2695,7 +2694,7 @@ fn run(seed: u64, steps: u64, flaw: Flaw, ignoring: Option<FakePoint>) -> Run {
         };
         fake.disk.add_unit(unit.id, &unit.mount, source, root);
     }
-    fake.points.ignoring = ignoring;
+    fake.points.ignoring = ignoring.into_iter().collect();
     fake.clock.millis = u64::from(generator.now()) * 1000;
     let answering = Rc::new(RefCell::new(Answering::default()));
     let scope_now = Rc::new(RefCell::new(model.scope.clone()));
@@ -2731,7 +2730,7 @@ fn run(seed: u64, steps: u64, flaw: Flaw, ignoring: Option<FakePoint>) -> Run {
             StoreKind::Flush,
             StoreKind::Rename,
         ];
-        fake.store.stop_at = Some((kinds[(seed / 3 % 4) as usize], 0));
+        fake.store.stop_at = Some((kinds[(seed / 3 % 4) as usize], 0, StopKind::PowerLoss));
     }
     let mut toy = match open_toy(&mut fake, &world, &mut out, flaw, &answering) {
         Ok(toy) => toy,
@@ -2810,7 +2809,7 @@ fn run(seed: u64, steps: u64, flaw: Flaw, ignoring: Option<FakePoint>) -> Run {
             // The next start, which ends a regained window.
             restart_next = false;
             drop(toy);
-            fake.store.stop();
+            fake.store.stop(StopKind::Kill);
             toy = match open_toy(&mut fake, &world, &mut out, flaw, &answering) {
                 Ok(toy) => toy,
                 Err(failure) => {
@@ -2828,7 +2827,7 @@ fn run(seed: u64, steps: u64, flaw: Flaw, ignoring: Option<FakePoint>) -> Run {
                         until,
                         failing,
                     } => {
-                        fake.disk.hold_busy(*unit, &names(path), *until, *failing);
+                        let _ = fake.disk.hold_busy(*unit, &names(path), *until, *failing);
                         let mut w = world.borrow_mut();
                         if let Some(folder) = w.model.spelled_path(*unit, path) {
                             w.event(Event::Busy {
@@ -2918,7 +2917,7 @@ fn run(seed: u64, steps: u64, flaw: Flaw, ignoring: Option<FakePoint>) -> Run {
                     Platform::Rebuild => toy.start(Job::Rebuild(0)),
                     Platform::Rewrite => toy.start(Job::Rewrite(0)),
                     Platform::Crash { kind, nth } => {
-                        fake.store.stop_at = Some((store_kind(*kind), *nth))
+                        fake.store.stop_at = Some((store_kind(*kind), *nth, StopKind::PowerLoss))
                     }
                     Platform::SecurityRecord { .. } => {}
                 }

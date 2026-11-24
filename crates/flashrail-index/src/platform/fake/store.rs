@@ -1,12 +1,23 @@
 //! The fake store (design 11.2): logs every write, flush, rename, delete and lock, and can
-//! stop at write point k (every unflushed write lost or torn at a 512-byte boundary, an
-//! unflushed rename undone, delete-on-close files gone, then reopen), hold a file as a scanner
-//! with or without delete sharing (refusing renames over it and deletes as probed, design
-//! 12.2), run out of space, and admit a second process that `LOCK` keeps out.
+//! stop at write point k, hold a file as a scanner with or without delete sharing (refusing
+//! renames over it and deletes as probed, design 12.2), run out of space, and admit a second
+//! process that `LOCK` keeps out.
+//!
+//! A stop is one of two things, as on Windows:
+//!
+//! | | Data written, not flushed | Create, rename, delete, not flushed | Delete-on-close files |
+//! | --- | --- | --- | --- |
+//! | **Kill** (the process dies) | survives: it reached the OS cache | survive | go: the OS closes the handles |
+//! | **Power loss** | lost or torn, sector by sector at absolute 512-byte boundaries | durable up to a random prefix of their order | stay, with torn content: nothing closed them |
+//!
+//! A flush of any file makes every name change before it durable (NTFS's ordered log), and that
+//! file's data. Files are inodes behind names, so a rename moves data that is not yet durable
+//! with the name, and a mapping keeps showing the file it was made on after a rename replaced
+//! its name.
 
 use std::collections::BTreeMap;
 
-use crate::platform::{Storage, StoreError};
+use crate::platform::{MapId, Storage, StoreError};
 
 /// What the log records.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -18,6 +29,13 @@ pub enum WriteKind {
     Lock,
 }
 
+/// How the process stops.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum StopKind {
+    Kill,
+    PowerLoss,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Logged {
     pub kind: WriteKind,
@@ -26,15 +44,33 @@ pub struct Logged {
     pub site: &'static str,
 }
 
+type Inode = u64;
+
+/// A data change not yet flushed.
+#[derive(Clone, Debug)]
+enum DataOp {
+    Write(u64, Vec<u8>),
+    SetLen(u64),
+}
+
 #[derive(Clone, Debug, Default)]
 struct File {
-    /// What survives a stop.
+    /// What survives a power loss.
     durable: Vec<u8>,
     /// What a reader sees now.
     current: Vec<u8>,
-    /// Unflushed writes, oldest first: offset and bytes.
-    unflushed: Vec<(u64, Vec<u8>)>,
+    /// Data changes since the last flush, oldest first.
+    unflushed: Vec<DataOp>,
     delete_on_close: bool,
+}
+
+/// A name change not yet made durable by a flush: a create, a delete, or one rename, each
+/// whole in the log.
+#[derive(Clone, Debug)]
+enum Meta {
+    Bind(String, Inode),
+    Unbind(String),
+    Rename(String, String),
 }
 
 /// A scanner holding a file.
@@ -44,51 +80,69 @@ pub struct Holder {
     pub delete_sharing: bool,
 }
 
-/// What the switch of a pending rename restores at a stop.
-#[derive(Clone, Debug)]
-struct Unflushed {
-    to: String,
-    before: Option<File>,
-    from: String,
-    moved: File,
-}
-
 #[derive(Clone, Debug)]
 pub struct FakeStore {
-    files: BTreeMap<String, File>,
+    inodes: BTreeMap<Inode, File>,
+    /// Names as a reader sees them now.
+    names: BTreeMap<String, Inode>,
+    /// Names as they survive a power loss.
+    durable_names: BTreeMap<String, Inode>,
+    /// Name changes since the last flush, in order.
+    meta: Vec<Meta>,
+    next_inode: Inode,
+    /// The index's mappings: the inode, and whether each shares delete.
+    maps: BTreeMap<MapId, (Inode, bool)>,
+    next_map: MapId,
     pub log: Vec<Logged>,
     pub holders: Vec<Holder>,
     pub full: bool,
-    /// Stop at the `nth` (from 0) coming write of this kind.
-    pub stop_at: Option<(WriteKind, u32)>,
+    /// Stop at the `nth` (from 0) coming write of this kind, as this kind of stop.
+    pub stop_at: Option<(WriteKind, u32, StopKind)>,
     pub stopped: bool,
-    renames: Vec<Unflushed>,
+    /// How the last stop happened.
+    pub last_stop: Option<StopKind>,
     lock: Option<u32>,
     /// The site the next logged operation is tagged with.
     pub site: &'static str,
-    /// When false, writes are atomic and never torn (the sabotage
+    /// When false, writes are durable at once and never torn (the sabotage
     /// `fake_store_tears_holds_and_fills` turns red on); likewise holds and fills.
     pub tears: bool,
     pub holds: bool,
     pub fills: bool,
+    /// When false `stop_at` never fires (a harness toy's flaw reached only through a stop goes
+    /// green).
+    pub stops: bool,
+    /// When true `stop_at` is noted and not obeyed: the log index of each write a stop would
+    /// have hit, so a survey reads where the crash points land in the writes around them.
+    pub survey: bool,
+    pub would_stop: Vec<usize>,
     rng: u64,
 }
 
 impl FakeStore {
     pub fn new(seed: u64) -> Self {
         Self {
-            files: BTreeMap::new(),
+            inodes: BTreeMap::new(),
+            names: BTreeMap::new(),
+            durable_names: BTreeMap::new(),
+            meta: Vec::new(),
+            next_inode: 0,
+            maps: BTreeMap::new(),
+            next_map: 0,
             log: Vec::new(),
             holders: Vec::new(),
             full: false,
             stop_at: None,
             stopped: false,
-            renames: Vec::new(),
+            last_stop: None,
             lock: None,
             site: "",
             tears: true,
             holds: true,
             fills: true,
+            stops: true,
+            survey: false,
+            would_stop: Vec::new(),
             rng: seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1,
         }
     }
@@ -110,14 +164,18 @@ impl FakeStore {
             file: file.to_string(),
             site: self.site,
         });
-        if let Some((at, nth)) = self.stop_at {
-            if at == kind {
+        if let Some((at, nth, how)) = self.stop_at {
+            if at == kind && self.stops {
                 if nth == 0 {
                     self.stop_at = None;
-                    self.stop();
+                    if self.survey {
+                        self.would_stop.push(self.log.len() - 1);
+                        return Ok(());
+                    }
+                    self.stop(how);
                     return Err(StoreError::Stopped);
                 }
-                self.stop_at = Some((at, nth - 1));
+                self.stop_at = Some((at, nth - 1, how));
             }
         }
         Ok(())
@@ -130,43 +188,126 @@ impl FakeStore {
         self.holders.iter().find(|holder| holder.file == file)
     }
 
-    /// The process stops: unflushed writes are lost or torn at a 512-byte boundary, an
-    /// unflushed rename is undone, delete-on-close files go, the lock is free.
-    pub fn stop(&mut self) {
-        self.stopped = true;
-        for unflushed in std::mem::take(&mut self.renames).into_iter().rev() {
-            self.files.remove(&unflushed.to);
-            if let Some(before) = unflushed.before {
-                self.files.insert(unflushed.to.clone(), before);
+    /// Whether the index maps the file at `name` without delete sharing.
+    fn mapped_exclusive(&self, name: &str) -> bool {
+        self.names.get(name).is_some_and(|inode| {
+            self.maps
+                .values()
+                .any(|(one, share)| one == inode && !share)
+        })
+    }
+
+    fn bind(&mut self, name: &str, inode: Inode) {
+        self.names.insert(name.to_string(), inode);
+        self.meta.push(Meta::Bind(name.to_string(), inode));
+    }
+
+    fn unbind(&mut self, name: &str) {
+        self.names.remove(name);
+        self.meta.push(Meta::Unbind(name.to_string()));
+    }
+
+    fn apply_meta(names: &mut BTreeMap<String, Inode>, meta: &Meta) {
+        match meta {
+            Meta::Bind(name, inode) => {
+                names.insert(name.clone(), *inode);
             }
-            self.files.insert(unflushed.from.clone(), unflushed.moved);
-        }
-        let names: Vec<String> = self.files.keys().cloned().collect();
-        for name in names {
-            let mut file = self.files.remove(&name).expect("listed");
-            if file.delete_on_close {
-                continue;
+            Meta::Unbind(name) => {
+                names.remove(name);
             }
-            let mut durable = file.durable.clone();
-            for (offset, bytes) in std::mem::take(&mut file.unflushed) {
-                // Lost whole, written whole, or torn after some 512-byte sectors.
-                let sectors = bytes.len().div_ceil(512) as u64;
-                let kept = if self.tears {
-                    (self.random() % (sectors + 1)) as usize * 512
-                } else {
-                    0
-                };
-                let kept = kept.min(bytes.len());
-                if kept > 0 {
-                    write_at(&mut durable, offset, &bytes[..kept]);
+            Meta::Rename(from, to) => {
+                if let Some(inode) = names.remove(from) {
+                    names.insert(to.clone(), inode);
                 }
             }
-            file.current = durable.clone();
-            file.durable = durable;
-            self.files.insert(name, file);
         }
+    }
+
+    /// The process stops, as `how`. The lock is free after either; a power loss also ends every
+    /// scanner's hold, since the machine restarted.
+    pub fn stop(&mut self, how: StopKind) {
+        self.stopped = true;
+        self.last_stop = Some(how);
+        self.maps.clear();
         self.lock = None;
-        self.holders.clear();
+        match how {
+            StopKind::Kill => {
+                for file in self.inodes.values_mut() {
+                    file.durable = file.current.clone();
+                    file.unflushed.clear();
+                }
+                let closing: Vec<String> = self
+                    .names
+                    .iter()
+                    .filter(|(_, inode)| self.inodes[inode].delete_on_close)
+                    .map(|(name, _)| name.clone())
+                    .collect();
+                for name in closing {
+                    self.names.remove(&name);
+                }
+                self.durable_names = self.names.clone();
+                self.meta.clear();
+            }
+            StopKind::PowerLoss => {
+                let pending = std::mem::take(&mut self.meta);
+                let kept = (self.random() % (pending.len() as u64 + 1)) as usize;
+                let mut names = self.durable_names.clone();
+                for meta in &pending[..kept] {
+                    Self::apply_meta(&mut names, meta);
+                }
+                let inodes: Vec<Inode> = self.inodes.keys().copied().collect();
+                for inode in inodes {
+                    let mut file = self.inodes.remove(&inode).expect("listed");
+                    let mut bytes = file.durable.clone();
+                    for op in std::mem::take(&mut file.unflushed) {
+                        match op {
+                            DataOp::SetLen(len) => {
+                                if self.random() % 2 == 0 {
+                                    bytes.resize(len as usize, 0);
+                                }
+                            }
+                            DataOp::Write(offset, data) => self.tear(&mut bytes, offset, &data),
+                        }
+                    }
+                    file.durable = bytes.clone();
+                    file.current = bytes;
+                    self.inodes.insert(inode, file);
+                }
+                self.durable_names = names.clone();
+                self.names = names;
+                self.holders.clear();
+            }
+        }
+        let live: std::collections::BTreeSet<Inode> = self.names.values().copied().collect();
+        self.inodes.retain(|inode, _| live.contains(inode));
+    }
+
+    /// One unflushed write as a power loss leaves it: by sectors of the file (absolute 512-byte
+    /// boundaries), lost whole, kept whole, a prefix of them, or each on its own.
+    fn tear(&mut self, into: &mut Vec<u8>, offset: u64, data: &[u8]) {
+        let end = offset + data.len() as u64;
+        let first = offset / 512;
+        let last = end.div_ceil(512);
+        let shape = self.random() % 4;
+        let prefix = first + self.random() % (last - first + 1);
+        for sector in first..last {
+            let keep = match shape {
+                0 => false,
+                1 => true,
+                2 => sector < prefix,
+                _ => self.random() % 2 == 0,
+            };
+            if !keep {
+                continue;
+            }
+            let from = (sector * 512).max(offset);
+            let to = ((sector + 1) * 512).min(end);
+            write_at(
+                into,
+                from,
+                &data[(from - offset) as usize..(to - offset) as usize],
+            );
+        }
     }
 
     /// Opened again after a stop.
@@ -176,7 +317,9 @@ impl FakeStore {
 
     /// What a file holds as a reader maps it, for tests.
     pub fn bytes(&self, file: &str) -> Option<&[u8]> {
-        self.files.get(file).map(|file| file.current.as_slice())
+        self.names
+            .get(file)
+            .map(|inode| self.inodes[inode].current.as_slice())
     }
 
     pub fn hold(&mut self, file: &str, delete_sharing: bool) {
@@ -204,103 +347,184 @@ impl Storage for FakeStore {
         if self.full && self.fills {
             return Err(StoreError::Full);
         }
+        if self.mapped_exclusive(file) {
+            return Err(StoreError::Sharing);
+        }
         self.point(WriteKind::Write, file)?;
-        self.files.insert(
-            file.to_string(),
+        self.next_inode += 1;
+        let inode = self.next_inode;
+        self.inodes.insert(
+            inode,
             File {
                 delete_on_close,
                 ..File::default()
             },
         );
+        self.bind(file, inode);
         Ok(())
     }
 
     fn write(&mut self, file: &str, offset: u64, bytes: &[u8]) -> Result<(), StoreError> {
-        if !self.files.contains_key(file) {
+        let Some(&inode) = self.names.get(file) else {
             return Err(StoreError::Missing);
-        }
+        };
         if self.full && self.fills {
             return Err(StoreError::Full);
         }
         self.point(WriteKind::Write, file)?;
-        let entry = self.files.get_mut(file).expect("checked");
+        let tears = self.tears;
+        let entry = self.inodes.get_mut(&inode).expect("named");
         write_at(&mut entry.current, offset, bytes);
-        if self.tears {
-            entry.unflushed.push((offset, bytes.to_vec()));
+        if tears {
+            entry.unflushed.push(DataOp::Write(offset, bytes.to_vec()));
         } else {
             write_at(&mut entry.durable, offset, bytes);
         }
         Ok(())
     }
 
-    fn flush(&mut self, file: &str) -> Result<(), StoreError> {
-        if !self.files.contains_key(file) {
+    fn set_len(&mut self, file: &str, len: u64) -> Result<(), StoreError> {
+        let Some(&inode) = self.names.get(file) else {
             return Err(StoreError::Missing);
+        };
+        let grows = len > self.inodes[&inode].current.len() as u64;
+        if grows && self.full && self.fills {
+            return Err(StoreError::Full);
         }
+        self.point(WriteKind::Write, file)?;
+        let tears = self.tears;
+        let entry = self.inodes.get_mut(&inode).expect("named");
+        entry.current.resize(len as usize, 0);
+        if tears {
+            entry.unflushed.push(DataOp::SetLen(len));
+        } else {
+            entry.durable.resize(len as usize, 0);
+        }
+        Ok(())
+    }
+
+    fn flush(&mut self, file: &str) -> Result<(), StoreError> {
+        let Some(&inode) = self.names.get(file) else {
+            return Err(StoreError::Missing);
+        };
         self.point(WriteKind::Flush, file)?;
-        let entry = self.files.get_mut(file).expect("checked");
+        let entry = self.inodes.get_mut(&inode).expect("named");
         entry.durable = entry.current.clone();
         entry.unflushed.clear();
-        self.renames.retain(|unflushed| unflushed.to != file);
+        // The log is forced: every name change before this flush is durable.
+        for meta in std::mem::take(&mut self.meta) {
+            Self::apply_meta(&mut self.durable_names, &meta);
+        }
+        // A file no name, durable name or mapping reaches is gone for good.
+        let live: std::collections::BTreeSet<Inode> = self
+            .names
+            .values()
+            .chain(self.durable_names.values())
+            .copied()
+            .chain(self.maps.values().map(|(inode, _)| *inode))
+            .collect();
+        self.inodes.retain(|inode, _| live.contains(inode));
+        Ok(())
+    }
+
+    fn close(&mut self, file: &str) -> Result<(), StoreError> {
+        let Some(&inode) = self.names.get(file) else {
+            return Err(StoreError::Missing);
+        };
+        if self.inodes[&inode].delete_on_close {
+            self.point(WriteKind::Delete, file)?;
+            self.unbind(file);
+        }
         Ok(())
     }
 
     fn replace(&mut self, from: &str, to: &str) -> Result<(), StoreError> {
-        if !self.files.contains_key(from) {
+        let Some(&inode) = self.names.get(from) else {
             return Err(StoreError::Missing);
-        }
-        if self.held(to).is_some_and(|holder| !holder.delete_sharing) {
+        };
+        if self.held(to).is_some_and(|holder| !holder.delete_sharing) || self.mapped_exclusive(to) {
             return Err(StoreError::Sharing);
         }
         self.point(WriteKind::Rename, to)?;
-        let moved = self.files.remove(from).expect("checked");
-        let before = self.files.remove(to);
-        self.renames.push(Unflushed {
-            to: to.to_string(),
-            before,
-            from: from.to_string(),
-            moved: moved.clone(),
-        });
-        self.files.insert(to.to_string(), moved);
+        self.names.remove(from);
+        self.names.insert(to.to_string(), inode);
+        self.meta
+            .push(Meta::Rename(from.to_string(), to.to_string()));
         Ok(())
     }
 
     fn replace_by_move(&mut self, from: &str, to: &str) -> Result<(), StoreError> {
-        if self.held(to).is_some() {
+        let mapped = self
+            .names
+            .get(to)
+            .is_some_and(|inode| self.maps.values().any(|(one, _)| one == inode));
+        if self.held(to).is_some() || mapped {
             return Err(StoreError::Refused);
         }
         self.replace(from, to)
     }
 
     fn delete(&mut self, file: &str) -> Result<(), StoreError> {
-        if !self.files.contains_key(file) {
+        if !self.names.contains_key(file) {
             return Err(StoreError::Missing);
         }
-        if self.held(file).is_some_and(|holder| !holder.delete_sharing) {
+        if self.held(file).is_some_and(|holder| !holder.delete_sharing)
+            || self.mapped_exclusive(file)
+        {
             return Err(StoreError::Sharing);
         }
         self.point(WriteKind::Delete, file)?;
-        self.files.remove(file);
-        self.renames.retain(|unflushed| unflushed.to != file);
+        self.unbind(file);
         Ok(())
+    }
+
+    fn map(&mut self, file: &str, delete_sharing: bool) -> Result<MapId, StoreError> {
+        if self.stopped {
+            return Err(StoreError::Stopped);
+        }
+        let Some(&inode) = self.names.get(file) else {
+            return Err(StoreError::Missing);
+        };
+        self.next_map += 1;
+        self.maps.insert(self.next_map, (inode, delete_sharing));
+        Ok(self.next_map)
+    }
+
+    fn view(&self, map: MapId) -> Result<Vec<u8>, StoreError> {
+        if self.stopped {
+            return Err(StoreError::Stopped);
+        }
+        let (inode, _) = self.maps.get(&map).ok_or(StoreError::Missing)?;
+        self.inodes
+            .get(inode)
+            .map(|file| file.current.clone())
+            .ok_or(StoreError::Missing)
+    }
+
+    fn unmap(&mut self, map: MapId) {
+        self.maps.remove(&map);
+    }
+
+    fn allocated(&self, file: &str) -> Result<u64, StoreError> {
+        let inode = self.names.get(file).ok_or(StoreError::Missing)?;
+        Ok((self.inodes[inode].current.len() as u64).div_ceil(4096) * 4096)
     }
 
     fn read(&self, file: &str) -> Result<Vec<u8>, StoreError> {
         if self.stopped {
             return Err(StoreError::Stopped);
         }
-        self.files
-            .get(file)
-            .map(|file| file.current.clone())
+        self.bytes(file)
+            .map(<[u8]>::to_vec)
             .ok_or(StoreError::Missing)
     }
 
     fn exists(&self, file: &str) -> bool {
-        self.files.contains_key(file)
+        self.names.contains_key(file)
     }
 
     fn files(&self) -> Vec<String> {
-        self.files.keys().cloned().collect()
+        self.names.keys().cloned().collect()
     }
 
     fn lock(&mut self, owner: u32) -> Result<(), StoreError> {

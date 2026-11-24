@@ -118,7 +118,11 @@ pub fn next(rules: Rules, current: State, low: bool, reading: &Reading) -> State
     let commit_at = |percent: u64| commit.is_none_or(|have| have >= percent);
     match rules {
         Rules::Windows => {
-            let load = 100 - (available.saturating_mul(100) / reading.total.max(1)).min(100);
+            // The OS's own load when the reading has it, as today's `memory_tight` reads it;
+            // worked out from the bytes only when it does not.
+            let load = reading.load.map(u64::from).unwrap_or_else(|| {
+                100 - (available.saturating_mul(100) / reading.total.max(1)).min(100)
+            });
             let critical = low || available < 256 * MB || commit_under(5);
             let pressure = load >= 90 || commit_under(10);
             match current {
@@ -219,6 +223,7 @@ pub fn linux_reading(meminfo: &str, overcommit: &str, pressure: Option<&str>) ->
     Reading {
         total,
         available,
+        load: None,
         commit,
         level,
     }

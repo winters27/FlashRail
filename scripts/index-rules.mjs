@@ -6,7 +6,8 @@
  *   a verdict can never be read back from the index it checks. The model's windows coming from
  *   its own operations (`windows_come_from_the_model`) rests on this rule.
  * - `flashrail-index` has no tokio and no GPUI, and Win32 only under `src/platform/windows/`:
- *   no `windows::`, `windows_sys::`, `#[link(` or `extern "system"` anywhere else in its sources.
+ *   no `windows::`, `windows_sys::`, `windows_targets::`, `windows_core::`, `winapi::`,
+ *   `#[link(` or `extern "system"` anywhere else in its sources.
  * - `flashrail-index` takes `flashrail-match`'s `reference` feature only as a dev-dependency.
  *
  * Each rule is a function over text, handed its planted fault by `selfTests`.
@@ -70,7 +71,7 @@ export function indexSeams(files) {
       found.push(problem(path, lineOf(text, hit.index), `uses ${hit[1]}: flashrail-index has no tokio and no GPUI (design 3.1)`));
     }
     if (path.startsWith(WINDOWS)) continue;
-    for (const hit of lexed.matchAll(/\bwindows(?:_sys)?\s*::|#\s*\[\s*link\s*\(|\bextern\s+"system"/g)) {
+    for (const hit of lexed.matchAll(/\b(?:windows(?:_sys|_targets|_core)?|winapi)\s*::|#\s*\[\s*link\s*\(|\bextern\s+"system"/g)) {
       found.push(
         problem(path, lineOf(text, hit.index), "calls Win32 outside src/platform/windows/: the engine runs over the platform traits only (design 3.1)"),
       );
@@ -140,6 +141,10 @@ export function selfTests() {
   expect("GPUI in the index", indexSeams(rs(`${INDEX}/src/engine/x.rs`, "use gpui::App;\n")), true);
   expect("Win32 in the engine", indexSeams(rs(`${INDEX}/src/engine/x.rs`, "use windows::Win32::Foundation::HANDLE;\n")), true);
   expect("a link block in the engine", indexSeams(rs(`${INDEX}/src/engine/x.rs`, '#[link(name = "ntdll")]\nextern "system" { fn f(); }\n')), true);
+  expect("windows_targets in the engine", indexSeams(rs(`${INDEX}/src/engine/x.rs`, 'windows_targets::link!("kernel32.dll" "system" fn f());\n')), true);
+  expect("winapi in the engine", indexSeams(rs(`${INDEX}/src/engine/x.rs`, "use winapi::um::fileapi::CreateFileW;\n")), true);
+  expect("windows_core in the engine", indexSeams(rs(`${INDEX}/src/engine/x.rs`, "fn f() -> windows_core::Result<()> { Ok(()) }\n")), true);
+  expect("a name ending in windows_core", indexSeams(rs(`${INDEX}/src/engine/x.rs`, "fn f() { my_windows_core::run(); }\n")), false);
   expect("Win32 under platform/windows", indexSeams(rs(`${WINDOWS}journal.rs`, "use windows::Win32::Foundation::HANDLE;\n")), false);
   expect("Win32 named in a string", indexSeams(rs(`${INDEX}/src/engine/x.rs`, 'const S: &str = "windows::Win32";\n')), false);
   expect(

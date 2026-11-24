@@ -1,6 +1,8 @@
-//! The fake root watch of a journal-less unit (design 5.2, 11.2): unit-relative paths,
-//! actions, a short (8.3) alias in place of a long last name sometimes, and an overflow past
-//! its buffer. It records only while armed: a change before the arm is in no record.
+//! The fake root watch of a journal-less unit (design 5.2, 11.2): unit-relative paths, actions,
+//! the entry's 8.3 alias in place of its long last name sometimes (the alias the disk assigned
+//! it in its folder, `volume::short_name`), and an overflow past its buffer. It records only
+//! while armed: a change before the arm is in no record. It never expands an alias: the index
+//! does that through the parent's listing.
 
 use crate::platform::{Change, Cursor, Gap, Target};
 
@@ -28,34 +30,6 @@ pub struct Watch {
     pub overflowed: bool,
 }
 
-/// An 8.3 alias of a long name: its first six letters or digits, `~1`, and its extension's
-/// first three.
-pub fn short_alias(name: &[u16]) -> Vec<u16> {
-    let text = String::from_utf16_lossy(name);
-    let (stem, ext) = match text.rfind('.') {
-        Some(dot) if dot > 0 => (&text[..dot], &text[dot + 1..]),
-        _ => (text.as_str(), ""),
-    };
-    let stem: String = stem
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric())
-        .take(6)
-        .collect::<String>()
-        .to_uppercase();
-    let ext: String = ext
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric())
-        .take(3)
-        .collect::<String>()
-        .to_uppercase();
-    let alias = if ext.is_empty() {
-        format!("{stem}~1")
-    } else {
-        format!("{stem}~1.{ext}")
-    };
-    alias.encode_utf16().collect()
-}
-
 impl Watch {
     pub fn new(capacity: usize) -> Self {
         Self {
@@ -75,22 +49,10 @@ impl Watch {
         self.records.clear();
     }
 
-    pub fn push(
-        &mut self,
-        mut path: Vec<Vec<u16>>,
-        action: WatchAction,
-        folder: bool,
-        short: bool,
-    ) {
+    /// Records a change at `path`, its last name already the alias when the record names it so.
+    pub fn push(&mut self, path: Vec<Vec<u16>>, action: WatchAction, folder: bool) {
         if !self.armed {
             return;
-        }
-        if short {
-            if let Some(last) = path.last_mut() {
-                if last.len() > 12 || String::from_utf16_lossy(last).contains(' ') {
-                    *last = short_alias(last);
-                }
-            }
         }
         self.records.push(WatchRecord {
             path,
@@ -129,6 +91,9 @@ impl Watch {
                 folders.push((Target::Path(record.path), true));
             }
         }
-        Change::Folders(folders)
+        Change::Folders {
+            folders,
+            through: Cursor::default(),
+        }
     }
 }

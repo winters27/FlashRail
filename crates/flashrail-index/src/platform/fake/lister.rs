@@ -3,6 +3,10 @@
 //! already returned show the old state and the later ones the new. The order is a hidden
 //! total order drawn per listing, as an enumeration's index order is: an entry renamed from
 //! behind the cursor to ahead of it appears twice, one renamed the other way not at all.
+//!
+//! A path is resolved by real names only, as each folder compares them: an 8.3 alias in a
+//! watch record is the index's to expand through the parent's listing (`Child::short`,
+//! design 5.2), never the fake's.
 
 use super::points::Point;
 use super::volume::FakeNode;
@@ -33,6 +37,7 @@ fn child_of(node: &FakeNode) -> Child {
     };
     Child {
         name: node.name.clone(),
+        short: node.short.clone(),
         kind,
         kib: node.kib,
         time: node.time,
@@ -58,12 +63,7 @@ impl Fake {
                 let mut at = &fake.root;
                 let mut path = Vec::new();
                 for name in names {
-                    let index = at.child(name).or_else(|| {
-                        // An 8.3 alias: the child whose alias it is.
-                        at.children
-                            .iter()
-                            .position(|child| super::watch::short_alias(&child.name) == *name)
-                    })?;
+                    let index = at.child(name)?;
                     at = &at.children[index];
                     path.push(at.name.clone());
                 }
@@ -144,7 +144,7 @@ impl Lister for Fake {
             std::collections::VecDeque::new();
         let mut read_at = None;
         loop {
-            if read_at != Some(self.disk.changes) {
+            if read_at != Some(self.disk.changes) && (self.rereads || read_at.is_none()) {
                 read_at = Some(self.disk.changes);
                 let Some((now_path, _)) = self.resolve(unit, &Target::Key(key)) else {
                     break;

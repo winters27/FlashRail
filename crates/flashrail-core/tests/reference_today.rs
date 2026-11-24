@@ -349,8 +349,8 @@ fn fixture_model(seed: u64, at: &Path) -> (Model, Vec<String>, Vec<String>) {
         env,
         std::env::current_dir().expect("a current folder"),
     );
-    let model = Model {
-        units: vec![Unit {
+    let model = Model::new(
+        vec![Unit {
             id: 0,
             mount,
             source: Source::Journal,
@@ -358,7 +358,7 @@ fn fixture_model(seed: u64, at: &Path) -> (Model, Vec<String>, Vec<String>) {
             root,
         }],
         scope,
-    };
+    );
     (model, roots, excluded)
 }
 

@@ -14,6 +14,7 @@ pub fn windows_reading(load: u64, commit: u64) -> Reading {
     Reading {
         total,
         available: total * (100 - load) / 100,
+        load: Some(load as u32),
         commit: Some(crate::platform::Commit {
             limit: 64 * GB,
             available: 64 * GB * commit / 100,
