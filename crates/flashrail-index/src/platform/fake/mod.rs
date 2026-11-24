@@ -44,6 +44,9 @@ pub struct Fake {
     pub power: power::FakePower,
     pub faults: faults::FakeFaults,
     cursors: HashMap<UnitId, Cursor>,
+    /// Where each journal unit's reads have reached in this process: the read a real index
+    /// keeps waiting there wakes it, not the older cursor it resumes to retry a refused commit.
+    reached: HashMap<UnitId, Cursor>,
     /// Listings and record reads since the index began its batch.
     pub listings: u32,
     pub records: u32,
@@ -74,6 +77,7 @@ impl Fake {
             power: power::FakePower::default(),
             faults: faults::FakeFaults::default(),
             cursors: HashMap::new(),
+            reached: HashMap::new(),
             listings: 0,
             records: 0,
             widest: 0,
@@ -132,6 +136,15 @@ impl Fake {
         });
         if read_all {
             fake.journal.roll_back(records);
+            // The reads waiting past the journal's new end wait at that end: the next record
+            // wakes the index, which then reads the reuse from its own cursor.
+            let next = fake.journal.next;
+            if let Some(reached) = self.reached.get_mut(&unit) {
+                if reached.usn > next {
+                    reached.usn = next;
+                    reached.fingerprint = None;
+                }
+            }
         } else {
             fake.journal.truncate();
         }
@@ -142,6 +155,19 @@ impl Fake {
     pub fn process_ended(&mut self) {
         for fake in &mut self.disk.units {
             fake.watch.disarm();
+        }
+        self.reached.clear();
+    }
+
+    /// A read reached `cursor`: the furthest of the process's reads of the unit, or the start of
+    /// another journal.
+    fn reach_read(&mut self, unit: UnitId, cursor: Cursor) {
+        let further = self
+            .reached
+            .get(&unit)
+            .is_none_or(|was| was.journal != cursor.journal || cursor.usn > was.usn);
+        if further {
+            self.reached.insert(unit, cursor);
         }
     }
 
@@ -155,9 +181,45 @@ impl Fake {
     /// each leaves is observed, since a read already under way can return it.
     pub fn reach(&mut self, point: Point) {
         for pending in self.points.take(point) {
-            pending(&mut self.disk);
+            pending(&mut self.disk, &mut self.faults);
             self.observe();
         }
+    }
+
+    /// Whether the unit's change source has something for the index now: a record past where
+    /// its reads reached, a gap a read from there would meet, or a watch's records or overflow.
+    /// This is what wakes an index on a real machine (card F1.1c, C1). An index that resumed an
+    /// older cursor to retry a refused commit is not woken by the records it read already: it
+    /// retries at a wake that happens anyway.
+    pub fn has_news(&self, unit: UnitId) -> bool {
+        let Some(fake) = self.disk.unit(unit) else {
+            return false;
+        };
+        if !fake.present {
+            return false;
+        }
+        match fake.source {
+            SourceKind::Journal => self
+                .reached
+                .get(&unit)
+                .or(self.cursors.get(&unit))
+                .is_some_and(|cursor| {
+                    let mut cursor = *cursor;
+                    !matches!(fake.journal.step(&mut cursor, 1), Change::Caught(_))
+                }),
+            SourceKind::Watch => fake.watch.overflowed || !fake.watch.records.is_empty(),
+        }
+    }
+
+    /// How many records the change sources have lost so far: journal records past its
+    /// capacity, and watch buffers overflowed. A step that loses any is followed by a quiet one
+    /// (card F1.1c, M13).
+    pub fn lost(&self) -> u64 {
+        self.disk
+            .units
+            .iter()
+            .map(|unit| unit.journal.dropped + unit.watch.overflows)
+            .sum()
     }
 
     pub(crate) fn observe(&mut self) {
@@ -189,6 +251,11 @@ impl ChangeSource for Fake {
             fingerprint: None,
         });
         self.cursors.insert(unit, start);
+        // Resuming at the journal's end, or a process's first resume, starts the reads there;
+        // an older cursor resumed to retry a refused commit leaves them where they reached.
+        if cursor.is_none() || !self.reached.contains_key(&unit) {
+            self.reached.insert(unit, start);
+        }
     }
 
     fn step(&mut self, unit: UnitId, budget: usize) -> Change {
@@ -199,6 +266,7 @@ impl ChangeSource for Fake {
         if !fake.present {
             return Change::Unavailable(21);
         }
+        let mut reached = None;
         let change = match fake.source {
             SourceKind::Journal => {
                 let journal_id = fake.journal.id;
@@ -215,6 +283,7 @@ impl ChangeSource for Fake {
                 } else {
                     0
                 };
+                reached = Some(*cursor);
                 (change, read)
             }
             SourceKind::Watch => {
@@ -228,6 +297,9 @@ impl ChangeSource for Fake {
             }
         };
         let (change, read) = change;
+        if let Some(cursor) = reached {
+            self.reach_read(unit, cursor);
+        }
         for _ in 0..read {
             let at = self.records;
             self.records += 1;

@@ -77,7 +77,7 @@ fn check_mid_listing(rereads: bool) -> Result<(), String> {
             path: vec![units("F"), units("f5")],
             kib: 99,
         };
-        let pending = Box::new(move |disk: &mut Disk| {
+        let pending = Box::new(move |disk: &mut Disk, _: &mut FakeFaults| {
             assert!(disk.apply(&rename, 10));
             assert!(disk.apply(&edit, 10));
         });
@@ -426,6 +426,10 @@ fn check_journal_gaps(drops: bool) -> Result<(), String> {
     if journal.step(&mut cursor, 1) != Change::Gap(Gap::Lost) {
         return Err("a cursor below the first record read no gap".into());
     }
+    // The drops are counted, for the quiet step that follows a loss (card F1.1c, M13).
+    if journal.dropped != 6 {
+        return Err(format!("{} records counted dropped of 6", journal.dropped));
+    }
     let mut caught = Cursor {
         journal: 7,
         usn: journal.first,
@@ -746,7 +750,9 @@ fn fake_points_count_what_the_index_reached() {
         Point::AfterRecordRead(0),
         Point::InsideRebuild(2),
     ] {
-        assert!(points.push(point, Box::new(|_: &mut Disk| {})).is_none());
+        assert!(points
+            .push(point, Box::new(|_: &mut Disk, _: &mut FakeFaults| {}))
+            .is_none());
     }
     assert_eq!(points.take(Point::AfterRecordRead(1)).len(), 0);
     assert_eq!(points.take(Point::AfterRecordRead(0)).len(), 2);
@@ -756,7 +762,10 @@ fn fake_points_count_what_the_index_reached() {
     assert_eq!(points.applied.get(&Point::InsideRebuild(0)), None);
     points.ignoring = vec![Point::InsideSwitch(0)];
     assert!(points
-        .push(Point::InsideSwitch(4), Box::new(|_: &mut Disk| {}))
+        .push(
+            Point::InsideSwitch(4),
+            Box::new(|_: &mut Disk, _: &mut FakeFaults| {}),
+        )
         .is_some());
     assert_eq!(points.waiting(), 0);
 }
@@ -785,6 +794,16 @@ fn fake_clock_and_faults() {
     assert_eq!(faults.breadcrumb(), None);
     assert!(faults.fault(0x10FF, 0xC000_009C));
     assert_eq!(faults.breadcrumb(), Some((base, 0xC000_009C)));
+
+    // The harness's in-page error lands inside a range the index registered, or raises nothing.
+    let mut none = FakeFaults::default();
+    assert!(!none.fault_in_a_range(7, 0xC000_0006));
+    assert_eq!(none.breadcrumb(), None);
+    for pick in 0..64 {
+        assert!(faults.fault_in_a_range(pick, 0xC000_0185));
+        assert_eq!(faults.breadcrumb(), Some((base, 0xC000_0185)));
+    }
+    assert_eq!((none.registered(), faults.registered()), (0, 2));
 }
 
 // ------------------------------------------------------------------ memory

@@ -14,9 +14,9 @@ publish = false
 doctest = false
 
 [features]
-# The fake platform (`platform::fake`), for the reference harness: every cargo run of the
-# workspace's scripts passes `--all-features`, so the tests under `tests/` build with it, and no
-# shipped library carries it. A run without it fails to compile those tests rather than skip them.
+# The fake platform (`platform::fake`), for the reference harness. The tests under `tests/` turn
+# it on through the dev-dependency on this crate below, so a plain `cargo test` builds them as
+# `--all-features` does, and no shipped library carries it.
 fake = []
 
 [dependencies]
@@ -25,6 +25,8 @@ flashrail-match = { path = "../flashrail-match" }
 [dev-dependencies]
 # The reference model, its windows and the generator, for the harness only.
 flashrail-match = { path = "../flashrail-match", features = ["reference"] }
+# The fake platform for the tests under `tests/`.
+flashrail-index = { path = ".", features = ["fake"] }
 
 # The engine's sabotages (card F1.2 on) are compiled in by `--cfg flashrail_sabotage="<name>"`,
 # never by a cargo feature: `--all-features` in verify sets no cfg, so a verify build never

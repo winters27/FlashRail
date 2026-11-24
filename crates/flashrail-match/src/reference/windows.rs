@@ -1,18 +1,18 @@
-//! The windows the design allows (design 11.4), computed from the model's own operations and
-//! the fake platform's states as the generator scheduled them, never from an index.
+//! The windows of design 11.4, computed from the model's own operations and the fake platform's
+//! states as the generator scheduled them, never from an index. They are a record, and no check
+//! reads them (D227): the harness holds the index exact at each quiet rest and to simple
+//! invariants between them, and a failure's report prints the windows open at its step.
 //!
-//! | Window | Allows | Ends |
+//! | Window | What it records | Ends |
 //! | --- | --- | --- |
-//! | in flight | an entry an operation of the step touched may be missing, or answer with any path and facts it had since the last rest | the step's rest |
-//! | busy | rows directly in a folder held busy may be any version of its children since it last rested free; entries below it created since may be missing | it frees and a wake runs |
-//! | absent unit | every row of the unit is missing; none answers | it returns and its catch-up rests |
-//! | disk full | every change since the disk filled is in flight | space returns and a wake runs |
-//! | access regained without a record | the subtree of a folder made readable with no security record may be missing | the next start's first crawl rests |
+//! | in flight | where an operation of the step reached | the step's rest |
+//! | busy | a folder the fake holds busy or failing | it frees and a wake runs, or a quiet step |
+//! | absent unit | a unit away | it returns and its catch-up rests, or a quiet step |
+//! | disk full | the disk refusing writes, and where operations reached since it filled | space returns and a wake runs, or a quiet step |
+//! | access regained without a record | a folder made readable with no security record | the next start's first crawl rests |
 //!
-//! This holds which windows are open and what each covers; which versions of a busy folder's
-//! content an answer may still show is the harness's, from the model's admitted versions
-//! (card F1.1b, C1). A busy window is held on the fake's own key for the folder, so it follows
-//! the folder wherever it moves and never merges with another folder's window on the same path.
+//! A busy window is held on the fake's own key for the folder, so it follows the folder wherever
+//! it moves and never merges with another folder's window on the same path.
 
 use std::collections::BTreeSet;
 
@@ -56,6 +56,8 @@ pub enum Window {
 pub enum Event {
     /// A step began.
     Step(u64),
+    /// The step is quiet (D227): every busy hold, absent unit and full disk ends at its start.
+    QuietStep,
     /// An operation of the step reached here.
     Touched(Reach),
     /// The fake holds the folder with `key`, now at `folder`, busy (or failing) until step
@@ -170,6 +172,13 @@ impl Windows {
     pub fn see(&mut self, event: &Event) {
         match event {
             Event::Step(step) => self.step = *step,
+            // A unit declared gone at the step opens its window again with its own event.
+            Event::QuietStep => {
+                self.busy.clear();
+                self.gone.clear();
+                self.full = None;
+                self.full_reach.clear();
+            }
             Event::Touched(reach) => {
                 self.in_flight.insert(reach.clone());
                 if self.full.is_some() {

@@ -2228,6 +2228,7 @@ dependencies = [
 name = "flashrail-index"
 version = "0.4.8"
 dependencies = [
+ "flashrail-index",
  "flashrail-match",
 ]
 

@@ -1,22 +1,34 @@
-//! The reference harness (design section 11, cards F1.1 and F1.1b) and the toy index that
-//! proves it.
+//! The reference harness (design section 11, cards F1.1, F1.1b and F1.1c) and the toy index
+//! that proves it.
 //!
 //! A step is a burst of 1 to 64 operations with reused names, some applied at named points
 //! inside the index's follower step, its crawl, its rebuild, its switch or its rewrite, with
-//! crashes at every write point, as a kill or a power loss. After every publish inside a step,
-//! and at every query placed at a point, every answered row must be a row the model had since
-//! the last rest, or one a window the model states allows; every row of the last rest that no
-//! operation touched must still answer; after a stop, the first publish keeps what the last
-//! publish before it showed. At every rest the index must equal the model exactly, rows as a
-//! multiset and queries at limits 1, 20, 30 and 200, except what an open busy, absent-unit,
-//! disk-full or regained window allows.
+//! crashes at every write point, as a kill or a power loss. Every 10 steps at most, and in the
+//! step after a crash or a change source's loss, a step is quiet (D227): every timed state ends
+//! and nothing else happens.
 //!
-//! The harness drives an index only through [`IndexUnderTest`]: open, wake, summon and hide, its
-//! search side, its jobs, its files, its next deadline. The toy index here implements it: it
-//! re-crawls the fake platform at every batch that found work and answers from that crawl
-//! through the model's own functions, so it is correct by construction, and what it proves is
-//! the harness. Each `Flaw` breaks one rule, and the tests below hold that the harness turns
-//! each one red. Card F1.2 plugs the real index into the same trait.
+//! - **At a quiet rest** the index equals the model exactly: rows as sorted lists, duplicates
+//!   failing, and every one of the 40 queries at limits 1, 20, 30 and 200. An index that has a
+//!   job mid-way, a switch waiting or a commit owed once nothing is left to wake it fails.
+//! - **Between quiet rests**, at every publish, every query placed at a point and every other
+//!   rest: no row twice, no row the model never had since the last quiet rest, no row below a
+//!   path excluded or refused all that time, and no folder at two paths unless the fake held it
+//!   busy since the last rest.
+//! - **After a stop** the first publish (made at the open, before any crawl) keeps every row
+//!   the last publish before it showed, and brings back none a publish since the last rest had
+//!   removed.
+//!
+//! The harness wakes an index only for an event a real machine would deliver: records waiting
+//! in a change source, its deadline, a start, a summon, a settings, volume or power change, an
+//! operation that landed inside its last wake, or a wake that worked and may have more. The
+//! store decides whether it died, never the index.
+//!
+//! The harness drives an index only through [`IndexUnderTest`]. The toy index here implements
+//! it: it re-crawls the fake platform at every batch that found work and answers from that
+//! crawl through the model's own functions, so it is correct by construction, and what it
+//! proves is the harness. Each `Flaw` breaks one rule, and the tests below hold that the
+//! harness turns each one red through the check meant to catch it. Card F1.2 plugs the real
+//! index into the same trait.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -24,6 +36,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Instant;
 
+use flashrail_index::platform::fake::faults::FakeFaults;
 use flashrail_index::platform::fake::points::Point as FakePoint;
 use flashrail_index::platform::fake::store::{StopKind, WriteKind as StoreKind};
 use flashrail_index::platform::fake::volume::{Disk, FakeNode, FsOp};
@@ -33,7 +46,8 @@ use flashrail_index::platform::{
     PowerSource, SourceKind, Storage, StoreError, Target, UnitId, Volumes,
 };
 use flashrail_match::reference::generator::{
-    world_for, Feedback, Generator, Held, Op, OpKind, Platform, Point, Stop, WriteKind, WIDE_CLASS,
+    world_for, Feedback, Generator, Held, Op, OpKind, Platform, Point, Stop, WriteKind,
+    QUIET_EVERY, WIDE_CLASS,
 };
 use flashrail_match::reference::history::{History, Reach};
 use flashrail_match::reference::model::{
@@ -121,11 +135,20 @@ trait IndexUnderTest: Sized {
         settings: Rc<RefCell<Scope>>,
         config: &Self::Config,
     ) -> Result<Self, StoreError>;
-    /// One wake: a hidden arm's, a timer's, or the catch-up of a summon.
+    /// One wake: a hidden arm's, a timer's, or the catch-up of a summon. The harness wakes the
+    /// index only for an event a real machine would deliver (card F1.1c, C1): records waiting in
+    /// a change source, its deadline, a summon, a start, an operation that landed inside the
+    /// last wake, a wake that worked and may have more, or one of the calls below.
     fn wake(&mut self, fake: &mut Fake) -> Woke;
     /// The launcher is shown: a retry rides this, and the next wake catches up.
     fn summon(&mut self, fake: &mut Fake);
     fn hide(&mut self, fake: &mut Fake);
+    /// The core changed the settings (the shared scope already holds them).
+    fn settings_changed(&mut self, fake: &mut Fake);
+    /// A unit arrived or went: the device event a volume's change delivers.
+    fn volumes_changed(&mut self, fake: &mut Fake);
+    /// The power source or the battery saver changed.
+    fn power_changed(&mut self, fake: &mut Fake);
     /// The search side, answering from what was published.
     fn search(&self) -> Rc<dyn Search>;
     /// A rebuild or a list rewrite starts and runs a step at each wake.
@@ -141,10 +164,10 @@ trait IndexUnderTest: Sized {
     /// The steps of each job.
     fn job_steps(&self) -> JobSteps;
 
-    /// Whether no job is mid-way (D227's quiet): a quiet rest wakes the index until it is.
-    fn settled(&self) -> bool {
-        true
-    }
+    /// Whether no job is mid-way, no switch waits and no commit is owed (D227's quiet). At a
+    /// quiet rest an index that is not settled once nothing is left to wake it fails: it waits
+    /// on nothing (card F1.1c, C1).
+    fn settled(&self) -> bool;
     /// Whether every answer is the model's own function over its rows (the toy alone): only
     /// then may a rest whose rows equal the model's ask fewer than all 40 queries.
     fn answers_through_the_model(&self) -> bool {
@@ -178,6 +201,15 @@ impl<I: IndexUnderTest> IndexUnderTest for Opaque<I> {
     }
     fn hide(&mut self, fake: &mut Fake) {
         self.0.hide(fake)
+    }
+    fn settings_changed(&mut self, fake: &mut Fake) {
+        self.0.settings_changed(fake)
+    }
+    fn volumes_changed(&mut self, fake: &mut Fake) {
+        self.0.volumes_changed(fake)
+    }
+    fn power_changed(&mut self, fake: &mut Fake) {
+        self.0.power_changed(fake)
     }
     fn search(&self) -> Rc<dyn Search> {
         self.0.search()
@@ -770,6 +802,10 @@ struct Applied {
     /// Whether every action applied, on both sides.
     whole: bool,
     disagreed: Option<String>,
+    /// Whether an action that applied changed the settings, or a unit's presence: the events
+    /// the index is told of (card F1.1c, C1).
+    settings: bool,
+    volumes: bool,
 }
 
 fn apply_op(model: &mut Model, disk: &mut Disk, keys: &mut KeyMap, op: &Op, at: u32) -> Applied {
@@ -782,6 +818,8 @@ fn apply_op(model: &mut Model, disk: &mut Disk, keys: &mut KeyMap, op: &Op, at: 
         count: 0,
         whole: true,
         disagreed: None,
+        settings: false,
+        volumes: false,
     };
     let mut inputs = RuleInputs::of(model);
     for action in &op.actions {
@@ -826,6 +864,17 @@ fn apply_op(model: &mut Model, disk: &mut Disk, keys: &mut KeyMap, op: &Op, at: 
             continue;
         }
         out.count += 1;
+        match action {
+            Action::Present { .. } => out.volumes = true,
+            Action::AddRoot(_)
+            | Action::RemoveRoot(_)
+            | Action::AddExclusion(_)
+            | Action::RemoveExclusion(_)
+            | Action::AddNoise(_)
+            | Action::RemoveNoise(_)
+            | Action::DefaultsBump => out.settings = true,
+            _ => {}
+        }
         reach.extend(rule_reach(action, model, &after, &inputs));
         if let Action::Create {
             unit,
@@ -916,11 +965,34 @@ fn hold(model: &Model, disk: &mut Disk, platform: &Platform) -> Option<Event> {
     })
 }
 
+/// Raises the in-page errors an operation carries inside the ranges the index registered for
+/// its mapped views (design 9); one counts as applied only when a range held it.
+fn raise_faults(op: &Op, faults: &mut FakeFaults, world: &mut World) {
+    for platform in &op.platform {
+        if let Platform::InPageError { status, pick } = platform {
+            if faults.fault_in_a_range(*pick, *status) {
+                *world.stats.applied.entry(op.kind).or_default() += 1;
+            }
+        }
+    }
+}
+
 // ------------------------------------------------------------------ the world
 
-/// A path nothing answers below (D227): its unit, the path, and whether it is matched as written
-/// (a refused folder) or in any case (an exclusion, folded).
-type Closed = (UnitId, String, bool);
+/// A path nothing answers below (D227): its unit, the path, and how it matches a row.
+type Closed = (UnitId, String, Shut);
+
+/// How a closed path matches a row (card F1.1c, m3, m10).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shut {
+    /// A refused folder below a case-sensitive folder: rows strictly below it, as written.
+    RefusedAsWritten,
+    /// A refused folder anywhere else: rows strictly below it, folded.
+    Refused,
+    /// An excluded path: a folder at it and every row below it, folded; a file at the path
+    /// itself answers.
+    Excluded,
+}
 
 /// Every version of every entry since the last quiet rest (D227), admitted or not, as links:
 /// which folder was in which folder under which name, and which facts each entry had. A row is
@@ -928,15 +1000,61 @@ type Closed = (UnitId, String, bool);
 /// from any version) and its entry had its facts at some version: so an index that places a
 /// folder by a stale listing of its parent shows a row the model had, and one that makes up a
 /// path or facts does not.
+///
+/// The folders above a row are matched folded, since a row below a named root writes the root as
+/// the scope does. The row's own name is matched as written, and its `demoted` bit as the walk
+/// from some root holding it would set it, so a row in a stale case or with the wrong bit is not
+/// one the model had (card F1.1c, m3).
 #[derive(Clone, Debug, Default)]
 struct Versions {
     /// (unit, parent folder key, folded name) to the folder keys that had that place.
     links: HashMap<(UnitId, u64, String), HashSet<u64>>,
-    /// (unit, folder key, folder or not as a row shows it, time).
-    folders: HashSet<(UnitId, u64, bool, u32)>,
-    /// (unit, parent folder key, folded name, folder or not, KiB, time) of entries that are
-    /// not folders.
-    files: HashSet<(UnitId, u64, String, bool, u32, u32)>,
+    /// The same, by the name as written.
+    named: HashMap<(UnitId, u64, String), HashSet<u64>>,
+    /// (unit, folder key, folder or not as a row shows it, time, demoted).
+    folders: HashSet<(UnitId, u64, bool, u32, bool)>,
+    /// (unit, parent folder key, name as written, folder or not, KiB, time, demoted) of entries
+    /// that are not folders.
+    files: HashSet<(UnitId, u64, String, bool, u32, u32, bool)>,
+}
+
+/// Where the walk from each named root would set `demoted` (a system folder's name right
+/// below the root, and everything under it): each root folded, with how many names it has.
+struct Demotions(Vec<(String, usize)>);
+
+impl Demotions {
+    fn of(scope: &Scope) -> Self {
+        Self(
+            scope
+                .roots
+                .iter()
+                .map(|root| {
+                    let root = folded(root);
+                    let names = root.split('\\').count();
+                    (root, names)
+                })
+                .collect(),
+        )
+    }
+
+    /// The `demoted` bits a row at `written` (`at` folded) may carry: one for each root above
+    /// it, `false` when none is.
+    fn bits(&self, written: &str, at: &str) -> Vec<bool> {
+        let mut out = Vec::new();
+        for (root, names) in &self.0 {
+            if at != root && within(at, root) {
+                let first = written.split('\\').nth(*names).unwrap_or("");
+                let bit = flashrail_match::scope::SYSTEM.contains(&first);
+                if !out.contains(&bit) {
+                    out.push(bit);
+                }
+            }
+        }
+        if out.is_empty() {
+            out.push(false);
+        }
+        out
+    }
 }
 
 impl Versions {
@@ -945,6 +1063,7 @@ impl Versions {
     /// last present at.
     fn restart(&mut self, away: &HashSet<UnitId>) {
         self.links.retain(|(unit, _, _), _| away.contains(unit));
+        self.named.retain(|(unit, _, _), _| away.contains(unit));
         self.folders.retain(|(unit, ..)| away.contains(unit));
         self.files.retain(|(unit, ..)| away.contains(unit));
     }
@@ -956,6 +1075,7 @@ impl Versions {
         node: &Node,
         unit: UnitId,
         path: &str,
+        demotions: &Demotions,
         opens: &dyn Fn(UnitId, &str) -> bool,
         covers: &dyn Fn(UnitId, &str) -> bool,
     ) {
@@ -966,48 +1086,58 @@ impl Versions {
             let here = format!("{path}\\{name}");
             let at = folded(&here);
             if covers(unit, &at) {
+                let bits = demotions.bits(&here, &at);
                 if child.kind == Kind::Folder {
                     self.links
                         .entry((unit, node.key, folded(&name)))
                         .or_default()
                         .insert(child.key);
-                    self.folders
-                        .insert((unit, child.key, child.walked_as_folder(), child.time));
+                    self.named
+                        .entry((unit, node.key, name.to_string()))
+                        .or_default()
+                        .insert(child.key);
+                    for bit in bits {
+                        self.folders.insert((
+                            unit,
+                            child.key,
+                            child.walked_as_folder(),
+                            child.time,
+                            bit,
+                        ));
+                    }
                 } else {
                     let kib = if child.reparse { 0 } else { child.kib };
-                    self.files.insert((
-                        unit,
-                        node.key,
-                        folded(&name),
-                        child.walked_as_folder(),
-                        kib,
-                        child.time,
-                    ));
+                    for bit in bits {
+                        self.files.insert((
+                            unit,
+                            node.key,
+                            name.to_string(),
+                            child.walked_as_folder(),
+                            kib,
+                            child.time,
+                            bit,
+                        ));
+                    }
                 }
             }
             if child.kind == Kind::Folder && opens(unit, &at) {
-                self.take(child, unit, &here, opens, covers);
+                self.take(child, unit, &here, demotions, opens, covers);
             }
         }
     }
 
-    /// Whether the model had `row` at some version, as [`Versions`] says.
-    fn had(&self, model: &Model, row: &Row) -> bool {
-        let Some(unit) = model.unit(row.unit) else {
-            return false;
-        };
+    /// The folder keys a row's parent may be (its path through the links, each from any
+    /// version), and the row's own name as written; `None` when no chain of links reaches it.
+    fn parents<'a>(&self, model: &Model, row: &'a Row) -> Option<(HashSet<u64>, &'a str)> {
+        let unit = model.unit(row.unit)?;
         let mount = folded(&unit.mount);
         let path = folded(&row.path);
-        let Some(rest) = path
+        let rest = path
             .strip_prefix(mount.as_str())
-            .and_then(|rest| rest.strip_prefix('\\'))
-        else {
-            return false;
-        };
+            .and_then(|rest| rest.strip_prefix('\\'))?;
         let parts: Vec<&str> = rest.split('\\').collect();
-        let Some((last, above)) = parts.split_last() else {
-            return false;
-        };
+        let (_, above) = parts.split_last()?;
+        let (_, last) = row.path.rsplit_once('\\')?;
         let mut at: HashSet<u64> = HashSet::from([unit.root.key]);
         for part in above {
             let mut next = HashSet::new();
@@ -1017,11 +1147,38 @@ impl Versions {
                 }
             }
             if next.is_empty() {
-                return false;
+                return None;
             }
             at = next;
         }
-        at.iter().any(|parent| {
+        Some((at, last))
+    }
+
+    /// The folder keys that had a folder row's place, under its name as written.
+    fn keys_at(&self, model: &Model, row: &Row) -> HashSet<u64> {
+        let Some((parents, last)) = self.parents(model, row) else {
+            return HashSet::new();
+        };
+        parents
+            .iter()
+            .filter_map(|parent| self.named.get(&(row.unit, *parent, last.to_string())))
+            .flatten()
+            .copied()
+            .collect()
+    }
+
+    /// The one folder a folder row's path names through the links, when it names one only.
+    fn key_of(&self, model: &Model, row: &Row) -> Option<u64> {
+        let keys = self.keys_at(model, row);
+        (keys.len() == 1).then(|| *keys.iter().next().expect("one"))
+    }
+
+    /// Whether the model had `row` at some version, as [`Versions`] says.
+    fn had(&self, model: &Model, row: &Row) -> bool {
+        let Some((parents, last)) = self.parents(model, row) else {
+            return false;
+        };
+        parents.iter().any(|parent| {
             self.files.contains(&(
                 row.unit,
                 *parent,
@@ -1029,17 +1186,13 @@ impl Versions {
                 row.is_dir,
                 row.kib,
                 row.time,
-            )) || (row.kib == 0
-                && self
-                    .links
-                    .get(&(row.unit, *parent, last.to_string()))
-                    .is_some_and(|children| {
-                        children.iter().any(|child| {
-                            self.folders
-                                .contains(&(row.unit, *child, row.is_dir, row.time))
-                        })
-                    }))
-        })
+                row.demoted,
+            ))
+        }) || (row.kib == 0
+            && self.keys_at(model, row).iter().any(|child| {
+                self.folders
+                    .contains(&(row.unit, *child, row.is_dir, row.time, row.demoted))
+            }))
     }
 }
 
@@ -1060,6 +1213,17 @@ struct Stats {
     /// The operation that took longest to apply to the model and the fake and take into the
     /// versions: its seconds, its kind and its number of actions.
     slowest: (f64, Option<OpKind>, usize),
+    /// The last quiet step, and the most steps from one quiet step to the next (D227: 10).
+    last_quiet: u64,
+    widest_quiet_gap: u64,
+}
+
+/// The events waiting to be told to the index.
+#[derive(Clone, Copy, Debug, Default)]
+struct Notify {
+    settings: bool,
+    volumes: bool,
+    power: bool,
 }
 
 /// The model, what it held since the last rest, the windows' events, and what the checks found.
@@ -1090,6 +1254,18 @@ struct World {
     in_burst: bool,
     /// The last publish before a stop, until the first publish after it is checked.
     reopen_before: Option<Vec<Row>>,
+    /// Every row any publish showed since the last rest, the rest's own answer included: a row
+    /// the last publish before a stop no longer showed had its removal published (card F1.1c,
+    /// C2).
+    shown_since_rest: HashSet<Row>,
+    /// Events the index is told of before its next wake, each a call of its own: the settings
+    /// changed, a unit came or went, the power changed (card F1.1c, C1).
+    notify: Notify,
+    /// A wake a harness call owes the index (an open, a summon), named for a failure's report.
+    owed: Option<&'static str>,
+    /// The folders the fake held busy or failing at some point since the last rest, by fake key,
+    /// with the step each hold ends at (card F1.1c, M11).
+    held: HashMap<(UnitId, u128), u64>,
     /// The row an in-step failure named, for the index to explain.
     failed_row: Option<Row>,
     /// The windows at each step's rest, for `windows_come_from_the_model`.
@@ -1170,9 +1346,10 @@ impl World {
             .filter(|unit| opens(unit.id, &folded(&unit.mount)))
             .map(|unit| (unit.id, &unit.root, unit.mount.as_str()))
             .collect();
+        let demotions = Demotions::of(&self.model.scope);
         let mut versions = std::mem::take(&mut self.since_quiet);
         for (unit, root, mount) in units {
-            versions.take(root, unit, mount, &opens, &covers);
+            versions.take(root, unit, mount, &demotions, &opens, &covers);
         }
         self.since_quiet = versions;
     }
@@ -1181,7 +1358,10 @@ impl World {
     /// exclusion leaves out a folder there and all below it; an entry that is not a folder
     /// answers at the path itself), and each refused folder.
     fn closed_now(&self) -> Vec<Closed> {
-        fn visit(node: &Node, unit: UnitId, path: &str, out: &mut Vec<Closed>) {
+        // `sensitive`: whether a folder from the unit's root down to `node` compares names
+        // exactly, so a name below it may differ from a sibling's only in case.
+        fn visit(node: &Node, unit: UnitId, path: &str, sensitive: bool, out: &mut Vec<Closed>) {
+            let sensitive = sensitive || node.case_sensitive;
             for child in &node.children {
                 if child.kind != Kind::Folder {
                     continue;
@@ -1191,22 +1371,30 @@ impl World {
                 };
                 let here = format!("{path}\\{name}");
                 if child.refused {
-                    // As written: a case-sensitive folder can hold a sibling that differs only
-                    // in case, and is not refused.
-                    out.push((unit, here.clone(), true));
+                    // As written below a case-sensitive folder, which can hold a sibling that
+                    // differs only in case and is not refused; folded anywhere else.
+                    out.push(if sensitive {
+                        (unit, here.clone(), Shut::RefusedAsWritten)
+                    } else {
+                        (unit, folded(&here), Shut::Refused)
+                    });
                 }
-                visit(child, unit, &here, out);
+                visit(child, unit, &here, sensitive, out);
             }
         }
         let mut out = Vec::new();
         for excluded in &self.model.scope.excluded {
             if let Some(unit) = unit_of_path(&self.model, excluded) {
                 // An exclusion matches its path in any case (the scope's own rule).
-                out.push((unit, folded(excluded.trim_end_matches('\\')), false));
+                out.push((
+                    unit,
+                    folded(excluded.trim_end_matches('\\')),
+                    Shut::Excluded,
+                ));
             }
         }
         for unit in &self.model.units {
-            visit(&unit.root, unit.id, &unit.mount, &mut out);
+            visit(&unit.root, unit.id, &unit.mount, false, &mut out);
         }
         // A named root at or below a closed path is walked by its own path: what is below the
         // path may answer then.
@@ -1233,14 +1421,17 @@ impl World {
     /// Whether `row` lies below a path closed at every version since the last quiet rest.
     fn in_closed(&self, row: &Row) -> bool {
         let path = folded(&row.path);
-        self.closed.iter().any(|(unit, closed, exact)| {
+        self.closed.iter().any(|(unit, closed, shut)| {
             *unit == row.unit
-                && if *exact {
-                    row.path
+                && match shut {
+                    Shut::RefusedAsWritten => row
+                        .path
                         .strip_prefix(closed.as_str())
-                        .is_some_and(|rest| rest.starts_with('\\'))
-                } else {
-                    path != *closed && within(&path, closed)
+                        .is_some_and(|rest| rest.starts_with('\\')),
+                    Shut::Refused => path != *closed && within(&path, closed),
+                    // The excluded folder itself is left out too; a file at its path answers
+                    // (card F1.1c, m10).
+                    Shut::Excluded => within(&path, closed) && (path != *closed || row.is_dir),
                 }
         })
     }
@@ -1276,6 +1467,8 @@ impl World {
         if applied.whole && !op.actions.is_empty() {
             *self.stats.applied.entry(op.kind).or_default() += 1;
         }
+        self.notify.settings |= applied.settings;
+        self.notify.volumes |= applied.volumes;
         if op.actions.iter().any(|action| {
             matches!(
                 action,
@@ -1380,7 +1573,44 @@ impl World {
                 return false;
             }
         }
+        // A folder answers at one place in one answer, unless the fake held it busy or failing
+        // since the last rest, so no listing of its own said where it is (card F1.1c, M11). The
+        // folder is the one key its path names through the versions' links. Places are
+        // compared folded: the model itself answers a folder below two named roots spelled in
+        // different cases at both spellings.
+        let mut placed: HashMap<(UnitId, u64), &Row> = HashMap::new();
+        for row in rows.iter().filter(|row| row.is_dir) {
+            let Some(key) = self.since_quiet.key_of(&self.model, row) else {
+                continue;
+            };
+            match placed.get(&(row.unit, key)) {
+                Some(other) if folded(&other.path) != folded(&row.path) => {
+                    let held = self
+                        .keys
+                        .fake
+                        .get(&(row.unit, key))
+                        .is_some_and(|fake| self.held.contains_key(&(row.unit, *fake)));
+                    if !held {
+                        let (other, row) = ((*other).clone(), row.clone());
+                        self.failed_row.get_or_insert_with(|| row.clone());
+                        self.fail(format!(
+                            "{what}: a folder answers at two paths though the fake held it busy at no point since the last rest: {other:?} and {row:?}"
+                        ));
+                        return false;
+                    }
+                }
+                Some(_) => {}
+                None => {
+                    placed.insert((row.unit, key), row);
+                }
+            }
+        }
         true
+    }
+
+    /// Rows a publish showed: kept until the next rest for the crash check (card F1.1c, C2).
+    fn shown(&mut self, rows: &[Row]) {
+        self.shown_since_rest.extend(rows.iter().cloned());
     }
 
     /// An in-step check of what the index answers now.
@@ -1405,11 +1635,13 @@ impl World {
         self.check_rows(&got, &what);
     }
 
-    /// The first publish after a stop (card F1.1b, C2): the in-step rule, and the last publish
-    /// before the stop kept. A publish runs ahead of no flushed `COMMIT`, so what the index had
-    /// published is durable: a row that published and has been admitted without a gap since it
-    /// was first admitted still answers; and a row gone since before a sibling it published was
-    /// admitted does not come back.
+    /// The first publish after a stop (cards F1.1b and F1.1c, C2): the checks between quiet
+    /// rests, and the last publish before the stop kept. A publish runs ahead of no flushed `COMMIT`, so what
+    /// the index had published is durable: a row that published and has been admitted without a
+    /// gap since it was first admitted still answers; a row a publish since the last rest showed
+    /// and the last publish no longer did, and that has left the model once and not come back,
+    /// does not come back; and a row gone since before a sibling it published was admitted does
+    /// not either.
     fn check_reopen(&mut self, before: &[Row], after: &[Row]) {
         self.check_in_step(after, "the first publish after a stop");
         if self.failure.is_some() {
@@ -1418,10 +1650,7 @@ impl World {
         let after_set: HashSet<&Row> = after.iter().collect();
         let before_set: HashSet<&Row> = before.iter().collect();
         for row in before {
-            if after_set.contains(row)
-                || self.windows.absent(row.unit)
-                || self.windows.regained_covers(row)
-            {
+            if after_set.contains(row) {
                 continue;
             }
             if self
@@ -1430,6 +1659,7 @@ impl World {
                 .get(row)
                 .is_some_and(|presence| presence.single() && presence.present)
             {
+                self.failed_row.get_or_insert_with(|| row.clone());
                 self.fail(format!(
                     "the first publish after a stop lost a row the index had published, admitted without a gap since: {row:?}"
                 ));
@@ -1451,7 +1681,7 @@ impl World {
             }
         }
         for row in after {
-            if before_set.contains(row) || self.windows.absent(row.unit) {
+            if before_set.contains(row) {
                 continue;
             }
             let Some(presence) = self.history.presence.get(row) else {
@@ -1463,6 +1693,15 @@ impl World {
             else {
                 continue;
             };
+            // A publish showed it, and the last one no longer did: its removal was published,
+            // so it was durable.
+            if self.shown_since_rest.contains(row) {
+                self.failed_row.get_or_insert_with(|| row.clone());
+                self.fail(format!(
+                    "the first publish after a stop shows a row the last publish had removed: {row:?}"
+                ));
+                return;
+            }
             let parent = folded(row.path.rsplit_once('\\').map_or("", |(above, _)| above));
             if newest
                 .get(&(row.unit, parent))
@@ -1497,6 +1736,8 @@ impl World {
         }
         let search = index.search();
         let rows = search.rows();
+        // What the index shows at the rest is the first publish of the next step's record.
+        self.shown_since_rest = rows.iter().flatten().cloned().collect();
         let mut model_rows: Vec<Row> = keyed.iter().map(|(row, _)| row.clone()).collect();
         model_rows.sort();
         if let Some(mut rows) = rows.clone() {
@@ -1607,17 +1848,26 @@ impl World {
 
     /// The rest is done: the history and the presence start again from the model's rows now,
     /// and at a quiet rest the versions and closed paths the checks between quiet rests read.
-    fn rested(&mut self, keyed: Vec<(Row, Ident)>, quiet: bool) {
+    fn rested(&mut self, keyed: Vec<(Row, Ident)>, quiet: bool, full: bool) {
         self.stats.steps += 1;
         if has_name_pair(&self.model) {
             self.stats.pairs += 1;
         }
-        // Presence restarts only where the index can equal the model: never while a full disk
-        // can hold its publish at an older commit.
-        let restart = !self.windows.full();
+        // Presence restarts where the index can equal the model: at every quiet rest, and at
+        // another rest only while the disk is not full, since a full disk can hold its publish
+        // at an older commit.
+        let restart = quiet || !full;
         let model = self.model.clone();
         self.history.rest_at(&model, keyed, restart);
+        // A hold the fake still has is held since this rest too.
+        let step = self.step;
+        self.held.retain(|_, until| *until > step && !quiet);
         if quiet {
+            self.stats.widest_quiet_gap = self
+                .stats
+                .widest_quiet_gap
+                .max(step - self.stats.last_quiet);
+            self.stats.last_quiet = step;
             let away: HashSet<UnitId> = self
                 .model
                 .units
@@ -1770,15 +2020,35 @@ enum Flaw {
     ListsBeforeArm,
     /// Appends a crawl listing after a newer re-list.
     NoStamp,
-    /// Keeps a folder that moved out of a busy folder among its children when it lists again,
-    /// and places a folder under every listing that names it, so the moved folder answers
-    /// under both parents.
+    /// Places a folder under every listing that names it, whatever its own listing says of
+    /// where it is: a folder that moved out of a busy folder answers under both parents until
+    /// the busy folder lists again.
     MovedUnderBoth,
     /// Keeps the old facts of a file below a busy folder beside the new ones (the dead bit
     /// ignored), from then on.
     DeadBitBelowBusy,
     /// Publishes a batch before its commit is written and flushed.
     PublishBeforeFlush,
+    /// Publishes a batch's removals before its commit is written and flushed.
+    DeleteBeforeFlush,
+    /// Runs its jobs a step at a wake but asks for no wake to run them: it waits on nothing.
+    JobWithoutDeadline,
+    /// Resumes at a journal's end after a gap, listing nothing again.
+    IgnoresJournalGap,
+    /// Not a flaw: retries a busy folder and a refused commit only at a summon, the design's own
+    /// route (5.1), so the harness must summon wherever a hold ends or space returns.
+    RetriesOnSummon,
+    /// Takes a stopped store for a passing error and says its wake worked.
+    GoesOnAfterStop,
+    /// Publishes nothing at its open: its first publish comes at the end of its first wake,
+    /// after the catch-up.
+    OpensSilent,
+    /// Opens from its base alone, every commit appended since the last rebuild lost.
+    StartsFromBase,
+    /// Answers one row with the wrong `demoted` bit.
+    WrongDemoted,
+    /// Answers each excluded folder's own row.
+    AnswersExcludedFolder,
 }
 
 /// The last content of one listed folder.
@@ -1877,11 +2147,16 @@ struct Toy {
     overlay: Vec<(UnitId, Vec<Vec<u16>>, Vec<u8>)>,
     /// Where the last tree placed each folder it filled, as written.
     placed: RefCell<HashMap<(UnitId, FolderKey), String>>,
-    /// The flaw `MovedUnderBoth`: folders kept among a folder's children after they moved
-    /// away while it would not list.
-    ghosts: HashMap<(UnitId, FolderKey), Vec<flashrail_index::platform::Child>>,
     /// The flaw `DeadBitBelowBusy`: old facts kept beside the new ones.
     dead: Vec<Row>,
+    /// The settings and the units changed since the last wake: it reads them again.
+    settings_owed: bool,
+    volumes_owed: bool,
+    /// A summon since the last retry (`RetriesOnSummon`).
+    summoned: bool,
+    /// The job's last step was refused (a full disk, a scanner's hold): retried at each wake
+    /// that happens anyway, with no deadline of its own.
+    job_blocked: bool,
 }
 
 fn list_name(base: u64, list: u64) -> String {
@@ -2301,7 +2576,10 @@ impl IndexUnderTest for Toy {
     }
 
     fn wake(&mut self, fake: &mut Fake) -> Woke {
-        let woke = self.wake_inner(fake);
+        let woke = match self.wake_inner(fake) {
+            Woke::Died if self.flaw == Flaw::GoesOnAfterStop => Woke::Worked,
+            woke => woke,
+        };
         self.published_log.push(format!(
             "woke {woke:?}: uncommitted {} stale {} job {:?} known {} present {:?} switch waiting {} deletes {:?} full {} held {:?}",
             self.uncommitted,
@@ -2320,10 +2598,24 @@ impl IndexUnderTest for Toy {
         woke
     }
 
-    /// The toy's retries ride every wake, so a summon asks nothing more of it.
-    fn summon(&mut self, _fake: &mut Fake) {}
+    /// The toy's retries ride every wake, so a summon asks nothing more of it, but for
+    /// `RetriesOnSummon`, whose retries ride summons alone.
+    fn summon(&mut self, _fake: &mut Fake) {
+        self.summoned = true;
+    }
 
     fn hide(&mut self, _fake: &mut Fake) {}
+
+    fn settings_changed(&mut self, _fake: &mut Fake) {
+        self.settings_owed = true;
+    }
+
+    fn volumes_changed(&mut self, _fake: &mut Fake) {
+        self.volumes_owed = true;
+    }
+
+    /// The battery saver is read at each job step, so the wake this call brings is enough.
+    fn power_changed(&mut self, _fake: &mut Fake) {}
 
     fn search(&self) -> Rc<dyn Search> {
         self.search.clone()
@@ -2352,8 +2644,18 @@ impl IndexUnderTest for Toy {
         })
     }
 
-    fn next_deadline(&self, _fake: &Fake) -> Option<u64> {
-        None
+    /// A job that can take its next step asks for a wake now; nothing else of the toy has a
+    /// timer (design 5.1: no retry timer exists). A job step the store refused, a switch that
+    /// waits for a scanner, and a rebuild under the battery saver wait for a wake that happens
+    /// anyway.
+    fn next_deadline(&self, fake: &Fake) -> Option<u64> {
+        let paused = matches!(self.job, Some(Job::Rebuild(_))) && fake.power.saver();
+        (self.job.is_some()
+            && !self.switch_waiting
+            && !self.job_blocked
+            && !paused
+            && self.flaw != Flaw::JobWithoutDeadline)
+            .then_some(fake.clock.millis)
     }
 
     fn job_steps(&self) -> JobSteps {
@@ -2470,8 +2772,11 @@ impl Toy {
             settings,
             overlay: Vec::new(),
             placed: RefCell::new(HashMap::new()),
-            ghosts: HashMap::new(),
             dead: Vec::new(),
+            settings_owed: false,
+            volumes_owed: false,
+            summoned: false,
+            job_blocked: false,
         };
         if let Ok(current) = fake.store.read("CURRENT") {
             let (record, _) = last_record(&current);
@@ -2489,6 +2794,7 @@ impl Toy {
             .and_then(|bytes| last_record(&bytes).0);
         let list = fake.store.read(&list_name(toy.base, toy.list)).ok();
         let (record, whole) = match &list {
+            Some(_) if flaw == Flaw::StartsFromBase => (None, 0),
             Some(bytes) => last_record(bytes),
             None => (None, 0),
         };
@@ -2534,7 +2840,9 @@ impl Toy {
             toy.present.insert(unit.id, unit.present);
             fake.resume(unit.id, toy.cursors.get(&unit.id).copied());
         }
-        toy.publish(fake, toy.durable.clone(), "open");
+        if flaw != Flaw::OpensSilent {
+            toy.publish(fake, toy.durable.clone(), "open");
+        }
         Ok(toy)
     }
 
@@ -2579,6 +2887,36 @@ impl Toy {
                 if rows.len() > 3 {
                     let at = rows.len() / 2;
                     rows.remove(at);
+                }
+            }
+            Flaw::WrongDemoted => {
+                if let Some(row) = rows.iter_mut().find(|row| !row.demoted) {
+                    row.demoted = true;
+                }
+            }
+            Flaw::AnswersExcludedFolder => {
+                if let Some((tree, _)) = &self.last_tree {
+                    for excluded in &self.scope.excluded {
+                        let Some((unit, rel)) = tree.locate(std::path::Path::new(excluded)) else {
+                            continue;
+                        };
+                        let (Some(node), Some(path)) =
+                            (tree.node(unit, &rel), tree.path_of(unit, &rel))
+                        else {
+                            continue;
+                        };
+                        let row = Row {
+                            unit,
+                            path,
+                            is_dir: node.walked_as_folder(),
+                            kib: 0,
+                            time: node.time,
+                            demoted: false,
+                        };
+                        if node.kind == Kind::Folder && !rows.contains(&row) {
+                            rows.push(row);
+                        }
+                    }
                 }
             }
             _ => {}
@@ -3077,35 +3415,7 @@ impl Toy {
                 } else {
                     Vec::new()
                 };
-                let mut children = listing.children;
-                if self.flaw == Flaw::MovedUnderBoth {
-                    // The flaw: a folder that moved away while this one would not list stays
-                    // among its children from then on.
-                    let mut ghosts = self.ghosts.remove(&(unit, key)).unwrap_or_default();
-                    if self.stale.contains(&(unit, key)) {
-                        if let Some(old) = self.known.get(&(unit, key)) {
-                            for child in &old.children {
-                                let moved = child.kind == ChildKind::Folder
-                                    && child.key.is_some_and(|at| {
-                                        !children.iter().any(|now| now.key == Some(at))
-                                            && self.known.contains_key(&(unit, at))
-                                    });
-                                if moved {
-                                    ghosts.push(child.clone());
-                                }
-                            }
-                        }
-                    }
-                    ghosts.retain(|ghost| {
-                        !children
-                            .iter()
-                            .any(|now| now.key == ghost.key || now.name == ghost.name)
-                    });
-                    children.extend(ghosts.iter().cloned());
-                    if !ghosts.is_empty() {
-                        self.ghosts.insert((unit, key), ghosts);
-                    }
-                }
+                let children = listing.children;
                 let folders = child_folders(&children);
                 self.known.insert(
                     (unit, key),
@@ -3318,12 +3628,14 @@ impl Toy {
         if fake.store.stopped {
             return Woke::Died;
         }
-        // New settings: what answers is derived again in this wake.
-        let settings = self.settings.borrow().clone();
-        if settings != self.scope {
-            self.note_rescope(&settings);
-            self.scope = settings;
-            self.rescope = true;
+        // New settings, when the core said so: what answers is derived again in this wake.
+        if std::mem::take(&mut self.settings_owed) {
+            let settings = self.settings.borrow().clone();
+            if settings != self.scope {
+                self.note_rescope(&settings);
+                self.scope = settings;
+                self.rescope = true;
+            }
         }
         fake.begin_batch();
         let mut work = false;
@@ -3331,8 +3643,14 @@ impl Toy {
         // The units this wake lists again: those whose records (or arrival) said so. A unit
         // with no records is not listed, so a record lost is a change the toy never sees.
         let mut dirty: BTreeSet<UnitId> = BTreeSet::new();
-        // Derivation: units arriving, going, or with a new root handle.
-        for unit in fake.derive() {
+        // Derivation, at a start and when a device event said so: units arriving, going, or
+        // with a new root handle.
+        let derived = if std::mem::take(&mut self.volumes_owed) || self.fresh {
+            fake.derive()
+        } else {
+            Vec::new()
+        };
+        for unit in derived {
             let was = self.present.insert(unit.id, unit.present);
             if was != Some(unit.present) {
                 work = true;
@@ -3416,9 +3734,16 @@ impl Toy {
             found_records = true;
             dirty.extend(units.iter().copied());
         }
-        // Retries ride the wake: a busy folder freed, a commit the disk refused.
-        let retrying = !self.stale.is_empty() || self.uncommitted || self.known.is_empty();
-        let retry_units: Vec<UnitId> = self.stale.iter().map(|(unit, _)| *unit).collect();
+        // Retries ride the wake: a busy folder freed, a commit the disk refused; for
+        // `RetriesOnSummon`, only a wake after a summon.
+        let may_retry = self.flaw != Flaw::RetriesOnSummon || std::mem::take(&mut self.summoned);
+        let retrying =
+            (may_retry && (!self.stale.is_empty() || self.uncommitted)) || self.known.is_empty();
+        let retry_units: Vec<UnitId> = if may_retry {
+            self.stale.iter().map(|(unit, _)| *unit).collect()
+        } else {
+            Vec::new()
+        };
         if self.flaw == Flaw::ListsBeforeRecords {
             self.crawl(fake, &units.iter().copied().collect());
         }
@@ -3452,6 +3777,10 @@ impl Toy {
                         if !watch {
                             self.cursors.insert(unit, cursor);
                         }
+                        break;
+                    }
+                    Change::Gap(_) if self.flaw == Flaw::IgnoresJournalGap && !watch => {
+                        fake.resume(unit, None);
                         break;
                     }
                     Change::Gap(_) => {
@@ -3577,6 +3906,20 @@ impl Toy {
                 if self.flaw == Flaw::PublishBeforeFlush {
                     self.publish(fake, rows.clone(), "ahead of its commit");
                 }
+                if self.flaw == Flaw::DeleteBeforeFlush {
+                    // Only the removals, so nothing the commit adds is lost: what a stop
+                    // before the flush leaves is a resurrection alone.
+                    let kept: HashSet<&Row> = rows.iter().collect();
+                    let early: Vec<Row> = self
+                        .rows
+                        .iter()
+                        .filter(|row| kept.contains(row))
+                        .cloned()
+                        .collect();
+                    if early.len() < self.rows.len() {
+                        self.publish(fake, early, "its removals ahead of its commit");
+                    }
+                }
                 if self.commit(fake, &rows).is_err() {
                     if fake.store.stopped {
                         return Woke::Died;
@@ -3597,6 +3940,11 @@ impl Toy {
                 }
             }
         }
+        // `OpensSilent`'s first publish, after its catch-up.
+        if !self.answering.borrow().published {
+            let rows = self.rows.clone();
+            self.publish(fake, rows, "late");
+        }
         // A unit the crawl found gone leaves the search set now, whatever the commit did.
         let gone_rows = self
             .answering
@@ -3612,9 +3960,8 @@ impl Toy {
             return Woke::Died;
         }
         self.retry_deletes(fake);
-        if self.step_job(fake).is_err() && fake.store.stopped {
-            return Woke::Died;
-        }
+        // A step the store refused waits for a wake that happens anyway.
+        self.job_blocked = self.step_job(fake).is_err();
         if fake.store.stopped {
             return Woke::Died;
         }
@@ -3662,7 +4009,10 @@ impl Toy {
         if gone.is_empty() {
             return;
         }
-        // A row goes with the first of its path's prefixes that went.
+        // A row goes with the first of its path's prefixes that went, unless a named root lies
+        // between: what is below a named root is reached by that root's own walk, whatever a
+        // folder above it lists.
+        let roots: HashSet<String> = self.scope.roots.iter().map(|root| folded(root)).collect();
         rows.retain(|row| {
             let mut at = row.path.as_str();
             loop {
@@ -3672,6 +4022,9 @@ impl Toy {
                 match at.rsplit_once('\\') {
                     Some((above, _)) => at = above,
                     None => return true,
+                }
+                if roots.contains(&folded(at)) {
+                    return true;
                 }
             }
         });
@@ -3924,11 +4277,9 @@ impl Toy {
                     fake.store.write(&list, 0, &record)?;
                     fake.store.flush(&list)?;
                     fake.reach(FakePoint::InsideRewrite(1));
-                    match self.write_current(fake, self.base, self.list + 1) {
-                        Ok(()) => {}
-                        Err(StoreError::Sharing) => return Ok(()),
-                        Err(error) => return Err(error),
-                    }
+                    // A refusal (a holder without delete sharing) keeps the step, retried at the
+                    // next wake.
+                    self.write_current(fake, self.base, self.list + 1)?;
                     fake.reach(FakePoint::InsideRewrite(2));
                     self.deletes.push(list_name(self.base, self.list));
                     self.list += 1;
@@ -3982,6 +4333,12 @@ struct Config<C> {
     survey: bool,
     /// The wide seed class's folder size.
     wide: Option<u32>,
+    /// When false, journals keep every record and no journal gap is applied.
+    gaps: bool,
+    /// F1.1b's harness, for the flaw that proves it healed what C1 found: every rest wakes the
+    /// index once whatever happened, and a quiet rest wakes it up to 31 times more until it
+    /// settles.
+    wake_always: bool,
 }
 
 impl<C> Config<C> {
@@ -3995,6 +4352,8 @@ impl<C> Config<C> {
             skips: None,
             survey: false,
             wide: None,
+            gaps: true,
+            wake_always: false,
         }
     }
 }
@@ -4025,6 +4384,9 @@ struct Run {
     survey: Vec<(usize, usize)>,
     /// Whether the index answers through the model, so its rests may ask fewer queries.
     through: bool,
+    /// How many ranges the index registered for its mapped views: none, and no in-page error
+    /// can land.
+    registered: u32,
 }
 
 /// The rest of the run after a stop: the index opened again through every stop the store is
@@ -4042,7 +4404,14 @@ fn open_index<I: IndexUnderTest>(
         let settings = world.borrow().scope_now.clone();
         match I::open(fake, 1, settings, config) {
             Ok(index) => {
+                // An open publishes its durable state before any crawl, so a crash check
+                // compares what was durable, never what a catch-up healed (card F1.1c, M3).
+                if index.search().rows().is_none() {
+                    return Err("the index opened without publishing its durable state".into());
+                }
                 *world.borrow().search.borrow_mut() = Some(index.search());
+                // A start runs its first crawl.
+                world.borrow_mut().owed = Some("a start");
                 return Ok(index);
             }
             Err(StoreError::Stopped) => {
@@ -4065,20 +4434,32 @@ fn reopen<I: IndexUnderTest>(
 ) -> Result<(), String> {
     out.crashes
         .push(fake.store.log.last().map_or("", |logged| logged.site));
-    // What the index showed when it stopped: its last publish (or, stopped again before its
-    // first publish after an earlier stop, the one before that).
+    // What the index showed when it stopped: its last publish.
     let before = index.search().rows().unwrap_or_default();
+    world.borrow_mut().reopen_before = Some(before);
     *index = open_index(fake, world, out, config)?;
-    let mut w = world.borrow_mut();
-    if w.reopen_before.is_none() {
-        w.reopen_before = Some(before);
-    }
-    drop(w);
     first_publish(index, fake, world);
     Ok(())
 }
 
-/// Checks the first publish after a stop once the index has one.
+/// After a call that hands the index the fake: a store that stopped is the index's death,
+/// whatever the index says of it (card F1.1c, M5), so it is opened again and its first publish
+/// checked.
+fn after_call<I: IndexUnderTest>(
+    index: &mut I,
+    fake: &mut Fake,
+    world: &Rc<RefCell<World>>,
+    out: &mut Run,
+    config: &I::Config,
+) -> Result<(), String> {
+    if fake.store.stopped {
+        reopen(index, fake, world, out, config)
+    } else {
+        Ok(())
+    }
+}
+
+/// Checks the first publish after a stop against the last one before it.
 fn first_publish<I: IndexUnderTest>(index: &I, fake: &Fake, world: &Rc<RefCell<World>>) {
     let Some(rows) = index.search().rows() else {
         return;
@@ -4087,6 +4468,12 @@ fn first_publish<I: IndexUnderTest>(index: &I, fake: &Fake, world: &Rc<RefCell<W
         return;
     };
     world.borrow_mut().check_reopen(&before, &rows);
+    world.borrow_mut().shown(&rows);
+    let mut w = world.borrow_mut();
+    if let (Some(row), Some(failure)) = (w.failed_row.take(), w.failure.as_mut()) {
+        failure.push_str(&format!("\n  the index: {}", index.explain(&row)));
+    }
+    drop(w);
     if let Some(failure) = world.borrow_mut().failure.as_mut() {
         let tail: Vec<String> = fake
             .store
@@ -4105,9 +4492,57 @@ fn first_publish<I: IndexUnderTest>(index: &I, fake: &Fake, world: &Rc<RefCell<W
     }
 }
 
-/// Runs the index to rest: wakes until one finds nothing and no deadline is due within the
-/// step; a stop opens it again, an in-step check after every publish, the operations whose
-/// point never came applied at the end.
+/// Why the index is woken now, if a real machine would wake it at all (card F1.1c, C1): an
+/// event it is told of first (each call followed by the death check), a wake a harness call
+/// owes it (a start, a summon), a last wake that worked or had an operation land inside it,
+/// records waiting in a change source, or its deadline within `horizon`.
+fn wake_reason<I: IndexUnderTest>(
+    index: &mut I,
+    fake: &mut Fake,
+    world: &Rc<RefCell<World>>,
+    out: &mut Run,
+    config: &I::Config,
+    again: bool,
+    horizon: u64,
+) -> Result<Option<&'static str>, String> {
+    let notify = std::mem::take(&mut world.borrow_mut().notify);
+    let mut reason = None;
+    if notify.settings {
+        index.settings_changed(fake);
+        after_call(index, fake, world, out, config)?;
+        reason = Some("the settings changed");
+    }
+    if notify.volumes {
+        index.volumes_changed(fake);
+        after_call(index, fake, world, out, config)?;
+        reason = reason.or(Some("a unit came or went"));
+    }
+    if notify.power {
+        index.power_changed(fake);
+        after_call(index, fake, world, out, config)?;
+        reason = reason.or(Some("the power changed"));
+    }
+    let owed = world.borrow_mut().owed.take();
+    reason = reason.or(owed);
+    if again {
+        reason = reason.or(Some("the last wake worked or had an operation land in it"));
+    }
+    if reason.is_none() && fake.disk.units.iter().any(|unit| fake.has_news(unit.id)) {
+        reason = Some("records wait");
+    }
+    if reason.is_none() {
+        if let Some(at) = index.next_deadline(fake).filter(|at| *at <= horizon) {
+            fake.clock.advance_to(at);
+            reason = Some("its deadline");
+        }
+    }
+    Ok(reason)
+}
+
+/// Runs the index to rest: wakes it while a real machine would (card F1.1c, C1), and then
+/// applies the operations whose point never came, which wake it again by their own records; a
+/// stop opens it again, and every publish is checked. Its deadlines are followed while due
+/// before the next step could begin, and at a quiet step however far off, so that it settles.
 fn rest<I: IndexUnderTest>(
     index: &mut I,
     fake: &mut Fake,
@@ -4115,16 +4550,50 @@ fn rest<I: IndexUnderTest>(
     out: &mut Run,
     config: &Config<I::Config>,
     feedback: &mut Feedback,
+    quiet: bool,
 ) -> Option<String> {
-    // A deadline is followed while it is due before the next step could begin.
-    let horizon = fake.clock.millis + 59_000;
+    let horizon = if quiet {
+        u64::MAX
+    } else {
+        fake.clock.millis + 59_000
+    };
     world.borrow_mut().in_burst = false;
     let mut wakes = 0;
+    // F1.1b's harness woke the index once at every rest whatever happened.
+    let mut again = config.wake_always;
     loop {
+        if world.borrow().failure.is_some() {
+            return None;
+        }
+        let reason = match wake_reason(index, fake, world, out, &config.index, again, horizon) {
+            Ok(reason) => reason,
+            Err(failure) => return Some(failure),
+        };
+        if reason.is_none() {
+            if fake.points.waiting() > 0 {
+                for pending in fake.points.drain() {
+                    pending(&mut fake.disk, &mut fake.faults);
+                }
+                again = false;
+                continue;
+            }
+            return None;
+        }
         wakes += 1;
         out.wakes += 1;
         if wakes > 400 {
-            return Some("the index never came to rest".into());
+            let news: Vec<UnitId> = fake
+                .disk
+                .units
+                .iter()
+                .map(|unit| unit.id)
+                .filter(|unit| fake.has_news(*unit))
+                .collect();
+            return Some(format!(
+                "the index never came to rest: woken last because {} (records wait in units {news:?}, its deadline {:?})",
+                reason.unwrap_or(""),
+                index.next_deadline(fake)
+            ));
         }
         let applied_before = world.borrow().applied;
         let writes_before = fake.store.log.len();
@@ -4142,49 +4611,84 @@ fn rest<I: IndexUnderTest>(
                 }
             }
         }
-        // An operation that landed inside this wake (at a point of its job) wakes the index
-        // again, as its records would.
-        let woke = if woke == Woke::Idle && world.borrow().applied != applied_before {
-            Woke::Worked
-        } else {
-            woke
-        };
         if world.borrow().failure.is_some() {
             return None;
         }
-        match woke {
-            Woke::Died => {
+        // The store says whether the index died, never the index (card F1.1c, M5).
+        match (woke, fake.store.stopped) {
+            (Woke::Died, true) => {
                 if let Err(failure) = reopen(index, fake, world, out, &config.index) {
                     return Some(failure);
                 }
+                again = false;
+                continue;
             }
-            Woke::Worked => {
-                if world.borrow().reopen_before.is_some() {
-                    first_publish(index, fake, world);
-                } else if let Some(rows) = index.search().rows() {
-                    world.borrow_mut().check_in_step(&rows, "a publish");
-                }
+            (Woke::Died, false) => {
+                return Some("the index reported its store stopped while the store runs".into())
+            }
+            (_, true) => {
+                return Some(format!(
+                    "the index went on after its store stopped: its wake ended {woke:?}"
+                ))
+            }
+            _ => {}
+        }
+        // An operation that landed inside this wake (at a point of its job) wakes the index
+        // again, as its records would.
+        again = woke == Woke::Worked || world.borrow().applied != applied_before;
+        if woke == Woke::Worked {
+            if let Some(rows) = index.search().rows() {
                 let mut w = world.borrow_mut();
-                if let (Some(row), Some(failure)) = (w.failed_row.take(), w.failure.as_mut()) {
-                    failure.push_str(&format!("\n  the index: {}", index.explain(&row)));
-                }
+                w.check_in_step(&rows, "a publish");
+                w.shown(&rows);
             }
-            Woke::Idle => {
-                if fake.points.waiting() > 0 {
-                    for pending in fake.points.drain() {
-                        pending(&mut fake.disk);
-                    }
-                    continue;
-                }
-                match index.next_deadline(fake) {
-                    Some(at) if at > fake.clock.millis && at <= horizon => {
-                        fake.clock.advance_to(at);
-                    }
-                    _ => return None,
-                }
+            let mut w = world.borrow_mut();
+            if let (Some(row), Some(failure)) = (w.failed_row.take(), w.failure.as_mut()) {
+                failure.push_str(&format!("\n  the index: {}", index.explain(&row)));
             }
         }
     }
+}
+
+/// A quiet rest lets the index settle (D227): once nothing is left to wake it, an index with a
+/// job mid-way, a switch waiting or a commit owed waits on nothing, which is the failure (card
+/// F1.1c, C1). F1.1b's harness instead woke it up to 31 times more.
+fn settle<I: IndexUnderTest>(
+    index: &mut I,
+    fake: &mut Fake,
+    world: &Rc<RefCell<World>>,
+    out: &mut Run,
+    config: &Config<I::Config>,
+    feedback: &mut Feedback,
+) -> Option<String> {
+    let mut left = if config.wake_always { 31 } else { 0 };
+    while !index.settled() {
+        if left == 0 {
+            let row = Row {
+                unit: 0,
+                path: String::new(),
+                is_dir: false,
+                kib: 0,
+                time: 0,
+                demoted: false,
+            };
+            return Some(format!(
+                "at a quiet rest, the index waits on nothing while a job or a commit is owed\n  the index: {}\n  the store: full {} holders {:?} stopped {}",
+                index.explain(&row),
+                fake.store.full,
+                fake.store.holders,
+                fake.store.stopped
+            ));
+        }
+        left -= 1;
+        if let Some(failure) = rest(index, fake, world, out, config, feedback, true) {
+            return Some(failure);
+        }
+        if world.borrow().failure.is_some() {
+            return None;
+        }
+    }
+    None
 }
 
 /// Runs one seed for `steps` steps.
@@ -4202,6 +4706,9 @@ fn run<I: IndexUnderTest>(seed: u64, steps: u64, config: &Config<I::Config>) -> 
     fake.store.fills = config.fills;
     fake.store.skips = config.skips;
     fake.store.survey = config.survey;
+    for fake_unit in &mut fake.disk.units {
+        fake_unit.journal.drops = config.gaps;
+    }
     fake.clock.millis = u64::from(generator.now()) * 1000;
     let scope_now = Rc::new(RefCell::new(model.scope.clone()));
     let world = Rc::new(RefCell::new(World {
@@ -4221,6 +4728,10 @@ fn run<I: IndexUnderTest>(seed: u64, steps: u64, config: &Config<I::Config>) -> 
         order: Vec::new(),
         in_burst: false,
         reopen_before: None,
+        shown_since_rest: HashSet::new(),
+        notify: Notify::default(),
+        owed: None,
+        held: HashMap::new(),
         failed_row: None,
         rest_windows: Vec::new(),
         search: Rc::new(RefCell::new(None)),
@@ -4273,7 +4784,18 @@ fn run<I: IndexUnderTest>(seed: u64, steps: u64, config: &Config<I::Config>) -> 
         &mut out,
         config,
         &mut feedback,
-    );
+        true,
+    )
+    .or_else(|| {
+        settle(
+            &mut index,
+            &mut fake,
+            &world,
+            &mut out,
+            config,
+            &mut feedback,
+        )
+    });
     if let Some(failure) = first {
         out.failure = Some(format!("seed {seed}: {failure}"));
         return out;
@@ -4283,7 +4805,7 @@ fn run<I: IndexUnderTest>(seed: u64, steps: u64, config: &Config<I::Config>) -> 
         let mut w = world.borrow_mut();
         w.event(Event::Rest);
         let keyed = w.check_at_rest(&index, &mut rng, now, true);
-        w.rested(keyed, true);
+        w.rested(keyed, true, fake.store.full);
     }
     for _ in 0..steps {
         if world.borrow().failure.is_some() {
@@ -4303,6 +4825,7 @@ fn run<I: IndexUnderTest>(seed: u64, steps: u64, config: &Config<I::Config>) -> 
         fake.disk.step = step.number;
         fake.clock.advance_to(u64::from(step.now) * 1000);
         let crashes_before = out.crashes.len();
+        let lost_before = fake.lost();
         {
             let mut w = world.borrow_mut();
             let done = std::mem::take(&mut w.log);
@@ -4320,14 +4843,30 @@ fn run<I: IndexUnderTest>(seed: u64, steps: u64, config: &Config<I::Config>) -> 
                 })
                 .collect();
             w.event(Event::Step(step.number));
+            if step.quiet {
+                w.event(Event::QuietStep);
+            }
             w.in_burst = true;
         }
+        // A busy folder frees at this step: at its own end, or at a quiet step, which ends every
+        // hold. The index is summoned at this step's rest, the wake that happens anyway a
+        // retry rides (card F1.1c, M4).
+        let mut summon = fake.disk.units.iter().any(|fake_unit| {
+            fake_unit.busy.iter().any(|(_, until, _)| {
+                if step.quiet {
+                    *until >= step.number
+                } else {
+                    *until == step.number
+                }
+            })
+        });
         // What ends this step: at a quiet step, everything (one brought early by a crash
-        // included), the fake's busy holds with it.
+        // included), the fake's busy holds and a crash point not yet reached with it.
         if step.quiet {
             for fake_unit in &mut fake.disk.units {
                 fake_unit.busy.clear();
             }
+            fake.store.stop_at = None;
         }
         let mut kept = Vec::new();
         for (until, platform) in ends.drain(..) {
@@ -4336,8 +4875,15 @@ fn run<I: IndexUnderTest>(seed: u64, steps: u64, config: &Config<I::Config>) -> 
                 continue;
             }
             match platform {
-                Platform::DiskFull { .. } => fake.store.full = false,
-                Platform::Hold { .. } => fake.store.release(),
+                // Space returns, or a scanner lets go: the summon this step brings retries.
+                Platform::DiskFull { .. } => {
+                    fake.store.full = false;
+                    summon = true;
+                }
+                Platform::Hold { .. } => {
+                    fake.store.release();
+                    summon = true;
+                }
                 Platform::Memory { .. } => {
                     fake.probe
                         .set(flashrail_index::platform::fake::memory::windows_reading(
@@ -4349,10 +4895,13 @@ fn run<I: IndexUnderTest>(seed: u64, steps: u64, config: &Config<I::Config>) -> 
         }
         ends = kept;
         if restart_next {
-            // The next start, which ends a regained window.
+            // The next start, which ends a regained window: a kill, so its first publish is
+            // held to the last one before it as any stop's is (card F1.1c, M2).
             restart_next = false;
+            let before = index.search().rows().unwrap_or_default();
             drop(index);
             fake.store.stop(StopKind::Kill);
+            world.borrow_mut().reopen_before = Some(before);
             index = match open_index(&mut fake, &world, &mut out, &config.index) {
                 Ok(index) => index,
                 Err(failure) => {
@@ -4360,6 +4909,7 @@ fn run<I: IndexUnderTest>(seed: u64, steps: u64, config: &Config<I::Config>) -> 
                     break;
                 }
             };
+            first_publish(&index, &fake, &world);
         }
         for (at, op) in step.ops.iter().enumerate() {
             let mut held = 0;
@@ -4371,7 +4921,15 @@ fn run<I: IndexUnderTest>(seed: u64, steps: u64, config: &Config<I::Config>) -> 
                         let event = hold(&world.borrow().model, &mut fake.disk, platform);
                         if let Some(event) = event {
                             held += 1;
-                            world.borrow_mut().event(event);
+                            let mut w = world.borrow_mut();
+                            if let Event::Busy {
+                                unit, key, until, ..
+                            } = &event
+                            {
+                                let was = w.held.entry((*unit, *key)).or_default();
+                                *was = (*was).max(*until);
+                            }
+                            w.event(event);
                         }
                     }
                     // The window opens when the unit goes, which is when the action applies; with
@@ -4385,6 +4943,7 @@ fn run<I: IndexUnderTest>(seed: u64, steps: u64, config: &Config<I::Config>) -> 
                             });
                         }
                     }
+                    Platform::JournalGap { .. } if !config.gaps => {}
                     Platform::JournalGap { unit, roll_back } => match roll_back {
                         Some(records) => fake.roll_back_journal(*unit, *records as usize),
                         None => {
@@ -4407,13 +4966,11 @@ fn run<I: IndexUnderTest>(seed: u64, steps: u64, config: &Config<I::Config>) -> 
                         if *critical {
                             index.abandon(&mut fake);
                             // Its deletes are write points: a stop there is a death like any.
-                            if fake.store.stopped {
-                                if let Err(failure) =
-                                    reopen(&mut index, &mut fake, &world, &mut out, &config.index)
-                                {
-                                    world.borrow_mut().fail(failure);
-                                    break;
-                                }
+                            if let Err(failure) =
+                                after_call(&mut index, &mut fake, &world, &mut out, &config.index)
+                            {
+                                world.borrow_mut().fail(failure);
+                                break;
                             }
                         }
                         ends.push((*until, platform.clone()));
@@ -4433,7 +4990,10 @@ fn run<I: IndexUnderTest>(seed: u64, steps: u64, config: &Config<I::Config>) -> 
                         }
                         ends.push((*until, platform.clone()));
                     }
-                    Platform::BatterySaver { on } => fake.power.set(*on),
+                    Platform::BatterySaver { on } => {
+                        fake.power.set(*on);
+                        world.borrow_mut().notify.power = true;
+                    }
                     Platform::SecondProcess => {
                         let before = fake.store.log.len();
                         let settings = world.borrow().scope_now.clone();
@@ -4451,22 +5011,34 @@ fn run<I: IndexUnderTest>(seed: u64, steps: u64, config: &Config<I::Config>) -> 
                     Platform::Crash { kind, nth, stop } => {
                         fake.store.stop_at = Some((store_kind(*kind), *nth, stop_kind(*stop)))
                     }
-                    Platform::SecurityRecord { .. } => {}
+                    // Raised where the operation lands, below.
+                    Platform::InPageError { .. } | Platform::SecurityRecord { .. } => {}
                 }
             }
             // A platform state alone applies when its operation does; a busy hold only when the
-            // fake held a folder.
-            if op.actions.is_empty() && !op.platform.is_empty() && (asked == 0 || held > 0) {
+            // fake held a folder; an in-page error only when a range held it.
+            let faults = op
+                .platform
+                .iter()
+                .any(|platform| matches!(platform, Platform::InPageError { .. }));
+            if op.actions.is_empty()
+                && !op.platform.is_empty()
+                && !faults
+                && (asked == 0 || held > 0)
+            {
                 *world.borrow_mut().stats.applied.entry(op.kind).or_default() += 1;
             }
             match op.point {
-                None => world.borrow_mut().apply(at, op, &mut fake.disk, step.now),
+                None => {
+                    world.borrow_mut().apply(at, op, &mut fake.disk, step.now);
+                    raise_faults(op, &mut fake.faults, &mut world.borrow_mut());
+                }
                 Some(point) => {
                     let pending_world = world.clone();
                     let pending_op = op.clone();
                     let now = step.now;
                     let pending: flashrail_index::platform::fake::points::Pending =
-                        Box::new(move |disk: &mut Disk| {
+                        Box::new(move |disk: &mut Disk, faults: &mut FakeFaults| {
                             // A query at the point: what the index answers now is checked
                             // first, through its search side.
                             let search = pending_world.borrow().search.borrow().clone();
@@ -4479,10 +5051,12 @@ fn run<I: IndexUnderTest>(seed: u64, steps: u64, config: &Config<I::Config>) -> 
                                 }
                                 w.check_query_at_point(&*search, now);
                             }
-                            pending_world.borrow_mut().apply(at, &pending_op, disk, now);
+                            let mut w = pending_world.borrow_mut();
+                            w.apply(at, &pending_op, disk, now);
+                            raise_faults(&pending_op, faults, &mut w);
                         });
                     if let Some(now_pending) = fake.points.push(fake_point(point), pending) {
-                        now_pending(&mut fake.disk);
+                        now_pending(&mut fake.disk, &mut fake.faults);
                     }
                 }
             }
@@ -4501,20 +5075,16 @@ fn run<I: IndexUnderTest>(seed: u64, steps: u64, config: &Config<I::Config>) -> 
         if world.borrow().failure.is_some() {
             break;
         }
-        // The index is summoned at the rest where a busy folder frees or space returns, the
-        // wake that happens anyway their windows end at.
-        let summon = {
-            let w = world.borrow();
-            w.windows
-                .busy()
-                .iter()
-                .any(|held| held.until <= step.number)
-                || ends.iter().any(|(until, platform)| {
-                    *until <= step.number + 1 && matches!(platform, Platform::DiskFull { .. })
-                })
-        };
+        // The index is summoned at the rest where a busy folder frees, space returns or a
+        // scanner lets go: the wake that happens anyway a retry rides.
         if summon {
             index.summon(&mut fake);
+            world.borrow_mut().owed = Some("a summon");
+            if let Err(failure) = after_call(&mut index, &mut fake, &world, &mut out, &config.index)
+            {
+                world.borrow_mut().fail(failure);
+                break;
+            }
         }
         let before = fake.store.log.len();
         fake.widest = 0;
@@ -4524,57 +5094,45 @@ fn run<I: IndexUnderTest>(seed: u64, steps: u64, config: &Config<I::Config>) -> 
             records: 0,
             ..feedback
         };
-        if let Some(failure) = rest(
+        let failure = rest(
             &mut index,
             &mut fake,
             &world,
             &mut out,
             config,
             &mut feedback,
-        ) {
+            step.quiet,
+        )
+        .or_else(|| {
+            step.quiet
+                .then(|| {
+                    settle(
+                        &mut index,
+                        &mut fake,
+                        &world,
+                        &mut out,
+                        config,
+                        &mut feedback,
+                    )
+                })
+                .flatten()
+        });
+        if let Some(failure) = failure {
             world.borrow_mut().fail(failure);
             break;
         }
-        // A quiet rest lets the index settle: no job mid-way (D227).
-        if step.quiet {
-            let mut left = 32;
-            while !index.settled() && world.borrow().failure.is_none() {
-                left -= 1;
-                if left == 0 {
-                    let row = Row {
-                        unit: 0,
-                        path: String::new(),
-                        is_dir: false,
-                        kib: 0,
-                        time: 0,
-                        demoted: false,
-                    };
-                    let state = index.explain(&row);
-                    world.borrow_mut().fail(format!(
-                        "at a quiet rest, the index never settled\n  the index: {state}\n  the store: full {} holders {:?} stopped {}",
-                        fake.store.full, fake.store.holders, fake.store.stopped
-                    ));
-                    break;
-                }
-                if let Some(failure) = rest(
-                    &mut index,
-                    &mut fake,
-                    &world,
-                    &mut out,
-                    config,
-                    &mut feedback,
-                ) {
-                    world.borrow_mut().fail(failure);
-                    break;
-                }
-            }
-            if world.borrow().failure.is_some() {
-                break;
-            }
+        if world.borrow().failure.is_some() {
+            break;
         }
         feedback.crashed = out.crashes.len() > crashes_before;
+        feedback.lost = fake.lost() > lost_before;
         if summon {
             index.hide(&mut fake);
+            if let Err(failure) = after_call(&mut index, &mut fake, &world, &mut out, &config.index)
+            {
+                world.borrow_mut().fail(failure);
+                break;
+            }
         }
         for logged in &fake.store.log[before.min(fake.store.log.len())..] {
             let at = match logged.kind {
@@ -4612,7 +5170,7 @@ fn run<I: IndexUnderTest>(seed: u64, steps: u64, config: &Config<I::Config>) -> 
         let open = w.windows.open();
         w.rest_windows.push((step.number, open));
         let keyed = w.check_at_rest(&index, &mut rng, now, step.quiet);
-        w.rested(keyed, step.quiet);
+        w.rested(keyed, step.quiet, fake.store.full);
     }
     let mut w = world.borrow_mut();
     out.failure = w
@@ -4636,6 +5194,7 @@ fn run<I: IndexUnderTest>(seed: u64, steps: u64, config: &Config<I::Config>) -> 
     out.points = fake.points.applied.clone();
     out.points_exact = fake.points.applied_exact.clone();
     out.drained = fake.points.drained;
+    out.registered = fake.faults.registered();
     out
 }
 
@@ -4656,6 +5215,7 @@ fn windows_without_an_index(seed: u64, ran: &Run) -> (Vec<(u64, Vec<Window>)>, V
         disk.step = step.number;
         windows.see(&Event::Step(step.number));
         if step.quiet {
+            windows.see(&Event::QuietStep);
             for unit in &mut disk.units {
                 unit.busy.clear();
             }
@@ -4917,12 +5477,11 @@ fn index_equals_model() {
                 "a rest asked fewer than 40 queries"
             );
         }
-        // A quiet rest at least every 10 steps (D227), the first rest included.
+        // A quiet step at most 10 steps after the last (D227), the first rest included.
         assert!(
-            run.stats.quiet * 10 >= run.stats.steps,
-            "{} quiet rests in {} rests",
-            run.stats.quiet,
-            run.stats.steps
+            run.stats.widest_quiet_gap <= QUIET_EVERY,
+            "{} steps between two quiet steps",
+            run.stats.widest_quiet_gap
         );
     }
     let times = TIMES.with(|times| *times.borrow());
@@ -4942,7 +5501,8 @@ fn index_equals_model() {
         "INDEX_EQUALS_MODEL points the index reached by kind {points:?}; drained at rest {drained}"
     );
     let busiest = BUSIEST.with(std::cell::Cell::get);
-    let budget = if cfg!(debug_assertions) { 60.0 } else { 25.0 };
+    // D228 (a): 60 s of the busiest thread in either profile.
+    let budget = 60.0;
     println!(
         "BENCH index_equals_model wall {took:.2} s, busiest thread {busiest:.2} s on a processor, budget {budget} s: {}",
         if busiest <= budget { "ok" } else { "FAIL" }
@@ -4955,6 +5515,20 @@ fn index_equals_model() {
     assert!(
         short.is_empty(),
         "point kinds the index reached fewer than 100 times in 100 seeds: {short:?}"
+    );
+    // Every kind of operation applied whole at least 100 times, by the harness's own count
+    // (card F1.1c, m9). An in-page error needs a range the index registered for a mapped view,
+    // and the toy maps nothing, so it is held to this only for an index that registered one.
+    let mapped = runs.iter().any(|run| run.registered > 0);
+    let few: Vec<String> = OpKind::ALL
+        .iter()
+        .filter(|kind| mapped || **kind != OpKind::InPageError)
+        .filter(|kind| stats.applied.get(kind).copied().unwrap_or(0) < 100)
+        .map(|kind| format!("{kind:?} {}", stats.applied.get(kind).copied().unwrap_or(0)))
+        .collect();
+    assert!(
+        few.is_empty(),
+        "operation kinds applied whole fewer than 100 times in 100 seeds: {few:?}"
     );
 }
 
@@ -4971,55 +5545,137 @@ fn a_real_index_is_asked_every_query() {
     }
 }
 
+/// Asserts that `config`'s toy is red within `seeds` seeds through `check`: the first line of
+/// its failure names the check it is meant to reach, so a flaw that another route catches
+/// first cannot stand in for it (card F1.1c, M11).
+fn red_through(seeds: u64, config: &Config<Flaw>, check: &str) {
+    let Some((seed, failure)) = red_within(seeds, 200, config) else {
+        panic!("{:?} passed {seeds} seeds", config.index);
+    };
+    let first = failure.lines().next().unwrap_or("");
+    assert!(
+        first.contains(check),
+        "{:?} went red at seed {seed} through a check other than {check:?}: {first}",
+        config.index
+    );
+}
+
+/// Asserts that `config`'s toy is green over 20 seeds.
+fn green_over_20(config: &Config<Flaw>, why: &str) {
+    let green = red_within(20, 200, config);
+    assert!(
+        green.is_none(),
+        "{:?} is red {why}: {:?}",
+        config.index,
+        green.map(|(_, failure)| failure)
+    );
+}
+
 /// The toy answering from the previous batch's crawl is red within 5 seeds; each toy that
-/// breaks one window rule is red within 20.
+/// breaks one window rule is red within 20, each through the check it is meant to reach.
 #[test]
 fn harness_catches_each_window_breach() {
-    assert!(
-        red_within(5, 200, &Config::of(Flaw::PreviousStep)).is_some(),
-        "the previous-step toy passed 5 seeds"
-    );
-    for flaw in [
-        Flaw::KeepsStale,
-        Flaw::DropsUntouched,
-        Flaw::WrongFacts,
-        Flaw::AnswersAbsent,
+    red_through(5, &Config::of(Flaw::PreviousStep), "at a quiet rest");
+    for (flaw, check) in [
+        (Flaw::KeepsStale, "at a quiet rest"),
+        (Flaw::DropsUntouched, "at a quiet rest"),
+        (
+            Flaw::WrongFacts,
+            "a row the model never had since the last quiet rest",
+        ),
+        (Flaw::AnswersAbsent, "at a quiet rest"),
     ] {
-        let red = red_within(20, 200, &Config::of(flaw));
-        assert!(red.is_some(), "{flaw:?} passed 20 seeds");
+        red_through(20, &Config::of(flaw), check);
     }
 }
 
-/// Each toy flaw for the rules card F1.1b added is red within 20 seeds, and green over the same
-/// seeds with the fake behaviour that reaches it turned off: a moved folder under both parents
-/// and the dead bit ignored below a busy folder (reached only through busy folders), and a
-/// publish ahead of its flush (reached only through stops and a full disk).
+/// Each toy flaw for the rules cards F1.1b and F1.1c added is red within 20 seeds through the
+/// check it is meant to reach, and green over the same seeds with the fake behaviour or the
+/// harness rule that reaches it turned off: a moved folder under both parents and the dead bit
+/// ignored below a busy folder (reached only through busy folders); a publish, or its removals,
+/// ahead of its flush (only through stops and a full disk); a job that waits on nothing (only
+/// through waking the index when nothing happened, as F1.1b's harness did); a journal gap
+/// ignored (only through gaps); and a wake that goes on after its store stopped (only through
+/// stops).
 #[test]
 fn harness_catches_each_new_rule() {
     let off = |flaw: Flaw| {
         let mut config = Config::of(flaw);
         match flaw {
-            Flaw::PublishBeforeFlush => {
+            Flaw::PublishBeforeFlush | Flaw::DeleteBeforeFlush => {
                 config.stops = false;
                 config.fills = false;
             }
+            Flaw::GoesOnAfterStop => config.stops = false,
+            Flaw::JobWithoutDeadline => config.wake_always = true,
+            Flaw::IgnoresJournalGap => config.gaps = false,
             _ => config.holds_busy = false,
         }
         config
     };
-    for flaw in [
-        Flaw::MovedUnderBoth,
-        Flaw::DeadBitBelowBusy,
-        Flaw::PublishBeforeFlush,
+    for (flaw, check) in [
+        (Flaw::MovedUnderBoth, "a folder answers at two paths"),
+        (Flaw::DeadBitBelowBusy, "at a quiet rest"),
+        (
+            Flaw::PublishBeforeFlush,
+            "the first publish after a stop lost a row",
+        ),
+        (
+            Flaw::DeleteBeforeFlush,
+            "the first publish after a stop shows a row the last publish had removed",
+        ),
+        (Flaw::JobWithoutDeadline, "the index waits on nothing"),
+        (Flaw::IgnoresJournalGap, "at a quiet rest"),
+        (
+            Flaw::GoesOnAfterStop,
+            "the index went on after its store stopped",
+        ),
     ] {
-        let red = red_within(20, 200, &Config::of(flaw));
-        assert!(red.is_some(), "{flaw:?} passed 20 seeds");
-        let green = red_within(20, 200, &off(flaw));
-        assert!(
-            green.is_none(),
-            "{flaw:?} is red with the fake behaviour that reaches it off: {:?}",
-            green.map(|(_, failure)| failure)
-        );
+        red_through(20, &Config::of(flaw), check);
+        green_over_20(&off(flaw), "with what reaches it turned off");
+    }
+}
+
+/// Each toy flaw that only a rule card F1.1c tightened can catch is red within 20 seeds
+/// through that rule: an open that publishes nothing (M3), a start that loses commits, seen
+/// with stops and a full disk off so that only the restart after access regained reaches it
+/// (M2), a wrong `demoted` bit (m3), an excluded folder's own row (m10). Every run opens, and
+/// demotion and exclusions cannot be turned off, so none has a green run; the record holds the
+/// sabotage of each rule instead.
+#[test]
+fn harness_catches_each_tightened_rule() {
+    let mut restarts_only = Config::of(Flaw::StartsFromBase);
+    restarts_only.stops = false;
+    restarts_only.fills = false;
+    for (config, check) in [
+        (
+            Config::of(Flaw::OpensSilent),
+            "the index opened without publishing its durable state",
+        ),
+        (restarts_only, "the first publish after a stop lost a row"),
+        (
+            Config::of(Flaw::WrongDemoted),
+            "a row the model never had since the last quiet rest",
+        ),
+        (
+            Config::of(Flaw::AnswersExcludedFolder),
+            "a row below a path excluded or refused since the last quiet rest",
+        ),
+    ] {
+        red_through(20, &config, check);
+    }
+}
+
+/// A toy whose retries ride only summons, as the design allows, is green over 100 seeds: the
+/// harness summons at every rest where a hold ends, space returns or a scanner lets go, a quiet
+/// step's included (card F1.1c, M4).
+#[test]
+fn retries_ride_only_summons() {
+    let runs = every_seed::<Toy>(100, 200, &Config::of(Flaw::RetriesOnSummon));
+    for run in runs {
+        if let Some(failure) = run.failure {
+            panic!("{failure}");
+        }
     }
 }
 
@@ -5035,19 +5691,10 @@ fn in_step_points_reach_the_index() {
     ] {
         let mut alone = Config::of(flaw);
         alone.ignoring = all_points_but(Some(point));
-        let red = red_within(20, 200, &alone);
-        assert!(
-            red.is_some(),
-            "{flaw:?} passed 20 seeds through {point:?} alone"
-        );
+        red_through(20, &alone, "at a quiet rest");
         let mut none = Config::of(flaw);
         none.ignoring = all_points_but(None);
-        let green = red_within(20, 200, &none);
-        assert!(
-            green.is_none(),
-            "{flaw:?} is red with every point applied at once: {:?}",
-            green.map(|(_, failure)| failure)
-        );
+        green_over_20(&none, "with every point applied at once");
     }
 }
 
@@ -5195,6 +5842,11 @@ fn windows_come_from_the_model() {
 #[test]
 #[ignore = "the wide seed class: release, through build-slot"]
 fn index_equals_model_wide() {
+    // The machine to itself, as every other test's seeds have it, so no width's time carries
+    // another test's load.
+    let _machine = MACHINE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut by_width = Vec::new();
     for entries in WIDE_CLASS {
         let mut total = 0.0;

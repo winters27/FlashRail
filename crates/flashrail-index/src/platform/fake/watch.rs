@@ -28,6 +28,8 @@ pub struct Watch {
     pub records: Vec<WatchRecord>,
     pub capacity: usize,
     pub overflowed: bool,
+    /// Overflows so far.
+    pub overflows: u64,
 }
 
 impl Watch {
@@ -37,6 +39,7 @@ impl Watch {
             records: Vec::new(),
             capacity,
             overflowed: false,
+            overflows: 0,
         }
     }
 
@@ -67,6 +70,7 @@ impl Watch {
     /// The buffer overflows: every record of it is lost.
     pub fn overflow(&mut self) {
         self.overflowed = true;
+        self.overflows += 1;
         self.records.clear();
     }
 

@@ -25,6 +25,22 @@ impl FakeFaults {
         }
         hit.is_some()
     }
+
+    /// An in-page error with `status` inside a registered range, the range and the offset in it
+    /// picked by `pick`; `false` when no range is registered, so nothing was raised.
+    pub fn fault_in_a_range(&mut self, pick: u32, status: u32) -> bool {
+        if self.ranges.is_empty() {
+            return false;
+        }
+        let pick = pick as usize;
+        let (_, start, len) = self.ranges[pick % self.ranges.len()];
+        self.fault(start + (pick / self.ranges.len()) % len, status)
+    }
+
+    /// How many ranges were ever registered.
+    pub fn registered(&self) -> RangeId {
+        self.next
+    }
 }
 
 impl MappingFaults for FakeFaults {

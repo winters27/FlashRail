@@ -80,6 +80,10 @@ pub struct Feedback {
     pub rewrite_steps: u32,
     /// Whether the index stopped (a crash point) in the last step: the next step is quiet.
     pub crashed: bool,
+    /// Whether a change source lost records in the last step (a journal past its capacity, a
+    /// watch's buffer overflowed): the next step is quiet, so the loss is checked before later
+    /// changes list again what it missed (card F1.1c, M13).
+    pub lost: bool,
 }
 
 impl Default for Feedback {
@@ -94,6 +98,7 @@ impl Default for Feedback {
             switch_steps: 3,
             rewrite_steps: 3,
             crashed: false,
+            lost: false,
         }
     }
 }
@@ -177,10 +182,12 @@ pub enum OpKind {
     Rebuild,
     Rewrite,
     Crash,
+    /// An in-page error inside a range the index registered for a mapped view (design 9).
+    InPageError,
 }
 
 impl OpKind {
-    pub const ALL: [OpKind; 63] = [
+    pub const ALL: [OpKind; 64] = [
         OpKind::CreateFile,
         OpKind::CreateFolder,
         OpKind::EditInPlace,
@@ -244,6 +251,7 @@ impl OpKind {
         OpKind::Rebuild,
         OpKind::Rewrite,
         OpKind::Crash,
+        OpKind::InPageError,
     ];
 
     /// How often it is drawn, out of the sum.
@@ -254,8 +262,8 @@ impl OpKind {
             OpKind::SaveByRename | OpKind::MoveFile | OpKind::RenameFolder => 4,
             OpKind::VolumeGone | OpKind::SecondProcess | OpKind::Crash | OpKind::DiskFull => 1,
             OpKind::ManyBusy => 1,
-            // Each reaches every row, which turns the in-step untouched-row rule off for its
-            // step: drawn often enough to occur, rarely enough to leave most steps checked.
+            // Each reaches every row: drawn often enough to occur, rarely enough to keep most
+            // steps' reach narrow.
             OpKind::NoiseBump | OpKind::DefaultsBump => 1,
             // Each needs its source and destination folders still in place, which the other
             // operations often move away.
@@ -420,6 +428,12 @@ pub enum Platform {
         kind: WriteKind,
         nth: u32,
         stop: Stop,
+    },
+    /// An in-page error with `status` inside a range the index registered, which `pick`
+    /// chooses, raised where the operation lands (at its point, or between steps).
+    InPageError {
+        status: u32,
+        pick: u32,
     },
 }
 
@@ -939,8 +953,8 @@ impl Generator {
         self.step += 1;
         self.now += 60 + self.rng.below(3_600) as u32;
         self.pool.clear();
-        // After a crash, the next step is quiet (D227).
-        if feedback.crashed {
+        // After a crash or a change source's loss, the next step is quiet (D227).
+        if feedback.crashed || feedback.lost {
             self.quiet_at = self.quiet_at.min(self.step);
         }
         if self.step >= self.quiet_at {
@@ -2063,11 +2077,12 @@ impl Generator {
                     let roll_back = self.rng.chance(50).then(|| 1 + self.rng.below(8) as u32);
                     Platform::JournalGap { unit, roll_back }
                 } else {
-                    // The next step is quiet: the re-list and re-arm an overflow asks for is
-                    // checked at once, before later changes re-list what it may have missed.
-                    self.quiet_at = self.quiet_at.min(self.step + 1);
                     Platform::WatchOverflow { unit }
                 });
+                // The next step is quiet: the compare crawl a gap makes due, and the re-list and
+                // re-arm an overflow asks for, are checked at once, before later changes list
+                // again what the loss may have hidden.
+                self.quiet_at = self.quiet_at.min(self.step + 1);
                 return Some(op);
             }
             OpKind::MemoryPressure | OpKind::MemoryCritical => {
@@ -2127,6 +2142,16 @@ impl Generator {
                     kind: WriteKind::ALL[which],
                     nth,
                     stop,
+                });
+                return Some(op);
+            }
+            OpKind::InPageError => {
+                let mut op = Self::plain(kind, Vec::new());
+                // STATUS_IN_PAGE_ERROR, STATUS_DEVICE_DATA_ERROR, STATUS_IO_DEVICE_ERROR.
+                let status = [0xC000_0006, 0xC000_009C, 0xC000_0185][self.rng.below(3)];
+                op.platform.push(Platform::InPageError {
+                    status,
+                    pick: self.rng.next() as u32,
                 });
                 return Some(op);
             }

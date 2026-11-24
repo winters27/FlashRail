@@ -9,6 +9,7 @@
 
 use std::collections::BTreeMap;
 
+use super::faults::FakeFaults;
 use super::volume::Disk;
 
 /// A named point inside the index's work.
@@ -63,8 +64,9 @@ impl Point {
     ];
 }
 
-/// An operation waiting for its point: it changes the disk (and, in the harness, the model).
-pub type Pending = Box<dyn FnOnce(&mut Disk)>;
+/// An operation waiting for its point: it changes the disk (and, in the harness, the model), or
+/// raises an in-page error inside a range the index registered.
+pub type Pending = Box<dyn FnOnce(&mut Disk, &mut FakeFaults)>;
 
 #[derive(Default)]
 pub struct Points {

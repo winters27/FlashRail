@@ -6606,9 +6606,11 @@
         "a_real_index_is_asked_every_query",
         "crash_points_reach_every_write",
         "harness_catches_each_new_rule",
+        "harness_catches_each_tightened_rule",
         "harness_catches_each_window_breach",
         "in_step_points_reach_the_index",
         "index_equals_model",
+        "retries_ride_only_summons",
         "sabotage_crashes_skip_renames",
         "windows_come_from_the_model"
       ]

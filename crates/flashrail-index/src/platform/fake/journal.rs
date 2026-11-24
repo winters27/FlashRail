@@ -73,6 +73,8 @@ pub struct Journal {
     /// When false the journal keeps every record (the sabotage `fake_journal_gaps` turns
     /// red on).
     pub drops: bool,
+    /// Records dropped past the capacity so far.
+    pub dropped: u64,
 }
 
 impl Journal {
@@ -84,6 +86,7 @@ impl Journal {
             next: 1,
             capacity,
             drops: true,
+            dropped: 0,
         }
     }
 
@@ -111,6 +114,7 @@ impl Journal {
         self.next += 1;
         while self.drops && self.records.len() > self.capacity {
             self.records.pop_front();
+            self.dropped += 1;
             self.first = self.records.front().map_or(self.next, |record| record.usn);
         }
     }

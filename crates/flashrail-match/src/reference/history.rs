@@ -169,8 +169,8 @@ impl History {
         self.dirty = true;
     }
 
-    /// Whether any operation since the last rest reached everything (the in-step rule is then
-    /// off for the step).
+    /// Whether any operation since the last rest reached everything (the noise list or the
+    /// default exclusions changed).
     pub fn reached_all(&self) -> bool {
         self.all
     }
