@@ -3430,6 +3430,12 @@ mod tests {
         assert_eq!(bytes, 0);
         assert_eq!(std::fs::read(again).expect("the copy"), b"a history");
         assert!(Made::read(&copy).is_some(), "the record was dropped");
+        // A copy no record vouches for (a making that stopped part way) is not read so.
+        Made::forget(&copy);
+        assert!(
+            readable_copy(&source, &into, Duration::ZERO).is_none(),
+            "a copy with no record was read when its making gave up"
+        );
     }
 
     /// **Renewals write at most their budget in any day** (D231 a): a renewal is given what is

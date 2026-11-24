@@ -1075,8 +1075,7 @@ mod tests {
         tx.send(older).expect("queued");
         let (ai, _ai_reply) = asked("report");
         tx.send(ai).expect("queued");
-        let (page, _page_reply) = job("rep, page two", 6);
-        tx.send(page).expect("queued");
+        // Nothing newer behind the older keystroke, so only what was started can stop it.
         let next = next_job(&mut waiting, &rx, &mut started).expect("a job");
         assert_eq!(
             next.query, "report",
@@ -1087,6 +1086,8 @@ mod tests {
             Ok(0),
             "the older keystroke's caller was left waiting"
         );
+        let (page, _page_reply) = job("rep, page two", 6);
+        tx.send(page).expect("queued");
         assert_eq!(
             next_job(&mut waiting, &rx, &mut started)
                 .expect("a job")
