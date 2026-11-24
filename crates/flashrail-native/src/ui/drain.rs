@@ -162,7 +162,10 @@ pub fn spawn(
                     Input::OpenFailed
                 }
             };
+            let mut done = Vec::new();
+            let before = driver.state();
             guard("the drain", || feed(&mut driver, &mut presenter, first, cx));
+            noted(&presenter, &mut driver, &mut done, "window made", before);
             let mut head: VecDeque<Command> = VecDeque::new();
             let mut pause = Duration::from_millis(1);
             loop {
@@ -178,9 +181,11 @@ pub fn spawn(
                     Ready::Gone => {
                         let gone = presenter.hwnd;
                         if presenter.let_go(gone) {
+                            let before = driver.state();
                             guard("the drain", || {
                                 feed(&mut driver, &mut presenter, Input::Destroyed, cx)
                             });
+                            noted(&presenter, &mut driver, &mut done, "window gone", before);
                         }
                     }
                     Ready::Later => {
@@ -191,9 +196,11 @@ pub fn spawn(
                     }
                 }
                 pause = Duration::from_millis(1);
+                let (name, before) = (command.name(), driver.state());
                 guard("the drain", || {
                     apply(&mut driver, &mut presenter, command, cx)
                 });
+                noted(&presenter, &mut driver, &mut done, name, before);
                 // A COM call refused on this thread since the last command, by the command or by
                 // the view between them, becomes a trouble the person can read.
                 if let Some(core) = presenter.core {
@@ -203,6 +210,29 @@ pub fn spawn(
         })
         .await
     })
+}
+
+/// Tells the shell what the drain just applied: `command`, the driver's state `before` it and
+/// now, and the effects it ran (CB2 M5). `done` is the list reused for them.
+fn noted(
+    presenter: &Presenter,
+    driver: &mut Driver,
+    done: &mut Vec<&'static str>,
+    command: &'static str,
+    before: flashrail_core::launcher::lifecycle::State,
+) {
+    driver.take_done(done);
+    let mut effects = [""; 6];
+    for (slot, effect) in effects.iter_mut().zip(done.iter()) {
+        *slot = *effect;
+    }
+    presenter.shell.note_applied(crate::shell::Applied {
+        command,
+        before,
+        after: driver.state(),
+        effects,
+        at: std::time::Instant::now(),
+    });
 }
 
 /// Whether a command can be applied now.

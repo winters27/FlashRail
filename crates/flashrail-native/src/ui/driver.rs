@@ -53,6 +53,9 @@ pub trait Ops {
 pub struct Driver {
     state: State,
     kept: VecDeque<Input>,
+    /// The effects run since [`Driver::take_done`] last took them, by name, for the trace the
+    /// shell keeps (CB2 M5).
+    done: Vec<&'static str>,
 }
 
 impl Default for Driver {
@@ -67,11 +70,18 @@ impl Driver {
         Driver {
             state: State::Starting,
             kept: VecDeque::new(),
+            done: Vec::new(),
         }
     }
 
     pub fn state(&self) -> State {
         self.state
+    }
+
+    /// The effects run since this was last asked, by name, in order; the list is kept for reuse.
+    pub fn take_done(&mut self, into: &mut Vec<&'static str>) {
+        into.clear();
+        into.append(&mut self.done);
     }
 
     /// Feeds `input` through the table and does its effect.
@@ -92,6 +102,27 @@ impl Driver {
         };
         let answer = step(self.state, event);
         self.state = answer.next;
+        // A toggle's meaning is the foreground it read: said with what it did.
+        if let Event::Toggle { focused } = event {
+            self.done.push(if focused {
+                "toggle, focused"
+            } else {
+                "toggle, not focused"
+            });
+        }
+        self.done.push(match answer.effect {
+            Effect::Nothing => "nothing",
+            Effect::Queue => "kept",
+            Effect::Release => "released",
+            Effect::Summon => "summon",
+            Effect::Reapply => "reapply",
+            Effect::Dismiss => "dismiss",
+            Effect::Hide { restore: true } => "hide, restore",
+            Effect::Hide { restore: false } => "hide",
+            Effect::BlurGuard => "blur guard",
+            Effect::Recreate => "recreate",
+            Effect::Fail => "fail",
+        });
         match answer.effect {
             Effect::Nothing => {}
             Effect::Queue => self.kept.push_back(input),
@@ -187,6 +218,27 @@ mod tests {
         driver.feed(Input::Opened, &mut ops);
         assert_eq!(ops.done, ["summon", "dismiss"]);
         assert_eq!(driver.state(), State::Hidden);
+    }
+
+    /// **The driver names what it read and did** (CB2 M5): the window made releases what was
+    /// kept; a toggle with another window in front says so with the summon it made, and one with
+    /// the launcher in front with the dismissal.
+    #[test]
+    fn the_driver_names_what_it_read_and_did() {
+        let mut driver = Driver::new();
+        let mut ops = Record::default();
+        let mut done = Vec::new();
+        driver.feed(Input::Opened, &mut ops);
+        driver.take_done(&mut done);
+        assert_eq!(done, ["released"]);
+        driver.feed(Input::Toggle, &mut ops);
+        driver.take_done(&mut done);
+        assert_eq!(done, ["toggle, not focused", "summon"]);
+        driver.feed(Input::Toggle, &mut ops);
+        driver.take_done(&mut done);
+        assert_eq!(done, ["toggle, focused", "dismiss"]);
+        driver.take_done(&mut done);
+        assert!(done.is_empty());
     }
 
     /// A show sent before the window exists is kept and applied once it does.

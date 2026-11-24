@@ -98,6 +98,10 @@ pub const CHILDREN: &[(&str, u32)] = &[
         0,
     ),
     ("the_tray_menu_closes_when_the_keyboard_goes_elsewhere", 0),
+    (
+        "a_file_named_what_was_typed_goes_above_the_typed_address",
+        0,
+    ),
     ("shots", 0),
     ("shots_light", 0),
     ("shots_oilslick", 0),
@@ -470,7 +474,17 @@ const ELSEWHERE: &str = "report";
 /// A query the scripted brain answers with one group and nothing else, whose tabs can come late.
 const ONE_GROUP: &str = "clip";
 /// What the scripted brain offers to open as an address, as a path, or to search the web for.
-const OFFERED: &[&str] = &["github.com/zed-industries", r"C:\Users", "weather tomorrow"];
+const OFFERED: &[&str] = &[
+    "github.com/zed-industries",
+    r"C:\Users",
+    "weather tomorrow",
+    TYPED_FILE,
+];
+
+/// An address that is also a folder's name, which the scripted brain's files find (CB2 M3).
+const TYPED_FILE: &str = "paint.net";
+/// The id of that folder's row.
+const TYPED_FOLDER: &str = r"file:D:\Tools\paint.net";
 
 /// Files, a tab and pages for [`ELSEWHERE`], built and marked as the core builds them.
 fn elsewhere_rows() -> Vec<Row> {
@@ -645,6 +659,15 @@ impl Brain for Counting {
             rows
         } else if self.scripted && query == PREVIEWED {
             previewed_rows()
+        } else if self.scripted && query == TYPED_FILE {
+            vec![flashrail_core::launcher::elsewhere::file_row(
+                &flashrail_core::files::FileHit {
+                    name: TYPED_FILE.to_string(),
+                    path: r"D:\Tools\paint.net".to_string(),
+                    is_dir: true,
+                    snippet: None,
+                },
+            )]
         } else {
             Vec::new()
         };
@@ -1168,6 +1191,7 @@ pub fn child(case: &str) {
         started: None,
     };
     let case_name = case.to_string();
+    let _ = SHELL.set(shell.clone());
     let test = Case {
         core,
         shell,
@@ -1269,6 +1293,9 @@ pub fn child(case: &str) {
                 "the_tray_menu_closes_when_the_keyboard_goes_elsewhere" => {
                     the_tray_menu_closes_when_the_keyboard_goes_elsewhere(&test, cx).await
                 }
+                "a_file_named_what_was_typed_goes_above_the_typed_address" => {
+                    a_file_named_what_was_typed_goes_above_the_typed_address(&test, cx).await
+                }
                 "shots" => shots(&test, cx, "dark").await,
                 "shots_light" => shots(&test, cx, "light").await,
                 "shots_oilslick" => shots(&test, cx, "oilslick").await,
@@ -1313,7 +1340,30 @@ pub(crate) async fn pause(cx: &mut AsyncApp, ms: u64) {
         .await;
 }
 
-/// Waits up to `seconds` for `holds`, checking every 10 ms; fails naming `what`.
+/// The child's shell, for [`applied`]: one case runs in each child.
+static SHELL: std::sync::OnceLock<Arc<NativeShell>> = std::sync::OnceLock::new();
+
+/// The drain's last applied commands, oldest first, each with the driver's state before and after
+/// it and what the driver read and did, and how long ago, one to a line (CB2 M5): printed with
+/// every step that never comes, so the next "never" names its route.
+pub(crate) fn applied() -> String {
+    let Some(shell) = SHELL.get() else {
+        return "(no shell yet)".to_string();
+    };
+    let lines: Vec<String> = shell
+        .applied()
+        .iter()
+        .map(|step| format!("  {} ms ago, {step}", step.at.elapsed().as_millis()))
+        .collect();
+    if lines.is_empty() {
+        "  (nothing applied yet)".to_string()
+    } else {
+        lines.join("\n")
+    }
+}
+
+/// Waits up to `seconds` for `holds`, checking every 10 ms; fails naming `what`, with the drain's
+/// last applied commands.
 async fn within(
     cx: &mut AsyncApp,
     seconds: u64,
@@ -1324,7 +1374,8 @@ async fn within(
     while !holds(cx) {
         assert!(
             started.elapsed() < Duration::from_secs(seconds),
-            "never: {what}"
+            "never: {what}\nthe drain's last applied commands:\n{}",
+            applied()
         );
         pause(cx, 10).await;
     }
@@ -1449,8 +1500,22 @@ async fn until_still(cx: &mut AsyncApp) {
 }
 
 /// The summon key. A summon starts from the case's own window in front, so the keyboard the
-/// launcher takes is this process's and no other program's activation is still on its way.
+/// launcher takes is this process's and no other program's activation is still on its way; it is
+/// counted only with the driver off the screen too, else the case fails naming the driver's last
+/// steps. A toggle sent to a launcher that is up first brings it back in front, waiting out
+/// another program that took the keyboard meanwhile (CB2 M5, L1PASSB M13), so the toggle means
+/// "hide" whatever the case waited through before it; [`toggle_unfocused`] is the toggle a case
+/// sends to a launcher it put behind on purpose.
 pub(crate) async fn toggle(test: &Case, cx: &mut AsyncApp) {
+    if shown(test) && tray_menu() == 0 {
+        in_front_still(test, cx, "before a toggle that hides").await;
+    }
+    toggle_unfocused(test, cx).await;
+}
+
+/// The summon key, sent as the launcher is: a launcher that is up but behind another window is
+/// brought forward by it rather than hidden.
+pub(crate) async fn toggle_unfocused(test: &Case, cx: &mut AsyncApp) {
     // With the tray menu up the summon is what closes it, so nothing else takes the keyboard.
     if !shown(test) {
         // The launcher takes the keyboard from whoever has it: a key the person presses while
@@ -1459,6 +1524,14 @@ pub(crate) async fn toggle(test: &Case, cx: &mut AsyncApp) {
         if tray_menu() == 0 {
             in_front(test.other, cx).await;
         }
+        use flashrail_core::launcher::lifecycle::State;
+        let state = test.shell.driver_state();
+        assert!(
+            !matches!(state, Some(State::Shown | State::Quitting)),
+            "a summon was about to be counted with the launcher off the screen and the driver \
+             {state:?}\nthe drain's last applied commands:\n{}",
+            applied()
+        );
         test.toggled_at
             .store(test.core.launcher.went_away_count(), Ordering::SeqCst);
         test.summons.fetch_add(1, Ordering::SeqCst);
@@ -1828,7 +1901,7 @@ async fn autohide_off_keeps_it(test: &Case, cx: &mut AsyncApp) {
     .await;
     pause(cx, 200).await;
     assert!(shown(test), "the launcher hid with dismissal forced off");
-    toggle(test, cx).await;
+    toggle_unfocused(test, cx).await;
     until(cx, "the key brings it forward", |_| {
         foreground() == launcher(test)
     })
@@ -1837,6 +1910,50 @@ async fn autohide_off_keeps_it(test: &Case, cx: &mut AsyncApp) {
     assert_eq!(test.core.launcher.went_away_count(), 0);
     // SAFETY: destroys a window this case made, on its own thread.
     unsafe { DestroyWindow(hwnd(other)) }.expect("destroyed");
+}
+
+/// **A file named what was typed takes the typed address's place** (CB2 M3): `paint.net`, with no
+/// command of that name, puts the address at the top; a folder named so landing with the files
+/// moves the address below it, and the selection to the first row, so Enter means the folder.
+async fn a_file_named_what_was_typed_goes_above_the_typed_address(test: &Case, cx: &mut AsyncApp) {
+    toggle(test, cx).await;
+    summoned(test, cx, 0).await;
+    type_into(launcher(test), TYPED_FILE);
+    until(
+        cx,
+        "the folder named what was typed lands, then the offers",
+        |cx| {
+            let (ids, _) = rows(cx);
+            ids.iter().any(|id| id == TYPED_FOLDER)
+                && ids.iter().any(|id| id.starts_with("websearch:"))
+        },
+    )
+    .await;
+    let (ids, selected) = rows(cx);
+    let folder = ids
+        .iter()
+        .position(|id| id == TYPED_FOLDER)
+        .expect("the folder");
+    let address = ids
+        .iter()
+        .position(|id| id == "url:typed")
+        .expect("the address");
+    assert!(
+        folder < address,
+        "the typed address is above the folder: {ids:?}"
+    );
+    assert_eq!(
+        ids[selected], TYPED_FOLDER,
+        "Enter would not mean the folder: {ids:?}"
+    );
+    press(launcher(test), VK_ESCAPE.0);
+    until(cx, "Escape with text typed empties the field", |cx| {
+        field(cx).0.is_empty()
+    })
+    .await;
+    in_front_still(test, cx, "before Escape puts it away").await;
+    press(launcher(test), VK_ESCAPE.0);
+    put_away(test, cx, "Escape on the empty field puts it away").await;
 }
 
 /// Typing asks the brain and draws its rows; Down selects the next, Enter
@@ -1885,6 +2002,7 @@ async fn typing_searches_and_enter_opens(test: &Case, cx: &mut AsyncApp) {
     press(launcher(test), VK_ESCAPE.0);
     until(cx, "Escape with text typed empties the field", |cx| field(cx).0.is_empty()).await;
     assert!(shown(test), "Escape with text typed put the launcher away");
+    in_front_still(test, cx, "before Escape puts it away").await;
     press(launcher(test), VK_ESCAPE.0);
     put_away(test, cx, "Escape on the empty field puts it away").await;
     assert_eq!(test.core.launcher.went_away_count(), 1);
@@ -2702,7 +2820,7 @@ async fn a_compact_launcher_folds_back_when_another_program_takes_the_keyboard(
     assert_eq!(client_size(launcher(test)).1, bar);
 
     // The summon key brings it forward: the results open again over the same text.
-    toggle(test, cx).await;
+    toggle_unfocused(test, cx).await;
     until(cx, "the summon key brings it forward", |_| {
         foreground() == launcher(test)
     })

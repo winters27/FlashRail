@@ -61,6 +61,32 @@ pub enum Command {
     Fold(bool),
 }
 
+impl Command {
+    /// What it is, by name, with nothing it carries: for the drain's trace.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Command::Summon(Summon::Toggle { .. }) => "summon (toggle)",
+            Command::Summon(Summon::Show { .. }) => "summon (show)",
+            Command::Summon(_) => "summon (for a view)",
+            Command::Dismiss(Dismiss::Restore, _) => "dismiss (restore)",
+            Command::Dismiss(..) => "dismiss",
+            Command::Hide => "hide",
+            Command::Blur { .. } => "blur",
+            Command::Destroyed { .. } => "destroyed",
+            Command::Resize(_) => "resize",
+            Command::Restyle(_) => "restyle",
+            Command::Refocus => "refocus",
+            Command::TrayMenu(_) => "tray menu",
+            Command::Job(_) => "job",
+            Command::Dialog(..) => "dialog",
+            Command::Quit { .. } => "quit",
+            Command::Trim(_) => "trim",
+            Command::PressureOver => "pressure over",
+            Command::Fold(_) => "fold",
+        }
+    }
+}
+
 impl std::fmt::Debug for Command {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -122,11 +148,52 @@ pub fn queue() -> (Sender, Receiver) {
     )
 }
 
+/// How many applied commands the shell keeps ([`NativeShell::applied`]).
+pub const APPLIED_KEPT: usize = 32;
+
+/// One command the drain applied: what it was, the driver's state before and after, and what the
+/// driver read and did for it (at most six named).
+#[derive(Clone, Copy, Debug)]
+pub struct Applied {
+    pub command: &'static str,
+    pub before: flashrail_core::launcher::lifecycle::State,
+    pub after: flashrail_core::launcher::lifecycle::State,
+    pub effects: [&'static str; 6],
+    pub at: std::time::Instant,
+}
+
+impl std::fmt::Display for Applied {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let effects: Vec<&str> = self
+            .effects
+            .iter()
+            .copied()
+            .filter(|e| !e.is_empty())
+            .collect();
+        write!(
+            f,
+            "{}: {:?} -> {:?}, {}",
+            self.command,
+            self.before,
+            self.after,
+            if effects.is_empty() {
+                "no step".to_string()
+            } else {
+                effects.join(", ")
+            }
+        )
+    }
+}
+
 /// The presenter's side of every request the brain makes.
 pub struct NativeShell {
     send: Sender,
     /// The launcher's HWND, 0 while it has no window.
     launcher: AtomicIsize,
+    /// The last commands the drain applied, newest last, so a real-window case that waits in
+    /// vain can say how the driver got where it is (CB2 M5). A few bytes a command, no
+    /// allocation once full; nothing runs to keep it.
+    applied: std::sync::Mutex<std::collections::VecDeque<Applied>>,
 }
 
 impl NativeShell {
@@ -134,7 +201,36 @@ impl NativeShell {
         NativeShell {
             send,
             launcher: AtomicIsize::new(0),
+            applied: std::sync::Mutex::new(std::collections::VecDeque::with_capacity(APPLIED_KEPT)),
         }
+    }
+
+    /// Notes a command the drain applied, dropping the oldest past [`APPLIED_KEPT`].
+    pub fn note_applied(&self, step: Applied) {
+        let mut applied = self.applied.lock().unwrap_or_else(|p| p.into_inner());
+        if applied.len() == APPLIED_KEPT {
+            applied.pop_front();
+        }
+        applied.push_back(step);
+    }
+
+    /// The last commands the drain applied, oldest first.
+    pub fn applied(&self) -> Vec<Applied> {
+        self.applied
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .copied()
+            .collect()
+    }
+
+    /// The driver's state after the last command the drain applied; `None` before the first.
+    pub fn driver_state(&self) -> Option<flashrail_core::launcher::lifecycle::State> {
+        self.applied
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .back()
+            .map(|step| step.after)
     }
 
     /// Records the launcher's window, or that it has none (0).
@@ -287,6 +383,40 @@ mod tests {
         assert_eq!(shell.launcher_hwnd(), Some(0x10));
         shell.set_launcher(0);
         assert_eq!(shell.launcher_hwnd(), None);
+    }
+
+    /// **The shell keeps the drain's last commands** (CB2 M5): the newest 32, oldest first, each
+    /// printed with its states and effects, and the driver's state is the last one's.
+    #[test]
+    fn the_shell_keeps_the_last_commands_the_drain_applied() {
+        use flashrail_core::launcher::lifecycle::State;
+        let (send, _receive) = queue();
+        let shell = NativeShell::new(send);
+        assert_eq!(shell.driver_state(), None);
+        for n in 0..40 {
+            shell.note_applied(Applied {
+                command: if n % 2 == 0 {
+                    "summon (toggle)"
+                } else {
+                    "hide"
+                },
+                before: State::Hidden,
+                after: if n == 39 { State::Shown } else { State::Hidden },
+                effects: ["toggle, not focused", "summon", "", "", "", ""],
+                at: std::time::Instant::now(),
+            });
+        }
+        let applied = shell.applied();
+        assert_eq!(applied.len(), 32);
+        assert_eq!(
+            applied[0].command, "summon (toggle)",
+            "the oldest kept is not the ninth"
+        );
+        assert_eq!(shell.driver_state(), Some(State::Shown));
+        assert_eq!(
+            applied[31].to_string(),
+            "hide: Hidden -> Shown, toggle, not focused, summon"
+        );
     }
 
     /// A dismissal is answered only once the drain says it was carried out,
