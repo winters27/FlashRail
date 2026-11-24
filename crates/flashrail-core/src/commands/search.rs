@@ -1524,22 +1524,29 @@ fn vouch(
     let since = core.open_tabs.summon_began();
     std::sync::Arc::new(move |browser: &str, forms: &[String]| {
         let (browser, forms, scratch) = (browser.to_string(), forms.to_vec(), scratch.clone());
-        // Bounded, so a read's late answer is bounded too (`uia::LATE_WAIT`): a lookup still
-        // queued behind a page search at the bound shows no address.
-        handle
-            .block_on(async {
-                tokio::time::timeout(
-                    crate::uia::VOUCH_WAIT,
-                    core.threads.lanes.browsers.run(move || {
-                        browsers::visited(&browser, &forms, &scratch, since, &core.history_renewals)
-                    }),
-                )
-                .await
-            })
-            .ok()
-            .and_then(Result::ok)
-            .unwrap_or(false)
+        vouched_within(
+            &handle,
+            crate::uia::VOUCH_WAIT,
+            core.threads.lanes.browsers.run(move || {
+                browsers::visited(&browser, &forms, &scratch, since, &core.history_renewals)
+            }),
+        )
     })
+}
+
+/// What `lookup` answers within `wait`, waited on through `handle`; no once `wait` is past.
+/// Bounded, so a tab read's late answer is bounded too (`uia::LATE_WAIT`): a lookup still
+/// queued behind a page search at the bound shows no address.
+fn vouched_within(
+    handle: &tokio::runtime::Handle,
+    wait: std::time::Duration,
+    lookup: impl std::future::Future<Output = Result<bool, String>>,
+) -> bool {
+    handle
+        .block_on(async { tokio::time::timeout(wait, lookup).await })
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or(false)
 }
 
 /// Both of the slow sources, asked once and answered together.
@@ -2155,6 +2162,35 @@ pub async fn open_path(core: &'static crate::core::Core, path: String) -> Result
 mod tests {
     use super::{splice_suggestions, TabRow};
     use crate::registry::{CommandRecord, MatchClass, RankedCommand};
+
+    /// **A vouch waits a bounded time** (L1FIX7 M11): a lookup that would answer yes only after
+    /// 3 s, waited 200 ms, is a no, given within a second; one that answers at once is heard.
+    #[test]
+    fn a_vouch_for_an_address_gives_up_at_its_bound() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        let wait = std::time::Duration::from_millis(200);
+        let began = std::time::Instant::now();
+        let late = async {
+            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            Ok(true)
+        };
+        assert!(
+            !super::vouched_within(runtime.handle(), wait, late),
+            "a late yes was taken"
+        );
+        assert!(
+            began.elapsed() < std::time::Duration::from_secs(1),
+            "the vouch waited {:?}",
+            began.elapsed()
+        );
+        assert!(super::vouched_within(runtime.handle(), wait, async {
+            Ok(true)
+        }));
+    }
 
     /// A row's entrypoint is read back by the action that runs it.
     ///

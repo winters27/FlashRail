@@ -1216,6 +1216,29 @@ pub(crate) mod tests {
         );
     }
 
+    /// **A tab read's deadline stops the parse** (L1FIX7 M11): a read that its deadline no
+    /// longer allows reads none of the file, so a large file or a share cannot hold a late
+    /// answer past its bound; one it allows reads the file.
+    #[test]
+    fn a_session_files_read_stops_when_its_deadline_does() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let profile = dir.path().join("profile");
+        std::fs::create_dir_all(profile.join("sessionstore-backups")).expect("a profile");
+        std::fs::write(
+            profile.join(RECOVERY),
+            session(
+                r#"{"tabs":[{"entries":[{"url":"https://x.example/","title":"X"}],"index":1}]}"#,
+            ),
+        )
+        .expect("a session file");
+        let profiles = std::slice::from_ref(&profile);
+        assert!(
+            Sessions::default().of_until(profiles, &|| false).is_empty(),
+            "a read past its deadline parsed the file"
+        );
+        assert_eq!(Sessions::default().of_until(profiles, &|| true).len(), 1);
+    }
+
     /// **The backup is read while the session file is replaced** (L1PASSB m6): Gecko moves
     /// `recovery.jsonlz4` to `recovery.baklz4` before it renames the new one in, and a read in
     /// that moment takes the backup; once the new file is there, it is read.
