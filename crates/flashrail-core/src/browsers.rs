@@ -911,8 +911,13 @@ fn frames(log: &Path, at: &LogAt) -> std::io::Result<Committed> {
 }
 
 /// The newest committed version of each page `committed` names, read from `log`, written into
-/// the copy `to` where it differs, and the copy cut or grown to the database's length after the
-/// last commit; answers the bytes written.
+/// the copy `to` where it differs, and the copy grown to the database's length after the last
+/// commit when it is shorter; answers the bytes written.
+///
+/// Never cut to that length: a browser keeps its database file longer than its pages (Firefox
+/// grows `places.sqlite` in chunks: a 5 MB file holding 59 pages of 32 KB, measured here), and
+/// a copy cut to the pages would have the file's slack written back at every comparison with
+/// it. Pages past the database's own length are read by nothing.
 fn fold(log: &Path, to: &mut std::fs::File, committed: &Committed) -> std::io::Result<u64> {
     use std::io::{Seek, SeekFrom};
     let page = committed.end.page_size();
@@ -932,7 +937,7 @@ fn fold(log: &Path, to: &mut std::fs::File, committed: &Committed) -> std::io::R
     }
     if let Some(size) = committed.size {
         let len = u64::from(size) * page as u64;
-        if to.metadata()?.len() != len {
+        if to.metadata()?.len() < len {
             to.set_len(len)?;
         }
     }
@@ -2348,6 +2353,60 @@ mod tests {
             std::fs::read(&copy).expect("the copy")
                 == std::fs::read(&browser.path).expect("the database"),
             "the copy's database is not the browser's"
+        );
+    }
+
+    /// A database file kept longer than its pages (Firefox grows `places.sqlite` in chunks)
+    /// keeps its length in the copy: folding a visit in does not cut it to the pages, so the
+    /// next comparison with the file writes only what changed, not the slack again.
+    #[test]
+    fn a_database_file_longer_than_its_pages_keeps_its_length_in_the_copy() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let browser = Browser::new(&dir.path().join("places.sqlite"), 4096);
+        // Grown and cut in 2 MB chunks, as Places grows its file.
+        let mut chunk: std::ffi::c_int = 2 * 1024 * 1024;
+        // SAFETY: the connection's own handle, for the length of the call; the value is an int
+        // the call reads.
+        let set = unsafe {
+            rusqlite::ffi::sqlite3_file_control(
+                browser.db.handle(),
+                c"main".as_ptr(),
+                rusqlite::ffi::SQLITE_FCNTL_CHUNK_SIZE,
+                (&mut chunk as *mut std::ffi::c_int).cast(),
+            )
+        };
+        assert_eq!(set, rusqlite::ffi::SQLITE_OK);
+        browser.visit_many(200, "site");
+        browser.checkpoint("TRUNCATE");
+        let file_len = std::fs::metadata(&browser.path)
+            .expect("the database")
+            .len();
+        let pages: i64 = browser
+            .db
+            .query_row("PRAGMA page_count", [], |row| row.get(0))
+            .expect("its pages");
+        let slack = file_len - pages as u64 * 4096;
+        assert!(slack > 1024 * 1024, "the file has {slack} bytes of slack");
+        let into = dir.path().join("copies");
+        let copy = readable_copy(&browser.path, &into, STALE_AFTER).expect("a copy");
+        browser.visit("https://first.example/");
+        readable_copy(&browser.path, &into, Duration::ZERO).expect("the visit folded in");
+        assert_eq!(
+            std::fs::metadata(&copy).expect("the copy").len(),
+            file_len,
+            "the copy was cut to its pages"
+        );
+        browser.checkpoint("RESTART");
+        browser.visit("https://second.example/");
+        let (_, bytes) =
+            readable_copy_counted(&browser.path, &into, Duration::ZERO).expect("again");
+        assert!(
+            bytes * 20 < slack,
+            "{bytes} bytes written for two visits to a file with {slack} bytes of slack"
+        );
+        assert_eq!(
+            titles_in(&copy, &["https://second.example/"]),
+            [Some("https://second.example/".into())]
         );
     }
 
