@@ -59,7 +59,7 @@ in_child!(
     twenty_summons_and_hides_come_back_to_where_they_began,
     a_compact_launcher_opens_downward_from_its_top_edge,
     a_compact_launcher_folds_back_when_another_program_takes_the_keyboard,
-    fifty_folds_come_back_to_where_they_began,
+    twenty_folds_come_back_to_where_they_began,
     a_launch_forwarded_while_a_quit_waits_is_left_for_the_next_app,
     enter_on_an_answer_copies_it,
     record_keystrokes,
@@ -149,8 +149,8 @@ const CASES: &[(&str, fn())] = &[
         a_compact_launcher_folds_back_when_another_program_takes_the_keyboard,
     ),
     (
-        "launcher::fifty_folds_come_back_to_where_they_began",
-        fifty_folds_come_back_to_where_they_began,
+        "launcher::twenty_folds_come_back_to_where_they_began",
+        twenty_folds_come_back_to_where_they_began,
     ),
     (
         "launcher::a_launch_forwarded_while_a_quit_waits_is_left_for_the_next_app",
@@ -348,10 +348,13 @@ fn main() {
     // Each is run whatever the one before it said, and all that failed are named.
     let failed: Vec<&str> = [
         ("the cycle gate's judgement", gate::self_check as fn()),
+        ("GPUI's task timings, as the gate counts them", gate::timings_check),
         ("the allocation notes", notes::self_check),
+        ("the cycle gate's own blocks", notes::own_self_check),
         ("the shot folder's guard", launcher::removed_check),
         ("the keyboard's re-take forgives only another program", front::forgiveness_holds),
         ("the handle census", handles_hold),
+        ("the window census", census::self_check),
         ("the handle trace's decoder", handles::tracing::decode_check),
         ("the kernel's handle trace", trace_in_a_process_of_its_own),
     ]

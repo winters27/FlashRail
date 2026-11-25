@@ -159,10 +159,15 @@ pub fn forgiveness_holds() {
 
 /// Whoever holds the foreground now. No window in front reads as handle 0 and pid 0.
 pub fn holder() -> Holder {
+    // SAFETY: a read of the foreground window.
+    window_of(unsafe { GetForegroundWindow() })
+}
+
+/// `hwnd` and who it belongs to, as [`holder`] says the window in front.
+pub fn window_of(hwnd: windows::Win32::Foundation::HWND) -> Holder {
     // SAFETY: reads of a window's owner, text and class into buffers this frame owns, and of a
     // process's image name through a handle closed before returning.
     unsafe {
-        let hwnd = GetForegroundWindow();
         let mut pid = 0u32;
         GetWindowThreadProcessId(hwnd, Some(&mut pid));
         let mut text = [0u16; 256];

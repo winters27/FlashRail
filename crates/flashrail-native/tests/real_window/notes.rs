@@ -53,6 +53,128 @@ static DROPPED: AtomicUsize = AtomicUsize::new(0);
 thread_local! {
     /// Set while this thread is inside a note, so an allocation inside it is not noted.
     static INSIDE: Cell<bool> = const { Cell::new(false) };
+    /// Set while this thread builds a cycle gate's reading ([`own`]).
+    static GATES_OWN: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The blocks a cycle gate's own readings hold, wherever they are freed: their address and
+/// size, in a fixed table outside the heap like the notes', so keeping them moves nothing.
+const OWN_SLOTS: usize = 1 << 14;
+
+#[derive(Clone, Copy)]
+struct OwnSlot {
+    at: usize,
+    size: usize,
+}
+
+struct OwnTable(UnsafeCell<[OwnSlot; OWN_SLOTS]>);
+// SAFETY: every access holds `OWN_LOCK`.
+unsafe impl Sync for OwnTable {}
+
+static OWN_TABLE: OwnTable = OwnTable(UnsafeCell::new(
+    [OwnSlot {
+        at: EMPTY,
+        size: 0,
+    }; OWN_SLOTS],
+));
+static OWN_LOCK: AtomicBool = AtomicBool::new(false);
+/// Whether the own table may hold a block, so a free looks for one only then.
+static OWN_HOLDING: AtomicBool = AtomicBool::new(false);
+/// The bytes the own table's blocks hold.
+static OWN_LIVE: AtomicUsize = AtomicUsize::new(0);
+/// Blocks made under [`own`] that found no slot: a reading taken with any is not exact.
+static OWN_DROPPED: AtomicUsize = AtomicUsize::new(0);
+
+fn own_locked<T>(work: impl FnOnce(&mut [OwnSlot; OWN_SLOTS]) -> T) -> T {
+    while OWN_LOCK
+        .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+        .is_err()
+    {
+        std::hint::spin_loop();
+    }
+    // SAFETY: the lock is held.
+    let out = work(unsafe { &mut *OWN_TABLE.0.get() });
+    OWN_LOCK.store(false, Ordering::Release);
+    out
+}
+
+fn own_home(at: usize) -> usize {
+    (at >> 4).wrapping_mul(0x9E37_79B9_7F4A_7C15) % OWN_SLOTS
+}
+
+/// Notes `at` as one of the gate's own blocks.
+fn keep_own(at: usize, size: usize) {
+    OWN_HOLDING.store(true, Ordering::SeqCst);
+    let kept = own_locked(|table| {
+        let start = own_home(at);
+        for probe in 0..PROBES {
+            let slot = &mut table[(start + probe) % OWN_SLOTS];
+            if slot.at == EMPTY || slot.at == GONE {
+                *slot = OwnSlot { at, size };
+                return true;
+            }
+        }
+        false
+    });
+    if kept {
+        OWN_LIVE.fetch_add(size, Ordering::SeqCst);
+    } else {
+        OWN_DROPPED.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// Lets `at` go from the gate's own blocks, if it is one, and says whether it was.
+fn let_go_own(at: usize) -> bool {
+    if !OWN_HOLDING.load(Ordering::Relaxed) {
+        return false;
+    }
+    let size = own_locked(|table| {
+        let start = own_home(at);
+        for probe in 0..PROBES {
+            let slot = &mut table[(start + probe) % OWN_SLOTS];
+            if slot.at == at {
+                slot.at = GONE;
+                return Some(slot.size);
+            }
+            if slot.at == EMPTY {
+                return None;
+            }
+        }
+        None
+    });
+    if let Some(size) = size {
+        OWN_LIVE.fetch_sub(size, Ordering::SeqCst);
+    }
+    size.is_some()
+}
+
+/// Runs `work` as the cycle gate's own: every block this thread makes meanwhile, and every block
+/// one of those grows into, is kept out of the live bytes a reading compares ([`own_live`]),
+/// until it is freed, by whichever thread frees it. Another thread's allocations meanwhile are
+/// counted as ever, so nothing the app does while a reading is built is left out (L1FIX7 M14:
+/// a before-and-after of the process-wide count took those out too).
+pub fn own<T>(work: impl FnOnce() -> T) -> T {
+    let was = GATES_OWN.with(|own| own.replace(true));
+    let out = work();
+    GATES_OWN.with(|own| own.set(was));
+    out
+}
+
+/// The bytes the gate's own blocks hold now, and how many found no slot (a reading is exact only
+/// while that is 0).
+pub fn own_live() -> (usize, usize) {
+    (
+        OWN_LIVE.load(Ordering::SeqCst),
+        OWN_DROPPED.load(Ordering::SeqCst),
+    )
+}
+
+/// Live bytes as a cycle gate compares them: Rust's, less the gate's own blocks. Fails when a
+/// block made under [`own`] found no slot, since the figure would then be off by it.
+pub fn live_not_own(bytes: usize) -> usize {
+    let (own, dropped) = own_live();
+    assert_eq!(dropped, 0, "{dropped} of the cycle gate's own blocks found no slot");
+    bytes.saturating_sub(own)
 }
 
 fn locked<T>(work: impl FnOnce(&mut [Slot; SLOTS]) -> T) -> T {
@@ -73,6 +195,10 @@ fn home(at: usize) -> usize {
 }
 
 fn note(at: usize, size: usize) {
+    if GATES_OWN.with(Cell::get) {
+        keep_own(at, size);
+        return;
+    }
     if !ARMED.load(Ordering::Relaxed) || INSIDE.with(Cell::get) {
         return;
     }
@@ -143,7 +269,9 @@ unsafe impl GlobalAlloc for Noting {
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        unnote(ptr as usize);
+        if !let_go_own(ptr as usize) {
+            unnote(ptr as usize);
+        }
         // SAFETY: the caller's contract, passed on.
         unsafe { Counting.dealloc(ptr, layout) };
     }
@@ -152,8 +280,13 @@ unsafe impl GlobalAlloc for Noting {
         // SAFETY: the caller's contract, passed on.
         let p = unsafe { Counting.realloc(ptr, layout, new_size) };
         if !p.is_null() {
-            unnote(ptr as usize);
-            note(p as usize, new_size);
+            // A block of the gate's grows into one of the gate's, on any thread.
+            if let_go_own(ptr as usize) {
+                keep_own(p as usize, new_size);
+            } else {
+                unnote(ptr as usize);
+                note(p as usize, new_size);
+            }
         }
         p
     }
@@ -283,6 +416,49 @@ pub fn lines(groups: &[Group], most: usize) -> Vec<String> {
             )
         })
         .collect()
+}
+
+/// The gate's own blocks: a block made under [`own`] is counted as its own until freed, by
+/// whichever thread frees it, a block it grows into stays its own, and a block another thread
+/// makes meanwhile is not.
+pub fn own_self_check() {
+    let (before, dropped) = own_live();
+    assert_eq!(dropped, 0, "the own blocks' self-check began with dropped blocks");
+    let (start, finish) = (
+        std::sync::Arc::new(std::sync::Barrier::new(2)),
+        std::sync::Arc::new(std::sync::Barrier::new(2)),
+    );
+    let (s, f) = (start.clone(), finish.clone());
+    let other = std::thread::spawn(move || {
+        s.wait();
+        let made = std::hint::black_box(vec![3u8; 5_000]);
+        f.wait();
+        made
+    });
+    let mut kept = own(|| {
+        start.wait();
+        finish.wait();
+        std::hint::black_box(Vec::<u8>::with_capacity(777))
+    });
+    let theirs = other.join().expect("the other thread");
+    assert_eq!(
+        own_live().0,
+        before + 777,
+        "a block made under own is not counted as the gate's alone"
+    );
+    kept.reserve_exact(2_000);
+    assert_eq!(
+        own_live().0,
+        before + kept.capacity(),
+        "a block of the gate's grown outside own is not still the gate's"
+    );
+    std::thread::spawn(move || drop(kept)).join().expect("a thread that frees");
+    assert_eq!(
+        own_live().0,
+        before,
+        "a block of the gate's freed on another thread is still counted"
+    );
+    drop(theirs);
 }
 
 /// A leak this check makes on purpose, from a function of its own, must be named by it.

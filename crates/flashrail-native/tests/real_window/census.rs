@@ -73,3 +73,86 @@ pub fn windows() -> Vec<String> {
     out.sort();
     out
 }
+
+/// The census finds each kind of window this process can own, by its class: a top-level window
+/// (hidden), a child of it, and a message-only window, each of a class made for the check; and
+/// finds none of them once they are destroyed. A census that lists nothing would otherwise say
+/// "no window came or went" of every reading (L1FIX7 M15).
+pub fn self_check() {
+    use windows::core::w;
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassW, WINDOW_EX_STYLE,
+        WNDCLASSW, WS_CHILD, WS_OVERLAPPEDWINDOW,
+    };
+    unsafe extern "system" fn procedure(
+        hwnd: HWND,
+        message: u32,
+        wparam: windows::Win32::Foundation::WPARAM,
+        lparam: LPARAM,
+    ) -> windows::Win32::Foundation::LRESULT {
+        // SAFETY: the arguments Windows handed in, unchanged.
+        unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+    }
+    let classes = [
+        w!("FlashrailCensusCheckTop"),
+        w!("FlashrailCensusCheckChild"),
+        w!("FlashrailCensusCheckMessage"),
+    ];
+    // SAFETY: plain Win32 calls with values this frame owns; every window made is destroyed
+    // below, the child with its parent.
+    let (top, message) = unsafe {
+        let instance = GetModuleHandleW(None).expect("the module");
+        for class in classes {
+            RegisterClassW(&WNDCLASSW {
+                lpfnWndProc: Some(procedure),
+                hInstance: instance.into(),
+                lpszClassName: class,
+                ..Default::default()
+            });
+        }
+        let make = |class, style, parent: Option<HWND>| {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                class,
+                w!("census check"),
+                style,
+                0,
+                0,
+                10,
+                10,
+                parent,
+                None,
+                Some(instance.into()),
+                None,
+            )
+            .expect("a window for the census check")
+        };
+        let top = make(classes[0], WS_OVERLAPPEDWINDOW, None);
+        make(classes[1], WS_CHILD, Some(top));
+        let message = make(classes[2], WS_OVERLAPPEDWINDOW, Some(HWND_MESSAGE));
+        (top, message)
+    };
+    let names = [
+        "FlashrailCensusCheckTop (",
+        "FlashrailCensusCheckChild (",
+        "FlashrailCensusCheckMessage (",
+    ];
+    let listed = windows();
+    let missed: Vec<&str> = names
+        .iter()
+        .copied()
+        .filter(|name| !listed.iter().any(|one| one.starts_with(name)))
+        .collect();
+    // SAFETY: the windows made above.
+    unsafe {
+        let _ = DestroyWindow(message);
+        let _ = DestroyWindow(top);
+    }
+    assert!(missed.is_empty(), "the window census missed {missed:?} in {listed:?}");
+    let after = windows();
+    assert!(
+        !after.iter().any(|one| names.iter().any(|name| one.starts_with(name))),
+        "the window census still lists a destroyed window: {after:?}"
+    );
+}
