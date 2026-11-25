@@ -2538,9 +2538,8 @@ mod tests {
         let bench = Bench::new();
         let (copies, searching) = (bench.copies, bench.searching);
 
-        // A first copy, made for its summon; then a visit, and the next summon.
-        let first = bench.runtime.spawn(bench.search(searching.begin()));
-        assert_eq!(bench.answered(first), ["https://before.example/"]);
+        // A first copy, made by its summon's update; then a visit, and the next summon.
+        bench.seed();
         copies.forget();
         visit(&bench.history, "https://during.example/");
         let summon = copies.summon();
@@ -2604,16 +2603,15 @@ mod tests {
 
     /// **A page deleted from the browser's history since the last copy never appears on the
     /// summon's first keystroke** (D255): the copy made last summon holds it; the next summon's
-    /// first search makes the copy fresh before it reads, so the page is never shown.
+    /// first search makes the copy fresh before it reads, so the page is never shown. The first
+    /// copy is made by the summon's update directly (CB4C M6), so a search that reads without
+    /// waiting for its update reads that copy and fails here, at the deleted page.
     #[test]
     fn a_page_deleted_since_the_last_copy_never_appears_on_the_first_keystroke() {
         let bench = Bench::new();
         let (copies, searching) = (bench.copies, bench.searching);
         visit(&bench.history, "https://deleted.example/");
-        let first = bench.runtime.spawn(bench.search(searching.begin()));
-        assert!(bench
-            .answered(first)
-            .contains(&"https://deleted.example/".to_string()));
+        bench.seed();
         copies.forget();
         rusqlite::Connection::open(&bench.history)
             .and_then(|db| db.execute("DELETE FROM urls WHERE url = 'https://deleted.example/'", []))
