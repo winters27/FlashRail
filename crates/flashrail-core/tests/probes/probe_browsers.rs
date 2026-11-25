@@ -182,6 +182,9 @@ fn edge_visit(port: u16, url: &str) {
     use std::io::{Read, Write};
     let mut stream =
         std::net::TcpStream::connect(("127.0.0.1", port)).expect("Edge's DevTools port");
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(30)))
+        .expect("a read timeout");
     write!(
         stream,
         "PUT /json/new?{url} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
@@ -248,29 +251,38 @@ fn how_late_the_pages_answer_on_scratch_browsers() {
     // Every page of this server is titled "Probe example page <path>".
     let server = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
     let site = server.local_addr().expect("its address").port();
+    // A thread for each connection: a browser opens sockets ahead of its requests and may send
+    // nothing on them.
     std::thread::spawn(move || {
         for mut stream in server.incoming().flatten() {
-            let mut reader = std::io::BufReader::new(stream.try_clone().expect("the stream"));
-            let mut first = String::new();
-            let _ = reader.read_line(&mut first);
-            let path = first.split_whitespace().nth(1).unwrap_or("/").to_string();
-            loop {
-                let mut line = String::new();
-                if reader.read_line(&mut line).map_or(true, |read| read == 0) || line == "\r\n" {
-                    break;
+            std::thread::spawn(move || {
+                let mut reader = std::io::BufReader::new(stream.try_clone().expect("the stream"));
+                let mut first = String::new();
+                let _ = reader.read_line(&mut first);
+                let path = first.split_whitespace().nth(1).unwrap_or("/").to_string();
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).map_or(true, |read| read == 0) || line == "\r\n"
+                    {
+                        break;
+                    }
                 }
-            }
-            let body = format!("<!doctype html><title>Probe example page {path}</title><p>{path}");
-            let _ = write!(
-                stream,
-                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\
+                let body =
+                    format!("<!doctype html><title>Probe example page {path}</title><p>{path}");
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\
                  Connection: close\r\n\r\n{body}",
-                body.len()
-            );
+                    body.len()
+                );
+            });
         }
     });
     let mut zen_stream =
         std::net::TcpStream::connect(("127.0.0.1", zen)).expect("Zen's Marionette port");
+    zen_stream
+        .set_read_timeout(Some(Duration::from_secs(60)))
+        .expect("a read timeout");
     let _ = packet(&mut zen_stream);
     marionette(
         &mut zen_stream,
