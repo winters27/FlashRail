@@ -598,15 +598,18 @@ impl Ops for Effects<'_> {
         let front = unsafe { GetForegroundWindow() };
         let in_front = front.0 as isize == raw;
         let shown = raw != 0 && is_visible(raw) && !in_front;
-        if shown && self.presenter.brain.blurred(stamp) {
+        // The keyboard gone to one of Flashrail's own windows (its dialog, which the launcher
+        // owns and would hide with it; its tray menu) is not the person going elsewhere: the
+        // launcher stays as it was, and nothing is counted.
+        if !shown || is_own_window(front) {
+            return false;
+        }
+        if self.presenter.brain.blurred(stamp) {
             return true;
         }
         // The guard kept the window: a compact launcher folds to its bar over a window of
-        // another program, and stays as it was over one of Flashrail's own (its dialog, its
-        // tray menu).
-        if shown && !is_own_window(front) {
-            with_view(self.presenter, self.cx, |view, _, cx| view.kept_away(cx));
-        }
+        // another program.
+        with_view(self.presenter, self.cx, |view, _, cx| view.kept_away(cx));
         false
     }
 
