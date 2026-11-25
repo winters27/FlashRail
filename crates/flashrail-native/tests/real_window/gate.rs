@@ -3,27 +3,31 @@
 //! names each check that failed. A gate that asserts its cheapest number first throws away the
 //! evidence a rare failure needs.
 //!
-//! **Nothing is allowed for; what moved is attributed.** Everything a reading holds is held
-//! exactly as often at the last reading as at the first, except what is attributed by thread,
-//! named by where each thread began ([`crate::handles::listed`]) and checked against the count
-//! it comes with (D220 e, L1PASSB M7 and m1):
+//! **Nothing is allowed for; what moved is attributed.** Each check is held exactly at every
+//! reading as at the first (D220 e, D245):
 //!
-//! - **The Windows thread pool's workers**, which begin at [`crate::handles::pool_worker_place`]
-//!   and come and go on the pool's own clock (GPUI runs its background tasks there). The pool
-//!   holds a handle to each worker it keeps and one Event with it, so the Events move by exactly
-//!   as many as those handles do; a worker that has made a call into `user32` holds one USER
-//!   object, so the USER objects move by exactly as many as the pool's GUI workers do (read
-//!   2026-11-24 in the fold case, the core's cycle case and an attribution run).
-//! - **GPUI's per-thread task timings**, the bytes a thread's first GPUI task makes and its end
-//!   frees, read from GPUI's own registry of them at each reading ([`timings_bytes`]): live bytes
-//!   less those are equal at every reading.
-//! - **A thread of another component's that began or ended** (a crypt32 worker that ends with
-//!   its handle): the handles of threads begun at one place may fall by as many of that place's
-//!   threads as went, and rise by as many as came, and by no more.
+//! - **Rust's live bytes**, less GPUI's per-thread task timings (the bytes a thread's first GPUI
+//!   task makes and its end frees), read from GPUI's own registry of them at each reading
+//!   ([`timings_bytes`]).
+//! - **GDI objects.**
+//! - **USER objects**, which move by exactly as many as the process's GUI threads do: a thread
+//!   that has made a call into `user32` holds one (read 2026-11-24 in the fold case, the core's
+//!   cycle case and an attribution run). The thread pool's workers, which begin at
+//!   [`crate::handles::pool_worker_place`], come and go on the pool's own clock, and a thread of
+//!   Flashrail's turns GUI the first time a task on it calls into `user32`.
+//! - **Kernel handles by who made them** ([`crate::made`]): the handles Flashrail's own code made,
+//!   by type; and the handles no hook saw made, by type, less the Event and the IoCompletion the
+//!   kernel puts in for each GUI thread ([`EACH_GUI_THREAD`]). The handles Windows' own code made
+//!   (COM's RPC workers, the TLS stack's worker, the thread pool's workers, each with ports,
+//!   timers, semaphores and events it makes and closes on its own clock, D245) are printed and
+//!   not judged.
+//! - **Flashrail's threads**: none comes or goes.
 //!
 //! Anything else that moved, a fall included, fails and is named.
 
 use std::collections::BTreeMap;
+
+use crate::made::{Held, Maker};
 
 /// What one reading at rest holds.
 #[derive(Debug, Clone, Default)]
@@ -37,10 +41,14 @@ pub struct Reading {
     pub kernel: u32,
     pub gdi: u32,
     pub user: u32,
-    /// Kernel handles by type, thread handles by where their threads began.
+    /// Kernel handles by type, thread handles by where their threads began: for the report.
     pub by_type: BTreeMap<String, usize>,
+    /// The kernel handles, each with who made it.
+    pub made: crate::made::Census,
     /// The process's threads, each as [`crate::handles::Thread::said`] says it.
     pub threads: Vec<String>,
+    /// Those of them that are GUI threads, Flashrail's included.
+    pub gui: Vec<String>,
     /// The process's windows, each `class (thread)`.
     pub windows: Vec<String>,
     /// The row icons: answered, asking, failed.
@@ -48,9 +56,9 @@ pub struct Reading {
 }
 
 /// What is in `after` and not in `before`, and the reverse, counted as multisets.
-fn moved(before: &[String], after: &[String]) -> (Vec<String>, Vec<String>) {
-    let count = |list: &[String]| {
-        let mut counts: BTreeMap<String, isize> = BTreeMap::new();
+fn moved<T: Ord + Clone>(before: &[T], after: &[T]) -> (Vec<T>, Vec<T>) {
+    let count = |list: &[T]| {
+        let mut counts: BTreeMap<T, isize> = BTreeMap::new();
         for one in list {
             *counts.entry(one.clone()).or_default() += 1;
         }
@@ -118,48 +126,81 @@ pub fn timings_bytes() -> usize {
     buffer + upgraded.len() * each + named
 }
 
-/// A kind of thread of another component's, and what one holds, read in this suite's readings:
-/// each such thread that came between the readings may bring at most these, and each that went
-/// may take at most these, and nothing else is let move for it.
-struct Brings {
-    /// Whether a thread begun at `place` (a GUI thread when `gui`) is this kind, the pool's
-    /// workers beginning at `pool`.
-    is: fn(place: &str, gui: bool, pool: &str) -> bool,
-    holds: &'static [(&'static str, i64)],
+/// A handle as two readings are compared by: its type and the frames of who made it.
+fn identity(one: &Held) -> (String, Maker, Vec<usize>) {
+    (one.kind.clone(), one.maker, one.frames.clone())
 }
 
-/// Read 2026-11-24 in the real-window cycle case. With a combase and a crypt32 worker gone and a
-/// GUI pool worker come between the readings (`..-172535-13228`), ALPC ports fell by 3, a Timer
-/// by 1 and an Event by 1 past the pool's own, and a completion port rose by 1; with the same
-/// two gone and no pool worker come (`..-173616-43288`), ALPC ports fell by 3, Timers by 2, a
-/// Semaphore by 1 and Events by 2 past the pool's own. In the first fold attribution run
-/// (`..-162310-5684`) a GUI pool worker beginning brought the completion port within a tick of
-/// its start. Each bound is the most one such thread was seen to hold; how many of each a
-/// given thread holds is not readable here (the kernel's handle trace carries no frames on
-/// this build, D204), so a single handle of these types kept while such a thread ends is not
-/// told apart from the thread's own: a decision for Brandon in PROOF.
-const BRINGS: &[Brings] = &[
-    Brings {
-        // COM's RPC worker: its connections' ports, its timer, its semaphore and its event.
-        is: |place, _, _| place.starts_with("combase.dll+"),
-        holds: &[
-            ("ALPC Port", 3),
-            ("Timer", 1),
-            ("Semaphore", 1),
-            ("Event", 1),
-        ],
-    },
-    Brings {
-        // The TLS stack's worker, which the start leaves: its timer, its semaphore, its event.
-        is: |place, _, _| place.starts_with("crypt32.dll+"),
-        holds: &[("Timer", 1), ("Semaphore", 1), ("Event", 1)],
-    },
-    Brings {
-        // A pool worker that has called into `user32`: its input queue's completion port.
-        is: |place, gui, pool| gui && place == pool,
-        holds: &[("IoCompletion", 1)],
-    },
-];
+/// `handles` of `maker` that moved between `first` and `now`, each said with its maker's frames
+/// named.
+fn handles_moved(first: &Reading, now: &Reading, maker: Maker) -> (Vec<String>, Vec<String>) {
+    let of = |reading: &Reading| -> Vec<(String, Maker, Vec<usize>)> {
+        reading
+            .made
+            .held
+            .iter()
+            .filter(|one| one.maker == maker)
+            .map(identity)
+            .collect()
+    };
+    let (came, went) = moved(&of(first), &of(now));
+    let say = |list: Vec<(String, Maker, Vec<usize>)>| -> Vec<String> {
+        list.into_iter()
+            .map(|(kind, maker, frames)| {
+                let one = Held {
+                    kind: kind.clone(),
+                    maker,
+                    caller: frames.first().copied().unwrap_or(0),
+                    frames,
+                    handle: 0,
+                    tid: 0,
+                    start: 0,
+                    hook: "",
+                };
+                format!("{kind} made by {}", crate::made::said(&one))
+            })
+            .collect()
+    };
+    (say(came), say(went))
+}
+
+/// What the kernel puts in the handle table for each GUI thread, with no call returning it (so no
+/// hook sees it made) and takes out when the thread ends: measured by [`crate::made::self_check`].
+pub const EACH_GUI_THREAD: &[&str] = &["Event", "IoCompletion"];
+
+/// The handles no hook saw made, by type, less what [`EACH_GUI_THREAD`] says the reading's GUI
+/// threads hold.
+fn unseen_less_gui(reading: &Reading) -> BTreeMap<String, i64> {
+    let mut counts: BTreeMap<String, i64> = reading
+        .made
+        .tally(Maker::Unseen)
+        .into_iter()
+        .map(|(kind, count)| (kind, count as i64))
+        .collect();
+    for kind in EACH_GUI_THREAD {
+        *counts.entry(kind.to_string()).or_insert(0) -= reading.gui.len() as i64;
+    }
+    counts
+}
+
+/// `was -> now` for each type whose count differs.
+fn kinds_moved<T: Copy + Default + PartialEq + std::fmt::Display>(
+    was: &BTreeMap<String, T>,
+    now: &BTreeMap<String, T>,
+) -> Vec<String> {
+    was.keys()
+        .chain(now.keys())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .filter_map(|kind| {
+            let (a, b) = (
+                was.get(kind).copied().unwrap_or_default(),
+                now.get(kind).copied().unwrap_or_default(),
+            );
+            (a != b).then(|| format!("{kind} {a} -> {b}"))
+        })
+        .collect()
+}
 
 /// The gate's report over `readings` (the first is the baseline, after the warm-up) and every
 /// check that failed, with the thread pool's workers named by `pool`, the place they begin at.
@@ -170,9 +211,22 @@ pub fn judged(readings: &[Reading], pool: &str) -> (String, Vec<String>) {
         return ("no readings".to_string(), vec!["no readings".to_string()]);
     };
     for one in readings {
+        let total = |maker| one.made.tally(maker).values().sum::<usize>();
         report.push_str(&format!(
-            "after summon {}: {} live bytes ({} of them GPUI's task timings), kernel {} GDI {} USER {}, icons answered {} asking {} failed {}\n",
-            one.round, one.bytes, one.timings, one.kernel, one.gdi, one.user, one.icons.0, one.icons.1, one.icons.2
+            "after summon {}: {} live bytes ({} of them GPUI's task timings), kernel {} GDI {} USER {}, icons answered {} asking {} failed {}; kernel handles made by Flashrail {}, by Windows for Flashrail {}, by Windows {}, by no hook seen {}\n",
+            one.round,
+            one.bytes,
+            one.timings,
+            one.kernel,
+            one.gdi,
+            one.user,
+            one.icons.0,
+            one.icons.1,
+            one.icons.2,
+            total(Maker::Flashrail),
+            total(Maker::ForFlashrail),
+            total(Maker::Windows),
+            total(Maker::Unseen),
         ));
     }
     let series: Vec<usize> = readings.iter().map(|one| one.bytes).collect();
@@ -191,94 +245,62 @@ pub fn judged(readings: &[Reading], pool: &str) -> (String, Vec<String>) {
             first.round, last.round, first.gdi, last.gdi
         ));
     }
-    let gui_workers = |reading: &Reading| {
-        reading
-            .threads
-            .iter()
-            .filter(|said| place_of(said) == Some((pool, true)))
-            .count() as i64
-    };
     let user_moved = i64::from(last.user) - i64::from(first.user);
-    let gui_moved = gui_workers(last) - gui_workers(first);
+    let gui_moved = last.gui.len() as i64 - first.gui.len() as i64;
     if user_moved != gui_moved {
+        let (came, went) = moved(&first.gui, &last.gui);
         failed.push(format!(
-            "USER handles after summon {} and summon {}: {} then {}, where the pool's GUI workers went {} -> {}",
+            "USER handles after summon {} and summon {}: {} then {}, where the GUI threads went {} -> {} (came: {came:?}; went: {went:?})",
             first.round,
             last.round,
             first.user,
             last.user,
-            gui_workers(first),
-            gui_workers(last)
+            first.gui.len(),
+            last.gui.len()
         ));
     }
-    let held =
-        |reading: &Reading, kind: &str| reading.by_type.get(kind).copied().unwrap_or(0) as i64;
-    let workers = crate::handles::outside_at(pool);
-    let (came, went) = moved(&first.threads, &last.threads);
-    let at = |list: &[String], place: &str| {
-        list.iter()
-            .filter(|said| place_of(said).is_some_and(|(at, _)| at == place))
-            .count() as i64
-    };
-    // What the threads that came bring and the threads that went take, by what each is
-    // ([`BRINGS`]): the least and the most a type may have moved by.
-    let bounds = |kind: &str| -> (i64, i64) {
-        let carried = |list: &[String]| -> i64 {
-            list.iter()
-                .filter_map(|said| place_of(said))
-                .map(|(place, gui)| {
-                    BRINGS
-                        .iter()
-                        .filter(|one| (one.is)(place, gui, pool))
-                        .flat_map(|one| one.holds.iter())
-                        .filter(|(held, _)| *held == kind)
-                        .map(|(_, count)| *count)
-                        .sum::<i64>()
-                })
-                .sum()
-        };
-        (-carried(&went), carried(&came))
-    };
-    let kinds: std::collections::BTreeSet<&String> =
-        first.by_type.keys().chain(last.by_type.keys()).collect();
-    let mut wrong = Vec::new();
-    for kind in kinds {
-        let change = held(last, kind) - held(first, kind);
-        if *kind == workers || kind.as_str() == "Event" {
-            continue;
-        }
-        let allowed = match kind.strip_prefix(&format!("{}, at ", crate::handles::OUTSIDE)) {
-            Some(place) => -at(&went, place)..=at(&came, place),
-            None => {
-                let (least, most) = bounds(kind);
-                least..=most
-            }
-        };
-        if !allowed.contains(&change) {
-            wrong.push(format!(
-                "{kind} {} -> {}",
-                held(first, kind),
-                held(last, kind)
+    // Kernel handles: Flashrail's own and the unseen, by type, at every reading as at the first.
+    for one in readings {
+        if !one.made.mismatched.is_empty() || one.made.overflow != 0 {
+            failed.push(format!(
+                "the handle notes lost track after summon {}: {} past their table, notes naming another type {:?}",
+                one.round, one.made.overflow, one.made.mismatched
             ));
         }
     }
-    if !wrong.is_empty() {
-        failed.push(format!(
-            "kernel handles by type moved: {}",
-            wrong.join(", ")
-        ));
+    for one in &readings[1..] {
+        let (was, now) = (
+            first.made.tally(Maker::Flashrail),
+            one.made.tally(Maker::Flashrail),
+        );
+        if was != now {
+            let (came, went) = handles_moved(first, one, Maker::Flashrail);
+            failed.push(format!(
+                "kernel handles made by Flashrail after summon {} and summon {}: {}; came: {came:?}; went: {went:?}",
+                first.round,
+                one.round,
+                kinds_moved(&was, &now).join(", ")
+            ));
+        }
+        let (was, now) = (unseen_less_gui(first), unseen_less_gui(one));
+        if was != now {
+            let paths: Vec<&str> = crate::made::UNHOOKED
+                .iter()
+                .map(|(path, _)| *path)
+                .collect();
+            failed.push(format!(
+                "kernel handles no hook saw made after summon {} and summon {}, less an {} for each GUI thread ({} then {}): {} (the paths no hook covers: {})",
+                first.round,
+                one.round,
+                EACH_GUI_THREAD.join(" and an "),
+                first.gui.len(),
+                one.gui.len(),
+                kinds_moved(&was, &now).join(", "),
+                paths.join("; ")
+            ));
+        }
     }
-    let delta = |kind: &str| held(last, kind) - held(first, kind);
-    let (least, most) = bounds("Event");
-    if !(least..=most).contains(&(delta("Event") - delta(&workers))) {
-        failed.push(format!(
-            "Events {} -> {} where the pool's worker handles went {} -> {}: only an Event per worker handle is the pool's, and one a COM worker that came or went",
-            held(first, "Event"),
-            held(last, "Event"),
-            held(first, &workers),
-            held(last, &workers)
-        ));
-    }
+    let (came, went) = moved(&first.threads, &last.threads);
     let ours = |list: &[String]| -> Vec<String> {
         list.iter()
             .filter(|said| place_of(said).is_none())
@@ -291,6 +313,39 @@ pub fn judged(readings: &[Reading], pool: &str) -> (String, Vec<String>) {
             "Flashrail's threads came: {ours_came:?}; went: {ours_went:?}"
         ));
     }
+    for (maker, who) in [
+        (Maker::Flashrail, "Flashrail"),
+        (Maker::ForFlashrail, "Windows for Flashrail"),
+        (Maker::Windows, "Windows"),
+        (Maker::Unseen, "no hook seen"),
+    ] {
+        report.push_str(&format!(
+            "kernel handles made by {who} after summon {}: {:?}\nafter summon {}: {:?}\n",
+            first.round,
+            first.made.tally(maker),
+            last.round,
+            last.made.tally(maker)
+        ));
+    }
+    for (maker, who) in [
+        (Maker::ForFlashrail, "Windows for Flashrail"),
+        (Maker::Windows, "Windows"),
+    ] {
+        let (came, went) = handles_moved(first, last, maker);
+        if !came.is_empty() || !went.is_empty() {
+            report.push_str(&format!(
+                "kernel handles made by {who} (not judged) came: {came:?}; went: {went:?}\n"
+            ));
+        }
+    }
+    report.push_str(&format!(
+        "notes of handles closed where no hook saw: {} then {}; notes written over: {} then {} (the last: {:?})\n",
+        first.made.stale,
+        last.made.stale,
+        first.made.overwritten,
+        last.made.overwritten,
+        last.made.written_over
+    ));
     report.push_str(&format!(
         "kernel handles by type after summon {}: {:?}\nafter summon {}: {:?}\n",
         first.round, first.by_type, last.round, last.by_type
@@ -298,17 +353,24 @@ pub fn judged(readings: &[Reading], pool: &str) -> (String, Vec<String>) {
     report.push_str(&format!(
         "threads came: {came:?}; went: {went:?} (the pool's workers begin at {pool})\n"
     ));
+    let (came, went) = moved(&first.gui, &last.gui);
+    report.push_str(&format!(
+        "GUI threads, {} then {}: came {came:?}; went {went:?}\n",
+        first.gui.len(),
+        last.gui.len()
+    ));
     let (came, went) = moved(&first.windows, &last.windows);
     report.push_str(&format!("windows came: {came:?}; went: {went:?}\n"));
     (report, failed)
 }
 
-/// The judgement on readings made up for it: clean ones pass; the pool's own (a worker gone
-/// with its handle and its Event, a GUI worker with its USER object, a thread's task timings)
-/// and another component's thread gone with its handle pass; and each other thing that moved
-/// fails, named: a byte, a USER object or an Event with no worker to own it, an Event kept while
-/// a pool worker ended (where a total would have held), a handle of any other type either way,
-/// a thread of Flashrail's.
+/// The judgement on readings made up for it: clean ones pass; the pool's own (a worker come or
+/// gone with the handles Windows' code made for it, a GUI worker with its USER object, a thread's
+/// task timings) and COM's and the TLS stack's workers gone with theirs pass; and each other thing
+/// that moved fails, named: a byte, a USER object with no GUI worker, an Event or a Timer
+/// Flashrail made more, a File it made fewer, an Event it made kept while one of Windows' went
+/// (where a total would have held), one it made at one reading and not the next, a handle no hook
+/// saw made, a note that lost track, a thread of Flashrail's.
 pub fn self_check() {
     const POOL: &str = "ntdll.dll+0x2c1e0";
     let worker = |tid: u32, gui: bool| {
@@ -318,92 +380,196 @@ pub fn self_check() {
         )
     };
     let crypt = "51, unnamed (outside, crypt32.dll+0x9b320)".to_string();
-    let reading = |round,
-                   bytes,
-                   timings,
-                   user,
-                   events: usize,
-                   workers: usize,
-                   crypts: usize,
-                   threads: Vec<String>| Reading {
+    let com = "52, unnamed (outside, combase.dll+0x134ff0)".to_string();
+    let held = |kind: &str, maker: Maker, at: usize| Held {
+        kind: kind.to_string(),
+        maker,
+        caller: at,
+        frames: if at == 0 {
+            Vec::new()
+        } else {
+            vec![at, at + 0x40]
+        },
+        handle: 0,
+        tid: 0,
+        start: 0,
+        hook: "",
+    };
+    // Flashrail's own: two Events, a Timer, two Files; Windows': a pool worker's thread handle
+    // and its Event, COM's ports, timer, semaphore and event, crypt32's timer, semaphore and
+    // event; unseen: the loader's Directory and two Keys.
+    let ours = || {
+        vec![
+            held("Event", Maker::Flashrail, 0x1000),
+            held("Event", Maker::Flashrail, 0x1100),
+            held("Timer", Maker::Flashrail, 0x1200),
+            held("File", Maker::Flashrail, 0x1300),
+            held("File", Maker::Flashrail, 0x1300),
+        ]
+    };
+    // What the kernel puts in for each GUI thread, seen by no hook.
+    let as_gui = || {
+        vec![
+            held("Event", Maker::Unseen, 0),
+            held("IoCompletion", Maker::Unseen, 0),
+        ]
+    };
+    // A GUI pool worker's: its thread handle and Event, a completion port user32 made for it,
+    // and what it holds as a GUI thread.
+    let pool_worker = || {
+        let mut made = vec![
+            held("Thread", Maker::Windows, 0),
+            held("Event", Maker::Windows, 0),
+            held("IoCompletion", Maker::ForFlashrail, 0x7ffa_0000),
+        ];
+        made.extend(as_gui());
+        made
+    };
+    let com_worker = || {
+        vec![
+            held("ALPC Port", Maker::Windows, 0x7ffb_0000),
+            held("ALPC Port", Maker::Windows, 0x7ffb_0000),
+            held("ALPC Port", Maker::Windows, 0x7ffb_0010),
+            held("Timer", Maker::Windows, 0x7ffb_0100),
+            held("Semaphore", Maker::Windows, 0x7ffb_0200),
+            held("Event", Maker::Windows, 0x7ffb_0300),
+        ]
+    };
+    let crypt_worker = || {
+        vec![
+            held("Timer", Maker::Windows, 0x7ffc_0100),
+            held("Semaphore", Maker::Windows, 0x7ffc_0200),
+            held("Event", Maker::Windows, 0x7ffc_0300),
+        ]
+    };
+    let unseen = || {
+        vec![
+            held("Directory", Maker::Unseen, 0),
+            held("Key", Maker::Unseen, 0),
+            held("Key", Maker::Unseen, 0),
+        ]
+    };
+    let census = |parts: Vec<Vec<Held>>| crate::made::Census {
+        held: parts.into_iter().flatten().collect(),
+        ..Default::default()
+    };
+    // The GUI threads of a list: the pool's GUI workers, and Flashrail's UI thread.
+    let gui_of = |threads: &[String]| -> Vec<String> {
+        threads
+            .iter()
+            .filter(|said| said.contains(", a GUI thread") || said.starts_with("flashrail-ui"))
+            .cloned()
+            .collect()
+    };
+    let reading = |round, bytes, timings, user, threads: Vec<String>, made| Reading {
         round,
         bytes,
         timings,
         kernel: 600,
         gdi: 40,
         user,
-        by_type: BTreeMap::from([
-            ("Event".to_string(), events),
-            ("File".to_string(), 30),
-            (crate::handles::outside_at(POOL), workers),
-            (crate::handles::outside_at("crypt32.dll+0x9b320"), crypts),
-        ]),
+        by_type: BTreeMap::new(),
+        made,
+        gui: gui_of(&threads),
         threads,
         windows: vec!["GPUI (ui)".to_string()],
         icons: (2, 0, 0),
     };
-    let ours = "flashrail-ui (Flashrail's)".to_string();
-    let base = || vec![ours.clone(), worker(77, true), crypt.clone()];
-    let first = reading(18, 1000, 728, 30, 100, 1, 1, base());
+    let flashrail = "flashrail-ui (Flashrail's)".to_string();
+    let base_threads = || {
+        vec![
+            flashrail.clone(),
+            worker(77, true),
+            crypt.clone(),
+            com.clone(),
+        ]
+    };
+    // The UI thread is a GUI thread too.
+    let base_made = || {
+        census(vec![
+            ours(),
+            as_gui(),
+            pool_worker(),
+            com_worker(),
+            crypt_worker(),
+            unseen(),
+        ])
+    };
+    let first = reading(18, 1000, 728, 30, base_threads(), base_made());
     let judge = |last: Reading| judged(&[first.clone(), last], POOL);
     let clean = [
         first.clone(),
-        reading(24, 1000, 728, 30, 100, 1, 1, base()),
-        reading(30, 1000, 728, 30, 100, 1, 1, base()),
+        reading(24, 1000, 728, 30, base_threads(), base_made()),
+        reading(30, 1000, 728, 30, base_threads(), base_made()),
     ];
-    let (_, failed) = judged(&clean, POOL);
+    let (report, failed) = judged(&clean, POOL);
     assert!(
         failed.is_empty(),
-        "the gate's self-check failed clean readings: {failed:?}"
+        "the gate's self-check failed clean readings: {failed:?}\n{report}"
     );
-    // The pool's own: a GUI worker came with its handle, its Event, its USER object and its
-    // task timings; the first went with all of its; crypt32's worker ended with its handle.
-    let threads = vec![
-        ours.clone(),
-        worker(77, true),
-        worker(78, true),
-        crypt.clone(),
-    ];
-    let (report, failed) = judge(reading(36, 1728, 1456, 31, 101, 2, 1, threads));
+    // The pool's own: a GUI worker came with its handles, its USER object and its task timings;
+    // then the first went with all of its; then COM's and crypt32's workers went with theirs.
+    let mut threads = base_threads();
+    threads.push(worker(78, true));
+    let (report, failed) = judge(reading(
+        36,
+        1728,
+        1456,
+        31,
+        threads,
+        census(vec![
+            ours(),
+            as_gui(),
+            pool_worker(),
+            pool_worker(),
+            com_worker(),
+            crypt_worker(),
+            unseen(),
+        ]),
+    ));
     assert_eq!(
         failed,
         Vec::<String>::new(),
         "a pool worker's own was judged a leak:\n{report}"
     );
     assert!(report.contains("threads came: [\"78, unnamed"), "{report}");
-    let (_, failed) = judge(reading(
+    let (report, failed) = judge(reading(
         36,
         272,
         0,
         29,
-        99,
-        0,
-        1,
-        vec![ours.clone(), crypt.clone()],
+        vec![flashrail.clone(), crypt.clone(), com.clone()],
+        census(vec![
+            ours(),
+            as_gui(),
+            com_worker(),
+            crypt_worker(),
+            unseen(),
+        ]),
     ));
     assert_eq!(
         failed,
         Vec::<String>::new(),
-        "a pool worker gone with its own was judged a leak"
+        "a pool worker gone with its own was judged a leak:\n{report}"
     );
-    let (_, failed) = judge(reading(
+    let (report, failed) = judge(reading(
         36,
         1000,
         728,
         30,
-        100,
-        1,
-        0,
-        vec![ours.clone(), worker(77, true)],
+        vec![flashrail.clone(), worker(77, true)],
+        census(vec![ours(), as_gui(), pool_worker(), unseen()]),
     ));
     assert_eq!(
         failed,
         Vec::<String>::new(),
-        "a thread gone with its handle was judged a leak"
+        "COM's and crypt32's workers gone with what they made were judged a leak:\n{report}"
     );
-    // One byte, a USER object, an Event with no worker; an Event kept as a worker ends with
-    // its handle; a File either way; a crypt32 handle with no crypt32 thread gone; a thread of
-    // Flashrail's gone.
+    assert!(
+        report.contains("ALPC Port made by"),
+        "the ports COM's worker took are not named in the report:\n{report}"
+    );
+    // Each of these fails, alone and named.
     let one = |last: Reading, needle: &str| {
         let (report, failed) = judge(last);
         assert!(
@@ -411,43 +577,32 @@ pub fn self_check() {
             "the gate's self-check wanted one failure naming {needle:?}: {failed:?}\n{report}"
         );
     };
+    let with = |extra: Vec<Held>| {
+        let mut made = base_made();
+        made.held.extend(extra);
+        made
+    };
+    let without = |kind: &str, maker: Maker| {
+        let mut made = base_made();
+        let at = made
+            .held
+            .iter()
+            .position(|one| one.kind == kind && one.maker == maker)
+            .expect("a handle to take out");
+        made.held.remove(at);
+        made
+    };
     one(
-        reading(36, 1001, 728, 30, 100, 1, 1, base()),
+        reading(36, 1001, 728, 30, base_threads(), base_made()),
         "live bytes moved",
     );
     one(
-        reading(36, 999, 728, 30, 100, 1, 1, base()),
+        reading(36, 999, 728, 30, base_threads(), base_made()),
         "live bytes moved",
     );
     one(
-        reading(36, 1000, 728, 31, 100, 1, 1, base()),
+        reading(36, 1000, 728, 31, base_threads(), base_made()),
         "USER handles",
-    );
-    one(
-        reading(36, 1000, 728, 30, 101, 1, 1, base()),
-        "Events 100 -> 101",
-    );
-    one(
-        reading(
-            36,
-            1000,
-            728,
-            29,
-            100,
-            0,
-            1,
-            vec![ours.clone(), crypt.clone()],
-        ),
-        "Events 100 -> 100",
-    );
-    let mut file = reading(36, 1000, 728, 30, 100, 1, 1, base());
-    file.by_type.insert("File".to_string(), 31);
-    one(file.clone(), "File 30 -> 31");
-    file.by_type.insert("File".to_string(), 29);
-    one(file, "File 30 -> 29");
-    one(
-        reading(36, 1000, 728, 30, 100, 1, 0, base()),
-        "crypt32.dll+0x9b320 1 -> 0",
     );
     one(
         reading(
@@ -455,98 +610,156 @@ pub fn self_check() {
             1000,
             728,
             30,
-            100,
-            1,
-            1,
-            vec![worker(77, true), crypt.clone()],
+            base_threads(),
+            with(vec![held("Event", Maker::Flashrail, 0x1400)]),
+        ),
+        "made by Flashrail after summon 18 and summon 36: Event 2 -> 3",
+    );
+    one(
+        reading(
+            36,
+            1000,
+            728,
+            30,
+            base_threads(),
+            with(vec![held("Timer", Maker::Flashrail, 0x1500)]),
+        ),
+        "Timer 1 -> 2",
+    );
+    // An Event Flashrail kept while one of a pool worker's went: the total is level.
+    let mut kept = without("Event", Maker::Windows);
+    kept.held.push(held("Event", Maker::Flashrail, 0x1400));
+    one(
+        reading(36, 1000, 728, 30, base_threads(), kept),
+        "Event 2 -> 3",
+    );
+    one(
+        reading(
+            36,
+            1000,
+            728,
+            30,
+            base_threads(),
+            without("File", Maker::Flashrail),
+        ),
+        "File 2 -> 1",
+    );
+    one(
+        reading(
+            36,
+            1000,
+            728,
+            30,
+            base_threads(),
+            with(vec![held("Event", Maker::Unseen, 0)]),
+        ),
+        "for each GUI thread (2 then 2): Event 0 -> 1",
+    );
+    let mut lost = base_made();
+    lost.mismatched
+        .push("0x44: a Key noted as made by NtCreateEvent".to_string());
+    one(
+        reading(36, 1000, 728, 30, base_threads(), lost),
+        "the handle notes lost track",
+    );
+    // (The UI thread was a GUI thread, so its USER object went with it.)
+    one(
+        reading(
+            36,
+            1000,
+            728,
+            29,
+            vec![worker(77, true), crypt.clone(), com.clone()],
+            census(vec![
+                ours(),
+                pool_worker(),
+                com_worker(),
+                crypt_worker(),
+                unseen(),
+            ]),
         ),
         "Flashrail's threads came: []; went: [\"flashrail-ui",
     );
-    // A COM worker gone with its ports, its timer and its event, and a GUI pool worker come with
-    // its completion port, pass; the same moves with neither thread fail, each named.
-    let com = "52, unnamed (outside, combase.dll+0x134ff0)".to_string();
-    let with = |reading: &mut Reading, kind: &str, count: usize| {
-        reading.by_type.insert(kind.to_string(), count);
-    };
-    let mut before = reading(
-        18,
-        1000,
-        728,
-        30,
-        100,
-        1,
-        1,
-        vec![ours.clone(), worker(77, true), crypt.clone(), com.clone()],
+    // An Event no hook saw made, kept as a GUI pool worker ends (the total is level): named.
+    let mut kept = census(vec![
+        ours(),
+        as_gui(),
+        com_worker(),
+        crypt_worker(),
+        unseen(),
+    ]);
+    kept.held.push(held("Event", Maker::Unseen, 0));
+    one(
+        reading(
+            36,
+            272,
+            0,
+            29,
+            vec![flashrail.clone(), crypt.clone(), com.clone()],
+            kept,
+        ),
+        "no hook saw made after summon 18 and summon 36, less an Event and an IoCompletion for each GUI thread (2 then 1): Event 0 -> 1",
     );
-    with(&mut before, "ALPC Port", 18);
-    with(&mut before, "Timer", 29);
-    with(&mut before, "IoCompletion", 17);
-    let mut after = reading(
-        36,
-        1728,
-        1456,
-        31,
-        100,
-        2,
-        1,
-        vec![
-            ours.clone(),
-            worker(77, true),
-            worker(78, true),
-            crypt.clone(),
+    // An Event Flashrail made at the middle reading and closed by the last fails: every reading
+    // is held to the first.
+    let (_, failed) = judged(
+        &[
+            first.clone(),
+            reading(
+                24,
+                1000,
+                728,
+                30,
+                base_threads(),
+                with(vec![held("Event", Maker::Flashrail, 0x1400)]),
+            ),
+            reading(30, 1000, 728, 30, base_threads(), base_made()),
         ],
+        POOL,
     );
-    with(&mut after, "ALPC Port", 15);
-    with(&mut after, "Timer", 28);
-    with(&mut after, "IoCompletion", 18);
-    let (report, failed) = judged(&[before.clone(), after.clone()], POOL);
-    assert_eq!(
-        failed,
-        Vec::<String>::new(),
-        "a COM worker gone and a GUI worker come were judged a leak:\n{report}"
-    );
-    let mut no_com = before.clone();
-    no_com.threads.retain(|said| *said != com);
-    let (_, failed) = judged(&[no_com, after.clone()], POOL);
     assert!(
-        failed
-            .iter()
-            .any(|one| one.contains("ALPC Port 18 -> 15") && one.contains("Timer 29 -> 28"))
-            && failed.iter().any(|one| one.contains("Events 100 -> 100")),
-        "ports, a timer and an event gone with no COM worker gone were not named: {failed:?}"
-    );
-    let mut no_worker = after.clone();
-    no_worker.threads.retain(|said| !said.starts_with("78,"));
-    with(&mut no_worker, &crate::handles::outside_at(POOL), 1);
-    no_worker.user = 30;
-    no_worker.bytes = 1000;
-    no_worker.timings = 728;
-    with(&mut no_worker, "Event", 99);
-    let (_, failed) = judged(&[before.clone(), no_worker], POOL);
-    assert!(
-        failed
-            .iter()
-            .any(|one| one.contains("IoCompletion 17 -> 18")),
-        "a completion port with no GUI pool worker come was not named: {failed:?}"
+        failed.len() == 1 && failed[0].contains("summon 24: Event 2 -> 3"),
+        "an Event held at the middle reading alone was not named: {failed:?}"
     );
     // A worker that became a GUI thread between the readings brings its USER object.
-    let (_, failed) = judge(reading(36, 1000, 728, 31, 100, 1, 1, {
-        let mut gui = base();
-        gui[1] = worker(77, true);
-        gui
-    }));
+    let (_, failed) = judge(reading(36, 1000, 728, 31, base_threads(), base_made()));
     assert!(failed.iter().any(|one| one.contains("USER")), "{failed:?}");
     let mut was_plain = first.clone();
     was_plain.threads[1] = worker(77, false);
+    was_plain.gui = gui_of(&was_plain.threads);
     was_plain.user = 29;
+    for kind in EACH_GUI_THREAD {
+        let at = was_plain
+            .made
+            .held
+            .iter()
+            .position(|one| one.kind == *kind && one.maker == Maker::Unseen)
+            .expect("a GUI thread's own");
+        was_plain.made.held.remove(at);
+    }
     let (_, failed) = judged(
-        &[was_plain, reading(36, 1000, 728, 30, 100, 1, 1, base())],
+        &[
+            was_plain,
+            reading(36, 1000, 728, 30, base_threads(), base_made()),
+        ],
         POOL,
     );
     assert_eq!(
         failed,
         Vec::<String>::new(),
         "a worker turned GUI with its USER object was judged a leak"
+    );
+    // So does a thread of Flashrail's that became a GUI thread.
+    let mut turned = reading(36, 1000, 728, 31, base_threads(), base_made());
+    turned
+        .gui
+        .push("4242, flashrail-runtime (Flashrail's)".to_string());
+    turned.made.held.extend(as_gui());
+    let (_, failed) = judge(turned);
+    assert_eq!(
+        failed,
+        Vec::<String>::new(),
+        "a thread of Flashrail's turned GUI with its USER object was judged a leak"
     );
 }
 

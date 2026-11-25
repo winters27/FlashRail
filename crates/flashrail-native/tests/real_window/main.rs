@@ -18,6 +18,7 @@ mod crash;
 mod front;
 mod gate;
 mod handles;
+mod made;
 mod notes;
 mod symbols;
 mod hold;
@@ -311,6 +312,13 @@ fn main() {
                 launcher::CHILDREN.iter().any(|(name, _)| name == case),
                 "no child case {case}"
             );
+            if launcher::JUDGES_HANDLES.contains(&case.as_str()) {
+                // Before anything else runs, so every handle the case's own code makes is seen
+                // made ([`made`]).
+                if let Err(why) = made::install() {
+                    panic!("the handle hooks would not go in: {why}");
+                }
+            }
             launcher::child(case);
             return;
         }
@@ -321,6 +329,10 @@ fn main() {
     }
     if args.as_slice() == ["--trace-check"] {
         handles::tracing::self_check();
+        return;
+    }
+    if args.as_slice() == ["--made-check"] {
+        made::self_check();
         return;
     }
     // What a killed run left loaded, unloaded; `native-real` runs this before and after the
@@ -357,6 +369,7 @@ fn main() {
         ("the window census", census::self_check),
         ("the handle trace's decoder", handles::tracing::decode_check),
         ("the kernel's handle trace", trace_in_a_process_of_its_own),
+        ("who made each handle", made_in_a_process_of_its_own),
     ]
     .into_iter()
     .filter(|(_, check)| std::panic::catch_unwind(check).is_err())
@@ -450,6 +463,18 @@ fn trace_in_a_process_of_its_own() {
         .wait()
         .expect("the trace check runs");
     assert!(status.success(), "the kernel's handle trace check exited {status}");
+}
+
+/// The handle hooks, checked in a process of their own: they rewrite that process's `ntdll`.
+fn made_in_a_process_of_its_own() {
+    let exe = std::env::current_exe().expect("this executable");
+    let mut spec = flashrail_core::helper::Spec::person(exe.as_os_str());
+    spec.arg("--made-check");
+    let status = flashrail_core::helper::spawn_person(&spec)
+        .expect("the hooks' check starts")
+        .wait()
+        .expect("the hooks' check runs");
+    assert!(status.success(), "the handle hooks' check exited {status}");
 }
 
 /// The filter, checked on every run before any case: a filtered run that took every case would

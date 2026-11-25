@@ -2477,18 +2477,47 @@ fn reading(
 ) -> crate::gate::Reading {
     let icons = icon_census(cx);
     let bytes = crate::notes::live_not_own(bytes);
-    crate::notes::own(|| crate::gate::Reading {
-        round,
-        bytes,
-        timings: crate::gate::timings_bytes(),
-        kernel: handles.kernel_handles,
-        gdi: handles.gdi_objects,
-        user: handles.user_objects,
-        by_type: crate::handles::by_type(),
-        threads: crate::handles::listed().iter().map(crate::handles::Thread::said).collect(),
-        windows: crate::census::windows(),
-        icons,
+    crate::notes::own(|| {
+        let timings = crate::gate::timings_bytes();
+        let by_type = crate::handles::by_type();
+        let listed = crate::handles::listed();
+        let windows = crate::census::windows();
+        // Last: the censuses above open thread handles of their own and close them, and the type
+        // names come from `by_type`.
+        let made = crate::made::census();
+        crate::gate::Reading {
+            round,
+            bytes,
+            timings,
+            kernel: handles.kernel_handles,
+            gdi: handles.gdi_objects,
+            user: handles.user_objects,
+            by_type,
+            made,
+            threads: listed.iter().map(crate::handles::Thread::said).collect(),
+            gui: listed
+                .iter()
+                .filter(|one| one.gui)
+                .map(crate::handles::Thread::said)
+                .collect(),
+            windows,
+            icons,
+        }
     })
+}
+
+/// The cases whose cycle gate judges kernel handles by who made them: their child puts the
+/// handle hooks in before anything else runs ([`crate::made`]) and takes them out once judged.
+pub const JUDGES_HANDLES: &[&str] = &[
+    "twenty_summons_and_hides_come_back_to_where_they_began",
+    "twenty_folds_come_back_to_where_they_began",
+];
+
+/// Takes the handle hooks out once a case has judged its readings.
+fn hooks_out() {
+    if let Err(why) = crate::made::remove() {
+        panic!("the handle hooks would not come out: {why}");
+    }
 }
 
 /// The row icons of the launcher on screen: answered, asked and not answered yet, failed.
@@ -2508,9 +2537,9 @@ fn icon_census(cx: &mut AsyncApp) -> (usize, usize, usize) {
 /// Summons and hides of the real launcher, typed into each time and each hide's work run to its
 /// end (its views' release included), come back to where they began: read at rest after the
 /// warm-up and every sixth summon for eighteen more, Rust's live bytes are the same at every
-/// reading, the GDI and USER handles are the same at the last as at the first, and no type of
-/// kernel handle is held more (the handles of threads that began outside Flashrail's image, the
-/// OS's and the GPU driver's, left out).
+/// reading, the GDI and USER handles are the same at the last as at the first, and the kernel
+/// handles Flashrail's own code made, and those no hook saw made, are as many of each type at
+/// every reading ([`crate::gate::judged`], [`crate::made`]).
 ///
 /// **The warm-up is named.** Eighteen summons, then until a summon whose row icons were all
 /// answered and no read of the icon table in flight (a failed icon is asked again at every summon
@@ -2658,6 +2687,7 @@ async fn twenty_summons_and_hides(test: &Case, cx: &mut AsyncApp) {
         "the cycle came back changed: {}\n{report}live allocations by stack: {notes:?}\nhandles opened: {opened:?}",
         failed.join("; ")
     );
+    hooks_out();
 }
 
 /// The launcher made compact: its appearance's size with the compact bar's favorites or not.
@@ -3036,8 +3066,9 @@ fn cpu_ms() -> u64 {
 
 /// Twenty folds open and twenty closed of the compact launcher, after a warm-up of ten, come back
 /// to where they began: read at rest before and after, by the cycle gate's rule
-/// ([`crate::gate::judged`]: everything held as often, what the thread pool's workers and GPUI's
-/// task timings hold attributed by thread), and the CPU time of a fold is printed. Twenty catch
+/// ([`crate::gate::judged`]: everything held as often, GPUI's task timings and the pool's GUI
+/// workers attributed by thread, kernel handles by who made them), and the CPU time of a fold is
+/// printed. Twenty catch
 /// a kilobyte kept a fold forty times over a byte's difference; the folds take about 10 s and
 /// the case about half a minute, a third of its harness bound (L1PASSB M13). The launcher is up
 /// all that time, so the blur guard is off for it (`child`) and it is brought back in front when
@@ -3157,8 +3188,8 @@ async fn twenty_folds_come_back_to_where_they_began(test: &Case, cx: &mut AsyncA
     // Every reading holds as many live bytes as the first, GPUI's task timings attributed by its
     // own registry. (Each close of the results removed a selected row, and accesskit_windows
     // 0.34.0 left that row's platform node held by UI Automation, 152 B a close, until
-    // vendor/accesskit.json's A1 disconnected it.) A thread the Windows pool starts between the
-    // readings brings what the gate attributes to it by where it began ([`crate::gate`]).
+    // vendor/accesskit.json's A1 disconnected it.) The kernel handles are judged by who made
+    // them ([`crate::gate`]).
     let (groups, dropped) = crate::notes::live();
     let notes = crate::notes::lines(&groups, 12);
     let (report, failed) = crate::gate::judged(&readings, &pool);
@@ -3171,6 +3202,7 @@ async fn twenty_folds_come_back_to_where_they_began(test: &Case, cx: &mut AsyncA
         "twenty folds came back changed: {}\n{report}live allocations by stack: {notes:?}",
         failed.join("; ")
     );
+    hooks_out();
     test.shell.resize_launcher(open_size);
     toggle(test, cx).await;
     put_away(test, cx, "hidden").await;
