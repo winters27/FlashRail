@@ -4904,7 +4904,6 @@
         "resources::tests::no_owner_is_trimmed_under_the_registrys_lock",
         "resources::tests::owners_are_listed_largest_first_and_each_is_trimmed",
         "resources::tests::the_memory_watch_trims_once_a_low_and_ends_on_its_stop",
-        "resources::tests::the_private_pages_split_by_holder_add_up",
         "resources::tests::the_process_figures_are_read",
         "resources::tests::the_readout_walks_only_the_process_heap",
         "resources::tests::the_row_icons_go_at_pressure_and_the_file_index_never",
@@ -5655,15 +5654,20 @@
         "uia::tests::a_tab_whose_identifier_has_gone_activates_nothing",
         "uia::tests::a_tabs_close_button_is_known_by_its_class_or_its_name",
         "uia::tests::a_window_of_tabs::a_browser_slow_once_is_read_again",
+        "uia::tests::a_window_of_tabs::a_controls_read_ends_at_its_deadline_however_slow_each_call",
         "uia::tests::a_window_of_tabs::a_controls_walk_ends_at_the_first_call_that_runs_out",
         "uia::tests::a_window_of_tabs::a_field_far_below_the_strip_is_not_looked_for",
         "uia::tests::a_window_of_tabs::a_field_two_levels_below_the_strip_is_found",
         "uia::tests::a_window_of_tabs::a_hung_browser_does_not_slow_a_healthy_one_read_beside_it",
+        "uia::tests::a_window_of_tabs::a_press_ends_at_its_deadline_however_slow_each_call",
         "uia::tests::a_window_of_tabs::a_press_given_up_presses_nothing",
         "uia::tests::a_window_of_tabs::a_read_ends_at_its_deadline_however_its_calls_answer",
         "uia::tests::a_window_of_tabs::a_slow_browser_answers_its_tabs_late_rather_than_none",
         "uia::tests::a_window_of_tabs::a_strip_that_stops_answering_gives_no_partial_answer",
         "uia::tests::a_window_of_tabs::a_switch_in_a_window_that_does_not_answer_fails_quickly",
+        "uia::tests::a_window_of_tabs::a_switch_past_its_deadline_during_the_ask_for_the_selection_selects_nothing",
+        "uia::tests::a_window_of_tabs::a_switch_past_its_deadline_during_the_selection_brings_no_window_forward",
+        "uia::tests::a_window_of_tabs::a_switch_past_its_deadline_during_the_walk_asks_the_browser_nothing_more",
         "uia::tests::a_window_of_tabs::a_window_that_does_not_answer_is_given_up_quickly",
         "uia::tests::a_window_of_tabs::a_window_that_stops_answering_after_the_connection_is_given_up_quickly",
         "uia::tests::a_window_of_tabs::tabs_below_the_strip_are_not_the_strips",
@@ -6073,6 +6077,7 @@
         "calls::commands::scripts::cancel_script",
         "calls::commands::scripts::run_script",
         "calls::commands::scripts::script_arguments",
+        "calls::commands::search::a_controls_search_waits_on_a_window_that_stopped_answering_as_a_press_does",
         "calls::commands::search::a_look_asked_for_before_a_forget_is_not_kept",
         "calls::commands::search::a_quit_does_not_wait_on_a_stuck_read",
         "calls::commands::search::a_slow_completion_is_applied",
@@ -6562,7 +6567,10 @@
         "a_tight_period_is_trimmed_once",
         "a_trim_comes_off_the_registrys_count",
         "reading_the_saved_index_holds_it_once",
+        "the_census_counts_an_event_and_tells_whose_a_thread_is",
+        "the_core_cycle_gates_judgement_names_every_type_that_moved",
         "the_file_index_costs_its_names_not_its_paths",
+        "the_private_pages_split_by_holder_add_up",
         "twenty_summons_and_hides_come_back_to_where_they_began"
       ]
     },
@@ -6847,6 +6855,7 @@
     "flashrail-native/test/fonts": {
       "ignored": [],
       "run": [
+        "a_build_with_a_retired_variable_set_is_refused_naming_the_new_one",
         "satoshi_loads_from_the_embedded_bytes_at_exact_weights"
       ]
     },
@@ -6885,7 +6894,6 @@
         "launcher::commands_met_while_the_window_is_busy_are_applied_after_in_order",
         "launcher::each_dialog_is_shown_and_answered",
         "launcher::enter_on_an_answer_copies_it",
-        "launcher::fifty_folds_come_back_to_where_they_began",
         "launcher::record_german_keystrokes",
         "launcher::record_keystrokes",
         "launcher::shots",
@@ -6896,6 +6904,7 @@
         "launcher::the_tray_menu_closes_when_the_keyboard_goes_elsewhere",
         "launcher::the_tray_menu_runs_beside_the_drain_and_a_summon_closes_it",
         "launcher::toggles_sent_before_the_drain",
+        "launcher::twenty_folds_come_back_to_where_they_began",
         "launcher::twenty_summons_and_hides_come_back_to_where_they_began",
         "launcher::typing_into_an_unfocused_field_types_once",
         "launcher::typing_searches_and_enter_opens_the_selected_row",
@@ -7625,6 +7634,16 @@
       "binary": "flashrail-core/lib/flashrail_core",
       "name": "websearch::tests::the_row_says_what_was_typed",
       "reason": "C-b3: the one web search row and its engine and address cases gave way to the fallback commands (D235); a commit during a try is folded in by that try (CB2B M3)"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "resources::tests::the_private_pages_split_by_holder_add_up",
+      "reason": "slice C-d: the resources split case moved to the memory binary, the fold case renamed for its twenty folds, the switch and controls deadline cases split"
+    },
+    {
+      "binary": "flashrail-native/test/real_window",
+      "name": "launcher::fifty_folds_come_back_to_where_they_began",
+      "reason": "slice C-d: the resources split case moved to the memory binary, the fold case renamed for its twenty folds, the switch and controls deadline cases split"
     }
   ]
 }
