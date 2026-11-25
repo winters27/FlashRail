@@ -12,7 +12,8 @@
     "H9",
     "H10",
     "H11",
-    "H12"
+    "H12",
+    "H13"
   ],
   "crates": [
     {
@@ -566,7 +567,7 @@
         },
         "src/window.rs": {
           "pristine": "9f4891f1e9c323d8d14a0624ce86c436cb9e623a52e8300a9b67ec0119f4aaa5",
-          "patched": "24ffa9df605f69aab5bfc86c0f1b247c75e53963fde736015ec79ec84b637325"
+          "patched": "e05fcc1aaad60337b849041ed93f0d3173d6c2559eb2e1a15f135bafd01b1cdf"
         },
         "src/window/a11y.rs": {
           "pristine": "1579b5772038313635feda4ad5c32a46f5bd843396268c8b573d68e7c57488b5"
@@ -1493,6 +1494,22 @@
       "kind": "replace",
       "old": "        std::mem::swap(previous_frame, current_frame);\n        current_frame.lines.clear();\n        current_frame.wrapped_lines.clear();\n        current_frame.used_lines.clear();\n        current_frame.used_wrapped_lines.clear();\n    }\n",
       "new": "        std::mem::swap(previous_frame, current_frame);\n        current_frame.lines.clear();\n        current_frame.wrapped_lines.clear();\n        current_frame.used_lines.clear();\n        current_frame.used_wrapped_lines.clear();\n        // H12: the frame starting now gets room for what the frame just drawn held. Each of the\n        // two caches otherwise keeps the room of the fullest frame drawn while it was current, so\n        // which one reaches a peak depends on the parity of the frames between peaks, and the\n        // second can grow long after the first. A reserve within the room already held does\n        // nothing.\n        current_frame.lines.reserve(previous_frame.lines.len());\n        current_frame\n            .wrapped_lines\n            .reserve(previous_frame.wrapped_lines.len());\n        current_frame.used_lines.reserve(previous_frame.used_lines.len());\n        current_frame\n            .used_wrapped_lines\n            .reserve(previous_frame.used_wrapped_lines.len());\n    }\n"
+    },
+    {
+      "id": "H13",
+      "crate": "gpui-pre",
+      "file": "src/window.rs",
+      "kind": "replace",
+      "old": "        inner.update_count += 1;\n        inner.dirty_views.insert(entity);\n        if inner.draw_phase == DrawPhase::None {\n",
+      "new": "        inner.update_count += 1;\n        // H13: a view already dirty is not inserted again. A hash set's insert makes room for one\n        // more entry before it looks for the key, so a set at its room grows (four slots to\n        // eight) on a view it already holds, with no more views in it.\n        if !inner.dirty_views.contains(&entity) {\n            inner.dirty_views.insert(entity);\n        }\n        if inner.draw_phase == DrawPhase::None {\n"
+    },
+    {
+      "id": "H13",
+      "crate": "gpui-pre",
+      "file": "src/window.rs",
+      "kind": "replace",
+      "old": "            if !self.dirty_views.insert(view_id) {\n                break;\n            }\n",
+      "new": "            // H13: looked up before the insert, which would make room for one more entry first.\n            if self.dirty_views.contains(&view_id) {\n                break;\n            }\n            self.dirty_views.insert(view_id);\n"
     }
   ]
 }

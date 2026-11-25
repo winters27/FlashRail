@@ -1,4 +1,4 @@
-// Modified for Flashrail: H6, H8. Pristine and patched hashes are in vendor/gpui.json.
+// Modified for Flashrail: H6, H8, H13. Pristine and patched hashes are in vendor/gpui.json.
 #[cfg(feature = "profiler")]
 use crate::DebugFrameOverlayMode;
 #[cfg(any(feature = "inspector", debug_assertions))]
@@ -172,7 +172,12 @@ impl WindowInvalidator {
     pub fn invalidate_view(&self, entity: EntityId, cx: &mut App) -> bool {
         let mut inner = self.inner.borrow_mut();
         inner.update_count += 1;
-        inner.dirty_views.insert(entity);
+        // H13: a view already dirty is not inserted again. A hash set's insert makes room for one
+        // more entry before it looks for the key, so a set at its room grows (four slots to
+        // eight) on a view it already holds, with no more views in it.
+        if !inner.dirty_views.contains(&entity) {
+            inner.dirty_views.insert(entity);
+        }
         if inner.draw_phase == DrawPhase::None {
             #[cfg(feature = "profiler")]
             let dirty_at = Self::record_frame_dirty(&mut inner);
@@ -2601,9 +2606,11 @@ impl Window {
             .dispatch_tree
             .view_path_reversed(view_id)
         {
-            if !self.dirty_views.insert(view_id) {
+            // H13: looked up before the insert, which would make room for one more entry first.
+            if self.dirty_views.contains(&view_id) {
                 break;
             }
+            self.dirty_views.insert(view_id);
         }
     }
 
