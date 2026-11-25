@@ -3921,10 +3921,23 @@ async fn twenty_folds_come_back_to_where_they_began(test: &Case, cx: &mut AsyncA
     // Each fold is asked as the field's text is set, which is what the typing does to the view
     // and leaves no edit in the field's undo history (typed edits are kept, to 1,000, until a
     // hide: that is the field's, not the fold's).
+    // Each open fold's rows (least, most) and how many opens had the field focused, in the
+    // warm-up and in the twenty folds: the folds measured are the folds warmed up.
+    let mut warm_seen = (usize::MAX, 0usize, 0usize);
+    let mut fold_seen = (usize::MAX, 0usize, 0usize);
+    let note_open = |seen: &mut (usize, usize, usize), cx: &mut AsyncApp| {
+        let count = rows(cx).0.len();
+        seen.0 = seen.0.min(count);
+        seen.1 = seen.1.max(count);
+        if field(cx).2 {
+            seen.2 += 1;
+        }
+    };
     for _ in 0..10 {
         in_front_still(test, cx, "before a warm-up fold").await;
         on_view(cx, |view, window, cx| view.set_query("f", window, cx));
         fold_readings(test, cx, open).await;
+        note_open(&mut warm_seen, cx);
         on_view(cx, |view, window, cx| view.set_query("", window, cx));
         fold_readings(test, cx, bar).await;
     }
@@ -3940,16 +3953,29 @@ async fn twenty_folds_come_back_to_where_they_began(test: &Case, cx: &mut AsyncA
         at(if round == 0 { "first reading" } else { "twenty folds" });
         in_front_still(test, cx, if round == 0 { "before the first reading" } else { "before the twenty folds" }).await;
         if round == 40 {
+            // The first reading blurred the field; the warm-up's folds ran with it focused, and
+            // a fold with it unfocused lays out other lines, which grew GPUI's line layout cache
+            // once inside the twenty folds (+700 B in 4 of 28 runs, C-r).
+            on_view(cx, |view, window, cx| view.take_keyboard(window, cx));
             let cpu_before = cpu_ms();
             let began = Instant::now();
             for _ in 0..20 {
                 in_front_still(test, cx, "before a fold").await;
                 on_view(cx, |view, window, cx| view.set_query("f", window, cx));
                 fold_readings(test, cx, open).await;
+                note_open(&mut fold_seen, cx);
                 on_view(cx, |view, window, cx| view.set_query("", window, cx));
                 fold_readings(test, cx, bar).await;
             }
             let took = began.elapsed();
+            assert!(
+                (fold_seen.0, fold_seen.1) == (warm_seen.0, warm_seen.1)
+                    && warm_seen.2 == 10
+                    && fold_seen.2 == 20,
+                "the twenty folds ran in a state the warm-up did not: each open's rows (least, \
+                 most) and how many opens had the field focused, warm-up {warm_seen:?}, twenty \
+                 folds {fold_seen:?}"
+            );
             let cpu = cpu_ms().saturating_sub(cpu_before);
             let net = cpu as f64 - idle_rate * took.as_millis() as f64;
             println!(
