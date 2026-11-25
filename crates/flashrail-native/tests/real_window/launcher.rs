@@ -3030,6 +3030,17 @@ fn icon_census(cx: &mut AsyncApp) -> (usize, usize, usize) {
     (0, 0, 0)
 }
 
+/// The open windows a cycle case's fake platform answers with at every summon: each summon's
+/// reading of them makes and replaces the core's cache of their rows, and a window another
+/// program opens or closes on the real desktop moves nothing.
+fn the_open_windows() -> Vec<flashrail_core::windowing::Window> {
+    vec![
+        FakePlatform::window(101, "Kitchen plan.md - Notepad", "Notepad"),
+        FakePlatform::window(102, "Downloads", "File Explorer"),
+        FakePlatform::window(103, "Calculator", "Calculator"),
+    ]
+}
+
 /// Summons and hides of the real launcher, typed into each time and each hide's work run to its
 /// end (its views' release included), come back to where they began: read at rest after the
 /// warm-up and every sixth summon for eighteen more, Rust's live bytes are the same at every
@@ -3063,6 +3074,7 @@ async fn twenty_summons_and_hides(test: &Case, cx: &mut AsyncApp) {
     until(cx, "the window is made", |_| launcher(test) != 0).await;
     // The fake platform keeps every call it is asked: a record of the case's, not the app's.
     test.platform.keep_no_calls();
+    test.platform.set_open_windows(the_open_windows());
     let tracing = std::env::var("FLASHRAIL_CYCLE_TRACE_HANDLES").as_deref() == Ok("1");
     // For attribution only: the first reading at the eighteenth summon whatever the icons say,
     // so what the named warm-up waits out shows inside the readings.
@@ -3712,6 +3724,7 @@ async fn twenty_folds_come_back_to_where_they_began(test: &Case, cx: &mut AsyncA
         .set_release_after(Duration::from_millis(200));
     until(cx, "the window is made", |_| launcher(test) != 0).await;
     test.platform.keep_no_calls();
+    test.platform.set_open_windows(the_open_windows());
     let attributing = std::env::var("FLASHRAIL_CYCLE_ATTRIBUTE").as_deref() == Ok("1");
     let phase: Arc<Mutex<&'static str>> = Arc::new(Mutex::new("start"));
     if attributing {
