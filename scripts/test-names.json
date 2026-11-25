@@ -2883,7 +2883,7 @@
         "suite::real_tabs::a_second_read_is_cheaper_than_the_first",
         "suite::real_tabs::closing_a_gecko_tab_sends_ctrl_w_to_its_window",
         "suite::real_tabs::closing_a_real_tab_presses_its_close_button",
-        "suite::real_tabs::how_long_a_closed_gecko_tab_stays_in_its_strip",
+        "suite::real_tabs::how_long_a_closed_tab_stays_in_its_strip",
         "suite::real_tabs::switching_to_a_tab_brings_that_tab_to_the_front",
         "suite::real_tabs::the_shape_of_a_real_browser_window",
         "suite::real_tabs::the_tabs_open_here_read",
@@ -3322,13 +3322,10 @@
         "browsers::tests::a_browser_committing_at_every_try_still_gets_its_copy",
         "browsers::tests::a_change_inside_a_page_writes_only_its_block",
         "browsers::tests::a_claimed_copy_is_kept",
-        "browsers::tests::a_clock_set_forward_or_back_does_not_give_the_budget_again",
         "browsers::tests::a_commit_while_a_try_was_compared_is_folded_in",
         "browsers::tests::a_committed_frame_with_a_changed_byte_ends_what_is_folded",
         "browsers::tests::a_copy_differing_past_what_is_staged_is_made_whole_beside_it",
-        "browsers::tests::a_copy_is_as_old_as_its_making",
         "browsers::tests::a_copy_is_held_by_one_reader_at_a_time",
-        "browsers::tests::a_copy_that_cannot_be_read_keeps_its_record_past_the_budget",
         "browsers::tests::a_copy_writes_each_page_the_browser_changed_once",
         "browsers::tests::a_copys_record_is_renamed_over_one_held_for_a_moment",
         "browsers::tests::a_copys_record_is_written_after_its_pages_are_on_the_disk",
@@ -3336,12 +3333,11 @@
         "browsers::tests::a_database_file_longer_than_its_pages_keeps_its_length_in_the_copy",
         "browsers::tests::a_database_written_in_the_tick_of_its_making_is_compared_again",
         "browsers::tests::a_firefox_address_is_looked_up_through_the_host_index",
-        "browsers::tests::a_first_copy_stopped_part_way_keeps_its_pass",
         "browsers::tests::a_frame_with_another_logs_salts_is_not_folded",
         "browsers::tests::a_fresh_orphan_is_given_its_grace",
-        "browsers::tests::a_freshness_check_does_not_wait_for_a_making",
         "browsers::tests::a_history_holds_a_visited_address_in_any_form",
-        "browsers::tests::a_history_larger_than_the_budget_is_made_whole_once_a_day",
+        "browsers::tests::a_history_rewritten_whole_is_made_whole_each_time",
+        "browsers::tests::a_late_answer_waits_for_every_making_for_answers_given",
         "browsers::tests::a_log_header_is_checked_as_sqlite_checks_it",
         "browsers::tests::a_log_is_kept_with_the_database_it_belongs_to",
         "browsers::tests::a_log_started_over_rewrites_only_the_pages_that_changed",
@@ -3353,16 +3349,11 @@
         "browsers::tests::a_miss_on_a_copy_older_than_the_summon_renews_it_once_a_minute",
         "browsers::tests::a_new_log_is_told_by_its_header_not_the_databases_clock",
         "browsers::tests::a_page_is_opened_in_the_chromium_profile_that_holds_it",
-        "browsers::tests::a_profiles_first_copy_is_let_through_the_budget",
         "browsers::tests::a_record_dropped_before_a_making_is_voided_first",
-        "browsers::tests::a_record_of_the_layout_before_is_read_as_its_window",
-        "browsers::tests::a_record_that_cannot_be_trusted_counts_as_spent",
-        "browsers::tests::a_record_voided_after_failing_is_counted",
-        "browsers::tests::a_refused_whole_making_does_not_read_the_source_again",
-        "browsers::tests::a_renewal_past_its_budget_writes_nothing_and_the_copy_as_it_was_answers",
+        "browsers::tests::a_record_that_could_not_be_written_is_left_void",
         "browsers::tests::a_source_grown_while_it_was_compared_is_made_whole_or_not_begun",
         "browsers::tests::a_source_on_a_clock_behind_is_compared_by_this_pcs_clock",
-        "browsers::tests::a_spent_renewal_budget_stops_copies_and_keeps_the_record",
+        "browsers::tests::a_summons_first_history_search_makes_the_copy_fresh",
         "browsers::tests::a_transaction_committed_while_a_database_with_no_log_was_compared_is_copied",
         "browsers::tests::a_transaction_in_flight_is_not_copied",
         "browsers::tests::a_transaction_still_open_in_the_log_is_not_copied",
@@ -3373,19 +3364,16 @@
         "browsers::tests::a_write_through_an_open_handle_moves_its_write_time",
         "browsers::tests::an_orphaned_copy_is_swept",
         "browsers::tests::an_unchanged_source_is_not_copied_again",
-        "browsers::tests::any_24_hours_hold_at_most_the_budget",
         "browsers::tests::chromium_bookmark_file::a_bookmark_inside_a_folder_is_found",
         "browsers::tests::chromium_bookmark_file::a_file_that_is_not_there_is_not_an_error",
         "browsers::tests::chromium_bookmark_file::all_three_roots_are_read",
         "browsers::tests::chromium_bookmark_file::folders_are_not_offered_as_pages",
-        "browsers::tests::copies::a_fresh_copy_is_reused_rather_than_taken_again",
+        "browsers::tests::copies::a_copy_on_disk_is_read_as_it_is_until_it_is_made_fresh",
         "browsers::tests::copies::a_log_that_is_no_longer_there_is_cleared_from_the_copy",
         "browsers::tests::copies::a_source_that_is_not_there_gives_nothing",
         "browsers::tests::copies::a_stale_copy_is_taken_again",
         "browsers::tests::copies::the_write_ahead_log_is_copied_too",
         "browsers::tests::copies::two_profiles_with_the_same_file_name_get_their_own_copies",
-        "browsers::tests::every_copy_together_writes_at_most_the_days_budget",
-        "browsers::tests::past_the_days_budget_no_copy_is_made_and_the_copy_on_disk_answers",
         "browsers::tests::patterns::an_ordinary_word_is_wrapped_and_otherwise_left_alone",
         "browsers::tests::patterns::the_host_is_what_a_site_is_called",
         "browsers::tests::patterns::wildcards_are_escaped",
@@ -3402,13 +3390,10 @@
         "browsers::tests::reading_a_database::asking_for_only_bookmarks_does_not_return_history",
         "browsers::tests::reading_a_database::firefox_hidden_visits_are_left_out",
         "browsers::tests::reading_a_database::the_original_is_read_through_a_copy",
-        "browsers::tests::renewals_write_at_most_their_budget_in_a_day",
         "browsers::tests::searching::an_empty_query_reads_nothing",
         "browsers::tests::searching::wanting_neither_reads_nothing",
-        "browsers::tests::the_budget_is_kept_on_the_disk_through_a_restart_and_a_kill",
+        "browsers::tests::the_budgets_files_and_whole_leftovers_are_removed_at_start",
         "browsers::tests::the_page_of_sqlites_lock_bytes_is_neither_read_nor_written",
-        "browsers::tests::the_records_own_writes_are_counted",
-        "browsers::tests::two_flashrails_spend_one_budget",
         "bundle::tests::a_bearer_token_goes_however_short_it_is",
         "bundle::tests::a_bundle_carries_no_secret",
         "bundle::tests::a_bundle_says_what_it_held_back",
@@ -3648,6 +3633,7 @@
         "commands::search::tests::nothing_is_lost_whatever_the_mix",
         "commands::search::tests::results_found_by_name_keep_the_top",
         "commands::search::tests::the_files_are_handed_back_when_the_file_search_fails",
+        "commands::search::tests::the_pages_wait_for_a_making_only_while_the_rest_of_the_answer_does",
         "commands::search::tests::when_the_index_only_half_recognised_the_query_the_named_result_leads",
         "commands::search::tests::with_nothing_to_add_nothing_moves",
         "commands::settings::placing_the_settings_window::a_window_too_big_keeps_its_title_bar_on_screen",
@@ -4366,6 +4352,7 @@
         "launcher::elsewhere::tests::a_typed_address_is_never_above_a_command_or_file_of_that_name",
         "launcher::elsewhere::tests::does_not_offer_to_open_half_a_scheme",
         "launcher::elsewhere::tests::found_rows_carry_v048s_ids_kinds_and_words",
+        "launcher::elsewhere::tests::late_pages_land_where_nothing_in_view_moves",
         "launcher::elsewhere::tests::late_tabs_land_where_nothing_in_view_moves",
         "launcher::elsewhere::tests::leaves_a_path_alone",
         "launcher::elsewhere::tests::leaves_everything_else_alone",
@@ -5651,6 +5638,7 @@
         "uia::tests::a_gecko_windows_read_asks_for_the_profiles_of_its_own_process",
         "uia::tests::a_read_begun_in_an_earlier_summon_answers_nobody_in_a_later_one",
         "uia::tests::a_read_for_a_summon_that_ended_leaves_so_the_next_summons_tabs_come",
+        "uia::tests::a_reading_that_began_before_the_bound_does_not_say_a_tab_stayed",
         "uia::tests::a_renamed_tab_is_still_the_same_tab",
         "uia::tests::a_row_carries_where_its_tab_was",
         "uia::tests::a_strip_that_emptied_activates_nothing",
@@ -5659,6 +5647,7 @@
         "uia::tests::a_tab_is_matched_as_the_index_matches",
         "uia::tests::a_tab_still_in_its_strip_is_said_to_have_stayed_open",
         "uia::tests::a_tab_that_closed_activates_nothing",
+        "uia::tests::a_tab_that_closed_on_its_own_is_not_named_instead",
         "uia::tests::a_tab_that_moved_is_found_by_its_title",
         "uia::tests::a_tab_whose_identifier_has_gone_activates_nothing",
         "uia::tests::a_tabs_close_button_is_known_by_its_class_or_its_name",
@@ -6352,6 +6341,7 @@
         "calls::startup::run",
         "calls::startup::summon_answer_and_first_settings",
         "calls::startup::summon_answer_refused",
+        "calls::startup::the_history_copy_budgets_files_are_removed_at_start",
         "calls::state::remember_destination",
         "calls::status::a_crash_is_a_trouble_until_its_notice_is_seen_or_flashrail_quits",
         "calls::status::a_refusal_on_the_ui_thread_is_a_trouble_until_the_next_start",
@@ -6862,7 +6852,8 @@
     "flashrail-native/test/brain": {
       "ignored": [],
       "run": [
-        "the_brains_asks_that_read_paths_leave_the_runtimes_workers_free"
+        "the_brains_asks_that_read_paths_leave_the_runtimes_workers_free",
+        "the_web_search_rows_wear_the_picked_browser_the_platform_lists"
       ]
     },
     "flashrail-native/test/fonts": {
@@ -6963,6 +6954,7 @@
         "elsewhere::enter_on_a_typed_address_waits_for_the_files",
         "elsewhere::late_tabs_land_below_a_list_of_one_group",
         "elsewhere::late_tabs_under_tabs_in_view_land_below_everything",
+        "elsewhere::pages_made_fresh_late_land_below_the_pages_on_screen",
         "elsewhere::starting_file_search_asks_again_whether_files_can_be_searched",
         "elsewhere::tabs_read_late_land_below_the_rows_on_screen",
         "elsewhere::the_file_search_row_comes_with_the_commands_and_the_rest_after_120_ms",
@@ -7662,6 +7654,116 @@
       "binary": "flashrail-native/test/real_window",
       "name": "launcher::fifty_folds_come_back_to_where_they_began",
       "reason": "slice C-d: the resources split case moved to the memory binary, the fold case renamed for its twenty folds, the switch and controls deadline cases split"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "browsers::tests::a_clock_set_forward_or_back_does_not_give_the_budget_again",
+      "reason": "D247: the history copy byte budget, its once-a-day pass and refusal memo, and the five-minute freshness are gone (C-b4); the closed-tab measurement covers Chromium too"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "browsers::tests::a_copy_is_as_old_as_its_making",
+      "reason": "D247: the history copy byte budget, its once-a-day pass and refusal memo, and the five-minute freshness are gone (C-b4); the closed-tab measurement covers Chromium too"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "browsers::tests::a_copy_that_cannot_be_read_keeps_its_record_past_the_budget",
+      "reason": "D247: the history copy byte budget, its once-a-day pass and refusal memo, and the five-minute freshness are gone (C-b4); the closed-tab measurement covers Chromium too"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "browsers::tests::a_first_copy_stopped_part_way_keeps_its_pass",
+      "reason": "D247: the history copy byte budget, its once-a-day pass and refusal memo, and the five-minute freshness are gone (C-b4); the closed-tab measurement covers Chromium too"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "browsers::tests::a_freshness_check_does_not_wait_for_a_making",
+      "reason": "D247: the history copy byte budget, its once-a-day pass and refusal memo, and the five-minute freshness are gone (C-b4); the closed-tab measurement covers Chromium too"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "browsers::tests::a_history_larger_than_the_budget_is_made_whole_once_a_day",
+      "reason": "D247: the history copy byte budget, its once-a-day pass and refusal memo, and the five-minute freshness are gone (C-b4); the closed-tab measurement covers Chromium too"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "browsers::tests::a_profiles_first_copy_is_let_through_the_budget",
+      "reason": "D247: the history copy byte budget, its once-a-day pass and refusal memo, and the five-minute freshness are gone (C-b4); the closed-tab measurement covers Chromium too"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "browsers::tests::a_record_of_the_layout_before_is_read_as_its_window",
+      "reason": "D247: the history copy byte budget, its once-a-day pass and refusal memo, and the five-minute freshness are gone (C-b4); the closed-tab measurement covers Chromium too"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "browsers::tests::a_record_that_cannot_be_trusted_counts_as_spent",
+      "reason": "D247: the history copy byte budget, its once-a-day pass and refusal memo, and the five-minute freshness are gone (C-b4); the closed-tab measurement covers Chromium too"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "browsers::tests::a_record_voided_after_failing_is_counted",
+      "reason": "D247: the history copy byte budget, its once-a-day pass and refusal memo, and the five-minute freshness are gone (C-b4); the closed-tab measurement covers Chromium too"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "browsers::tests::a_refused_whole_making_does_not_read_the_source_again",
+      "reason": "D247: the history copy byte budget, its once-a-day pass and refusal memo, and the five-minute freshness are gone (C-b4); the closed-tab measurement covers Chromium too"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "browsers::tests::a_renewal_past_its_budget_writes_nothing_and_the_copy_as_it_was_answers",
+      "reason": "D247: the history copy byte budget, its once-a-day pass and refusal memo, and the five-minute freshness are gone (C-b4); the closed-tab measurement covers Chromium too"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "browsers::tests::a_spent_renewal_budget_stops_copies_and_keeps_the_record",
+      "reason": "D247: the history copy byte budget, its once-a-day pass and refusal memo, and the five-minute freshness are gone (C-b4); the closed-tab measurement covers Chromium too"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "browsers::tests::any_24_hours_hold_at_most_the_budget",
+      "reason": "D247: the history copy byte budget, its once-a-day pass and refusal memo, and the five-minute freshness are gone (C-b4); the closed-tab measurement covers Chromium too"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "browsers::tests::copies::a_fresh_copy_is_reused_rather_than_taken_again",
+      "reason": "D247: the history copy byte budget, its once-a-day pass and refusal memo, and the five-minute freshness are gone (C-b4); the closed-tab measurement covers Chromium too"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "browsers::tests::every_copy_together_writes_at_most_the_days_budget",
+      "reason": "D247: the history copy byte budget, its once-a-day pass and refusal memo, and the five-minute freshness are gone (C-b4); the closed-tab measurement covers Chromium too"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "browsers::tests::past_the_days_budget_no_copy_is_made_and_the_copy_on_disk_answers",
+      "reason": "D247: the history copy byte budget, its once-a-day pass and refusal memo, and the five-minute freshness are gone (C-b4); the closed-tab measurement covers Chromium too"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "browsers::tests::renewals_write_at_most_their_budget_in_a_day",
+      "reason": "D247: the history copy byte budget, its once-a-day pass and refusal memo, and the five-minute freshness are gone (C-b4); the closed-tab measurement covers Chromium too"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "browsers::tests::the_budget_is_kept_on_the_disk_through_a_restart_and_a_kill",
+      "reason": "D247: the history copy byte budget, its once-a-day pass and refusal memo, and the five-minute freshness are gone (C-b4); the closed-tab measurement covers Chromium too"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "browsers::tests::the_records_own_writes_are_counted",
+      "reason": "D247: the history copy byte budget, its once-a-day pass and refusal memo, and the five-minute freshness are gone (C-b4); the closed-tab measurement covers Chromium too"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "browsers::tests::two_flashrails_spend_one_budget",
+      "reason": "D247: the history copy byte budget, its once-a-day pass and refusal memo, and the five-minute freshness are gone (C-b4); the closed-tab measurement covers Chromium too"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "suite::real_tabs::how_long_a_closed_gecko_tab_stays_in_its_strip",
+      "reason": "D247: the history copy byte budget, its once-a-day pass and refusal memo, and the five-minute freshness are gone (C-b4); the closed-tab measurement covers Chromium too"
     }
   ]
 }
