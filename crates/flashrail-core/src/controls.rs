@@ -586,6 +586,7 @@ mod windows_impl {
     /// walk held is dropped before this returns, which is the module's whole
     /// rule: what comes back is a list of descriptions.
     pub fn read(window: isize) -> Result<Vec<Control>, String> {
+        refuse_our_own(window)?;
         read_until(window, &crate::uia::Deadline::after(super::READ_WAIT))
     }
 
