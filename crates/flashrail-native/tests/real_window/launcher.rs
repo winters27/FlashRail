@@ -736,7 +736,7 @@ impl Brain for Counting {
         if until > 0 {
             // Every extraction fails inside the core's own, after the shell gave its handle,
             // until this many summons have been shown.
-            flashrail_core::icons::fail_after_the_handle(shown < until);
+            self.inner.0.icons.fail_after_the_handle(shown < until);
         }
         self.inner.shown(took_focus);
     }
@@ -1430,7 +1430,7 @@ pub fn child(case: &str) {
     });
     if brain.fail_icons_until.load(Ordering::SeqCst) > 0 {
         // From before the window is made: its first list asks for its icons as it is made.
-        flashrail_core::icons::fail_after_the_handle(true);
+        core.icons.fail_after_the_handle(true);
     }
     // The parent's window, which the parent put in front: the keyboard goes back to it at the end.
     let before = foreground();

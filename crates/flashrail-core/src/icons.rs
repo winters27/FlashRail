@@ -78,6 +78,11 @@ pub struct Icons {
     /// Whether memory was let go since the file was read: from then on a save keeps what the
     /// file holds and memory does not, so a trim never shrinks the file to what was drawn since.
     trimmed: std::sync::atomic::AtomicBool,
+    /// While set, every extraction fails after the shell has given the icon's handle: the handle
+    /// is destroyed and no picture made, so the failure path a busy machine takes runs for real
+    /// (the miss kept like any other). For a cycle case that must reach that path (L1FIX7 M13);
+    /// nothing in the app sets it.
+    failing: std::sync::atomic::AtomicBool,
 }
 
 impl Icons {
@@ -88,7 +93,14 @@ impl Icons {
             writing: Mutex::new(()),
             extracting: Mutex::new(()),
             trimmed: std::sync::atomic::AtomicBool::new(false),
+            failing: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    /// Makes every extraction from now on fail after the shell gave its handle, or no longer.
+    pub fn fail_after_the_handle(&self, failing: bool) {
+        self.failing
+            .store(failing, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// The cache, its lock recovered if a panic poisoned it.
@@ -121,7 +133,10 @@ impl Icons {
             return kept;
         }
 
-        let icon = extract(path);
+        let icon = extract(
+            path,
+            self.failing.load(std::sync::atomic::Ordering::SeqCst),
+        );
         let mut cache = self.held();
         cache.clock += 1;
         let now = cache.clock;
@@ -635,7 +650,7 @@ mod cache_tests {
 }
 
 #[cfg(not(windows))]
-fn extract(path: &str) -> Option<String> {
+fn extract(path: &str, _failing: bool) -> Option<String> {
     image_file(path)
 }
 
@@ -764,29 +779,21 @@ pub(crate) fn image_file(path: &str) -> Option<String> {
     Some(format!("data:{mime};base64,{}", base64_encode(&bytes)))
 }
 
-/// While set, every extraction fails after the shell has given the icon's handle: the handle is
-/// destroyed and no picture made, so the failure path a busy machine takes runs for real (the
-/// miss kept like any other). For a cycle case that must reach that path (L1FIX7 M13); nothing
-/// in the app sets it.
-static FAIL_AFTER_THE_HANDLE: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-
-/// Makes every extraction from now on fail after the shell gave its handle, or no longer.
-pub fn fail_after_the_handle(failing: bool) {
-    FAIL_AFTER_THE_HANDLE.store(failing, std::sync::atomic::Ordering::SeqCst);
-}
-
-/// The picture of an icon the shell gave, unless extractions fail on purpose.
+/// The picture of an icon the shell gave, unless extractions fail on purpose (`failing`,
+/// [`Icons::fail_after_the_handle`]).
 #[cfg(windows)]
-fn picture_of(hicon: windows::Win32::UI::WindowsAndMessaging::HICON) -> Option<Vec<u8>> {
-    if FAIL_AFTER_THE_HANDLE.load(std::sync::atomic::Ordering::SeqCst) {
+fn picture_of(
+    hicon: windows::Win32::UI::WindowsAndMessaging::HICON,
+    failing: bool,
+) -> Option<Vec<u8>> {
+    if failing {
         return None;
     }
     icon_to_png(hicon)
 }
 
 #[cfg(windows)]
-fn extract(path: &str) -> Option<String> {
+fn extract(path: &str, failing: bool) -> Option<String> {
     // Cheapest first: if the path is already a picture, no shell call is
     // needed at all.
     if let Some(found) = image_file(path) {
@@ -799,7 +806,7 @@ fn extract(path: &str) -> Option<String> {
     // split and makes those references usable as they are.
     if let Some((file, index)) = resource_reference(path) {
         if let Some(hicon) = icon_at_size(&file, index) {
-            let png = picture_of(hicon);
+            let png = picture_of(hicon, failing);
 
             // SAFETY: extracted just above and not used again.
             unsafe {
@@ -860,7 +867,7 @@ fn extract(path: &str) -> Option<String> {
             composited_icon(path)
         })?;
 
-    let result = picture_of(hicon);
+    let result = picture_of(hicon, failing);
 
     // SAFETY: the handle came from SHDefExtractIconW or SHGetFileInfoW and
     // is not used again.
