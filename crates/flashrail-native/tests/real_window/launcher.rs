@@ -61,6 +61,8 @@ pub const CHILDREN: &[(&str, u32)] = &[
     ("a_thousand_dismissals_each_run_once", 0),
     ("twenty_summons_and_hides_come_back_to_where_they_began", 0),
     ("a_compact_launcher_opens_downward_from_its_top_edge", 0),
+    ("a_compact_launcher_opens_downward_with_the_blur_guard_on", 0),
+    ("a_dialog_over_the_launcher_keeps_it_up", 0),
     (
         "a_compact_launcher_folds_back_when_another_program_takes_the_keyboard",
         0,
@@ -483,14 +485,155 @@ pub struct Counting {
     /// first) answers its files only once this is sent to, as a file search still running does:
     /// Enter on the address waits for them (CB3 M4).
     pub files_gate: Mutex<Option<async_channel::Receiver<()>>>,
-    /// Every icon asked for fails, as a shell extraction can under load, until this many
-    /// summons have been shown: `FLASHRAIL_CYCLE_ICON_FAILS=<n>`, for the cycle case's
-    /// attribution; none fails without it.
+    /// Every icon extracted fails inside the core's extraction, after the shell gave its handle,
+    /// as an extraction can under load, until this many summons have been shown:
+    /// `FLASHRAIL_CYCLE_ICON_FAILS=<n>`, for the cycle case's attribution (L1FIX7 M13); none
+    /// fails without it.
     pub fail_icons_until: AtomicUsize,
     /// Set when an icon ask fails; the cycle case clears it before each summon. A failed icon
     /// is asked again at every summon until it is answered, so the warm-up ends at a summon
     /// whose asks all succeeded.
     pub icon_failed_since_shown: Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// One loss of the keyboard the launcher met: the dismissal count it was stamped with and when;
+/// the window in front then (as `WM_ACTIVATE` is sent it is still the launcher itself, read
+/// 2026-11-24 in 60 losses of ten runs) and as the blur guard judged it, each with its process;
+/// and whether the guard dismissed it (`None` until it judged it, or when the launcher was no
+/// longer up or the keyboard was with one of Flashrail's own windows).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Blur {
+    pub stamp: u64,
+    pub at: Option<Instant>,
+    pub window: isize,
+    pub pid: u32,
+    pub judged_window: isize,
+    pub judged_pid: u32,
+    pub dismissed: Option<bool>,
+}
+
+impl Blur {
+    /// Whether the window the blur guard judged by was another program's.
+    pub fn foreign(&self) -> bool {
+        self.judged_pid != 0 && self.judged_pid != std::process::id()
+    }
+}
+
+/// The window in front now and its process.
+fn in_front_with_owner() -> (isize, u32) {
+    let window = foreground();
+    let mut pid = 0u32;
+    // SAFETY: reads the owner of a window handle, or nothing for none.
+    unsafe {
+        windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(
+            hwnd(window),
+            Some(&mut pid),
+        )
+    };
+    (window, pid)
+}
+
+/// How many losses of the keyboard [`Blurs`] keeps.
+const BLURS_KEPT: usize = 64;
+
+/// The last losses of the keyboard the launcher met, newest last, in a ring of fixed size: noting
+/// one allocates nothing, so the cycle cases' readings are not moved by it.
+pub struct Blurs {
+    ring: [Blur; BLURS_KEPT],
+    /// How many were ever met: the next is written at this, modulo the ring.
+    met: usize,
+}
+
+static BLURS: Mutex<Blurs> = Mutex::new(Blurs {
+    ring: [Blur {
+        stamp: 0,
+        at: None,
+        window: 0,
+        pid: 0,
+        judged_window: 0,
+        judged_pid: 0,
+        dismissed: None,
+    }; BLURS_KEPT],
+    met: 0,
+});
+
+fn blurs() -> std::sync::MutexGuard<'static, Blurs> {
+    BLURS.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+impl Blurs {
+    fn met(&mut self, blur: Blur) {
+        self.ring[self.met % BLURS_KEPT] = blur;
+        self.met += 1;
+    }
+
+    /// The blur guard's answer for the latest loss stamped `stamp` that it had not judged, with
+    /// the window in front as it judged.
+    fn judged(&mut self, stamp: u64, dismissed: bool, (window, pid): (isize, u32)) {
+        for back in 0..self.met.min(BLURS_KEPT) {
+            let at = (self.met - 1 - back) % BLURS_KEPT;
+            let one = &mut self.ring[at];
+            if one.stamp == stamp && one.dismissed.is_none() {
+                one.dismissed = Some(dismissed);
+                one.judged_window = window;
+                one.judged_pid = pid;
+                return;
+            }
+        }
+    }
+
+    /// How many were ever met.
+    pub fn count(&self) -> usize {
+        self.met
+    }
+
+    /// Those met since the first `from` (as [`Blurs::count`] said then), oldest first; the ring's
+    /// oldest are gone past [`BLURS_KEPT`].
+    pub fn since(&self, from: usize) -> Vec<Blur> {
+        let from = from.max(self.met.saturating_sub(BLURS_KEPT));
+        (from..self.met)
+            .map(|n| self.ring[n % BLURS_KEPT])
+            .collect()
+    }
+}
+
+/// Each loss of the keyboard since the `from`th, one to a line: how long ago, the window in front
+/// then, and what the blur guard did with it.
+pub(crate) fn blurs_said(from: usize) -> String {
+    let met = blurs().since(from);
+    if met.is_empty() {
+        return "  (no loss of the keyboard)".to_string();
+    }
+    let whose = |pid: u32| {
+        if pid == 0 {
+            "no window"
+        } else if pid == std::process::id() {
+            "this process's own"
+        } else {
+            "another program's"
+        }
+    };
+    met.iter()
+        .map(|one| {
+            let judged = match one.dismissed {
+                Some(dismissed) => format!(
+                    "the blur guard {} it with {} ({}) in front",
+                    if dismissed { "dismissed" } else { "kept" },
+                    crate::front::window_of(hwnd(one.judged_window)),
+                    whose(one.judged_pid)
+                ),
+                None => "not judged by the blur guard".to_string(),
+            };
+            format!(
+                "  {} ms ago, stamp {}, {} ({}) in front at the stamp, {judged}",
+                one.at.map_or(0, |at| at.elapsed().as_millis()),
+                one.stamp,
+                crate::front::window_of(hwnd(one.window)),
+                whose(one.pid),
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// The query the scripted brain finds files, tabs and pages for.
@@ -588,7 +731,13 @@ impl Brain for Counting {
     }
     fn shown(&self, took_focus: bool) {
         *self.took_focus.lock().unwrap_or_else(|p| p.into_inner()) = Some(took_focus);
-        self.shown.fetch_add(1, Ordering::SeqCst);
+        let shown = self.shown.fetch_add(1, Ordering::SeqCst) + 1;
+        let until = self.fail_icons_until.load(Ordering::SeqCst);
+        if until > 0 {
+            // Every extraction fails inside the core's own, after the shell gave its handle,
+            // until this many summons have been shown.
+            flashrail_core::icons::fail_after_the_handle(shown < until);
+        }
         self.inner.shown(took_focus);
     }
     fn painted(&self) {
@@ -599,10 +748,25 @@ impl Brain for Counting {
         self.inner.dismissing();
     }
     fn blurred(&self, stamped: u64) -> bool {
-        self.inner.blurred(stamped)
+        // Asked by the blur guard with the launcher up and another program's window in front,
+        // which it read just before.
+        let judged_by = in_front_with_owner();
+        let dismissed = self.inner.blurred(stamped);
+        blurs().judged(stamped, dismissed, judged_by);
+        dismissed
     }
     fn stamp(&self) -> u64 {
-        self.inner.stamp()
+        // Read as the launcher loses the keyboard (`WM_ACTIVATE`, by the subclass).
+        let stamp = self.inner.stamp();
+        let (window, pid) = in_front_with_owner();
+        blurs().met(Blur {
+            stamp,
+            at: Some(Instant::now()),
+            window,
+            pid,
+            ..Blur::default()
+        });
+        stamp
     }
     fn summon_on(&self) -> flashrail_core::preferences::SummonOn {
         self.inner.summon_on()
@@ -886,13 +1050,6 @@ impl Brain for Counting {
             panic!("on purpose: an icon asked for in the launcher's render that panics");
         }
         let failed = Arc::clone(&self.icon_failed_since_shown);
-        if self.shown.load(Ordering::SeqCst) < self.fail_icons_until.load(Ordering::SeqCst) {
-            println!("the icon of {path} fails on purpose");
-            failed.store(true, Ordering::SeqCst);
-            return Box::pin(std::future::ready(Err(
-                "on purpose: icons fail until a later summon".to_string(),
-            )));
-        }
         let asked = self.inner.icon(path);
         Box::pin(async move {
             let answer = asked.await;
@@ -1170,8 +1327,11 @@ fn data_dir_of(case: &str, pid: u32) -> PathBuf {
 /// back in front of a program that took the keyboard before the case goes on. The guard is on for
 /// the cases about it and about other dismissals: `clicking_away_dismisses_once`,
 /// `a_thousand_dismissals_each_run_once` (which names a round another program took the keyboard
-/// in), `the_tray_menu_closes_when_the_keyboard_goes_elsewhere`; and for the cases that put the
-/// launcher away only by other means or not at all.
+/// in), `the_tray_menu_closes_when_the_keyboard_goes_elsewhere`; for the cases that put the
+/// launcher away only by other means or not at all; and, so each feature keeps a case with the
+/// defaults the person runs (D246 c, d), for `shots_light` and
+/// `a_compact_launcher_opens_downward_with_the_blur_guard_on`, which fail naming the window that
+/// took the keyboard when the guard puts the launcher away.
 const BLUR_GUARD_OFF: &[&str] = &[
     "autohide_off_keeps_it_and_the_key_brings_it_forward",
     "a_compact_launcher_folds_back_when_another_program_takes_the_keyboard",
@@ -1184,7 +1344,6 @@ const BLUR_GUARD_OFF: &[&str] = &[
     "a_compact_launcher_opens_downward_from_its_top_edge",
     "a_summon_keeps_the_query_unselected_when_asked",
     "shots",
-    "shots_light",
     "shots_oilslick",
 ];
 
@@ -1370,7 +1529,13 @@ pub fn child(case: &str) {
                     twenty_summons_and_hides(&test, cx).await
                 }
                 "a_compact_launcher_opens_downward_from_its_top_edge" => {
-                    a_compact_launcher_opens_downward(&test, cx).await
+                    a_compact_launcher_opens_downward(&test, cx, false).await
+                }
+                "a_compact_launcher_opens_downward_with_the_blur_guard_on" => {
+                    a_compact_launcher_opens_downward(&test, cx, true).await
+                }
+                "a_dialog_over_the_launcher_keeps_it_up" => {
+                    a_dialog_over_the_launcher_keeps_it_up(&test, cx).await
                 }
                 "a_compact_launcher_folds_back_when_another_program_takes_the_keyboard" => {
                     a_compact_launcher_folds_back_when_another_program_takes_the_keyboard(
@@ -1487,7 +1652,7 @@ pub(crate) fn applied() -> String {
 }
 
 /// Waits up to `seconds` for `holds`, checking every 10 ms; fails naming `what`, with the drain's
-/// last applied commands.
+/// last applied commands and the last losses of the keyboard, each with the window in front then.
 async fn within(
     cx: &mut AsyncApp,
     seconds: u64,
@@ -1498,8 +1663,11 @@ async fn within(
     while !holds(cx) {
         assert!(
             started.elapsed() < Duration::from_secs(seconds),
-            "never: {what}\nthe drain's last applied commands:\n{}",
-            applied()
+            "never: {what}\nthe drain's last applied commands:\n{}\nthe last losses of the \
+             keyboard:\n{}\nthe foreground's last changes:\n{}",
+            applied(),
+            blurs_said(0),
+            ForeignForeground::said()
         );
         pause(cx, 10).await;
     }
@@ -1681,7 +1849,9 @@ pub(crate) async fn summoned(test: &Case, cx: &mut AsyncApp, painted_before: usi
     assert_eq!(
         test.core.launcher.went_away_count(),
         test.toggled_at.load(Ordering::SeqCst),
-        "the launcher was put away right after its summon (the keyboard went elsewhere)"
+        "the launcher was put away right after its summon (the keyboard went elsewhere)\nthe \
+         last losses of the keyboard:\n{}",
+        blurs_said(0)
     );
     until(cx, "the launcher is shown", |_| shown(test)).await;
     within_its_screen(launcher(test));
@@ -1992,9 +2162,12 @@ fn other_window() -> isize {
 
 /// Clicking away hides the launcher once, and leaves the keyboard where it went.
 async fn clicking_away_dismisses_once(test: &Case, cx: &mut AsyncApp) {
+    // Another program's window, as the person clicks away to: one of Flashrail's own taking the
+    // keyboard is no dismissal (D246 c).
+    let foreign = Foreign::start(cx).await;
     toggle(test, cx).await;
     summoned(test, cx, 0).await;
-    let other = other_window();
+    let other = foreign.window;
     flashrail_core::summon::force_foreground(hwnd(other));
     until(cx, "losing the keyboard hides it", |_| !shown(test)).await;
     pause(cx, 200).await;
@@ -2008,8 +2181,60 @@ async fn clicking_away_dismisses_once(test: &Case, cx: &mut AsyncApp) {
         other,
         "the keyboard was taken back from where it went"
     );
-    // SAFETY: destroys a window this case made, on its own thread.
-    unsafe { DestroyWindow(hwnd(other)) }.expect("destroyed");
+    drop(foreign);
+}
+
+/// A dialog the brain asks for while the launcher is up is shown over it, owned by it, and
+/// takes the keyboard: with the blur guard on, the launcher stays up under it (one of
+/// Flashrail's own windows has the keyboard, not another program), so the dialog, which a hidden
+/// owner would hide, is seen; answered, it is gone and the launcher is still up.
+async fn a_dialog_over_the_launcher_keeps_it_up(test: &Case, cx: &mut AsyncApp) {
+    const TITLE: &str = "Flashrail real-window: a dialog over the launcher";
+    toggle(test, cx).await;
+    summoned(test, cx, 0).await;
+    let went = test.core.launcher.went_away_count();
+    let core = test.core;
+    let asked = std::thread::spawn(move || {
+        flashrail_core::presenter::ask_and_wait(
+            core,
+            DialogRequest::Message {
+                title: TITLE.into(),
+                text: "Press OK.".into(),
+                kind: MessageKind::Info,
+                buttons: MessageButtons::OkCancel,
+            },
+        )
+    });
+    within(cx, 10, "the dialog takes the keyboard", |_| {
+        dialog(TITLE) != 0 && foreground() == dialog(TITLE)
+    })
+    .await;
+    pause(cx, 300).await;
+    assert!(
+        shown(test) && test.core.launcher.went_away_count() == went,
+        "the dialog taking the keyboard put the launcher away (and the dialog with it)\nthe \
+         last losses of the keyboard:\n{}",
+        blurs_said(0)
+    );
+    assert!(dialog(TITLE) != 0, "the dialog is not on the screen");
+    // SAFETY: posts to a dialog of this process.
+    unsafe {
+        PostMessageW(
+            Some(hwnd(dialog(TITLE))),
+            WM_COMMAND,
+            WPARAM(IDOK.0 as usize),
+            LPARAM(0),
+        )
+    }
+    .expect("OK is pressed");
+    within(cx, 10, "the dialog answers", |_| asked.is_finished()).await;
+    assert_eq!(asked.join().unwrap(), DialogAnswer::Pressed(true));
+    assert!(
+        shown(test) && test.core.launcher.went_away_count() == went,
+        "the launcher was put away once the dialog was answered"
+    );
+    toggle(test, cx).await;
+    put_away(test, cx, "hidden").await;
 }
 
 /// With dismissal on blur forced off, the launcher stays behind another
@@ -2298,13 +2523,23 @@ async fn a_thousand_dismissals(test: &Case, cx: &mut AsyncApp) {
     // and the brain's dismissal or the summon key, in an order that turns with the round. One
     // of the two must count and the other must not: a loss of the keyboard stamped before the
     // brain's dismissal is stale when the drain reaches it.
+    // The keyboard goes elsewhere to the case's own window, on this thread, so its loss is
+    // stamped in the same turn as the round's other dismissal (another program's window takes
+    // it a moment later, when this thread next pumps, so the summon key would find the launcher
+    // still focused). A window of Flashrail's own taking the keyboard is no dismissal (D246 c),
+    // so each round's one dismissal is the brain's or the key's.
     let other = test.other;
-    // A round another program took the keyboard in proves nothing: the blur guard dismisses the
-    // launcher then, as it should, and the round's counts are that program's. Such a round is
-    // named and its counts taken as they came; ten of them fail the case, which can then prove
-    // too little (D238 e: round 785, a loss of the keyboard dismissing the launcher before the
-    // summon key, is what a window of another process taking the keyboard just before the key
-    // gives, reproduced with the parent's window).
+    // Fewer steals for the case's span: another program's call to take the foreground is refused
+    // while the lock holds (the person's own clicks still take it).
+    let _locked = ForegroundLock::take();
+    // A round another program took the keyboard in is judged by what each dismissal came from
+    // (M4): the round's own cause (the brain's dismissal, the summon key, the keyboard going to
+    // the case's window) counts exactly once, and each loss of the keyboard the blur guard
+    // dismissed on, with another program's window in front, needs a change of the foreground
+    // to a window other than the case's, at most one dismissal for each. Ten such rounds fail
+    // the case, which can then prove too little (D238 e: round 785, a loss of the keyboard
+    // dismissing the launcher before the summon key, is what a window of another process
+    // taking the keyboard just before the key gives, reproduced with the parent's window).
     let _watch = ForeignForeground::watch();
     let mut disturbed: Vec<String> = Vec::new();
     let mut expected = 0u64;
@@ -2322,15 +2557,28 @@ async fn a_thousand_dismissals(test: &Case, cx: &mut AsyncApp) {
             );
             pause(cx, 10).await;
         }
+        // The out-of-context hook's events from before this moment are delivered by GPUI's
+        // loop first, so none is read into this round.
+        pause(cx, 20).await;
         let before = test.core.launcher.went_away_count();
-        let taken_before = ForeignForeground::taken().len();
-        // Another program's window that took the keyboard since the round's launcher came to
-        // the front, if one did.
+        let taken_before = ForeignForeground::taken_except(other).len();
+        let blurs_before = blurs().count();
+        // Another program's window, other than the case's, that took the keyboard since the
+        // round's launcher came to the front, if one did.
         let taken_since = || {
-            ForeignForeground::taken()
+            ForeignForeground::taken_except(other)
                 .get(taken_before..)
                 .map(<[String]>::to_vec)
                 .unwrap_or_default()
+        };
+        // The losses of the keyboard the blur guard dismissed on in this round with a window
+        // other than the case's in front.
+        let strays = || -> Vec<Blur> {
+            blurs()
+                .since(blurs_before)
+                .into_iter()
+                .filter(|one| one.dismissed == Some(true) && one.judged_window != other)
+                .collect()
         };
         let kinds = match round % 3 {
             0 => {
@@ -2356,15 +2604,16 @@ async fn a_thousand_dismissals(test: &Case, cx: &mut AsyncApp) {
                 )
                 .await;
                 pause(cx, 50).await;
-                if taken_since().is_empty() {
-                    assert_eq!(
-                        test.core.launcher.went_away_count(),
-                        before,
-                        "round {round}: a loss of the keyboard from before the summon key \
-                         dismissed it\nthe drain's last applied commands:\n{}",
-                        applied()
-                    );
-                }
+                // Only a loss to another program's window may have dismissed it so far.
+                assert_eq!(
+                    test.core.launcher.went_away_count() - before,
+                    strays().len() as u64,
+                    "round {round}: a loss of the keyboard from before the summon key \
+                     dismissed it\nthe drain's last applied commands:\n{}\nthe losses of the \
+                     keyboard:\n{}",
+                    applied(),
+                    blurs_said(blurs_before)
+                );
                 drop(flashrail_core::summon::dismiss(test.core, Dismiss::Restore));
                 "the summon key with the keyboard going elsewhere, then the brain's dismissal"
             }
@@ -2376,26 +2625,31 @@ async fn a_thousand_dismissals(test: &Case, cx: &mut AsyncApp) {
         )
         .await;
         pause(cx, 50).await;
-        let taken = taken_since();
-        if taken.is_empty() {
-            assert_eq!(
-                test.core.launcher.went_away_count(),
-                before + 1,
-                "round {round}: {kinds} was not counted once\nthe drain's last applied \
-                 commands:\n{}",
-                applied()
-            );
-            expected += 1;
-        } else {
-            let counted = test.core.launcher.went_away_count() - before;
+        let (taken, strays) = (taken_since(), strays());
+        let counted = test.core.launcher.went_away_count() - before;
+        // What the round's own cause counted: every dismissal but the strays.
+        let own = counted - strays.len() as u64;
+        assert!(
+            own == 1 && strays.len() <= taken.len() && strays.iter().all(Blur::foreign),
+            "round {round}: {kinds} was counted {own} time(s), with {} dismissal(s) on a loss of \
+             the keyboard to another program's window and {} change(s) of the foreground to one \
+             ({})\nthe drain's last applied commands:\n{}\nthe losses of the keyboard:\n{}",
+            strays.len(),
+            taken.len(),
+            taken.join("; "),
+            applied(),
+            blurs_said(blurs_before)
+        );
+        expected += counted;
+        if !taken.is_empty() || !strays.is_empty() {
             println!(
-                "round {round}: another program took the keyboard during it ({}); its {counted} \
-                 dismissal(s) are taken as they came\nthe drain's last applied commands:\n{}",
+                "round {round}: another program took the keyboard during it ({}); {} of its \
+                 dismissals came from that\nthe losses of the keyboard:\n{}",
                 taken.join("; "),
-                applied()
+                strays.len(),
+                blurs_said(blurs_before)
             );
             disturbed.push(format!("round {round}: {}", taken.join("; ")));
-            expected += counted;
             assert!(
                 disturbed.len() < 10,
                 "another program took the keyboard in {} rounds, so the case proves too little: \
@@ -2412,14 +2666,52 @@ async fn a_thousand_dismissals(test: &Case, cx: &mut AsyncApp) {
     );
 }
 
-/// Windows' record of each time a window of another process took the foreground while it is
-/// watched: a WinEvent hook on the foreground, its callback run by this thread's message loop,
-/// keeping each change to a window another process owns, whoever asked for it (the hook's own
-/// "skip this process" flag skips by the asker, so a case that hands the keyboard to another
-/// program's window would not be seen). Each is said as the window the event names.
+/// Windows' record of each time a window took the foreground while it is watched: a WinEvent hook
+/// on the foreground, its callback run by this thread's message loop, keeping each change, whoever
+/// asked for it (the hook's own "skip this process" flag skips by the asker, so a case that hands
+/// the keyboard to another program's window would not be seen). A window of this process is kept
+/// too, marked as such, so a loss of the keyboard to one of Flashrail's own is named as well as
+/// another program's. Each is said as the window the event names, with when it came.
 struct ForeignForeground(windows::Win32::UI::Accessibility::HWINEVENTHOOK);
 
-static TAKEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// One change of the foreground: when it was delivered, the window as said, and whether the window
+/// is another process's.
+struct Change {
+    at: Instant,
+    window: isize,
+    said: String,
+    foreign: bool,
+}
+
+/// `LockSetForegroundWindow` for as long as it is held: another program's call to take the
+/// foreground is refused meanwhile, so fewer rounds of a long case are disturbed (M4).
+struct ForegroundLock(bool);
+
+impl ForegroundLock {
+    fn take() -> ForegroundLock {
+        use windows::Win32::UI::WindowsAndMessaging::{LockSetForegroundWindow, LSFW_LOCK};
+        // SAFETY: takes nothing; undone on drop.
+        let locked = unsafe { LockSetForegroundWindow(LSFW_LOCK) }.is_ok();
+        if !locked {
+            println!("the foreground could not be locked: this process is not in front");
+        }
+        ForegroundLock(locked)
+    }
+}
+
+impl Drop for ForegroundLock {
+    fn drop(&mut self) {
+        use windows::Win32::UI::WindowsAndMessaging::{LockSetForegroundWindow, LSFW_UNLOCK};
+        if self.0 {
+            // SAFETY: undoes the lock taken.
+            let _ = unsafe { LockSetForegroundWindow(LSFW_UNLOCK) };
+        }
+    }
+}
+
+static TAKEN: Mutex<Vec<Change>> = Mutex::new(Vec::new());
+/// Whether a watch is on, for [`ForeignForeground::said`].
+static WATCHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 impl ForeignForeground {
     fn watch() -> ForeignForeground {
@@ -2444,12 +2736,15 @@ impl ForeignForeground {
                     Some(&mut pid),
                 )
             };
-            if pid != 0 && pid != std::process::id() {
-                TAKEN
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .push(crate::front::window_of(window).to_string());
-            }
+            TAKEN
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push(Change {
+                    at: Instant::now(),
+                    window: window.0 as isize,
+                    said: crate::front::window_of(window).to_string(),
+                    foreign: pid != 0 && pid != std::process::id(),
+                });
         }
         // SAFETY: an out-of-context hook with a procedure of this executable, removed on drop.
         let hook = unsafe {
@@ -2464,17 +2759,54 @@ impl ForeignForeground {
             )
         };
         assert!(!hook.is_invalid(), "the foreground could not be watched");
+        WATCHING.store(true, Ordering::SeqCst);
         ForeignForeground(hook)
     }
 
-    /// Every foreground another process's window took, oldest first.
-    fn taken() -> Vec<String> {
-        TAKEN.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    /// Every foreground another process's window other than `case` (the case's own window of
+    /// another program, or 0) took, oldest first.
+    fn taken_except(case: isize) -> Vec<String> {
+        TAKEN
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .filter(|one| one.foreign && one.window != case)
+            .map(|one| one.said.clone())
+            .collect()
+    }
+
+    /// The last twelve changes of the foreground, this process's own windows included, one to a
+    /// line with how long ago each was delivered.
+    fn said() -> String {
+        if !WATCHING.load(Ordering::SeqCst) {
+            return "  (not watched in this case)".to_string();
+        }
+        let taken = TAKEN.lock().unwrap_or_else(|p| p.into_inner());
+        if taken.is_empty() {
+            return "  (no change)".to_string();
+        }
+        taken[taken.len().saturating_sub(12)..]
+            .iter()
+            .map(|one| {
+                format!(
+                    "  {} ms ago, {} ({})",
+                    one.at.elapsed().as_millis(),
+                    one.said,
+                    if one.foreign {
+                        "another program's"
+                    } else {
+                        "this process's own"
+                    }
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 }
 
 impl Drop for ForeignForeground {
     fn drop(&mut self) {
+        WATCHING.store(false, Ordering::SeqCst);
         // SAFETY: the hook `watch` set.
         let _ = unsafe { windows::Win32::UI::Accessibility::UnhookWinEvent(self.0) };
     }
@@ -2548,39 +2880,52 @@ async fn at_rest(test: &Case, cx: &mut AsyncApp) -> (usize, flashrail_core::reso
 /// counts what the readings keep, and nothing another thread does meanwhile is left out. The row
 /// icons are read first, outside it: that read runs the view's code.
 fn reading(
+    test: &Case,
     round: u32,
     bytes: usize,
     handles: &flashrail_core::resources::Process,
     cx: &mut AsyncApp,
 ) -> crate::gate::Reading {
     let icons = icon_census(cx);
+    let icon_cache = test.core.icons.bytes();
     let bytes = crate::notes::live_not_own(bytes);
-    crate::notes::own(|| {
-        let timings = crate::gate::timings_bytes();
-        let by_type = crate::handles::by_type();
-        let listed = crate::handles::listed();
-        let windows = crate::census::windows();
-        // Last: the censuses above open thread handles of their own and close them, and the type
-        // names come from `by_type`.
-        let made = crate::made::census();
-        crate::gate::Reading {
-            round,
-            bytes,
-            timings,
-            kernel: handles.kernel_handles,
-            gdi: handles.gdi_objects,
-            user: handles.user_objects,
-            by_type,
-            made,
-            threads: listed.iter().map(crate::handles::Thread::said).collect(),
-            gui: listed
-                .iter()
-                .filter(|one| one.gui)
-                .map(crate::handles::Thread::said)
-                .collect(),
-            windows,
-            icons,
-        }
+    // The gate's own: its blocks kept out of the bytes, and the handles its censuses open made
+    // on its thread as the gate's (`made::reading`).
+    crate::made::reading(|| {
+        crate::notes::own(|| {
+            let timings = crate::gate::timings_bytes();
+            let by_type = crate::handles::by_type();
+            let listed = crate::handles::listed();
+            let windows = crate::census::windows();
+            // Last: the censuses above open thread handles of their own and close them, and the
+            // type names come from `by_type`.
+            let made = crate::made::census();
+            crate::gate::Reading {
+                round,
+                bytes,
+                timings,
+                icon_cache,
+                kernel: handles.kernel_handles,
+                gdi: handles.gdi_objects,
+                user: handles.user_objects,
+                by_type,
+                made,
+                threads: listed.iter().map(crate::handles::Thread::said).collect(),
+                gui: listed
+                    .iter()
+                    .filter(|one| one.gui)
+                    .map(crate::handles::Thread::said)
+                    .collect(),
+                tids: listed.iter().map(|one| one.tid).collect(),
+                gui_tids: listed
+                    .iter()
+                    .filter(|one| one.gui)
+                    .map(|one| one.tid)
+                    .collect(),
+                windows,
+                icons,
+            }
+        })
     })
 }
 
@@ -2628,6 +2973,9 @@ fn icon_census(cx: &mut AsyncApp) -> (usize, usize, usize) {
 /// summon and then kept by the view, and one `EtwRegistration` handle appears with the first
 /// extraction: about 630 bytes and one handle, once (attributed 2026-11-22 with icons failing
 /// until the 25th summon). The view's own icon census is read at each reading for the report.
+/// The 18th summon is read too, and when the warm-up goes on past it, what changes from there to
+/// the baseline is held to those named moves: at most one `EtwRegistration`, and live bytes by at
+/// most what the core's icon cache grew by (L1FIX7 M13).
 ///
 /// Every reading is taken and printed before anything is judged ([`crate::gate::judged`]): live
 /// bytes, handle counts, kernel handles by type, the threads and the windows, and the row
@@ -2650,6 +2998,8 @@ async fn twenty_summons_and_hides(test: &Case, cx: &mut AsyncApp) {
         crate::handles::tracing::start();
     }
     let mut readings: Vec<crate::gate::Reading> = Vec::with_capacity(8);
+    // The reading at the 18th summon, when the warm-up went on past it.
+    let mut warm_up: Option<crate::gate::Reading> = None;
     // Asked before any reading: the ask runs a callback on the thread pool.
     let pool = crate::handles::pool_worker_place();
     let mut baseline: Option<u32> = None;
@@ -2658,7 +3008,8 @@ async fn twenty_summons_and_hides(test: &Case, cx: &mut AsyncApp) {
     // is kept at each reading (the gate's own, like the reading), so what moved between two
     // readings is named by its stack. `FLASHRAIL_CYCLE_ATTRIBUTE=1`.
     let attributing = std::env::var("FLASHRAIL_CYCLE_ATTRIBUTE").as_deref() == Ok("1");
-    let mut snapshots: Vec<(u32, crate::notes::Snapshot)> = Vec::new();
+    // Made whole before the first reading, so a snapshot kept never grows it between two.
+    let mut snapshots: Vec<(u32, crate::notes::Snapshot)> = Vec::with_capacity(16);
     if attributing {
         crate::notes::arm();
     }
@@ -2679,7 +3030,7 @@ async fn twenty_summons_and_hides(test: &Case, cx: &mut AsyncApp) {
             test.core.launcher.behind_the_hide_done()
         })
         .await;
-        let due = match baseline {
+        let settled = match baseline {
             None if round >= 18 => {
                 let failed = test.brain.icon_failed_since_shown.load(Ordering::SeqCst);
                 assert!(
@@ -2696,14 +3047,29 @@ async fn twenty_summons_and_hides(test: &Case, cx: &mut AsyncApp) {
                         && retrying == 0
                         && test.core.icon_reads.in_flight() == 0)
             }
-            None => false,
+            _ => false,
+        };
+        // The 18th summon is always read: when the warm-up goes on past it, what changes from
+        // there to the baseline is judged by name (L1FIX7 M13).
+        let due = match baseline {
+            None => round == 18 || settled,
             Some(at) => (round - at) % 6 == 0,
         };
         if !due {
             continue;
         }
         let (bytes, handles) = at_rest(test, cx).await;
-        readings.push(reading(round, bytes, &handles, cx));
+        let one = reading(test, round, bytes, &handles, cx);
+        if baseline.is_none() && !settled {
+            println!(
+                "the warm-up goes on past summon {round}: icons answered, asking, failed {:?}, {} reads of the icon table in flight",
+                one.icons,
+                test.core.icon_reads.in_flight()
+            );
+            warm_up = Some(one);
+            continue;
+        }
+        readings.push(one);
         if attributing {
             snapshots.push((round, crate::notes::own(crate::notes::snapshot)));
             if let Some(one) = readings.last() {
@@ -2727,9 +3093,17 @@ async fn twenty_summons_and_hides(test: &Case, cx: &mut AsyncApp) {
             }
             if !attributing {
                 crate::notes::arm();
+                // What the notes hold from here, kept at each reading after it, so a byte that
+                // moved between two readings is named by its stack.
+                snapshots.push((round, crate::notes::own(crate::notes::snapshot)));
             }
-        } else if round - baseline.unwrap_or(round) >= 18 {
-            break;
+        } else {
+            if !attributing {
+                snapshots.push((round, crate::notes::own(crate::notes::snapshot)));
+            }
+            if round - baseline.unwrap_or(round) >= 18 {
+                break;
+            }
         }
     }
     let (groups, dropped) = crate::notes::live();
@@ -2753,7 +3127,27 @@ async fn twenty_summons_and_hides(test: &Case, cx: &mut AsyncApp) {
     } else {
         Vec::new()
     };
-    let (report, failed) = crate::gate::judged(&readings, &pool);
+    let (mut report, mut failed) = crate::gate::judged(&readings, &pool);
+    // From the 18th summon to the baseline only the warm-up's named moves: one ETW registration
+    // with the first extraction, and per icon answered in the span its picture's bytes, as the
+    // core's icon cache counts them.
+    if let (Some(warm_up), Some(baseline)) = (&warm_up, readings.first()) {
+        let allowed = crate::gate::Allowed {
+            bytes: baseline.icon_cache.saturating_sub(warm_up.icon_cache),
+            unseen: vec![("EtwRegistration", 1)],
+        };
+        let (warm_report, warm_failed) =
+            crate::gate::judged_allowing(&[warm_up.clone(), baseline.clone()], &pool, &allowed);
+        report.push_str(&format!(
+            "the warm-up, from summon {} to the baseline at summon {} ({allowed:?} named):\n{warm_report}",
+            warm_up.round, baseline.round
+        ));
+        failed.extend(
+            warm_failed
+                .into_iter()
+                .map(|why| format!("in the warm-up past summon 18: {why}")),
+        );
+    }
     let notes = crate::notes::lines(&groups, 12);
     println!(
         "{report}allocations still live from the first reading on ({dropped} not noted):\n  {}\nkernel handles opened since and still open:\n  {}",
@@ -2780,27 +3174,52 @@ fn compact_size(test: &Case, favorites: bool) -> flashrail_core::presenter::Laun
 /// The window's client height and its top edge, read every few milliseconds until it has held
 /// `end` for 100 ms: each reading as (top, height, milliseconds since the first).
 async fn fold_readings(test: &Case, cx: &mut AsyncApp, end: i32) -> Vec<(i32, i32, u128)> {
+    fold_readings_until(test, cx, end, false)
+        .await
+        .expect("the readings")
+}
+
+/// [`fold_readings`], or `None` as soon as the launcher is no longer up.
+async fn fold_readings_while_up(
+    test: &Case,
+    cx: &mut AsyncApp,
+    end: i32,
+) -> Option<Vec<(i32, i32, u128)>> {
+    fold_readings_until(test, cx, end, true).await
+}
+
+async fn fold_readings_until(
+    test: &Case,
+    cx: &mut AsyncApp,
+    end: i32,
+    stop_when_away: bool,
+) -> Option<Vec<(i32, i32, u128)>> {
     let started = Instant::now();
     let mut seen = Vec::new();
     let mut held_since: Option<Instant> = None;
     loop {
+        if stop_when_away && !shown(test) {
+            return None;
+        }
         let (_, top, _, _) = crate::shot::window_rect(launcher(test));
         let height = client_size(launcher(test)).1;
         seen.push((top, height, started.elapsed().as_millis()));
         if height == end {
             let since = *held_since.get_or_insert_with(Instant::now);
             if since.elapsed() > Duration::from_millis(100) {
-                return seen;
+                return Some(seen);
             }
         } else {
             held_since = None;
         }
         assert!(
             started.elapsed() < Duration::from_secs(5),
-            "the window never reached {end}: {seen:?}\nthe launcher is shown: {}; its query {:?}; the keyboard is with {}",
+            "the window never reached {end}: {seen:?}\nthe launcher is shown: {}; its query {:?}; \
+             the keyboard is with {}\nthe last losses of the keyboard:\n{}",
             shown(test),
             field(cx).0,
-            crate::front::holder()
+            crate::front::holder(),
+            blurs_said(0)
         );
         pause(cx, 4).await;
     }
@@ -2809,55 +3228,117 @@ async fn fold_readings(test: &Case, cx: &mut AsyncApp, end: i32) -> Vec<(i32, i3
 /// A compact launcher comes up as its bar; typing opens the results downward from a fixed top
 /// edge, eased (several heights between the bar's and the open window's, each a step one way)
 /// rather than jumping; emptying the field closes them up to the bar the same way.
-async fn a_compact_launcher_opens_downward(test: &Case, cx: &mut AsyncApp) {
+///
+/// Run twice (D246 d): with the blur guard off, and with it on, as the person runs it
+/// (`guard_on`), where neither fold may put the launcher away. A dismissal there is let pass
+/// only when the blur guard made it with another program's window in front (that program took
+/// the keyboard), and the folds are then run again, at most three times in all; any other
+/// fails, naming each loss of the keyboard and the window in front.
+async fn a_compact_launcher_opens_downward(test: &Case, cx: &mut AsyncApp, guard_on: bool) {
     use flashrail_core::launcher::{fold, place};
     until(cx, "the window is made", |_| launcher(test) != 0).await;
     let (open_size, _) = test.brain.appearance();
     test.shell.resize_launcher(compact_size(test, false));
     pause(cx, 100).await;
-    toggle(test, cx).await;
-    summoned(test, cx, 0).await;
-    assert_eq!(field(cx).0, "", "a fresh launcher has text in its field");
-    let dpi = place::window_dpi(launcher(test));
-    let open = place::physical(open_size, dpi).1;
-    let bar = fold::bar_at(dpi, open);
-    assert_eq!(
-        client_size(launcher(test)).1,
-        bar,
-        "it came up as more than its bar"
-    );
-    let (_, top, _, _) = crate::shot::window_rect(launcher(test));
     judge_the_judge();
-    for (typed, end) in [(true, open), (false, bar)] {
-        let from = client_size(launcher(test)).1;
-        let sampler = Heights::start(launcher(test));
-        if typed {
-            type_into(launcher(test), "fi");
-        } else {
-            press(launcher(test), VK_BACK.0);
-            press(launcher(test), VK_BACK.0);
+    let attempts = if guard_on { 3 } else { 1 };
+    for attempt in 1..=attempts {
+        let went = test.core.launcher.went_away_count();
+        let blurs_from = blurs().count();
+        let painted = painted_so_far(test);
+        toggle(test, cx).await;
+        summoned(test, cx, painted).await;
+        if attempt > 1 {
+            // The launcher put away mid-fold keeps its text for the next summon: emptied, so the
+            // folds start again from the bar.
+            on_view(cx, |view, window, cx| view.set_query("", window, cx));
+            until(cx, "the field is emptied for the folds again", |cx| {
+                field(cx).0.is_empty()
+            })
+            .await;
+            pause(cx, 300).await;
         }
-        let seen = fold_readings(test, cx, end).await;
-        let heights = sampler.finish();
-        println!("compact fold to {end}: {seen:?}");
-        assert!(
-            seen.iter().all(|(at, _, _)| *at == top),
-            "the top edge moved from {top}: {seen:?}"
+        assert_eq!(field(cx).0, "", "a fresh launcher has text in its field");
+        let dpi = place::window_dpi(launcher(test));
+        let open = place::physical(open_size, dpi).1;
+        let bar = fold::bar_at(dpi, open);
+        assert_eq!(
+            client_size(launcher(test)).1,
+            bar,
+            "it came up as more than its bar"
         );
-        // Read from a thread of its own every millisecond: several heights between the ends,
-        // none a step of more than a quarter of the travel, and at least 90 ms from leaving to
-        // reaching (the curve is 120 ms long).
-        let (report, failed) = judged_fold(&heights, from, end);
-        println!("{report}");
+        let (_, top, _, _) = crate::shot::window_rect(launcher(test));
+        let mut away = false;
+        for (typed, end) in [(true, open), (false, bar)] {
+            let from = client_size(launcher(test)).1;
+            let sampler = Heights::start(launcher(test));
+            if typed {
+                type_into(launcher(test), "fi");
+            } else {
+                press(launcher(test), VK_BACK.0);
+                press(launcher(test), VK_BACK.0);
+            }
+            let seen = fold_readings_while_up(test, cx, end).await;
+            let heights = sampler.finish();
+            let Some(seen) = seen else {
+                away = true;
+                break;
+            };
+            println!("compact fold to {end}: {seen:?}");
+            assert!(
+                seen.iter().all(|(at, _, _)| *at == top),
+                "the top edge moved from {top}: {seen:?}"
+            );
+            // Read from a thread of its own every millisecond: several heights between the
+            // ends, none a step of more than a quarter of the travel, and at least 90 ms from
+            // leaving to reaching (the curve is 120 ms long).
+            let (report, failed) = judged_fold(&heights, from, end);
+            println!("{report}");
+            assert!(
+                failed.is_empty(),
+                "the fold to {end} was not eased: {}\n{report}",
+                failed.join("; ")
+            );
+        }
+        let counted = test.core.launcher.went_away_count() - went;
+        if !away && counted == 0 {
+            break;
+        }
+        // The folds put the launcher away: let pass only a dismissal on another program's
+        // window taking the keyboard.
+        let dismissed: Vec<Blur> = blurs()
+            .since(blurs_from)
+            .into_iter()
+            .filter(|one| one.dismissed == Some(true))
+            .collect();
+        let foreign_alone =
+            guard_on && dismissed.len() as u64 == counted && dismissed.iter().all(Blur::foreign);
         assert!(
-            failed.is_empty(),
-            "the fold to {end} was not eased: {}\n{report}",
-            failed.join("; ")
+            foreign_alone && attempt < attempts,
+            "the folds put the launcher away (attempt {attempt}, {counted} dismissal(s)): only \
+             another program taking the keyboard may\nthe losses of the keyboard:\n{}\nthe \
+             drain's last applied commands:\n{}",
+            blurs_said(blurs_from),
+            applied()
         );
+        println!(
+            "attempt {attempt}: another program took the keyboard during the folds, so they run \
+             again:\n{}",
+            blurs_said(blurs_from)
+        );
+        if shown(test) {
+            toggle(test, cx).await;
+            put_away(test, cx, "hidden before the folds run again").await;
+        }
     }
     test.shell.resize_launcher(open_size);
     toggle(test, cx).await;
     put_away(test, cx, "hidden").await;
+}
+
+/// The paints the launcher has reported so far, for [`summoned`] after an earlier summon.
+fn painted_so_far(test: &Case) -> usize {
+    test.brain.painted.load(Ordering::SeqCst)
 }
 
 /// The client heights of the window `raw`, read from a thread of its own every millisecond on a
@@ -3196,7 +3677,7 @@ async fn twenty_folds_come_back_to_where_they_began(test: &Case, cx: &mut AsyncA
         fold_readings(test, cx, bar).await;
     }
     let mut readings: Vec<crate::gate::Reading> = Vec::with_capacity(2);
-    let mut snapshots: Vec<crate::notes::Snapshot> = Vec::new();
+    let mut snapshots: Vec<crate::notes::Snapshot> = Vec::with_capacity(2);
     let mut traced = Vec::new();
     // What the process uses with the launcher up and nothing happening, per millisecond.
     at("idle");
@@ -3233,7 +3714,7 @@ async fn twenty_folds_come_back_to_where_they_began(test: &Case, cx: &mut AsyncA
         on_view(cx, |_, window, cx| window.blur(cx));
         pause(cx, 700).await;
         let (bytes, handles) = at_rest(test, cx).await;
-        readings.push(reading(round, bytes, &handles, cx));
+        readings.push(reading(test, round, bytes, &handles, cx));
         if attributing {
             snapshots.push(crate::notes::own(crate::notes::snapshot));
         }
@@ -3308,8 +3789,11 @@ fn is_away(cx: &mut AsyncApp) -> bool {
 async fn in_front_still(test: &Case, cx: &mut AsyncApp, when: &str) {
     assert!(
         shown(test),
-        "{when}: the launcher was put away; the keyboard is with {}",
-        crate::front::holder()
+        "{when}: the launcher was put away; the keyboard is with {}\nthe last losses of the \
+         keyboard:\n{}\nthe foreground's last changes:\n{}",
+        crate::front::holder(),
+        blurs_said(0),
+        ForeignForeground::said()
     );
     if foreground() != launcher(test) {
         let holder = crate::front::holder();
@@ -4125,6 +4609,9 @@ fn prompt_contrast(picture: &crate::shot::Picture, raw: isize) -> (f64, [u8; 3],
 }
 
 async fn shots(test: &Case, cx: &mut AsyncApp, theme: &str) {
+    // Who takes the foreground while the shots are taken, Flashrail's own windows included, so a
+    // loss of the keyboard is named by the window that took it (M5).
+    let _watch = ForeignForeground::watch();
     let dir = std::env::var_os("FLASHRAIL_SHOTS_DIR").map(PathBuf::from);
     let take = |rect: (i32, i32, i32, i32), name: &str| {
         if let Some(dir) = &dir {
@@ -4791,10 +5278,21 @@ async fn shots(test: &Case, cx: &mut AsyncApp, theme: &str) {
         on_view(cx, |view, window, cx| view.set_query("", window, cx));
     }
     shot_files_removed();
+    let went_before_the_menu = test.core.launcher.went_away_count();
     test.shell
         .tray_menu((rect.0 + rect.2 / 2, rect.1 + rect.3 + 120));
     until(cx, "the menu is up", |_| tray_menu() != 0).await;
     pause(cx, 400).await;
+    // The menu, one of Flashrail's own windows, has the keyboard: the launcher stays up under it
+    // (with the blur guard on, in `shots_light`, it put the launcher away in ten of ten runs
+    // before the guard let Flashrail's own windows be).
+    assert!(
+        shown(test) && test.core.launcher.went_away_count() == went_before_the_menu,
+        "the tray menu taking the keyboard put the launcher away\nthe last losses of the \
+         keyboard:\n{}\nthe foreground's last changes:\n{}",
+        blurs_said(0),
+        ForeignForeground::said()
+    );
     let menu_rect = crate::shot::window_rect(tray_menu());
     take(
         (
@@ -4815,4 +5313,9 @@ async fn shots(test: &Case, cx: &mut AsyncApp, theme: &str) {
     put_away(test, cx, "hidden").await;
     pause(cx, 400).await;
     take(rect, "7-hidden");
+    println!(
+        "shots {theme}: the losses of the keyboard:\n{}\nthe foreground's last changes:\n{}",
+        blurs_said(0),
+        ForeignForeground::said()
+    );
 }

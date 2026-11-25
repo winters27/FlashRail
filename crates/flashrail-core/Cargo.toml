@@ -119,5 +119,9 @@ tokio = { version = "1.53.1", features = ["test-util"] }
 # The reference model, for `tests/reference_today.rs`, which holds it equal to today's
 # catalog and today's walk.
 flashrail-match = { path = "../flashrail-match", features = ["reference"] }
+# The cycle gate's handle hooks and stack naming (`tests/census/made.rs`, `symbols.rs`), which
+# `tests/memory.rs` shares with the real-window suite: a thread's context and dbghelp. The same
+# `windows`, one feature more, which flashrail-native's tests already turn on.
+windows = { version = "0.62.2", features = ["Win32_System_Diagnostics_Debug"] }
 
 # Profiles are the workspace's: see the root Cargo.toml.

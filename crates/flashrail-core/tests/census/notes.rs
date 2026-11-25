@@ -1,6 +1,9 @@
-//! The suite's allocator: the app's counting allocator, which while armed also notes each
+//! The cycle gates' allocator: the app's counting allocator, which while armed also notes each
 //! allocation's size and the stack that made it, so live bytes a cycle case cannot account for
-//! are named by their owner ("attribute before acting", Native_Resource_Standard).
+//! are named by their owner ("attribute before acting", Native_Resource_Standard), and which keeps
+//! a gate's own readings out of the bytes it compares ([`own`]). The real-window suite and the
+//! core's `tests/memory.rs` both install it as their `#[global_allocator]`, including this file
+//! by `#[path]`.
 //!
 //! Armed with [`arm`], read with [`live`]: every allocation made since the arming and still
 //! live, grouped by its stack, largest first, each stack symbolized with dbghelp from this
@@ -10,6 +13,8 @@
 //!
 //! Inside the allocator nothing allocates: the stack is taken with `RtlCaptureStackBackTrace`,
 //! and a thread already inside a note (a nested allocation) is not noted again.
+
+#![allow(dead_code)]
 
 use std::alloc::{GlobalAlloc, Layout};
 use std::cell::{Cell, UnsafeCell};

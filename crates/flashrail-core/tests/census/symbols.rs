@@ -1,5 +1,7 @@
-//! Return addresses named with dbghelp, from this executable's PDB: what the allocation notes
-//! and the handle traces print.
+//! Return addresses named with dbghelp, from the executable's PDB: what the allocation notes, the
+//! handle notes and the handle traces print. Included by both cycle gates' binaries by `#[path]`.
+
+#![allow(dead_code)]
 
 use std::sync::Once;
 
@@ -14,6 +16,8 @@ use windows::Win32::System::Threading::GetCurrentProcess;
 const PLUMBING: &[&str] = &[
     "real_window::notes::note",
     "real_window::notes::impl$",
+    "memory::notes::note",
+    "memory::notes::impl$",
     "alloc::",
     "core::",
     "std::",
@@ -23,7 +27,7 @@ const PLUMBING: &[&str] = &[
 ];
 
 /// The name of the code at `address`, or the address when dbghelp has none.
-fn name_of(address: usize) -> String {
+pub fn name_of(address: usize) -> String {
     static READY: Once = Once::new();
     // SAFETY: dbghelp initialised once for this process; the symbol buffer is sized for the
     // name length it is told.

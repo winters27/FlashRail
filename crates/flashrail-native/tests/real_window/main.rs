@@ -18,8 +18,13 @@ mod crash;
 mod front;
 mod gate;
 mod handles;
+/// Who made each kernel handle, and the kernel rule both cycle gates judge by: one file with the
+/// core's `tests/memory.rs`, as the census is.
+#[path = "../../../flashrail-core/tests/census/made.rs"]
 mod made;
+#[path = "../../../flashrail-core/tests/census/notes.rs"]
 mod notes;
+#[path = "../../../flashrail-core/tests/census/symbols.rs"]
 mod symbols;
 mod hold;
 mod ime;
@@ -59,6 +64,8 @@ in_child!(
     a_thousand_dismissals_each_run_once,
     twenty_summons_and_hides_come_back_to_where_they_began,
     a_compact_launcher_opens_downward_from_its_top_edge,
+    a_compact_launcher_opens_downward_with_the_blur_guard_on,
+    a_dialog_over_the_launcher_keeps_it_up,
     a_compact_launcher_folds_back_when_another_program_takes_the_keyboard,
     twenty_folds_come_back_to_where_they_began,
     a_launch_forwarded_while_a_quit_waits_is_left_for_the_next_app,
@@ -144,6 +151,14 @@ const CASES: &[(&str, fn())] = &[
     (
         "launcher::a_compact_launcher_opens_downward_from_its_top_edge",
         a_compact_launcher_opens_downward_from_its_top_edge,
+    ),
+    (
+        "launcher::a_compact_launcher_opens_downward_with_the_blur_guard_on",
+        a_compact_launcher_opens_downward_with_the_blur_guard_on,
+    ),
+    (
+        "launcher::a_dialog_over_the_launcher_keeps_it_up",
+        a_dialog_over_the_launcher_keeps_it_up,
     ),
     (
         "launcher::a_compact_launcher_folds_back_when_another_program_takes_the_keyboard",
@@ -369,6 +384,7 @@ fn main() {
         ("the window census", census::self_check),
         ("the handle trace's decoder", handles::tracing::decode_check),
         ("the kernel's handle trace", trace_in_a_process_of_its_own),
+        ("who made each handle, by its stack", made::rules_check),
         ("who made each handle", made_in_a_process_of_its_own),
     ]
     .into_iter()

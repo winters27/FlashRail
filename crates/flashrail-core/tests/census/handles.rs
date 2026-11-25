@@ -319,10 +319,13 @@ pub fn by_type() -> BTreeMap<String, usize> {
             let Some(kind) = type_of(handle) else {
                 continue;
             };
+            // Learned once: a name written again would free the first and keep the second, so
+            // a census taken as a gate's own after one that was not moves the live bytes by it.
             TYPE_NAMES
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
-                .insert(index, kind.clone());
+                .entry(index)
+                .or_insert_with(|| kind.clone());
             if kind == "Thread" {
                 thread_kind(handle, image)
             } else {
