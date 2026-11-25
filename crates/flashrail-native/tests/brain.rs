@@ -128,3 +128,33 @@ fn the_web_search_rows_wear_the_picked_browser_the_platform_lists() {
     core.shutdown();
     let _ = std::fs::remove_dir_all(&data);
 }
+
+/// **A page search that failed is said in the log, not dropped** (CB4B m3): the pages a search
+/// outside the index handed apart become rows; a failure answers no pages and a line to say,
+/// with no footer; a search that stopped before its pages (its sender dropped) says nothing.
+#[test]
+fn a_page_search_that_failed_is_said_in_the_log() {
+    use flashrail_core::commands::search::PagesFound;
+    use flashrail_native::ui::brain::found_pages;
+    let page = flashrail_core::browsers::Hit {
+        title: "Fire safety".into(),
+        url: "https://fire.example/".into(),
+        browser: "Edge".into(),
+        bookmark: false,
+        visits: 1,
+        icon: None,
+    };
+    let (found, said) = found_pages(Some(Ok(PagesFound { pages: vec![page] })), "fire");
+    assert_eq!(found.rows.len(), 1);
+    assert_eq!(said, None);
+    let failed = Some(Err("the browser search lane is closed".to_string()));
+    let (found, said) = found_pages(failed, "fire");
+    assert!(found.rows.is_empty());
+    assert!(
+        said.as_deref()
+            .is_some_and(|line| line.contains("the browser search lane is closed")),
+        "a page search that failed was not said: {said:?}"
+    );
+    let (found, said) = found_pages(None, "fire");
+    assert!(found.rows.is_empty() && said.is_none());
+}

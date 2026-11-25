@@ -33,7 +33,7 @@
 //! | Everything's answers (`commands::search`) | 2 s (Everything's own timeout), ended at once when the keystroke is overtaken | `Lanes::files`, 1, an overtaken search skipped |
 //! | File contents (`commands::search`) | a slow disk | `Lanes::contents`, 1, an overtaken search skipped |
 //! | Browser history and bookmarks (`commands::search`) | a copy of a history file | `Lanes::browsers`, 1, an overtaken search skipped |
-//! | A summon's history copies made fresh behind an answer (`commands::search`, D250) | every copy an answer read behind, made again, and its query asked once more | `Lanes::history`, 1, stopped when the summon ends |
+//! | A summon's history copies made fresh before its page search reads them (`commands::search`, D250, D255) | every copy the search would read behind, made again | `Lanes::history`, 1, stopped when the summon ends |
 //! | The window list, processes, audio sessions (`commands::search`) | an enumeration, milliseconds | `Lanes::windows`, `processes`, `audio`, 1 each |
 //! | `Core::wait` on a worker, the selection's capture and paste, Explorer's folder (`core`, `bindings`: `block_in_place`) | `explorer::PATIENCE` | one replacement worker each, while the lanes leave 49 free |
 //! | Captures, file actions, saves (`commands::system`, `actions`, `summon`, `state`, `startup`, `sleep`, `lib`) | a millisecond to a file's length; each asked by a person's action, not per keystroke | the pool's cap |
@@ -119,7 +119,7 @@ pub struct Lanes {
     pub contents: Lane,
     /// Browser history and bookmarks: the page searches and a tab's address check.
     pub browsers: Lane,
-    /// A summon's history copies made fresh behind the answer that read them behind (D250): off
+    /// A summon's history copies made fresh before its page search reads them (D250, D255): off
     /// the page searches' lane, so a tab's address check is never queued behind an update.
     pub history: Lane,
     pub windows: Lane,

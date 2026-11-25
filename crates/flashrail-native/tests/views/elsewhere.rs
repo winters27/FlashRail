@@ -106,97 +106,10 @@ fn tabs_read_late_land_below_the_rows_on_screen(cx: &mut TestAppContext) {
     );
 }
 
-/// **Pages from history copies still being made fresh are taken again** (D247 b): the pages of
-/// the copies on disk come with the rest, the fresh copies' after, and a page visited since
-/// lands below the pages on screen while the page shown stays where it was.
-#[gpui::test]
-fn pages_made_fresh_late_land_below_the_pages_on_screen(cx: &mut TestAppContext) {
-    let found = vec![
-        row("file", "fire.txt", "C:\\fire.txt", "File"),
-        row("browser", "Fire safety", "Edge", "History"),
-    ];
-    let brain = brain(Ok(found));
-    brain.set_fresh_pages(Some(Some(vec![
-        row("browser", "Fire drill", "Edge", "History"),
-        row("browser", "Fire safety", "Edge", "History"),
-    ])));
-    let mut launcher = open_over(cx, brain.clone());
-    launcher.typed("f");
-    later(&mut launcher, 120);
-    let ids = launcher.ids();
-    let at = |id: &str| ids.iter().position(|one| one == id);
-    assert_eq!(
-        ids.iter().filter(|id| *id == "browser:Fire safety").count(),
-        1,
-        "a page shown was shown twice: {ids:?}"
-    );
-    assert!(
-        at("browser:Fire safety") < at("browser:Fire drill"),
-        "the page visited since moved the page shown: {ids:?}"
-    );
-
-    // Nothing lands when the pages are the fresh copies' already.
-    brain.set_fresh_pages(None);
-    let page = bounds_of(&mut launcher, "browser:Fire safety");
-    launcher.typed(" ");
-    later(&mut launcher, 120);
-    assert!(!launcher.ids().contains(&"browser:Fire drill".to_string()));
-    assert_eq!(bounds_of(&mut launcher, "browser:Fire safety"), page);
-}
-
-/// **A page the fresh copies no longer hold goes** (CB4 M4): a page deleted from the browser's
-/// history since its copy was made is shown from the copy on disk, and taken away once the fresh
-/// copies answer without it; fresh copies that hold no page take every page row away; an update
-/// that answered nothing (it failed) changes nothing.
-#[gpui::test]
-fn a_page_the_fresh_copies_no_longer_hold_goes(cx: &mut TestAppContext) {
-    let found = vec![
-        row("file", "fire.txt", "C:\\fire.txt", "File"),
-        row("browser", "Fire safety", "Edge", "History"),
-        row("browser", "Fire deleted", "Edge", "History"),
-    ];
-    let brain = brain(Ok(found));
-    brain.set_fresh_pages(Some(Some(vec![row(
-        "browser",
-        "Fire safety",
-        "Edge",
-        "History",
-    )])));
-    let mut launcher = open_over(cx, brain.clone());
-    launcher.typed("f");
-    later(&mut launcher, 120);
-    let ids = launcher.ids();
-    assert!(
-        !ids.contains(&"browser:Fire deleted".to_string()),
-        "a page the fresh copies no longer hold stayed: {ids:?}"
-    );
-    assert!(ids.contains(&"browser:Fire safety".to_string()), "{ids:?}");
-
-    brain.set_fresh_pages(Some(Some(Vec::new())));
-    launcher.typed(" ");
-    later(&mut launcher, 120);
-    let ids = launcher.ids();
-    assert!(
-        !ids.iter().any(|id| id.starts_with("browser:")),
-        "fresh copies holding no page left pages: {ids:?}"
-    );
-    assert!(ids.contains(&"file:fire.txt".to_string()), "{ids:?}");
-
-    brain.set_fresh_pages(Some(None));
-    launcher.typed("i");
-    later(&mut launcher, 120);
-    let ids = launcher.ids();
-    assert!(
-        ids.contains(&"browser:Fire safety".to_string())
-            && ids.contains(&"browser:Fire deleted".to_string()),
-        "an update that answered nothing took pages away: {ids:?}"
-    );
-}
-
-/// **Neither the tabs nor the offers wait for the pages** (D250): with the pages held, as a
+/// **Neither the tabs nor the offers wait for the pages** (D250, D255): with the pages held, as a
 /// keystroke's pages wait for its summon's update of the history copies, the files, the tabs and
-/// the fallback section land; let go, the pages land above the section, and the rows on screen
-/// stay where they were.
+/// the fallback section land; let go, the pages land above the section, which moves down, and the
+/// rows on screen above it stay where they were.
 #[gpui::test]
 fn the_tabs_and_the_offers_never_wait_for_the_pages(cx: &mut TestAppContext) {
     let brain = Arc::new(FakeBrain::new());

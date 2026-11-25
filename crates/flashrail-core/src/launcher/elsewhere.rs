@@ -440,9 +440,8 @@ pub fn landed_late_tabs(rows: &[Row], late: Vec<Row>, scroll_top: f32, viewport:
     landed_late(Late::Tabs, rows, late, scroll_top, viewport)
 }
 
-/// `rows` with the remembered pages a summon's fresh history copies gave (`late`, D247 b) in
-/// place of the page rows they hold, where pages go: after the files and the tabs, before the
-/// offers.
+/// `rows` with remembered pages that answered late (`late`, D250) in place of the page rows they
+/// hold, where pages go: after the files and the tabs, before the offers.
 pub fn with_late_pages(rows: Vec<Row>, late: Vec<Row>) -> Vec<Row> {
     let first_page = rows.iter().position(is_page);
     let mut rows: Vec<Row> = rows.into_iter().filter(|row| !is_page(row)).collect();
@@ -464,33 +463,14 @@ fn is_page(row: &Row) -> bool {
 pub const MORE_PAGES: &str = "More Pages";
 
 /// `rows` (as [`landed_late_tabs`] takes them) with remembered pages (`pages`) that answered
-/// after the rows below them were shown (D250: pages that waited for the summon's update of the
-/// history copies, after the offers), **placed so nothing on screen above the fallback section
-/// moves**, as late tabs are: where pages go ([`with_late_pages`]) when that leaves every such
-/// line in view where it is; else each page not shown yet put after the last page row, or after
-/// the rest; else after the rest under [`MORE_PAGES`]. The fallback section stays last. No row
-/// shown is taken away.
+/// after the rows below them were shown (D250, D255: pages that waited for the summon's update
+/// of the history copies, after the offers), **placed so nothing on screen above the fallback
+/// section moves**, as late tabs are: where pages go ([`with_late_pages`]) when that leaves every
+/// such line in view where it is; else each page not shown yet put after the last page row, or
+/// after the rest; else after the rest under [`MORE_PAGES`]. The fallback section stays last and
+/// moves down. No row shown is taken away.
 pub fn landed_pages(rows: &[Row], pages: Vec<Row>, scroll_top: f32, viewport: f32) -> Vec<Row> {
     landed_late(Late::Pages, rows, pages, scroll_top, viewport)
-}
-
-/// `rows` with the remembered pages the summon's fresh history copies gave (`late`, D247 b):
-/// **every page row shown that `late` does not hold is taken away** (CB4 M4: a page deleted from
-/// the browser's history, which the fresh copy no longer holds, the one case where lines in view
-/// may move; no pages at all take every page row away), then the rest placed as [`landed_pages`]
-/// places them.
-pub fn landed_late_pages(
-    rows: &[Row],
-    late: Vec<Row>,
-    scroll_top: f32,
-    viewport: f32,
-) -> Vec<Row> {
-    let kept: Vec<Row> = rows
-        .iter()
-        .filter(|row| !is_page(row) || late.iter().any(|page| page.id == row.id))
-        .cloned()
-        .collect();
-    landed_late(Late::Pages, &kept, late, scroll_top, viewport)
 }
 
 /// What lands late, and where it goes.
@@ -523,7 +503,7 @@ impl Late {
     }
 }
 
-/// [`landed_late_tabs`] and [`landed_late_pages`]: the fallback section kept last.
+/// [`landed_late_tabs`] and [`landed_pages`]: the fallback section kept last.
 fn landed_late(
     kind: Late,
     rows: &[Row],
@@ -839,10 +819,10 @@ mod tests {
         );
     }
 
-    /// **The pages of a summon's fresh history copies land where nothing in view moves**
-    /// (D247 b), as late tabs do: below the view they take the pages' place in their fresh order;
-    /// with the pages in view, the ones shown stay and a page visited since comes after the last
-    /// of them; with no page shown they go before the offers; the fallback section stays last.
+    /// **Pages that answer late land where nothing in view moves** (D250), as late tabs do: below
+    /// the view they take the pages' place in their order; with pages in view, the ones shown
+    /// stay and a new one comes after the last of them; with no page shown they go before the
+    /// offers; the fallback section stays last.
     #[test]
     fn late_pages_land_where_nothing_in_view_moves() {
         use crate::launcher::list;
@@ -876,12 +856,12 @@ mod tests {
         };
         let fresh = || vec![page("new"), page("old"), page("older")];
 
-        // Below the view: in place, in the fresh order.
+        // Below the view: in place, in their order.
         let mut long: Vec<Row> = (0..20).map(file).collect();
         long.extend([page("old"), page("older")]);
         long.extend(offers("a", None, &defaults(), None));
         let long = list::in_display_order(long);
-        let landed = landed_late_pages(&long, fresh(), 0.0, tall(&long, 6));
+        let landed = landed_pages(&long, fresh(), 0.0, tall(&long, 6));
         let pages: Vec<String> = ids(&landed)
             .into_iter()
             .filter(|id| id.starts_with("browser:"))
@@ -894,7 +874,7 @@ mod tests {
         short.extend(offers("a", None, &defaults(), None));
         let short = list::in_display_order(short);
         let view = tall(&short, list::lines_for(&short, true).len() - 1) + 400.0;
-        let landed = landed_late_pages(&short, fresh(), 0.0, view);
+        let landed = landed_pages(&short, fresh(), 0.0, view);
         let all = ids(&landed);
         assert_eq!(
             all[..4],
@@ -907,67 +887,9 @@ mod tests {
         let mut none = vec![file(0)];
         none.extend(offers("a", None, &defaults(), None));
         let none = list::in_display_order(none);
-        let landed = landed_late_pages(&none, vec![page("new")], 0.0, 0.0);
+        let landed = landed_pages(&none, vec![page("new")], 0.0, 0.0);
         let all = ids(&landed);
         assert_eq!(all[..2], [file(0).id, page("new").id], "{all:?}");
-        assert!(section_last(&landed), "{all:?}");
-    }
-
-    /// **A page the fresh copies no longer hold is taken away** (CB4 M4): shown `[old, gone]`
-    /// with every line in view and the fresh copies' `[old]`, `gone` goes and the rest stays;
-    /// no pages at all from the fresh copies take every page row away; pages that answered after
-    /// the offers (D250, [`landed_pages`]) take nothing away. The fallback section stays last.
-    #[test]
-    fn pages_the_fresh_copies_no_longer_hold_are_taken_away() {
-        use crate::launcher::list;
-        let file = file_row(&FileHit {
-            path: r"C:\f.txt".into(),
-            name: "f.txt".into(),
-            is_dir: false,
-            snippet: None,
-        });
-        let page = |title: &str| {
-            page_row(&Hit {
-                title: title.into(),
-                url: format!("https://{title}.example/"),
-                browser: "Zen".into(),
-                bookmark: false,
-                visits: 1,
-                icon: None,
-            })
-        };
-        let ids = |rows: &[Row]| rows.iter().map(|row| row.id.clone()).collect::<Vec<_>>();
-        let section: Vec<String> = ids(&fallbacks("a", &defaults(), None));
-        let section_last = |landed: &[Row]| {
-            let all = ids(landed);
-            all.len() >= section.len() && all[all.len() - section.len()..] == section[..]
-        };
-        let mut shown = vec![file.clone(), page("old"), page("gone")];
-        shown.extend(offers("a", None, &defaults(), None));
-        let shown = list::in_display_order(shown);
-        let view = 4000.0;
-
-        let landed = landed_late_pages(&shown, vec![page("old")], 0.0, view);
-        let all = ids(&landed);
-        assert_eq!(all[..2], [file.id.clone(), page("old").id], "{all:?}");
-        assert!(!all.contains(&page("gone").id), "a deleted page stayed: {all:?}");
-        assert!(section_last(&landed), "{all:?}");
-
-        let landed = landed_late_pages(&shown, Vec::new(), 0.0, view);
-        let all = ids(&landed);
-        assert!(
-            !all.iter().any(|id| id.starts_with("browser:")),
-            "a page the fresh copies hold none of stayed: {all:?}"
-        );
-        assert_eq!(all[0], file.id);
-        assert!(section_last(&landed), "{all:?}");
-
-        let landed = landed_pages(&shown, vec![page("new")], 0.0, view);
-        let all = ids(&landed);
-        assert!(
-            all.contains(&page("gone").id) && all.contains(&page("new").id),
-            "{all:?}"
-        );
         assert!(section_last(&landed), "{all:?}");
     }
 

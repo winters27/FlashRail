@@ -2861,7 +2861,6 @@ impl LauncherView {
                     }
                     if let Some(found) = ready {
                         view.show_below(found.rows, cx);
-                        view.take_fresh_pages(id, found.fresh, cx);
                     }
                     // A typed address a file moved down before the offers came goes back among
                     // them, before the path and the fallback section, or last when there are
@@ -2883,23 +2882,21 @@ impl LauncherView {
                 if !waiting {
                     return;
                 }
-                // Pages that waited for the summon's update (D250) land above the offers where
-                // nothing in view moves, as rows that land late do.
+                // Pages that waited for the summon's update (D250, D255) land above the offers
+                // where nothing in view moves, as rows that land late do; the fallback section
+                // moves down (D253).
                 let found = pages.await;
                 let _ = view.update(cx, |view, cx| {
-                    if !current(view) {
+                    if !current(view) || found.rows.is_empty() {
                         return;
                     }
-                    if !found.rows.is_empty() {
-                        let rows = flashrail_core::launcher::elsewhere::landed_pages(
-                            &view.rows,
-                            found.rows,
-                            view.scroll_top,
-                            view.viewport,
-                        );
-                        view.show(rows, view.showing.clone(), cx);
-                    }
-                    view.take_fresh_pages(id, found.fresh, cx);
+                    let rows = flashrail_core::launcher::elsewhere::landed_pages(
+                        &view.rows,
+                        found.rows,
+                        view.scroll_top,
+                        view.viewport,
+                    );
+                    view.show(rows, view.showing.clone(), cx);
                 });
             })
             .await
@@ -2922,42 +2919,6 @@ impl LauncherView {
                     let rows = flashrail_core::launcher::elsewhere::landed_late_tabs(
                         &view.rows,
                         tabs,
-                        view.scroll_top,
-                        view.viewport,
-                    );
-                    view.show(rows, view.showing.clone(), cx);
-                });
-            })
-            .await
-        })
-        .detach();
-    }
-
-    /// The remembered pages of the summon's fresh history copies (`fresh`), for search `id`'s
-    /// query answered from the copies on disk (D247 b), put in place of the page rows on screen
-    /// once they are made, while it is still the latest, where nothing in view moves but for a
-    /// page the fresh copies no longer hold, which goes (CB4 M4: deleted from the browser's
-    /// history); no pages at all from the fresh copies take every page row away, and no answer
-    /// (`None`) changes nothing ([`flashrail_core::launcher::elsewhere::landed_late_pages`]).
-    fn take_fresh_pages(
-        &mut self,
-        id: u64,
-        fresh: Option<crate::ui::brain::Answer<Option<Vec<Row>>>>,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(fresh) = fresh else {
-            return;
-        };
-        cx.spawn(async move |view, cx| {
-            polled("the pages made fresh late", async move {
-                let pages = fresh.await;
-                let _ = view.update(cx, |view, cx| {
-                    let Some(pages) = pages.filter(|_| view.searched == id) else {
-                        return;
-                    };
-                    let rows = flashrail_core::launcher::elsewhere::landed_late_pages(
-                        &view.rows,
-                        pages,
                         view.scroll_top,
                         view.viewport,
                     );

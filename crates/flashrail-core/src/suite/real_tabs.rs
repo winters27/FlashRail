@@ -504,7 +504,7 @@ fn what_a_page_search_costs_here() {
         let listing = at.elapsed();
 
         let at = std::time::Instant::now();
-        let hits = crate::browsers::search("game", 6, want, &scratch, &copies).hits;
+        let hits = crate::browsers::search("game", 6, want, &scratch, &copies);
         println!(
             "round {round}: {} profiles listed in {listing:?}, {} hits in {:?}",
             found.len(),

@@ -182,15 +182,33 @@ pub struct FoundElsewhere {
     pub tabs_late: bool,
 }
 
-/// The remembered pages of a search outside the index, as rows.
+/// The remembered pages of a search outside the index, as rows, read from history copies the
+/// summon's update has finished with (D255): never corrected after they land.
 #[derive(Default)]
 pub struct FoundPages {
     pub rows: Vec<Row>,
-    /// The rows came from history copies the summon's update was still making fresh (D247 b):
-    /// it answers the same query's rows from the fresh copies, for the view to put in place of
-    /// the page rows it shows, `Some` of none when they hold none (CB4 M4), or `None` when there
-    /// is nothing to change (nothing changed, the update failed, or the search moved on).
-    pub fresh: Option<Answer<Option<Vec<Row>>>>,
+}
+
+/// The pages a search outside the index handed apart (`handed`: `None` when it failed or stopped
+/// before them, its sender dropped), as rows for `query`, and the line to say in the log when the
+/// page search failed (CB4B m3): no footer, since the files and tabs still answered.
+pub fn found_pages(
+    handed: Option<Result<flashrail_core::commands::search::PagesFound, String>>,
+    query: &str,
+) -> (FoundPages, Option<String>) {
+    match handed {
+        Some(Ok(found)) => (
+            FoundPages {
+                rows: flashrail_core::commands::search::page_rows(&found.pages, query),
+            },
+            None,
+        ),
+        Some(Err(why)) => (
+            FoundPages::default(),
+            Some(format!("the remembered pages were not searched: {why}")),
+        ),
+        None => (FoundPages::default(), None),
+    }
 }
 
 /// The size and look a set of appearance preferences gives the launcher.
@@ -394,7 +412,6 @@ impl Brain for CoreBrain {
     }
 
     fn elsewhere(&self, query: String) -> Looking {
-        use flashrail_core::commands::search::page_rows;
         let core = self.0;
         let (first, files) = async_channel::bounded(1);
         let (apart, pages) = async_channel::bounded(1);
@@ -413,23 +430,11 @@ impl Brain for CoreBrain {
         Looking {
             // None when the search failed or stopped before its pages: the sender is dropped.
             pages: Box::pin(async move {
-                let Ok(Ok(found)) = pages.recv().await else {
-                    return FoundPages::default();
-                };
-                let fresh = found.fresh.map(|update| {
-                    let typed = asked.clone();
-                    Box::pin(async move {
-                        update
-                            .await
-                            .ok()
-                            .flatten()
-                            .map(|hits| page_rows(&hits, &typed))
-                    }) as Answer<Option<Vec<Row>>>
-                });
-                FoundPages {
-                    rows: page_rows(&found.pages, &asked),
-                    fresh,
+                let (found, said) = found_pages(pages.recv().await.ok(), &asked);
+                if let Some(line) = said {
+                    flashrail_core::say!("{line}");
                 }
+                found
             }),
             // None when the search failed or stopped before its files: the sender is dropped.
             files: Box::pin(async move {
@@ -885,7 +890,6 @@ pub struct FakeBrain {
     failing: Mutex<Option<String>>,
     found: Mutex<Result<Vec<Row>, String>>,
     late: Mutex<Option<Vec<Row>>>,
-    fresh_pages: Mutex<Option<Option<Vec<Row>>>>,
     apart: Mutex<Vec<Row>>,
     offered: Mutex<Vec<Row>>,
     gap: Mutex<Option<Row>>,
@@ -922,7 +926,6 @@ impl Default for FakeBrain {
             failing: Mutex::new(None),
             found: Mutex::new(Ok(Vec::new())),
             late: Mutex::new(None),
-            fresh_pages: Mutex::new(None),
             apart: Mutex::new(Vec::new()),
             offered: Mutex::new(Vec::new()),
             gap: Mutex::new(None),
@@ -1005,13 +1008,6 @@ impl FakeBrain {
     /// says its tabs are late; `None` for neither.
     pub fn set_late_tabs(&self, tabs: Option<Vec<Row>>) {
         *self.late.lock().unwrap_or_else(|p| p.into_inner()) = tabs;
-    }
-
-    /// From now on every search outside the index says its pages came from copies still being
-    /// made fresh, and the fresh copies answer `pages` (`None`: nothing to change, as an update
-    /// that failed answers); `None` for neither.
-    pub fn set_fresh_pages(&self, fresh: Option<Option<Vec<Row>>>) {
-        *self.fresh_pages.lock().unwrap_or_else(|p| p.into_inner()) = fresh;
     }
 
     /// The page rows every search outside the index answers apart from the rest, from now on
@@ -1313,18 +1309,10 @@ impl Brain for FakeBrain {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .is_some();
-        let fresh = self
-            .fresh_pages
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone();
         // The pages this brain finds are among the rest of what it found, but for those it was
         // told to answer apart.
         let apart = self.apart.lock().unwrap_or_else(|p| p.into_inner()).clone();
-        let pages = move || FoundPages {
-            rows: apart,
-            fresh: fresh.map(|rows| Box::pin(std::future::ready(rows)) as Answer<Option<Vec<Row>>>),
-        };
+        let pages = move || FoundPages { rows: apart };
         let pages_held = self
             .holding
             .lock()

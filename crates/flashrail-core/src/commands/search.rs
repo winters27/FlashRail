@@ -1281,12 +1281,15 @@ pub struct KnownBrowser {
 /// temporary folder. They are derived from somebody's browsing history, and
 /// leaving that in a world-writable directory that nothing ever cleans is not
 /// where it belongs.
+///
+/// **Every copy is read only after the summon's update of it has ended** (D255): made fresh,
+/// given up (read as it was), or not behind at all. The answer is never corrected after it lands.
 async fn matching_pages(
     query: String,
     settings: crate::preferences::Browsers,
     token: u64,
     reading: Reading,
-) -> Result<Pages, String> {
+) -> Result<Vec<browsers::Hit>, String> {
     let Reading {
         scratch,
         copies,
@@ -1297,7 +1300,7 @@ async fn matching_pages(
     } = reading;
 
     if !settings.enabled {
-        return Ok(Pages::default());
+        return Ok(Vec::new());
     }
 
     /*
@@ -1309,7 +1312,7 @@ async fn matching_pages(
      * whole search path.
      */
     if !searching.is_current(token) {
-        return Ok(Pages::default());
+        return Ok(Vec::new());
     }
 
     let limit = settings.max_results as usize;
@@ -1318,72 +1321,71 @@ async fn matching_pages(
         bookmarks: settings.bookmarks,
     };
     let summon = copies.summon();
+    // Wanted while this search is the latest and its summon is not over (CB4B m2): a hide moves
+    // no search token, so the summon is what stops a search on a launcher put away.
+    let wanted = move || copies.summon() == summon && searching.is_current(token);
+    let read = {
+        let (query, scratch, profiles) = (query.clone(), scratch.clone(), profiles.clone());
+        move || browsers::search_in(&profiles(), &query, limit, want, &scratch, copies)
+    };
 
-    // Reads and copies files, so it never runs on an async worker; one at a time, and a search
-    // overtaken while it waited for its turn reads nothing. **A search typed while its summon's
-    // update runs waits for that update off the lane** (D250): it reads finished copies, and a
-    // tab's address check, which shares the lane, never waits behind the update through it. An
-    // update the search before it on the lane began was counted there, so this search sees it on
-    // its turn, gives the lane back and waits.
-    let (found, running) = loop {
+    // Reads files, so it never runs on an async worker; one at a time, and a search overtaken
+    // while it waited for its turn reads nothing. **A search typed while its summon's update runs
+    // waits for that update off the lane** (D250), so a tab's address check, which shares the
+    // lane, never waits behind it there. An update the search before it on the lane began was
+    // counted there, so this search sees it on its turn, gives the lane back and waits.
+    let (behind, running) = loop {
         copies.settled(summon).await;
-        let (asked, on_disk, listed) = (query.clone(), scratch.clone(), profiles.clone());
+        let (listed, on_disk, read) = (profiles.clone(), scratch.clone(), read.clone());
         let turn = pages
-            .run_if(
-                || searching.is_current(token),
-                move || {
-                    if copies.updating(summon) {
-                        return None;
-                    }
-                    let found =
-                        browsers::search_in(&listed(), &asked, limit, want, &on_disk, copies);
-                    // Counted before the lane is given back, so the next search sees it.
-                    let running = (!found.behind.is_empty()).then(|| copies.running(summon));
-                    Some((found, running))
-                },
-            )
+            .run_if(wanted, move || {
+                if copies.updating(summon) {
+                    return None;
+                }
+                let behind = browsers::behind_in(&listed(), want, &on_disk, copies, summon);
+                if behind.is_empty() {
+                    return Some(Turn::Read(read()));
+                }
+                // Counted before the lane is given back, so the next search sees it.
+                Some(Turn::Behind(behind, copies.running(summon)))
+            })
             .await;
         match turn {
-            None => return Ok(Pages::default()),
+            None => return Ok(Vec::new()),
             Some(Err(err)) => return Err(format!("browser search failed: {err}")),
             Some(Ok(None)) => continue,
-            Some(Ok(Some(found))) => break found,
+            Some(Ok(Some(Turn::Read(hits)))) => return Ok(hits),
+            Some(Ok(Some(Turn::Behind(behind, running)))) => break (behind, running),
         }
     };
-    let Some(running) = running else {
-        return Ok(Pages {
-            hits: found.hits,
-            fresh: None,
-        });
-    };
 
-    // The summon's first history search (D247 b): each copy it read behind brought up to its
-    // browser's files behind this answer, on the updates' own lane (D250), then the same query
-    // asked of the fresh copies when any of them changed since this search read it, whoever made
-    // it (CB4 M2). The update stops once the summon is over (CB4 M5), and the query is asked
-    // again only while this search is still the one waited for (CB4 m2).
-    let behind = found.behind;
-    let fresh = tokio::spawn(async move {
-        let _running = running;
-        updates
-            .run_if(
-                move || copies.summon() == summon,
-                move || {
-                    let changed = browsers::freshen(&behind, &scratch, copies, summon)?;
-                    let still = copies.summon() == summon && searching.is_current(token);
-                    (changed && still).then(|| {
-                        browsers::search_in(&profiles(), &query, limit, want, &scratch, copies).hits
-                    })
-                },
-            )
-            .await
-            .and_then(Result::ok)
-            .flatten()
-    });
-    Ok(Pages {
-        hits: found.hits,
-        fresh: Some(fresh),
-    })
+    // The summon's update (D247 b): each copy this search would read behind brought up to its
+    // browser's files first, on the updates' own lane (D250), counted until it ends. It stops
+    // once the summon is over (CB4 M5).
+    let _ = updates
+        .run_if(
+            move || copies.summon() == summon,
+            move || {
+                let _running = running;
+                browsers::freshen(&behind, &scratch, copies, summon)
+            },
+        )
+        .await;
+
+    // Then the copies read as they are now, **asked again first whether the search is still
+    // wanted** (CB4B M3): a summon that ended during the update's last making reads nothing.
+    match pages.run_if(wanted, read).await {
+        None => Ok(Vec::new()),
+        Some(Err(err)) => Err(format!("browser search failed: {err}")),
+        Some(Ok(hits)) => Ok(hits),
+    }
+}
+
+/// What a page search's turn on its lane came to: the copies read, or the copies it would read
+/// that its summon has not made fresh, with their update counted.
+enum Turn {
+    Read(Vec<browsers::Hit>),
+    Behind(Vec<std::path::PathBuf>, browsers::Running),
 }
 
 /// Where a page search reads, and the lanes it runs on (D250): the page searches' own, which a
@@ -1415,46 +1417,11 @@ impl Reading {
     }
 }
 
-/// The pages found for one query: read from the history copies as they are on disk, and when a
-/// copy was not made fresh this summon yet, the update behind the answer that brings each up to
-/// its browser's files, answering the same query of the fresh copies (`None` when nothing
-/// changed).
-#[derive(Default)]
-struct Pages {
-    hits: Vec<browsers::Hit>,
-    fresh: Option<tokio::task::JoinHandle<Option<Vec<browsers::Hit>>>>,
-}
-
 /// The remembered pages of one search outside the index, which answer apart from its files and
-/// tabs (D250).
+/// tabs (D250), read from copies the summon's update has finished with (D255).
 #[derive(Debug, Default)]
 pub struct PagesFound {
     pub pages: Vec<browsers::Hit>,
-    /// The summon's update of the copies `pages` were read from, still running when they were
-    /// given (D247 b): it answers the same query asked of the fresh copies, `Some` of no pages
-    /// when they hold none (CB4 M4), and `None` when nothing it read changed, it failed, or the
-    /// summon or the search ended.
-    pub fresh: Option<tokio::task::JoinHandle<Option<Vec<browsers::Hit>>>>,
-}
-
-/// The pages given once the files and the tabs have answered (D247 b): **the fresh copies' when
-/// their update has ended by then, else the copies on disk's, with the update still running**,
-/// so the pages never wait on an update the answer before D247 would not have waited on. An
-/// update that failed, or found nothing changed, leaves the copies on disk's.
-async fn settled_pages(pages: Pages) -> PagesFound {
-    match pages.fresh {
-        Some(fresh) if fresh.is_finished() => PagesFound {
-            pages: match fresh.await {
-                Ok(Some(hits)) => hits,
-                _ => pages.hits,
-            },
-            fresh: None,
-        },
-        fresh => PagesFound {
-            pages: pages.hits,
-            fresh,
-        },
-    }
 }
 
 /// The launcher's rows for remembered pages found for `query`, marked as [`Elsewhere::rows`]
@@ -1674,6 +1641,13 @@ pub async fn late_tabs(
 /// behind a summon's update of the copies, which runs on a lane of its own (D250); a copy being
 /// written is waited for by its lock, never read; with history reading off, no address is shown.
 ///
+/// **The true wait** (CB4B M4): on the lane, the one page search's reads ahead of it; through the
+/// copies' locks, which reads share, only makings: at most one a profile of the tab's browser
+/// (the summon's update making that copy, or another lookup's renewal), each wait given up past
+/// `browsers::LOCK_WAIT` (2 s), plus its own renewal of a copy that missed. The whole lookup is
+/// cut at `uia::VOUCH_WAIT` (2 s): past it the address is not shown, so two profiles each made
+/// for a second or more can leave the tab in front without its address.
+///
 /// Called on a tab read's own thread, which waits on the lane through the runtime's handle.
 fn vouch(
     core: &'static crate::core::Core,
@@ -1729,9 +1703,9 @@ fn vouched_within(
 /// browser's history; none are handed when the file search failed ([`hand_back`]).
 ///
 /// **With `pages_apart`, the pages answer on their own** (D250): handed there once both they and
-/// the rest have answered ([`settled_pages`]), and the answer carries files and tabs without
-/// waiting for them, so a keystroke whose pages wait for its summon's update of the history
-/// copies has its files and tabs on screen meanwhile. Without it, the pages are in the answer.
+/// the rest have answered, and the answer carries files and tabs without waiting for them, so a
+/// keystroke whose pages wait for its summon's update of the history copies (D255) has its files
+/// and tabs on screen meanwhile. Without it, the pages are in the answer.
 pub async fn search_elsewhere(
     core: &'static crate::core::Core,
     query: String,
@@ -1809,10 +1783,10 @@ pub async fn search_elsewhere(
         },
     );
 
-    // The rest has answered: the pages as they stand now (D247 b).
+    // The rest has answered: the pages once they have.
     let pages = async move {
         match pages.await {
-            Ok(Ok(pages)) => Ok(settled_pages(pages).await),
+            Ok(Ok(pages)) => Ok(PagesFound { pages }),
             Ok(Err(err)) => Err(err),
             Err(err) => Err(format!("the browser search did not finish: {err}")),
         }
@@ -2364,67 +2338,133 @@ mod tests {
     use super::{splice_suggestions, TabRow};
     use crate::registry::{CommandRecord, MatchClass, RankedCommand};
 
-    fn page(title: &str) -> crate::browsers::Hit {
-        crate::browsers::Hit {
-            title: title.to_string(),
-            url: format!("https://{title}.example/"),
-            browser: "Zen".to_string(),
-            bookmark: false,
-            visits: 1,
-            icon: None,
-        }
+    /// One Edge profile's history (holding `https://before.example/`) in a folder of a case's
+    /// own, its copies beside it, searched for "example" with history on, on lanes of the case's
+    /// own.
+    struct Bench {
+        runtime: tokio::runtime::Runtime,
+        _dir: tempfile::TempDir,
+        history: std::path::PathBuf,
+        copies: &'static crate::browsers::Copies,
+        searching: &'static crate::state::Searching,
+        reading: super::Reading,
     }
 
-    /// **The answer never waits on a making of the copies** (D247 b): the pages it carries are
-    /// the fresh copies' when their making has ended by the time the rest of the answer is in,
-    /// else the copies on disk's, said late, at once; a making that found nothing changed, and no
-    /// making at all, leave the copies on disk's, not late.
-    #[test]
-    fn the_pages_wait_for_a_making_only_while_the_rest_of_the_answer_does() {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_time()
-            .build()
-            .expect("a runtime");
-        let settled = |fresh: Option<tokio::task::JoinHandle<Option<Vec<crate::browsers::Hit>>>>| {
-            let pages = super::Pages {
-                hits: vec![page("disk")],
-                fresh,
+    impl Bench {
+        fn new() -> Bench {
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .expect("a runtime");
+            let dir = tempfile::tempdir().expect("a folder");
+            let history = dir.path().join("History");
+            visit(&history, "https://before.example/");
+            let profile = crate::browsers::Profile {
+                browser: "Edge".to_string(),
+                family: crate::browsers::Family::Chromium,
+                name: "Default".to_string(),
+                program: None,
+                history: Some(history.clone()),
+                bookmarks: None,
             };
-            async move {
-                let found = tokio::time::timeout(
-                    std::time::Duration::from_secs(1),
-                    super::settled_pages(pages),
-                )
-                .await
-                .expect("the answer waited on a making still running");
-                (
-                    found.pages.into_iter().map(|hit| hit.title).collect::<Vec<_>>(),
-                    found.fresh.is_some(),
-                )
+            let copies: &'static crate::browsers::Copies = Box::leak(Box::default());
+            let searching: &'static crate::state::Searching = Box::leak(Box::default());
+            let reading = super::Reading {
+                scratch: dir.path().join("copies"),
+                copies,
+                searching,
+                pages: crate::threads::Lane::new("page search", 1),
+                updates: crate::threads::Lane::new("history update", 1),
+                profiles: std::sync::Arc::new(move || vec![profile.clone()]),
+            };
+            Bench {
+                runtime,
+                _dir: dir,
+                history,
+                copies,
+                searching,
+                reading,
             }
-        };
-        runtime.block_on(async {
-            let ended = tokio::spawn(async { Some(vec![page("fresh")]) });
-            let unchanged = tokio::spawn(async { None });
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-            assert_eq!(settled(Some(ended)).await, (vec!["fresh".to_string()], false));
-            assert_eq!(
-                settled(Some(unchanged)).await,
-                (vec!["disk".to_string()], false)
-            );
-            let (go, wait) = tokio::sync::oneshot::channel::<()>();
-            let running = tokio::spawn(async move {
-                let _ = wait.await;
-                Some(vec![page("fresh")])
+        }
+
+        /// The page search for "example" as the keystroke `token` asks it.
+        fn search(
+            &self,
+            token: u64,
+        ) -> impl std::future::Future<Output = Result<Vec<crate::browsers::Hit>, String>>
+               + Send
+               + 'static {
+            let settings = crate::preferences::Browsers {
+                enabled: true,
+                history: true,
+                bookmarks: false,
+                ..Default::default()
+            };
+            super::matching_pages("example".into(), settings, token, self.reading.clone())
+        }
+
+        /// What the page search `pages` answered, within 10 s.
+        fn answered(
+            &self,
+            pages: tokio::task::JoinHandle<Result<Vec<crate::browsers::Hit>, String>>,
+        ) -> Vec<String> {
+            let hits = self
+                .runtime
+                .block_on(async {
+                    tokio::time::timeout(std::time::Duration::from_secs(10), pages).await
+                })
+                .expect("a page search never answered")
+                .expect("ran")
+                .expect("searched");
+            hits.into_iter().map(|hit| hit.url).collect()
+        }
+
+        /// `lane` held by a job of the case's until the sender it answers is sent to or dropped.
+        fn hold(
+            &self,
+            lane: &crate::threads::Lane,
+        ) -> (
+            std::sync::mpsc::Sender<()>,
+            tokio::task::JoinHandle<Result<(), String>>,
+        ) {
+            let (held, holding) = std::sync::mpsc::channel::<()>();
+            let (go, release) = std::sync::mpsc::channel::<()>();
+            let lane = lane.clone();
+            let job = self.runtime.spawn(async move {
+                lane.run(move || {
+                    let _ = held.send(());
+                    let _ = release.recv_timeout(std::time::Duration::from_secs(30));
+                })
+                .await
             });
-            assert_eq!(
-                settled(Some(running)).await,
-                (vec!["disk".to_string()], true),
-                "a making still running did not leave the copies on disk's, late"
-            );
-            drop(go);
-            assert_eq!(settled(None).await, (vec!["disk".to_string()], false));
-        });
+            holding
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .expect("the lane held");
+            (go, job)
+        }
+
+        /// The held lane let go.
+        fn release(
+            &self,
+            (go, job): (
+                std::sync::mpsc::Sender<()>,
+                tokio::task::JoinHandle<Result<(), String>>,
+            ),
+        ) {
+            let _ = go.send(());
+            self.runtime
+                .block_on(job)
+                .expect("ran")
+                .expect("the hold");
+        }
+
+        /// Whether a job on `lane` answers within `wait`.
+        fn answers_within(&self, lane: &crate::threads::Lane, wait: std::time::Duration) -> bool {
+            self.runtime
+                .block_on(async { tokio::time::timeout(wait, lane.run(|| ())).await })
+                .is_ok()
+        }
     }
 
     /// A visit to `url` written into the Chromium history at `path` (a rollback journal).
@@ -2441,230 +2481,208 @@ mod tests {
         .expect("a visit");
     }
 
-    /// **A summon's update runs on a lane of its own, and a keystroke typed meanwhile waits for it
-    /// off the page searches' lane** (D250): with the updates' lane held, a search that read its
-    /// copy behind answers from disk with its update still to run, and a tab's address check on
-    /// the page searches' lane answers meanwhile; a second keystroke's search waits, the lane
-    /// still free; let go, the update makes the copy fresh and the second keystroke's pages are
-    /// the fresh copy's, with no update of their own; the first's update, its search overtaken,
-    /// asks its query of nobody (CB4 m2).
+    /// **A keystroke's pages wait for its summon's update, off the lane a tab check uses, and
+    /// answer from the fresh copy** (D250, D255): with the updates' lane held, the summon's first
+    /// keystroke does not answer its pages, its update is counted, and a tab's address check on
+    /// the page searches' lane answers meanwhile; a second keystroke waits too, counting no
+    /// update of its own, the lane still free; let go, the update makes the copy fresh and the
+    /// second keystroke's pages hold the visit made since, while the first, overtaken, reads
+    /// nothing.
     #[test]
     fn a_keystroke_during_an_update_waits_for_it_off_the_lane_a_tab_check_uses() {
         use std::time::Duration;
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()
-            .expect("a runtime");
-        let dir = tempfile::tempdir().expect("a folder");
-        let history = dir.path().join("History");
-        visit(&history, "https://before.example/");
-        let profile = crate::browsers::Profile {
-            browser: "Edge".to_string(),
-            family: crate::browsers::Family::Chromium,
-            name: "Default".to_string(),
-            program: None,
-            history: Some(history.clone()),
-            bookmarks: None,
-        };
-        let copies: &'static crate::browsers::Copies = Box::leak(Box::default());
-        let searching: &'static crate::state::Searching = Box::leak(Box::default());
-        let reading = super::Reading {
-            scratch: dir.path().join("copies"),
-            copies,
-            searching,
-            pages: crate::threads::Lane::new("page search", 1),
-            updates: crate::threads::Lane::new("history update", 1),
-            profiles: std::sync::Arc::new(move || vec![profile.clone()]),
-        };
-        let settings = crate::preferences::Browsers {
-            enabled: true,
-            history: true,
-            bookmarks: false,
-            ..Default::default()
-        };
-        let search = |token: u64| {
-            super::matching_pages("example".into(), settings.clone(), token, reading.clone())
-        };
-        let titles = |pages: &super::Pages| -> Vec<String> {
-            pages.hits.iter().map(|hit| hit.url.clone()).collect()
-        };
-        let lane_free = |lane: &crate::threads::Lane| {
-            runtime
-                .block_on(async {
-                    tokio::time::timeout(Duration::from_secs(2), lane.run(|| ())).await
-                })
-                .is_ok()
-        };
+        let bench = Bench::new();
+        let (copies, searching) = (bench.copies, bench.searching);
 
         // A first copy, made for its summon; then a visit, and the next summon.
-        let first = runtime.block_on(search(searching.begin())).expect("searched");
-        assert!(first.fresh.is_none());
+        let first = bench.runtime.spawn(bench.search(searching.begin()));
+        assert_eq!(bench.answered(first), ["https://before.example/"]);
         copies.forget();
-        visit(&history, "https://during.example/");
+        visit(&bench.history, "https://during.example/");
         let summon = copies.summon();
 
-        let (held, holding) = std::sync::mpsc::channel::<()>();
-        let (go, release) = std::sync::mpsc::channel::<()>();
-        let updates = reading.updates.clone();
-        let hold = runtime.spawn(async move {
-            updates
-                .run(move || {
-                    let _ = held.send(());
-                    let _ = release.recv_timeout(Duration::from_secs(30));
-                })
-                .await
-        });
-        holding
-            .recv_timeout(Duration::from_secs(10))
-            .expect("the updates' lane held");
-
-        let on_disk = runtime
-            .block_on(async {
-                tokio::time::timeout(Duration::from_secs(5), search(searching.begin())).await
-            })
-            .expect("a search waited for its own update")
-            .expect("searched");
-        assert!(on_disk.fresh.is_some(), "a copy read behind began no update");
-        assert!(!titles(&on_disk).contains(&"https://during.example/".to_string()));
-        assert!(
-            lane_free(&reading.pages),
-            "a tab's address check waited behind the update"
-        );
-        assert!(
-            copies.updating(summon),
-            "the update ran while its own lane was held"
-        );
-
-        let second = runtime.spawn(search(searching.begin()));
+        let updates = bench.hold(&bench.reading.updates);
+        let one = bench.runtime.spawn(bench.search(searching.begin()));
         std::thread::sleep(Duration::from_millis(300));
         assert!(
-            !second.is_finished(),
+            !one.is_finished(),
+            "a keystroke's pages answered before its summon's update"
+        );
+        assert_eq!(copies.updates(summon), 1, "the update was not counted once");
+        let (lookup, scratch) = (
+            bench.reading.profiles.clone(),
+            bench.reading.scratch.clone(),
+        );
+        let forms = crate::uia::history_forms("https://before.example/");
+        let vouched = bench.runtime.block_on(async {
+            tokio::time::timeout(
+                Duration::from_secs(1),
+                bench.reading.pages.run(move || {
+                    crate::browsers::visited_in(&lookup(), "Edge", &forms, &scratch, copies)
+                }),
+            )
+            .await
+        });
+        assert_eq!(
+            vouched,
+            Ok(Ok(true)),
+            "a tab's address check waited behind the update"
+        );
+
+        let two = bench.runtime.spawn(bench.search(searching.begin()));
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(
+            !two.is_finished(),
             "a keystroke during the update read the copy behind"
         );
+        assert_eq!(
+            copies.updates(summon),
+            1,
+            "a keystroke during the update counted an update of its own"
+        );
         assert!(
-            lane_free(&reading.pages),
+            bench.answers_within(&bench.reading.pages, Duration::from_secs(2)),
             "a keystroke waiting for the update held the page searches' lane"
         );
 
-        let _ = go.send(());
-        runtime.block_on(hold).expect("ran").expect("the hold");
-        let second = runtime
-            .block_on(async { tokio::time::timeout(Duration::from_secs(10), second).await })
-            .expect("the second keystroke never answered")
-            .expect("ran")
-            .expect("searched");
-        assert!(second.fresh.is_none(), "the fresh copy was read behind");
+        bench.release(updates);
+        let second = bench.answered(two);
         assert!(
-            titles(&second).contains(&"https://during.example/".to_string()),
-            "the second keystroke's pages are not the fresh copy's: {:?}",
-            titles(&second)
+            second.contains(&"https://during.example/".to_string()),
+            "the second keystroke's pages are not the fresh copy's: {second:?}"
         );
-        let overtaken = runtime
-            .block_on(on_disk.fresh.expect("the update"))
-            .expect("ran");
+        assert_eq!(
+            bench.answered(one),
+            Vec::<String>::new(),
+            "a search overtaken read its pages"
+        );
+    }
+
+    /// **A page deleted from the browser's history since the last copy never appears on the
+    /// summon's first keystroke** (D255): the copy made last summon holds it; the next summon's
+    /// first search makes the copy fresh before it reads, so the page is never shown.
+    #[test]
+    fn a_page_deleted_since_the_last_copy_never_appears_on_the_first_keystroke() {
+        let bench = Bench::new();
+        let (copies, searching) = (bench.copies, bench.searching);
+        visit(&bench.history, "https://deleted.example/");
+        let first = bench.runtime.spawn(bench.search(searching.begin()));
+        assert!(bench
+            .answered(first)
+            .contains(&"https://deleted.example/".to_string()));
+        copies.forget();
+        rusqlite::Connection::open(&bench.history)
+            .and_then(|db| db.execute("DELETE FROM urls WHERE url = 'https://deleted.example/'", []))
+            .expect("the page deleted");
+        let next = bench.runtime.spawn(bench.search(searching.begin()));
+        let pages = bench.answered(next);
         assert!(
-            overtaken.is_none(),
-            "an update asked its query for a search overtaken"
+            !pages.contains(&"https://deleted.example/".to_string()),
+            "a page deleted from the browser's history appeared on the summon's first keystroke: \
+             {pages:?}"
+        );
+        assert!(pages.contains(&"https://before.example/".to_string()), "{pages:?}");
+    }
+
+    /// **A search whose summon ends during its update's last making reads nothing** (CB4B M3): a
+    /// read of the copy (a second hold on its lock) keeps the update's making waiting; the summon
+    /// ends meanwhile, after the update's own check before the copy, and the read is let go. The
+    /// making goes on, and the search, asked again whether it is wanted before it reads, answers
+    /// nothing. A hide moves no search token, so the summon is the only stop here.
+    #[test]
+    fn a_search_whose_summon_ends_during_its_update_reads_nothing() {
+        use std::time::Duration;
+        let bench = Bench::new();
+        let (copies, searching) = (bench.copies, bench.searching);
+        let first = bench.runtime.spawn(bench.search(searching.begin()));
+        assert_eq!(bench.answered(first), ["https://before.example/"]);
+        copies.forget();
+        visit(&bench.history, "https://during.example/");
+        let summon = copies.summon();
+
+        let read = crate::browsers::held_by_a_case(&bench.history, &bench.reading.scratch, false)
+            .expect("a read of the copy");
+        let search = bench.runtime.spawn(bench.search(searching.begin()));
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(
+            copies.updating(summon) && !search.is_finished(),
+            "the update did not wait for the read"
+        );
+        copies.forget();
+        drop(read);
+        assert_eq!(
+            bench.answered(search),
+            Vec::<String>::new(),
+            "a search read on after its summon ended during its update"
+        );
+    }
+
+    /// **A search whose summon ends while it waits for its lane reads nothing** (CB4B m2): the
+    /// copy fresh for the summon, a keystroke queued behind a held page lane; the summon ends,
+    /// the lane is let go, and the search, asked on its turn whether it is still wanted, reads
+    /// nothing, though nothing it would read is behind.
+    #[test]
+    fn a_search_whose_summon_ends_while_it_waits_for_its_lane_reads_nothing() {
+        use std::time::Duration;
+        let bench = Bench::new();
+        let (copies, searching) = (bench.copies, bench.searching);
+        let first = bench.runtime.spawn(bench.search(searching.begin()));
+        assert_eq!(bench.answered(first), ["https://before.example/"]);
+
+        let pages = bench.hold(&bench.reading.pages);
+        let search = bench.runtime.spawn(bench.search(searching.begin()));
+        std::thread::sleep(Duration::from_millis(200));
+        copies.forget();
+        bench.release(pages);
+        assert_eq!(
+            bench.answered(search),
+            Vec::<String>::new(),
+            "a search read on after its summon ended while it waited for its lane"
         );
     }
 
     /// **A keystroke queued on the lane before the update it should wait for began still waits
     /// for it** (D250): two searches of one summon queue behind a held page lane before either
-    /// has read; let go with the updates' lane held, the first reads its copy behind and counts
-    /// its update before giving the lane back, so the second, on its turn, gives the lane back
-    /// and waits rather than reading the copy behind; let go, it answers the fresh copy's pages.
+    /// has looked; let go with the updates' lane held, the first counts its update before giving
+    /// the lane back, so the second, on its turn, gives the lane back and waits rather than
+    /// counting an update of its own; neither answers before the update; let go, both answer the
+    /// fresh copy's pages.
     #[test]
     fn a_keystroke_queued_before_an_update_began_still_waits_for_it() {
         use std::time::Duration;
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()
-            .expect("a runtime");
-        let dir = tempfile::tempdir().expect("a folder");
-        let history = dir.path().join("History");
-        visit(&history, "https://before.example/");
-        let profile = crate::browsers::Profile {
-            browser: "Edge".to_string(),
-            family: crate::browsers::Family::Chromium,
-            name: "Default".to_string(),
-            program: None,
-            history: Some(history.clone()),
-            bookmarks: None,
-        };
-        let copies: &'static crate::browsers::Copies = Box::leak(Box::default());
-        let searching: &'static crate::state::Searching = Box::leak(Box::default());
-        let reading = super::Reading {
-            scratch: dir.path().join("copies"),
-            copies,
-            searching,
-            pages: crate::threads::Lane::new("page search", 1),
-            updates: crate::threads::Lane::new("history update", 1),
-            profiles: std::sync::Arc::new(move || vec![profile.clone()]),
-        };
-        let settings = crate::preferences::Browsers {
-            enabled: true,
-            history: true,
-            bookmarks: false,
-            ..Default::default()
-        };
-        let search = |token: u64| {
-            super::matching_pages("example".into(), settings.clone(), token, reading.clone())
-        };
-        let hold = |lane: &crate::threads::Lane| {
-            let (held, holding) = std::sync::mpsc::channel::<()>();
-            let (go, release) = std::sync::mpsc::channel::<()>();
-            let lane = lane.clone();
-            let job = runtime.spawn(async move {
-                lane.run(move || {
-                    let _ = held.send(());
-                    let _ = release.recv_timeout(Duration::from_secs(30));
-                })
-                .await
-            });
-            holding
-                .recv_timeout(Duration::from_secs(10))
-                .expect("the lane held");
-            (go, job)
-        };
-
-        runtime.block_on(search(searching.begin())).expect("the first copy");
+        let bench = Bench::new();
+        let (copies, searching) = (bench.copies, bench.searching);
+        let first = bench.runtime.spawn(bench.search(searching.begin()));
+        assert_eq!(bench.answered(first), ["https://before.example/"]);
         copies.forget();
-        visit(&history, "https://during.example/");
+        visit(&bench.history, "https://during.example/");
+        let summon = copies.summon();
 
-        let (updates_go, updates_job) = hold(&reading.updates);
-        let (pages_go, pages_job) = hold(&reading.pages);
+        let updates = bench.hold(&bench.reading.updates);
+        let pages = bench.hold(&bench.reading.pages);
         // One token for both, so neither is overtaken: two asks of the same search.
         let token = searching.begin();
-        let one = runtime.spawn(search(token));
-        let two = runtime.spawn(search(token));
+        let one = bench.runtime.spawn(bench.search(token));
+        let two = bench.runtime.spawn(bench.search(token));
         std::thread::sleep(Duration::from_millis(200));
-        let _ = pages_go.send(());
-        runtime.block_on(pages_job).expect("ran").expect("the hold");
+        bench.release(pages);
         std::thread::sleep(Duration::from_millis(300));
-        let finished = [one.is_finished(), two.is_finished()];
         assert_eq!(
-            finished.iter().filter(|done| **done).count(),
+            copies.updates(summon),
             1,
-            "both read the copy behind, or neither did: {finished:?}"
+            "the two searches did not count one update between them"
         );
-        let _ = updates_go.send(());
-        runtime.block_on(updates_job).expect("ran").expect("the hold");
-        let answered = |pages: tokio::task::JoinHandle<Result<super::Pages, String>>| {
-            runtime
-                .block_on(async { tokio::time::timeout(Duration::from_secs(10), pages).await })
-                .expect("a search never answered")
-                .expect("ran")
-                .expect("searched")
-        };
-        let (one, two) = (answered(one), answered(two));
-        let waited = if finished[0] { two } else { one };
-        assert!(waited.fresh.is_none(), "the search that waited read the copy behind");
-        assert!(waited
-            .hits
-            .iter()
-            .any(|hit| hit.url == "https://during.example/"));
+        assert!(
+            !one.is_finished() && !two.is_finished(),
+            "a search answered before its summon's update"
+        );
+        bench.release(updates);
+        for pages in [bench.answered(one), bench.answered(two)] {
+            assert!(
+                pages.contains(&"https://during.example/".to_string()),
+                "a search that waited did not read the fresh copy: {pages:?}"
+            );
+        }
     }
 
     /// **The files are handed back however the file search ended** (CB3 m5): its files, or
