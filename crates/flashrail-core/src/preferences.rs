@@ -1601,11 +1601,12 @@ pub(crate) const MIGRATIONS: crate::json_store::Migrations = crate::json_store::
 };
 
 /// Level 6 (D235 b): `search.fallbacks` written into a file from before them, as the defaults
-/// (Google, DuckDuckGo, Quick AI) with the one web search row's own choice first when it was not
-/// one of those: an address of the person's own (`webSearch.customUrl`, named by its host) or an
-/// engine other than Google and DuckDuckGo. The row's on or off is not carried: Flashrail was
-/// unshipped when the section replaced it, as at level 5. A file with fallbacks of its own keeps
-/// them.
+/// (Google, DuckDuckGo, Quick AI) with the one web search row's own choice first, always (CB3 M7):
+/// an address of the person's own (`webSearch.customUrl`, named by its host), else the engine the
+/// row searched with (the old default DuckDuckGo when the file names none or one unknown), then
+/// the defaults without it. The row's on or off
+/// is not carried: Flashrail was unshipped when the section replaced it, as at level 5. A file
+/// with fallbacks of its own keeps them.
 fn fallback_commands_given(payload: &mut serde_json::Value) -> bool {
     use serde_json::Value;
     let Some(document) = payload.as_object_mut() else {
@@ -1634,18 +1635,17 @@ fn fallback_commands_given(payload: &mut serde_json::Value) -> bool {
             "name": crate::websearch::host_of(&own),
             "url": own,
         }));
-    } else if crate::websearch::ENGINES
-        .iter()
-        .any(|known| known.id == engine)
-        && !crate::websearch::DEFAULT_FALLBACKS.contains(&engine.as_str())
-    {
-        fallbacks.push(Value::from(engine));
+    } else {
+        // The engine the row searched with, as the builds before read it: one they did not know,
+        // or none, was their default, DuckDuckGo.
+        fallbacks.push(Value::from(crate::websearch::engine(&engine).id));
     }
-    fallbacks.extend(
-        crate::websearch::DEFAULT_FALLBACKS
-            .iter()
-            .map(|id| Value::from(*id)),
-    );
+    let defaults: Vec<Value> = crate::websearch::DEFAULT_FALLBACKS
+        .iter()
+        .map(|id| Value::from(*id))
+        .filter(|id| !fallbacks.contains(id))
+        .collect();
+    fallbacks.extend(defaults);
     let search = document
         .entry("search")
         .or_insert_with(|| Value::Object(serde_json::Map::new()));
@@ -2141,10 +2141,11 @@ mod tests {
             "version": 1, "migrated": 5,
             "webSearch": { "enabled": false, "engine": "duckduckgo", "customUrl": "" },
         }));
-        assert_eq!(given, ids(&["google", "duckduckgo", "quickAi"]));
+        // The old default kept first (CB3 M7): what the row searched with before.
+        assert_eq!(given, ids(&["duckduckgo", "google", "quickAi"]));
         assert_eq!(
             on_disk["search"]["fallbacks"],
-            serde_json::json!(["google", "duckduckgo", "quickAi"]),
+            serde_json::json!(["duckduckgo", "google", "quickAi"]),
             "not written back"
         );
         assert_eq!(
@@ -2165,8 +2166,18 @@ mod tests {
         }];
         wanted.extend(ids(&["google", "duckduckgo", "quickAi"]));
         assert_eq!(given, wanted);
-        let (given, _) = read(serde_json::json!({"version": 1, "migrated": 5}));
+        let (given, _) = read(serde_json::json!({
+            "version": 1, "migrated": 5, "webSearch": { "engine": "google" },
+        }));
         assert_eq!(given, ids(&["google", "duckduckgo", "quickAi"]));
+        // No row's engine, or one the builds before did not know: their default, DuckDuckGo.
+        for file in [
+            serde_json::json!({"version": 1, "migrated": 5}),
+            serde_json::json!({"version": 1, "migrated": 5, "webSearch": { "engine": "gone" }}),
+        ] {
+            let (given, _) = read(file);
+            assert_eq!(given, ids(&["duckduckgo", "google", "quickAi"]));
+        }
         let (given, _) = read(serde_json::json!({
             "version": 1, "migrated": 6, "webSearch": { "engine": "bing" },
             "search": { "fallbacks": [] },

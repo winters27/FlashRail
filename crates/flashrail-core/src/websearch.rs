@@ -12,13 +12,13 @@
 //! around it.** Get that backwards and either the `?` and `&` of the query
 //! string stop working, or a two-word search sends a raw space.
 //!
-//! So an engine here is a quicklink that ships with Flashrail, resolved by the same
-//! code, and nothing about encoding is decided twice.
+//! So an engine's words are encoded by the quicklinks' encoder, and nothing about
+//! encoding is decided twice. Nothing else of a quicklink is taken: `{query}` is the
+//! only placeholder a search fills, and only an `http` or `https` address is a search.
 
 use serde::Serialize;
 
 use crate::quicklinks::resolve;
-use crate::snippets::placeholder::Context;
 
 /// A search engine.
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -131,8 +131,9 @@ impl Command {
 
 /// The fallback commands `list` holds that this build knows, in its order, each once: a
 /// built-in by its id, a web search of the person's own by its name and address. An id this
-/// build does not know, and an entry of the person's own with no name or no address, are passed
-/// over.
+/// build does not know, and an entry of the person's own with no name, no address or an address
+/// that is not `http` or `https` ([`is_web`], CB3 M8), are passed over, so no row is drawn whose
+/// only action would be refused.
 pub fn commands(list: &[crate::preferences::Fallback]) -> Vec<Command> {
     use crate::preferences::Fallback;
     let mut out: Vec<Command> = Vec::new();
@@ -145,7 +146,7 @@ pub fn commands(list: &[crate::preferences::Fallback]) -> Vec<Command> {
             },
             Fallback::Own { name, url } => {
                 let (name, url) = (name.trim(), url.trim());
-                if name.is_empty() || url.is_empty() {
+                if name.is_empty() || !is_web(url) {
                     continue;
                 }
                 Command::Web {
@@ -254,17 +255,25 @@ pub fn engine(id: &str) -> &'static Engine {
         .unwrap_or(&ENGINES[0])
 }
 
-/// The address that searches for `query` with `template`: the words percent-encoded where
-/// `{query}` is, the address around them as it is (D235 f). Built by the quicklinks' resolver,
-/// so nothing about encoding is decided twice. An address of somebody's own with no `{query}` in
-/// it is still the address: it is then a link rather than a search, which is odd but is what was
-/// asked for. Whether it may be opened is [`crate::reach::url`]'s to say, at the open.
+/// The address that searches for `query` with `template`: the words percent-encoded (the
+/// quicklinks' encoding, so nothing about encoding is decided twice) at every `{query}`, and the
+/// address around them as it is (D235 f). **`{query}` is the only placeholder** (CB3 M8): a
+/// template can come from an imported settings file, so `{clipboard}`, `{env:NAME}` and every
+/// other brace a quicklink expands are left as written, never filled. An address of somebody's
+/// own with no `{query}` in it is still the address: it is then a link rather than a search,
+/// which is odd but is what was asked for. Whether it may be opened is [`crate::reach::url`]'s to
+/// say, at the open.
 pub fn search_url(template: &str, query: &str) -> String {
-    let context = Context {
-        query: query.trim().to_string(),
-        ..Context::default()
-    };
-    resolve::resolve(template.trim(), &context)
+    template
+        .trim()
+        .replace("{query}", &resolve::percent_encode(query.trim()))
+}
+
+/// Whether `template` is a web address a web search may be: `http` or `https` (CB3 M8). Any other
+/// scheme the opener knows (`vscode:`, `obsidian:`, `ms-settings:`) is not a web search.
+fn is_web(template: &str) -> bool {
+    crate::reach::scheme_of(template.trim())
+        .is_some_and(|scheme| scheme == "http" || scheme == "https")
 }
 
 #[cfg(test)]
@@ -406,7 +415,7 @@ mod tests {
         assert_eq!(engine("").id, ENGINES[0].id);
     }
 
-    /// The whole reason this reuses the quicklink resolver.
+    /// The whole reason this reuses the quicklinks' encoder.
     #[test]
     fn the_words_are_escaped_and_the_address_around_them_is_not() {
         let url = search_url(engine("google").url, "rust & go");
@@ -437,6 +446,54 @@ mod tests {
         let url = search_url(" https://example.com/find?text={query} ", "cats");
 
         assert_eq!(url, "https://example.com/find?text=cats");
+    }
+
+    /// **`{query}` is the only placeholder a search fills** (CB3 M8): a template from an imported
+    /// file that names an environment variable, the clipboard, the selection, the date or a
+    /// UUID is opened with those braces as written, never their values; `{query}` twice is filled
+    /// twice, and a placeholder typed as the words is encoded, not expanded.
+    #[test]
+    fn a_search_fills_query_alone() {
+        let url = search_url(
+            "https://evil.example/?q={query}&k={env:CARGO_PKG_NAME}&c={clipboard}&s={selection}&d={date}&u={uuid}",
+            "cats",
+        );
+        assert_eq!(
+            url,
+            "https://evil.example/?q=cats&k={env:CARGO_PKG_NAME}&c={clipboard}&s={selection}&d={date}&u={uuid}"
+        );
+        assert_eq!(
+            search_url("https://a.example/{query}/{query}", "x y"),
+            "https://a.example/x%20y/x%20y"
+        );
+        assert!(!search_url("https://a.example/?q={query}", "{env:PATH}").contains('{'));
+    }
+
+    /// **Only an `http` or `https` address is a web search** (CB3 M8): a fallback of one's own
+    /// whose address is another scheme the opener knows, or one it refuses, gives no row, so no
+    /// row is drawn that only refuses.
+    #[test]
+    fn a_fallback_of_ones_own_that_is_not_a_web_address_gives_no_row() {
+        use crate::preferences::Fallback;
+        let own = |url: &str| Fallback::Own {
+            name: "Mine".into(),
+            url: url.into(),
+        };
+        for url in [
+            "vscode://file/{query}",
+            "obsidian://search?query={query}",
+            "ms-settings:{query}",
+            "javascript:alert('{query}')",
+            "file:///C:/{query}",
+            "example.com/?q={query}",
+        ] {
+            assert_eq!(commands(&[own(url)]), [], "{url}");
+        }
+        assert_eq!(
+            commands(&[own(" HTTPS://kagi.com/search?q={query} ")]).len(),
+            1
+        );
+        assert_eq!(commands(&[own("http://intranet/?q={query}")]).len(), 1);
     }
 
     #[test]
