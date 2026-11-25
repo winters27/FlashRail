@@ -211,6 +211,10 @@ pub trait Platform: Send + Sync {
     /// boundary and blocks while it does, so it is called off the runtime's
     /// workers. Refused when the tree cannot be read or the window has closed.
     fn window_controls(&self, window: isize) -> Result<WindowControls, String>;
+    /// The open windows ([`crate::windowing::list`]), which the core's cache of the launcher's
+    /// window rows is read from ([`crate::windowing::refresh_behind`]). Blocks while it walks
+    /// the desktop, so it is called off the thread about to paint.
+    fn open_windows(&self) -> Vec<crate::windowing::Window>;
     /// The machine's memory now, as a hide's memory check reads it; `None` when Windows will
     /// not say.
     fn memory_status(&self) -> Option<MemoryStatus>;
@@ -476,6 +480,9 @@ pub struct FakePlatform {
     /// What `installed_browsers` answers: none unless a case says, so no case reads the
     /// registry of the machine it runs on.
     browsers: Mutex<Vec<(String, std::path::PathBuf)>>,
+    /// What `open_windows` answers: none unless a case says, so no case reads the desktop of
+    /// the machine it runs on.
+    windows: Mutex<Vec<crate::windowing::Window>>,
 }
 
 impl Default for FakePlatform {
@@ -500,6 +507,7 @@ impl Default for FakePlatform {
             reading: Mutex::new(None),
             quiet: std::sync::atomic::AtomicBool::new(false),
             browsers: Mutex::new(Vec::new()),
+            windows: Mutex::new(Vec::new()),
         }
     }
 }
@@ -638,6 +646,34 @@ impl FakePlatform {
     /// The browsers `installed_browsers` answers from now on, each a name and its program.
     pub fn set_installed_browsers(&self, browsers: Vec<(String, std::path::PathBuf)>) {
         *self.browsers.lock().unwrap_or_else(|p| p.into_inner()) = browsers;
+    }
+
+    /// The windows `open_windows` answers from now on.
+    pub fn set_open_windows(&self, windows: Vec<crate::windowing::Window>) {
+        *self.windows.lock().unwrap_or_else(|p| p.into_inner()) = windows;
+    }
+
+    /// A window as a case names it: `id`, `title` and the program `app`, on the first display,
+    /// neither minimized nor maximized, on the desktop on screen.
+    pub fn window(id: isize, title: &str, app: &str) -> crate::windowing::Window {
+        crate::windowing::Window {
+            id,
+            title: title.to_string(),
+            app: app.to_string(),
+            app_path: format!(r"C:\Program Files\{app}\{app}.exe"),
+            pid: 4000 + id as u32,
+            minimized: false,
+            maximized: false,
+            rect: crate::windowing::Rect {
+                x: 40,
+                y: 40,
+                width: 800,
+                height: 600,
+            },
+            monitor: 0,
+            elsewhere: false,
+            desktop: None,
+        }
     }
 
     /// Holds the reads of folders, files and icons at `gate` from now on, as a share that has
@@ -917,6 +953,10 @@ impl Platform for FakePlatform {
             Some((front, read)) if *front == window => read.clone(),
             _ => Err("that window closed while it was being read".to_string()),
         }
+    }
+
+    fn open_windows(&self) -> Vec<crate::windowing::Window> {
+        self.windows.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
     fn memory_status(&self) -> Option<MemoryStatus> {

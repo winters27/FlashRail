@@ -439,6 +439,10 @@ impl Platform for RealPlatform {
         })
     }
 
+    fn open_windows(&self) -> Vec<crate::windowing::Window> {
+        crate::windowing::list()
+    }
+
     fn memory_status(&self) -> Option<crate::platform::MemoryStatus> {
         use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
         let mut status = MEMORYSTATUSEX {

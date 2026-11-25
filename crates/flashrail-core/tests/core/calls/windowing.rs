@@ -50,3 +50,36 @@ fn refresh_behind() {
     flashrail_core::windowing::refresh_behind(built.core);
     assert!(landed(built.core), "the reading lands in the core's cache");
 }
+
+/// The reading is the platform's list of open windows, one row each in its order, so a core on
+/// the fake platform never reads the desktop it runs on.
+#[test]
+fn refresh_behind_reads_the_platforms_windows() {
+    use flashrail_core::platform::FakePlatform;
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    built.platform.set_open_windows(vec![
+        FakePlatform::window(11, "Notes", "Notepad"),
+        FakePlatform::window(12, "", "Calculator"),
+    ]);
+
+    flashrail_core::windowing::refresh_behind(built.core);
+    assert!(landed(built.core), "the reading lands in the core's cache");
+    let rows: Vec<(String, String, String)> = built
+        .core
+        .fresh_records
+        .held()
+        .0
+        .unwrap_or_default()
+        .into_iter()
+        .map(|row| (row.id, row.title, row.subtitle))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("window:11".into(), "Notes".into(), "Notepad".into()),
+            ("window:12".into(), "Calculator".into(), "Calculator".into()),
+        ],
+        "the cache holds a row for each of the platform's windows, and only those"
+    );
+}

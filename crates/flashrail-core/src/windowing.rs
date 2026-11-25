@@ -1117,7 +1117,9 @@ pub fn refresh_behind(core: &'static Core) {
         // Held for the whole reading, and lowered however this ends.
         let _taking = taking;
 
-        core.fresh_records.renew(records());
+        // Through the platform, so a core on a fake one never reads the real desktop: a window
+        // another program opens or closes would move a cycle gate's bytes by its row's.
+        core.fresh_records.renew(records_of(core.platform.open_windows()));
     });
 
     if let Err(err) = started {
@@ -1149,8 +1151,14 @@ fn describes(window: &Window) -> String {
     window.app.clone()
 }
 
+/// The open windows on this desktop as launcher rows ([`records_of`] of [`list`]).
 pub fn records() -> Vec<crate::registry::CommandRecord> {
-    list()
+    records_of(list())
+}
+
+/// `windows` as launcher rows, one each, in their order.
+pub fn records_of(windows: Vec<Window>) -> Vec<crate::registry::CommandRecord> {
+    windows
         .into_iter()
         .map(|window| {
             let title = if window.title.is_empty() {

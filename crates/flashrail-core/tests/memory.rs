@@ -737,6 +737,16 @@ fn at_rest(core: &'static flashrail_core::core::Core, cycle: u32) -> Reading {
     Reading::now(cycle, live())
 }
 
+/// The open windows the summon cycle's fake platform answers with.
+fn the_open_windows() -> Vec<flashrail_core::windowing::Window> {
+    use flashrail_core::platform::FakePlatform;
+    vec![
+        FakePlatform::window(101, "Kitchen plan.md - Notepad", "Notepad"),
+        FakePlatform::window(102, "Downloads", "File Explorer"),
+        FakePlatform::window(103, "Calculator", "Calculator"),
+    ]
+}
+
 /// Twenty summons and hides, each hide's work run to its end (its views' release included), end
 /// where the second began: read after the second, eighth, fourteenth and twentieth, every reading
 /// holds the same live bytes as the first, the kernel handles each was given by who made them
@@ -757,6 +767,9 @@ fn twenty_summons_and_hides_come_back_to_where_they_began() {
     // not the core's.
     shell.keep_no_calls();
     platform.keep_no_calls();
+    // The same open windows at every summon, so each summon's reading of them makes and replaces
+    // the core's cache of their rows and nothing another program opens or closes moves its bytes.
+    platform.set_open_windows(the_open_windows());
     core.resources.register(Arc::new(Counted::default()));
     // The views' release, a deadline each hide arms, runs here 200 ms after the hide.
     core.launcher.set_release_after(Duration::from_millis(200));
