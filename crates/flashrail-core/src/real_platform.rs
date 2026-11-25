@@ -465,6 +465,10 @@ impl Platform for RealPlatform {
     fn extract_icon(&self, icons: &crate::icons::Icons, path: &str) -> Option<String> {
         icons.data_uri(path)
     }
+
+    fn installed_browsers(&self) -> Vec<(String, std::path::PathBuf)> {
+        crate::browsers::installed_browsers()
+    }
 }
 
 #[cfg(test)]

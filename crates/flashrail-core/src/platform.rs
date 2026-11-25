@@ -224,6 +224,9 @@ pub trait Platform: Send + Sync {
     /// The icon of a file as `icons` makes it, a `data:` URI. Blocks as
     /// [`Platform::read_folder`] does, so it is reached only through `Core::icon_reads`.
     fn extract_icon(&self, icons: &crate::icons::Icons, path: &str) -> Option<String>;
+    /// The browsers Windows lists as installed, each its name and program
+    /// ([`crate::browsers::installed_browsers`]): a few registry reads.
+    fn installed_browsers(&self) -> Vec<(String, std::path::PathBuf)>;
 }
 
 /// Reads held until released, counted as they begin: for a case whose reads must wait as a dead
@@ -470,6 +473,9 @@ pub struct FakePlatform {
     reading: Mutex<Option<std::sync::Arc<ReadGate>>>,
     /// Calls are not kept: a cycle gate's own record would be the growth it reads.
     quiet: std::sync::atomic::AtomicBool,
+    /// What `installed_browsers` answers: none unless a case says, so no case reads the
+    /// registry of the machine it runs on.
+    browsers: Mutex<Vec<(String, std::path::PathBuf)>>,
 }
 
 impl Default for FakePlatform {
@@ -493,6 +499,7 @@ impl Default for FakePlatform {
             memory: Mutex::new(Some(MemoryStatus::EASY)),
             reading: Mutex::new(None),
             quiet: std::sync::atomic::AtomicBool::new(false),
+            browsers: Mutex::new(Vec::new()),
         }
     }
 }
@@ -626,6 +633,11 @@ impl FakePlatform {
     /// What `memory_status` answers from now on.
     pub fn set_memory(&self, status: Option<MemoryStatus>) {
         *self.memory.lock().unwrap_or_else(|p| p.into_inner()) = status;
+    }
+
+    /// The browsers `installed_browsers` answers from now on, each a name and its program.
+    pub fn set_installed_browsers(&self, browsers: Vec<(String, std::path::PathBuf)>) {
+        *self.browsers.lock().unwrap_or_else(|p| p.into_inner()) = browsers;
     }
 
     /// Holds the reads of folders, files and icons at `gate` from now on, as a share that has
@@ -934,5 +946,12 @@ impl Platform for FakePlatform {
             return None;
         }
         icons.data_uri(path)
+    }
+
+    fn installed_browsers(&self) -> Vec<(String, std::path::PathBuf)> {
+        self.browsers
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
     }
 }

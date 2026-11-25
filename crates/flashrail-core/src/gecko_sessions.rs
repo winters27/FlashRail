@@ -247,46 +247,158 @@ pub type Stamp = (u64, Option<SystemTime>);
 /// its session only after a change, an idle one once an hour, and a browser closed a moment ago
 /// leaves its lock and a fresh session file behind).
 pub fn running(profile: &Path, browsers: &[u32]) -> bool {
-    running_with(profile, browsers, &mut Skews::default())
+    let clocks = ShareClocks::default();
+    let unstopped = crate::threads::Stop::default();
+    running_with(profile, browsers, &mut Skews::new(&clocks, &unstopped))
 }
 
 /// What each share's server said of its clock in one read, so a server is asked once a read
 /// however many profiles live on it (CB2B m5): its lead over this PC in ms, or `None` when it
-/// did not say within [`SKEW_WAIT`].
-#[derive(Default)]
-struct Skews(std::collections::HashMap<String, Option<i64>>);
+/// did not say within [`SKEW_WAIT`]; asked through `clocks`, the wait ending at `stop`.
+struct Skews<'a> {
+    said: std::collections::HashMap<String, Option<i64>>,
+    clocks: &'a ShareClocks,
+    stop: &'a crate::threads::Stop,
+}
 
 /// How long a share's server is waited for to say its time of day, on a thread of its own:
 /// past it the skew is unknown, and a lock read by its write time alone counts as not running.
 const SKEW_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
 
-impl Skews {
+impl<'a> Skews<'a> {
+    fn new(clocks: &'a ShareClocks, stop: &'a crate::threads::Stop) -> Self {
+        Self {
+            said: std::collections::HashMap::new(),
+            clocks,
+            stop,
+        }
+    }
+
     /// How far the clock of the volume `path` is on runs ahead of this PC's: 0 for a local
-    /// volume, a share's server asked once ([`server_ahead_within`]); `None` when it did not say.
+    /// volume, a share's server asked once ([`ShareClocks::ahead`]); `None` when it did not say.
     fn of(&mut self, path: &Path) -> Option<i64> {
         let Some(server) = share_server(path) else {
             return Some(0);
         };
+        let (clocks, stop) = (self.clocks, self.stop);
         *self
-            .0
+            .said
             .entry(server)
-            .or_insert_with_key(|server| server_ahead_within(server, SKEW_WAIT))
+            .or_insert_with_key(|server| clocks.ahead(server, SKEW_WAIT, stop))
     }
 }
 
-/// [`server_ahead_ms`] on a thread of its own, waited for at most `wait`: a server that answers
-/// SMB but not the server service's RPC holds that thread for the RPC's own timeout, never the
-/// read.
-fn server_ahead_within(server: &str, wait: std::time::Duration) -> Option<i64> {
-    let server = server.to_string();
-    // Waited for by the read's own deadline, never stopped: nothing can wake the RPC.
-    let unstopped = crate::threads::Stop::default();
-    crate::threads::abandonable(&unstopped, "flashrail-share-clock", move || {
-        server_ahead_ms(&server)
-    })
-    .ok()?
-    .wait(&unstopped, Some(wait))
-    .flatten()
+/// Each share server's clock as its server last said it, kept by the tab reads for as long as
+/// they live (CB3 m1): **one call in flight a server**, which every read joins, its answer used
+/// for the rest of the summon ([`ShareClocks::forget`] at its end keeps a call still in flight).
+/// A server that answers SMB but not the server service's RPC holds that one thread for the
+/// RPC's own timeout, however many summons ask meanwhile; nothing can wake the RPC itself.
+pub struct ShareClocks {
+    servers: std::sync::Mutex<std::collections::HashMap<String, Arc<Asked>>>,
+    /// What asks a server: [`server_ahead_ms`], or a case's stand-in.
+    ask: Arc<dyn Fn(&str) -> Option<i64> + Send + Sync>,
+}
+
+impl Default for ShareClocks {
+    fn default() -> Self {
+        Self::asking_with(Arc::new(server_ahead_ms))
+    }
+}
+
+/// One server's call: its answer once it came.
+#[derive(Default)]
+struct Asked {
+    answer: std::sync::Mutex<Option<Option<i64>>>,
+    came: std::sync::Condvar,
+}
+
+impl ShareClocks {
+    /// Servers asked with `ask`, for a case that stands in for one.
+    pub fn asking_with(ask: Arc<dyn Fn(&str) -> Option<i64> + Send + Sync>) -> Self {
+        Self {
+            servers: std::sync::Mutex::default(),
+            ask,
+        }
+    }
+
+    /// How far `server`'s clock runs ahead of this PC's ([`server_ahead_ms`]): its answer this
+    /// summon, or the call in flight joined, or one begun on a thread of its own, waited for at
+    /// most `wait` and no longer once `stop` is raised; `None` past those.
+    pub fn ahead(
+        &self,
+        server: &str,
+        wait: std::time::Duration,
+        stop: &crate::threads::Stop,
+    ) -> Option<i64> {
+        let (asked, begin) = {
+            let mut servers = self.servers.lock().unwrap_or_else(|p| p.into_inner());
+            match servers.get(server) {
+                Some(asked) => (Arc::clone(asked), false),
+                None => {
+                    let asked = Arc::new(Asked::default());
+                    servers.insert(server.to_string(), Arc::clone(&asked));
+                    (asked, true)
+                }
+            }
+        };
+        if begin {
+            let (into, name, ask) = (
+                Arc::clone(&asked),
+                server.to_string(),
+                Arc::clone(&self.ask),
+            );
+            let begun = crate::threads::abandonable(stop, "flashrail-share-clock", move || {
+                let said = ask(&name);
+                *into.answer.lock().unwrap_or_else(|p| p.into_inner()) = Some(said);
+                into.came.notify_all();
+            });
+            if begun.is_err() {
+                self.servers
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .remove(server);
+                return None;
+            }
+        }
+        let until = std::time::Instant::now() + wait;
+        let mut answer = asked.answer.lock().unwrap_or_else(|p| p.into_inner());
+        loop {
+            if let Some(said) = *answer {
+                return said;
+            }
+            let left = until.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() || stop.requested() {
+                return None;
+            }
+            // A stop is checked at least every 20 ms.
+            answer = asked
+                .came
+                .wait_timeout(answer, left.min(std::time::Duration::from_millis(20)))
+                .unwrap_or_else(|p| p.into_inner())
+                .0;
+        }
+    }
+
+    /// The summon ended: every answer is forgotten, a call still in flight kept for the next
+    /// summon's reads to join.
+    pub fn forget(&self) {
+        self.servers
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .retain(|_, asked| {
+                asked
+                    .answer
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .is_none()
+            });
+    }
+
+    /// How many servers are held, answered or in flight, for a case.
+    #[cfg(test)]
+    fn held(&self) -> usize {
+        self.servers.lock().unwrap_or_else(|p| p.into_inner()).len()
+    }
 }
 
 /// [`running`], each share's clock read through `skews`.
@@ -699,9 +811,14 @@ fn read_file(file: &Path) -> Option<Saved> {
 /// `profiles.ini` lists, for a `profiles.ini` in a folder directly in the roaming application
 /// data folder (`zen`, `librewolf`) or one level below it (`Mozilla\Firefox`, `Floorp\Floorp`),
 /// whatever the browser is called. A profile a crash or a power loss left keeps its last
-/// session file, whose windows could match a live browser's: it is not read.
-pub fn profiles_on_disk(browsers: &[u32]) -> Vec<PathBuf> {
-    let mut skews = Skews::default();
+/// session file, whose windows could match a live browser's: it is not read. A share's clock is
+/// asked through `clocks`, its wait ending at `stop` (CB3 m1).
+pub fn profiles_on_disk(
+    browsers: &[u32],
+    clocks: &ShareClocks,
+    stop: &crate::threads::Stop,
+) -> Vec<PathBuf> {
+    let mut skews = Skews::new(clocks, stop);
     std::env::var_os("APPDATA")
         .map(|roaming| profiles_below(Path::new(&roaming)))
         .unwrap_or_default()
@@ -1705,7 +1822,11 @@ pub(crate) mod tests {
         );
         assert_eq!(share_server(Path::new(r"\\?\C:\Users\zen")), None);
         assert_eq!(share_server(Path::new(r"C:\Users\zen")), None);
-        assert_eq!(Skews::default().of(Path::new(r"C:\Users\zen")), Some(0));
+        let (clocks, unstopped) = (ShareClocks::default(), crate::threads::Stop::default());
+        assert_eq!(
+            Skews::new(&clocks, &unstopped).of(Path::new(r"C:\Users\zen")),
+            Some(0)
+        );
         // A real server's clock, read the way a share's is: this PC's own, within a few seconds.
         #[cfg(windows)]
         if let Some(ahead) = server_ahead_ms("localhost") {
@@ -1723,8 +1844,10 @@ pub(crate) mod tests {
     #[test]
     fn a_shares_clock_is_asked_once_a_read_within_its_wait() {
         use std::time::Duration;
-        let mut skews = Skews::default();
-        skews.0.insert("nas".to_string(), Some(90_000));
+        let clocks = ShareClocks::default();
+        let unstopped = crate::threads::Stop::default();
+        let mut skews = Skews::new(&clocks, &unstopped);
+        skews.said.insert("nas".to_string(), Some(90_000));
         assert_eq!(skews.of(Path::new(r"\\nas\home\zen")), Some(90_000));
         assert_eq!(
             skews.of(Path::new(r"\\nas\home\other")),
@@ -1733,9 +1856,10 @@ pub(crate) mod tests {
         );
         // A name no server answers to: asked once, given up at the wait.
         let began = std::time::Instant::now();
-        let unknown = server_ahead_within(
+        let unknown = clocks.ahead(
             "flashrail-no-such-server.invalid",
             Duration::from_millis(300),
+            &unstopped,
         );
         assert!(
             began.elapsed() < Duration::from_millis(1_500),
@@ -1746,6 +1870,81 @@ pub(crate) mod tests {
         let start = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
         let started = |id: u32| (id == 7).then_some(start);
         assert!(!decided(&[7], Lock::Unanswered, None, &started));
+    }
+
+    /// **A share's server is asked one call at a time across reads and summons** (CB3 m1): two
+    /// reads at once of a server slow to answer start one call, each giving up at its wait; a
+    /// summon ending while it is in flight keeps it, so the next summon's read joins it and has
+    /// its answer; an answer is forgotten when the summon ends, and asked again after; and a read
+    /// waiting on a server stops as soon as Flashrail is quitting.
+    #[test]
+    fn a_shares_clock_is_one_call_however_many_reads_ask() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::{Duration, Instant};
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&calls);
+        let clocks = Arc::new(ShareClocks::asking_with(Arc::new(move |_: &str| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(600));
+            Some(90_000)
+        })));
+        let unstopped = crate::threads::Stop::default();
+        let reads: Vec<_> = (0..2)
+            .map(|_| {
+                let (clocks, stop) = (Arc::clone(&clocks), unstopped.clone());
+                std::thread::spawn(move || clocks.ahead("nas", Duration::from_millis(100), &stop))
+            })
+            .collect();
+        for read in reads {
+            assert_eq!(
+                read.join().expect("a read"),
+                None,
+                "a read outwaited its wait"
+            );
+        }
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "two reads started two calls"
+        );
+        clocks.forget();
+        assert_eq!(
+            clocks.held(),
+            1,
+            "a summon's end dropped the call in flight"
+        );
+        assert_eq!(
+            clocks.ahead("nas", Duration::from_secs(5), &unstopped),
+            Some(90_000),
+            "the next summon did not join the call in flight"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            clocks.ahead("nas", Duration::from_secs(5), &unstopped),
+            Some(90_000)
+        );
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "asked again within a summon"
+        );
+        clocks.forget();
+        assert_eq!(clocks.held(), 0, "an answer outlived its summon");
+        let threads = crate::threads::Threads::new().expect("the threads");
+        let quitting = threads.quitting();
+        let raiser = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            threads.stop_all(Instant::now() + Duration::from_secs(2));
+        });
+        let began = Instant::now();
+        assert_eq!(clocks.ahead("nas", Duration::from_secs(5), &quitting), None);
+        assert!(
+            began.elapsed() < Duration::from_millis(400),
+            "a quit waited {:?} on a share's clock",
+            began.elapsed()
+        );
+        raiser.join().expect("raised");
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 
     /// **Where Windows cannot say who holds a lock** (CB1 m3, CB1B m1), a profile counts as

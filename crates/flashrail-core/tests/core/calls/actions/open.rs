@@ -103,6 +103,53 @@ fn a_fallback_command_searches_with_its_own_address() {
     );
 }
 
+/// **A web search opens in the browser picked, while its program is there** (D235 c, CB3 M10):
+/// `search.webBrowser` naming an installed browser opens the search in that program; with the
+/// program gone, in the Windows default.
+#[test]
+fn a_web_search_opens_in_the_browser_picked_while_it_is_installed() {
+    let temp = crate::support::data_dir();
+    let program = temp.path().join("stand-in browser.exe");
+    std::fs::write(&program, b"").expect("a program");
+    std::fs::write(
+        temp.path().join("preferences.json"),
+        r#"{ "version": 1, "migrated": 6, "search": {
+            "fallbacks": ["google"], "webBrowser": "Stand-in"
+        } }"#,
+    )
+    .expect("the preferences are written");
+    let built = core_in(temp.path());
+    built
+        .platform
+        .set_installed_browsers(vec![("Stand-in".into(), program.clone())]);
+    let row = Object {
+        kind: ObjectKind::Search,
+        id: "fallback:google".into(),
+        target: "cats".into(),
+        title: "Google Search".into(),
+        mode: "websearch".into(),
+        address: None,
+        program: None,
+    };
+    let google = "https://www.google.com/search?q=cats";
+    assert!(run(&built, "flashrail.searchWeb", &row).is_ok());
+    std::fs::remove_file(&program).expect("the program gone");
+    assert!(run(&built, "flashrail.searchWeb", &row).is_ok());
+    assert_eq!(
+        built.platform.calls(),
+        vec![
+            PlatformCall::Open {
+                target: google.into(),
+                with: Some(program.to_string_lossy().into_owned())
+            },
+            PlatformCall::Open {
+                target: google.into(),
+                with: None
+            },
+        ]
+    );
+}
+
 /// **A fallback row's panel is Open and Copy Search URL; Quick AI's is Open** (D235 d): the
 /// primary entry is titled Open on every fallback row, Copy Search URL is offered only where
 /// there is an address to copy, and nothing else is.

@@ -3538,12 +3538,12 @@ impl Action for CloseTab {
             crate::uia::Closed::Done => format!("Closed {}", object.title),
             // Asked, and not seen to finish: the browser may still close it (CB2 m5).
             crate::uia::Closed::Asked => format!("Asked the browser to close {}", object.title),
-            // Still in the strip after the asking (CB2B M7): a pinned tab, or a page that asked
-            // to stay.
-            crate::uia::Closed::Kept => format!(
-                "{} stayed open: the browser did not close it (a pinned tab stays)",
-                object.title
-            ),
+            // Still in the strip after the asking (CB2B M7). Why is not guessed (CB3 M9).
+            crate::uia::Closed::Kept => format!("{} stayed open", object.title),
+            // The keys reached another tab, which is gone; the one asked for is still open.
+            crate::uia::Closed::Instead(other) => {
+                format!("Closed {other} instead; {} stayed open", object.title)
+            }
         }))
     }
 }
@@ -3923,8 +3923,12 @@ async fn web_search_of(
     // The address is a template somebody may have typed into the preferences, so its scheme is
     // theirs rather than Flashrail's.
     let address = crate::reach::url(&crate::websearch::search_url(&url, &object.target))?;
-    // A few registry reads, not the browsers' lane, which a history making can hold.
-    Ok((address, crate::websearch::picked_browser(&search.web_browser)))
+    // A few registry reads, only when a browser is picked; not the browsers' lane, which a
+    // history making can hold.
+    let with = (!search.web_browser.trim().is_empty())
+        .then(|| core.platform.installed_browsers())
+        .and_then(|installed| crate::websearch::browser_for(&search.web_browser, &installed));
+    Ok((address, with))
 }
 
 /// Whether `object` is a fallback command's row that searches the web: Quick AI's is not.

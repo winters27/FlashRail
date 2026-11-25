@@ -588,7 +588,8 @@ fn closing_a_gecko_tab_sends_ctrl_w_to_its_window() {
     let before = crate::uia::read_window(&open);
     let doomed = before
         .iter()
-        .find(|tab| tab.title.starts_with(&title))
+        // A Gecko tab not loaded yet is named by its address, which holds the page's name.
+        .find(|tab| tab.title.contains(&title))
         .expect("the tab to close");
     println!(
         "closing {:?} of {} tabs by the keyboard",
@@ -645,7 +646,7 @@ fn a_pinned_gecko_tab_is_said_to_stay_open() {
     let before = crate::uia::read_window(&open);
     let pinned = before
         .iter()
-        .find(|tab| tab.title.starts_with(&title))
+        .find(|tab| tab.title.contains(&title))
         .expect("the pinned tab");
     let answer = crate::uia::close_until(
         &pinned.located(),
@@ -655,10 +656,96 @@ fn a_pinned_gecko_tab_is_said_to_stay_open() {
     println!("a pinned tab, closed by the keyboard: {answer:?}");
     assert_eq!(answer, Ok(crate::uia::Closed::Kept));
     let after = crate::uia::read_window(&open);
+    // By its identifier: a tab named by its address is renamed once its page loads.
     assert!(
-        after.iter().any(|tab| tab.title == pinned.title),
+        after
+            .iter()
+            .any(|tab| tab.located().key == pinned.located().key),
         "{after:#?}"
     );
+}
+
+/// **How long a closed Gecko tab stays in its strip** (CB3 M9): each tab whose title begins with
+/// one of `FLASHRAIL_MEASURE_TITLES` (separated by `|`, in order) is selected, its window brought
+/// to the front, and Ctrl+W sent; the strip is then read as Close Tab reads it until the tab is
+/// gone or 10 s pass, and the time is printed with each read's own. Measures what
+/// [`crate::uia::KEPT_AFTER`] must outlast. Takes the keyboard for a moment. Run against a
+/// scratch Zen (`zen.exe -no-remote -profile <scratch>`) only:
+///
+/// ```text
+/// FLASHRAIL_TABS_WINDOW=<the scratch window, hex> FLASHRAIL_MEASURE_TITLES=close-1|pin-me \
+/// cargo test --lib real_tabs::how_long_a_closed -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore]
+#[cfg(windows)]
+fn how_long_a_closed_gecko_tab_stays_in_its_strip() {
+    use std::time::{Duration, Instant};
+    let window = std::env::var("FLASHRAIL_TABS_WINDOW").expect("the scratch window");
+    let window = isize::from_str_radix(window.trim_start_matches("0x"), 16).expect("a handle");
+    let titles = std::env::var("FLASHRAIL_MEASURE_TITLES").expect("the tabs to close");
+    let open = crate::uia::Open {
+        window,
+        browser: "Zen".to_string(),
+        family: Family::Firefox,
+        program: None,
+    };
+    for title in titles.split('|') {
+        let before = crate::uia::read_window(&open);
+        // A tab not loaded yet is named by its address, which holds its page's name.
+        let Some(tab) = before.iter().find(|tab| tab.title.contains(title)) else {
+            println!("measure {title}: not in the strip");
+            continue;
+        };
+        let want = tab.located();
+        crate::uia::activate_until(&want, &crate::uia::Deadline::after(Duration::from_secs(3)))
+            .expect("selected");
+        crate::windowing::focus(window).expect("brought forward");
+        let front = Instant::now() + Duration::from_millis(1500);
+        // SAFETY: takes nothing and returns a handle or null.
+        while unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }.0 as isize
+            != window
+        {
+            assert!(
+                Instant::now() < front,
+                "the scratch window did not come to the front"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::thread::sleep(Duration::from_millis(150));
+        let sent = Instant::now();
+        assert!(
+            crate::input::ctrl_to(window, crate::input::VK_W),
+            "the keys were not sent"
+        );
+        let mut slowest_read = Duration::ZERO;
+        let mut reads = 0;
+        let gone = loop {
+            let read = Instant::now();
+            let strip = crate::uia::read_window(&open);
+            slowest_read = slowest_read.max(read.elapsed());
+            reads += 1;
+            if !strip.iter().any(|now| now.located().key == want.key) {
+                break Some(sent.elapsed());
+            }
+            if sent.elapsed() > Duration::from_secs(10) {
+                break None;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        match gone {
+            Some(after) => println!(
+                "measure {title}: gone from the strip {} ms after the keys ({reads} reads, the slowest {} ms)",
+                after.as_millis(),
+                slowest_read.as_millis()
+            ),
+            None => println!(
+                "measure {title}: still in the strip 10 s after the keys ({reads} reads, the slowest {} ms)",
+                slowest_read.as_millis()
+            ),
+        }
+        std::thread::sleep(Duration::from_millis(800));
+    }
 }
 
 /// **A Gecko window's tab in front, newer than its session file, shows its address** (D230 b,

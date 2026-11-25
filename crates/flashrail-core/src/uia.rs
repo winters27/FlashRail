@@ -579,6 +579,8 @@ pub struct OpenTabs {
     closer: Closer,
     /// The session files a Gecko window's addresses come from, held for the summon.
     sessions: Arc<crate::gecko_sessions::Sessions>,
+    /// Each share server's clock, one call a server (CB3 m1), its answers held for the summon.
+    clocks: Arc<crate::gecko_sessions::ShareClocks>,
     /// Where the Gecko profiles are.
     profiles: Profiles,
     /// The summon now, as [`Held::summon`], for a read's [`Deadline`] to end with its summon.
@@ -635,27 +637,37 @@ impl Asking {
 }
 
 /// How a close ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Closed {
     /// The tab is gone from its window's strip, read again after the browser was asked.
     Done,
     /// The browser was asked to close it, and had not answered when the wait ended.
     Asked,
-    /// The browser was asked and the tab is still in its strip [`KEPT_AFTER`] later: a pinned
-    /// Gecko tab, which Ctrl+W does not close, or a page that asked to stay (CB2B M7).
+    /// The browser was asked and the tab is still in its strip [`KEPT_AFTER`] later. Why is not
+    /// guessed (a pinned tab, a page asking first, a browser still busy): it stayed open.
     Kept,
+    /// The tab asked for is still there and another, titled this, is gone: the keys reached
+    /// another tab (CB3 M9).
+    Instead(String),
 }
 
 /// How long a tab may stay in its strip after the browser was asked to close it before it is
-/// said to have stayed open.
-pub const KEPT_AFTER: std::time::Duration = std::time::Duration::from_millis(700);
+/// said to have stayed open: five times the slowest a scratch Zen 1.24.3b took to drop a closed
+/// tab from the tree UI Automation reads (CB3 M9, measured 2026-11-24: seven tabs gone 143 to
+/// 203 ms after Ctrl+W, reading the strip every 75 to 104 ms; a pinned tab, an Essential and a
+/// page asking before it leaves still there 10 s after). Inside [`SWITCH_WAIT`] with room for
+/// the selection and the window brought forward.
+pub const KEPT_AFTER: std::time::Duration = std::time::Duration::from_millis(1000);
 
-/// How a close the browser was asked for came out, read from the window's strip (`read`, `None`
-/// when a reading could not be made): [`Closed::Done`] once the recorded tab is gone from it,
-/// [`Closed::Kept`] when it is still there [`KEPT_AFTER`] after the asking, [`Closed::Asked`]
-/// when `until` ends first. Never "closed" on the keys or the press alone (CB2B M7).
+/// How a close the browser was asked for came out, read from the window's strip as it was before
+/// the asking (`before`) and again until it settles (`read`, `None` when a reading could not be
+/// made): [`Closed::Done`] once the recorded tab is gone from it; [`Closed::Instead`] when it is
+/// still there and another tab of `before` is gone; [`Closed::Kept`] when it is still there
+/// [`KEPT_AFTER`] after the asking; [`Closed::Asked`] when `until` ends first. Never "closed" on
+/// the keys or the press alone (CB2B M7).
 pub fn settled_close(
     want: &Where,
+    before: &[Found],
     until: &Deadline,
     read: &mut dyn FnMut() -> Option<Vec<Found>>,
 ) -> Closed {
@@ -667,6 +679,14 @@ pub fn settled_close(
         if let Some(strip) = read() {
             if pick_exact(&strip, want).is_none() {
                 return Closed::Done;
+            }
+            let gone = before.iter().find(|tab| {
+                !tab.key.is_empty()
+                    && tab.key != want.key
+                    && !strip.iter().any(|now| now.key == tab.key)
+            });
+            if let Some(gone) = gone {
+                return Closed::Instead(gone.title.clone());
             }
             if asked.elapsed() >= KEPT_AFTER {
                 return Closed::Kept;
@@ -732,13 +752,15 @@ impl OpenTabs {
     /// Reads with [`read_window`] and switches with [`activate`], every wait ending once
     /// `quitting` is raised.
     pub fn new(quitting: crate::threads::Stop) -> Self {
-        Self::reading_with(
-            quitting,
+        let tabs = Self::reading_with(
+            quitting.clone(),
             Arc::new(read_window_until),
             Arc::new(activate_until),
-        )
-        .with_profiles(Arc::new(|browsers: &[u32]| {
-            crate::gecko_sessions::profiles_on_disk(browsers)
+        );
+        // A share's clock is waited for no longer once Flashrail is quitting (CB3 m1).
+        let clocks = Arc::clone(&tabs.clocks);
+        tabs.with_profiles(Arc::new(move |browsers: &[u32]| {
+            crate::gecko_sessions::profiles_on_disk(browsers, &clocks, &quitting)
         }))
     }
 
@@ -759,6 +781,7 @@ impl OpenTabs {
             switcher,
             closer: Arc::new(close_until),
             sessions: Arc::default(),
+            clocks: Arc::default(),
             profiles: Arc::new(|_: &[u32]| Vec::new()),
             current: Arc::default(),
         }
@@ -840,6 +863,7 @@ impl OpenTabs {
             .store(held.summon, std::sync::atomic::Ordering::Release);
         drop(held);
         self.sessions.forget();
+        self.clocks.forget();
     }
 
     /// When the summon held now began (or the last one ended): a browser history copy older
@@ -1716,8 +1740,9 @@ mod windows_impl {
                         pattern.Invoke()?;
                     }
                 }
-                // What the browser did, read back from its strip (CB2B M7).
-                Ok(Ok(super::settled_close(want, until, &mut || {
+                // What the browser did, read back from its strip against the strip before
+                // (CB2B M7, CB3 M9).
+                Ok(Ok(super::settled_close(want, &strip, until, &mut || {
                     read(until).map(|(_, found)| found)
                 })))
             }
@@ -2345,9 +2370,12 @@ mod tests {
         assert_eq!(sent.get(), 1);
     }
 
-    /// **A close is said to have happened only once its tab is gone from the strip** (CB2B M7):
-    /// a tab gone at the second reading is closed; one still there [`KEPT_AFTER`] later stayed
-    /// open (a pinned Gecko tab); with the deadline passed first the browser was only asked.
+    /// **A close is said to have happened only once its tab is gone from the strip** (CB2B M7,
+    /// CB3 M9), read against the strip before: a tab gone at the second reading is closed; one
+    /// that takes three quarters of [`KEPT_AFTER`] to leave (a close a busy browser animates) is
+    /// closed, not said to have stayed; one still there [`KEPT_AFTER`] later stayed open; with
+    /// the deadline passed first the browser was only asked; and when another tab is gone while
+    /// the one asked for is still there, that other tab is named.
     #[test]
     fn a_tab_still_in_its_strip_is_said_to_have_stayed_open() {
         let want = Where {
@@ -2360,13 +2388,14 @@ mod tests {
             keys.iter()
                 .map(|key| Found {
                     key: key.to_string(),
-                    title: "Inbox".to_string(),
+                    title: if *key == "9" { "Drafts" } else { "Inbox" }.to_string(),
                 })
                 .collect()
         };
-        let until = Deadline::after(std::time::Duration::from_secs(5));
+        let before = strip(&["7", "9"]);
+        let until = Deadline::after(std::time::Duration::from_secs(10));
         let reads = std::cell::Cell::new(0);
-        let gone = settled_close(&want, &until, &mut || {
+        let gone = settled_close(&want, &before, &until, &mut || {
             reads.set(reads.get() + 1);
             Some(if reads.get() < 2 {
                 strip(&["7", "9"])
@@ -2376,12 +2405,27 @@ mod tests {
         });
         assert_eq!(gone, Closed::Done);
         let began = std::time::Instant::now();
-        let kept = settled_close(&want, &until, &mut || Some(strip(&["7", "9"])));
+        let slow = settled_close(&want, &before, &until, &mut || {
+            Some(if began.elapsed() < KEPT_AFTER * 3 / 4 {
+                strip(&["7", "9"])
+            } else {
+                strip(&["9"])
+            })
+        });
+        assert_eq!(
+            slow,
+            Closed::Done,
+            "a slow close was said to have stayed open"
+        );
+        let began = std::time::Instant::now();
+        let kept = settled_close(&want, &before, &until, &mut || Some(strip(&["7", "9"])));
         assert_eq!(kept, Closed::Kept, "a tab still open was said to be closed");
         assert!(began.elapsed() >= KEPT_AFTER);
+        let other = settled_close(&want, &before, &until, &mut || Some(strip(&["7"])));
+        assert_eq!(other, Closed::Instead("Drafts".to_string()));
         let over = Deadline::after(std::time::Duration::ZERO);
         assert_eq!(
-            settled_close(&want, &over, &mut || Some(strip(&["7"]))),
+            settled_close(&want, &before, &over, &mut || Some(strip(&["7", "9"]))),
             Closed::Asked
         );
     }
