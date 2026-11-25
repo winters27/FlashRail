@@ -1428,6 +1428,10 @@ pub fn child(case: &str) {
         ),
         icon_failed_since_shown: Arc::default(),
     });
+    if brain.fail_icons_until.load(Ordering::SeqCst) > 0 {
+        // From before the window is made: its first list asks for its icons as it is made.
+        flashrail_core::icons::fail_after_the_handle(true);
+    }
     // The parent's window, which the parent put in front: the keyboard goes back to it at the end.
     let before = foreground();
     // The case's own window, which every summon starts from, so no other program's activation
