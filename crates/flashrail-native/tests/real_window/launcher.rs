@@ -2898,15 +2898,18 @@ impl ForeignForeground {
                     Some(&mut pid),
                 )
             };
-            TAKEN
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .push(Change {
-                    at: Instant::now(),
-                    window: window.0 as isize,
-                    said: crate::front::window_of(window).to_string(),
-                    foreign: pid != 0 && pid != std::process::id(),
-                });
+            // The watch's own: a cycle case that watches keeps its record out of its readings.
+            crate::notes::own(|| {
+                TAKEN
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .push(Change {
+                        at: Instant::now(),
+                        window: window.0 as isize,
+                        said: crate::front::window_of(window).to_string(),
+                        foreign: pid != 0 && pid != std::process::id(),
+                    })
+            });
         }
         // SAFETY: an out-of-context hook with a procedure of this executable, removed on drop.
         let hook = unsafe {
@@ -3874,7 +3877,9 @@ fn cpu_ms() -> u64 {
 /// a kilobyte kept a fold forty times over a byte's difference; the folds take about 10 s and
 /// the case about half a minute, a third of its harness bound (L1PASSB M13). The launcher is up
 /// all that time, so the blur guard is off for it (`child`) and it is brought back in front when
-/// another program has taken the keyboard ([`in_front_still`]).
+/// another program has taken the keyboard ([`in_front_still`]). The allocation notes are armed
+/// before the warm-up and kept at both readings, and a failure names every stack whose bytes
+/// moved between them, the losses of the keyboard and the foreground's changes.
 async fn twenty_folds_come_back_to_where_they_began(test: &Case, cx: &mut AsyncApp) {
     use flashrail_core::launcher::{fold, place};
     test.core
@@ -3900,9 +3905,12 @@ async fn twenty_folds_come_back_to_where_they_began(test: &Case, cx: &mut AsyncA
     let open = place::physical(open_size, dpi).1;
     let bar = fold::bar_at(dpi, open);
     at("warm-up");
-    if attributing {
-        crate::notes::arm();
-    }
+    // Each allocation's stack is noted while it lives from before the warm-up, and what the notes
+    // hold is kept at both readings, so any byte that moved between them is named by its stack.
+    crate::notes::arm();
+    // Every change of the foreground from here, for the failure's text: a fold case that another
+    // program interrupted says so.
+    let _watch = ForeignForeground::watch();
     // For attribution only: the kernel notes the stack of every handle opened from here on
     // (`FLASHRAIL_CYCLE_TRACE_HANDLES=1`; with it on, a bad handle anywhere is fatal).
     let tracing = std::env::var("FLASHRAIL_CYCLE_TRACE_HANDLES").as_deref() == Ok("1");
@@ -3959,25 +3967,24 @@ async fn twenty_folds_come_back_to_where_they_began(test: &Case, cx: &mut AsyncA
         pause(cx, 700).await;
         let (bytes, handles) = at_rest(test, cx).await;
         readings.push(reading(test, round, bytes, &handles, cx));
-        if attributing {
-            snapshots.push(crate::notes::own(crate::notes::snapshot));
-        }
+        snapshots.push(crate::notes::own(crate::notes::snapshot));
         if tracing && round == 0 {
             traced = crate::notes::own(crate::handles::tracing::still_open);
         }
-        if round == 0 && !attributing {
-            // From the first reading on, each allocation's stack is noted while it lives.
-            crate::notes::arm();
-        }
     }
+    // Every stack whose bytes differ between the two readings, smallest change first.
+    let mut moved = String::new();
     if let [first, .., last] = snapshots.as_slice() {
-        let moved = crate::notes::changes(first, last);
-        println!("between the two readings {} stacks hold other bytes; the smallest changes:", moved.len());
-        for (bytes, count, frames) in moved.iter().take(12) {
-            println!(
-                "  {bytes:+} B ({count:+} allocations) from {}",
+        let changes = crate::notes::changes(first, last);
+        moved.push_str(&format!(
+            "between the two readings {} stacks hold other bytes:\n",
+            changes.len()
+        ));
+        for (bytes, count, frames) in &changes {
+            moved.push_str(&format!(
+                "  {bytes:+} B ({count:+} allocations) from {}\n",
                 frames.iter().take(14).cloned().collect::<Vec<_>>().join(" < ")
-            );
+            ));
         }
     }
     if tracing {
@@ -3997,13 +4004,16 @@ async fn twenty_folds_come_back_to_where_they_began(test: &Case, cx: &mut AsyncA
     let notes = crate::notes::lines(&groups, 12);
     let (report, failed) = crate::gate::judged(&readings, &pool);
     println!(
-        "{report}allocations still live from the first reading on ({dropped} not noted):\n  {}",
+        "{report}{moved}allocations still live from the warm-up on ({dropped} not noted):\n  {}",
         notes.join("\n  ")
     );
     assert!(
         failed.is_empty(),
-        "twenty folds came back changed: {}\n{report}live allocations by stack: {notes:?}",
-        failed.join("; ")
+        "twenty folds came back changed: {}\n{report}{moved}live allocations by stack: \
+         {notes:?}\nthe last losses of the keyboard:\n{}\nthe foreground's last changes:\n{}",
+        failed.join("; "),
+        blurs_said(0),
+        ForeignForeground::said()
     );
     hooks_out();
     test.shell.resize_launcher(open_size);
