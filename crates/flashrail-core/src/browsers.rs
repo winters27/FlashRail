@@ -357,8 +357,17 @@ pub fn sweep(into: &Path, claimed: &[PathBuf], keep_orphans_for: Duration) {
         if claimed.iter().any(|kept| kept == &path) {
             continue;
         }
-        // The budget's record: what the copies here spent, never a copy.
-        if path.file_name().and_then(|name| name.to_str()) == Some(RECORD) {
+        // The budget's record, and the layout before's for the builds that keep it: what the
+        // copies here spent, never a copy.
+        let name = path.file_name().and_then(|name| name.to_str());
+        if name == Some(RECORD) || name == Some(RECORD_BEFORE) {
+            continue;
+        }
+
+        // What a whole making stopped part way left, removed now when no read or making holds
+        // its copy (CB3 m2), not after the day's grace: it is a whole copy of the history.
+        if let Some(copy) = whole_leftover_of(&path) {
+            remove_whole_leftovers_unheld(&copy);
             continue;
         }
 
@@ -386,6 +395,32 @@ pub fn sweep(into: &Path, claimed: &[PathBuf], keep_orphans_for: Duration) {
         if old_enough {
             let _ = std::fs::remove_file(&path);
         }
+    }
+}
+
+/// The copy a file a whole making writes belongs to ([`whole_files`]), when `path` is one.
+fn whole_leftover_of(path: &Path) -> Option<PathBuf> {
+    let name = path.to_str()?;
+    [".whole", ".whole-wal", ".whole-shm"]
+        .iter()
+        .find_map(|suffix| name.strip_suffix(suffix))
+        .map(PathBuf::from)
+}
+
+/// What a whole making of `copy` stopped part way left, removed when no read or making of the
+/// copy holds its lock ([`Held::of`]): the lock tried once and held while they are removed.
+fn remove_whole_leftovers_unheld(copy: &Path) {
+    let Ok(lock) = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(with_suffix(copy, ".lock"))
+    else {
+        return;
+    };
+    if lock.try_lock().is_ok() {
+        remove_whole_leftovers(copy);
     }
 }
 
@@ -492,6 +527,9 @@ impl Held {
                 Err(_) => return None,
             }
         }
+        // A whole making stopped by a quit or a crash leaves a whole copy of the history beside
+        // the copy; under the lock no making is writing it (CB3 m2).
+        remove_whole_leftovers(&copy);
         Some(Held {
             source: source.to_path_buf(),
             copy,
@@ -522,11 +560,40 @@ impl Held {
         let first = !Made::path(&self.copy).exists();
         let settled = std::cell::Cell::new(false);
         let made = copies.spend(self.folder(), first, |allowance| {
-            self.made_within(allowance, &settled)
+            self.made_unless_refused(copies, allowance, &settled)
         });
         if settled.get() {
             copies.compared(&self.copy);
         }
+        made
+    }
+
+    /// [`Held::made_within`], unless a whole making of the copy was refused before and would be
+    /// again (CB3 M3): while the source's database and the copy's record are as they were at the
+    /// refusal and `allowance` still cannot hold its bound, the copy as it was answers and the
+    /// source is not read. A refusal is remembered, and anything else forgets it.
+    fn made_unless_refused(
+        &self,
+        copies: &CopyBudget,
+        allowance: &Allowance,
+        settled: &std::cell::Cell<bool>,
+    ) -> Option<u64> {
+        // Read before the making, so a change made meanwhile is read at the next.
+        let db = Seen::of(&self.source);
+        if let Some(refused) = copies.refused(&self.copy) {
+            if db.as_ref() == Some(&refused.db)
+                && Made::read(&self.copy).as_ref() == Some(&refused.made)
+                && !allowance.holds_whole(refused.bound, refused.made.whole)
+            {
+                return refused.made.fits(&self.copy).then_some(0);
+            }
+        }
+        let made = self.made_within(allowance, settled);
+        let refused = allowance.refused_whole.get().and_then(|bound| {
+            db.zip(Made::read(&self.copy))
+                .map(|(db, made)| Refused { db, made, bound })
+        });
+        copies.refusal(&self.copy, refused);
         made
     }
 
@@ -537,11 +604,16 @@ impl Held {
 
     /// [`Held::fresh`], writing at most what `allowance` leaves: a making that would write more
     /// stops short, and its copy is not read.
-    fn fresh_within(&self, stale_after: Duration, allowance: &Allowance) -> Option<u64> {
+    fn fresh_within(
+        &self,
+        stale_after: Duration,
+        copies: &CopyBudget,
+        allowance: &Allowance,
+    ) -> Option<u64> {
         if fresh_enough(&self.copy, stale_after) && Made::read(&self.copy).is_some() {
             return Some(0);
         }
-        self.made_within(allowance, &std::cell::Cell::new(false))
+        self.made_unless_refused(copies, allowance, &std::cell::Cell::new(false))
     }
 
     /// The copy made again within `allowance`: the bytes written, `settled` set when the making
@@ -590,7 +662,7 @@ impl Held {
         let len = std::fs::metadata(&self.copy).map_or(0, |meta| meta.len());
         copies
             .spend(self.folder(), false, |allowance| {
-                let bound = len.saturating_add(VOID_COST + MADE_COST + STAMP_COST);
+                let bound = len.saturating_add(VOID_COST + RECORDED_COST + STAMP_COST);
                 if !allowance.reserve(bound) || allowance.take(VOID_COST).is_err() {
                     return Err(Failed::Stale);
                 }
@@ -651,6 +723,11 @@ struct Allowance<'a> {
     /// The copy whose record is voided before its first write.
     copy: std::cell::RefCell<Option<PathBuf>>,
     wrote: std::cell::Cell<bool>,
+    /// A page search's making: the budget's whole total and now by the wall clock, in ms since
+    /// 1970, for a whole making past the total ([`Allowance::let_through`]); `None` otherwise.
+    pass: std::cell::Cell<Option<(u64, u64)>>,
+    /// The bound of a whole making the budget refused, set by [`whole_anew`].
+    refused_whole: std::cell::Cell<Option<u64>>,
 }
 
 impl<'a> Allowance<'a> {
@@ -678,7 +755,43 @@ impl<'a> Allowance<'a> {
             book,
             copy: std::cell::RefCell::new(None),
             wrote: std::cell::Cell::new(false),
+            pass: std::cell::Cell::new(None),
+            refused_whole: std::cell::Cell::new(None),
         }
+    }
+
+    /// The making is a page search's, in a budget of `total` bytes, at `now` (ms since 1970).
+    fn passing(&self, total: u64, now: u64) {
+        self.pass.set(Some((total, now)));
+    }
+
+    /// Whether a whole making of `bound` bytes, whose copy was last let through past the budget
+    /// at `last` (ms since 1970), is let through now: a page search's, `bound` more than the
+    /// budget's whole total (so it would never fit), and none let through for that copy in the
+    /// day before (CB3 M3). A wall clock behind `last` lets nothing through until it passes it.
+    fn passes(&self, bound: u64, last: Option<u64>) -> Option<u64> {
+        let (total, now) = self.pass.get()?;
+        let day = DAY.as_millis() as u64;
+        let due = last.map_or(true, |last| {
+            now.checked_sub(last).is_some_and(|since| since >= day)
+        });
+        (bound > total && due).then_some(now)
+    }
+
+    /// [`Allowance::passes`], and when it does, no bound on what the making writes from here; its
+    /// bytes are still reserved and counted, as a first copy's are. Answers when it was let
+    /// through.
+    fn let_through(&self, bound: u64, last: Option<u64>) -> Option<u64> {
+        let now = self.passes(bound, last)?;
+        self.room.set(u64::MAX);
+        Some(now)
+    }
+
+    /// Whether the budget could hold a whole making of `bound` bytes now, by its room or by
+    /// [`Allowance::passes`].
+    fn holds_whole(&self, bound: u64, last: Option<u64>) -> bool {
+        bound.saturating_add(self.record_cost()) <= self.room.get()
+            || self.passes(bound, last).is_some()
     }
 
     /// The making is of `copy`: its record is voided before the first write.
@@ -943,7 +1056,7 @@ fn fold_since(
     // The fold's bound, measured: what it stages, the record's void before it and the record
     // after it.
     let void = if stage.changes(had) { VOID_COST } else { 0 };
-    if !allowance.reserve(stage.bytes + void + MADE_COST + STAMP_COST) {
+    if !allowance.reserve(stage.bytes + void + RECORDED_COST + STAMP_COST) {
         return Some(Err(Failed::Stale));
     }
     let part_made = |allowance: &Allowance| {
@@ -1045,7 +1158,10 @@ const RENAME_COST: u64 = BLOCK as u64;
 /// file of its own (`<copy>.whole`) and renamed over the copy once that is complete (D238 b).
 /// Every byte of it is counted; it begins only when the budget holds one whole making of it by
 /// lengths (the database and its log, the copy's record voided, the rename and the record written
-/// again), and reserves in chunks past that. **The copy and its record are left as they were
+/// again), or when that bound is more than the budget's whole total and no such making of the copy
+/// was let through in the day before ([`Allowance::let_through`], CB3 M3), and reserves in chunks
+/// past that. A refusal is noted in the allowance for [`Held::fresh`] to remember. **The copy and
+/// its record are left as they were
 /// until the rename**, so a making stopped part way (by the budget, the browser writing, a
 /// failure) answers [`Failed::Stale`]: the copy is read as it was, and the part made file is
 /// removed, here or by the next whole making.
@@ -1056,36 +1172,65 @@ fn whole_anew(
     allowance: &Allowance,
 ) -> Result<u64, Failed> {
     let next = with_suffix(copy, ".whole");
-    let removed = |path: &Path| match std::fs::remove_file(path) {
-        Ok(()) => true,
-        Err(err) => err.kind() == std::io::ErrorKind::NotFound,
-    };
-    let own = [
-        next.clone(),
-        with_suffix(&next, "-wal"),
-        with_suffix(&next, "-shm"),
-    ];
-    if !own.iter().all(|path| removed(path)) {
+    if !remove_whole_leftovers(copy) {
         return Err(Failed::Stale);
     }
     let len = |path: &Path| std::fs::metadata(path).map_or(0, |meta| meta.len());
     let bound = len(source)
         .saturating_add(len(&with_suffix(source, "-wal")))
-        .saturating_add(VOID_COST + RENAME_COST + MADE_COST + STAMP_COST);
-    let before = Made::read(copy);
-    if before.is_none() || !allowance.reserve(bound) {
+        .saturating_add(VOID_COST + RENAME_COST + RECORDED_COST + STAMP_COST);
+    let Some(before) = Made::read(copy) else {
         return Err(Failed::Stale);
-    }
+    };
+    // A history larger than the whole budget is let through once a day (CB3 M3), or it would
+    // never be made whole again; otherwise one the window cannot hold is not begun, and that is
+    // remembered so the next page search does not read the source to find it out again.
+    let passed = if allowance.reserve(bound) {
+        None
+    } else {
+        match allowance.let_through(bound, before.whole) {
+            Some(now) if allowance.reserve(bound) => Some(now),
+            _ => {
+                allowance.refused_whole.set(Some(bound));
+                return Err(Failed::Stale);
+            }
+        }
+    };
     let settled = match remake(source, &next, copy, compared, allowance) {
-        Ok(Remade::Settled { to, made, written }) => {
-            swap_in(&next, copy, to, &made, before.as_ref(), allowance).map(|()| written)
+        Ok(Remade::Settled {
+            to,
+            mut made,
+            written,
+        }) => {
+            if passed.is_some() {
+                made.whole = passed;
+            }
+            swap_in(&next, copy, to, &made, Some(&before), allowance).map(|()| written)
         }
         Ok(Remade::TooLarge) | Err(_) => Err(Failed::Stale),
     };
     if settled.is_err() {
-        removed(&next);
+        remove_whole_leftovers(copy);
     }
     settled
+}
+
+/// The files a whole making of `copy` writes ([`whole_anew`]): `<copy>.whole` and the log and
+/// index SQLite would keep beside it.
+fn whole_files(copy: &Path) -> [PathBuf; 3] {
+    let next = with_suffix(copy, ".whole");
+    [with_suffix(&next, "-wal"), with_suffix(&next, "-shm"), next]
+}
+
+/// What a whole making of `copy` stopped part way left, removed: only while the copy's lock is
+/// held, so no making is writing it. Whether all are gone.
+fn remove_whole_leftovers(copy: &Path) -> bool {
+    whole_files(copy)
+        .iter()
+        .all(|path| match std::fs::remove_file(path) {
+            Ok(()) => true,
+            Err(err) => err.kind() == std::io::ErrorKind::NotFound,
+        })
 }
 
 /// The end of a whole making in `next` that settled ([`whole_anew`]): `next` flushed to the
@@ -1126,7 +1271,7 @@ fn swap_in(
     }
     step("copy in place");
     if made.write(copy).is_err() {
-        let _ = Made::void(copy);
+        void_after_failing(copy, allowance);
     }
     stamp(copy, allowance);
     Ok(())
@@ -1310,7 +1455,7 @@ fn remake(
                 return gave_up();
             };
             let void = if stage.changes(had) { VOID_COST } else { 0 };
-            if !allowance.reserve(stage.bytes + void + MADE_COST + STAMP_COST) {
+            if !allowance.reserve(stage.bytes + void + RECORDED_COST + STAMP_COST) {
                 return gave_up();
             }
             written = match stage.apply(&mut to, allowance) {
@@ -1328,6 +1473,7 @@ fn remake(
                 Err(_) => return Err(Failed::Unfit),
             },
             failed: false,
+            whole: before_made.as_ref().and_then(|made| made.whole),
         };
         return Ok(Remade::Settled { to, made, written });
     }
@@ -1350,9 +1496,22 @@ fn finish(copy: &Path, to: std::fs::File, made: &Made, allowance: &Allowance) {
     drop(to);
     let recorded = flushed && allowance.take(MADE_COST).is_ok() && made.write(copy).is_ok();
     if !recorded {
-        let _ = Made::void(copy);
+        void_after_failing(copy, allowance);
     }
     stamp(copy, allowance);
+}
+
+/// What finishing a making may write of the copy's record: the record, or the record's void once
+/// writing it failed ([`void_after_failing`]). A making's bound reserves both.
+const RECORDED_COST: u64 = MADE_COST + VOID_COST;
+
+/// The copy's record voided after a making could not write it, from bytes taken first (CB3 m6):
+/// never a write the budget did not count. When they cannot be taken the record is left as it
+/// is, which is safe: a making that changed the copy voided the record before its first write.
+fn void_after_failing(copy: &Path, allowance: &Allowance) {
+    if allowance.take(VOID_COST).is_ok() {
+        let _ = Made::void(copy);
+    }
 }
 
 #[cfg(test)]
@@ -1402,6 +1561,7 @@ fn mirror_past(
     lock_byte: u64,
 ) -> std::io::Result<u64> {
     use std::io::{Read, Seek, SeekFrom};
+    step("source read");
     let file = std::fs::File::open(source)?;
     let mut from = file.take(upto);
     let page = {
@@ -1789,6 +1949,10 @@ struct Made {
     copy_len: u64,
     /// The copy, made again whole, still could not be read: the source cannot be.
     failed: bool,
+    /// When a whole making of the copy larger than the whole budget was last let through, in ms
+    /// since 1970 by the budget's wall clock ([`Allowance::let_through`], CB3 M3); kept from one
+    /// record to the next. A trailing `whole` line, which the records before did not have.
+    whole: Option<u64>,
 }
 
 /// The first line of a `.made` file of this layout; any other is not this layout's.
@@ -1833,6 +1997,10 @@ impl Made {
         };
         let copy_len = field("copy")?.next()?.parse().ok()?;
         let failed = field("failed")?.next()? == "1";
+        let whole = match field("whole") {
+            Some(mut at) => Some(at.next()?.parse().ok()?),
+            None => None,
+        };
         Some(Made {
             db,
             seen,
@@ -1840,6 +2008,7 @@ impl Made {
             log,
             copy_len,
             failed,
+            whole,
         })
     }
 
@@ -1854,8 +2023,11 @@ impl Made {
                 format!("{header} {} {} {}", at.end, at.sums.0, at.sums.1)
             },
         );
+        let whole = self
+            .whole
+            .map_or_else(String::new, |at| format!("whole {at}\n"));
         let text = format!(
-            "{MADE_LAYOUT}\ndb {}\nseen {}\ncompared {}\nlog {log}\ncopy {}\nfailed {}\n",
+            "{MADE_LAYOUT}\ndb {}\nseen {}\ncompared {}\nlog {log}\ncopy {}\nfailed {}\n{whole}",
             self.db.line(),
             ticks(Some(self.seen)),
             ticks(Some(self.compared)),
@@ -2553,7 +2725,7 @@ pub fn visited_in(
             older
                 && copies
                     .renew(held.folder(), source, |allowance| {
-                        held.fresh_within(Duration::ZERO, allowance)
+                        held.fresh_within(Duration::ZERO, copies, allowance)
                     })
                     .flatten()
                     .is_some()
@@ -2594,7 +2766,7 @@ const MADE_COST: u64 = 2 * BLOCK as u64;
 /// second Flashrail sharing the folder spend one budget (CB1B M1); and, in memory, when each
 /// profile's copy was last made again for a tab's address, by its source.
 ///
-/// **The record is one fixed-size block of [`RECORD_LEN`] bytes** (D237 a, D238 a): 24 hourly
+/// **The record is one fixed-size block of [`RECORD_LEN`] bytes** (D237 a, D238 a): 25 hourly
 /// counters of the bytes every copy spent and renewals' part of them, when the newest hour began
 /// (by the wall clock, and by the boot and tick count it began in), and a checksum. It is
 /// overwritten in place and flushed, never rewritten whole through another file or appended to,
@@ -2603,9 +2775,11 @@ const MADE_COST: u64 = 2 * BLOCK as u64;
 /// counts its own block ([`RECORD_COST`]); voiding and writing a copy's own record count too
 /// ([`VOID_COST`], [`MADE_COST`]).
 ///
-/// **The limits apply to the sum of the last 24 hours** (D238 a): a byte is counted in the hour it
-/// was reserved in and given back once that hour is 24 hours old, so any 24 hours hold at most
-/// [`COPY_BYTES_A_DAY`] and one hour's spend, never two days' budgets back to back.
+/// **The limits apply to the sum of every hour still counted** (D238 a, CB3 M1): a byte is
+/// counted in the hour it was reserved in and given back only once that hour **ended** 24 hours
+/// ago, so every byte is counted for at least 24 hours after it was written, and any 24 hours hold
+/// at most [`COPY_BYTES_A_DAY`]. The record is kept in [`RECORD`]; the layout before's file is read
+/// once and never written (CB3 m3).
 ///
 /// **A making reserves only its own bound, before it writes** (D237 c): what it measured
 /// read-only ([`Allowance`]), written into the record, flushed, while the record's file is locked
@@ -2614,16 +2788,26 @@ const MADE_COST: u64 = 2 * BLOCK as u64;
 /// (it stays counted meanwhile, and is lost to a process that ends first: never fewer bytes than
 /// were written). What is left below one block ([`BLOCK`]) is spent: no making can write less.
 ///
-/// **An hour is aged by the tick count while the boot it began in runs** (D237 b), so a clock set
-/// forward ends no hour early (CB2 m2) and a clock set back costs nothing (CB2B M1), and by the
-/// wall clock across a boot, where a clock set back counts as no time passing, so it keeps bytes
-/// counted longer, never shorter. **A record that cannot be trusted counts as spent** (D237 d):
+/// **An hour is aged by the tick count alone while the boot it began in runs** (D237 b, CB3 M2),
+/// so a clock set forward ends no hour early (CB2 m2) and a clock set back delays none (CB2B M1),
+/// and every write anchors the newest hour's wall-clock start to the wall clock as it reads then;
+/// across a boot an hour is aged by the wall clock from that start, where a clock set back counts
+/// as no time passing, so it keeps bytes counted longer, never shorter. Only a step of the wall
+/// clock made after the record's last write and before a restart is aged by the clock as stepped
+/// (D237 d's rule across a boot). **A record that cannot be trusted counts as spent** (D237 d):
 /// one that does not read whole, whose checksum is wrong, or, across a boot, whose oldest hour
 /// began in the future by the wall clock, is written over as an hour spent in full from now, so
-/// no copy is made until a day from then; one that cannot be read at all gives no making room.
+/// no copy is made until a day after that hour ends; one that cannot be read at all gives no
+/// making room.
 /// Held by the core.
 pub struct CopyBudget {
+    /// Held across a making: the record is read, reserved in and settled under it.
     kept: std::sync::Mutex<Kept>,
+    /// What a freshness check reads, in a lock of its own that no making holds (CB3 m4), so a
+    /// check never waits for another profile's making.
+    lately: std::sync::Mutex<Lately>,
+    /// How far a case has moved the tick count on, in ms; zero outside the cases.
+    ticks_ahead: std::sync::atomic::AtomicU64,
     /// Every copy's bytes in a window.
     total: u64,
     /// Renewals' bytes in a window, inside `total`.
@@ -2638,59 +2822,89 @@ pub struct CopyBudget {
 
 #[derive(Default)]
 struct Kept {
-    last: std::collections::HashMap<PathBuf, std::time::Instant>,
     /// What this process reserved and did not write: the hour it was reserved in, the bytes, and
     /// renewals' part of them; taken off at its next write.
     unspent: Option<Unspent>,
     /// How far a case has moved the wall clock, in ms either way; zero outside the cases.
     wall_shift: i64,
-    /// How far a case has moved the tick count on, in ms; zero outside the cases.
-    ticks_ahead: u64,
     /// How far a case has taken the tick count back, as a restart does, in ms; zero outside the
     /// cases.
     ticks_back: u64,
-    /// When this process last found each copy its source's as of then, a making that wrote
-    /// nothing included, so it is fresh in this process without its write time being set.
-    compared: std::collections::HashMap<PathBuf, std::time::Instant>,
     /// The boot a case says this is; `None` outside the cases.
     boot: Option<u64>,
 }
 
-/// The budget's record beside the copies.
-const RECORD: &str = "copies.budget";
+#[derive(Default)]
+struct Lately {
+    /// When each source's copy was last renewed.
+    last: std::collections::HashMap<PathBuf, std::time::Instant>,
+    /// When this process last found each copy its source's as of then, a making that wrote
+    /// nothing included, so it is fresh in this process without its write time being set.
+    compared: std::collections::HashMap<PathBuf, std::time::Instant>,
+    /// The whole makings the budget refused, by copy (CB3 M3).
+    refused: std::collections::HashMap<PathBuf, Refused>,
+}
 
-/// How many hours the record counts: the budget's window is the last this many.
+/// A whole making of a copy the budget refused ([`whole_anew`]): while the source's database
+/// and the copy's record are as they were then, the copy is as far behind as it was, so a making
+/// that cannot hold `bound` is not begun again, and no page search reads the source to find
+/// that out (CB3 M3).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Refused {
+    db: Seen,
+    made: Made,
+    bound: u64,
+}
+
+/// The budget's record beside the copies.
+const RECORD: &str = "copies.budget2";
+
+/// The file the builds before this layout keep their record in (CB3 m3): read once, while
+/// [`RECORD`] holds none yet, and never written, so a build of the layout before sharing the data
+/// folder never reads this layout as a record it cannot trust.
+const RECORD_BEFORE: &str = "copies.budget";
+
+/// How many hours the budget's window is.
 const HOURS: usize = 24;
 
+/// How many hourly counters the record keeps: one more than the window's hours, so an hour's
+/// bytes are given back only once that hour **ended** a window ago, and every byte is counted for
+/// at least the whole window after it was written (CB3 M1).
+const COUNTERS: usize = HOURS + 1;
+
 /// The record's length: its layout's name, five fields, two counters an hour, then its checksum.
-const RECORD_LEN: usize = 8 + 5 * 8 + HOURS * 2 * 8 + 8;
+const RECORD_LEN: usize = 8 + 5 * 8 + COUNTERS * 2 * 8 + 8;
 
 /// The record's first bytes, its layout's name.
-const RECORD_MAGIC: [u8; 8] = *b"frcopy02";
+const RECORD_MAGIC: [u8; 8] = *b"frcopy03";
 
-/// The layout before (D237 a): one fixed window, its start, the bytes spent in it and renewals'
-/// part, read as that window's bytes all spent in an hour that began at its start, so they are
-/// given back when the fixed window would have ended.
+/// The layout before (D238 a): 24 hourly counters, read into the newest 24 of this layout's.
+const RECORD_MAGIC_TWO: [u8; 8] = *b"frcopy02";
+const RECORD_LEN_TWO: usize = 8 + 5 * 8 + HOURS * 2 * 8 + 8;
+
+/// The layout before that (D237 a): one fixed window, its start, the bytes spent in it and
+/// renewals' part, read as that window's bytes all spent in an hour that began at its start.
 const RECORD_MAGIC_ONE: [u8; 8] = *b"frcopy01";
 const RECORD_LEN_ONE: usize = 64;
 
-/// The budget's record as it is kept: the last [`HOURS`] hours' counters, oldest first, and when
-/// the newest of them began.
+/// The budget's record as it is kept: the last [`COUNTERS`] hours' counters, oldest first, and
+/// when the newest of them began.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Window {
     /// When the record was begun, in ms since 1970 by the wall clock: which record an hour is of.
     series: u64,
     /// The newest hour's number, counted from the record's beginning.
     head: u64,
-    /// When the newest hour began, in ms since 1970 by the wall clock.
+    /// When the newest hour began, in ms since 1970 by the wall clock as it read at the record's
+    /// last move ([`Window::advanced`]).
     start: u64,
     /// The boot it began in ([`read_boot_id`]; 0 when not known), and the tick count then, in ms.
     boot: u64,
     start_tick: u64,
     /// The bytes every copy spent in each hour, reservations included, and renewals' part of
     /// them; the newest hour last.
-    spent: [u64; HOURS],
-    renewed: [u64; HOURS],
+    spent: [u64; COUNTERS],
+    renewed: [u64; COUNTERS],
 }
 
 /// What a process reserved in an hour and did not write.
@@ -2720,12 +2934,12 @@ impl Window {
             start: now.wall,
             boot: now.boot,
             start_tick: now.tick,
-            spent: [0; HOURS],
-            renewed: [0; HOURS],
+            spent: [0; COUNTERS],
+            renewed: [0; COUNTERS],
         }
     }
 
-    /// The bytes every copy spent in the last [`HOURS`] hours.
+    /// The bytes every copy spent in the hours the record still counts.
     fn spent(&self) -> u64 {
         self.spent
             .iter()
@@ -2746,48 +2960,45 @@ impl Window {
     }
 
     /// How long ago the newest hour began, in ms, for hours `hour` ms long: within the boot it
-    /// began in, the tick count's, or the wall clock's when that is smaller (a clock set forward
-    /// ends no hour early), and a wall clock reading before the hour's start never fails it
-    /// (CB2B M1: the tick count cannot go back); across a boot, the wall clock's, a clock set
-    /// back counting as no time passing. `None` only across a boot, when the oldest hour the
-    /// record counts began in the future by the wall clock.
+    /// began in, the tick count's alone (CB3 M2: it counts sleep and hibernation and cannot go
+    /// back, so a wall clock stepped either way within the boot moves no hour); across a boot,
+    /// the wall clock's from the start the record's last move anchored ([`Window::advanced`]), a
+    /// clock set back counting as no time passing. `None` only across a boot, when the oldest
+    /// hour the record counts began in the future by the wall clock.
     fn age(&self, now: &Clock, hour: u64) -> Option<u64> {
-        let wall = now.wall.checked_sub(self.start);
         if self.same_boot(now) {
-            let tick = now.tick - self.start_tick;
-            return Some(wall.map_or(tick, |wall| wall.min(tick)));
+            return Some(now.tick - self.start_tick);
         }
         let oldest = self
             .start
-            .saturating_sub(hour.saturating_mul(HOURS as u64 - 1));
+            .saturating_sub(hour.saturating_mul(COUNTERS as u64 - 1));
         if now.wall < oldest {
             return None;
         }
-        Some(wall.unwrap_or(0))
+        Some(now.wall.saturating_sub(self.start))
     }
 
     /// The record moved on to the hour `now` is in: each hour that has ended since the newest
-    /// one began moves every counter back an hour, and the oldest are given back. An hour placed
-    /// by the wall clock across a boot is taken into this boot's tick count, its start as far
-    /// before now as the wall clock says or at this boot's beginning if that is later (so it
-    /// lasts longer, never shorter). `None` when its oldest hour began in the future.
+    /// one began moves every counter back an hour, and the oldest are given back. **The newest
+    /// hour's start is anchored again to now by both clocks** (CB3 M2): as far before now as its
+    /// age says, by the wall clock as it reads now and by this boot's tick count (at this boot's
+    /// beginning if that is later, so it lasts longer, never shorter). So the record's wall time
+    /// always agrees with the wall clock as of its last write, and a step of the wall clock made
+    /// within a boot is never carried into the next boot as time passed. `None` when its oldest
+    /// hour began in the future.
     fn advanced(mut self, now: &Clock, hour: u64) -> Option<Window> {
-        let same_boot = self.same_boot(now);
-        let hours = self.age(now, hour)? / hour;
-        let gone = hours.min(HOURS as u64) as usize;
+        let age = self.age(now, hour)?;
+        let hours = age / hour;
+        let gone = hours.min(COUNTERS as u64) as usize;
         self.spent.rotate_left(gone);
-        self.spent[HOURS - gone..].fill(0);
+        self.spent[COUNTERS - gone..].fill(0);
         self.renewed.rotate_left(gone);
-        self.renewed[HOURS - gone..].fill(0);
+        self.renewed[COUNTERS - gone..].fill(0);
         self.head = self.head.saturating_add(hours);
-        let by = hours.saturating_mul(hour);
-        self.start = self.start.saturating_add(by);
-        if same_boot {
-            self.start_tick = self.start_tick.saturating_add(by);
-        } else {
-            self.start_tick = now.tick.saturating_sub(now.wall.saturating_sub(self.start));
-            self.boot = now.boot;
-        }
+        let into_hour = age - hours.saturating_mul(hour);
+        self.start = now.wall.saturating_sub(into_hour);
+        self.start_tick = now.tick.saturating_sub(into_hour);
+        self.boot = now.boot;
         Some(self)
     }
 
@@ -2800,7 +3011,7 @@ impl Window {
         if unspent.series != self.series || unspent.head > self.head {
             return;
         }
-        let Some(at) = (HOURS as u64 - 1).checked_sub(self.head - unspent.head) else {
+        let Some(at) = (COUNTERS as u64 - 1).checked_sub(self.head - unspent.head) else {
             return;
         };
         let at = at as usize;
@@ -2829,8 +3040,8 @@ impl Window {
         bytes
     }
 
-    /// A record read back, of this layout or the one before; `None` when it is not one whole
-    /// and its checksum agreeing.
+    /// A record read back, of this layout or one before; `None` when it is not one whole and its
+    /// checksum agreeing. A layout before's counters are the newest of this layout's.
     fn decode(bytes: &[u8]) -> Option<Window> {
         let word = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().expect("eight"));
         let summed = |len: usize| word(len - 8) == fnv64(&bytes[..len - 8]);
@@ -2844,14 +3055,19 @@ impl Window {
                 start: word(8),
                 boot: word(16),
                 start_tick: word(24),
-                spent: [0; HOURS],
-                renewed: [0; HOURS],
+                spent: [0; COUNTERS],
+                renewed: [0; COUNTERS],
             };
-            window.spent[HOURS - 1] = word(32);
-            window.renewed[HOURS - 1] = word(40);
+            window.spent[COUNTERS - 1] = word(32);
+            window.renewed[COUNTERS - 1] = word(40);
             return Some(window);
         }
-        if bytes.len() != RECORD_LEN || bytes[..8] != RECORD_MAGIC || !summed(RECORD_LEN) {
+        let hours = match (bytes.len(), &bytes[..8.min(bytes.len())]) {
+            (RECORD_LEN, magic) if magic == RECORD_MAGIC => COUNTERS,
+            (RECORD_LEN_TWO, magic) if magic == RECORD_MAGIC_TWO => HOURS,
+            _ => return None,
+        };
+        if !summed(bytes.len()) {
             return None;
         }
         let mut window = Window {
@@ -2860,12 +3076,13 @@ impl Window {
             start: word(24),
             boot: word(32),
             start_tick: word(40),
-            spent: [0; HOURS],
-            renewed: [0; HOURS],
+            spent: [0; COUNTERS],
+            renewed: [0; COUNTERS],
         };
-        for at in 0..HOURS {
-            window.spent[at] = word(48 + at * 8);
-            window.renewed[at] = word(48 + (HOURS + at) * 8);
+        let skipped = COUNTERS - hours;
+        for at in 0..hours {
+            window.spent[skipped + at] = word(48 + at * 8);
+            window.renewed[skipped + at] = word(48 + (hours + at) * 8);
         }
         Some(window)
     }
@@ -2935,6 +3152,24 @@ fn locked_record(into: &Path) -> Option<std::fs::File> {
         .truncate(false)
         .open(into.join(RECORD))
         .ok()?;
+    locked(file)
+}
+
+/// The record the builds before this layout keep in `into` ([`RECORD_BEFORE`]), read under its
+/// lock as they take it, never created or written: `Ok(None)` when there is none.
+fn record_before(into: &Path) -> Result<Option<Window>, Unread> {
+    let file = match std::fs::File::open(into.join(RECORD_BEFORE)) {
+        Ok(file) => file,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(Unread::Unreadable),
+    };
+    let file = locked(file).ok_or(Unread::Unreadable)?;
+    read_record(&file)
+}
+
+/// `file` locked against every other process, waited for [`LOCK_WAIT`] at most; `None` when the
+/// lock was not had.
+fn locked(file: std::fs::File) -> Option<std::fs::File> {
     let until = std::time::Instant::now() + LOCK_WAIT;
     loop {
         match file.try_lock() {
@@ -2991,6 +3226,8 @@ impl CopyBudget {
     fn within(total: u64, renewals: u64, window: Duration, at_most: Duration) -> Self {
         Self {
             kept: std::sync::Mutex::default(),
+            lately: std::sync::Mutex::default(),
+            ticks_ahead: std::sync::atomic::AtomicU64::new(0),
             total,
             renewals,
             window,
@@ -3017,7 +3254,7 @@ impl CopyBudget {
         Clock {
             wall: wall.saturating_add_signed(kept.wall_shift),
             tick: ticks_since_boot()
-                .saturating_add(kept.ticks_ahead)
+                .saturating_add(self.ticks_ahead())
                 .saturating_sub(kept.ticks_back),
             boot: kept
                 .boot
@@ -3030,11 +3267,34 @@ impl CopyBudget {
         (self.window.as_millis() as u64 / HOURS as u64).max(1)
     }
 
-    /// The record `file` holds, moved on to the hour `now` is in: a fresh one when there is none,
-    /// and one spent in full in an hour beginning `now`, written over it, when it cannot be
-    /// trusted (D237 d); `None` when it cannot be read, or written over.
-    fn window_in(&self, file: &std::fs::File, now: &Clock) -> Option<Window> {
-        match read_record(file) {
+    /// How far a case has moved the tick count on, in ms.
+    fn ticks_ahead(&self) -> u64 {
+        self.ticks_ahead.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Now as a case has moved it, for what this process alone keeps.
+    fn instant(&self) -> std::time::Instant {
+        std::time::Instant::now() + Duration::from_millis(self.ticks_ahead())
+    }
+
+    fn lately(&self) -> std::sync::MutexGuard<'_, Lately> {
+        self.lately.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// The record `file` in `into` holds, or while it holds none the record of the layout before
+    /// ([`record_before`], CB3 m3), as read.
+    fn read_window(into: &Path, file: &std::fs::File) -> Result<Option<Window>, Unread> {
+        match read_record(file)? {
+            Some(window) => Ok(Some(window)),
+            None => record_before(into),
+        }
+    }
+
+    /// The record `file` in `into` holds, moved on to the hour `now` is in: a fresh one when
+    /// there is none, and one spent in full in an hour beginning `now`, written over it, when it
+    /// cannot be trusted (D237 d); `None` when it cannot be read, or written over.
+    fn window_in(&self, into: &Path, file: &std::fs::File, now: &Clock) -> Option<Window> {
+        match Self::read_window(into, file) {
             Ok(None) => return Some(Window::begun(now)),
             Ok(Some(window)) => {
                 // `None`: its oldest hour began in the future, the clock set back past it.
@@ -3046,8 +3306,8 @@ impl CopyBudget {
             Err(Unread::Unreadable) => return None,
         }
         let mut closed = Window::begun(now);
-        closed.spent[HOURS - 1] = self.total;
-        closed.renewed[HOURS - 1] = self.renewals;
+        closed.spent[COUNTERS - 1] = self.total;
+        closed.renewed[COUNTERS - 1] = self.renewals;
         write_record(file, &closed).ok()?;
         Some(closed)
     }
@@ -3068,7 +3328,7 @@ impl CopyBudget {
             return Err(make);
         };
         let now = self.clock(kept);
-        let Some(mut window) = self.window_in(&file, &now) else {
+        let Some(mut window) = self.window_in(into, &file, &now) else {
             return Err(make);
         };
         // What this process reserved and did not write is given back.
@@ -3090,9 +3350,9 @@ impl CopyBudget {
         let book = |bytes: u64| {
             let cost = bytes.saturating_add(RECORD_COST);
             let mut next = state.get();
-            next.spent[HOURS - 1] = next.spent[HOURS - 1].saturating_add(cost);
+            next.spent[COUNTERS - 1] = next.spent[COUNTERS - 1].saturating_add(cost);
             if renewal {
-                next.renewed[HOURS - 1] = next.renewed[HOURS - 1].saturating_add(cost);
+                next.renewed[COUNTERS - 1] = next.renewed[COUNTERS - 1].saturating_add(cost);
             }
             if write_record(&file, &next).is_err() {
                 return false;
@@ -3102,6 +3362,11 @@ impl CopyBudget {
             true
         };
         let allowance = Allowance::with(room, Some(&book));
+        if !renewal {
+            // A page search's whole making larger than the whole budget may be let through, as a
+            // first copy is, once a day a profile (CB3 M3).
+            allowance.passing(self.total, now.wall);
+        }
         let made = make(&allowance);
         if booked.get() > 0 {
             // The record now holds what was given back before; what this making left unwritten
@@ -3144,9 +3409,11 @@ impl CopyBudget {
         source: &Path,
         make: impl FnOnce(&Allowance) -> Option<u64>,
     ) -> Option<Option<u64>> {
+        // Renewals wait for each other here, so one source is never renewed twice at once.
         let mut kept = self.kept.lock().unwrap_or_else(|p| p.into_inner());
-        let instant = std::time::Instant::now() + Duration::from_millis(kept.ticks_ahead);
-        if kept
+        let instant = self.instant();
+        if self
+            .lately()
             .last
             .get(source)
             .is_some_and(|at| instant.duration_since(*at) < self.at_most)
@@ -3158,24 +3425,39 @@ impl CopyBudget {
         } else {
             make(&Allowance::unbounded())
         };
-        kept.last.insert(source.to_path_buf(), instant);
+        self.lately().last.insert(source.to_path_buf(), instant);
         Some(made)
     }
 
     /// `copy` found its source's as of now by a making in this process.
     fn compared(&self, copy: &Path) {
-        let mut kept = self.kept.lock().unwrap_or_else(|p| p.into_inner());
-        let instant = std::time::Instant::now() + Duration::from_millis(kept.ticks_ahead);
-        kept.compared.insert(copy.to_path_buf(), instant);
+        let instant = self.instant();
+        let mut lately = self.lately();
+        lately.compared.insert(copy.to_path_buf(), instant);
+        lately.refused.remove(copy);
     }
 
     /// Whether a making in this process found `copy` its source's less than `stale_after` ago.
     fn compared_within(&self, copy: &Path, stale_after: Duration) -> bool {
-        let kept = self.kept.lock().unwrap_or_else(|p| p.into_inner());
-        let instant = std::time::Instant::now() + Duration::from_millis(kept.ticks_ahead);
-        kept.compared
+        let instant = self.instant();
+        self.lately()
+            .compared
             .get(copy)
             .is_some_and(|at| instant.duration_since(*at) < stale_after)
+    }
+
+    /// The whole making of `copy` last refused, if one was.
+    fn refused(&self, copy: &Path) -> Option<Refused> {
+        self.lately().refused.get(copy).cloned()
+    }
+
+    /// A whole making of `copy` refused (`Some`), or nothing to remember of one (`None`).
+    fn refusal(&self, copy: &Path, refused: Option<Refused>) {
+        let mut lately = self.lately();
+        match refused {
+            Some(refused) => lately.refused.insert(copy.to_path_buf(), refused),
+            None => lately.refused.remove(copy),
+        };
     }
 
     /// The bytes every copy in `into` spent in the last 24 hours, and renewals' part of them,
@@ -3186,7 +3468,7 @@ impl CopyBudget {
         let kept = self.kept.lock().unwrap_or_else(|p| p.into_inner());
         let file = locked_record(into).expect("the record");
         let now = self.clock(&kept);
-        match read_record(&file) {
+        match Self::read_window(into, &file) {
             Ok(Some(window)) => match window.advanced(&now, self.hour()) {
                 Some(mut window) => {
                     window.given_back(kept.unspent);
@@ -3203,7 +3485,8 @@ impl CopyBudget {
     fn later(&self, by: Duration) {
         let mut kept = self.kept.lock().unwrap_or_else(|p| p.into_inner());
         kept.wall_shift += by.as_millis() as i64;
-        kept.ticks_ahead += by.as_millis() as u64;
+        self.ticks_ahead
+            .fetch_add(by.as_millis() as u64, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// The wall clock alone set by `by_ms` (forward or back), as a person or a time source sets
@@ -3220,8 +3503,10 @@ impl CopyBudget {
     #[cfg(test)]
     fn restarted_with_the_same_boot_number(&self) {
         let mut kept = self.kept.lock().unwrap_or_else(|p| p.into_inner());
-        kept.ticks_back = ticks_since_boot().saturating_add(kept.ticks_ahead);
-        kept.ticks_ahead = 0;
+        let ahead = self
+            .ticks_ahead
+            .swap(0, std::sync::atomic::Ordering::Relaxed);
+        kept.ticks_back = ticks_since_boot().saturating_add(ahead);
     }
 
     /// The PC started again, for a case: another boot, its tick count from nothing.
@@ -3229,7 +3514,8 @@ impl CopyBudget {
     fn rebooted(&self) {
         let mut kept = self.kept.lock().unwrap_or_else(|p| p.into_inner());
         kept.boot = Some(read_boot_id().wrapping_add(1).max(1));
-        kept.ticks_ahead = 0;
+        self.ticks_ahead
+            .store(0, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
@@ -4722,8 +5008,17 @@ mod tests {
             "record flushed",
             "record in place",
         ];
+        // What was written, in order: the source's reads left out.
+        let written: Vec<_> = STEPS.with(|steps| {
+            steps
+                .borrow()
+                .iter()
+                .copied()
+                .filter(|step| *step != "source read")
+                .collect()
+        });
         assert_eq!(
-            STEPS.with(|steps| steps.borrow().clone()),
+            written,
             [&first[..], &fold[..]].concat(),
             "a record was written before its copy was on the disk, or the record before was \
              not void on the disk before the copy's first block"
@@ -4763,7 +5058,7 @@ mod tests {
     /// **Renewals write at most their budget in any day** (D231 a): a renewal is given what is
     /// left of the day's bytes, each reservation counting its own write of the record; one that
     /// would write more reserves nothing and is not answered, none runs once they are spent, and a
-    /// day after the window began they are given back.
+    /// day after the hour they were spent in ended they are given back (CB3 M1).
     #[test]
     fn renewals_write_at_most_their_budget_in_a_day() {
         let dir = tempfile::tempdir().expect("a folder");
@@ -4782,7 +5077,7 @@ mod tests {
         });
         assert_eq!(tried, None, "a renewal ran with the day's bytes spent");
         assert!(!ran.get());
-        copies.later(DAY - Duration::from_secs(1));
+        copies.later(DAY + DAY / 24 - Duration::from_secs(1));
         assert_eq!(
             copies.renew(into, source, write(1)),
             None,
@@ -4804,7 +5099,7 @@ mod tests {
     /// still writes and one a byte more none; with less than a block left nothing may be
     /// written (CB1B C1: no making writes less) and no renewal runs, though renewals' own budget
     /// is not spent; renewals stop at their own budget inside it while page searches go on; and a
-    /// day after, the bytes are given back.
+    /// day after their hour ended, the bytes are given back.
     #[test]
     fn every_copy_together_writes_at_most_the_days_budget() {
         let dir = tempfile::tempdir().expect("a folder");
@@ -4843,7 +5138,7 @@ mod tests {
         assert_eq!(tried, None, "a renewal ran with every copy's bytes spent");
         assert!(!ran.get());
         assert_eq!(copies.spent(into), (28_672, 8_191));
-        copies.later(DAY);
+        copies.later(DAY + DAY / 24);
         assert_eq!(copies.renew(into, source, write(12_288)), Some(Some(12_288)));
         assert_eq!(
             copies.renew(into, source, write(1)),
@@ -4868,11 +5163,12 @@ mod tests {
         assert_eq!(copies.renew(other.path(), source, write(1)), None);
     }
 
-    /// **The budget is the sum of the last 24 hours** (D238 a): bytes spent half a day apart are
-    /// each given back a day after the hour they were spent in, never together at the end of one
-    /// fixed window, and renewals' part with them; spending at a window's end and the next one's
-    /// start never puts more than the budget into 24 hours; and the record stays one fixed-size
-    /// block in its one file through two days of hours.
+    /// **Any 24 hours hold at most the budget** (D238 a, CB3 M1): bytes spent half a day apart are
+    /// each given back a day after the hour they were spent in ended, never together at the end
+    /// of one fixed window, and renewals' part with them; the whole budget spent in an hour's last
+    /// minute is still counted at 24 h 00 m, 23 h 01 m later, and given back at 25 h 00 m; spending
+    /// at a window's end and the next one's start never puts more than the budget into 24 hours;
+    /// and the record stays one fixed-size block in its one file through two days of hours.
     #[test]
     fn any_24_hours_hold_at_most_the_budget() {
         let dir = tempfile::tempdir().expect("a folder");
@@ -4888,17 +5184,17 @@ mod tests {
         );
         assert_eq!(copies.spent(into), (40_960, 20_480));
         assert_eq!(copies.spend(into, false, write(1)), None, "past the budget");
-        copies.later(hour * 12 - Duration::from_secs(1));
+        copies.later(hour * 13 - Duration::from_secs(1));
         assert_eq!(
             copies.spend(into, false, write(1)),
             None,
-            "given back early"
+            "given back before a day after its hour ended"
         );
         copies.later(Duration::from_secs(1));
         assert_eq!(
             copies.spent(into),
             (20_480, 20_480),
-            "a day after the first hour, other than that hour's bytes were given back"
+            "a day after the first hour ended, other than that hour's bytes were given back"
         );
         assert_eq!(
             copies.renew(into, source, write(1)),
@@ -4910,8 +5206,35 @@ mod tests {
         copies.later(hour * 12);
         assert_eq!(copies.spent(into), (20_480, 0));
 
+        // The whole budget spent by the end of the first hour (8,192 at its start, 32,768 at
+        // 0 h 59 m): a making at 24 h 00 m, 23 h 01 m after the last, would put 65,536 bytes into
+        // 23 h 01 m, so it is refused; at 25 h 00 m that hour is a day past its end.
+        let other = tempfile::tempdir().expect("a folder");
+        let copies = CopyBudget::within(40_960, 40_960, DAY, Duration::ZERO);
+        let minute = Duration::from_secs(60);
+        assert_eq!(copies.spend(other.path(), false, write(4_096)), Some(4_096));
+        copies.later(minute * 59);
+        assert_eq!(
+            copies.spend(other.path(), false, write(28_672)),
+            Some(28_672)
+        );
+        assert_eq!(copies.spent(other.path()), (40_960, 0));
+        copies.later(hour * 23 + minute);
+        assert_eq!(
+            copies.spend(other.path(), false, write(28_672)),
+            None,
+            "two whole budgets in 23 h 01 m"
+        );
+        copies.later(hour);
+        assert_eq!(
+            copies.spend(other.path(), false, write(28_672)),
+            Some(28_672),
+            "a day after its hour ended, the first hour's bytes were not given back"
+        );
+
         // A making tried once an hour at hour 0 and in hours 19 to 28: under one fixed window
-        // hours 19 to 22 and 24 to 28 would each be given room, nine makings in 24 hours.
+        // hours 19 to 22 and 24 to 28 would each be given room, nine makings in 24 hours; hour 0's
+        // is given back at hour 25.
         let other = tempfile::tempdir().expect("a folder");
         let copies = CopyBudget::within(40_960, 40_960, DAY, Duration::ZERO);
         let mut made = [0u64; 48];
@@ -4936,64 +5259,99 @@ mod tests {
             6,
             "{made:?}"
         );
+        assert!(made[25] > 0 && made[24] == 0, "{made:?}");
         let files: Vec<_> = std::fs::read_dir(other.path())
             .expect("the folder")
             .flatten()
             .map(|entry| entry.file_name())
             .collect();
-        assert_eq!(files, [RECORD]);
+        assert_eq!(files, ["copies.budget2"]);
         assert_eq!(
             std::fs::read(other.path().join(RECORD))
                 .expect("the record")
                 .len(),
-            440
+            456
         );
     }
 
-    /// **A record of the layout before is read as its window** (D238 a): the one fixed window's
-    /// bytes, begun 12 hours ago, are counted until that window would have ended, then given back,
-    /// and the record is written in this layout from its next reservation.
+    /// **A record of a layout before is read once, from its own file, and never written** (D238 a,
+    /// CB3 m3): the one fixed window's bytes (`frcopy01`), begun 12 hours ago, are counted until a
+    /// day after the hour that began at its start ended, then given back; 24 hourly counters
+    /// (`frcopy02`) are read as the newest 24 of 25. The record is written in this layout into
+    /// `copies.budget2` from its next reservation, the old file is left byte for byte as it was,
+    /// and once the new record holds one the old is not read again.
     #[test]
     fn a_record_of_the_layout_before_is_read_as_its_window() {
-        let dir = tempfile::tempdir().expect("a folder");
-        let into = dir.path();
         let hour = DAY / 24;
         let now = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .expect("after 1970")
             .as_millis() as u64;
-        let mut before = [0u8; 64];
-        before[..8].copy_from_slice(b"frcopy01");
+        let sealed = |mut bytes: Vec<u8>| {
+            let len = bytes.len();
+            let sum = fnv64(&bytes[..len - 8]);
+            bytes[len - 8..].copy_from_slice(&sum.to_le_bytes());
+            bytes
+        };
+        let words = |magic: &[u8; 8], values: &[u64], len: usize| {
+            let mut bytes = vec![0u8; len];
+            bytes[..8].copy_from_slice(magic);
+            for (at, value) in values.iter().enumerate() {
+                bytes[8 + at * 8..16 + at * 8].copy_from_slice(&value.to_le_bytes());
+            }
+            sealed(bytes)
+        };
         // Begun 12 hours ago in a boot not known, 20,480 bytes spent and 8,192 of them renewals'.
-        for (at, value) in [now - 12 * 3_600_000, 0, 0, 20_480, 8_192]
-            .into_iter()
-            .enumerate()
-        {
-            before[8 + at * 8..16 + at * 8].copy_from_slice(&u64::to_le_bytes(value));
+        let one = words(
+            b"frcopy01",
+            &[now - 12 * 3_600_000, 0, 0, 20_480, 8_192],
+            64,
+        );
+        // Its newest hour begun 90 minutes ago (so ended 30 minutes ago) in a boot not known,
+        // 20,480 bytes spent in it and 8,192 of them renewals'.
+        let mut fields = vec![now - 9_000_000, 1, now - 5_400_000, 0, 0];
+        fields.extend((0..24).map(|at| if at == 23 { 20_480 } else { 0 }));
+        fields.extend((0..24).map(|at| if at == 23 { 8_192 } else { 0 }));
+        let two = words(b"frcopy02", &fields, 440);
+        for (what, before, back_in) in [
+            ("frcopy01", one, hour * 13),
+            ("frcopy02", two, hour * 23 + hour / 2),
+        ] {
+            let dir = tempfile::tempdir().expect("a folder");
+            let into = dir.path();
+            std::fs::write(into.join("copies.budget"), &before).expect("a record before");
+            let copies = CopyBudget::within(40_960, 40_960, DAY, Duration::ZERO);
+            assert_eq!(copies.spent(into), (20_480, 8_192), "{what}");
+            assert_eq!(
+                copies.spend(into, false, write(16_384)),
+                Some(16_384),
+                "{what}: the record before was not read as its window"
+            );
+            assert_eq!(
+                std::fs::read(into.join("copies.budget2"))
+                    .expect("the record")
+                    .len(),
+                456,
+                "{what}"
+            );
+            assert_eq!(
+                std::fs::read(into.join("copies.budget")).expect("the record before"),
+                before,
+                "{what}: the record before was written"
+            );
+            assert_eq!(copies.spend(into, false, write(1)), None, "{what}");
+            copies.later(back_in - Duration::from_secs(1));
+            assert_eq!(
+                copies.spend(into, false, write(1)),
+                None,
+                "{what}: given back early"
+            );
+            copies.later(Duration::from_secs(1));
+            assert_eq!(copies.spent(into), (20_480, 0), "{what}");
+            // Read once: the old file spoiled now changes nothing.
+            std::fs::write(into.join("copies.budget"), b"spoiled").expect("spoiled");
+            assert_eq!(copies.spent(into), (20_480, 0), "{what}: read again");
         }
-        let sum = fnv64(&before[..56]);
-        before[56..].copy_from_slice(&sum.to_le_bytes());
-        std::fs::write(into.join(RECORD), before).expect("a record of the layout before");
-        let copies = CopyBudget::within(40_960, 40_960, DAY, Duration::ZERO);
-        assert_eq!(copies.spent(into), (20_480, 8_192));
-        assert_eq!(
-            copies.spend(into, false, write(16_384)),
-            Some(16_384),
-            "the record before was not read as its window"
-        );
-        assert_eq!(
-            std::fs::read(into.join(RECORD)).expect("the record").len(),
-            440
-        );
-        assert_eq!(copies.spend(into, false, write(1)), None);
-        copies.later(hour * 12 - Duration::from_secs(1));
-        assert_eq!(
-            copies.spend(into, false, write(1)),
-            None,
-            "given back early"
-        );
-        copies.later(Duration::from_secs(1));
-        assert_eq!(copies.spent(into), (20_480, 0));
     }
 
     /// **The record's own writes are counted** (D237 a, CB2 C1): each reservation spends the
@@ -5008,7 +5366,7 @@ mod tests {
         assert_eq!(copies.spend(&into, false, write(8_192)), Some(8_192));
         assert_eq!(copies.spent(&into), (8_192 + 4_096, 0));
         let before = std::fs::read(into.join(RECORD)).expect("the record");
-        assert_eq!(before.len(), 440, "the record is not one fixed-size block");
+        assert_eq!(before.len(), 456, "the record is not one fixed-size block");
         assert_eq!(copies.spend(&into, false, |_| Some(0)), Some(0));
         assert_eq!(
             std::fs::read(into.join(RECORD)).expect("the record"),
@@ -5127,8 +5485,8 @@ mod tests {
 
     /// **A record that cannot be trusted counts as spent** (D237 d, CB2 m1): one with a byte
     /// changed, one cut short, and one of another layout give no making room, are written over as
-    /// a window spent from now, and give the budget back only a day later; a record nobody can
-    /// read gives no making room and is not written over.
+    /// an hour spent in full from now, and give the budget back only a day after that hour ends; a
+    /// record nobody can read gives no making room and is not written over.
     #[test]
     fn a_record_that_cannot_be_trusted_counts_as_spent() {
         for (what, spoil) in [
@@ -5152,7 +5510,7 @@ mod tests {
                 "{what}: a record that cannot be trusted gave room"
             );
             assert_eq!(copies.spent(into), (1_000_000, 1_000_000), "{what}");
-            copies.later(DAY - Duration::from_secs(1));
+            copies.later(DAY + DAY / 24 - Duration::from_secs(1));
             assert_eq!(
                 copies.spend(into, false, write(4_096)),
                 None,
@@ -5193,16 +5551,20 @@ mod tests {
         }
     }
 
-    /// **A clock set forward or back does not give the budget again** (D237 b, d; CB2 m2):
-    /// within one boot a wall clock set a day and a minute forward leaves the budget spent (its
-    /// hours are aged by the tick count); set back a minute or a day it gives back nothing early
-    /// and closes nothing (CB2B M1); a restart whose boot number did not move is aged by the wall
-    /// clock; after a restart of the PC the wall clock ages it, and a record whose oldest hour is
-    /// in the future is spent from then for a day.
+    /// **A clock set forward or back does not give the budget again, or keep it** (D237 b, d;
+    /// CB2 m2, CB2B M1, CB3 M2): within one boot the tick count alone ages the record, so a wall
+    /// clock set a day and a minute forward leaves the budget spent, and one set back two hours or
+    /// a day and a minute gives back nothing early or late and closes nothing; a write after a
+    /// step forward anchors the record to the clock as stepped, so a restart a minute later still
+    /// finds it spent; a restart whose boot number did not move is aged by the wall clock; after a
+    /// restart of the PC the wall clock ages it, and a record whose oldest hour is in the future
+    /// is spent from then. Bytes are given back a day after their hour ended (CB3 M1).
     #[test]
     fn a_clock_set_forward_or_back_does_not_give_the_budget_again() {
         let minute = 60_000i64;
         let day = DAY.as_millis() as i64;
+        let hour = day / 24;
+        let after_hour = DAY + DAY / 24;
         let spent = |copies: &CopyBudget, into: &Path| {
             assert_eq!(copies.spend(into, false, write(16_384)), Some(16_384));
             assert_eq!(copies.spend(into, false, write(4_096)), None, "not spent");
@@ -5219,22 +5581,27 @@ mod tests {
             "a clock set forward a day gave the budget again"
         );
         copies.clock_set(-(day + minute));
-        copies.later(DAY);
+        copies.later(after_hour);
         assert_eq!(copies.spend(dir.path(), false, write(4_096)), Some(4_096));
 
-        // Back a minute, within the boot: nothing is given back early, the minute included.
+        // Back two hours, within the boot: given back a day after their hour ended, no earlier
+        // and no later.
         let dir = tempfile::tempdir().expect("a folder");
         let copies = CopyBudget::within(20_480, 20_480, DAY, Duration::ZERO);
         spent(&copies, dir.path());
-        copies.clock_set(-minute);
-        copies.later(DAY);
+        copies.clock_set(-2 * hour);
+        copies.later(after_hour - Duration::from_secs(1));
         assert_eq!(
             copies.spend(dir.path(), false, write(4_096)),
             None,
-            "a clock set back a minute gave bytes back early"
+            "a clock set back two hours gave bytes back early"
         );
-        copies.later(Duration::from_millis(minute as u64));
-        assert_eq!(copies.spend(dir.path(), false, write(4_096)), Some(4_096));
+        copies.later(Duration::from_secs(1));
+        assert_eq!(
+            copies.spend(dir.path(), false, write(4_096)),
+            Some(4_096),
+            "a clock set back two hours kept bytes counted past their day"
+        );
 
         // Back a day and a minute, within the boot: the tick count ages it, so what is left is
         // given and what was spent is given back a day after it was, no earlier (CB2B M1).
@@ -5248,10 +5615,31 @@ mod tests {
             "within the boot, a clock set back closed the budget"
         );
         assert_eq!(copies.spent(dir.path()), (16_384, 0));
-        copies.later(DAY - Duration::from_secs(1));
+        copies.later(after_hour - Duration::from_secs(1));
         assert_eq!(copies.spent(dir.path()), (16_384, 0), "given back early");
         copies.later(Duration::from_secs(1));
         assert_eq!(copies.spent(dir.path()), (0, 0));
+
+        // Forward a day, an hour and a minute within the boot (a time sync), a making after it,
+        // then the PC restarted a minute later: the record was anchored to the clock as stepped
+        // at that write, so the restart gives nothing back.
+        let dir = tempfile::tempdir().expect("a folder");
+        let copies = CopyBudget::within(20_480, 20_480, DAY, Duration::ZERO);
+        assert_eq!(copies.spend(dir.path(), false, write(8_192)), Some(8_192));
+        copies.clock_set(day + hour + minute);
+        assert_eq!(copies.spend(dir.path(), false, write(4_096)), Some(4_096));
+        assert_eq!(copies.spent(dir.path()), (20_480, 0));
+        copies.rebooted();
+        copies.clock_set(minute);
+        assert_eq!(
+            copies.spend(dir.path(), false, write(4_096)),
+            None,
+            "a step forward within the boot was carried across the restart as time passed"
+        );
+        assert_eq!(copies.spent(dir.path()), (20_480, 0));
+        // A day after the hour the write anchored ended.
+        copies.clock_set(day + hour);
+        assert_eq!(copies.spend(dir.path(), false, write(4_096)), Some(4_096));
 
         // A restart whose boot number did not move (the tick count behind the hour's): aged by
         // the wall clock, as across a boot, never failed closed.
@@ -5259,7 +5647,7 @@ mod tests {
         let copies = CopyBudget::within(20_480, 20_480, DAY, Duration::ZERO);
         spent(&copies, dir.path());
         copies.restarted_with_the_same_boot_number();
-        copies.later(DAY - Duration::from_millis(minute as u64));
+        copies.later(after_hour - Duration::from_millis(minute as u64));
         assert_eq!(copies.spend(dir.path(), false, write(4_096)), None, "early");
         copies.later(Duration::from_millis(minute as u64));
         assert_eq!(
@@ -5274,7 +5662,7 @@ mod tests {
         let copies = CopyBudget::within(20_480, 20_480, DAY, Duration::ZERO);
         spent(&copies, dir.path());
         copies.rebooted();
-        copies.clock_set(day - minute);
+        copies.clock_set(day + hour - minute);
         assert_eq!(copies.spend(dir.path(), false, write(4_096)), None, "early");
         copies.clock_set(minute);
         assert_eq!(copies.spend(dir.path(), false, write(4_096)), Some(4_096));
@@ -5283,7 +5671,7 @@ mod tests {
         spent(&copies, dir.path());
         copies.rebooted();
         copies.clock_set(-minute);
-        copies.later(DAY);
+        copies.later(after_hour);
         assert_eq!(
             copies.spend(dir.path(), false, write(4_096)),
             None,
@@ -5297,7 +5685,7 @@ mod tests {
         copies.rebooted();
         copies.clock_set(-(day + minute));
         assert_eq!(copies.spend(dir.path(), false, write(4_096)), None);
-        copies.later(DAY - Duration::from_secs(1));
+        copies.later(after_hour - Duration::from_secs(1));
         assert_eq!(copies.spend(dir.path(), false, write(4_096)), None);
         copies.later(Duration::from_secs(1));
         assert_eq!(copies.spend(dir.path(), false, write(4_096)), Some(4_096));
@@ -5498,7 +5886,7 @@ mod tests {
             !found.iter().any(|url| url.contains("new.example")),
             "a copy was made past the budget: {found:?}"
         );
-        copies.later(DAY);
+        copies.later(DAY + DAY / 24);
         let found = urls(from_profile(&profile, "new", history, &scratch, &copies));
         assert!(
             found.iter().any(|url| url.contains("new.example")),
@@ -5691,8 +6079,9 @@ mod tests {
     /// part made for the budget** (CB2 M2): a source that grows while the first try is compared
     /// is copied to the length it had then, found changed, and taken again; the try that settles
     /// reserves exactly what it writes, its void and its record (three blocks written, a block
-    /// and two of bookkeeping). Given exactly that, the making finishes; given a byte less, it
-    /// writes nothing and the copy as it was keeps its record.
+    /// and two of bookkeeping), and the record's void should writing the record fail. Given
+    /// exactly that, the making finishes; given a byte less, it writes nothing and the copy as it
+    /// was keeps its record.
     #[test]
     fn a_source_grown_while_it_was_compared_is_made_whole_or_not_begun() {
         let (made, used, recorded, copied) = grown_while_compared(u64::MAX);
@@ -5705,14 +6094,16 @@ mod tests {
         assert_eq!(used, 3 * 4096 + 4096 + 8192 + 4096);
         assert!(recorded);
         assert_eq!(copied.len(), 5 * 4096);
-        let (made, _, recorded, copied) = grown_while_compared(used);
+        // Its bound holds the record's void too, should writing the record fail (CB3 m6).
+        let bound = used + 4096;
+        let (made, _, recorded, copied) = grown_while_compared(bound);
         assert_eq!(
             made,
             Ok(3 * 4096),
             "given its bound exactly, the making did not finish"
         );
         assert!(recorded && copied.len() == 5 * 4096);
-        let (made, taken, recorded, copied) = grown_while_compared(used - 1);
+        let (made, taken, recorded, copied) = grown_while_compared(bound - 1);
         assert_eq!(made, Err(Failed::Stale));
         assert_eq!(taken, 0, "a making the budget could not hold wrote");
         assert!(
@@ -5921,15 +6312,17 @@ mod tests {
     }
 
     /// **A whole copy the budget cannot hold is not begun, and one stopped part way leaves the
-    /// copy read as it was** (D238 b): given a byte less than one whole making's bound, nothing is
-    /// written; given exactly that and the source changed while the whole copy was compared, the
-    /// second try's two blocks leave too little for the bookkeeping, so the making stops, its file is
-    /// removed and the copy is answered as it was; given room it finishes.
+    /// copy read as it was** (D238 b): given a byte less than one whole making's bound (its
+    /// bytes, the void, the rename, the record or the void after it failed, CB3 m6, and the
+    /// stamp), nothing is written; given exactly that and the source changed while the whole copy
+    /// was compared, the second try's three blocks leave too little for the bookkeeping, so the
+    /// making stops, its file is removed and the copy is answered as it was; given room it
+    /// finishes.
     #[test]
     fn a_whole_copy_stopped_part_way_leaves_the_copy_read_as_it_was() {
         let (dir, source, copy) = rewritten_past_staging();
         let whole = with_suffix(&copy, ".whole");
-        let bound = PAST_STAGING as u64 * 4096 + 4096 + 4096 + 8192 + 4096;
+        let bound = PAST_STAGING as u64 * 4096 + 4096 + 4096 + 8192 + 4096 + 4096;
         let allowance = Allowance::with(bound - 1, None);
         assert_eq!(
             resync(&source, &copy, &|| {}, &allowance),
@@ -5943,13 +6336,17 @@ mod tests {
         assert!(!whole.exists());
         assert!(still_the_first(&copy));
 
+        let changed = || {
+            let mut bytes = past_staging(2);
+            for block in [7, 9, 11] {
+                bytes[4096 * block + 100] = 0xee;
+            }
+            bytes
+        };
         let once = std::cell::Cell::new(false);
         let change = || {
             if !once.replace(true) {
-                let mut bytes = past_staging(2);
-                bytes[4096 * 7 + 100] = 0xee;
-                bytes[4096 * 9 + 100] = 0xee;
-                std::fs::write(&source, bytes).expect("changed again");
+                std::fs::write(&source, changed()).expect("changed again");
             }
         };
         let allowance = Allowance::with(bound, None);
@@ -5964,16 +6361,17 @@ mod tests {
         );
         let held = Held::of(&source, &dir.path().join("copies")).expect("held");
         assert_eq!(
-            held.fresh_within(Duration::ZERO, &Allowance::with(bound - 1, None)),
+            held.fresh_within(
+                Duration::ZERO,
+                &CopyBudget::unbounded(),
+                &Allowance::with(bound - 1, None)
+            ),
             Some(0),
             "the copy as it was was not answered"
         );
         drop(held);
         assert!(resync(&source, &copy, &|| {}, &Allowance::with(u64::MAX, None)).is_ok());
-        let mut changed = past_staging(2);
-        changed[4096 * 7 + 100] = 0xee;
-        changed[4096 * 9 + 100] = 0xee;
-        assert!(std::fs::read(&copy).expect("the copy") == changed);
+        assert!(std::fs::read(&copy).expect("the copy") == changed());
     }
 
     /// **A whole copy whose rename is refused puts the record back** (D238 b): with the copy held
@@ -5998,6 +6396,179 @@ mod tests {
             still_the_first(&copy),
             "a refused rename left the copy without its record"
         );
+    }
+
+    /// **A history larger than the whole budget is made whole once a day** (CB3 M3): a vouched
+    /// copy of a 36 MB source rewritten whole, under a 30 MB budget, is made whole by the page
+    /// search and counted in full; rewritten again within the day it is not let through, and the
+    /// copy as it was answers; a day after the pass it is made whole again.
+    #[test]
+    fn a_history_larger_than_the_budget_is_made_whole_once_a_day() {
+        let (dir, source, copy) = rewritten_past_staging();
+        let into = dir.path().join("copies");
+        let copies = CopyBudget::within(30 << 20, 30 << 20, DAY, Duration::ZERO);
+        let held = Held::of(&source, &into).expect("held");
+        let bytes = PAST_STAGING as u64 * 4096;
+        assert_eq!(
+            held.fresh(Duration::ZERO, &copies),
+            Some(bytes),
+            "a history larger than the budget was not made whole"
+        );
+        assert!(std::fs::read(&copy).expect("the copy") == past_staging(2));
+        let (spent, _) = copies.spent(&into);
+        assert!(
+            spent > bytes && spent > 30 << 20,
+            "the pass was not counted in full: {spent}"
+        );
+        std::fs::write(&source, past_staging(3)).expect("rewritten again");
+        copies.later(DAY - Duration::from_secs(60));
+        assert_eq!(held.fresh(Duration::ZERO, &copies), Some(0));
+        assert!(
+            std::fs::read(&copy).expect("the copy") == past_staging(2),
+            "let through twice in a day"
+        );
+        assert_eq!(copies.spent(&into).0, spent, "a refused pass was counted");
+        copies.later(Duration::from_secs(60));
+        assert_eq!(
+            held.fresh(Duration::ZERO, &copies),
+            Some(bytes),
+            "not let through a day after the pass"
+        );
+        assert!(std::fs::read(&copy).expect("the copy") == past_staging(3));
+    }
+
+    /// **A refused whole making is remembered** (CB3 M3): once the day's pass is used, a page
+    /// search that compares the source and is refused leaves the next page search reading nothing
+    /// of the source while the source and the copy are as they were; a change to the source is
+    /// read again, and a day after the pass the making is let through again.
+    #[test]
+    fn a_refused_whole_making_does_not_read_the_source_again() {
+        let (dir, source, copy) = rewritten_past_staging();
+        let into = dir.path().join("copies");
+        let copies = CopyBudget::within(30 << 20, 30 << 20, DAY, Duration::ZERO);
+        let held = Held::of(&source, &into).expect("held");
+        let bytes = PAST_STAGING as u64 * 4096;
+        assert_eq!(held.fresh(Duration::ZERO, &copies), Some(bytes));
+        let read = || {
+            STEPS.with(|steps| steps.borrow_mut().clear());
+            let made = held.fresh(Duration::ZERO, &copies);
+            let read = STEPS.with(|steps| steps.borrow().contains(&"source read"));
+            (made, read)
+        };
+        std::fs::write(&source, past_staging(3)).expect("rewritten again");
+        assert_eq!(read(), (Some(0), true), "the refusal was not compared");
+        assert_eq!(
+            read(),
+            (Some(0), false),
+            "a refused whole making read the source again"
+        );
+        assert_eq!(read(), (Some(0), false));
+        std::fs::write(&source, past_staging(4)).expect("changed");
+        assert_eq!(read(), (Some(0), true), "a changed source was not read");
+        assert_eq!(read(), (Some(0), false));
+        copies.later(DAY);
+        assert_eq!(
+            read(),
+            (Some(bytes), true),
+            "the day's pass was kept from it"
+        );
+        assert!(std::fs::read(&copy).expect("the copy") == past_staging(4));
+    }
+
+    /// **A whole making stopped by a quit leaves nothing behind for long** (CB3 m2): a
+    /// `<copy>.whole` with its log and index left beside a copy are removed when the copy is next
+    /// held; the sweep removes one whose copy no read holds, and leaves one whose copy is held.
+    #[test]
+    fn a_whole_copy_left_by_a_quit_is_removed() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let browser = Browser::new(&dir.path().join("places.sqlite"), 4096);
+        browser.visit_many(10, "site");
+        let into = dir.path().join("copies");
+        let copy = readable_copy(&browser.path, &into, STALE_AFTER).expect("a copy");
+        let left = || {
+            for path in whole_files(&copy) {
+                std::fs::write(path, b"a whole copy part made").expect("left");
+            }
+        };
+        let none_left = || whole_files(&copy).iter().all(|path| !path.exists());
+        left();
+        let held = Held::of(&browser.path, &into).expect("held");
+        assert!(none_left(), "holding the copy left its whole copy");
+        left();
+        super::sweep(&into, &[copy.clone()], KEEP_ORPHANS_FOR);
+        assert!(
+            whole_files(&copy).iter().all(|path| path.exists()),
+            "the sweep removed a whole copy while its copy was held"
+        );
+        drop(held);
+        super::sweep(&into, &[copy.clone()], KEEP_ORPHANS_FOR);
+        assert!(
+            none_left(),
+            "the sweep kept a whole copy for its day of grace"
+        );
+        assert!(copy.exists() && Made::read(&copy).is_some());
+    }
+
+    /// **A copy's record voided after it could not be written is counted** (CB3 m6): a making
+    /// whose record cannot be written (its `.made.part` a folder) voids the record from bytes it
+    /// took, in [`finish`] and in a whole making's [`swap_in`] alike; its bound held them.
+    #[test]
+    fn a_record_voided_after_failing_is_counted() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let source = dir.path().join("History");
+        let block = |n: u8| vec![n; 4096];
+        std::fs::write(&source, [block(1), block(2)].concat()).expect("a source");
+        let copy = readable_copy(&source, &dir.path().join("copies"), STALE_AFTER).expect("a copy");
+        std::fs::write(&source, [block(1), block(3)].concat()).expect("written again");
+        std::fs::create_dir(with_suffix(&copy, ".made.part")).expect("a folder in its way");
+        let allowance = Allowance::with(u64::MAX, None);
+        assert_eq!(resync(&source, &copy, &|| {}, &allowance), Ok(4096));
+        // The block, the void before it, the record taken, the void after it failed, the stamp.
+        assert_eq!(allowance.used(), 4096 + 4096 + 8192 + 4096 + 4096);
+        assert!(Made::read(&copy).is_none());
+
+        let (_dir, source, copy) = rewritten_past_staging();
+        std::fs::create_dir(with_suffix(&copy, ".made.part")).expect("a folder in its way");
+        let allowance = Allowance::with(u64::MAX, None);
+        let bytes = PAST_STAGING as u64 * 4096;
+        assert_eq!(resync(&source, &copy, &|| {}, &allowance), Ok(bytes));
+        assert_eq!(
+            allowance.used(),
+            bytes + 4096 + 4096 + 8192 + 4096 + 4096,
+            "the whole making's void after its record failed"
+        );
+        assert!(Made::read(&copy).is_none());
+    }
+
+    /// **A freshness check never waits for a making** (CB3 m4): while one making holds the budget
+    /// (another profile's, a whole one taking seconds), asking whether a copy was found fresh
+    /// lately answers at once.
+    #[test]
+    fn a_freshness_check_does_not_wait_for_a_making() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let copies = CopyBudget::within(1_000_000, 1_000_000, DAY, Duration::ZERO);
+        let copy = dir.path().join("a copy");
+        copies.compared(&copy);
+        let (entered, inside) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let (budget, into) = (&copies, dir.path());
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                budget.spend(into, false, |_| {
+                    entered.send(()).expect("told");
+                    let _ = released.recv_timeout(Duration::from_secs(30));
+                })
+            });
+            inside.recv().expect("the making began");
+            let (answer, answered) = std::sync::mpsc::channel();
+            let copy = &copy;
+            scope.spawn(move || {
+                let _ = answer.send(budget.compared_within(copy, STALE_AFTER));
+            });
+            let got = answered.recv_timeout(Duration::from_secs(2));
+            let _ = release.send(());
+            assert_eq!(got, Ok(true), "a freshness check waited for a making");
+        });
     }
 
     /// **Every path that drops a copy's record voids it on the disk first** (CB2 M4): a copy that
