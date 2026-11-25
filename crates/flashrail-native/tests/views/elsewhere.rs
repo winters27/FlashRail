@@ -106,6 +106,49 @@ fn tabs_read_late_land_below_the_rows_on_screen(cx: &mut TestAppContext) {
     );
 }
 
+/// **Pages from history copies still being made fresh are asked for again** (D247 b): the pages
+/// of the copies on disk come with the rest, the fresh copies' are asked for after, and a page
+/// visited since lands below the pages on screen while the page shown stays where it was.
+#[gpui::test]
+fn pages_made_fresh_late_land_below_the_pages_on_screen(cx: &mut TestAppContext) {
+    let found = vec![
+        row("file", "fire.txt", "C:\\fire.txt", "File"),
+        row("browser", "Fire safety", "Edge", "History"),
+    ];
+    let brain = brain(Ok(found));
+    brain.set_late_pages(Some(vec![
+        row("browser", "Fire drill", "Edge", "History"),
+        row("browser", "Fire safety", "Edge", "History"),
+    ]));
+    let mut launcher = open_over(cx, brain.clone());
+    launcher.typed("f");
+    later(&mut launcher, 120);
+    assert!(launcher
+        .calls()
+        .contains(&BrainCall::LatePages("f".into())));
+    let ids = launcher.ids();
+    let at = |id: &str| ids.iter().position(|one| one == id);
+    assert_eq!(
+        ids.iter().filter(|id| *id == "browser:Fire safety").count(),
+        1,
+        "a page shown was shown twice: {ids:?}"
+    );
+    assert!(
+        at("browser:Fire safety") < at("browser:Fire drill"),
+        "the page visited since moved the page shown: {ids:?}"
+    );
+
+    // Not asked when the pages are the fresh copies' already.
+    brain.set_late_pages(None);
+    let page = bounds_of(&mut launcher, "browser:Fire safety");
+    launcher.typed(" ");
+    later(&mut launcher, 120);
+    assert!(!launcher
+        .calls()
+        .contains(&BrainCall::LatePages("f ".into())));
+    assert_eq!(bounds_of(&mut launcher, "browser:Fire safety"), page);
+}
+
 /// The page row under the pointer stays put when tabs land: the same row at the same bounds,
 /// still the row pointed at.
 #[gpui::test]

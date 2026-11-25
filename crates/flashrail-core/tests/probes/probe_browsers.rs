@@ -45,17 +45,17 @@ fn report_profiles() {
 #[ignore = "reads the browsers installed on this machine"]
 fn report_search() {
     let scratch = scratch();
-    let copies = browsers::CopyBudget::default();
+    let copies = browsers::Copies::default();
 
     for query in ["github", "docs", "a"] {
         // Twice: the first pays for the copy, the second is what somebody
         // typing actually waits for.
         let cold = Instant::now();
-        let hits = browsers::search(query, 8, Want::default(), &scratch, &copies);
+        let hits = browsers::search(query, 8, Want::default(), &scratch, &copies).hits;
         let cold = cold.elapsed();
 
         let warm = Instant::now();
-        let again = browsers::search(query, 8, Want::default(), &scratch, &copies);
+        let again = browsers::search(query, 8, Want::default(), &scratch, &copies).hits;
         let warm = warm.elapsed();
 
         println!();

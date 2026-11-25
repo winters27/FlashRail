@@ -309,7 +309,9 @@ fn index(core: &'static Core, _prefs: &Preferences) {
 /// The first run's settings file; the login entry, reconciled with the
 /// preference; the watch on the folders applications install into; last run's
 /// file index, the walk that replaces it and its watch; last run's icons; the
-/// snippets, the quicklinks and the scripts.
+/// snippets, the quicklinks and the scripts; then what the browser history
+/// copies' folder holds that no copy needs (the byte budget's files the builds
+/// before D247 kept, a whole making a quit stopped).
 fn reads(core: &'static Core, prefs: &Preferences) {
     let prefs = prefs.clone();
     core.threads.handle().spawn_blocking(move || {
@@ -335,6 +337,7 @@ fn reads(core: &'static Core, prefs: &Preferences) {
         crate::reload_snippets(core);
         crate::reload_quicklinks(core);
         crate::reload_scripts(core);
+        crate::browsers::tidy_at_start(&crate::state::data_dir(core).join("browser-copies"));
         crate::say!("the start's reads are done");
     });
 }

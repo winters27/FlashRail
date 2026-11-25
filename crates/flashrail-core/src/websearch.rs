@@ -223,11 +223,15 @@ pub fn browser_for(
         .filter(|program| program.is_file())
 }
 
-/// [`browser_for`] among the browsers detected now, read (a few registry reads) only when one
-/// is picked.
-pub fn picked_browser(picked: &str) -> Option<std::path::PathBuf> {
+/// The program web searches open in: [`browser_for`] among the browsers `platform` detects now
+/// ([`crate::platform::Platform::installed_browsers`], a few registry reads, read only when one is
+/// picked). The one decision both the open and the rows' mark take (CB3B m5).
+pub fn opens_in(
+    platform: &dyn crate::platform::Platform,
+    picked: &str,
+) -> Option<std::path::PathBuf> {
     (!picked.trim().is_empty())
-        .then(crate::browsers::installed_browsers)
+        .then(|| platform.installed_browsers())
         .and_then(|installed| browser_for(picked, &installed))
 }
 

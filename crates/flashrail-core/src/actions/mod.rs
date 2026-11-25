@@ -3925,9 +3925,7 @@ async fn web_search_of(
     let address = crate::reach::url(&crate::websearch::search_url(&url, &object.target))?;
     // A few registry reads, only when a browser is picked; not the browsers' lane, which a
     // history making can hold.
-    let with = (!search.web_browser.trim().is_empty())
-        .then(|| core.platform.installed_browsers())
-        .and_then(|installed| crate::websearch::browser_for(&search.web_browser, &installed));
+    let with = crate::websearch::opens_in(&*core.platform, &search.web_browser);
     Ok((address, with))
 }
 

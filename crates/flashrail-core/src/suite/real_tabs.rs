@@ -497,14 +497,14 @@ fn what_a_page_search_costs_here() {
         bookmarks: true,
     };
 
-    let copies = crate::browsers::CopyBudget::default();
+    let copies = crate::browsers::Copies::default();
     for round in 0..3 {
         let at = std::time::Instant::now();
         let found = crate::browsers::profiles();
         let listing = at.elapsed();
 
         let at = std::time::Instant::now();
-        let hits = crate::browsers::search("game", 6, want, &scratch, &copies);
+        let hits = crate::browsers::search("game", 6, want, &scratch, &copies).hits;
         println!(
             "round {round}: {} profiles listed in {listing:?}, {} hits in {:?}",
             found.len(),
@@ -665,12 +665,16 @@ fn a_pinned_gecko_tab_is_said_to_stay_open() {
     );
 }
 
-/// **How long a closed Gecko tab stays in its strip** (CB3 M9): each tab whose title begins with
-/// one of `FLASHRAIL_MEASURE_TITLES` (separated by `|`, in order) is selected, its window brought
-/// to the front, and Ctrl+W sent; the strip is then read as Close Tab reads it until the tab is
-/// gone or 10 s pass, and the time is printed with each read's own. Measures what
-/// [`crate::uia::KEPT_AFTER`] must outlast. Takes the keyboard for a moment. Run against a
-/// scratch Zen (`zen.exe -no-remote -profile <scratch>`) only:
+/// **How long a closed tab stays in its strip** (CB3 M9, CB3B M4): each tab whose title begins
+/// with one of `FLASHRAIL_MEASURE_TITLES` (separated by `|`, in order) is closed, and the strip is
+/// then read as Close Tab reads it until the tab is gone or 10 s pass; the time is printed with
+/// each read's own. On a Gecko window (the default) the tab is selected, its window brought to the
+/// front and Ctrl+W sent, timed from the keys; with `FLASHRAIL_TABS=chromium` its close button is
+/// pressed through Invoke by Close Tab itself (`close_until`), timed from the call, so the time
+/// also holds the strip's first reading and the search for the button: a bound from above.
+/// Measures what [`crate::uia::KEPT_AFTER`] must outlast. Takes the keyboard for a moment. Run
+/// against a scratch Zen (`zen.exe -no-remote -profile <scratch>`) or a scratch Edge
+/// (`msedge.exe --user-data-dir=<scratch>`) only:
 ///
 /// ```text
 /// FLASHRAIL_TABS_WINDOW=<the scratch window, hex> FLASHRAIL_MEASURE_TITLES=close-1|pin-me \
@@ -679,45 +683,75 @@ fn a_pinned_gecko_tab_is_said_to_stay_open() {
 #[test]
 #[ignore]
 #[cfg(windows)]
-fn how_long_a_closed_gecko_tab_stays_in_its_strip() {
+fn how_long_a_closed_tab_stays_in_its_strip() {
     use std::time::{Duration, Instant};
     let window = std::env::var("FLASHRAIL_TABS_WINDOW").expect("the scratch window");
     let window = isize::from_str_radix(window.trim_start_matches("0x"), 16).expect("a handle");
     let titles = std::env::var("FLASHRAIL_MEASURE_TITLES").expect("the tabs to close");
+    let chromium = wanted() == [Family::Chromium];
     let open = crate::uia::Open {
         window,
-        browser: "Zen".to_string(),
-        family: Family::Firefox,
+        browser: if chromium { "Edge" } else { "Zen" }.to_string(),
+        family: if chromium {
+            Family::Chromium
+        } else {
+            Family::Firefox
+        },
         program: None,
     };
     for title in titles.split('|') {
+        let read = Instant::now();
         let before = crate::uia::read_window(&open);
+        println!(
+            "measure {title}: {} tabs read in {} ms",
+            before.len(),
+            read.elapsed().as_millis()
+        );
         // A tab not loaded yet is named by its address, which holds its page's name.
         let Some(tab) = before.iter().find(|tab| tab.title.contains(title)) else {
             println!("measure {title}: not in the strip");
             continue;
         };
         let want = tab.located();
-        crate::uia::activate_until(&want, &crate::uia::Deadline::after(Duration::from_secs(3)))
-            .expect("selected");
-        crate::windowing::focus(window).expect("brought forward");
-        let front = Instant::now() + Duration::from_millis(1500);
-        // SAFETY: takes nothing and returns a handle or null.
-        while unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }.0 as isize
-            != window
-        {
-            assert!(
-                Instant::now() < front,
-                "the scratch window did not come to the front"
+        let sent = if chromium {
+            let called = Instant::now();
+            let answer = crate::uia::close_until(
+                &want,
+                &crate::uia::Deadline::after(Duration::from_secs(10)),
+                &crate::uia::Asking::default(),
             );
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        std::thread::sleep(Duration::from_millis(150));
-        let sent = Instant::now();
-        assert!(
-            crate::input::ctrl_to(window, crate::input::VK_W),
-            "the keys were not sent"
-        );
+            println!(
+                "measure {title}: Close Tab answered {answer:?} in {} ms",
+                called.elapsed().as_millis()
+            );
+            called
+        } else {
+            crate::uia::activate_until(
+                &want,
+                &crate::uia::Deadline::after(Duration::from_secs(3)),
+            )
+            .expect("selected");
+            crate::windowing::focus(window).expect("brought forward");
+            let front = Instant::now() + Duration::from_millis(1500);
+            // SAFETY: takes nothing and returns a handle or null.
+            while unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }.0
+                as isize
+                != window
+            {
+                assert!(
+                    Instant::now() < front,
+                    "the scratch window did not come to the front"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            std::thread::sleep(Duration::from_millis(150));
+            let sent = Instant::now();
+            assert!(
+                crate::input::ctrl_to(window, crate::input::VK_W),
+                "the keys were not sent"
+            );
+            sent
+        };
         let mut slowest_read = Duration::ZERO;
         let mut reads = 0;
         let gone = loop {
@@ -735,12 +769,12 @@ fn how_long_a_closed_gecko_tab_stays_in_its_strip() {
         };
         match gone {
             Some(after) => println!(
-                "measure {title}: gone from the strip {} ms after the keys ({reads} reads, the slowest {} ms)",
+                "measure {title}: gone from the strip {} ms after the asking ({reads} reads, the slowest {} ms)",
                 after.as_millis(),
                 slowest_read.as_millis()
             ),
             None => println!(
-                "measure {title}: still in the strip 10 s after the keys ({reads} reads, the slowest {} ms)",
+                "measure {title}: still in the strip 10 s after the asking ({reads} reads, the slowest {} ms)",
                 slowest_read.as_millis()
             ),
         }
@@ -791,7 +825,7 @@ fn a_gecko_tab_in_front_newer_than_its_session_shows_its_address() {
     // The whole read: the session file for every tab it holds, the box for the tab in front
     // it does not, kept where the scratch profile's history holds it.
     let scratch = tempfile::tempdir().expect("a folder for the copies");
-    let copies = Arc::new(crate::browsers::CopyBudget::default());
+    let copies = Arc::new(crate::browsers::Copies::default());
     let profiles = vec![crate::browsers::Profile {
         browser: "Zen".to_string(),
         family: Family::Firefox,
@@ -802,14 +836,7 @@ fn a_gecko_tab_in_front_newer_than_its_session_shows_its_address() {
     }];
     let into = scratch.path().to_path_buf();
     let vouch: crate::uia::Vouch = Arc::new(move |browser: &str, forms: &[String]| {
-        crate::browsers::visited_in(
-            &profiles,
-            browser,
-            forms,
-            &into,
-            std::time::SystemTime::now(),
-            &copies,
-        )
+        crate::browsers::visited_in(&profiles, browser, forms, &into, &copies)
     });
     let threads = crate::threads::Threads::new().expect("the threads");
     let finder = profile.clone();

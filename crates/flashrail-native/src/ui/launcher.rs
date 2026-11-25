@@ -2827,6 +2827,9 @@ impl LauncherView {
                             if found.tabs_late {
                                 view.take_late_tabs(id, query.clone(), cx);
                             }
+                            if found.pages_late {
+                                view.take_late_pages(id, query.clone(), cx);
+                            }
                         }
                         Err(why) => {
                             view.status = footer::file_search_failed(&why);
@@ -2877,6 +2880,33 @@ impl LauncherView {
                     let rows = flashrail_core::launcher::elsewhere::landed_late_tabs(
                         &view.rows,
                         tabs,
+                        view.scroll_top,
+                        view.viewport,
+                    );
+                    view.show(rows, view.showing.clone(), cx);
+                });
+            })
+            .await
+        })
+        .detach();
+    }
+
+    /// The remembered pages of the summon's fresh history copies, for search `id`'s query
+    /// answered from the copies on disk (D247 b), put in place of the page rows on screen once
+    /// they are made, while it is still the latest, where nothing in view moves
+    /// ([`flashrail_core::launcher::elsewhere::landed_late_pages`]).
+    fn take_late_pages(&mut self, id: u64, query: String, cx: &mut Context<Self>) {
+        let late = self.brain.late_pages(query);
+        cx.spawn(async move |view, cx| {
+            polled("the pages made fresh late", async move {
+                let pages = late.await;
+                let _ = view.update(cx, |view, cx| {
+                    if view.searched != id || pages.is_empty() {
+                        return;
+                    }
+                    let rows = flashrail_core::launcher::elsewhere::landed_late_pages(
+                        &view.rows,
+                        pages,
                         view.scroll_top,
                         view.viewport,
                     );

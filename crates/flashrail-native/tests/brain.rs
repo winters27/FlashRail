@@ -86,3 +86,45 @@ fn the_brains_asks_that_read_paths_leave_the_runtimes_workers_free() {
     // The data folder was made for this case alone.
     let _ = std::fs::remove_dir_all(&data);
 }
+
+/// **The web search rows wear the browser the search opens in, decided as the open decides it**
+/// (CB3B m5): with a browser picked that the platform lists, its program is the mark on every web
+/// search row; once the platform no longer lists it, the rows wear another mark, as the open then
+/// goes to the default browser.
+#[test]
+fn the_web_search_rows_wear_the_picked_browser_the_platform_lists() {
+    let (core, platform, data) = core_on_the_fakes("picked");
+    let program = data.join("Stand-in.exe");
+    std::fs::write(&program, b"a stand-in browser").expect("a program");
+    platform.set_installed_browsers(vec![("Stand-in".to_string(), program.clone())]);
+    let handle = core.threads.handle().clone();
+    handle.block_on(async {
+        core.prefs.inner.lock().await.search.web_browser = "Stand-in".to_string();
+    });
+    let brain = CoreBrain(core);
+    let marks = || -> Vec<String> {
+        handle
+            .block_on(brain.offers("weather tomorrow".to_string()))
+            .iter()
+            .filter(|row| {
+                row.id.starts_with(flashrail_core::websearch::ROW_PREFIX)
+                    && row.id != flashrail_core::websearch::QUICK_AI_ROW
+            })
+            .map(|row| format!("{:?}", row.icon))
+            .collect()
+    };
+    let picked = marks();
+    assert!(!picked.is_empty(), "no web search rows were offered");
+    assert!(
+        picked.iter().all(|mark| mark.contains("Stand-in.exe")),
+        "a web search row did not wear the picked browser: {picked:?}"
+    );
+    platform.set_installed_browsers(Vec::new());
+    let gone = marks();
+    assert!(
+        gone.iter().all(|mark| !mark.contains("Stand-in.exe")),
+        "a web search row wore a browser the platform no longer lists: {gone:?}"
+    );
+    core.shutdown();
+    let _ = std::fs::remove_dir_all(&data);
+}

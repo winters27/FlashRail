@@ -94,6 +94,9 @@ pub trait Brain: Send + Sync + 'static {
     /// The open tabs for `query` once the reads `elsewhere` left out have landed: every tab
     /// rows for the view to put in place of the tab rows it shows.
     fn late_tabs(&self, query: String) -> Answer<Vec<Row>>;
+    /// The remembered pages for `query` once the history copies `elsewhere` answered from have
+    /// been made fresh (D247 b): page rows for the view to put in place of the page rows it shows.
+    fn late_pages(&self, query: String) -> Answer<Vec<Row>>;
     /// The offers for what was typed: open it as an address, open it as a path, search the web
     /// for it, each only where it applies.
     fn offers(&self, typed: String) -> Answer<Vec<Row>>;
@@ -175,6 +178,9 @@ pub struct FoundElsewhere {
     pub rows: Vec<Row>,
     /// A browser's tabs are still being read: `late_tabs` gives them once they land.
     pub tabs_late: bool,
+    /// The pages came from history copies still being made fresh: `late_pages` gives the fresh
+    /// ones once they are made.
+    pub pages_late: bool,
 }
 
 /// The size and look a set of appearance preferences gives the launcher.
@@ -402,6 +408,7 @@ impl Brain for CoreBrain {
                     Ok(Some(found)) => found.map(|found| FoundElsewhere {
                         rows: found.rows(&query),
                         tabs_late: found.tabs_late,
+                        pages_late: found.pages_late,
                     }),
                     _ => Err(STOPPING.to_string()),
                 }
@@ -423,6 +430,20 @@ impl Brain for CoreBrain {
         })
     }
 
+    fn late_pages(&self, query: String) -> Answer<Vec<Row>> {
+        let core = self.0;
+        let work = core.run(flashrail_core::commands::search::late_pages(
+            core,
+            query.clone(),
+        ));
+        Box::pin(async move {
+            match work.await {
+                Ok(Some(Ok(found))) => found.rows(&query),
+                _ => Vec::new(),
+            }
+        })
+    }
+
     fn offers(&self, typed: String) -> Answer<Vec<Row>> {
         let core = self.0;
         let work = core.run(async move {
@@ -433,8 +454,8 @@ impl Brain for CoreBrain {
                 .ok()
                 .flatten();
             // The browser a web search opens in wears its rows: the one picked while it is
-            // installed, else the default (D235 c).
-            let picked = flashrail_core::websearch::picked_browser(&search.web_browser)
+            // installed, else the default (D235 c), decided as the open decides it (CB3B m5).
+            let picked = flashrail_core::websearch::opens_in(&*core.platform, &search.web_browser)
                 .map(|program| program.to_string_lossy().into_owned());
             flashrail_core::launcher::elsewhere::offers(
                 &typed,
@@ -787,6 +808,7 @@ pub enum BrainCall {
     Search(String),
     Elsewhere(String),
     LateTabs(String),
+    LatePages(String),
     Offers(String),
     FileSearchGap,
     UpdateProgress,
@@ -840,6 +862,7 @@ pub struct FakeBrain {
     failing: Mutex<Option<String>>,
     found: Mutex<Result<Vec<Row>, String>>,
     late: Mutex<Option<Vec<Row>>>,
+    late_pages: Mutex<Option<Vec<Row>>>,
     offered: Mutex<Vec<Row>>,
     gap: Mutex<Option<Row>>,
     update: Mutex<flashrail_core::update::Progress>,
@@ -875,6 +898,7 @@ impl Default for FakeBrain {
             failing: Mutex::new(None),
             found: Mutex::new(Ok(Vec::new())),
             late: Mutex::new(None),
+            late_pages: Mutex::new(None),
             offered: Mutex::new(Vec::new()),
             gap: Mutex::new(None),
             update: Mutex::new(flashrail_core::update::Progress::Unknown),
@@ -956,6 +980,12 @@ impl FakeBrain {
     /// says its tabs are late; `None` for neither.
     pub fn set_late_tabs(&self, tabs: Option<Vec<Row>>) {
         *self.late.lock().unwrap_or_else(|p| p.into_inner()) = tabs;
+    }
+
+    /// The page rows `late_pages` answers from now on, and every search outside the index then
+    /// says its pages are late; `None` for neither.
+    pub fn set_late_pages(&self, pages: Option<Vec<Row>>) {
+        *self.late_pages.lock().unwrap_or_else(|p| p.into_inner()) = pages;
     }
 
     /// Where an update stands, as `update_progress` answers from now on.
@@ -1244,6 +1274,11 @@ impl Brain for FakeBrain {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .is_some();
+        let pages_late = self
+            .late_pages
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_some();
         let files: Vec<Row> = found
             .as_ref()
             .map(|rows| {
@@ -1253,7 +1288,11 @@ impl Brain for FakeBrain {
                     .collect()
             })
             .unwrap_or_default();
-        let all = found.map(|rows| FoundElsewhere { rows, tabs_late });
+        let all = found.map(|rows| FoundElsewhere {
+            rows,
+            tabs_late,
+            pages_late,
+        });
         if self
             .holding
             .lock()
@@ -1288,6 +1327,17 @@ impl Brain for FakeBrain {
         self.record(BrainCall::LateTabs(query));
         let late = self
             .late
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+            .unwrap_or_default();
+        Box::pin(std::future::ready(late))
+    }
+
+    fn late_pages(&self, query: String) -> Answer<Vec<Row>> {
+        self.record(BrainCall::LatePages(query));
+        let late = self
+            .late_pages
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clone()

@@ -481,6 +481,10 @@ pub struct Counting {
     /// While set with [`Counting::late_gate`], the tab [`ELSEWHERE`] finds is shown at once, in
     /// view above the pages, and the late read gives it again with a second tab.
     pub late_keeps_tab: std::sync::atomic::AtomicBool,
+    /// While set, the scripted search for [`LATE_PAGES`] answers its pages from the copies on
+    /// disk and says they come late: the fresh copies' pages arrive when this is sent to, as a
+    /// summon's making of fresh history copies ends (D247 b).
+    pub pages_gate: Mutex<Option<async_channel::Receiver<()>>>,
     /// While set, the scripted search outside the index for a typed address ([`OFFERED`]'s
     /// first) answers its files only once this is sent to, as a file search still running does:
     /// Enter on the address waits for them (CB3 M4).
@@ -649,11 +653,55 @@ const OFFERED: &[&str] = &[
     FALLBACK_ALONE,
     FALLBACK_FOOT,
     LATE_OVER_SECTION,
+    LATE_PAGES,
 ];
 
 /// A query the scripted brain finds a file and the fallback section for, whose tabs can come
 /// late: they land above the section, which stays last (CB3 M6).
 const LATE_OVER_SECTION: &str = "wiki";
+
+/// A query the scripted brain finds remembered pages for in the history copies on disk, whose
+/// fresh copies hold a page visited moments ago and land late (D247 b).
+const LATE_PAGES: &str = "garden";
+
+/// The remembered pages [`LATE_PAGES`] finds: in the copies on disk, or in the fresh copies,
+/// which hold a page visited since, ranked first.
+fn garden_pages(fresh: bool) -> Vec<Row> {
+    use flashrail_core::browsers::Hit;
+    let page = |title: &str, url: &str, visits: i64| {
+        flashrail_core::launcher::elsewhere::page_row(&Hit {
+            title: title.into(),
+            url: url.into(),
+            browser: "Firefox".into(),
+            bookmark: false,
+            visits,
+            icon: None,
+        })
+    };
+    let mut pages = vec![
+        page(
+            "Garden planner - Spring beds",
+            "https://garden.example.com/planner",
+            9,
+        ),
+        page(
+            "Raised garden bed plans",
+            "https://diy.example.com/raised-garden-bed",
+            3,
+        ),
+    ];
+    if fresh {
+        pages.insert(
+            0,
+            page(
+                "Garden centre opening hours",
+                "https://garden-centre.example.com/hours",
+                1,
+            ),
+        );
+    }
+    flashrail_core::launcher::elsewhere::matched(pages, LATE_PAGES)
+}
 
 /// A query nothing matches: the fallback commands' section alone (D235 a).
 const FALLBACK_ALONE: &str = "qqzzv";
@@ -877,6 +925,8 @@ impl Brain for Counting {
                     snippet: None,
                 },
             )]
+        } else if self.scripted && query == LATE_PAGES {
+            garden_pages(false)
         } else if self.scripted && query == LATE_OVER_SECTION {
             vec![flashrail_core::launcher::elsewhere::file_row(
                 &flashrail_core::files::FileHit {
@@ -902,6 +952,13 @@ impl Brain for Counting {
                     .take()
             })
             .flatten();
+        let pages_late = self.scripted
+            && query == LATE_PAGES
+            && self
+                .pages_gate
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .is_some();
         if let Some(gate) = held {
             return Looking {
                 files: Box::pin(async move {
@@ -911,6 +968,7 @@ impl Brain for Counting {
                 all: Box::pin(std::future::ready(Ok(FoundElsewhere {
                     rows,
                     tabs_late: late,
+                    pages_late,
                 }))),
             };
         }
@@ -919,7 +977,22 @@ impl Brain for Counting {
             all: Box::pin(std::future::ready(Ok(FoundElsewhere {
                 rows,
                 tabs_late: late,
+                pages_late,
             }))),
+        }
+    }
+    fn late_pages(&self, query: String) -> Answer<Vec<Row>> {
+        let gate = self
+            .pages_gate
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take();
+        match gate {
+            Some(gate) if self.scripted && query == LATE_PAGES => Box::pin(async move {
+                let _ = gate.recv().await;
+                garden_pages(true)
+            }),
+            _ => Box::pin(std::future::ready(Vec::new())),
         }
     }
     fn late_tabs(&self, query: String) -> Answer<Vec<Row>> {
@@ -1419,6 +1492,7 @@ pub fn child(case: &str) {
         favorites: Mutex::new(None),
         late_gate: Mutex::new(None),
         late_keeps_tab: std::sync::atomic::AtomicBool::new(false),
+        pages_gate: Mutex::new(None),
         files_gate: Mutex::new(None),
         fail_icons_until: AtomicUsize::new(
             std::env::var("FLASHRAIL_CYCLE_ICON_FAILS")
@@ -5279,6 +5353,30 @@ async fn shots(test: &Case, cx: &mut AsyncApp, theme: &str) {
         .await;
         pause(cx, 500).await;
         take(rect, "55-late-tabs-above-section-after");
+        on_view(cx, |view, window, cx| view.set_query("", window, cx));
+        // D247 b: the pages of the history copies on disk, then the fresh copies' landing late
+        // with a page visited since, below the pages shown, the fallback section still last.
+        let (pages_send, pages_wait) = async_channel::bounded::<()>(1);
+        *test.brain.pages_gate.lock().unwrap() = Some(pages_wait);
+        on_view(cx, |view, window, cx| view.set_query(LATE_PAGES, window, cx));
+        until(cx, "the pages on disk and the fallback section are drawn", |cx| {
+            let ids = rows(cx).0;
+            ids.iter().filter(|id| id.starts_with("browser:")).count() == 2
+                && ids.last().is_some_and(|id| id == "fallback:quickAi")
+        })
+        .await;
+        pause(cx, 500).await;
+        take(rect, "56-late-pages-before");
+        pages_send.try_send(()).expect("the fresh pages are released");
+        until(cx, "the page visited since lands above the section", |cx| {
+            let ids = rows(cx).0;
+            ids.iter()
+                .any(|id| id == "browser:https://garden-centre.example.com/hours")
+                && ids.last().is_some_and(|id| id == "fallback:quickAi")
+        })
+        .await;
+        pause(cx, 500).await;
+        take(rect, "57-late-pages-after");
         on_view(cx, |view, window, cx| view.set_query("", window, cx));
     }
     shot_files_removed();

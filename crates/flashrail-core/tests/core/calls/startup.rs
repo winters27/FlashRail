@@ -267,6 +267,34 @@ fn reads() {
     });
 }
 
+/// **The start removes what the history copies' folder holds that no copy needs** (D247 a): the
+/// byte budget's files the builds before D247 kept, in both layouts and the ledger before them,
+/// and a whole making's leftover; a copy stays.
+#[test]
+fn the_history_copy_budgets_files_are_removed_at_start() {
+    let temp = crate::support::data_dir();
+    let copies = temp.path().join("browser-copies");
+    std::fs::create_dir_all(&copies).expect("the copies' folder");
+    let left = [
+        "copies.budget",
+        "copies.budget2",
+        "copies.ledger",
+        "copies.ledger.lock",
+        "0123456789abcdef-History.whole",
+    ];
+    for name in left {
+        std::fs::write(copies.join(name), b"left by an older build").expect("a leftover");
+    }
+    let copy = copies.join("0123456789abcdef-History");
+    std::fs::write(&copy, b"a copy").expect("a copy");
+    let built = core_in(temp.path());
+    assert!(built.core.start());
+    until("what an older build left was kept at start", || {
+        left.iter().all(|name| !copies.join(name).exists())
+    });
+    assert!(copy.exists(), "a copy was removed at start");
+}
+
 /// The login entry is reconciled at start: an installed Flashrail rewrites v0.4.8's unquoted value.
 #[test]
 fn autostart() {

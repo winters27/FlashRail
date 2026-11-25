@@ -1288,25 +1288,24 @@ async fn matching_pages(
     searching: &crate::state::Searching,
     token: u64,
     lane: &crate::threads::Lane,
-    copies: &'static browsers::CopyBudget,
-) -> Result<Vec<browsers::Hit>, String> {
+    copies: &'static browsers::Copies,
+) -> Result<Pages, String> {
     let query = query.to_string();
 
     if !settings.enabled {
-        return Ok(Vec::new());
+        return Ok(Pages::default());
     }
 
     /*
      * Checked before anything is read, because the cheapest version of this
      * search is still expensive.
      *
-     * A copy of the history is taken when the previous one is over five
-     * minutes old, and Chromium's is tens of megabytes. Doing that for a
+     * A first copy of a history is tens of megabytes. Doing that for a
      * keystroke that has already been overtaken is the clearest waste in the
      * whole search path.
      */
     if !searching.is_current(token) {
-        return Ok(Vec::new());
+        return Ok(Pages::default());
     }
 
     let wanted = settings.max_results as usize;
@@ -1314,16 +1313,75 @@ async fn matching_pages(
         history: settings.history,
         bookmarks: settings.bookmarks,
     };
+    let summon = copies.summon();
 
     // Reads and copies files, so it never runs on an async worker; one at a time, and a search
     // overtaken while it waited for its turn reads nothing.
-    lane.run_if(
-        || searching.is_current(token),
-        move || browsers::search(&query, wanted, want, &scratch, copies),
-    )
-    .await
-    .unwrap_or(Ok(Vec::new()))
-    .map_err(|err| format!("browser search failed: {err}"))
+    let (asked, on_disk) = (query.clone(), scratch.clone());
+    let found = lane
+        .run_if(
+            || searching.is_current(token),
+            move || browsers::search(&asked, wanted, want, &on_disk, copies),
+        )
+        .await
+        .unwrap_or(Ok(browsers::Found::default()))
+        .map_err(|err| format!("browser search failed: {err}"))?;
+    if !found.behind {
+        return Ok(Pages {
+            hits: found.hits,
+            fresh: None,
+        });
+    }
+
+    // The summon's first history search (D247 b): each copy brought up to its browser's files
+    // behind this answer, on the same lane, then the same query asked of the fresh copies when
+    // anything changed. Counted before it is spawned, so a late ask that follows this answer
+    // waits for it ([`late_pages`]); a summon that ended before its turn makes nothing.
+    let running = copies.running();
+    let lane = lane.clone();
+    let fresh = tokio::spawn(async move {
+        let _running = running;
+        lane.run_if(
+            move || copies.summon() == summon,
+            move || {
+                browsers::freshen(&scratch, copies, summon)
+                    .then(|| browsers::search(&query, wanted, want, &scratch, copies).hits)
+            },
+        )
+        .await
+        .and_then(Result::ok)
+        .flatten()
+    });
+    Ok(Pages {
+        hits: found.hits,
+        fresh: Some(fresh),
+    })
+}
+
+/// The pages found for one query: read from the history copies as they are on disk, and when a
+/// copy was not made fresh this summon yet, the making behind the answer that brings each up to
+/// its browser's files, answering the same query of the fresh copies (`None` when nothing
+/// changed).
+#[derive(Default)]
+struct Pages {
+    hits: Vec<browsers::Hit>,
+    fresh: Option<tokio::task::JoinHandle<Option<Vec<browsers::Hit>>>>,
+}
+
+/// The pages the answer carries, once the files and the tabs have answered (D247 b): **the
+/// fresh copies' when their making has ended by then, else the copies on disk's, and late**, so
+/// the answer never waits on a making the answer before D247 would not have waited on; the
+/// launcher then asks [`late_pages`]. A making that failed, or found nothing changed, leaves the
+/// copies on disk's, not late.
+async fn settled_pages(pages: Pages) -> (Vec<browsers::Hit>, bool) {
+    match pages.fresh {
+        Some(fresh) if fresh.is_finished() => match fresh.await {
+            Ok(Some(hits)) => (hits, false),
+            _ => (pages.hits, false),
+        },
+        Some(_) => (pages.hits, true),
+        None => (pages.hits, false),
+    }
 }
 
 /// Everything the index does not hold, in one answer.
@@ -1341,6 +1399,9 @@ pub struct Elsewhere {
     /// A browser's tabs are still being read: they come as an answer of their own, from
     /// [`late_tabs`].
     pub tabs_late: bool,
+    /// The pages came from the history copies on disk while the summon's making of fresh ones
+    /// still ran: the fresh copies' come as an answer of their own, from [`late_pages`] (D247 b).
+    pub pages_late: bool,
 }
 
 /// One open tab, as a row.
@@ -1524,6 +1585,42 @@ pub async fn late_tabs(
         pages: Vec::new(),
         tabs,
         tabs_late: false,
+        pages_late: false,
+    })
+}
+
+/// The pages for `query` once every making a summon's first history search left running behind
+/// its answer has ended (D247 b): read from the fresh copies, for the window to put in place of
+/// the page rows it shows. Nothing when browser search is off.
+pub async fn late_pages(
+    core: &'static crate::core::Core,
+    query: String,
+) -> Result<Elsewhere, String> {
+    core.history_copies.settled().await;
+    let settings = core.prefs.inner.lock().await.browsers.clone();
+    let pages = if settings.enabled {
+        let scratch = crate::state::data_dir(core).join("browser-copies");
+        let wanted = settings.max_results as usize;
+        let want = browsers::Want {
+            history: settings.history,
+            bookmarks: settings.bookmarks,
+        };
+        let copies = &core.history_copies;
+        core.threads
+            .lanes
+            .browsers
+            .run(move || browsers::search(&query, wanted, want, &scratch, copies).hits)
+            .await
+            .map_err(|err| format!("browser search failed: {err}"))?
+    } else {
+        Vec::new()
+    };
+    Ok(Elsewhere {
+        files: Vec::new(),
+        pages,
+        tabs: Vec::new(),
+        tabs_late: false,
+        pages_late: false,
     })
 }
 
@@ -1541,15 +1638,15 @@ fn vouch(
     }
     let scratch = crate::state::data_dir(core).join("browser-copies");
     let handle = tokio::runtime::Handle::current();
-    // A copy older than this summon may lack the page in front: a miss asks a fresh one.
-    let since = core.open_tabs.summon_began();
+    // A copy this summon has not made fresh may lack the page in front: a miss asks a fresh one,
+    // at most once a minute a profile.
     std::sync::Arc::new(move |browser: &str, forms: &[String]| {
         let (browser, forms, scratch) = (browser.to_string(), forms.to_vec(), scratch.clone());
         vouched_within(
             &handle,
             crate::uia::VOUCH_WAIT,
             core.threads.lanes.browsers.run(move || {
-                browsers::visited(&browser, &forms, &scratch, since, &core.history_copies)
+                browsers::visited(&browser, &forms, &scratch, &core.history_copies)
             }),
         )
     })
@@ -1666,11 +1763,13 @@ pub async fn search_elsewhere(
     );
 
     let (tabs, tabs_late) = tabs?;
+    let (pages, pages_late) = settled_pages(pages?).await;
     Ok(Elsewhere {
         files: files?,
-        pages: pages?,
+        pages,
         tabs,
         tabs_late,
+        pages_late,
     })
 }
 
@@ -2205,6 +2304,69 @@ mod tests {
     use super::{splice_suggestions, TabRow};
     use crate::registry::{CommandRecord, MatchClass, RankedCommand};
 
+    fn page(title: &str) -> crate::browsers::Hit {
+        crate::browsers::Hit {
+            title: title.to_string(),
+            url: format!("https://{title}.example/"),
+            browser: "Zen".to_string(),
+            bookmark: false,
+            visits: 1,
+            icon: None,
+        }
+    }
+
+    /// **The answer never waits on a making of the copies** (D247 b): the pages it carries are
+    /// the fresh copies' when their making has ended by the time the rest of the answer is in,
+    /// else the copies on disk's, said late, at once; a making that found nothing changed, and no
+    /// making at all, leave the copies on disk's, not late.
+    #[test]
+    fn the_pages_wait_for_a_making_only_while_the_rest_of_the_answer_does() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("a runtime");
+        let settled = |fresh: Option<tokio::task::JoinHandle<Option<Vec<crate::browsers::Hit>>>>| {
+            let pages = super::Pages {
+                hits: vec![page("disk")],
+                fresh,
+            };
+            async move {
+                let (hits, late) = tokio::time::timeout(
+                    std::time::Duration::from_secs(1),
+                    super::settled_pages(pages),
+                )
+                .await
+                .expect("the answer waited on a making still running");
+                (
+                    hits.into_iter().map(|hit| hit.title).collect::<Vec<_>>(),
+                    late,
+                )
+            }
+        };
+        runtime.block_on(async {
+            let ended = tokio::spawn(async { Some(vec![page("fresh")]) });
+            let unchanged = tokio::spawn(async { None });
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            assert_eq!(settled(Some(ended)).await, (vec!["fresh".to_string()], false));
+            assert_eq!(
+                settled(Some(unchanged)).await,
+                (vec!["disk".to_string()], false)
+            );
+            let (go, wait) = tokio::sync::oneshot::channel::<()>();
+            let running = tokio::spawn(async move {
+                let _ = wait.await;
+                Some(vec![page("fresh")])
+            });
+            assert_eq!(
+                settled(Some(running)).await,
+                (vec!["disk".to_string()], true),
+                "a making still running did not leave the copies on disk's, late"
+            );
+            drop(go);
+            assert_eq!(settled(None).await, (vec!["disk".to_string()], false));
+        });
+    }
+
     /// **The files are handed back however the file search ended** (CB3 m5): its files, or
     /// none when it failed, never nothing at all, so an Enter held for them ends with the files.
     #[test]
@@ -2340,6 +2502,7 @@ mod tests {
                 icon: None,
             }],
             tabs_late: false,
+            pages_late: false,
             tabs,
         };
         let said = |query: &str| -> Vec<(String, String)> {

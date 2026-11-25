@@ -25,9 +25,15 @@ fn show() {
 
     // The release's moment comes after the summon, not after a time the summon might miss.
     let (go, release) = crate::support::release_when_told(built.core);
+    let summon = built.core.history_copies.summon();
     flashrail_core::summon::show(built.core);
     flashrail_core::summon::shown(built.core, true);
     drop(go);
+    // D247 b: the summon's first history search makes each history copy fresh.
+    assert!(
+        built.core.history_copies.summon() > summon,
+        "a summon kept the history copies of the summon before"
+    );
 
     let released = built
         .core
@@ -73,10 +79,15 @@ fn went_away() {
         .join()
         .expect("the icon was looked up");
 
+    let summon = core.history_copies.summon();
     flashrail_core::summon::went_away(core);
     settled(core);
 
     assert_eq!(core.launcher.went_away_count(), 1);
+    assert!(
+        core.history_copies.summon() > summon,
+        "the summon's history copies were kept for the next one"
+    );
     assert_eq!(
         core.asked.pressed_at(Irreversible::EmptyRecycleBin, Instant::now() + Duration::from_secs(1)),
         Press::Asks,

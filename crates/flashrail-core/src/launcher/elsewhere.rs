@@ -437,14 +437,93 @@ pub const MORE_TABS: &str = "More Open Tabs";
 /// (CB3 M6, D235 a): the tabs land above it, and when that moves lines in view, the section's
 /// lines, at the foot under everything the person is reading, are the ones that move.
 pub fn landed_late_tabs(rows: &[Row], late: Vec<Row>, scroll_top: f32, viewport: f32) -> Vec<Row> {
+    landed_late(Late::Tabs, rows, late, scroll_top, viewport)
+}
+
+/// `rows` with the remembered pages a summon's fresh history copies gave (`late`, D247 b) in
+/// place of the page rows they hold, where pages go: after the files and the tabs, before the
+/// offers.
+pub fn with_late_pages(rows: Vec<Row>, late: Vec<Row>) -> Vec<Row> {
+    let first_page = rows.iter().position(is_page);
+    let mut rows: Vec<Row> = rows.into_iter().filter(|row| !is_page(row)).collect();
+    // Every row before the first page is kept, so it is where the first page was.
+    let at = first_page
+        .or_else(|| rows.iter().position(is_offer))
+        .unwrap_or(rows.len());
+    rows.splice(at..at, late);
+    rows
+}
+
+/// Whether `row` is a remembered page (a [`page_row`]).
+fn is_page(row: &Row) -> bool {
+    row.id.starts_with("browser:")
+}
+
+/// The heading of remembered pages a late answer gave that land below rows already in view,
+/// under pages shown before them: a group of their own at the end of the list.
+pub const MORE_PAGES: &str = "More Pages";
+
+/// `rows` (as [`landed_late_tabs`] takes them) with the remembered pages the summon's fresh
+/// history copies gave (`late`, D247 b), **placed so nothing on screen above the fallback
+/// section moves**, as late tabs are: where pages go ([`with_late_pages`]) when that leaves every
+/// such line in view where it is; else each page not shown yet put after the last page row, or
+/// after the rest; else after the rest under [`MORE_PAGES`]. The fallback section stays last.
+pub fn landed_late_pages(
+    rows: &[Row],
+    late: Vec<Row>,
+    scroll_top: f32,
+    viewport: f32,
+) -> Vec<Row> {
+    landed_late(Late::Pages, rows, late, scroll_top, viewport)
+}
+
+/// What lands late, and where it goes.
+#[derive(Clone, Copy)]
+enum Late {
+    Tabs,
+    Pages,
+}
+
+impl Late {
+    fn holds(self, row: &Row) -> bool {
+        match self {
+            Late::Tabs => row.id.starts_with("browser-tab:"),
+            Late::Pages => is_page(row),
+        }
+    }
+
+    fn in_place(self, rows: Vec<Row>, late: Vec<Row>) -> Vec<Row> {
+        match self {
+            Late::Tabs => with_late_tabs(rows, late),
+            Late::Pages => with_late_pages(rows, late),
+        }
+    }
+
+    fn heading(self) -> &'static str {
+        match self {
+            Late::Tabs => MORE_TABS,
+            Late::Pages => MORE_PAGES,
+        }
+    }
+}
+
+/// [`landed_late_tabs`] and [`landed_late_pages`]: the fallback section kept last.
+fn landed_late(
+    kind: Late,
+    rows: &[Row],
+    late: Vec<Row>,
+    scroll_top: f32,
+    viewport: f32,
+) -> Vec<Row> {
     let (section, rest): (Vec<Row>, Vec<Row>) = rows.iter().cloned().partition(is_fallback);
-    let mut landed = landed_above_the_section(&rest, late, scroll_top, viewport);
+    let mut landed = landed_above_the_section(kind, &rest, late, scroll_top, viewport);
     landed.extend(section);
     landed
 }
 
-/// [`landed_late_tabs`] for `rows` that hold no fallback command.
+/// [`landed_late`] for `rows` that hold no fallback command.
 fn landed_above_the_section(
+    kind: Late,
     rows: &[Row],
     late: Vec<Row>,
     scroll_top: f32,
@@ -477,9 +556,9 @@ fn landed_above_the_section(
         .collect();
     let after_last_tab = rows
         .iter()
-        .rposition(|row| row.id.starts_with("browser-tab:"))
+        .rposition(|row| kind.holds(row))
         .map(|at| at + 1);
-    let mut candidates = vec![with_late_tabs(rows.to_vec(), late)];
+    let mut candidates = vec![kind.in_place(rows.to_vec(), late)];
     if let Some(at) = after_last_tab {
         let mut kept = rows.to_vec();
         kept.splice(at..at, new.iter().cloned());
@@ -494,7 +573,7 @@ fn landed_above_the_section(
     // Below everything, under a heading of their own: lines are only added after the last.
     let mut below = rows.to_vec();
     below.extend(new.into_iter().map(|mut tab| {
-        tab.group = MORE_TABS.to_string();
+        tab.group = kind.heading().to_string();
         tab
     }));
     below
@@ -742,6 +821,80 @@ mod tests {
             ids(with_late_tabs(vec![file.clone()], vec![tab("Mail")])),
             [file.id, tab("Mail").id]
         );
+    }
+
+    /// **The pages of a summon's fresh history copies land where nothing in view moves**
+    /// (D247 b), as late tabs do: below the view they take the pages' place in their fresh order;
+    /// with the pages in view, the ones shown stay and a page visited since comes after the last
+    /// of them; with no page shown they go before the offers; the fallback section stays last.
+    #[test]
+    fn late_pages_land_where_nothing_in_view_moves() {
+        use crate::launcher::list;
+        let file = |n: usize| {
+            file_row(&FileHit {
+                path: format!(r"C:\f{n}.txt"),
+                name: format!("f{n}.txt"),
+                is_dir: false,
+                snippet: None,
+            })
+        };
+        let page = |title: &str| {
+            page_row(&Hit {
+                title: title.into(),
+                url: format!("https://{title}.example/"),
+                browser: "Zen".into(),
+                bookmark: false,
+                visits: 1,
+                icon: None,
+            })
+        };
+        let ids = |rows: &[Row]| rows.iter().map(|row| row.id.clone()).collect::<Vec<_>>();
+        let tall = |rows: &[Row], count: usize| {
+            let (tops, _) = list::tops(&list::lines_for(rows, true));
+            tops[count]
+        };
+        let section: Vec<String> = ids(&fallbacks("a", &defaults(), None));
+        let section_last = |landed: &[Row]| {
+            let all = ids(landed);
+            all.len() >= section.len() && all[all.len() - section.len()..] == section[..]
+        };
+        let fresh = || vec![page("new"), page("old"), page("older")];
+
+        // Below the view: in place, in the fresh order.
+        let mut long: Vec<Row> = (0..20).map(file).collect();
+        long.extend([page("old"), page("older")]);
+        long.extend(offers("a", None, &defaults(), None));
+        let long = list::in_display_order(long);
+        let landed = landed_late_pages(&long, fresh(), 0.0, tall(&long, 6));
+        let pages: Vec<String> = ids(&landed)
+            .into_iter()
+            .filter(|id| id.starts_with("browser:"))
+            .collect();
+        assert_eq!(pages, ids(&fresh()), "{:?}", ids(&landed));
+        assert!(section_last(&landed), "{:?}", ids(&landed));
+
+        // In view: the pages shown stay, the new one after the last of them.
+        let mut short = vec![file(0), page("old"), page("older")];
+        short.extend(offers("a", None, &defaults(), None));
+        let short = list::in_display_order(short);
+        let view = tall(&short, list::lines_for(&short, true).len() - 1) + 400.0;
+        let landed = landed_late_pages(&short, fresh(), 0.0, view);
+        let all = ids(&landed);
+        assert_eq!(
+            all[..4],
+            [file(0).id, page("old").id, page("older").id, page("new").id],
+            "{all:?}"
+        );
+        assert!(section_last(&landed), "{all:?}");
+
+        // None shown: before the offers.
+        let mut none = vec![file(0)];
+        none.extend(offers("a", None, &defaults(), None));
+        let none = list::in_display_order(none);
+        let landed = landed_late_pages(&none, vec![page("new")], 0.0, 0.0);
+        let all = ids(&landed);
+        assert_eq!(all[..2], [file(0).id, page("new").id], "{all:?}");
+        assert!(section_last(&landed), "{all:?}");
     }
 
     /// Late tabs never move a line in view, and always land (L1PASSB M8): where tabs go when
