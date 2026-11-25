@@ -3882,22 +3882,23 @@ mod tests {
         /// call inside the client's wait but slowly (L1FIX7 M10): forty parents at 700 ms a call
         /// would walk 28 s, and the read and the press each say "not answering" at their
         /// deadline and one call more. Each returning is its walk ending: both run on the
-        /// calling thread. The bound sits at the least a walk that asked one level after its
-        /// deadline takes, twenty slow calls.
+        /// calling thread. The bound is the deadline and one call more, with two calls' room for
+        /// a loaded machine (CHECK-DELTA-DIFF-CD m4): a walk that checked its deadline only
+        /// every few parents goes past it.
         #[test]
         fn a_controls_read_ends_at_its_deadline_however_slow_each_call() {
             use crate::controls::{NOT_ANSWERING, READ_WAIT};
             let provider = stood_up(Tree::ManyPanes, Mode::Slow);
             assert!(crate::controls::read(provider.window).is_ok(), "the first read failed");
             provider.arm();
-            let a_level_too_many = crate::suite::uia_provider::SLOW * 20;
+            let a_call_too_many = READ_WAIT + crate::suite::uia_provider::SLOW * 3;
             let asked = std::time::Instant::now();
             let read = crate::controls::read(provider.window).map(|found| found.len());
             let took = asked.elapsed();
             assert_eq!(read, Err(NOT_ANSWERING.to_string()), "after {took:?}");
             assert!(
-                took >= READ_WAIT && took < a_level_too_many,
-                "the read walked for {took:?}, against its {READ_WAIT:?}"
+                took >= READ_WAIT && took < a_call_too_many,
+                "the read walked for {took:?}, against its {READ_WAIT:?} and one call more"
             );
         }
 
@@ -3908,7 +3909,7 @@ mod tests {
             let provider = stood_up(Tree::ManyPanes, Mode::Slow);
             assert!(crate::controls::read(provider.window).is_ok(), "the first read failed");
             provider.arm();
-            let a_level_too_many = crate::suite::uia_provider::SLOW * 20;
+            let a_call_too_many = PRESS_WAIT + crate::suite::uia_provider::SLOW * 3;
             let asked = std::time::Instant::now();
             let pressed = crate::controls::press(&crate::controls::Spot {
                 window: provider.window,
@@ -3918,8 +3919,8 @@ mod tests {
             let took = asked.elapsed();
             assert_eq!(pressed, Err(NOT_ANSWERING.to_string()), "after {took:?}");
             assert!(
-                took >= PRESS_WAIT && took < a_level_too_many,
-                "the press walked for {took:?}, against its {PRESS_WAIT:?}"
+                took >= PRESS_WAIT && took < a_call_too_many,
+                "the press walked for {took:?}, against its {PRESS_WAIT:?} and one call more"
             );
         }
 
