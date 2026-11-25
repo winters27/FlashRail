@@ -1108,6 +1108,32 @@ fn data_dir_of(case: &str, pid: u32) -> PathBuf {
         .join(format!("{case}-{pid}"))
 }
 
+/// The cases run with the blur guard off (`FLASHRAIL_NO_AUTOHIDE`). Another program can take the
+/// keyboard at any moment of a run; with the guard on, that puts the launcher away, and the next
+/// toggle the case means as a hide summons it instead, or the case's next step finds it gone (the
+/// shots, C-d). So every case that keeps the launcher up and then puts it away itself, by a toggle
+/// or by Escape, runs with the guard off, and [`toggle`] and [`in_front_still`] bring the launcher
+/// back in front of a program that took the keyboard before the case goes on. The guard is on for
+/// the cases about it and about other dismissals: `clicking_away_dismisses_once`,
+/// `a_thousand_dismissals_each_run_once` (which names a round another program took the keyboard
+/// in), `the_tray_menu_closes_when_the_keyboard_goes_elsewhere`; and for the cases that put the
+/// launcher away only by other means or not at all.
+const BLUR_GUARD_OFF: &[&str] = &[
+    "autohide_off_keeps_it_and_the_key_brings_it_forward",
+    "a_compact_launcher_folds_back_when_another_program_takes_the_keyboard",
+    "twenty_folds_come_back_to_where_they_began",
+    "twenty_summons_and_hides_come_back_to_where_they_began",
+    "summon_type_dismiss",
+    "the_brains_own_search_answers",
+    "typing_searches_and_enter_opens_the_selected_row",
+    "a_file_named_what_was_typed_goes_above_the_typed_address",
+    "a_compact_launcher_opens_downward_from_its_top_edge",
+    "a_summon_keeps_the_query_unselected_when_asked",
+    "shots",
+    "shots_light",
+    "shots_oilslick",
+];
+
 /// Runs the child case `case` to its end, which ends the process.
 pub fn child(case: &str) {
     let panics_on_purpose = CHILDREN
@@ -1116,10 +1142,7 @@ pub fn child(case: &str) {
     if !panics_on_purpose {
         crate::crash::install(case);
     }
-    if case == "autohide_off_keeps_it_and_the_key_brings_it_forward"
-        || case == "a_compact_launcher_folds_back_when_another_program_takes_the_keyboard"
-        || case == "twenty_folds_come_back_to_where_they_began"
-    {
+    if BLUR_GUARD_OFF.contains(&case) {
         // Read once, by the core's build.
         // SAFETY: nothing else runs in this process yet.
         unsafe { std::env::set_var("FLASHRAIL_NO_AUTOHIDE", "1") };
@@ -4066,6 +4089,14 @@ async fn shots(test: &Case, cx: &mut AsyncApp, theme: &str) {
     for (white, behind) in [(false, "black"), (true, "white")] {
         let backdrop = crate::shot::backdrop(launcher(test), white);
         pause(cx, 700).await;
+        // Another program that took the keyboard meanwhile is waited out (the blur guard is off
+        // here); one of this process's own windows in front fails, as below.
+        in_front_still(
+            test,
+            cx,
+            &format!("before the prompt is read over the {behind} window"),
+        )
+        .await;
         assert!(
             shown(test) && foreground() == launcher(test),
             "the launcher is not up in front of the {behind} window"
