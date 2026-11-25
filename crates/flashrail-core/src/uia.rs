@@ -660,14 +660,19 @@ pub enum Closed {
 pub const KEPT_AFTER: std::time::Duration = std::time::Duration::from_millis(1000);
 
 /// How a close the browser was asked for came out, read from the window's strip as it was before
-/// the asking (`before`) and again until it settles (`read`, `None` when a reading could not be
-/// made): [`Closed::Done`] once the recorded tab is gone from it; [`Closed::Instead`] when it is
-/// still there and another tab of `before` is gone; [`Closed::Kept`] when it is still there
-/// [`KEPT_AFTER`] after the asking; [`Closed::Asked`] when `until` ends first. Never "closed" on
-/// the keys or the press alone (CB2B M7).
+/// the asking (`before`, the last reading before the keys or the press, whose selected tab was
+/// `selected`) and again until it settles (`read`, `None` when a reading could not be made):
+/// [`Closed::Done`] once the recorded tab is gone from it; [`Closed::Kept`] when it is still there
+/// in a reading that **began** [`KEPT_AFTER`] or more after the asking (CB3B M4: a reading of a
+/// long strip that began before the bound and returned after it may show a tab that has left
+/// since); at that same bound [`Closed::Instead`] in its place, when the tab `selected` names,
+/// another than the one asked for, is gone (CB3B m1: the keys reached the tab in front, and a tab
+/// that closed on its own sooner is no answer); [`Closed::Asked`] when `until` ends first. Never
+/// "closed" on the keys or the press alone (CB2B M7).
 pub fn settled_close(
     want: &Where,
     before: &[Found],
+    selected: Option<&str>,
     until: &Deadline,
     read: &mut dyn FnMut() -> Option<Vec<Found>>,
 ) -> Closed {
@@ -676,20 +681,22 @@ pub fn settled_close(
         if !until.allows() {
             return Closed::Asked;
         }
+        let began = std::time::Instant::now();
         if let Some(strip) = read() {
             if pick_exact(&strip, want).is_none() {
                 return Closed::Done;
             }
-            let gone = before.iter().find(|tab| {
-                !tab.key.is_empty()
-                    && tab.key != want.key
-                    && !strip.iter().any(|now| now.key == tab.key)
-            });
-            if let Some(gone) = gone {
-                return Closed::Instead(gone.title.clone());
-            }
-            if asked.elapsed() >= KEPT_AFTER {
-                return Closed::Kept;
+            if began.duration_since(asked) >= KEPT_AFTER {
+                let instead = before.iter().find(|tab| {
+                    !tab.key.is_empty()
+                        && tab.key != want.key
+                        && selected == Some(tab.key.as_str())
+                        && !strip.iter().any(|now| now.key == tab.key)
+                });
+                return match instead {
+                    Some(tab) => Closed::Instead(tab.title.clone()),
+                    None => Closed::Kept,
+                };
             }
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
@@ -1671,6 +1678,12 @@ mod windows_impl {
                 let Some(at) = super::pick_exact(&strip, want) else {
                     return Ok(Err(format!("{} is no longer open", want.title)));
                 };
+                // The tab in front in this last reading before the keys or the press: the one
+                // keys would reach were the selection not to move (CB3B m1).
+                let in_front = items
+                    .iter()
+                    .position(is_selected)
+                    .map(|front| strip[front].key.clone());
                 let anything = automation.CreateTrueCondition()?;
                 let below = items[at].FindAllBuildCache(
                     windows::Win32::UI::Accessibility::TreeScope_Descendants,
@@ -1742,9 +1755,13 @@ mod windows_impl {
                 }
                 // What the browser did, read back from its strip against the strip before
                 // (CB2B M7, CB3 M9).
-                Ok(Ok(super::settled_close(want, &strip, until, &mut || {
-                    read(until).map(|(_, found)| found)
-                })))
+                Ok(Ok(super::settled_close(
+                    want,
+                    &strip,
+                    in_front.as_deref(),
+                    until,
+                    &mut || read(until).map(|(_, found)| found),
+                )))
             }
         })
         .map_err(|err| format!("that browser would not answer: {err}"))?;
@@ -2374,8 +2391,8 @@ mod tests {
     /// CB3 M9), read against the strip before: a tab gone at the second reading is closed; one
     /// that takes three quarters of [`KEPT_AFTER`] to leave (a close a busy browser animates) is
     /// closed, not said to have stayed; one still there [`KEPT_AFTER`] later stayed open; with
-    /// the deadline passed first the browser was only asked; and when another tab is gone while
-    /// the one asked for is still there, that other tab is named.
+    /// the deadline passed first the browser was only asked; and when the tab that was in front is
+    /// gone at the bound while the one asked for is still there, that other tab is named.
     #[test]
     fn a_tab_still_in_its_strip_is_said_to_have_stayed_open() {
         let want = Where {
@@ -2395,7 +2412,7 @@ mod tests {
         let before = strip(&["7", "9"]);
         let until = Deadline::after(std::time::Duration::from_secs(10));
         let reads = std::cell::Cell::new(0);
-        let gone = settled_close(&want, &before, &until, &mut || {
+        let gone = settled_close(&want, &before, Some("7"), &until, &mut || {
             reads.set(reads.get() + 1);
             Some(if reads.get() < 2 {
                 strip(&["7", "9"])
@@ -2405,7 +2422,7 @@ mod tests {
         });
         assert_eq!(gone, Closed::Done);
         let began = std::time::Instant::now();
-        let slow = settled_close(&want, &before, &until, &mut || {
+        let slow = settled_close(&want, &before, Some("7"), &until, &mut || {
             Some(if began.elapsed() < KEPT_AFTER * 3 / 4 {
                 strip(&["7", "9"])
             } else {
@@ -2418,15 +2435,102 @@ mod tests {
             "a slow close was said to have stayed open"
         );
         let began = std::time::Instant::now();
-        let kept = settled_close(&want, &before, &until, &mut || Some(strip(&["7", "9"])));
+        let kept = settled_close(&want, &before, Some("7"), &until, &mut || {
+            Some(strip(&["7", "9"]))
+        });
         assert_eq!(kept, Closed::Kept, "a tab still open was said to be closed");
         assert!(began.elapsed() >= KEPT_AFTER);
-        let other = settled_close(&want, &before, &until, &mut || Some(strip(&["7"])));
+        // The tab in front before the keys gone at the bound, the one asked for still there.
+        let other = settled_close(&want, &before, Some("9"), &until, &mut || {
+            Some(strip(&["7"]))
+        });
         assert_eq!(other, Closed::Instead("Drafts".to_string()));
         let over = Deadline::after(std::time::Duration::ZERO);
         assert_eq!(
-            settled_close(&want, &before, &over, &mut || Some(strip(&["7", "9"]))),
+            settled_close(&want, &before, Some("7"), &over, &mut || {
+                Some(strip(&["7", "9"]))
+            }),
             Closed::Asked
+        );
+    }
+
+    /// **A close is judged from when each reading began** (CB3B M4): a strip whose readings take
+    /// 200 ms longer than [`KEPT_AFTER`] each (a long strip) and whose tab leaves 300 ms after the
+    /// asking is closed, not said to have stayed open because a reading that began before the
+    /// bound returned after it.
+    #[test]
+    fn a_reading_that_began_before_the_bound_does_not_say_a_tab_stayed() {
+        let want = Where {
+            window: 1,
+            index: 0,
+            title: "Inbox".to_string(),
+            key: "7".to_string(),
+        };
+        let strip = |keys: &[&str]| -> Vec<Found> {
+            keys.iter()
+                .map(|key| Found {
+                    key: key.to_string(),
+                    title: key.to_string(),
+                })
+                .collect()
+        };
+        let before = strip(&["7", "9"]);
+        let until = Deadline::after(std::time::Duration::from_secs(10));
+        let asked = std::time::Instant::now();
+        let answer = settled_close(&want, &before, Some("7"), &until, &mut || {
+            // What the strip held when the reading began, returned past the bound.
+            let held = if asked.elapsed() < std::time::Duration::from_millis(300) {
+                strip(&["7", "9"])
+            } else {
+                strip(&["9"])
+            };
+            std::thread::sleep(KEPT_AFTER + std::time::Duration::from_millis(200));
+            Some(held)
+        });
+        assert_eq!(answer, Closed::Done, "a slow reading said the tab stayed open");
+    }
+
+    /// **"Instead" waits for the bound, and names only the tab that was in front** (CB3B m1):
+    /// another tab of the strip before that vanishes on its own at 50 ms, the one asked for gone
+    /// at 200 ms, is closed; another tab that vanished while the one asked for stays is no answer
+    /// unless it was the tab in front before the keys.
+    #[test]
+    fn a_tab_that_closed_on_its_own_is_not_named_instead() {
+        let want = Where {
+            window: 1,
+            index: 0,
+            title: "Inbox".to_string(),
+            key: "7".to_string(),
+        };
+        let strip = |keys: &[&str]| -> Vec<Found> {
+            keys.iter()
+                .map(|key| Found {
+                    key: key.to_string(),
+                    title: if *key == "9" { "Drafts" } else { "Inbox" }.to_string(),
+                })
+                .collect()
+        };
+        let before = strip(&["7", "9"]);
+        let until = Deadline::after(std::time::Duration::from_secs(10));
+        let asked = std::time::Instant::now();
+        let answer = settled_close(&want, &before, Some("7"), &until, &mut || {
+            let now = asked.elapsed();
+            Some(if now < std::time::Duration::from_millis(50) {
+                strip(&["7", "9"])
+            } else if now < std::time::Duration::from_millis(200) {
+                strip(&["7"])
+            } else {
+                strip(&[])
+            })
+        });
+        assert_eq!(answer, Closed::Done, "a tab that closed on its own was named instead");
+        let kept = settled_close(&want, &before, Some("7"), &until, &mut || {
+            Some(strip(&["7"]))
+        });
+        assert_eq!(
+            kept,
+            Closed::Kept,
+            "a tab not in front that vanished was named instead"
         );
     }
 
