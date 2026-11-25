@@ -769,7 +769,7 @@ pub fn show(core: &'static Core) {
     // Browser tabs are read once a summon, so a summon starts with none held; and its first
     // history search makes each history copy fresh (D247 b).
     core.open_tabs.forget();
-    core.history_copies.forget();
+    core.history_copies.summoned();
 
     // Before the window is placed, because placing by the active window needs
     // the window that was active a moment ago.
@@ -939,9 +939,9 @@ pub fn went_away(core: &'static Core) {
      */
     core.fresh_jumplists.forget();
     // The tabs this summon read are its own: the next summon reads them again, and makes the
-    // history copies fresh again.
+    // history copies fresh again; a search that begins before then copies and reads nothing.
     core.open_tabs.forget();
-    core.history_copies.forget();
+    core.history_copies.hidden();
 
     // Arms a timer rather than letting go now: coming straight back is the
     // ordinary way this is used, and that path must stay free.

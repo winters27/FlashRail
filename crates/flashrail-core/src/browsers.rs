@@ -2411,11 +2411,11 @@ pub fn search_in(
 /// made since (another job may have meanwhile: a tab's address check, another keystroke's update),
 /// each held alone while it is made. **Exactly those copies** (CB4 M3): a history the search does
 /// not read, such as one whose search is switched off, is not copied. **Stopped once the summon is
-/// over** (CB4 M5), checked before each copy: then false. A making that gives up leaves its copy
-/// as it was, behind (CB4 M1).
+/// over** (CB4 M5), or the launcher put away (CB4C M3), checked before each copy: then false. A
+/// making that gives up leaves its copy as it was, behind (CB4 M1).
 pub fn freshen(behind: &[PathBuf], scratch: &Path, copies: &Copies, summon: u64) -> bool {
     for source in behind {
-        if copies.summon() != summon {
+        if !copies.live(summon) {
             return false;
         }
         let Some(held) = Held::making(source, scratch) else {
@@ -2550,11 +2550,15 @@ pub struct Copies {
     lately: std::sync::Mutex<Lately>,
     /// The summon now, as [`Copies::forget`] counts them.
     summon: std::sync::atomic::AtomicU64,
+    /// Whether the launcher was put away since its last summon ([`Copies::hidden`]): the hide
+    /// begins a summon count of its own, and a search that takes it copies and reads nothing
+    /// (CB4C M3).
+    put_away: std::sync::atomic::AtomicBool,
     /// How far a case has moved the clock on, in ms; zero outside the cases.
     ticks_ahead: std::sync::atomic::AtomicU64,
     at_most: Duration,
-    /// The summon of each update for answers already given that is running
-    /// ([`Copies::running`]).
+    /// The summon of each update of the copies that is running, which the page searches of that
+    /// summon wait for ([`Copies::running`], [`Copies::settled`]).
     running: std::sync::Arc<tokio::sync::watch::Sender<Vec<u64>>>,
 }
 
@@ -2595,6 +2599,7 @@ impl Copies {
         Self {
             lately: std::sync::Mutex::default(),
             summon: std::sync::atomic::AtomicU64::new(0),
+            put_away: std::sync::atomic::AtomicBool::new(false),
             ticks_ahead: std::sync::atomic::AtomicU64::new(0),
             at_most,
             running: std::sync::Arc::new(tokio::sync::watch::Sender::new(Vec::new())),
@@ -2611,9 +2616,30 @@ impl Copies {
             .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
     }
 
+    /// The launcher was summoned: a summon begins, and its searches copy and read.
+    pub fn summoned(&self) {
+        self.forget();
+        self.put_away
+            .store(false, std::sync::atomic::Ordering::Release);
+    }
+
+    /// The launcher was put away: its summon is over, and a search that begins before the next
+    /// summon copies and reads nothing, though it takes the summon count the hide began.
+    pub fn hidden(&self) {
+        self.put_away
+            .store(true, std::sync::atomic::Ordering::Release);
+        self.forget();
+    }
+
     /// The summon now.
     pub fn summon(&self) -> u64 {
         self.summon.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Whether `summon` is the summon now and the launcher is up in it: what every page search
+    /// and every update asks before it copies or reads.
+    pub fn live(&self, summon: u64) -> bool {
+        self.summon() == summon && !self.put_away.load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// `copy` made fresh in `summon`.

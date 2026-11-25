@@ -1321,9 +1321,10 @@ async fn matching_pages(
         bookmarks: settings.bookmarks,
     };
     let summon = copies.summon();
-    // Wanted while this search is the latest and its summon is not over (CB4B m2): a hide moves
-    // no search token, so the summon is what stops a search on a launcher put away.
-    let wanted = move || copies.summon() == summon && searching.is_current(token);
+    // Wanted while this search is the latest, its summon is not over and the launcher is up in it
+    // (CB4B m2, CB4C M3): a hide moves no search token, so the summon is what stops a search on a
+    // launcher put away, and a search that begins after the hide takes the hide's own count.
+    let wanted = move || copies.live(summon) && searching.is_current(token);
     let read = {
         let (query, scratch, profiles) = (query.clone(), scratch.clone(), profiles.clone());
         move || browsers::search_in(&profiles(), &query, limit, want, &scratch, copies)
@@ -1364,7 +1365,7 @@ async fn matching_pages(
     // once the summon is over (CB4 M5).
     let _ = updates
         .run_if(
-            move || copies.summon() == summon,
+            move || copies.live(summon),
             move || {
                 let _running = running;
                 browsers::freshen(&behind, &scratch, copies, summon)
@@ -2404,6 +2405,49 @@ mod tests {
             super::matching_pages("example".into(), settings, token, self.reading.clone())
         }
 
+        /// The copies this summon's searches would read, made fresh by the summon's update
+        /// itself rather than through a page search (CB4C M6), so a case whose page search is
+        /// sabotaged still starts from a copy and reaches its own assertion.
+        fn seed(&self) {
+            let summon = self.copies.summon();
+            let want = crate::browsers::Want {
+                history: true,
+                bookmarks: false,
+            };
+            let behind = crate::browsers::behind_in(
+                &(self.reading.profiles)(),
+                want,
+                &self.reading.scratch,
+                self.copies,
+                summon,
+            );
+            assert!(!behind.is_empty(), "nothing of the history was behind");
+            assert!(
+                crate::browsers::freshen(&behind, &self.reading.scratch, self.copies, summon),
+                "the summon's update was stopped"
+            );
+        }
+
+        /// How many files the copies' folder holds, at any depth.
+        fn copied(&self) -> usize {
+            fn under(path: &std::path::Path) -> usize {
+                std::fs::read_dir(path).map_or(0, |entries| {
+                    entries
+                        .flatten()
+                        .map(|entry| {
+                            let path = entry.path();
+                            if path.is_dir() {
+                                under(&path)
+                            } else {
+                                1
+                            }
+                        })
+                        .sum()
+                })
+            }
+            under(&self.reading.scratch)
+        }
+
         /// What the page search `pages` answered, within 10 s.
         fn answered(
             &self,
@@ -2615,6 +2659,32 @@ mod tests {
             Vec::<String>::new(),
             "a search read on after its summon ended during its update"
         );
+    }
+
+    /// **A search that begins after the hide copies and reads nothing** (CB4C M3): the hide
+    /// begins a summon count of its own, and a search typed into the hidden launcher takes that
+    /// count; it answers no pages and makes no copy of the history. The next summon's search
+    /// copies and reads as ever.
+    #[test]
+    fn a_search_begun_after_the_hide_copies_and_reads_nothing() {
+        let bench = Bench::new();
+        let (copies, searching) = (bench.copies, bench.searching);
+        copies.summoned();
+        copies.hidden();
+        let search = bench.runtime.spawn(bench.search(searching.begin()));
+        assert_eq!(
+            bench.answered(search),
+            Vec::<String>::new(),
+            "a search on a hidden launcher read its pages"
+        );
+        assert_eq!(
+            bench.copied(),
+            0,
+            "a search on a hidden launcher copied the history"
+        );
+        copies.summoned();
+        let next = bench.runtime.spawn(bench.search(searching.begin()));
+        assert_eq!(bench.answered(next), ["https://before.example/"]);
     }
 
     /// **A search whose summon ends while it waits for its lane reads nothing** (CB4B m2): the

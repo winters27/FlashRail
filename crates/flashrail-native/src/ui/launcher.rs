@@ -2792,8 +2792,10 @@ impl LauncherView {
             polled("the search outside the index", async move {
                 cx.background_executor().timer(elsewhere::DELAY).await;
                 let current = |view: &LauncherView| view.searched == id;
+                // Begun only on a launcher that is up (CB4C M3): one put away within the delay
+                // asks nothing, so no history is copied or read while it is hidden.
                 let Ok(Some((looking, offers))) = view.update(cx, |view, _| {
-                    current(view).then(|| {
+                    (current(view) && view.up).then(|| {
                         (
                             view.brain.elsewhere(query.clone()),
                             view.brain.offers(query.clone()),
