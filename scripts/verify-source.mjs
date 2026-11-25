@@ -5912,45 +5912,88 @@ if (tracked.status !== 0) {
 }
 
 /*
- * A Flashrail packaging step runs the notices' gate on what it built (CB3B m4): every npm script
- * whose name begins with `package`, `pack`, `bundle`, `installer` or `dist`, and every script in
- * `scripts/` whose file name begins so, names `third-party.mjs --package`. None exists yet; the
- * first one written without the gate fails here rather than shipping a package without the
- * notices, the licences or the Public Suffix List.
+ * A Flashrail packaging step runs the notices' gate on what it built (CB3B m4). A step is picked by
+ * what it does, never by its name (CB4 m3): every npm script, every script in `scripts/` and every
+ * workflow in `.github/workflows/` that builds Flashrail's release binary (`--release` with
+ * `-p flashrail-native` or `flashrail.exe`) or runs an installer maker (WiX, `makensis`, Inno
+ * Setup's `iscc`, `cargo packager`) names `third-party.mjs --package`, both read with their comments
+ * taken out: a comment that mentions the gate runs nothing, and one that describes a build builds
+ * nothing. None exists yet; the first one written without the gate fails here rather than shipping
+ * a package without the notices, the licences or the Public Suffix List.
  */
 {
-  const PACKAGING = /^(package|pack|bundle|installer|dist)/i;
+  // `--release` in one command with `-p flashrail-native` (as arguments of an array too), or on one
+  // line with `flashrail.exe`. A message telling somebody to build is not a build, so the two are
+  // looked for together, not anywhere in the file.
+  const PACKAGE = String.raw`(-p|--package)["']?[\s,]*["']?flashrail-native\b`;
+  const RELEASE = new RegExp(
+    String.raw`--release\b[\s\S]{0,160}?${PACKAGE}|${PACKAGE}[\s\S]{0,160}?--release\b|` +
+      String.raw`--release\b[^\n]*flashrail\.exe\b|flashrail\.exe\b[^\n]*--release\b`,
+  );
+  const INSTALLER = /\b(wix|makensis|iscc|cargo["'\s,]+packager)\b/i;
   // `third-party.mjs --package`, in a command line or as two arguments of an array.
   const GATED = /third-party\.mjs["']?(\s*,\s*["'])?\s*--package\b/;
-  /** The packaging steps of `scripts` (an npm scripts map) and `files` (name to text) not gated. */
+  /** `text` of the file at `path` with its comments taken out; an npm script has none. */
+  const uncommented = (path, text) => {
+    if (/\.(mjs|js|cjs)$/.test(path)) {
+      return text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|\s)\/\/.*$/gm, "$1");
+    }
+    if (/\.(ps1|sh|ya?ml)$/.test(path)) {
+      return text.replace(/<#[\s\S]*?#>/g, "").replace(/(^|\s)#.*$/gm, "$1");
+    }
+    return text;
+  };
+  const packages = (text) => RELEASE.test(text) || INSTALLER.test(text);
+  /** The packaging steps of `scripts` (an npm scripts map) and `files` (path to text) not gated. */
   const ungated = (scripts, files) => [
     ...Object.entries(scripts)
-      .filter(([name, command]) => PACKAGING.test(name) && !GATED.test(command))
+      .filter(([, command]) => packages(command) && !GATED.test(command))
       .map(([name]) => `package.json script "${name}"`),
     ...Object.entries(files)
-      .filter(([name, text]) => PACKAGING.test(name) && !GATED.test(text))
-      .map(([name]) => `scripts/${name}`),
+      .map(([path, text]) => [path, uncommented(path, text)])
+      .filter(([, text]) => packages(text) && !GATED.test(text))
+      .map(([path]) => path),
   ];
+  const build = "cargo build --release -p flashrail-native";
+  const gate = "node scripts/third-party.mjs --package target/release";
+  const releaseArgs = "run('cargo', ['build', '--release', '-p', 'flashrail-native']);";
+  const workflow = ".github/workflows/flashrail.yml";
   if (
-    ungated({ "package:win": "node scripts/package-win.mjs" }, {}).length !== 1 ||
-    ungated({ "package:win": "node scripts/third-party.mjs --package dist/win" }, {}).length !== 0 ||
-    ungated({}, { "package-win.mjs": "build();" }).length !== 1 ||
-    ungated({}, { "package-win.mjs": "run('node', ['scripts/third-party.mjs', '--package', out]);" }).length !== 0 ||
-    ungated({}, { "package-win.mjs": "// third-party.mjs --check only\ncheck();" }).length !== 1 ||
-    ungated({}, { "package-win.mjs": "run(\"node scripts/third-party.mjs --package out\");" }).length !== 0 ||
-    ungated({ "verify:bundle": "node scripts/verify-bundle.mjs" }, { "verify-bundle.mjs": "" }).length !== 0
+    ungated({ "release:win": build }, {}).length !== 1 ||
+    ungated({ "release:win": `${build} && ${gate}` }, {}).length !== 0 ||
+    ungated({}, { "scripts/release.mjs": releaseArgs }).length !== 1 ||
+    ungated({}, { "scripts/release.mjs": `${releaseArgs}\nrun('node', ['scripts/third-party.mjs', '--package', out]);` }).length !== 0 ||
+    ungated({}, { "scripts/release.mjs": `// ${gate}\n${releaseArgs}` }).length !== 1 ||
+    ungated({}, { "scripts/release.mjs": `/* ${gate} */\n${releaseArgs}` }).length !== 1 ||
+    ungated({}, { [workflow]: `      - run: ${build}\n      # ${gate}\n` }).length !== 1 ||
+    ungated({}, { [workflow]: `      - run: ${build}\n      - run: ${gate}\n` }).length !== 0 ||
+    ungated({}, { "scripts/make-msi.ps1": "& wix build flashrail.wxs" }).length !== 1 ||
+    ungated({}, { "scripts/build-installer.mjs": "run('makensis', ['flashrail.nsi']);" }).length !== 1 ||
+    ungated({ dist: "vite build" }, { "scripts/distill.mjs": "summarise();", "scripts/bundle-size.mjs": "measure();" }).length !== 0 ||
+    ungated({}, { "scripts/notes.mjs": `// ${build}\nsay();`, "scripts/notes.ps1": `# ${build}\nSay` }).length !== 0 ||
+    ungated({}, { "scripts/measure.ps1": "$Exe = '..\\target\\release\\flashrail.exe'\nthrow 'Build it first: cargo build --release --workspace'" }).length !== 0 ||
+    ungated({}, { "scripts/zip.ps1": "cargo build --release; Compress-Archive target\\release\\flashrail.exe out.zip" }).length !== 1
   ) {
     fail("scripts/verify-source.mjs", null, "the packaging gate rule no longer tells a gated step from one that is not (self-test)");
   }
   const scripts = JSON.parse(readFileSync("package.json", "utf8")).scripts ?? {};
+  const workflows = existsSync(join(".github", "workflows"))
+    ? readdirSync(join(".github", "workflows"))
+        .filter((name) => /\.ya?ml$/.test(name))
+        .map((name) => `.github/workflows/${name}`)
+    : [];
   const files = Object.fromEntries(
-    readdirSync("scripts")
-      .filter((name) => PACKAGING.test(name) && /\.(mjs|js|cjs|ps1|sh)$/.test(name))
-      .map((name) => [name, readFileSync(join("scripts", name), "utf8")]),
+    [
+      ...readdirSync("scripts")
+        // This file's self-test holds packaging steps of its own, as text.
+        .filter((name) => /\.(mjs|js|cjs|ps1|sh)$/.test(name) && name !== "verify-source.mjs")
+        .map((name) => `scripts/${name}`),
+      ...workflows,
+    ].map((path) => [path, readFileSync(path, "utf8")]),
   );
   for (const step of ungated(scripts, files)) {
     fail(
-      step.startsWith("scripts/") ? step : "package.json",
+      step.startsWith("package.json") ? "package.json" : step,
       null,
       `${step} packages Flashrail without running \`node scripts/third-party.mjs --package <dir>\` on ` +
         "what it built: the package could ship without the notices, the licences or the Public Suffix List",
