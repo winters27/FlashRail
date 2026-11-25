@@ -3326,8 +3326,7 @@
         "browsers::tests::a_commit_while_a_try_was_compared_is_folded_in",
         "browsers::tests::a_committed_frame_with_a_changed_byte_ends_what_is_folded",
         "browsers::tests::a_copy_differing_past_what_is_staged_is_made_whole_beside_it",
-        "browsers::tests::a_copy_is_held_by_one_reader_at_a_time",
-        "browsers::tests::a_copy_made_fresh_by_another_job_since_the_answer_read_it_has_changed",
+        "browsers::tests::a_copy_is_read_side_by_side_and_made_alone",
         "browsers::tests::a_copy_writes_each_page_the_browser_changed_once",
         "browsers::tests::a_copys_record_is_renamed_over_one_held_for_a_moment",
         "browsers::tests::a_copys_record_is_written_after_its_pages_are_on_the_disk",
@@ -3357,6 +3356,7 @@
         "browsers::tests::a_source_grown_while_it_was_compared_is_made_whole_or_not_begun",
         "browsers::tests::a_source_on_a_clock_behind_is_compared_by_this_pcs_clock",
         "browsers::tests::a_summons_first_history_search_makes_the_copy_fresh",
+        "browsers::tests::a_tab_check_waits_on_makings_only_one_a_profile",
         "browsers::tests::a_transaction_committed_while_a_database_with_no_log_was_compared_is_copied",
         "browsers::tests::a_transaction_in_flight_is_not_copied",
         "browsers::tests::a_transaction_still_open_in_the_log_is_not_copied",
@@ -3630,6 +3630,9 @@
         "commands::extensions::what_they_cost::the_window_is_handed_milliseconds",
         "commands::search::tests::a_keystroke_during_an_update_waits_for_it_off_the_lane_a_tab_check_uses",
         "commands::search::tests::a_keystroke_queued_before_an_update_began_still_waits_for_it",
+        "commands::search::tests::a_page_deleted_since_the_last_copy_never_appears_on_the_first_keystroke",
+        "commands::search::tests::a_search_whose_summon_ends_during_its_update_reads_nothing",
+        "commands::search::tests::a_search_whose_summon_ends_while_it_waits_for_its_lane_reads_nothing",
         "commands::search::tests::a_tab_row_carries_something_the_action_can_read_back",
         "commands::search::tests::a_tab_says_its_address_whatever_the_query_found",
         "commands::search::tests::a_tab_the_browser_would_not_name_still_writes_a_row",
@@ -3640,7 +3643,6 @@
         "commands::search::tests::nothing_is_lost_whatever_the_mix",
         "commands::search::tests::results_found_by_name_keep_the_top",
         "commands::search::tests::the_files_are_handed_back_when_the_file_search_fails",
-        "commands::search::tests::the_pages_wait_for_a_making_only_while_the_rest_of_the_answer_does",
         "commands::search::tests::when_the_index_only_half_recognised_the_query_the_named_result_leads",
         "commands::search::tests::with_nothing_to_add_nothing_moves",
         "commands::settings::placing_the_settings_window::a_window_too_big_keeps_its_title_bar_on_screen",
@@ -4366,7 +4368,6 @@
         "launcher::elsewhere::tests::leaves_file_names_alone",
         "launcher::elsewhere::tests::leaves_ordinary_queries_alone",
         "launcher::elsewhere::tests::no_common_file_ending_leads_as_an_address",
-        "launcher::elsewhere::tests::pages_the_fresh_copies_no_longer_hold_are_taken_away",
         "launcher::elsewhere::tests::puts_a_scheme_on_a_bare_host_and_leaves_one_that_has_it",
         "launcher::elsewhere::tests::rows_from_elsewhere_mark_the_letters_the_query_matched",
         "launcher::elsewhere::tests::tabs_read_late_go_where_tabs_go",
@@ -5639,6 +5640,7 @@
         "tts::tests::a_wav_is_recognised_and_an_error_page_is_not",
         "tts::tests::nothing_configured_still_speaks",
         "uia::tests::a_close_answered_late_says_it_asked",
+        "uia::tests::a_close_is_sent_by_the_button_the_tab_has",
         "uia::tests::a_close_picks_a_tab_by_its_identifier_alone",
         "uia::tests::a_close_through_its_button_never_names_another_tab_instead",
         "uia::tests::a_family_that_was_not_asked_for_is_not_read",
@@ -6607,6 +6609,7 @@
         "probe_ask_local::a_model_that_is_not_installed_says_which_one",
         "probe_audio::report_outputs",
         "probe_audio::switching_takes_effect_and_can_be_put_back",
+        "probe_browsers::how_late_the_pages_answer_on_scratch_browsers",
         "probe_browsers::report_icons_resolve",
         "probe_browsers::report_profiles",
         "probe_browsers::report_programs_behind_the_browsers",
@@ -6861,6 +6864,7 @@
     "flashrail-native/test/brain": {
       "ignored": [],
       "run": [
+        "a_page_search_that_failed_is_said_in_the_log",
         "the_brains_asks_that_read_paths_leave_the_runtimes_workers_free",
         "the_web_search_rows_wear_the_picked_browser_the_platform_lists"
       ]
@@ -6956,7 +6960,6 @@
         "compact::the_settings_chord_in_the_bar_opens_the_fold_and_names_the_view",
         "elsewhere::a_blank_query_gets_only_its_commands",
         "elsewhere::a_failed_search_elsewhere_says_so_and_the_offers_still_come",
-        "elsewhere::a_page_the_fresh_copies_no_longer_hold_goes",
         "elsewhere::a_query_replaced_within_120_ms_is_never_looked_for_elsewhere",
         "elsewhere::a_typed_address_moved_below_a_file_lands_with_the_offers",
         "elsewhere::an_enter_held_for_the_files_is_dropped_when_the_launcher_is_put_away",
@@ -6964,7 +6967,6 @@
         "elsewhere::enter_on_a_typed_address_waits_for_the_files",
         "elsewhere::late_tabs_land_below_a_list_of_one_group",
         "elsewhere::late_tabs_under_tabs_in_view_land_below_everything",
-        "elsewhere::pages_made_fresh_late_land_below_the_pages_on_screen",
         "elsewhere::starting_file_search_asks_again_whether_files_can_be_searched",
         "elsewhere::tabs_read_late_land_below_the_rows_on_screen",
         "elsewhere::the_file_search_row_comes_with_the_commands_and_the_rest_after_120_ms",
@@ -7780,6 +7782,36 @@
       "binary": "flashrail-core/lib/flashrail_core",
       "name": "browsers::tests::a_late_answer_waits_for_every_making_for_answers_given",
       "reason": "D250 and CB4 m2: a later search waits for its own summon's updates only, and there is no late ask; the case is browsers::tests::a_search_waits_for_every_update_of_its_own_summon_only"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "browsers::tests::a_copy_is_held_by_one_reader_at_a_time",
+      "reason": "CB4B M4: reads share a copy's lock and only a making holds it alone; the case is browsers::tests::a_copy_is_read_side_by_side_and_made_alone"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "browsers::tests::a_copy_made_fresh_by_another_job_since_the_answer_read_it_has_changed",
+      "reason": "D255: history pages are read only from copies the summon update has finished with, so there is no answer from disk, no fresh-pages correction, no removal of pages in view and no changed judgement to test; the cases are commands::search::tests::a_page_deleted_since_the_last_copy_never_appears_on_the_first_keystroke and a_keystroke_during_an_update_waits_for_it_off_the_lane_a_tab_check_uses"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "commands::search::tests::the_pages_wait_for_a_making_only_while_the_rest_of_the_answer_does",
+      "reason": "D255: history pages are read only from copies the summon update has finished with, so there is no answer from disk, no fresh-pages correction, no removal of pages in view and no changed judgement to test; the cases are commands::search::tests::a_page_deleted_since_the_last_copy_never_appears_on_the_first_keystroke and a_keystroke_during_an_update_waits_for_it_off_the_lane_a_tab_check_uses"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "launcher::elsewhere::tests::pages_the_fresh_copies_no_longer_hold_are_taken_away",
+      "reason": "D255: history pages are read only from copies the summon update has finished with, so there is no answer from disk, no fresh-pages correction, no removal of pages in view and no changed judgement to test; the cases are commands::search::tests::a_page_deleted_since_the_last_copy_never_appears_on_the_first_keystroke and a_keystroke_during_an_update_waits_for_it_off_the_lane_a_tab_check_uses"
+    },
+    {
+      "binary": "flashrail-native/test/views",
+      "name": "elsewhere::a_page_the_fresh_copies_no_longer_hold_goes",
+      "reason": "D255: history pages are read only from copies the summon update has finished with, so there is no answer from disk, no fresh-pages correction, no removal of pages in view and no changed judgement to test; the cases are commands::search::tests::a_page_deleted_since_the_last_copy_never_appears_on_the_first_keystroke and a_keystroke_during_an_update_waits_for_it_off_the_lane_a_tab_check_uses"
+    },
+    {
+      "binary": "flashrail-native/test/views",
+      "name": "elsewhere::pages_made_fresh_late_land_below_the_pages_on_screen",
+      "reason": "D255: history pages are read only from copies the summon update has finished with, so there is no answer from disk, no fresh-pages correction, no removal of pages in view and no changed judgement to test; the cases are commands::search::tests::a_page_deleted_since_the_last_copy_never_appears_on_the_first_keystroke and a_keystroke_during_an_update_waits_for_it_off_the_lane_a_tab_check_uses"
     }
   ]
 }
