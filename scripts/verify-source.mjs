@@ -5911,6 +5911,53 @@ if (tracked.status !== 0) {
   }
 }
 
+/*
+ * A Flashrail packaging step runs the notices' gate on what it built (CB3B m4): every npm script
+ * whose name begins with `package`, `pack`, `bundle`, `installer` or `dist`, and every script in
+ * `scripts/` whose file name begins so, names `third-party.mjs --package`. None exists yet; the
+ * first one written without the gate fails here rather than shipping a package without the
+ * notices, the licences or the Public Suffix List.
+ */
+{
+  const PACKAGING = /^(package|pack|bundle|installer|dist)/i;
+  // `third-party.mjs --package`, in a command line or as two arguments of an array.
+  const GATED = /third-party\.mjs["']?(\s*,\s*["'])?\s*--package\b/;
+  /** The packaging steps of `scripts` (an npm scripts map) and `files` (name to text) not gated. */
+  const ungated = (scripts, files) => [
+    ...Object.entries(scripts)
+      .filter(([name, command]) => PACKAGING.test(name) && !GATED.test(command))
+      .map(([name]) => `package.json script "${name}"`),
+    ...Object.entries(files)
+      .filter(([name, text]) => PACKAGING.test(name) && !GATED.test(text))
+      .map(([name]) => `scripts/${name}`),
+  ];
+  if (
+    ungated({ "package:win": "node scripts/package-win.mjs" }, {}).length !== 1 ||
+    ungated({ "package:win": "node scripts/third-party.mjs --package dist/win" }, {}).length !== 0 ||
+    ungated({}, { "package-win.mjs": "build();" }).length !== 1 ||
+    ungated({}, { "package-win.mjs": "run('node', ['scripts/third-party.mjs', '--package', out]);" }).length !== 0 ||
+    ungated({}, { "package-win.mjs": "// third-party.mjs --check only\ncheck();" }).length !== 1 ||
+    ungated({}, { "package-win.mjs": "run(\"node scripts/third-party.mjs --package out\");" }).length !== 0 ||
+    ungated({ "verify:bundle": "node scripts/verify-bundle.mjs" }, { "verify-bundle.mjs": "" }).length !== 0
+  ) {
+    fail("scripts/verify-source.mjs", null, "the packaging gate rule no longer tells a gated step from one that is not (self-test)");
+  }
+  const scripts = JSON.parse(readFileSync("package.json", "utf8")).scripts ?? {};
+  const files = Object.fromEntries(
+    readdirSync("scripts")
+      .filter((name) => PACKAGING.test(name) && /\.(mjs|js|cjs|ps1|sh)$/.test(name))
+      .map((name) => [name, readFileSync(join("scripts", name), "utf8")]),
+  );
+  for (const step of ungated(scripts, files)) {
+    fail(
+      step.startsWith("scripts/") ? step : "package.json",
+      null,
+      `${step} packages Flashrail without running \`node scripts/third-party.mjs --package <dir>\` on ` +
+        "what it built: the package could ship without the notices, the licences or the Public Suffix List",
+    );
+  }
+}
+
 console.log(
   failures === 0 ? "source verification passed" : `\n${failures} problem(s) found`,
 );
