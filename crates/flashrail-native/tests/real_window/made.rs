@@ -1445,9 +1445,19 @@ pub fn self_check() {
             "a closed handle is still noted: {census:?}"
         );
         assert!(census.mismatched.is_empty(), "{:?}", census.mismatched);
-        for handle in [event, copy, moved] {
+        // A close of the value with its tag bits set, which the kernel ignores, forgets it too.
+        windows::Win32::Foundation::CloseHandle(HANDLE((copy.0 as usize | 3) as Raw))
+            .expect("a close of a tagged value");
+        for handle in [event, moved] {
             let _ = windows::Win32::Foundation::CloseHandle(handle);
         }
+        let census = self::census();
+        assert_eq!(
+            (census.stale, census.overwritten),
+            (0, 0),
+            "a closed handle is still noted: {:?}",
+            census.written_over
+        );
     }
     remove().expect("the hooks come out");
     for (stub, original, _) in &placed {
