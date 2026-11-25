@@ -2677,10 +2677,10 @@ impl LauncherView {
             Err(why) => {
                 flashrail_core::say!("the search failed: {why}");
                 // No row of an earlier query stays on screen or takes a key under this one:
-                // the failure is drawn in place of the list, so Enter and the moves held for
-                // this answer have nothing to land on.
+                // the failure is drawn in place of the list, so Enter has nothing to land on.
+                // The moves held for this answer stay held until the next search, which drops
+                // them as it starts: no other answer can arrive before it.
                 self.open_when_shown = None;
-                self.moves_when_shown.clear();
                 self.show(Vec::new(), query, cx);
                 self.search_failed = Some(why);
                 cx.notify();

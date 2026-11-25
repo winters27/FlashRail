@@ -15,6 +15,31 @@ use windows::core::Interface;
 
 const SAMPLE: &str = "Hamburgefonstiv WWW mmm";
 
+/// The rule `build.rs` stops a build by, its own file so it can be held here.
+#[path = "../build/retired.rs"]
+mod retired;
+
+/// A build with a variable from before the rename set is refused, naming the one to set: the
+/// fonts' and the built index's, each on its own; with only the new names set, or none, it goes
+/// on (L1PASSB M11: the refusal had no case).
+#[test]
+fn a_build_with_a_retired_variable_set_is_refused_naming_the_new_one() {
+    let set = |names: &'static [&'static str]| move |name: &str| names.contains(&name);
+    assert_eq!(
+        retired::refused(set(&["SILL_FONT"])).as_deref(),
+        Some("SILL_FONT is no longer read: set FLASHRAIL_FONT instead")
+    );
+    assert_eq!(
+        retired::refused(set(&["SILL_BUILT_INDEX"])).as_deref(),
+        Some("SILL_BUILT_INDEX is no longer read: set FLASHRAIL_BUILT_INDEX instead")
+    );
+    assert_eq!(
+        retired::refused(set(&["FLASHRAIL_FONT", "FLASHRAIL_BUILT_INDEX"])),
+        None
+    );
+    assert_eq!(retired::refused(set(&[])), None);
+}
+
 fn satoshi(weight: f32) -> Font {
     Font {
         family: SATOSHI_FAMILY.into(),

@@ -398,7 +398,9 @@ fn a_summon_with_a_restart_notice_opens_the_fold_and_shows_it(cx: &mut TestAppCo
 
 /// The empty bar holds no answer, and no key reaches a row that is not shown: Enter opens
 /// nothing, Ctrl and a digit jumps to nothing, the arrows move nothing, Ctrl and K opens no
-/// panel. Typing brings the rows, and Enter then opens the first.
+/// panel. Typing brings the rows, and Enter then opens the first. And with rows held but not
+/// drawn (kept for a launcher another program put aside, the field emptied), no key reaches them
+/// either.
 #[gpui::test]
 fn no_key_reaches_a_row_the_bar_does_not_show(cx: &mut TestAppContext) {
     let brain = brain();
@@ -438,6 +440,37 @@ fn no_key_reaches_a_row_the_bar_does_not_show(cx: &mut TestAppContext) {
         "Enter with rows showing opened nothing: {:?}",
         brain.calls()
     );
+
+    // A row the bar does not show: the rows of "fi", kept while another program has the
+    // keyboard, and the field emptied meanwhile. They are there and not drawn, so it is the key
+    // gate alone that keeps them from the keys (L1PASSB M11: with the rows empty the case held
+    // without it).
+    let view = launcher.view.clone();
+    launcher.cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.kept_away(cx);
+            view.set_query("", window, cx);
+        })
+    });
+    launcher.cx.run_until_parked();
+    let (kept, bar) = launcher.view.read_with(launcher.cx, |view, cx| {
+        (view.rows().0.len(), view.bar_only(cx))
+    });
+    assert!(kept > 0 && bar, "no row was kept under the bar alone ({kept} rows, bar alone {bar})");
+    let before = launcher.calls().len();
+    launcher.pressed("enter ctrl-1 down ctrl-k");
+    let after = launcher.calls()[before..].to_vec();
+    assert!(
+        after.iter().all(|call| !matches!(
+            call,
+            BrainCall::Open(..) | BrainCall::Actions(_) | BrainCall::RunAction(..)
+        )),
+        "a key reached a row the bar does not show: {after:?}"
+    );
+    let (selected, panel) = launcher.view.read_with(launcher.cx, |view, _| {
+        (view.rows().1, view.panel().1.is_some())
+    });
+    assert_eq!((selected, panel), (0, false), "a key moved or opened on a row not shown");
 }
 
 /// A mode change searches again: expanded to compact empties the answer, back fills it with the

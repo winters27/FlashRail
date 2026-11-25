@@ -36,19 +36,17 @@ fn main() {
     delay_directml();
 }
 
-/// The two build variables the app was named by before it was renamed. Set, they would be read
-/// by nothing: a build meant to need its fonts would draw without them, and one meant to need
-/// the built index would run without it. So the build stops and names the variable to use.
+#[path = "build/retired.rs"]
+mod retired;
+
+/// The build variables the app was named by before it was renamed stop the build, named with
+/// the ones to set ([`retired::refused`]).
 fn retired_variables() {
-    for (old, new) in [
-        ("SILL_FONT", "FLASHRAIL_FONT"),
-        ("SILL_BUILT_INDEX", "FLASHRAIL_BUILT_INDEX"),
-    ] {
+    for (old, _) in retired::RETIRED {
         println!("cargo:rerun-if-env-changed={old}");
-        assert!(
-            env::var_os(old).is_none(),
-            "{old} is no longer read: set {new} instead"
-        );
+    }
+    if let Some(why) = retired::refused(|name| env::var_os(name).is_some()) {
+        panic!("{why}");
     }
 }
 
