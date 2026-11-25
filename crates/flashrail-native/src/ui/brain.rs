@@ -824,6 +824,9 @@ struct Holding {
     /// Searches outside the index: their files and the rest both wait.
     elsewhere: bool,
     waits: Vec<async_channel::Sender<()>>,
+    /// The waits of the held searches' files alone, which [`FakeBrain::let_files_go`] ends
+    /// while the rest still wait (CB3 M10).
+    file_waits: Vec<async_channel::Sender<()>>,
 }
 
 /// A [`Brain`] that records every call and answers from what it was told.
@@ -1072,6 +1075,16 @@ impl FakeBrain {
         for one in holding.waits.drain(..) {
             let _ = one.try_send(());
         }
+        holding.file_waits.clear();
+    }
+
+    /// The held searches outside the index answer their files, as a file search that ended
+    /// before the browsers did; their pages and tabs still wait for [`Self::let_asks_go`].
+    pub fn let_files_go(&self) {
+        let mut holding = self.holding.lock().unwrap_or_else(|p| p.into_inner());
+        for one in holding.file_waits.drain(..) {
+            let _ = one.try_send(());
+        }
     }
 
     /// The channel a held ask waits on, kept so it can be counted and let go.
@@ -1248,6 +1261,12 @@ impl Brain for FakeBrain {
             .elsewhere
         {
             let (first, rest) = (self.held_ask(), self.held_ask());
+            {
+                let mut holding = self.holding.lock().unwrap_or_else(|p| p.into_inner());
+                if let Some(go) = holding.waits.iter().rev().nth(1).cloned() {
+                    holding.file_waits.push(go);
+                }
+            }
             return Looking {
                 files: Box::pin(async move {
                     let _ = first.recv().await;

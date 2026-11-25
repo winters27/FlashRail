@@ -969,4 +969,46 @@ fn search_elsewhere() {
     assert_eq!(found.files.first().map(|hit| hit.path.as_str()), Some(file.as_str()));
     assert_eq!(found.files.iter().filter(|hit| hit.path.eq_ignore_ascii_case(&file)).count(), 1);
     assert!(found.pages.is_empty() && found.tabs.is_empty());
+
+    // With the page search held (the browsers' lane busy with another making), the files are
+    // handed back while it still waits (CB3 M10). The search is overtaken before the lane is let
+    // go, so the held page search reads no browser of this PC's.
+    quiet(&built, |prefs| {
+        prefs.browsers.enabled = true;
+        prefs.browsers.history = true;
+        prefs.browsers.tabs = false;
+    });
+    let (busy, held) = std::sync::mpsc::channel::<()>();
+    let (go, release) = std::sync::mpsc::channel::<()>();
+    let lane = runtime.spawn(core.threads.lanes.browsers.run_if(
+        || true,
+        move || {
+            let _ = busy.send(());
+            let _ = release.recv_timeout(Duration::from_secs(30));
+        },
+    ));
+    held.recv_timeout(Duration::from_secs(10))
+        .expect("the lane held");
+    let (handed, early) = std::sync::mpsc::channel::<usize>();
+    let first = Box::new(move |hits: Vec<flashrail_core::files::FileHit>| {
+        let _ = handed.send(hits.len());
+    });
+    let search = runtime.spawn(search::search_elsewhere(
+        core,
+        "quillwort".into(),
+        Some(first),
+    ));
+    let files = early.recv_timeout(Duration::from_secs(10));
+    let waiting = !search.is_finished();
+    core.searching.begin();
+    let _ = go.send(());
+    let found = runtime.block_on(search).expect("ran").expect("searched");
+    runtime.block_on(lane).expect("the lane's job");
+    assert_eq!(
+        files,
+        Ok(1),
+        "the files were not handed back while the pages waited"
+    );
+    assert!(waiting, "the pages answered before the lane was let go");
+    assert!(found.pages.is_empty());
 }

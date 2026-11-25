@@ -479,6 +479,10 @@ pub struct Counting {
     /// While set with [`Counting::late_gate`], the tab [`ELSEWHERE`] finds is shown at once, in
     /// view above the pages, and the late read gives it again with a second tab.
     pub late_keeps_tab: std::sync::atomic::AtomicBool,
+    /// While set, the scripted search outside the index for a typed address ([`OFFERED`]'s
+    /// first) answers its files only once this is sent to, as a file search still running does:
+    /// Enter on the address waits for them (CB3 M4).
+    pub files_gate: Mutex<Option<async_channel::Receiver<()>>>,
     /// Every icon asked for fails, as a shell extraction can under load, until this many
     /// summons have been shown: `FLASHRAIL_CYCLE_ICON_FAILS=<n>`, for the cycle case's
     /// attribution; none fails without it.
@@ -501,7 +505,12 @@ const OFFERED: &[&str] = &[
     TYPED_FILE,
     FALLBACK_ALONE,
     FALLBACK_FOOT,
+    LATE_OVER_SECTION,
 ];
+
+/// A query the scripted brain finds a file and the fallback section for, whose tabs can come
+/// late: they land above the section, which stays last (CB3 M6).
+const LATE_OVER_SECTION: &str = "wiki";
 
 /// A query nothing matches: the fallback commands' section alone (D235 a).
 const FALLBACK_ALONE: &str = "qqzzv";
@@ -674,8 +683,12 @@ impl Brain for Counting {
     // shots' scripted queries get files, tabs, pages and offers as the core makes them.
     fn elsewhere(&self, query: String) -> Looking {
         let late = self.scripted
-            && (query == ELSEWHERE || query == ONE_GROUP)
-            && self.late_gate.lock().unwrap_or_else(|p| p.into_inner()).is_some();
+            && (query == ELSEWHERE || query == ONE_GROUP || query == LATE_OVER_SECTION)
+            && self
+                .late_gate
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .is_some();
         let rows = if self.scripted && query == ELSEWHERE {
             let mut rows = elsewhere_rows();
             if late && self.late_keeps_tab.load(Ordering::SeqCst) {
@@ -700,6 +713,15 @@ impl Brain for Counting {
                     snippet: None,
                 },
             )]
+        } else if self.scripted && query == LATE_OVER_SECTION {
+            vec![flashrail_core::launcher::elsewhere::file_row(
+                &flashrail_core::files::FileHit {
+                    name: "Wiki export.html".to_string(),
+                    path: r"D:\Notes\Wiki export.html".to_string(),
+                    is_dir: false,
+                    snippet: None,
+                },
+            )]
         } else {
             Vec::new()
         };
@@ -708,6 +730,26 @@ impl Brain for Counting {
             .filter(|row| row.mode == "file")
             .cloned()
             .collect();
+        let held = (self.scripted && query == OFFERED[0])
+            .then(|| {
+                self.files_gate
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .take()
+            })
+            .flatten();
+        if let Some(gate) = held {
+            return Looking {
+                files: Box::pin(async move {
+                    let _ = gate.recv().await;
+                    files
+                }),
+                all: Box::pin(std::future::ready(Ok(FoundElsewhere {
+                    rows,
+                    tabs_late: late,
+                }))),
+            };
+        }
         Looking {
             files: Box::pin(std::future::ready(files)),
             all: Box::pin(std::future::ready(Ok(FoundElsewhere {
@@ -755,6 +797,18 @@ impl Brain for Counting {
                     None,
                     Some("https://wiki.example.com/team/clipping-service"),
                     "firefox:11",
+                )]
+            }),
+            Some(gate) if self.scripted && query == LATE_OVER_SECTION => Box::pin(async move {
+                let _ = gate.recv().await;
+                use flashrail_core::launcher::elsewhere::tab_row;
+                vec![tab_row(
+                    "browser-tab:firefox:13",
+                    "Team wiki - Home",
+                    "Firefox",
+                    None,
+                    Some("https://wiki.example.com/team"),
+                    "firefox:13",
                 )]
             }),
             _ => Box::pin(std::future::ready(Vec::new())),
@@ -1206,6 +1260,7 @@ pub fn child(case: &str) {
         favorites: Mutex::new(None),
         late_gate: Mutex::new(None),
         late_keeps_tab: std::sync::atomic::AtomicBool::new(false),
+        files_gate: Mutex::new(None),
         fail_icons_until: AtomicUsize::new(
             std::env::var("FLASHRAIL_CYCLE_ICON_FAILS")
                 .ok()
@@ -4405,6 +4460,28 @@ async fn shots(test: &Case, cx: &mut AsyncApp, theme: &str) {
     pause(cx, 600).await;
     take(rect, "37-fallback-actions");
     on_view(cx, |view, _, cx| view.toggle_panel(cx));
+    // Enter on a typed address while its query's files are still searched: the row says it is
+    // opening in its kind's place (CB3 M4). The field is emptied before the files are let go,
+    // which drops the held Enter, so nothing opens.
+    let (files_send, files_wait) = async_channel::bounded::<()>(1);
+    *test.brain.files_gate.lock().unwrap() = Some(files_wait);
+    on_view(cx, |view, window, cx| {
+        view.set_query(OFFERED[0], window, cx)
+    });
+    until(cx, "the typed address is drawn", |cx| {
+        rows(cx).0.first().is_some_and(|id| id == "url:typed")
+    })
+    .await;
+    pause(cx, 300).await;
+    press(launcher(test), VK_RETURN.0);
+    until(cx, "the address says it is opening", |cx| {
+        cx.update(|cx| current(cx).is_some_and(|view| view.read(cx).opening() == Some("url:typed")))
+    })
+    .await;
+    pause(cx, 400).await;
+    take(rect, "38-address-opening");
+    on_view(cx, |view, window, cx| view.set_query("", window, cx));
+    files_send.try_send(()).expect("the files are let go");
     // The file preview strip over the list: a text file, then a picture.
     on_view(cx, |view, window, cx| view.set_query(PREVIEWED, window, cx));
     until(cx, "the previewed files are drawn", |cx| {
@@ -4687,6 +4764,30 @@ async fn shots(test: &Case, cx: &mut AsyncApp, theme: &str) {
         .await;
         pause(cx, 500).await;
         take(rect, "53-late-tabs-one-group-after");
+        on_view(cx, |view, window, cx| view.set_query("", window, cx));
+        // CB3 M6: tabs read late land above the fallback section, which stays last.
+        let (late_send, late_wait) = async_channel::bounded::<()>(1);
+        *test.brain.late_gate.lock().unwrap() = Some(late_wait);
+        on_view(cx, |view, window, cx| {
+            view.set_query(LATE_OVER_SECTION, window, cx)
+        });
+        until(cx, "the file and the fallback section are drawn", |cx| {
+            let ids = rows(cx).0;
+            ids.iter().any(|id| id.starts_with("file:"))
+                && ids.last().is_some_and(|id| id == "fallback:quickAi")
+        })
+        .await;
+        pause(cx, 500).await;
+        take(rect, "54-late-tabs-above-section-before");
+        late_send.try_send(()).expect("the late tabs are released");
+        until(cx, "the late tab lands above the section", |cx| {
+            let ids = rows(cx).0;
+            ids.iter().any(|id| id == "browser-tab:firefox:13")
+                && ids.last().is_some_and(|id| id == "fallback:quickAi")
+        })
+        .await;
+        pause(cx, 500).await;
+        take(rect, "55-late-tabs-above-section-after");
         on_view(cx, |view, window, cx| view.set_query("", window, cx));
     }
     shot_files_removed();

@@ -360,9 +360,14 @@ pub struct LauncherView {
     open_when_shown: Option<u64>,
     /// The search whose files have landed: until then a typed address is not opened (CB2B M4).
     files_landed: Option<u64>,
-    /// An Enter pressed on a typed address before that search's files landed, opened once they
-    /// have (and have moved the address below a file of its name, if one came).
-    open_when_files: Option<u64>,
+    /// An Enter pressed on a typed address before that search's files landed: the search, and
+    /// the row it was pressed on. Once they land it opens that row, or the file of its name the
+    /// selection followed below it, and nothing else; a hide, a move, an edit or Escape drops it
+    /// (CB3 M4). The row says it is opening meanwhile.
+    open_when_files: Option<(u64, String)>,
+    /// A typed address a file of its name moved down before any offer was on screen, kept for
+    /// the offers of that search to put back among them (CB3 M5).
+    address_aside: Option<(u64, Row)>,
     /// How the keyboard's Ctrl is read when the launcher takes the keyboard back: [`ctrl_down`],
     /// or a case's stand-in (CB2B m4).
     ctrl_reader: fn() -> bool,
@@ -799,6 +804,7 @@ impl LauncherView {
             open_when_shown: None,
             files_landed: None,
             open_when_files: None,
+            address_aside: None,
             ctrl_reader: ctrl_down,
             moves_when_shown: Vec::new(),
             announce: None,
@@ -1570,6 +1576,9 @@ impl LauncherView {
         self.away = false;
         self.closing = None;
         self.favorite_at = None;
+        // An Enter held for an answer opens nothing once the launcher is put away (CB3 M4).
+        self.open_when_shown = None;
+        self.open_when_files = None;
         // A Ctrl let go while the window was away sends it nothing.
         self.ctrl_held = false;
         // Nothing moves while it is away; the next summon draws every state where it is.
@@ -1688,6 +1697,8 @@ impl LauncherView {
             cx.notify();
             self.open_selected(cx);
         } else if index != self.selected {
+            // Another row pressed is the person moving on from an Enter held (CB3 M4).
+            self.drop_held_enter(cx);
             self.selected = index;
             self.pointer_selected = true;
             self.fetch_actions(cx);
@@ -2627,8 +2638,12 @@ impl LauncherView {
         self.searched += 1;
         let id = self.searched;
         self.answering = Some(id);
-        // Moves pressed for the query before this one go with it.
+        // Moves pressed for the query before this one go with it, and so does an Enter held for
+        // it (CB3 M4).
         self.moves_when_shown.clear();
+        self.open_when_shown = None;
+        self.open_when_files = None;
+        self.address_aside = None;
         let query = self.query(cx);
         if query.is_empty() {
             self.walked = None;
@@ -2708,6 +2723,23 @@ impl LauncherView {
         }
     }
 
+    /// An Enter held for an answer (the search's, or a typed address's files) opens nothing: the
+    /// person moved on (CB3 M4). The row that said it was opening says so no longer.
+    fn drop_held_enter(&mut self, cx: &mut Context<Self>) {
+        let held = self.open_when_shown.take().is_some() | self.open_when_files.take().is_some();
+        if held {
+            cx.notify();
+        }
+    }
+
+    /// The id of the row an Enter held for its search's files waits to open, while it does.
+    pub fn opening(&self) -> Option<&str> {
+        self.open_when_files
+            .as_ref()
+            .filter(|(search, _)| *search == self.searched)
+            .map(|(_, row)| row.as_str())
+    }
+
     /// The selection moves held while the latest search ran, made in the order pressed.
     fn make_held_moves(&mut self, cx: &mut Context<Self>) {
         for movement in std::mem::take(&mut self.moves_when_shown) {
@@ -2763,16 +2795,25 @@ impl LauncherView {
                     return;
                 };
                 // The files first, on their own (CB2B M4): an Enter held on a typed address
-                // opens what is selected once they have landed.
+                // opens, once they have landed, the row it was pressed on or the file of its name
+                // the selection followed below it, and nothing else (CB3 M4).
                 let files = looking.files.await;
                 let _ = view.update(cx, |view, cx| {
                     if !current(view) {
                         return;
                     }
                     view.files_landed = Some(id);
-                    view.show_below(files, cx);
-                    if view.open_when_files.take() == Some(id) {
+                    let followed = view.show_below(files, cx);
+                    let Some((held, pressed)) = view.open_when_files.take() else {
+                        return;
+                    };
+                    let on = view.rows.get(view.selected).map(|row| row.id.clone());
+                    if held == id
+                        && (on.as_ref() == Some(&pressed) || on.is_some() && on == followed)
+                    {
                         view.open_selected(cx);
+                    } else {
+                        cx.notify();
                     }
                 });
                 let found = looking.all.await;
@@ -2796,11 +2837,24 @@ impl LauncherView {
                 }) else {
                     return;
                 };
-                let offers = offers.await;
+                let mut offers = offers.await;
                 let _ = view.update(cx, |view, cx| {
-                    if current(view) {
-                        view.show_below(offers, cx);
+                    if !current(view) {
+                        return;
                     }
+                    // A typed address a file moved down before the offers came goes back among
+                    // them, before the path and the fallback section, or last when there are
+                    // none (CB3 M5).
+                    if let Some((_, address)) = view
+                        .address_aside
+                        .take()
+                        .filter(|(search, _)| *search == id)
+                    {
+                        if !offers.iter().any(|offer| offer.id == address.id) {
+                            offers.insert(0, address);
+                        }
+                    }
+                    view.show_below(offers, cx);
                 });
             })
             .await
@@ -2834,17 +2888,18 @@ impl LauncherView {
         .detach();
     }
 
-    /// `more` drawn below the rows on screen, for the query they answer.
-    fn show_below(&mut self, more: Vec<Row>, cx: &mut Context<Self>) {
+    /// `more` drawn below the rows on screen, for the query they answer; answers the row a
+    /// selection on a typed address followed when a file of its name moved it down.
+    fn show_below(&mut self, more: Vec<Row>, cx: &mut Context<Self>) -> Option<String> {
         if more.is_empty() {
-            return;
+            return None;
         }
         let mut rows = self.rows.clone();
         rows.extend(more);
         // A file named what was typed puts a typed address at the top below it (CB2 M3); a
         // selection still on the address goes to the row named so, the one that moved it, so
         // Enter means the file and never whatever else is first (CB2B M5).
-        let (rows, moved) = elsewhere::typed_address_below_names(
+        let (mut rows, moved) = elsewhere::typed_address_below_names(
             flashrail_core::launcher::rows::one_per_id(rows),
             &self.showing,
         );
@@ -2855,15 +2910,23 @@ impl LauncherView {
                 .is_some_and(|row| row.id == "url:typed"))
         .then(|| elsewhere::first_named(&rows, &self.showing))
         .flatten();
+        // With no offer on screen yet, the address waits for them rather than sitting between
+        // the files and the pages under a heading of its own (CB3 M5).
+        if moved && !rows.iter().any(elsewhere::is_offer) {
+            if let Some(at) = rows.iter().position(|row| row.id == "url:typed") {
+                self.address_aside = Some((self.searched, rows.remove(at)));
+            }
+        }
         self.show(rows, self.showing.clone(), cx);
-        if let Some(id) = follow {
-            if let Some(at) = self.rows.iter().position(|row| row.id == id) {
+        if let Some(id) = &follow {
+            if let Some(at) = self.rows.iter().position(|row| row.id == *id) {
                 self.selected = at;
                 self.reveal();
                 self.fetch_actions(cx);
                 cx.notify();
             }
         }
+        follow
     }
 
     /// `rows` on screen as the answer to `query`: the selection kept on the same row while the
@@ -2910,7 +2973,8 @@ impl LauncherView {
             && elsewhere::wanted(&self.showing)
             && self.files_landed != Some(self.searched)
         {
-            self.open_when_files = Some(self.searched);
+            self.open_when_files = Some((self.searched, row.id.clone()));
+            cx.notify();
             return;
         }
         // The notice that the files are being read has nothing for Enter to do.
@@ -3315,9 +3379,10 @@ impl LauncherView {
             self.status.clear();
             cx.notify();
         }
-        // Escape takes a tooltip down, whatever else it does.
+        // Escape takes a tooltip down, and an Enter held for an answer, whatever else it does.
         if input.key == "Escape" {
             self.hide_hint(cx);
+            self.drop_held_enter(cx);
         }
         // The IME's keys are the field's, before the menu's or the panel's: its composition's,
         // and the one that ended it, which can arrive after the commit as a plain Enter or
@@ -3409,13 +3474,20 @@ impl LauncherView {
             KeyAction::Move(_) if bar => {}
             // The rows on screen answer another query than the field's, whose answer starts at
             // its top: the move waits for those rows.
+            // A move after an Enter held for an answer is the person moving on: the Enter opens
+            // nothing (CB3 M4).
             KeyAction::Move(movement)
                 if self.answering.is_some() && self.query(cx) != self.showing =>
             {
+                self.drop_held_enter(cx);
                 self.moves_when_shown.push(movement);
             }
-            KeyAction::Move(movement) => self.move_selection(movement, cx),
+            KeyAction::Move(movement) => {
+                self.drop_held_enter(cx);
+                self.move_selection(movement, cx);
+            }
             KeyAction::Jump(at) => {
+                self.drop_held_enter(cx);
                 if at < self.rows.len() {
                     self.selected = at;
                     self.pointer_selected = false;
@@ -4112,6 +4184,14 @@ impl LauncherView {
             }
         });
         let toggled = row.toggle.is_some();
+        // A typed address whose Enter waits for its query's files says so in its kind's place,
+        // quietly (CB3 M4).
+        let opening = self.opening() == Some(row.id.as_str());
+        let kind = if opening {
+            elsewhere::OPENING.to_string()
+        } else {
+            row.kind.clone()
+        };
         let badge = numeric.then(|| {
             let badge = keycap(format!("{}", index + 1), colours)
                 .debug_selector(move || format!("badge-{index}"));
@@ -4131,6 +4211,9 @@ impl LauncherView {
                 .whitespace_nowrap()
                 .text_size(px(META_SIZE))
                 .text_color(secondary)
+                .when(opening, |this| {
+                    this.debug_selector(|| "opening".to_string())
+                })
                 .when(row.update, |this| {
                     this.child(
                         div()
@@ -4140,7 +4223,7 @@ impl LauncherView {
                             .bg(colours.accent),
                     )
                 })
-                .child(row.kind.clone()),
+                .child(kind),
         };
         let count = self.rows.len();
         div()

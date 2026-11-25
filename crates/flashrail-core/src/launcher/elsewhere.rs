@@ -164,9 +164,30 @@ pub fn is_url(typed: &str) -> bool {
 /// Top-level domains that are also common file endings (CB2B M4): `main.tf`, `video.mov`,
 /// `logo.ai`. A bare two-label host ending in one is still offered as an address, among the
 /// offers, but never put at the top, where Enter would open it before a file of that name lands.
+/// A case crosses [`COMMON_FILE_ENDINGS`] with the vendored list, so a domain added to it that is
+/// also such an ending fails the suite until it is named here (CB3 m7).
 const FILE_LIKE_DOMAINS: &[&str] = &[
     "mov", "ai", "tf", "am", "in", "pl", "so", "one", "mo", "cc", "ps", "pm", "cab", "cat", "pro",
-    "mobi", "mk", "pub", "run", "ml",
+    "mobi", "mk", "pub", "run", "ml", "ac", "ly", "fish", "tm", "gd", "dot", "java",
+];
+
+/// File endings common enough on Windows and in source trees that a file named so is likelier
+/// than a site: each the Public Suffix List knows as a top-level domain must be one of
+/// [`FILE_ENDINGS`] or [`FILE_LIKE_DOMAINS`] (CB3 m7, checked by a case).
+#[cfg(test)]
+const COMMON_FILE_ENDINGS: &[&str] = &[
+    "7z", "ac", "ai", "am", "apk", "asm", "asp", "avi", "awk", "bak", "bat", "bin", "bmp", "c",
+    "cab", "cat", "cc", "cfg", "class", "cmake", "cmd", "conf", "cpp", "crt", "cs", "csproj",
+    "css", "csv", "cxx", "dart", "dat", "db", "deb", "diff", "dll", "dmg", "doc", "docx", "dot",
+    "dts", "el", "eml", "eps", "erl", "exe", "ex", "fish", "flac", "fs", "gd", "gif", "go", "gz",
+    "h", "hpp", "hs", "htm", "html", "ico", "img", "in", "ini", "ipynb", "iso", "jar", "java",
+    "jl", "jpeg", "jpg", "js", "json", "jsx", "key", "kt", "lnk", "lock", "log", "lua", "ly", "m",
+    "m4a", "md", "mk", "mkv", "ml", "mm", "mo", "mobi", "mov", "mp3", "mp4", "msi", "nim", "nix",
+    "obj", "odt", "one", "ogg", "otf", "patch", "pdf", "php", "pl", "pm", "png", "po", "ppt",
+    "pptx", "pro", "ps", "ps1", "psd", "pub", "py", "r", "rar", "rb", "reg", "rpm", "rs", "rst",
+    "run", "sass", "scss", "sh", "so", "sql", "srt", "svg", "swift", "sys", "tar", "tex", "tf",
+    "tgz", "tm", "toml", "ts", "tsx", "ttf", "txt", "vb", "vbs", "vim", "vue", "wav", "webm",
+    "webp", "wma", "wmv", "woff", "xls", "xlsx", "xml", "xz", "yaml", "yml", "zip", "zsh",
 ];
 
 /// Whether a typed address may go at the top of the list (D217 f): an address, unless it is a
@@ -407,13 +428,28 @@ pub const MORE_TABS: &str = "More Open Tabs";
 
 /// `rows` (on screen, in display order, the list scrolled to `scroll_top` in a `viewport` that
 /// tall, drawn as a typed query's list is, [`crate::launcher::list::lines_for`]) with the tabs
-/// a late read gave (`late`), **placed so nothing on screen moves**, and always placed
-/// (L1PASSB M8): where tabs go ([`with_late_tabs`]) when that leaves every line in view where
-/// it is; else the rows kept and each tab not on them yet put after the last tab row, or at the
-/// end; else, when tabs already in view sit above other rows, at the end under a heading of
-/// their own ([`MORE_TABS`]), which keeps every line where it is since a typed query's list
-/// always draws its headings.
+/// a late read gave (`late`), **placed so nothing on screen above the fallback section moves**,
+/// and always placed (L1PASSB M8): where tabs go ([`with_late_tabs`]) when that leaves every
+/// such line in view where it is; else the rows kept and each tab not on them yet put after the
+/// last tab row, or after the rest; else, when tabs already in view sit above other rows, after
+/// the rest under a heading of their own ([`MORE_TABS`]), which keeps every line where it is
+/// since a typed query's list always draws its headings. **The fallback section stays last**
+/// (CB3 M6, D235 a): the tabs land above it, and when that moves lines in view, the section's
+/// lines, at the foot under everything the person is reading, are the ones that move.
 pub fn landed_late_tabs(rows: &[Row], late: Vec<Row>, scroll_top: f32, viewport: f32) -> Vec<Row> {
+    let (section, rest): (Vec<Row>, Vec<Row>) = rows.iter().cloned().partition(is_fallback);
+    let mut landed = landed_above_the_section(&rest, late, scroll_top, viewport);
+    landed.extend(section);
+    landed
+}
+
+/// [`landed_late_tabs`] for `rows` that hold no fallback command.
+fn landed_above_the_section(
+    rows: &[Row],
+    late: Vec<Row>,
+    scroll_top: f32,
+    viewport: f32,
+) -> Vec<Row> {
     use crate::launcher::list;
     let in_view = |rows: &[Row]| -> Vec<(String, f32)> {
         let lines = list::lines_for(rows, true);
@@ -549,6 +585,16 @@ pub fn is_fallback(row: &Row) -> bool {
     row.id.starts_with(crate::websearch::ROW_PREFIX)
 }
 
+/// Whether `row` is an offer a typed address moved down goes before: the path, or a fallback
+/// command ([`typed_address_below_names`]).
+pub fn is_offer(row: &Row) -> bool {
+    row.id == "file:typed" || is_fallback(row)
+}
+
+/// What a typed address's row says in its kind's place while Enter on it waits for the files of
+/// its query (CB3 M4).
+pub const OPENING: &str = "Opening\u{2026}";
+
 /// The heading a typed address files under, at the top of the list (D217 f): Raycast's for the
 /// rows above every section, and not the remembered pages' "Browser", which would gather the
 /// pages arriving a moment later up beside it and move every row below.
@@ -626,10 +672,7 @@ pub fn typed_address_below_names(mut rows: Vec<Row>, typed: &str) -> (Vec<Row>, 
         return (rows, false);
     }
     let address = rows.remove(at);
-    let to = rows
-        .iter()
-        .position(|row| row.id == "file:typed" || is_fallback(row))
-        .unwrap_or(rows.len());
+    let to = rows.iter().position(is_offer).unwrap_or(rows.len());
     rows.insert(to, address);
     (rows, true)
 }
@@ -755,32 +798,64 @@ mod tests {
         let mut long: Vec<Row> = (0..20).map(file).collect();
         long.push(page.clone());
         long.extend(offers("a", None, &defaults(), None));
+        // The fallback section, last in every layout (CB3 M6): the rows above it, and its own.
+        let above = |rows: &[Row]| -> Vec<Row> {
+            rows.iter()
+                .filter(|row| !is_fallback(row))
+                .cloned()
+                .collect()
+        };
+        let section: Vec<String> = ids(&fallbacks("a", &defaults(), None));
+        let section_last = |landed: &[Row]| {
+            let all = ids(landed);
+            all.len() >= section.len() && all[all.len() - section.len()..] == section[..]
+        };
         let long = list::in_display_order(long);
         let view = tall(&long, 6);
         let landed = landed_late_tabs(&long, vec![tab("Mail")], 0.0, view);
         assert_eq!(ids(&landed)[20], tab("Mail").id, "{:?}", ids(&landed));
+        assert!(section_last(&landed), "{:?}", ids(&landed));
 
-        // Every row in view: the tabs come after them all.
+        // Every row in view: the tabs come after every row above the section, and the section's
+        // lines, at the foot, are the ones that move.
         let mut short = vec![file(0), page.clone()];
         short.extend(offers("a", None, &defaults(), None));
         let short = list::in_display_order(short);
         let view = tall(&short, list::lines_for(&short, true).len() - 1) + 400.0;
         let landed = landed_late_tabs(&short, vec![tab("Mail")], 0.0, view);
-        let mut wanted = ids(&short);
+        let mut wanted = ids(&above(&short));
         wanted.push(tab("Mail").id);
+        wanted.extend(section.iter().cloned());
         assert_eq!(ids(&landed), wanted);
+        assert!(
+            kept(&above(&short), &above(&landed), view),
+            "a line in view moved"
+        );
 
-        // A tab already shown in view above the page: the new tab goes below everything, under
-        // a heading of its own, and the tab shown is not shown twice.
+        // A tab already shown in view above the page: the new tab goes below every row above
+        // the section, under a heading of its own, and the tab shown is not shown twice.
         let mut shown = vec![file(0), tab("Old"), page.clone()];
         shown.extend(offers("a", None, &defaults(), None));
         let shown = list::in_display_order(shown);
         let landed = landed_late_tabs(&shown, vec![tab("Mail"), tab("Old")], 0.0, view);
-        let mut wanted = ids(&shown);
+        let mut wanted = ids(&above(&shown));
         wanted.push(tab("Mail").id);
+        wanted.extend(section.iter().cloned());
         assert_eq!(ids(&landed), wanted);
-        assert_eq!(landed.last().expect("a row").group, MORE_TABS);
-        assert!(kept(&shown, &landed, view), "a line in view moved");
+        let mail = landed
+            .iter()
+            .find(|row| row.id == tab("Mail").id)
+            .expect("the tab landed");
+        assert_eq!(mail.group, MORE_TABS);
+        assert!(
+            kept(&above(&shown), &above(&landed), view),
+            "a line in view moved"
+        );
+        assert_eq!(
+            ids(&list::in_display_order(landed.clone())),
+            ids(&landed),
+            "drawn in another order than placed"
+        );
 
         // One group, its heading drawn from the first: the tabs come after it.
         let alone = vec![file(0), file(1)];
@@ -1023,6 +1098,11 @@ mod tests {
             "card.pub",
             "install.run",
             "main.ml",
+            "configure.ac",
+            "score.ly",
+            "config.fish",
+            "module.tm",
+            "player.gd",
         ] {
             assert!(!may_lead(name), "{name} leads");
             assert_eq!(
@@ -1049,6 +1129,23 @@ mod tests {
             assert!(offers(email, None, &[], None).is_empty(), "{email}");
         }
         assert!(is_url("https://name@example.com/"), "a scheme with a user");
+    }
+
+    /// **Every common file ending the vendored list knows as a domain never leads** (CB3 m7):
+    /// `name.<ending>` for each of [`COMMON_FILE_ENDINGS`] is not an address, or is one that is
+    /// never put at the top; a list updated with such a domain fails here, naming it.
+    #[test]
+    fn no_common_file_ending_leads_as_an_address() {
+        let leading: Vec<&str> = COMMON_FILE_ENDINGS
+            .iter()
+            .copied()
+            .filter(|ending| may_lead(&format!("name.{ending}")))
+            .collect();
+        assert_eq!(
+            leading,
+            Vec::<&str>::new(),
+            "file endings that lead as addresses: add each to FILE_LIKE_DOMAINS"
+        );
     }
 
     #[test]

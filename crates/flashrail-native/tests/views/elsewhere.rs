@@ -352,3 +352,154 @@ fn starting_file_search_asks_again_whether_files_can_be_searched(cx: &mut TestAp
     launcher.pressed("enter");
     assert_eq!(asked(&launcher), before + 1);
 }
+
+/// `paint.net` typed with a command `Notes`, a folder `paint.net` found, a page about it
+/// remembered and the offers the core makes for it: the search outside the index held, files and
+/// the rest apart.
+fn paint_net() -> (Arc<FakeBrain>, flashrail_core::launcher::rows::Row) {
+    use flashrail_core::launcher::elsewhere::{file_row, offers, with_typed_address};
+    let brain = Arc::new(FakeBrain::new());
+    brain.set_rows(with_typed_address(
+        vec![row("app", "Notes", "", "Application")],
+        "paint.net",
+        None,
+    ));
+    let folder = file_row(&flashrail_core::files::FileHit {
+        name: "paint.net".into(),
+        path: r"D:\paint.net".into(),
+        is_dir: true,
+        snippet: None,
+    });
+    let commands = flashrail_core::websearch::commands(
+        &flashrail_core::preferences::Search::default().fallbacks,
+    );
+    brain.set_elsewhere(
+        Ok(vec![
+            folder.clone(),
+            row("browser", "Paint.NET download page", "", "Browser"),
+        ]),
+        offers("paint.net", None, &commands, None),
+        None,
+    );
+    brain.hold_elsewhere();
+    (brain, folder)
+}
+
+/// The opens the brain was asked for.
+fn opened(launcher: &Launcher) -> Vec<BrainCall> {
+    launcher
+        .calls()
+        .into_iter()
+        .filter(|call| matches!(call, BrainCall::Open(..)))
+        .collect()
+}
+
+/// **An Enter held for the files says so and is dropped by a hide** (CB3 M4): Enter on the typed
+/// address while the files are still searched opens nothing yet, and the row says it is opening
+/// in its kind's place; put away before the files land, nothing opens when they do, and the row
+/// says so no longer.
+#[gpui::test]
+fn an_enter_held_for_the_files_is_dropped_when_the_launcher_is_put_away(cx: &mut TestAppContext) {
+    let (brain, _) = paint_net();
+    let mut launcher = open_over(cx, brain.clone());
+    launcher.typed("paint.net");
+    later(&mut launcher, 120);
+    let at = launcher.selected();
+    assert_eq!(launcher.ids()[at], "url:typed", "{:?}", launcher.ids());
+    launcher.pressed("enter");
+    later(&mut launcher, 50);
+    assert_eq!(opened(&launcher), []);
+    let opening = |launcher: &mut Launcher| {
+        launcher
+            .view
+            .read_with(launcher.cx, |view, _| view.opening().map(str::to_string))
+    };
+    assert_eq!(opening(&mut launcher).as_deref(), Some("url:typed"));
+    assert!(
+        launcher.cx.debug_bounds("opening").is_some(),
+        "the row waiting did not say it was opening"
+    );
+    let view = launcher.view.clone();
+    launcher
+        .cx
+        .update(|window, cx| view.update(cx, |view, cx| view.put_away(window, cx)));
+    brain.let_asks_go();
+    later(&mut launcher, 10);
+    assert_eq!(opened(&launcher), [], "a page put away was opened");
+    assert_eq!(opening(&mut launcher), None);
+}
+
+/// **An Enter held for the files is dropped by a move** (CB3 M4): Enter on the typed address,
+/// then Down to another row before the files land: nothing opens, neither the address nor the
+/// row moved to.
+#[gpui::test]
+fn an_enter_held_for_the_files_is_dropped_when_the_selection_moves(cx: &mut TestAppContext) {
+    let (brain, _) = paint_net();
+    let mut launcher = open_over(cx, brain.clone());
+    launcher.typed("paint.net");
+    later(&mut launcher, 120);
+    launcher.pressed("enter");
+    later(&mut launcher, 50);
+    launcher.pressed("down");
+    let at = launcher.selected();
+    assert_eq!(launcher.ids()[at], "app:Notes", "{:?}", launcher.ids());
+    assert!(launcher.cx.debug_bounds("opening").is_none());
+    brain.let_asks_go();
+    later(&mut launcher, 10);
+    assert_eq!(
+        opened(&launcher),
+        [],
+        "a row Enter was never pressed on was opened"
+    );
+}
+
+/// **A typed address moved below a file stays with the offers** (CB3 M5, M10): the files land
+/// alone first (the pages still held), the address leaves the top and waits rather than sitting
+/// under a heading of its own between the files and the pages; once the pages and the offers
+/// land it is directly above the fallback section, with the selection on the folder.
+#[gpui::test]
+fn a_typed_address_moved_below_a_file_lands_with_the_offers(cx: &mut TestAppContext) {
+    let (brain, folder) = paint_net();
+    let mut launcher = open_over(cx, brain.clone());
+    launcher.typed("paint.net");
+    later(&mut launcher, 120);
+    assert_eq!(launcher.ids()[0], "url:typed", "{:?}", launcher.ids());
+    brain.let_files_go();
+    later(&mut launcher, 10);
+    let ids = launcher.ids();
+    assert!(
+        ids.contains(&folder.id),
+        "the files did not land alone: {ids:?}"
+    );
+    assert!(
+        !ids.iter().any(|id| id.starts_with("browser:")),
+        "the pages were not held: {ids:?}"
+    );
+    assert!(
+        !ids.contains(&"url:typed".to_string()),
+        "the address sits between the files and the pages: {ids:?}"
+    );
+    let at = launcher.selected();
+    assert_eq!(ids[at], folder.id, "the selection left the folder: {ids:?}");
+    brain.let_asks_go();
+    later(&mut launcher, 10);
+    let ids = launcher.ids();
+    let address = ids
+        .iter()
+        .position(|id| id == "url:typed")
+        .expect("the address");
+    let page = ids
+        .iter()
+        .position(|id| id.starts_with("browser:"))
+        .expect("the page");
+    let section = ids
+        .iter()
+        .position(|id| id.starts_with(flashrail_core::websearch::ROW_PREFIX))
+        .expect("the fallback section");
+    assert!(
+        page < address && address + 1 == section,
+        "the address is not directly above the fallback section: {ids:?}"
+    );
+    let at = launcher.selected();
+    assert_eq!(ids[at], folder.id, "{ids:?}");
+}

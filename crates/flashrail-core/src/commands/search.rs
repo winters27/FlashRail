@@ -1581,9 +1581,9 @@ fn vouched_within(
 /// process and the other copies a browser's history, so the window shows what
 /// the index knows first and lets these arrive after.
 ///
-/// The files are handed to `files_first` the moment they are found, ahead of the pages and tabs,
-/// so whatever waits for them (Enter on a typed address, CB2B M4) never waits on a browser's
-/// history; nothing is sent when the file search failed.
+/// The files are handed to `files_first` the moment the file search ends, ahead of the pages and
+/// tabs, so whatever waits for them (Enter on a typed address, CB2B M4) never waits on a
+/// browser's history; none are handed when the file search failed ([`hand_back`]).
 pub async fn search_elsewhere(
     core: &'static crate::core::Core,
     query: String,
@@ -1643,9 +1643,7 @@ pub async fn search_elsewhere(
                 token,
             )
             .await;
-            if let (Some(first), Ok(hits)) = (files_first.take(), found.as_ref()) {
-                first(hits.clone());
-            }
+            hand_back(files_first.take(), &found);
             found
         },
         async {
@@ -2190,10 +2188,53 @@ pub async fn open_path(core: &'static crate::core::Core, path: String) -> Result
     crate::reach::open(core, &path, None)
 }
 
+/// What a search outside the index hands back on its own as soon as its file search ends
+/// (`first`), however it ended: the files, or none on an error, so an Enter held for the files
+/// never waits on the browsers (CB3 m5). The error is the whole answer's.
+fn hand_back(
+    first: Option<Box<dyn FnOnce(Vec<files::FileHit>) + Send>>,
+    found: &Result<Vec<files::FileHit>, String>,
+) {
+    if let Some(first) = first {
+        first(found.as_ref().map_or_else(|_| Vec::new(), Clone::clone));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{splice_suggestions, TabRow};
     use crate::registry::{CommandRecord, MatchClass, RankedCommand};
+
+    /// **The files are handed back however the file search ended** (CB3 m5): its files, or
+    /// none when it failed, never nothing at all, so an Enter held for them ends with the files.
+    #[test]
+    fn the_files_are_handed_back_when_the_file_search_fails() {
+        let handed = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let hand = |into: &std::sync::Arc<std::sync::Mutex<Option<usize>>>| {
+            let into = std::sync::Arc::clone(into);
+            Some(Box::new(move |hits: Vec<crate::files::FileHit>| {
+                *into.lock().expect("handed") = Some(hits.len());
+            })
+                as Box<dyn FnOnce(Vec<crate::files::FileHit>) + Send>)
+        };
+        super::hand_back(
+            hand(&handed),
+            &Err("looking inside those files failed".into()),
+        );
+        assert_eq!(
+            *handed.lock().expect("handed"),
+            Some(0),
+            "nothing was handed back"
+        );
+        let hit = crate::files::FileHit {
+            name: "a.txt".into(),
+            path: r"C:\a.txt".into(),
+            is_dir: false,
+            snippet: None,
+        };
+        super::hand_back(hand(&handed), &Ok(vec![hit]));
+        assert_eq!(*handed.lock().expect("handed"), Some(1));
+    }
 
     /// **A vouch waits a bounded time** (L1FIX7 M11): a lookup that would answer yes only after
     /// 3 s, waited 200 ms, is a no, given within a second; one that answers at once is heard.
