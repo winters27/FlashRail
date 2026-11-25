@@ -652,12 +652,16 @@ pub enum Closed {
 }
 
 /// How long a tab may stay in its strip after the browser was asked to close it before it is
-/// said to have stayed open: five times the slowest a scratch Zen 1.24.3b took to drop a closed
-/// tab from the tree UI Automation reads (CB3 M9, measured 2026-11-24: seven tabs gone 143 to
-/// 203 ms after Ctrl+W, reading the strip every 75 to 104 ms; a pinned tab, an Essential and a
-/// page asking before it leaves still there 10 s after). Inside [`SWITCH_WAIT`] with room for
-/// the selection and the window brought forward.
-pub const KEPT_AFTER: std::time::Duration = std::time::Duration::from_millis(1000);
+/// said to have stayed open, judged from readings that begin past it (CB3B M4): twice the slowest
+/// close measured on the largest strips (2026-11-25): a scratch Edge 158 of 200 tabs, closed
+/// through its close button's Invoke, answered gone within 556 ms of the asking (a bound from
+/// above: its button search and its last reading are inside it; 66 tabs in view, read in 155 to
+/// 367 ms), and a scratch Zen 1.24.3b of 200 tabs dropped a tab within 352 ms of Ctrl+W (its
+/// strip read in 243 to 350 ms). Inside [`SWITCH_WAIT`], with room for the selection, the window
+/// brought forward and one reading of a 200-tab strip after the bound. (CB3 M9 measured seven
+/// tabs of a ten-tab Zen gone 143 to 203 ms after Ctrl+W; a pinned tab, an Essential and a page
+/// asking before it leaves were still there 10 s after.)
+pub const KEPT_AFTER: std::time::Duration = std::time::Duration::from_millis(1200);
 
 /// How a close the browser was asked for came out, read from the window's strip as it was before
 /// the asking (`before`, the last reading before the keys or the press, whose selected tab was
