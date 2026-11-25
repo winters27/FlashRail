@@ -22,7 +22,7 @@
 //! blocking threads, and a `block_in_place` takes its replacement worker from
 //! that same pool. So no one kind of work may hold more than its share of it:
 //! anything that can wait without bound, or runs on every keystroke, goes
-//! through a [`Lane`] of its own, and the lanes together hold at most 14
+//! through a [`Lane`] of its own, and the lanes together hold at most 15
 //! threads.
 //!
 //! | User | Worst wait | Bound |
@@ -33,8 +33,9 @@
 //! | Everything's answers (`commands::search`) | 2 s (Everything's own timeout), ended at once when the keystroke is overtaken | `Lanes::files`, 1, an overtaken search skipped |
 //! | File contents (`commands::search`) | a slow disk | `Lanes::contents`, 1, an overtaken search skipped |
 //! | Browser history and bookmarks (`commands::search`) | a copy of a history file | `Lanes::browsers`, 1, an overtaken search skipped |
+//! | A summon's history copies made fresh behind an answer (`commands::search`, D250) | every copy an answer read behind, made again, and its query asked once more | `Lanes::history`, 1, stopped when the summon ends |
 //! | The window list, processes, audio sessions (`commands::search`) | an enumeration, milliseconds | `Lanes::windows`, `processes`, `audio`, 1 each |
-//! | `Core::wait` on a worker, the selection's capture and paste, Explorer's folder (`core`, `bindings`: `block_in_place`) | `explorer::PATIENCE` | one replacement worker each, while the lanes leave 50 free |
+//! | `Core::wait` on a worker, the selection's capture and paste, Explorer's folder (`core`, `bindings`: `block_in_place`) | `explorer::PATIENCE` | one replacement worker each, while the lanes leave 49 free |
 //! | Captures, file actions, saves (`commands::system`, `actions`, `summon`, `state`, `startup`, `sleep`, `lib`) | a millisecond to a file's length; each asked by a person's action, not per keystroke | the pool's cap |
 //! | Row icons, file previews, Tab's folder reads: per keystroke or per row, and a share's file can hold them for SMB's whole timeout | a share's timeout, or never | off the pool: [`abandonable`] threads through `reads`, two to a volume, a dropped ask never started |
 //! | Reads of a browser window that can hang | a browser's timeout, or never | off the pool: [`abandonable`] threads through `reads`, one per window |
@@ -116,8 +117,11 @@ pub struct Lanes {
     pub files: Lane,
     /// What is inside files, for a `content:` search.
     pub contents: Lane,
-    /// Browser history and bookmarks.
+    /// Browser history and bookmarks: the page searches and a tab's address check.
     pub browsers: Lane,
+    /// A summon's history copies made fresh behind the answer that read them behind (D250): off
+    /// the page searches' lane, so a tab's address check is never queued behind an update.
+    pub history: Lane,
     pub windows: Lane,
     pub processes: Lane,
     /// The audio engine's sessions.
@@ -130,6 +134,7 @@ impl Lanes {
             files: Lane::new("file search", 1),
             contents: Lane::new("file contents", 1),
             browsers: Lane::new("browser search", 1),
+            history: Lane::new("history update", 1),
             windows: Lane::new("window list", 1),
             processes: Lane::new("process list", 1),
             audio: Lane::new("audio sessions", 1),

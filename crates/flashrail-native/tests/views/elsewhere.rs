@@ -106,9 +106,9 @@ fn tabs_read_late_land_below_the_rows_on_screen(cx: &mut TestAppContext) {
     );
 }
 
-/// **Pages from history copies still being made fresh are asked for again** (D247 b): the pages
-/// of the copies on disk come with the rest, the fresh copies' are asked for after, and a page
-/// visited since lands below the pages on screen while the page shown stays where it was.
+/// **Pages from history copies still being made fresh are taken again** (D247 b): the pages of
+/// the copies on disk come with the rest, the fresh copies' after, and a page visited since
+/// lands below the pages on screen while the page shown stays where it was.
 #[gpui::test]
 fn pages_made_fresh_late_land_below_the_pages_on_screen(cx: &mut TestAppContext) {
     let found = vec![
@@ -116,16 +116,13 @@ fn pages_made_fresh_late_land_below_the_pages_on_screen(cx: &mut TestAppContext)
         row("browser", "Fire safety", "Edge", "History"),
     ];
     let brain = brain(Ok(found));
-    brain.set_late_pages(Some(vec![
+    brain.set_fresh_pages(Some(Some(vec![
         row("browser", "Fire drill", "Edge", "History"),
         row("browser", "Fire safety", "Edge", "History"),
-    ]));
+    ])));
     let mut launcher = open_over(cx, brain.clone());
     launcher.typed("f");
     later(&mut launcher, 120);
-    assert!(launcher
-        .calls()
-        .contains(&BrainCall::LatePages("f".into())));
     let ids = launcher.ids();
     let at = |id: &str| ids.iter().position(|one| one == id);
     assert_eq!(
@@ -138,15 +135,119 @@ fn pages_made_fresh_late_land_below_the_pages_on_screen(cx: &mut TestAppContext)
         "the page visited since moved the page shown: {ids:?}"
     );
 
-    // Not asked when the pages are the fresh copies' already.
-    brain.set_late_pages(None);
+    // Nothing lands when the pages are the fresh copies' already.
+    brain.set_fresh_pages(None);
     let page = bounds_of(&mut launcher, "browser:Fire safety");
     launcher.typed(" ");
     later(&mut launcher, 120);
-    assert!(!launcher
-        .calls()
-        .contains(&BrainCall::LatePages("f ".into())));
+    assert!(!launcher.ids().contains(&"browser:Fire drill".to_string()));
     assert_eq!(bounds_of(&mut launcher, "browser:Fire safety"), page);
+}
+
+/// **A page the fresh copies no longer hold goes** (CB4 M4): a page deleted from the browser's
+/// history since its copy was made is shown from the copy on disk, and taken away once the fresh
+/// copies answer without it; fresh copies that hold no page take every page row away; an update
+/// that answered nothing (it failed) changes nothing.
+#[gpui::test]
+fn a_page_the_fresh_copies_no_longer_hold_goes(cx: &mut TestAppContext) {
+    let found = vec![
+        row("file", "fire.txt", "C:\\fire.txt", "File"),
+        row("browser", "Fire safety", "Edge", "History"),
+        row("browser", "Fire deleted", "Edge", "History"),
+    ];
+    let brain = brain(Ok(found));
+    brain.set_fresh_pages(Some(Some(vec![row(
+        "browser",
+        "Fire safety",
+        "Edge",
+        "History",
+    )])));
+    let mut launcher = open_over(cx, brain.clone());
+    launcher.typed("f");
+    later(&mut launcher, 120);
+    let ids = launcher.ids();
+    assert!(
+        !ids.contains(&"browser:Fire deleted".to_string()),
+        "a page the fresh copies no longer hold stayed: {ids:?}"
+    );
+    assert!(ids.contains(&"browser:Fire safety".to_string()), "{ids:?}");
+
+    brain.set_fresh_pages(Some(Some(Vec::new())));
+    launcher.typed(" ");
+    later(&mut launcher, 120);
+    let ids = launcher.ids();
+    assert!(
+        !ids.iter().any(|id| id.starts_with("browser:")),
+        "fresh copies holding no page left pages: {ids:?}"
+    );
+    assert!(ids.contains(&"file:fire.txt".to_string()), "{ids:?}");
+
+    brain.set_fresh_pages(Some(None));
+    launcher.typed("i");
+    later(&mut launcher, 120);
+    let ids = launcher.ids();
+    assert!(
+        ids.contains(&"browser:Fire safety".to_string())
+            && ids.contains(&"browser:Fire deleted".to_string()),
+        "an update that answered nothing took pages away: {ids:?}"
+    );
+}
+
+/// **Neither the tabs nor the offers wait for the pages** (D250): with the pages held, as a
+/// keystroke's pages wait for its summon's update of the history copies, the files, the tabs and
+/// the fallback section land; let go, the pages land above the section, and the rows on screen
+/// stay where they were.
+#[gpui::test]
+fn the_tabs_and_the_offers_never_wait_for_the_pages(cx: &mut TestAppContext) {
+    let brain = Arc::new(FakeBrain::new());
+    brain.set_rows(vec![row("app", "Firefox", "", "Application")]);
+    let commands = flashrail_core::websearch::commands(
+        &flashrail_core::preferences::Search::default().fallbacks,
+    );
+    let section = flashrail_core::launcher::elsewhere::fallbacks("f", &commands, None);
+    brain.set_elsewhere(
+        Ok(vec![
+            row("file", "fire.txt", "C:\\fire.txt", "File"),
+            row("browser-tab", "Fire map", "Edge", "Edge"),
+        ]),
+        section.clone(),
+        None,
+    );
+    brain.set_pages(vec![row("browser", "Fire safety", "Edge", "History")]);
+    brain.hold_pages();
+    let mut launcher = open_over(cx, brain.clone());
+    launcher.typed("f");
+    later(&mut launcher, 120);
+    let ids = launcher.ids();
+    assert!(
+        ids.contains(&"browser-tab:Fire map".to_string())
+            && ids.contains(&section[0].id)
+            && !ids.contains(&"browser:Fire safety".to_string()),
+        "the tabs or the offers waited for the pages: {ids:?}"
+    );
+    let tab = bounds_of(&mut launcher, "browser-tab:Fire map");
+
+    brain.let_asks_go();
+    later(&mut launcher, 10);
+    let ids = launcher.ids();
+    let at = |id: &str| ids.iter().position(|one| one == id);
+    assert!(
+        at("browser:Fire safety").is_some_and(|page| Some(page) < at(&section[0].id)),
+        "the pages did not land above the fallback section: {ids:?}"
+    );
+    assert_eq!(
+        ids[ids.len() - section.len()..]
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>(),
+        section.iter().map(|row| row.id.clone()).collect::<Vec<_>>(),
+        "the fallback section is not last"
+    );
+    assert_eq!(
+        bounds_of(&mut launcher, "browser-tab:Fire map"),
+        tab,
+        "a row on screen moved when the pages landed"
+    );
 }
 
 /// The page row under the pointer stays put when tabs land: the same row at the same bounds,

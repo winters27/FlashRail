@@ -552,19 +552,22 @@ impl Held {
         Made::read(&self.copy).is_some_and(|made| made.fits(&self.copy))
     }
 
-    /// The copy brought up to its source now, noted as made in `summon` ([`Copies::made`]): the
-    /// bytes written, or `None` when the copy is not fit to read. **A making that finds nothing
-    /// changed writes nothing**, metadata included (CB2B m7). A making that gave up before it
-    /// wrote a page leaves the copy and its record as they were: a copy its record still vouches
-    /// for is whole, only behind, so it is read as it was.
+    /// The copy brought up to its source now: the bytes written, or `None` when the copy is not
+    /// fit to read. **A making that finds nothing changed writes nothing**, metadata included
+    /// (CB2B m7). A making that gave up before it wrote a page leaves the copy and its record as
+    /// they were: a copy its record still vouches for is whole, only behind, so it is read as it
+    /// was. **Only a making that succeeded notes the copy made in `summon`** ([`Copies::made`],
+    /// CB4 M1): one that gave up (the browser writing through every try) leaves the copy behind,
+    /// so the summon's next search, and a tab's address check, make it again.
     fn made(&self, copies: &Copies, summon: u64) -> Option<u64> {
-        let made = match sync_with(&self.source, &self.copy, &|| {}, &Writing::new()) {
-            Ok(bytes) => Some(bytes),
+        match sync_with(&self.source, &self.copy, &|| {}, &Writing::new()) {
+            Ok(bytes) => {
+                copies.made(&self.copy, summon);
+                Some(bytes)
+            }
             Err(Failed::Stale) => self.vouched().then_some(0),
             Err(Failed::Unfit) => None,
-        };
-        copies.made(&self.copy, summon);
-        made
+        }
     }
 
     /// The copy to read now: the one on disk while its record vouches for it, else made now (a
@@ -770,7 +773,26 @@ fn sync_with(
             _ => {}
         }
     }
-    resync(source, copy, &|| {}, writing)
+    resync(source, copy, &while_compared, writing)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What a case has the makings on this thread do each time they compare a source, where
+    /// nothing hands them a `compared` of their own ([`sync_with`]'s comparisons).
+    static COMPARING: std::cell::RefCell<Option<Box<dyn Fn()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// [`resync`]'s `compared` for a making nothing hands one: what a case set in `COMPARING`, and
+/// nothing outside the cases.
+fn while_compared() {
+    #[cfg(test)]
+    COMPARING.with(|hook| {
+        if let Some(hook) = hook.borrow().as_ref() {
+            hook();
+        }
+    });
 }
 
 /// The frames the source's log committed after `at` folded into `copy` ([`Held`]): what differs
@@ -1988,7 +2010,7 @@ fn from_profile(
     want: Want,
     scratch: &Path,
     copies: &Copies,
-) -> (Vec<Hit>, bool) {
+) -> (Vec<Hit>, Vec<Behind>) {
     let filters = filters(query);
     let icon = profile
         .program
@@ -1996,10 +2018,15 @@ fn from_profile(
         .map(|p| p.to_string_lossy().into_owned());
     let icon = icon.as_deref();
     let mut out = Vec::new();
-    let mut behind = false;
+    let mut behind = Vec::new();
     let mut readable = |held: &Held| {
         let readable = held.readable(copies);
-        behind |= readable && !copies.made_this_summon(&held.copy);
+        if readable && !copies.made_this_summon(&held.copy) {
+            behind.push(Behind {
+                source: held.source.clone(),
+                read: Made::read(&held.copy),
+            });
+        }
         readable
     };
 
@@ -2221,12 +2248,22 @@ fn host_of(url: &str) -> &str {
         .trim_start_matches("www.")
 }
 
-/// What a page search found, and whether a history copy it read was not made fresh this summon
-/// yet ([`freshen`] makes it so).
+/// What a page search found, and the history copies it read that this summon had not made fresh
+/// yet ([`freshen`] makes them so).
 #[derive(Debug, Default)]
 pub struct Found {
     pub hits: Vec<Hit>,
-    pub behind: bool,
+    /// Every copy read behind, as it was read; empty when each copy read was fresh.
+    pub behind: Vec<Behind>,
+}
+
+/// A history copy a page search read before this summon made it fresh: its browser's file, and
+/// the copy's record as the search read it (CB4 M2), which tells whether the copy changed since,
+/// whoever changed it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Behind {
+    source: PathBuf,
+    read: Option<Made>,
 }
 
 /// Searches every profile of every browser that is present, each history copy read as it is on
@@ -2260,11 +2297,11 @@ pub fn search_in(
     sweep(scratch, &copies_for(found, scratch), KEEP_ORPHANS_FOR);
 
     let mut hits = Vec::new();
-    let mut behind = false;
+    let mut behind = Vec::new();
     for profile in found {
         let (theirs, late) = from_profile(profile, query, want, scratch, copies);
         hits.extend(theirs);
-        behind |= late;
+        behind.extend(late);
     }
 
     Found {
@@ -2273,27 +2310,28 @@ pub fn search_in(
     }
 }
 
-/// Every history copy this summon (`summon`, [`Copies::summon`]) has not made fresh yet brought up
-/// to its browser's files now (D247 b), writing only what changed; whether any copy changed.
-pub fn freshen(scratch: &Path, copies: &Copies, summon: u64) -> bool {
-    freshen_in(&profiles(), scratch, copies, summon)
-}
-
-/// [`freshen`] over `profiles`.
-pub fn freshen_in(profiles: &[Profile], scratch: &Path, copies: &Copies, summon: u64) -> bool {
+/// The copies a page search read behind (`behind`, [`Found::behind`]) brought up to their
+/// browsers' files now (D247 b), writing only what changed, each that this summon (`summon`,
+/// [`Copies::summon`]) has not made since. **Exactly those copies** (CB4 M3): a history the search
+/// did not read, such as one whose search is switched off, is not copied. **Stopped once the
+/// summon is over** (CB4 M5), checked before each copy: then `None`. Else whether any of them now
+/// has a record other than the one the search read (CB4 M2), whoever made it since: this job,
+/// another keystroke's, or a tab's address check.
+pub fn freshen(behind: &[Behind], scratch: &Path, copies: &Copies, summon: u64) -> Option<bool> {
     let mut changed = false;
-    for source in profiles.iter().filter_map(|profile| profile.history.as_ref()) {
-        let Some(held) = Held::of(source, scratch) else {
+    for read in behind {
+        if copies.summon() != summon {
+            return None;
+        }
+        let Some(held) = Held::of(&read.source, scratch) else {
             continue;
         };
-        if copies.made_in(&held.copy, summon) {
-            continue;
+        if !copies.made_in(&held.copy, summon) {
+            held.made(copies, summon);
         }
-        let before = Made::read(&held.copy);
-        held.made(copies, summon);
-        changed |= Made::read(&held.copy) != before;
+        changed |= Made::read(&held.copy) != read.read;
     }
-    changed
+    Some(changed)
 }
 
 /// Whether `browser`'s regular history holds one of `forms`, read from the copy the page
@@ -2401,13 +2439,14 @@ pub fn visited_in(
 pub const RENEW_AT_MOST: Duration = Duration::from_secs(60);
 
 /// Which history copies this summon has made fresh, when each profile's copy was last made again
-/// for a tab's address, and how many makings for answers already given are still running. Held by
-/// the core; nothing of it is kept on the disk.
+/// for a tab's address, and which summons' updates for answers already given are still running.
+/// Held by the core; nothing of it is kept on the disk.
 ///
 /// **A summon's first history search makes each copy fresh** (D247 b): [`search`] reads each
-/// copy as it is on disk and says it is behind while this summon has not made it
-/// ([`Found::behind`]); [`freshen`] then brings it up to its browser's files, with no interval and
-/// no cap, and notes it made; every later keystroke of the summon reads it as it is.
+/// copy as it is on disk and lists it behind while this summon has not made it
+/// ([`Found::behind`]); [`freshen`] then brings those copies up to their browsers' files, with no
+/// interval and no cap, and notes each made that it made; every later keystroke of the summon
+/// reads them as they are.
 /// [`Copies::forget`], at every summon and hide, begins the next summon.
 pub struct Copies {
     lately: std::sync::Mutex<Lately>,
@@ -2416,8 +2455,9 @@ pub struct Copies {
     /// How far a case has moved the clock on, in ms; zero outside the cases.
     ticks_ahead: std::sync::atomic::AtomicU64,
     at_most: Duration,
-    /// How many makings for answers already given are running ([`Copies::running`]).
-    running: std::sync::Arc<tokio::sync::watch::Sender<usize>>,
+    /// The summon of each update for answers already given that is running
+    /// ([`Copies::running`]).
+    running: std::sync::Arc<tokio::sync::watch::Sender<Vec<u64>>>,
 }
 
 #[derive(Default)]
@@ -2428,13 +2468,20 @@ struct Lately {
     made: std::collections::HashMap<PathBuf, u64>,
 }
 
-/// A making for answers already given, counted while it lives ([`Copies::running`]).
-pub struct Running(std::sync::Arc<tokio::sync::watch::Sender<usize>>);
+/// An update of the copies for answers already given, counted under its summon while it lives
+/// ([`Copies::running`]).
+pub struct Running {
+    of: std::sync::Arc<tokio::sync::watch::Sender<Vec<u64>>>,
+    summon: u64,
+}
 
 impl Drop for Running {
     fn drop(&mut self) {
-        self.0
-            .send_modify(|running| *running = running.saturating_sub(1));
+        self.of.send_modify(|running| {
+            if let Some(at) = running.iter().position(|summon| *summon == self.summon) {
+                running.swap_remove(at);
+            }
+        });
     }
 }
 
@@ -2452,7 +2499,7 @@ impl Copies {
             summon: std::sync::atomic::AtomicU64::new(0),
             ticks_ahead: std::sync::atomic::AtomicU64::new(0),
             at_most,
-            running: std::sync::Arc::new(tokio::sync::watch::Sender::new(0)),
+            running: std::sync::Arc::new(tokio::sync::watch::Sender::new(Vec::new())),
         }
     }
 
@@ -2505,17 +2552,28 @@ impl Copies {
         Some(make())
     }
 
-    /// A making for answers already given has begun: counted until what this answers is dropped,
-    /// and [`Copies::settled`] waits for it.
-    pub fn running(&self) -> Running {
-        self.running.send_modify(|running| *running += 1);
-        Running(std::sync::Arc::clone(&self.running))
+    /// An update of the copies for an answer of `summon` has begun: counted until what this
+    /// answers is dropped, and [`Copies::settled`] waits for it.
+    pub fn running(&self, summon: u64) -> Running {
+        self.running.send_modify(|running| running.push(summon));
+        Running {
+            of: std::sync::Arc::clone(&self.running),
+            summon,
+        }
     }
 
-    /// Answers once no making for answers already given is running.
-    pub async fn settled(&self) {
+    /// Whether an update of the copies for an answer of `summon` is running.
+    pub fn updating(&self, summon: u64) -> bool {
+        self.running.borrow().contains(&summon)
+    }
+
+    /// Answers once no update for an answer of `summon` is running; another summon's is not
+    /// waited for (CB4 m2), and stops at its next copy anyway (CB4 M5).
+    pub async fn settled(&self, summon: u64) {
         let mut running = self.running.subscribe();
-        let _ = running.wait_for(|running| *running == 0).await;
+        let _ = running
+            .wait_for(|running| !running.contains(&summon))
+            .await;
     }
 
     /// Now as a case has moved it.
@@ -4590,20 +4648,25 @@ mod tests {
         };
         let search = || search_in(&profiles, "example", 10, history, &scratch, &copies);
         let holds = |found: &Found, url: &str| found.hits.iter().any(|hit| hit.url == url);
-        let fresh = || freshen_in(&profiles, &scratch, &copies, copies.summon());
+        let fresh = |found: &Found| {
+            freshen(&found.behind, &scratch, &copies, copies.summon()) == Some(true)
+        };
 
         let first = search();
         assert!(holds(&first, "https://before.example/"), "{first:?}");
-        assert!(!first.behind, "a first copy made for this summon is behind");
+        assert!(first.behind.is_empty(), "a first copy made for this summon is behind");
 
         copies.forget();
         browser.visit("https://during.example/");
         let on_disk = search();
-        assert!(on_disk.behind, "a copy the summon has not made fresh is not behind");
+        assert!(
+            !on_disk.behind.is_empty(),
+            "a copy the summon has not made fresh is not behind"
+        );
         assert!(!holds(&on_disk, "https://during.example/"));
-        assert!(fresh(), "a browser that changed was not made fresh");
+        assert!(fresh(&on_disk), "a browser that changed was not made fresh");
         let made = search();
-        assert!(!made.behind);
+        assert!(made.behind.is_empty());
         assert!(
             holds(&made, "https://during.example/"),
             "the visit made since was not found once fresh: {made:?}"
@@ -4611,51 +4674,315 @@ mod tests {
 
         browser.visit("https://after.example/");
         let later = search();
-        assert!(!later.behind);
+        assert!(later.behind.is_empty());
         assert!(
             !holds(&later, "https://after.example/"),
             "a later keystroke of the summon made the copy again"
         );
 
         copies.forget();
-        assert!(search().behind);
-        assert!(fresh());
+        let again = search();
+        assert!(!again.behind.is_empty());
+        assert!(fresh(&again));
         assert!(holds(&search(), "https://after.example/"));
 
         copies.forget();
         let copy = copy_path(&browser.path, &scratch);
         let before = Made::read(&copy);
-        assert!(search().behind);
-        assert!(!fresh(), "a browser that changed nothing changed the copy");
+        let unchanged = search();
+        assert!(!unchanged.behind.is_empty());
+        assert!(
+            !fresh(&unchanged),
+            "a browser that changed nothing changed the copy"
+        );
         assert_eq!(Made::read(&copy), before);
-        assert!(!search().behind);
+        assert!(search().behind.is_empty());
     }
 
-    /// **A late answer waits for every making for answers already given** (D247 b):
-    /// [`Copies::settled`] answers at once with none running, waits while one runs, and answers
-    /// once it ends.
+    /// A Chromium history with no log (a rollback journal, as Chromium keeps it) at `path`,
+    /// holding `url`; and a visit to another, through a connection of its own.
+    fn rollback_history(path: &Path, url: &str) {
+        let db = rusqlite::Connection::open(path).expect("a database");
+        db.execute_batch(
+            "PRAGMA journal_mode = DELETE;
+             CREATE TABLE urls (id INTEGER PRIMARY KEY, url TEXT, title TEXT, visit_count INTEGER);",
+        )
+        .expect("its table");
+        visit_rollback(path, url);
+    }
+
+    /// A visit to `url` written into the rollback-journal history at `path`.
+    fn visit_rollback(path: &Path, url: &str) {
+        rusqlite::Connection::open(path)
+            .and_then(|db| {
+                db.execute(
+                    "INSERT INTO urls (url, title, visit_count) VALUES (?1, ?1, 1)",
+                    [url],
+                )
+            })
+            .expect("a visit");
+    }
+
+    /// An Edge profile whose history is `history`.
+    fn edge_profile(history: &Path) -> Profile {
+        Profile {
+            browser: "Edge".to_string(),
+            family: Family::Chromium,
+            name: "Default".to_string(),
+            program: None,
+            history: Some(history.to_path_buf()),
+            bookmarks: None,
+        }
+    }
+
+    /// `hook` run at each comparison of the makings on this thread, until it is dropped.
+    struct Comparing;
+
+    impl Comparing {
+        fn with(hook: impl Fn() + 'static) -> Comparing {
+            COMPARING.with(|it| *it.borrow_mut() = Some(Box::new(hook)));
+            Comparing
+        }
+    }
+
+    impl Drop for Comparing {
+        fn drop(&mut self) {
+            COMPARING.with(|it| *it.borrow_mut() = None);
+        }
+    }
+
+    /// **A making that gives up leaves the copy behind** (CB4 M1): a Chromium history changed at
+    /// every comparison of every try (a browser writing through the making) makes the summon's
+    /// update give up; the copy is not noted made, so the summon's next search is still behind,
+    /// and once the browser holds still the next update finds the visit.
     #[test]
-    fn a_late_answer_waits_for_every_making_for_answers_given() {
+    fn a_making_that_gave_up_leaves_the_copy_behind() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let source = dir.path().join("History");
+        rollback_history(&source, "https://before.example/");
+        let profiles = [edge_profile(&source)];
+        let scratch = dir.path().join("copies");
+        let copies = Copies::default();
+        let history = Want {
+            history: true,
+            bookmarks: false,
+        };
+        let search = || search_in(&profiles, "example", 10, history, &scratch, &copies);
+        let holds = |found: &Found, url: &str| found.hits.iter().any(|hit| hit.url == url);
+        assert!(search().behind.is_empty(), "a first copy is behind");
+
+        copies.forget();
+        visit_rollback(&source, "https://during.example/");
+        let on_disk = search();
+        assert!(!on_disk.behind.is_empty());
+        {
+            let (busy, visits) = (source.clone(), std::cell::Cell::new(0));
+            let _busy = Comparing::with(move || {
+                visits.set(visits.get() + 1);
+                visit_rollback(&busy, &format!("https://busy-{}.example/", visits.get()));
+            });
+            assert_eq!(
+                freshen(&on_disk.behind, &scratch, &copies, copies.summon()),
+                Some(false),
+                "a making that gave up changed the copy"
+            );
+        }
+        let again = search();
+        assert!(
+            !again.behind.is_empty(),
+            "a making that gave up noted the copy made for the summon"
+        );
+        assert!(!holds(&again, "https://during.example/"));
+        assert_eq!(
+            freshen(&again.behind, &scratch, &copies, copies.summon()),
+            Some(true)
+        );
+        assert!(
+            holds(&search(), "https://during.example/"),
+            "once the browser held still the visit was not found"
+        );
+    }
+
+    /// **Whether an update changed anything is judged against what its answer read** (CB4 M2): a
+    /// copy another job made fresh between a search that read it behind and that search's update
+    /// (a tab's address check renewing it; another keystroke's update) is not made again, and the
+    /// update still says it changed, so its query is asked of the fresh copy.
+    #[test]
+    fn a_copy_made_fresh_by_another_job_since_the_answer_read_it_has_changed() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let profile_dir = dir.path().join("profile");
+        std::fs::create_dir_all(&profile_dir).expect("a profile");
+        let browser = Browser::new(&profile_dir.join("places.sqlite"), 4096);
+        browser.visit("https://before.example/");
+        let profiles = [zen_profile(&browser)];
+        let scratch = dir.path().join("copies");
+        let copies = Copies::default();
+        let history = Want {
+            history: true,
+            bookmarks: false,
+        };
+        let search = || search_in(&profiles, "example", 10, history, &scratch, &copies);
+        let copy = copy_path(&browser.path, &scratch);
+        assert!(search().behind.is_empty());
+
+        // A tab's address check renews the copy after the answer read it behind.
+        copies.forget();
+        browser.visit("https://during.example/");
+        let first = search();
+        assert!(!first.behind.is_empty());
+        let forms = crate::uia::history_forms("https://during.example/");
+        assert!(visited_in(&profiles, "Zen", &forms, &scratch, &copies));
+        let renewed = Made::read(&copy);
+        assert_eq!(
+            freshen(&first.behind, &scratch, &copies, copies.summon()),
+            Some(true),
+            "a copy another job made fresh since the answer read it was not counted changed"
+        );
+        assert_eq!(Made::read(&copy), renewed, "the update made the copy again");
+
+        // Two keystrokes read it behind before either's update ran: the second's update, finding
+        // the copy made by the first's, still says it changed.
+        copies.forget();
+        browser.visit("https://after.example/");
+        let (one, two) = (search(), search());
+        assert!(!one.behind.is_empty() && !two.behind.is_empty());
+        assert_eq!(freshen(&one.behind, &scratch, &copies, copies.summon()), Some(true));
+        assert_eq!(
+            freshen(&two.behind, &scratch, &copies, copies.summon()),
+            Some(true),
+            "the second keystroke's update found nothing changed"
+        );
+        assert!(search()
+            .hits
+            .iter()
+            .any(|hit| hit.url == "https://after.example/"));
+    }
+
+    /// **An update makes exactly the copies its answer read behind** (CB4 M3): with history search
+    /// off and bookmarks on, over a Zen profile and an Edge one, the Zen copy read for its
+    /// bookmarks is made fresh and no copy of Edge's `History` is made at all.
+    #[test]
+    fn an_update_copies_only_what_its_answer_read() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let zen_dir = dir.path().join("zen");
+        let edge_dir = dir.path().join("edge");
+        std::fs::create_dir_all(&zen_dir).expect("a profile");
+        std::fs::create_dir_all(&edge_dir).expect("a profile");
+        let browser = Browser::new(&zen_dir.join("places.sqlite"), 4096);
+        browser
+            .db
+            .execute_batch(
+                "CREATE TABLE moz_bookmarks (id INTEGER PRIMARY KEY, fk INTEGER, type INTEGER, title TEXT);",
+            )
+            .expect("its bookmarks");
+        browser.visit("https://saved.example/");
+        browser
+            .db
+            .execute_batch("INSERT INTO moz_bookmarks (fk, type, title) VALUES (1, 1, 'Saved example');")
+            .expect("a bookmark");
+        let edge = edge_dir.join("History");
+        rollback_history(&edge, "https://edge.example/");
+        let profiles = [zen_profile(&browser), edge_profile(&edge)];
+        let scratch = dir.path().join("copies");
+        let copies = Copies::default();
+        let bookmarks = Want {
+            history: false,
+            bookmarks: true,
+        };
+        let search = || search_in(&profiles, "example", 10, bookmarks, &scratch, &copies);
+        assert!(search().hits.iter().any(|hit| hit.bookmark));
+        copies.forget();
+        browser.visit("https://later.example/");
+        let found = search();
+        assert_eq!(found.behind.len(), 1, "{found:?}");
+        assert!(freshen(&found.behind, &scratch, &copies, copies.summon()).is_some());
+        assert!(
+            !copy_path(&edge, &scratch).exists(),
+            "a history whose search is off was copied"
+        );
+        assert!(search().behind.is_empty(), "the copy read was not made fresh");
+    }
+
+    /// **An update stops once its summon is over** (CB4 M5): two Edge copies read behind, the
+    /// summon ended while the first is compared; the first's making finishes, the second is not
+    /// made, and the update answers `None`.
+    #[test]
+    fn an_update_stops_once_its_summon_is_over() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let (one_dir, two_dir) = (dir.path().join("one"), dir.path().join("two"));
+        std::fs::create_dir_all(&one_dir).expect("a profile");
+        std::fs::create_dir_all(&two_dir).expect("a profile");
+        let (one, two) = (one_dir.join("History"), two_dir.join("History"));
+        rollback_history(&one, "https://one.example/");
+        rollback_history(&two, "https://two.example/");
+        let profiles = [edge_profile(&one), edge_profile(&two)];
+        let scratch = dir.path().join("copies");
+        let copies = std::rc::Rc::new(Copies::default());
+        let history = Want {
+            history: true,
+            bookmarks: false,
+        };
+        let search = || search_in(&profiles, "example", 10, history, &scratch, &copies);
+        assert!(search().behind.is_empty());
+        copies.forget();
+        visit_rollback(&one, "https://one-later.example/");
+        visit_rollback(&two, "https://two-later.example/");
+        let found = search();
+        assert_eq!(found.behind.len(), 2, "{found:?}");
+        let second = Made::read(&copy_path(&two, &scratch));
+        let summon = copies.summon();
+        {
+            let (ended, once) = (std::rc::Rc::clone(&copies), std::cell::Cell::new(false));
+            let _hide = Comparing::with(move || {
+                if !once.replace(true) {
+                    ended.forget();
+                }
+            });
+            assert_eq!(
+                freshen(&found.behind, &scratch, &copies, summon),
+                None,
+                "an update went on past its summon"
+            );
+        }
+        assert_eq!(
+            Made::read(&copy_path(&two, &scratch)),
+            second,
+            "a copy was made after the summon ended"
+        );
+    }
+
+    /// **A later search waits for its own summon's updates, and no other's** (D250, CB4 m2):
+    /// [`Copies::settled`] answers at once with none running, waits while one or two of its
+    /// summon's run and answers once they end, never waiting on another summon's;
+    /// [`Copies::updating`] says the same.
+    #[test]
+    fn a_search_waits_for_every_update_of_its_own_summon_only() {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_time()
             .build()
             .expect("a runtime");
         let copies = Copies::default();
+        let summon = copies.summon();
         let within = |wait: u64| {
             runtime.block_on(async {
-                tokio::time::timeout(Duration::from_millis(wait), copies.settled())
+                tokio::time::timeout(Duration::from_millis(wait), copies.settled(summon))
                     .await
                     .is_ok()
             })
         };
-        assert!(within(1_000), "with none running, the late answer waited");
-        let one = copies.running();
-        let two = copies.running();
-        assert!(!within(50), "the late answer did not wait for a making");
+        assert!(within(1_000), "with none running, the search waited");
+        let one = copies.running(summon);
+        let two = copies.running(summon);
+        let other = copies.running(summon + 1);
+        assert!(copies.updating(summon));
+        assert!(!within(50), "the search did not wait for an update");
         drop(one);
-        assert!(!within(50), "the late answer did not wait for the second making");
+        assert!(!within(50), "the search did not wait for the second update");
         drop(two);
-        assert!(within(1_000), "the late answer waited past the makings");
+        assert!(within(1_000), "the search waited on another summon's update");
+        assert!(!copies.updating(summon) && copies.updating(summon + 1));
+        drop(other);
+        assert!(!copies.updating(summon + 1));
     }
 
     /// **A copy's record that could not be written is left void** (CB3 m6): a making whose record
@@ -4850,6 +5177,70 @@ mod tests {
         assert_eq!(copied.len(), bytes.len());
         assert!(copied[..8192] == bytes[..8192] && copied[12_288..] == bytes[12_288..]);
         drop(holder);
+    }
+
+    /// **One making of a large rollback-journal history** (CB4 m5): `FLASHRAIL_LARGE_HISTORY` (a
+    /// scratch Chromium `History` grown large, never the person's) copied whole as a first copy,
+    /// then, three times, one visit written into it through its rollback journal as a browser
+    /// writes one, and the next summon's making of it, each timed with the bytes this process
+    /// read and wrote meanwhile (its I/O counters, so every read counts, the source's and the
+    /// copy's). Ignored: it is a measurement.
+    ///
+    /// ```text
+    /// FLASHRAIL_LARGE_HISTORY=<scratch>\History cargo test --lib browsers::tests::one_making_of_a_large_rollback_journal_history -- --ignored --nocapture
+    /// ```
+    #[test]
+    #[ignore]
+    #[cfg(windows)]
+    fn one_making_of_a_large_rollback_journal_history() {
+        use windows::Win32::System::Threading::{
+            GetCurrentProcess, GetProcessIoCounters, IO_COUNTERS,
+        };
+        let source = PathBuf::from(
+            std::env::var("FLASHRAIL_LARGE_HISTORY").expect("a scratch history"),
+        );
+        let into = source.with_file_name("flashrail-copies");
+        let io = || {
+            let mut counters = IO_COUNTERS::default();
+            // SAFETY: the current process's pseudo-handle, and a struct of its size to fill.
+            unsafe { GetProcessIoCounters(GetCurrentProcess(), &mut counters) }
+                .expect("the I/O counters");
+            (counters.ReadTransferCount, counters.WriteTransferCount)
+        };
+        let copies = Copies::default();
+        let making = |what: &str| {
+            let size = std::fs::metadata(&source).expect("the history").len();
+            let (read, wrote) = io();
+            let at = std::time::Instant::now();
+            let held = Held::of(&source, &into).expect("the copy held");
+            let bytes = held.made(&copies, copies.summon());
+            let took = at.elapsed();
+            drop(held);
+            let (read_after, wrote_after) = io();
+            println!(
+                "{what}: a history of {size} bytes, {bytes:?} bytes written to the copy, \
+                 {} ms, {} bytes read, {} bytes written",
+                took.as_millis(),
+                read_after - read,
+                wrote_after - wrote
+            );
+            assert!(bytes.is_some(), "{what}: no copy");
+        };
+        making("first copy");
+        for round in 1..=3 {
+            rusqlite::Connection::open(&source)
+                .and_then(|db| {
+                    db.execute(
+                        "INSERT INTO urls (url, title, visit_count, last_visit_time) \
+                         VALUES (?1, ?1, 1, 13400000000000000)",
+                        [format!("https://large-{round}.example/")],
+                    )
+                })
+                .expect("a visit");
+            copies.forget();
+            making(&format!("making {round} after a visit"));
+        }
+        let _ = std::fs::remove_dir_all(&into);
     }
 
     /// What the copies write while a browser browses: `FLASHRAIL_PLACES` (a scratch profile's

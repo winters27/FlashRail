@@ -2782,22 +2782,35 @@ impl LauncherView {
         .detach();
     }
 
-    /// A moment after search `id`'s commands answered, while it is still the latest: the files,
-    /// tabs and pages found outside the index below them, then the offers below those.
+    /// A moment after search `id`'s commands answered, while it is still the latest: the files
+    /// and tabs found outside the index below them, then the offers below those, asked from what
+    /// was typed alone, and the remembered pages above the offers (D250): with the rest when they
+    /// have answered by then, else where they land without moving what is in view, so neither
+    /// the tabs nor the offers wait on a summon's update of the history copies.
     fn look_elsewhere(&mut self, id: u64, query: String, cx: &mut Context<Self>) {
         cx.spawn(async move |view, cx| {
             polled("the search outside the index", async move {
                 cx.background_executor().timer(elsewhere::DELAY).await;
                 let current = |view: &LauncherView| view.searched == id;
-                let Ok(Some(looking)) = view.update(cx, |view, _| {
-                    current(view).then(|| view.brain.elsewhere(query.clone()))
+                let Ok(Some((looking, offers))) = view.update(cx, |view, _| {
+                    current(view).then(|| {
+                        (
+                            view.brain.elsewhere(query.clone()),
+                            view.brain.offers(query.clone()),
+                        )
+                    })
                 }) else {
                     return;
                 };
+                let crate::ui::brain::Looking {
+                    files,
+                    all,
+                    mut pages,
+                } = looking;
                 // The files first, on their own (CB2B M4): an Enter held on a typed address
                 // opens, once they have landed, the row it was pressed on or the file of its name
                 // the selection followed below it, and nothing else (CB3 M4).
-                let files = looking.files.await;
+                let files = files.await;
                 let _ = view.update(cx, |view, cx| {
                     if !current(view) {
                         return;
@@ -2816,10 +2829,10 @@ impl LauncherView {
                         cx.notify();
                     }
                 });
-                let found = looking.all.await;
-                let Ok(Some(offers)) = view.update(cx, |view, cx| {
+                let found = all.await;
+                let Ok(true) = view.update(cx, |view, cx| {
                     if !current(view) {
-                        return None;
+                        return false;
                     }
                     match found {
                         Ok(found) => {
@@ -2827,23 +2840,28 @@ impl LauncherView {
                             if found.tabs_late {
                                 view.take_late_tabs(id, query.clone(), cx);
                             }
-                            if found.pages_late {
-                                view.take_late_pages(id, query.clone(), cx);
-                            }
                         }
                         Err(why) => {
                             view.status = footer::file_search_failed(&why);
                             cx.notify();
                         }
                     }
-                    Some(view.brain.offers(query.clone()))
+                    true
                 }) else {
                     return;
                 };
                 let mut offers = offers.await;
-                let _ = view.update(cx, |view, cx| {
+                // The pages, when they have answered by now, in the same paint as the offers and
+                // above them, as they always came; else the offers go without them.
+                let ready = answered(&mut pages);
+                let waiting = ready.is_none();
+                let Ok(true) = view.update(cx, |view, cx| {
                     if !current(view) {
-                        return;
+                        return false;
+                    }
+                    if let Some(found) = ready {
+                        view.show_below(found.rows, cx);
+                        view.take_fresh_pages(id, found.fresh, cx);
                     }
                     // A typed address a file moved down before the offers came goes back among
                     // them, before the path and the fallback section, or last when there are
@@ -2858,6 +2876,30 @@ impl LauncherView {
                         }
                     }
                     view.show_below(offers, cx);
+                    true
+                }) else {
+                    return;
+                };
+                if !waiting {
+                    return;
+                }
+                // Pages that waited for the summon's update (D250) land above the offers where
+                // nothing in view moves, as rows that land late do.
+                let found = pages.await;
+                let _ = view.update(cx, |view, cx| {
+                    if !current(view) {
+                        return;
+                    }
+                    if !found.rows.is_empty() {
+                        let rows = flashrail_core::launcher::elsewhere::landed_pages(
+                            &view.rows,
+                            found.rows,
+                            view.scroll_top,
+                            view.viewport,
+                        );
+                        view.show(rows, view.showing.clone(), cx);
+                    }
+                    view.take_fresh_pages(id, found.fresh, cx);
                 });
             })
             .await
@@ -2891,19 +2933,28 @@ impl LauncherView {
         .detach();
     }
 
-    /// The remembered pages of the summon's fresh history copies, for search `id`'s query
-    /// answered from the copies on disk (D247 b), put in place of the page rows on screen once
-    /// they are made, while it is still the latest, where nothing in view moves
-    /// ([`flashrail_core::launcher::elsewhere::landed_late_pages`]).
-    fn take_late_pages(&mut self, id: u64, query: String, cx: &mut Context<Self>) {
-        let late = self.brain.late_pages(query);
+    /// The remembered pages of the summon's fresh history copies (`fresh`), for search `id`'s
+    /// query answered from the copies on disk (D247 b), put in place of the page rows on screen
+    /// once they are made, while it is still the latest, where nothing in view moves but for a
+    /// page the fresh copies no longer hold, which goes (CB4 M4: deleted from the browser's
+    /// history); no pages at all from the fresh copies take every page row away, and no answer
+    /// (`None`) changes nothing ([`flashrail_core::launcher::elsewhere::landed_late_pages`]).
+    fn take_fresh_pages(
+        &mut self,
+        id: u64,
+        fresh: Option<crate::ui::brain::Answer<Option<Vec<Row>>>>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(fresh) = fresh else {
+            return;
+        };
         cx.spawn(async move |view, cx| {
             polled("the pages made fresh late", async move {
-                let pages = late.await;
+                let pages = fresh.await;
                 let _ = view.update(cx, |view, cx| {
-                    if view.searched != id || pages.is_empty() {
+                    let Some(pages) = pages.filter(|_| view.searched == id) else {
                         return;
-                    }
+                    };
                     let rows = flashrail_core::launcher::elsewhere::landed_late_pages(
                         &view.rows,
                         pages,
@@ -3541,6 +3592,16 @@ impl LauncherView {
             KeyAction::PressHotkey(accelerator) => self.brain.press_hotkey(accelerator),
         }
         true
+    }
+}
+
+/// What `answer` gives if it has answered already, without waiting for it: polled once. A later
+/// await of the same answer waits as any does.
+fn answered<T>(answer: &mut crate::ui::brain::Answer<T>) -> Option<T> {
+    let mut now = std::task::Context::from_waker(std::task::Waker::noop());
+    match std::future::Future::poll(answer.as_mut(), &mut now) {
+        std::task::Poll::Ready(found) => Some(found),
+        std::task::Poll::Pending => None,
     }
 }
 

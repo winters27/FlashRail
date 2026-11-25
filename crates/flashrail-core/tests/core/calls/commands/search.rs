@@ -959,7 +959,7 @@ fn search_elsewhere() {
         *handed.lock().expect("handed") = Some(hits.into_iter().map(|hit| hit.path).collect());
     });
     let found = runtime
-        .block_on(search::search_elsewhere(core, "quillwort".into(), Some(first)))
+        .block_on(search::search_elsewhere(core, "quillwort".into(), Some(first), None))
         .expect("searched");
     assert_eq!(
         early.lock().expect("handed").clone(),
@@ -997,6 +997,7 @@ fn search_elsewhere() {
         core,
         "quillwort".into(),
         Some(first),
+        None,
     ));
     let files = early.recv_timeout(Duration::from_secs(10));
     let waiting = !search.is_finished();
@@ -1011,4 +1012,48 @@ fn search_elsewhere() {
     );
     assert!(waiting, "the pages answered before the lane was let go");
     assert!(found.pages.is_empty());
+
+    // With the pages apart (D250), the answer, files and tabs, comes while the page search still
+    // waits for the lane, and the pages come on their own once it is let go. Overtaken before
+    // that, the held page search reads no browser of this PC's.
+    let (busy, held) = std::sync::mpsc::channel::<()>();
+    let (go, release) = std::sync::mpsc::channel::<()>();
+    let lane = runtime.spawn(core.threads.lanes.browsers.run_if(
+        || true,
+        move || {
+            let _ = busy.send(());
+            let _ = release.recv_timeout(Duration::from_secs(30));
+        },
+    ));
+    held.recv_timeout(Duration::from_secs(10))
+        .expect("the lane held");
+    let (apart, pages) = std::sync::mpsc::channel::<bool>();
+    let answer = runtime.block_on(async {
+        tokio::time::timeout(
+            Duration::from_secs(3),
+            search::search_elsewhere(
+                core,
+                "quillwort".into(),
+                None,
+                Some(Box::new(move |found| {
+                    let _ = apart.send(found.is_ok());
+                })),
+            ),
+        )
+        .await
+    });
+    let pages_early = pages.try_recv().is_ok();
+    core.searching.begin();
+    let _ = go.send(());
+    let answer = answer
+        .expect("the files and tabs waited for the pages")
+        .expect("searched");
+    runtime.block_on(lane).expect("the lane's job");
+    assert_eq!(answer.files.len(), 1);
+    assert!(!pages_early, "the pages answered before the lane was let go");
+    assert_eq!(
+        pages.recv_timeout(Duration::from_secs(10)),
+        Ok(true),
+        "the pages never came on their own"
+    );
 }

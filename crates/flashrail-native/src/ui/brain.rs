@@ -89,14 +89,12 @@ pub trait Brain: Send + Sync + 'static {
     /// The files, open tabs and remembered pages found outside the index for `query`, as rows
     /// in that order, and whether a browser's tabs are still being read (`late_tabs` then
     /// gives them); the files are handed back on their own first, so nothing that waits for
-    /// them waits for a browser's history (CB2B M4).
+    /// them waits for a browser's history (CB2B M4), and the pages apart, so nothing waits for
+    /// a summon's update of the history copies (D250).
     fn elsewhere(&self, query: String) -> Looking;
     /// The open tabs for `query` once the reads `elsewhere` left out have landed: every tab
     /// rows for the view to put in place of the tab rows it shows.
     fn late_tabs(&self, query: String) -> Answer<Vec<Row>>;
-    /// The remembered pages for `query` once the history copies `elsewhere` answered from have
-    /// been made fresh (D247 b): page rows for the view to put in place of the page rows it shows.
-    fn late_pages(&self, query: String) -> Answer<Vec<Row>>;
     /// The offers for what was typed: open it as an address, open it as a path, search the web
     /// for it, each only where it applies.
     fn offers(&self, typed: String) -> Answer<Vec<Row>>;
@@ -164,12 +162,16 @@ pub trait Brain: Send + Sync + 'static {
 }
 
 /// The search outside the index under way: its files as soon as they are found, ahead of the
-/// pages and tabs a browser's history can hold up, then everything it found.
+/// pages and tabs a browser's history can hold up, then the files and tabs, then the remembered
+/// pages on their own (D250).
 pub struct Looking {
     /// The files' rows, marked as the whole answer marks them; none when the search failed or
     /// stopped before them.
     pub files: Answer<Vec<Row>>,
+    /// The files and the tabs (and, from a brain that answers them together, pages).
     pub all: Answer<Result<FoundElsewhere, String>>,
+    /// The remembered pages; none when the search failed or stopped before them.
+    pub pages: Answer<FoundPages>,
 }
 
 /// What the search outside the index answered.
@@ -178,9 +180,17 @@ pub struct FoundElsewhere {
     pub rows: Vec<Row>,
     /// A browser's tabs are still being read: `late_tabs` gives them once they land.
     pub tabs_late: bool,
-    /// The pages came from history copies still being made fresh: `late_pages` gives the fresh
-    /// ones once they are made.
-    pub pages_late: bool,
+}
+
+/// The remembered pages of a search outside the index, as rows.
+#[derive(Default)]
+pub struct FoundPages {
+    pub rows: Vec<Row>,
+    /// The rows came from history copies the summon's update was still making fresh (D247 b):
+    /// it answers the same query's rows from the fresh copies, for the view to put in place of
+    /// the page rows it shows, `Some` of none when they hold none (CB4 M4), or `None` when there
+    /// is nothing to change (nothing changed, the update failed, or the search moved on).
+    pub fresh: Option<Answer<Option<Vec<Row>>>>,
 }
 
 /// The size and look a set of appearance preferences gives the launcher.
@@ -384,17 +394,43 @@ impl Brain for CoreBrain {
     }
 
     fn elsewhere(&self, query: String) -> Looking {
+        use flashrail_core::commands::search::page_rows;
         let core = self.0;
         let (first, files) = async_channel::bounded(1);
+        let (apart, pages) = async_channel::bounded(1);
         let work = core.run(flashrail_core::commands::search::search_elsewhere(
             core,
             query.clone(),
             Some(Box::new(move |hits| {
                 let _ = first.try_send(hits);
             })),
+            Some(Box::new(move |found| {
+                let _ = apart.try_send(found);
+            })),
         ));
         let typed = query.clone();
+        let asked = query.clone();
         Looking {
+            // None when the search failed or stopped before its pages: the sender is dropped.
+            pages: Box::pin(async move {
+                let Ok(Ok(found)) = pages.recv().await else {
+                    return FoundPages::default();
+                };
+                let fresh = found.fresh.map(|update| {
+                    let typed = asked.clone();
+                    Box::pin(async move {
+                        update
+                            .await
+                            .ok()
+                            .flatten()
+                            .map(|hits| page_rows(&hits, &typed))
+                    }) as Answer<Option<Vec<Row>>>
+                });
+                FoundPages {
+                    rows: page_rows(&found.pages, &asked),
+                    fresh,
+                }
+            }),
             // None when the search failed or stopped before its files: the sender is dropped.
             files: Box::pin(async move {
                 files
@@ -408,7 +444,6 @@ impl Brain for CoreBrain {
                     Ok(Some(found)) => found.map(|found| FoundElsewhere {
                         rows: found.rows(&query),
                         tabs_late: found.tabs_late,
-                        pages_late: found.pages_late,
                     }),
                     _ => Err(STOPPING.to_string()),
                 }
@@ -419,20 +454,6 @@ impl Brain for CoreBrain {
     fn late_tabs(&self, query: String) -> Answer<Vec<Row>> {
         let core = self.0;
         let work = core.run(flashrail_core::commands::search::late_tabs(
-            core,
-            query.clone(),
-        ));
-        Box::pin(async move {
-            match work.await {
-                Ok(Some(Ok(found))) => found.rows(&query),
-                _ => Vec::new(),
-            }
-        })
-    }
-
-    fn late_pages(&self, query: String) -> Answer<Vec<Row>> {
-        let core = self.0;
-        let work = core.run(flashrail_core::commands::search::late_pages(
             core,
             query.clone(),
         ));
@@ -808,7 +829,6 @@ pub enum BrainCall {
     Search(String),
     Elsewhere(String),
     LateTabs(String),
-    LatePages(String),
     Offers(String),
     FileSearchGap,
     UpdateProgress,
@@ -845,6 +865,9 @@ struct Holding {
     searches: bool,
     /// Searches outside the index: their files and the rest both wait.
     elsewhere: bool,
+    /// Searches outside the index: their pages alone wait, as pages waiting for the summon's
+    /// update of the history copies do (D250).
+    pages: bool,
     waits: Vec<async_channel::Sender<()>>,
     /// The waits of the held searches' files alone, which [`FakeBrain::let_files_go`] ends
     /// while the rest still wait (CB3 M10).
@@ -862,7 +885,8 @@ pub struct FakeBrain {
     failing: Mutex<Option<String>>,
     found: Mutex<Result<Vec<Row>, String>>,
     late: Mutex<Option<Vec<Row>>>,
-    late_pages: Mutex<Option<Vec<Row>>>,
+    fresh_pages: Mutex<Option<Option<Vec<Row>>>>,
+    apart: Mutex<Vec<Row>>,
     offered: Mutex<Vec<Row>>,
     gap: Mutex<Option<Row>>,
     update: Mutex<flashrail_core::update::Progress>,
@@ -898,7 +922,8 @@ impl Default for FakeBrain {
             failing: Mutex::new(None),
             found: Mutex::new(Ok(Vec::new())),
             late: Mutex::new(None),
-            late_pages: Mutex::new(None),
+            fresh_pages: Mutex::new(None),
+            apart: Mutex::new(Vec::new()),
             offered: Mutex::new(Vec::new()),
             gap: Mutex::new(None),
             update: Mutex::new(flashrail_core::update::Progress::Unknown),
@@ -982,10 +1007,23 @@ impl FakeBrain {
         *self.late.lock().unwrap_or_else(|p| p.into_inner()) = tabs;
     }
 
-    /// The page rows `late_pages` answers from now on, and every search outside the index then
-    /// says its pages are late; `None` for neither.
-    pub fn set_late_pages(&self, pages: Option<Vec<Row>>) {
-        *self.late_pages.lock().unwrap_or_else(|p| p.into_inner()) = pages;
+    /// From now on every search outside the index says its pages came from copies still being
+    /// made fresh, and the fresh copies answer `pages` (`None`: nothing to change, as an update
+    /// that failed answers); `None` for neither.
+    pub fn set_fresh_pages(&self, fresh: Option<Option<Vec<Row>>>) {
+        *self.fresh_pages.lock().unwrap_or_else(|p| p.into_inner()) = fresh;
+    }
+
+    /// The page rows every search outside the index answers apart from the rest, from now on
+    /// (D250); none by default, its pages being among the rest.
+    pub fn set_pages(&self, rows: Vec<Row>) {
+        *self.apart.lock().unwrap_or_else(|p| p.into_inner()) = rows;
+    }
+
+    /// The pages of searches outside the index asked from now on wait, while their files and
+    /// the rest answer, until [`Self::let_asks_go`].
+    pub fn hold_pages(&self) {
+        self.holding.lock().unwrap_or_else(|p| p.into_inner()).pages = true;
     }
 
     /// Where an update stands, as `update_progress` answers from now on.
@@ -1102,6 +1140,7 @@ impl FakeBrain {
         holding.icons = false;
         holding.searches = false;
         holding.elsewhere = false;
+        holding.pages = false;
         for one in holding.waits.drain(..) {
             let _ = one.try_send(());
         }
@@ -1274,11 +1313,24 @@ impl Brain for FakeBrain {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .is_some();
-        let pages_late = self
-            .late_pages
+        let fresh = self
+            .fresh_pages
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .is_some();
+            .clone();
+        // The pages this brain finds are among the rest of what it found, but for those it was
+        // told to answer apart.
+        let apart = self.apart.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let pages = move || FoundPages {
+            rows: apart,
+            fresh: fresh.map(|rows| Box::pin(std::future::ready(rows)) as Answer<Option<Vec<Row>>>),
+        };
+        let pages_held = self
+            .holding
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .pages;
+        let pages_wait = pages_held.then(|| self.held_ask());
         let files: Vec<Row> = found
             .as_ref()
             .map(|rows| {
@@ -1288,11 +1340,7 @@ impl Brain for FakeBrain {
                     .collect()
             })
             .unwrap_or_default();
-        let all = found.map(|rows| FoundElsewhere {
-            rows,
-            tabs_late,
-            pages_late,
-        });
+        let all = found.map(|rows| FoundElsewhere { rows, tabs_late });
         if self
             .holding
             .lock()
@@ -1306,6 +1354,9 @@ impl Brain for FakeBrain {
                     holding.file_waits.push(go);
                 }
             }
+            // The pages wait with the rest: let go, its channel's one message or its close ends
+            // both waits.
+            let pages_wait = rest.clone();
             return Looking {
                 files: Box::pin(async move {
                     let _ = first.recv().await;
@@ -1315,11 +1366,22 @@ impl Brain for FakeBrain {
                     let _ = rest.recv().await;
                     all
                 }),
+                pages: Box::pin(async move {
+                    let _ = pages_wait.recv().await;
+                    pages()
+                }),
             };
         }
         Looking {
             files: Box::pin(std::future::ready(files)),
             all: Box::pin(std::future::ready(all)),
+            pages: match pages_wait {
+                Some(wait) => Box::pin(async move {
+                    let _ = wait.recv().await;
+                    pages()
+                }),
+                None => Box::pin(std::future::ready(pages())),
+            },
         }
     }
 
@@ -1327,17 +1389,6 @@ impl Brain for FakeBrain {
         self.record(BrainCall::LateTabs(query));
         let late = self
             .late
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone()
-            .unwrap_or_default();
-        Box::pin(std::future::ready(late))
-    }
-
-    fn late_pages(&self, query: String) -> Answer<Vec<Row>> {
-        self.record(BrainCall::LatePages(query));
-        let late = self
-            .late_pages
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clone()
