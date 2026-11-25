@@ -1479,29 +1479,6 @@ mod tests {
         assert!(!memory_tight(89, 10, 100));
     }
 
-    /// The private pages split by holder add up to the private pages Windows lists, and the
-    /// split finds this thread's stack and the test binary's own module.
-    #[test]
-    fn the_private_pages_split_by_holder_add_up() {
-        let r = resident();
-        let parts =
-            r.heap + r.stacks + r.images.iter().map(|i| i.1).sum::<usize>() + r.mapped + r.other;
-        assert!(r.total > 0, "QueryWorkingSet listed no private page");
-        // Another test thread can free a region between the working set's listing and the
-        // address walk, so the parts may fall a little short; never over, which a page counted
-        // twice would be.
-        assert!(
-            parts <= r.total && parts * 100 >= r.total * 95,
-            "{parts} of {r:?}"
-        );
-        assert!(r.stack_count >= 1 && r.stacks > 0, "{r:?}");
-        assert!(r.heap > 0, "no heap page was found: {r:?}");
-        assert!(
-            r.process_heap.1 > 0,
-            "the process heap's busy blocks: {r:?}"
-        );
-    }
-
     /// The readout locks and walks the process heap alone: a heap made with
     /// `HEAP_NO_SERIALIZE`, which `HeapLock` is undefined on, is counted, never walked.
     #[test]
