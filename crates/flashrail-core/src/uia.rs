@@ -728,6 +728,15 @@ pub fn could_reach(sent: Sent, in_front: Option<String>) -> Option<String> {
     }
 }
 
+/// How a close is sent for a tab whose close `button` was found or not (CB4B m4): through the
+/// button's Invoke when it has one, else Ctrl+W.
+pub fn sent_by<T>(button: Option<&T>) -> Sent {
+    match button {
+        Some(_) => Sent::Invoke,
+        None => Sent::Keys,
+    }
+}
+
 /// Ctrl+W for the tab `title` names, once it is selected (D236 a): its window brought to the
 /// front and seen there (`forward`), then, immediately before the keys, the recorded tab seen
 /// still the selected one (`still_selected`, CB2B M6: a restored window, a new tab, a click or
@@ -1730,7 +1739,8 @@ mod windows_impl {
                         break;
                     }
                 }
-                let sent = match button {
+                let sent = super::sent_by(button.as_ref());
+                match button {
                     None => {
                         // Selected, then seen selected, before any key is sent.
                         let pattern = items[at]
@@ -1767,7 +1777,6 @@ mod windows_impl {
                         if let Err(why) = sent {
                             return Ok(Err(why));
                         }
-                        super::Sent::Keys
                     }
                     Some(button) => {
                         let pattern = button
@@ -1777,9 +1786,8 @@ mod windows_impl {
                             return Ok(Err(late()));
                         }
                         pattern.Invoke()?;
-                        super::Sent::Invoke
                     }
-                };
+                }
                 // What the browser did, read back from its strip against the strip before
                 // (CB2B M7, CB3 M9).
                 Ok(Ok(super::settled_close(
@@ -2621,6 +2629,24 @@ mod tests {
             after(Sent::Invoke),
             Closed::Kept,
             "a close through its button named another tab instead"
+        );
+    }
+
+    /// **A close is sent by the tab's button when it has one, else by the keys** (CB4B m4), so
+    /// only a close with no button hands [`could_reach`] the tab in front.
+    #[test]
+    fn a_close_is_sent_by_the_button_the_tab_has() {
+        let button = "Close tab";
+        assert_eq!(sent_by(Some(&button)), Sent::Invoke);
+        assert_eq!(sent_by::<&str>(None), Sent::Keys);
+        assert_eq!(
+            could_reach(sent_by(Some(&button)), Some("9".to_string())),
+            None,
+            "a close through its button could name the tab in front"
+        );
+        assert_eq!(
+            could_reach(sent_by::<&str>(None), Some("9".to_string())),
+            Some("9".to_string())
         );
     }
 
