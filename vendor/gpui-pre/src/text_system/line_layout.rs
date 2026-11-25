@@ -1,3 +1,4 @@
+// Modified for Flashrail: H12. Pristine and patched hashes are in vendor/gpui.json.
 use crate::{FontId, GlyphId, Pixels, PlatformTextSystem, Point, SharedString, Size, point, px};
 use collections::{FxHashMap, FxHashSet};
 use itertools::Itertools;
@@ -592,6 +593,19 @@ impl LineLayoutCache {
         current_frame.wrapped_lines.clear();
         current_frame.used_lines.clear();
         current_frame.used_wrapped_lines.clear();
+        // H12: the frame starting now gets room for what the frame just drawn held. Each of the
+        // two caches otherwise keeps the room of the fullest frame drawn while it was current, so
+        // which one reaches a peak depends on the parity of the frames between peaks, and the
+        // second can grow long after the first. A reserve within the room already held does
+        // nothing.
+        current_frame.lines.reserve(previous_frame.lines.len());
+        current_frame
+            .wrapped_lines
+            .reserve(previous_frame.wrapped_lines.len());
+        current_frame.used_lines.reserve(previous_frame.used_lines.len());
+        current_frame
+            .used_wrapped_lines
+            .reserve(previous_frame.used_wrapped_lines.len());
     }
 
     pub fn layout_wrapped_line<Text>(

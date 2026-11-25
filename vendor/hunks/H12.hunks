@@ -1,0 +1,31 @@
+# H12: the two line layout frame caches grow together. Applied by scripts/vendor-gpui.mjs in the order H1, H2, H3, H4, H5, H6, H8, H9, H10, H11, H12.
+
+@@@ crate=gpui-pre file=src/text_system/line_layout.rs
+<<<<<<< old
+        std::mem::swap(previous_frame, current_frame);
+        current_frame.lines.clear();
+        current_frame.wrapped_lines.clear();
+        current_frame.used_lines.clear();
+        current_frame.used_wrapped_lines.clear();
+    }
+=======
+        std::mem::swap(previous_frame, current_frame);
+        current_frame.lines.clear();
+        current_frame.wrapped_lines.clear();
+        current_frame.used_lines.clear();
+        current_frame.used_wrapped_lines.clear();
+        // H12: the frame starting now gets room for what the frame just drawn held. Each of the
+        // two caches otherwise keeps the room of the fullest frame drawn while it was current, so
+        // which one reaches a peak depends on the parity of the frames between peaks, and the
+        // second can grow long after the first. A reserve within the room already held does
+        // nothing.
+        current_frame.lines.reserve(previous_frame.lines.len());
+        current_frame
+            .wrapped_lines
+            .reserve(previous_frame.wrapped_lines.len());
+        current_frame.used_lines.reserve(previous_frame.used_lines.len());
+        current_frame
+            .used_wrapped_lines
+            .reserve(previous_frame.used_wrapped_lines.len());
+    }
+>>>>>>> new

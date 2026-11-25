@@ -11,7 +11,8 @@
     "H8",
     "H9",
     "H10",
-    "H11"
+    "H11",
+    "H12"
   ],
   "crates": [
     {
@@ -550,7 +551,8 @@
           "pristine": "38fffbc084c92dac1834a207acdfca73b37ccde81b81f366303f6f10aece1029"
         },
         "src/text_system/line_layout.rs": {
-          "pristine": "76589c9dff94185fd52ead6966c1d2cb659a5a0ab943b6f79b5c2326a02b6d8e"
+          "pristine": "76589c9dff94185fd52ead6966c1d2cb659a5a0ab943b6f79b5c2326a02b6d8e",
+          "patched": "a30f5e1ee0b96175cb466c4a7262a6ffba542eb4fbb9a92dfbdf70e9d0b81e87"
         },
         "src/text_system/line_wrapper.rs": {
           "pristine": "8912c5d16dc00bbcc1f19f56c2f2f4e3b826aa244b4f7c04c62a3934b22f7c4f"
@@ -1483,6 +1485,14 @@
       "kind": "replace",
       "old": "    /// Simulates the user blurring the window.\n",
       "new": "    /// H11: the pointer came onto the window (`true`) or left it, as the platform says it.\n    pub fn simulate_window_hover(&mut self, hovered: bool) {\n        self.test_window(self.window)\n            .simulate_hover_status_change(hovered);\n        self.background_executor.run_until_parked();\n    }\n\n    /// Simulates the user blurring the window.\n"
+    },
+    {
+      "id": "H12",
+      "crate": "gpui-pre",
+      "file": "src/text_system/line_layout.rs",
+      "kind": "replace",
+      "old": "        std::mem::swap(previous_frame, current_frame);\n        current_frame.lines.clear();\n        current_frame.wrapped_lines.clear();\n        current_frame.used_lines.clear();\n        current_frame.used_wrapped_lines.clear();\n    }\n",
+      "new": "        std::mem::swap(previous_frame, current_frame);\n        current_frame.lines.clear();\n        current_frame.wrapped_lines.clear();\n        current_frame.used_lines.clear();\n        current_frame.used_wrapped_lines.clear();\n        // H12: the frame starting now gets room for what the frame just drawn held. Each of the\n        // two caches otherwise keeps the room of the fullest frame drawn while it was current, so\n        // which one reaches a peak depends on the parity of the frames between peaks, and the\n        // second can grow long after the first. A reserve within the room already held does\n        // nothing.\n        current_frame.lines.reserve(previous_frame.lines.len());\n        current_frame\n            .wrapped_lines\n            .reserve(previous_frame.wrapped_lines.len());\n        current_frame.used_lines.reserve(previous_frame.used_lines.len());\n        current_frame\n            .used_wrapped_lines\n            .reserve(previous_frame.used_wrapped_lines.len());\n    }\n"
     }
   ]
 }
