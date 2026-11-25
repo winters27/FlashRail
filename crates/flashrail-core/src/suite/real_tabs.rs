@@ -623,8 +623,11 @@ fn closing_a_gecko_tab_sends_ctrl_w_to_its_window() {
 
 /// **A pinned Gecko tab is said to stay open** (CB2B M7): Ctrl+W does not close a pinned tab
 /// (Firefox moves to the next tab), so Close Tab on one answers that it stayed, and the tab is
-/// still in the strip. Takes the keyboard for a moment. Run against a scratch Zen
-/// (`zen.exe -no-remote -profile <scratch>`) whose tab `FLASHRAIL_PINNED_TITLE` is pinned:
+/// still in the strip. Asked within Close Tab's own wait (`SWITCH_WAIT`), and timed from the
+/// call, so on a long strip it measures the whole chain: the first reading, the selection, the
+/// window brought forward, the keys, the bound and the reading after it (CB4 m4). Takes the
+/// keyboard for a moment. Run against a scratch Zen (`zen.exe -no-remote -profile <scratch>`)
+/// whose tab `FLASHRAIL_PINNED_TITLE` is pinned:
 ///
 /// ```text
 /// FLASHRAIL_TABS_WINDOW=<the scratch window, hex> FLASHRAIL_PINNED_TITLE=<its title> \
@@ -648,12 +651,17 @@ fn a_pinned_gecko_tab_is_said_to_stay_open() {
         .iter()
         .find(|tab| tab.title.contains(&title))
         .expect("the pinned tab");
+    let called = std::time::Instant::now();
     let answer = crate::uia::close_until(
         &pinned.located(),
-        &crate::uia::Deadline::after(std::time::Duration::from_secs(3)),
+        &crate::uia::Deadline::after(crate::uia::SWITCH_WAIT),
         &crate::uia::Asking::default(),
     );
-    println!("a pinned tab, closed by the keyboard: {answer:?}");
+    println!(
+        "a pinned tab of {} tabs, closed by the keyboard: {answer:?} in {} ms",
+        before.len(),
+        called.elapsed().as_millis()
+    );
     assert_eq!(answer, Ok(crate::uia::Closed::Kept));
     let after = crate::uia::read_window(&open);
     // By its identifier: a tab named by its address is renamed once its page loads.

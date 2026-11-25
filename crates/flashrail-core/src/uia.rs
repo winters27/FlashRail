@@ -517,7 +517,7 @@ const FIELD_BUDGET: usize = 200;
 /// The longest a switch to a tab waits for its browser: the connection, the strip walk and the
 /// selection, each under the client's timeouts. The switch's own thread honours it too
 /// ([`Deadline`]): past it, the tab is not selected and the browser not brought forward.
-const SWITCH_WAIT: std::time::Duration = std::time::Duration::from_millis(2500);
+pub(crate) const SWITCH_WAIT: std::time::Duration = std::time::Duration::from_millis(2500);
 
 /// The moment past which work that was given up must not act: an abandoned wait does not stop
 /// its thread, so a thread with a side effect to make (select a tab, bring a window forward,
@@ -704,6 +704,27 @@ pub fn settled_close(
             }
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+/// How Close Tab asked the browser to close a tab.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sent {
+    /// Ctrl+W to the tab's window, the tab selected first.
+    Keys,
+    /// The tab's own close button, through UI Automation's Invoke.
+    Invoke,
+}
+
+/// The tab an asking `sent` could have closed instead of the one asked for, for
+/// [`settled_close`]'s `selected` (CB4 m1): for the keys, the tab in front before them
+/// (`in_front`), which they reach should the selection move; for a close button's Invoke, none,
+/// since it closes its own tab and no other, so a tab that closed on its own meanwhile is never
+/// named instead.
+pub fn could_reach(sent: Sent, in_front: Option<String>) -> Option<String> {
+    match sent {
+        Sent::Keys => in_front,
+        Sent::Invoke => None,
     }
 }
 
@@ -1709,7 +1730,7 @@ mod windows_impl {
                         break;
                     }
                 }
-                match button {
+                let sent = match button {
                     None => {
                         // Selected, then seen selected, before any key is sent.
                         let pattern = items[at]
@@ -1746,6 +1767,7 @@ mod windows_impl {
                         if let Err(why) = sent {
                             return Ok(Err(why));
                         }
+                        super::Sent::Keys
                     }
                     Some(button) => {
                         let pattern = button
@@ -1755,14 +1777,15 @@ mod windows_impl {
                             return Ok(Err(late()));
                         }
                         pattern.Invoke()?;
+                        super::Sent::Invoke
                     }
-                }
+                };
                 // What the browser did, read back from its strip against the strip before
                 // (CB2B M7, CB3 M9).
                 Ok(Ok(super::settled_close(
                     want,
                     &strip,
-                    in_front.as_deref(),
+                    super::could_reach(sent, in_front).as_deref(),
                     until,
                     &mut || read(until).map(|(_, found)| found),
                 )))
@@ -2444,11 +2467,18 @@ mod tests {
         });
         assert_eq!(kept, Closed::Kept, "a tab still open was said to be closed");
         assert!(began.elapsed() >= KEPT_AFTER);
-        // The tab in front before the keys gone at the bound, the one asked for still there.
+        // The tab in front before the keys gone, the one asked for still there: said at the
+        // bound, never sooner (CB4 M6).
+        let began = std::time::Instant::now();
         let other = settled_close(&want, &before, Some("9"), &until, &mut || {
             Some(strip(&["7"]))
         });
         assert_eq!(other, Closed::Instead("Drafts".to_string()));
+        assert!(
+            began.elapsed() >= KEPT_AFTER,
+            "another tab was named instead before the bound, at {:?}",
+            began.elapsed()
+        );
         let over = Deadline::after(std::time::Duration::ZERO);
         assert_eq!(
             settled_close(&want, &before, Some("7"), &over, &mut || {
@@ -2528,6 +2558,24 @@ mod tests {
             })
         });
         assert_eq!(answer, Closed::Done, "a tab that closed on its own was named instead");
+        // The tab in front itself vanishing at 50 ms, the one asked for at 200 ms: closed, the
+        // tab in front never named before the bound (CB4 M6).
+        let asked = std::time::Instant::now();
+        let answer = settled_close(&want, &before, Some("9"), &until, &mut || {
+            let now = asked.elapsed();
+            Some(if now < std::time::Duration::from_millis(50) {
+                strip(&["7", "9"])
+            } else if now < std::time::Duration::from_millis(200) {
+                strip(&["7"])
+            } else {
+                strip(&[])
+            })
+        });
+        assert_eq!(
+            answer,
+            Closed::Done,
+            "the tab in front, gone before the bound, was named instead"
+        );
         let kept = settled_close(&want, &before, Some("7"), &until, &mut || {
             Some(strip(&["7"]))
         });
@@ -2535,6 +2583,44 @@ mod tests {
             kept,
             Closed::Kept,
             "a tab not in front that vanished was named instead"
+        );
+    }
+
+    /// **Only the keys can reach another tab** (CB4 m1): the tab in front before the asking gone
+    /// at the bound, the one asked for still there, is named instead after Ctrl+W, and after a
+    /// close button's Invoke, which closes its own tab and no other, the tab asked for stayed.
+    #[test]
+    fn a_close_through_its_button_never_names_another_tab_instead() {
+        let want = Where {
+            window: 1,
+            index: 0,
+            title: "Inbox".to_string(),
+            key: "7".to_string(),
+        };
+        let strip = |keys: &[&str]| -> Vec<Found> {
+            keys.iter()
+                .map(|key| Found {
+                    key: key.to_string(),
+                    title: if *key == "9" { "Drafts" } else { "Inbox" }.to_string(),
+                })
+                .collect()
+        };
+        let before = strip(&["7", "9"]);
+        let until = Deadline::after(std::time::Duration::from_secs(10));
+        let after = |sent: Sent| {
+            settled_close(
+                &want,
+                &before,
+                could_reach(sent, Some("9".to_string())).as_deref(),
+                &until,
+                &mut || Some(strip(&["7"])),
+            )
+        };
+        assert_eq!(after(Sent::Keys), Closed::Instead("Drafts".to_string()));
+        assert_eq!(
+            after(Sent::Invoke),
+            Closed::Kept,
+            "a close through its button named another tab instead"
         );
     }
 
