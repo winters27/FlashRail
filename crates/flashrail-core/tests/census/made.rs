@@ -2411,8 +2411,9 @@ fn read() -> Census {
 
 /// The hooks, checked in a process of their own (`--made-check`): an Event and a Timer
 /// Flashrail's code makes, and one it makes with the `Nt` call itself, are Flashrail's and named
-/// by the function that made them; a key `shlwapi` opens and a socket Winsock makes on Flashrail's
-/// call are Flashrail's too, made for it by a module of Windows', and named by both; the handles
+/// by the function that made them; a key `shlwapi` opens on Flashrail's call is Flashrail's (its
+/// `SHReg*` calls are kernelbase's on this build), and a socket Winsock makes on it is made for
+/// Flashrail by a module of Windows', named by both; the handles
 /// a thread that runs no Flashrail code makes (a thread pool Windows makes for itself) are
 /// Windows'; the thread pool's workers starting leave Flashrail's handles as they were; a thread
 /// turning GUI is listed as one while it runs, brings what the gate attributes to it and takes
