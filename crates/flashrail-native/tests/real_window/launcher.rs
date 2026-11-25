@@ -25,7 +25,9 @@ use flashrail_core::presenter::{
 };
 use flashrail_native::link::In;
 use flashrail_native::shell::NativeShell;
-use flashrail_native::ui::brain::{Answer, Brain, CoreBrain, FoundElsewhere, KeyPrefs, Looking};
+use flashrail_native::ui::brain::{
+    Answer, Brain, CoreBrain, FoundElsewhere, FoundPages, KeyPrefs, Looking,
+};
 use flashrail_native::ui::launcher::current;
 use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
@@ -485,6 +487,10 @@ pub struct Counting {
     /// disk and says they come late: the fresh copies' pages arrive when this is sent to, as a
     /// summon's making of fresh history copies ends (D247 b).
     pub pages_gate: Mutex<Option<async_channel::Receiver<()>>>,
+    /// While set, the scripted search for [`LATE_PAGES`] answers its files and the offers at once
+    /// and its pages only when this is sent to, as a keystroke whose pages wait for the summon's
+    /// update of the history copies does (D250).
+    pub pages_wait_gate: Mutex<Option<async_channel::Receiver<()>>>,
     /// While set, the scripted search outside the index for a typed address ([`OFFERED`]'s
     /// first) answers its files only once this is sent to, as a file search still running does:
     /// Enter on the address waits for them (CB3 M4).
@@ -901,7 +907,7 @@ impl Brain for Counting {
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .is_some();
-        let rows = if self.scripted && query == ELSEWHERE {
+        let mut rows = if self.scripted && query == ELSEWHERE {
             let mut rows = elsewhere_rows();
             if late && self.late_keeps_tab.load(Ordering::SeqCst) {
                 // The tab as the core's tab rows are, so the late read's copy of it is it.
@@ -952,13 +958,49 @@ impl Brain for Counting {
                     .take()
             })
             .flatten();
-        let pages_late = self.scripted
-            && query == LATE_PAGES
-            && self
-                .pages_gate
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .is_some();
+        // The fresh copies' pages, once the case lets them go (D247 b).
+        let fresh = (self.scripted && query == LATE_PAGES)
+            .then(|| {
+                self.pages_gate
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .take()
+            })
+            .flatten()
+            .map(|gate| {
+                Box::pin(async move {
+                    let _ = gate.recv().await;
+                    Some(garden_pages(true))
+                }) as Answer<Option<Vec<Row>>>
+            });
+        // Pages that wait for the summon's update answer apart, once the case lets them go, and
+        // the rest answers without them (D250).
+        let waiting = (self.scripted && query == LATE_PAGES)
+            .then(|| {
+                self.pages_wait_gate
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .take()
+            })
+            .flatten();
+        let pages: Answer<FoundPages> = match waiting {
+            Some(gate) => {
+                let apart: Vec<Row> = rows
+                    .iter()
+                    .filter(|row| row.id.starts_with("browser:"))
+                    .cloned()
+                    .collect();
+                rows.retain(|row| !row.id.starts_with("browser:"));
+                Box::pin(async move {
+                    let _ = gate.recv().await;
+                    FoundPages { rows: apart, fresh }
+                })
+            }
+            None => Box::pin(std::future::ready(FoundPages {
+                rows: Vec::new(),
+                fresh,
+            })),
+        };
         if let Some(gate) = held {
             return Looking {
                 files: Box::pin(async move {
@@ -968,8 +1010,8 @@ impl Brain for Counting {
                 all: Box::pin(std::future::ready(Ok(FoundElsewhere {
                     rows,
                     tabs_late: late,
-                    pages_late,
                 }))),
+                pages,
             };
         }
         Looking {
@@ -977,22 +1019,8 @@ impl Brain for Counting {
             all: Box::pin(std::future::ready(Ok(FoundElsewhere {
                 rows,
                 tabs_late: late,
-                pages_late,
             }))),
-        }
-    }
-    fn late_pages(&self, query: String) -> Answer<Vec<Row>> {
-        let gate = self
-            .pages_gate
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .take();
-        match gate {
-            Some(gate) if self.scripted && query == LATE_PAGES => Box::pin(async move {
-                let _ = gate.recv().await;
-                garden_pages(true)
-            }),
-            _ => Box::pin(std::future::ready(Vec::new())),
+            pages,
         }
     }
     fn late_tabs(&self, query: String) -> Answer<Vec<Row>> {
@@ -1493,6 +1521,7 @@ pub fn child(case: &str) {
         late_gate: Mutex::new(None),
         late_keeps_tab: std::sync::atomic::AtomicBool::new(false),
         pages_gate: Mutex::new(None),
+        pages_wait_gate: Mutex::new(None),
         files_gate: Mutex::new(None),
         fail_icons_until: AtomicUsize::new(
             std::env::var("FLASHRAIL_CYCLE_ICON_FAILS")
@@ -5377,6 +5406,29 @@ async fn shots(test: &Case, cx: &mut AsyncApp, theme: &str) {
         .await;
         pause(cx, 500).await;
         take(rect, "57-late-pages-after");
+        on_view(cx, |view, window, cx| view.set_query("", window, cx));
+        // D250: pages that wait for the summon's update hold up neither the files nor the
+        // fallback section; they land above the section, which stays last.
+        let (wait_send, wait) = async_channel::bounded::<()>(1);
+        *test.brain.pages_wait_gate.lock().unwrap() = Some(wait);
+        on_view(cx, |view, window, cx| view.set_query(LATE_PAGES, window, cx));
+        until(cx, "the fallback section is drawn without the pages", |cx| {
+            let ids = rows(cx).0;
+            !ids.iter().any(|id| id.starts_with("browser:"))
+                && ids.last().is_some_and(|id| id == "fallback:quickAi")
+        })
+        .await;
+        pause(cx, 500).await;
+        take(rect, "58-pages-wait-before");
+        wait_send.try_send(()).expect("the pages are released");
+        until(cx, "the pages land above the section", |cx| {
+            let ids = rows(cx).0;
+            ids.iter().filter(|id| id.starts_with("browser:")).count() == 2
+                && ids.last().is_some_and(|id| id == "fallback:quickAi")
+        })
+        .await;
+        pause(cx, 500).await;
+        take(rect, "59-pages-wait-after");
         on_view(cx, |view, window, cx| view.set_query("", window, cx));
     }
     shot_files_removed();
