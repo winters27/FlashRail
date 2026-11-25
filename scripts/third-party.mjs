@@ -30,9 +30,13 @@
  *
  *   node scripts/third-party.mjs          write both files
  *   node scripts/third-party.mjs --check  fail if either file differs from what would be written
+ *   node scripts/third-party.mjs --package <dir>  fail if a built Flashrail package in <dir>
+ *                                         lacks a file of `PACKAGE_CARRIES` (CB3 m8): the
+ *                                         packaging step's gate, run on what it built
  */
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { selfTests as graphSelfTests, shippedGraph } from "./shipped-graph.mjs";
 
@@ -132,6 +136,25 @@ const NOTICES = [
   { heading: "Public Suffix List (vendor/public_suffix_list.dat)", lines: ["Mozilla Public License, v. 2.0", "Its source form is the file in", "ships beside this file as public_suffix_list.dat"] },
   { heading: "Every other Rust crate the native build ships", lines: ["THIRD-PARTY.txt"] },
 ];
+
+/**
+ * What a Flashrail package carries beside its executable, each byte for byte its file in
+ * `resources/` (CB3 m8): the notices, the crates' licences, the Apache License text, and the
+ * Public Suffix List's source form, which MPL 2.0 section 3.2 (a) asks to ship with the build.
+ */
+export const PACKAGE_CARRIES = ["NOTICE", "THIRD-PARTY.txt", "LICENSE-APACHE-2.0.txt", "public_suffix_list.dat"];
+
+/** What the package in `dir` lacks of `PACKAGE_CARRIES` against `resources` (folders), one line each. */
+export function packageGaps(dir, resources = join(root, "resources"), carries = PACKAGE_CARRIES) {
+  const gaps = [];
+  for (const name of carries) {
+    const want = join(resources, name);
+    const got = join(dir, name);
+    if (!existsSync(got)) gaps.push(`the package in ${dir} lacks ${name}`);
+    else if (!existsSync(want) || !readFileSync(got).equals(readFileSync(want))) gaps.push(`the package's ${name} is not resources/${name}`);
+  }
+  return gaps;
+}
 
 /** The text of the NOTICE section under `heading` (a whole line), up to the next rule, or null. */
 export function noticeSection(notice, heading) {
@@ -334,6 +357,32 @@ function selfTest() {
   for (const [e, want] of cases) {
     if (allowed(e) !== want) fail(`self-test: "${e}" read as ${!want}`);
   }
+
+  // The package gate (CB3 m8): every file, then one missing, then one that is another file.
+  const scratch = mkdtempSync(join(tmpdir(), "third-party-"));
+  try {
+    const resources = join(scratch, "resources");
+    const pkg = join(scratch, "package");
+    mkdirSync(resources);
+    mkdirSync(pkg);
+    for (const name of PACKAGE_CARRIES) {
+      writeFileSync(join(resources, name), name);
+      writeFileSync(join(pkg, name), name);
+    }
+    const packages = [
+      ["a package carrying every file", () => {}, 0],
+      ["a package without the list", () => rmSync(join(pkg, "public_suffix_list.dat")), 1],
+      ["a package with another list", () => writeFileSync(join(pkg, "public_suffix_list.dat"), "another list"), 1],
+      ["a package without NOTICE either", () => rmSync(join(pkg, "NOTICE")), 2],
+    ];
+    for (const [name, change, gaps] of packages) {
+      change();
+      const got = packageGaps(pkg, resources).length;
+      if (got !== gaps) fail(`self-test "${name}": ${got} gap(s), not ${gaps}`);
+    }
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
 }
 
 function shipped() {
@@ -457,7 +506,15 @@ const apache = existsSync(APACHE_FROM) ? readFileSync(APACHE_FROM, "utf8").repla
 if (apache && !/Apache License\s+Version 2\.0, January 2004/.test(apache)) fail(`${APACHE_FROM} is not the Apache License 2.0`);
 
 const same = (path, want) => existsSync(path) && readFileSync(path, "utf8").replace(/\r\n/g, "\n") === want;
-if (process.argv.includes("--check")) {
+for (const name of PACKAGE_CARRIES) {
+  if (!existsSync(join(root, "resources", name))) fail(`resources/${name}, which a package carries, is missing`);
+}
+const packageAt = process.argv.indexOf("--package");
+if (packageAt >= 0) {
+  const dir = process.argv[packageAt + 1];
+  if (!dir) fail("--package needs the folder of the package built");
+  else for (const gap of packageGaps(resolve(dir))) fail(gap);
+} else if (process.argv.includes("--check")) {
   if (!same(OUT, text)) fail("resources/THIRD-PARTY.txt is out of date: run `node scripts/third-party.mjs`");
   if (apache && !same(APACHE_OUT, apache)) fail("resources/LICENSE-APACHE-2.0.txt is out of date: run `node scripts/third-party.mjs`");
 } else if (!failures) {
