@@ -815,6 +815,66 @@ fn search_controls() {
     );
 }
 
+/// A window whose read never answers holds a controls search as long as a press would wait and
+/// no longer, says so, and is read once however many keystrokes ask while it is out; once it
+/// answers, the next search reads it again (L1FIX7 M10: each keystroke waited on its own read,
+/// without a bound).
+#[test]
+fn a_controls_search_waits_on_a_window_that_stopped_answering_as_a_press_does() {
+    use flashrail_core::controls::{Control, Kind, NOT_ANSWERING, PRESS_WAIT};
+    use flashrail_core::platform::{ReadGate, WindowControls};
+
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let core = built.core;
+    let runtime = core.threads.handle();
+    built.platform.set_in_front(
+        4242,
+        Ok(WindowControls {
+            controls: vec![Control {
+                window: 4242,
+                name: "Save".into(),
+                kind: Kind::Button,
+                key: "k1".into(),
+            }],
+            app: "Editor".into(),
+            app_path: String::new(),
+        }),
+    );
+    let gate = ReadGate::only("controls of 4242");
+    built.platform.hold_reads(gate.clone());
+    for keystroke in ["", "s"] {
+        let asked = std::time::Instant::now();
+        let answer = runtime
+            .block_on(search::search_controls(core, keystroke.into()))
+            .map(|found| found.len());
+        let took = asked.elapsed();
+        assert_eq!(answer, Err(NOT_ANSWERING.to_string()), "keystroke {keystroke:?}");
+        // The held read lets go at 60 s: an answer before 30 s was the search's own wait.
+        assert!(
+            took >= PRESS_WAIT && took < Duration::from_secs(30),
+            "keystroke {keystroke:?} waited {took:?}, against a press's {PRESS_WAIT:?}"
+        );
+    }
+    assert_eq!(
+        gate.begun(),
+        ["controls of 4242"],
+        "a second keystroke started a second read of a window already being read"
+    );
+    gate.release();
+    let until = std::time::Instant::now() + Duration::from_secs(20);
+    while core.control_reads.in_flight() > 0 {
+        assert!(std::time::Instant::now() < until, "the read let go did not end");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        runtime
+            .block_on(search::search_controls(core, String::new()))
+            .map(|found| found.len()),
+        Ok(1)
+    );
+}
+
 /// The desktop's windows, front first for nothing typed, ranked for a query.
 #[test]
 fn search_windows() {

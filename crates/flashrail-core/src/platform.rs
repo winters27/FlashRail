@@ -899,6 +899,8 @@ impl Platform for FakePlatform {
 
     fn window_controls(&self, window: isize) -> Result<WindowControls, String> {
         self.record(PlatformCall::WindowControls(window));
+        // A window that has stopped answering, when a case holds its read by this name.
+        self.waiting_on(&format!("controls of {window}"));
         match &*self.in_front.lock().unwrap_or_else(|p| p.into_inner()) {
             Some((front, read)) if *front == window => read.clone(),
             _ => Err("that window closed while it was being read".to_string()),

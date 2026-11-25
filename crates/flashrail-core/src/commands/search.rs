@@ -934,11 +934,21 @@ pub async fn search_controls(
         return Err("nothing was in front when Flashrail opened".to_string());
     };
 
-    // Cross-process COM calls that block, so never on an async worker. The
-    // same rule the tab read follows and for the same reason.
-    let read = tokio::task::spawn_blocking(move || core.platform.window_controls(window))
-        .await
-        .map_err(|err| format!("reading that window failed: {err}"))??;
+    // Cross-process COM calls that block, so never on an async worker: the read runs on a
+    // thread a quit does not wait for, one per window however many keystrokes ask, the same
+    // rule the tab read follows and for the same reason. A keystroke waits for it as long as a
+    // press would, at most; the walk itself stops at its own deadline.
+    let platform = core.platform.clone();
+    let key = window.to_string();
+    let reading = core
+        .control_reads
+        .of(&key, Box::new(move || platform.window_controls(window)));
+    let read = match tokio::time::timeout(crate::controls::PRESS_WAIT, reading).await {
+        Ok(Some(read)) => (*read).clone()?,
+        // The quit was raised, or the read panicked.
+        Ok(None) => return Err("reading that window failed".to_string()),
+        Err(_) => return Err(crate::controls::NOT_ANSWERING.to_string()),
+    };
 
     let records: Vec<registry::CommandRecord> = read
         .controls

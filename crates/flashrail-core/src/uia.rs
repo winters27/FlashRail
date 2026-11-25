@@ -3737,6 +3737,74 @@ mod tests {
             assert!(took < GIVEN_UP, "the switch took {took:?}");
         }
 
+        /// A switch whose deadline passes selects no tab and brings no window forward, whichever
+        /// of its calls into the browser the deadline passes during (L1FIX7 M9): during the walk
+        /// of the strip it asks the browser nothing more (no selection pattern is asked for);
+        /// during the ask for the tab's selection pattern it selects nothing; during the
+        /// selection it says the browser is not answering, and does not bring the window to the
+        /// front. Each deadline passes the moment the provider begins to hold that call
+        /// ([`crate::suite::uia_provider::Provider::deadline_ending_at_the_hold`]), so each check
+        /// is reached with its deadline past on any machine. A read before arming pays the
+        /// connection and shows that a read of the strip asks for no selection pattern, so each
+        /// ask the counts show is the switch's own.
+        /// The switch's answer, and the selection patterns it asked for beyond what its walk of
+        /// the strip asks (a read asks each tab's once, for whether it is selected; the walk
+        /// before arming shows how many) and the selections it made.
+        fn switched_past_the_hold(mode: Mode) -> (Result<(), String>, (usize, usize)) {
+            let provider = stood_up(Tree::Strip, mode);
+            assert_eq!(
+                titles(&read_window(&open(provider.window))),
+                ["one", "two", "three"]
+            );
+            let (a_walk, selected) = provider.counts();
+            assert_eq!((a_walk, selected), (3, 0), "a read asks each tab's selection once");
+            provider.arm();
+            let until = provider.deadline_ending_at_the_hold();
+            let answer = super::super::activate_until(
+                &crate::uia::Where {
+                    window: provider.window,
+                    index: 1,
+                    title: "two".to_string(),
+                    key: String::new(),
+                },
+                &until,
+            );
+            let (asks, selects) = provider.counts();
+            (answer, (asks.saturating_sub(2 * a_walk), selects))
+        }
+
+        const LATE: &str = "that browser is not answering";
+
+        #[test]
+        fn a_switch_past_its_deadline_during_the_walk_asks_the_browser_nothing_more() {
+            assert_eq!(
+                switched_past_the_hold(Mode::Slow),
+                (Err(LATE.to_string()), (0, 0)),
+                "past its deadline during the walk, the switch asked the browser for more"
+            );
+        }
+
+        /// [`a_switch_past_its_deadline_during_the_walk_asks_the_browser_nothing_more`]'s
+        /// second: past its deadline during the ask for the tab's selection pattern.
+        #[test]
+        fn a_switch_past_its_deadline_during_the_ask_for_the_selection_selects_nothing() {
+            assert_eq!(
+                switched_past_the_hold(Mode::HoldsPattern),
+                (Err(LATE.to_string()), (1, 0)),
+                "past its deadline during the ask for the selection, the switch selected a tab"
+            );
+        }
+
+        /// The third: past its deadline during the selection itself.
+        #[test]
+        fn a_switch_past_its_deadline_during_the_selection_brings_no_window_forward() {
+            assert_eq!(
+                switched_past_the_hold(Mode::HoldsSelect),
+                (Err(LATE.to_string()), (1, 1)),
+                "past its deadline during the selection, the switch went on to the window"
+            );
+        }
+
         /// The controls walk ends at the first call that runs out: panes whose children never
         /// answer cost one call's 2 s wait, not one per pane, and say so.
         #[test]
@@ -3763,6 +3831,51 @@ mod tests {
             assert!(
                 took < every_pane,
                 "the walk went on past a call that ran out: {took:?}, against {every_pane:?} for a wait per pane"
+            );
+        }
+
+        /// A controls read and a press end by their own deadline in a window that answers every
+        /// call inside the client's wait but slowly (L1FIX7 M10): forty parents at 700 ms a call
+        /// would walk 28 s, and the read and the press each say "not answering" at their
+        /// deadline and one call more. Each returning is its walk ending: both run on the
+        /// calling thread. The bound sits at the least a walk that asked one level after its
+        /// deadline takes, twenty slow calls.
+        #[test]
+        fn a_controls_read_ends_at_its_deadline_however_slow_each_call() {
+            use crate::controls::{NOT_ANSWERING, READ_WAIT};
+            let provider = stood_up(Tree::ManyPanes, Mode::Slow);
+            assert!(crate::controls::read(provider.window).is_ok(), "the first read failed");
+            provider.arm();
+            let a_level_too_many = crate::suite::uia_provider::SLOW * 20;
+            let asked = std::time::Instant::now();
+            let read = crate::controls::read(provider.window).map(|found| found.len());
+            let took = asked.elapsed();
+            assert_eq!(read, Err(NOT_ANSWERING.to_string()), "after {took:?}");
+            assert!(
+                took >= READ_WAIT && took < a_level_too_many,
+                "the read walked for {took:?}, against its {READ_WAIT:?}"
+            );
+        }
+
+        /// The press's half of [`a_controls_read_ends_at_its_deadline_however_slow_each_call`].
+        #[test]
+        fn a_press_ends_at_its_deadline_however_slow_each_call() {
+            use crate::controls::{NOT_ANSWERING, PRESS_WAIT};
+            let provider = stood_up(Tree::ManyPanes, Mode::Slow);
+            assert!(crate::controls::read(provider.window).is_ok(), "the first read failed");
+            provider.arm();
+            let a_level_too_many = crate::suite::uia_provider::SLOW * 20;
+            let asked = std::time::Instant::now();
+            let pressed = crate::controls::press(&crate::controls::Spot {
+                window: provider.window,
+                key: "a key".to_string(),
+                name: "a control".to_string(),
+            });
+            let took = asked.elapsed();
+            assert_eq!(pressed, Err(NOT_ANSWERING.to_string()), "after {took:?}");
+            assert!(
+                took >= PRESS_WAIT && took < a_level_too_many,
+                "the press walked for {took:?}, against its {PRESS_WAIT:?}"
             );
         }
 

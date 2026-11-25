@@ -93,6 +93,13 @@ pub struct Core {
     pub file_reads: crate::reads::Reads<String, Option<crate::previews::Look>>,
     /// The icon reads the rows have in flight, one per file.
     pub icon_reads: crate::reads::Reads<String, Option<String>>,
+    /// The reads of a window's controls the controls search has in flight, one per window: a
+    /// window that has stopped answering holds one thread for its bounded walk however many
+    /// keystrokes ask.
+    pub control_reads: crate::reads::Reads<
+        crate::reads::Job<Result<crate::platform::WindowControls, String>>,
+        Result<crate::platform::WindowControls, String>,
+    >,
     /// The browser tabs this summon has read, one read in flight per window.
     pub open_tabs: crate::uia::OpenTabs,
     /// The bytes every browser history copy wrote in the last day, and when each profile's
@@ -323,6 +330,7 @@ impl Core {
             icon_reads: crate::reads::Reads::new(threads.quitting(), move |path: String| {
                 pictures.extract_icon(&extractor, &path)
             }),
+            control_reads: crate::reads::Reads::jobs(threads.quitting()),
             open_tabs: crate::uia::OpenTabs::new(threads.quitting()),
             history_copies: crate::browsers::CopyBudget::default(),
             threads,

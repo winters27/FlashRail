@@ -26,13 +26,14 @@ use windows::Win32::UI::Accessibility::{
     IInvokeProvider, IInvokeProvider_Impl, IRawElementProviderFragment,
     IRawElementProviderFragmentRoot, IRawElementProviderFragmentRoot_Impl,
     IRawElementProviderFragment_Impl, IRawElementProviderSimple, IRawElementProviderSimple_Impl,
-    NavigateDirection, NavigateDirection_FirstChild, NavigateDirection_LastChild,
-    NavigateDirection_NextSibling, NavigateDirection_Parent, NavigateDirection_PreviousSibling,
-    ProviderOptions, ProviderOptions_ServerSideProvider, UIA_ButtonControlTypeId,
-    UIA_ControlTypePropertyId, UIA_InvokePatternId, UIA_IsEnabledPropertyId, UIA_NamePropertyId,
-    UIA_PaneControlTypeId, UIA_TabControlTypeId, UIA_TabItemControlTypeId, UiaAppendRuntimeId,
-    UiaHostProviderFromHwnd, UiaRect, UiaReturnRawElementProvider, UiaRootObjectId, UIA_PATTERN_ID,
-    UIA_PROPERTY_ID,
+    ISelectionItemProvider, ISelectionItemProvider_Impl, NavigateDirection,
+    NavigateDirection_FirstChild, NavigateDirection_LastChild, NavigateDirection_NextSibling,
+    NavigateDirection_Parent, NavigateDirection_PreviousSibling, ProviderOptions,
+    ProviderOptions_ServerSideProvider, UIA_ButtonControlTypeId, UIA_ControlTypePropertyId,
+    UIA_InvokePatternId, UIA_IsEnabledPropertyId, UIA_NamePropertyId, UIA_PaneControlTypeId,
+    UIA_SelectionItemPatternId, UIA_TabControlTypeId,
+    UIA_TabItemControlTypeId, UiaAppendRuntimeId, UiaHostProviderFromHwnd, UiaRect,
+    UiaReturnRawElementProvider, UiaRootObjectId, UIA_PATTERN_ID, UIA_PROPERTY_ID,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, FindWindowW, GetMessageW, PostQuitMessage,
@@ -75,7 +76,16 @@ pub(crate) enum Mode {
     /// ([`Provider::release`]), and every ask after it answers at once: a browser slow once
     /// under load, past one call's wait when the case lets go only after that call ran out.
     SlowOnce,
+    /// Once armed, each ask for a tab's selection pattern holds until the case lets it go, or
+    /// [`HOLD`] at most: a call that answers inside the client's wait, late.
+    HoldsPattern,
+    /// Once armed, each selection of a tab holds as [`Mode::HoldsPattern`]'s ask does.
+    HoldsSelect,
 }
+
+/// The longest [`Mode::HoldsPattern`] and [`Mode::HoldsSelect`] hold a call: under the client's
+/// 2 s wait, so the call answers rather than runs out, whenever the case lets it go.
+pub(crate) const HOLD: Duration = Duration::from_millis(1500);
 
 /// What "never answers" is: longer than any wait a client here sets, and than UI Automation's
 /// own 20 s, so the client's timeout is what ends the call.
@@ -187,6 +197,13 @@ struct Node {
     /// Asking for its children never answers.
     hangs: bool,
     invokable: bool,
+    /// A tab: it has a selection pattern, which counts each ask for it and each selection in
+    /// the window's title ([`Tree::note`]).
+    selectable: bool,
+    /// How many times its selection pattern was asked for since the provider was armed: a read
+    /// of the strip asks each tab's once (for whether it is selected), and a switch asks the tab
+    /// it picks a second time, which is the ask [`Mode::HoldsPattern`] holds.
+    asked_armed: std::sync::atomic::AtomicUsize,
 }
 
 struct Tree {
@@ -203,6 +220,9 @@ struct Tree {
     /// [`Mode::SlowOnce`] hold.
     stalled: isize,
     release: isize,
+    /// How many times a tab's selection pattern was asked for, and a tab selected.
+    asks: std::sync::atomic::AtomicUsize,
+    selects: std::sync::atomic::AtomicUsize,
 }
 
 impl Tree {
@@ -219,17 +239,24 @@ impl Tree {
                 children: Vec::new(),
                 hangs: false,
                 invokable: false,
+                selectable: false,
+                asked_armed: std::sync::atomic::AtomicUsize::new(0),
             }],
             armed: std::sync::atomic::AtomicBool::new(false),
             waits_to_be_armed: layout == Layout::HungPanes
                 || mode == Mode::Slow
-                || mode == Mode::SlowOnce,
+                || mode == Mode::SlowOnce
+                || mode == Mode::HoldsPattern
+                || mode == Mode::HoldsSelect,
             slowed: std::sync::atomic::AtomicBool::new(false),
+            asks: std::sync::atomic::AtomicUsize::new(0),
+            selects: std::sync::atomic::AtomicUsize::new(0),
         };
         let strip = |tree: &mut Tree, hangs: bool| {
             let at = tree.add(0, UIA_TabControlTypeId.0, "", hangs, false);
             for name in ["one", "two", "three"] {
-                tree.add(at, UIA_TabItemControlTypeId.0, name, false, false);
+                let tab = tree.add(at, UIA_TabItemControlTypeId.0, name, false, false);
+                tree.nodes[tab].selectable = true;
             }
         };
         match layout {
@@ -273,9 +300,44 @@ impl Tree {
             children: Vec::new(),
             hangs,
             invokable,
+            selectable: false,
+            asked_armed: std::sync::atomic::AtomicUsize::new(0),
         });
         self.nodes[parent].children.push(at);
         at
+    }
+
+    /// Writes the counts into the window's title, `asks <n> selects <n>`, which the case reads
+    /// ([`Provider::counts`]).
+    fn note(&self) {
+        use std::sync::atomic::Ordering;
+        let title: Vec<u16> = format!(
+            "asks {} selects {}",
+            self.asks.load(Ordering::SeqCst),
+            self.selects.load(Ordering::SeqCst)
+        )
+        .encode_utf16()
+        .chain([0])
+        .collect();
+        // SAFETY: the provider's own window; the title outlives the call.
+        let _ = unsafe { SetWindowTextW(HWND(self.window as *mut _), PCWSTR(title.as_ptr())) };
+    }
+
+    /// Holds a call of [`Mode::HoldsPattern`] or [`Mode::HoldsSelect`], once armed: says so,
+    /// then waits for the case to let it go, [`HOLD`] at most.
+    fn hold(&self, mode: Mode) {
+        use std::sync::atomic::Ordering;
+        if self.mode != mode || !self.armed.load(Ordering::SeqCst) {
+            return;
+        }
+        set(self.stalled);
+        // SAFETY: the case's event, held by this process until it ends.
+        unsafe {
+            windows::Win32::System::Threading::WaitForSingleObject(
+                HANDLE(self.release as *mut _),
+                HOLD.as_millis() as u32,
+            );
+        }
     }
 }
 
@@ -283,7 +345,8 @@ impl Tree {
     IRawElementProviderSimple,
     IRawElementProviderFragment,
     IRawElementProviderFragmentRoot,
-    IInvokeProvider
+    IInvokeProvider,
+    ISelectionItemProvider
 )]
 struct Element {
     tree: Arc<Tree>,
@@ -363,6 +426,18 @@ impl IRawElementProviderSimple_Impl for Element_Impl {
         if pattern == UIA_InvokePatternId && self.node().invokable {
             let invoke: IInvokeProvider = self.to_interface();
             return windows::core::Interface::cast(&invoke);
+        }
+        if pattern == UIA_SelectionItemPatternId && self.node().selectable {
+            use std::sync::atomic::Ordering;
+            self.tree.asks.fetch_add(1, Ordering::SeqCst);
+            self.tree.note();
+            if self.tree.armed.load(Ordering::SeqCst)
+                && self.node().asked_armed.fetch_add(1, Ordering::SeqCst) >= 1
+            {
+                self.tree.hold(Mode::HoldsPattern);
+            }
+            let selection: ISelectionItemProvider = self.to_interface();
+            return windows::core::Interface::cast(&selection);
         }
         nothing()
     }
@@ -495,6 +570,33 @@ impl IInvokeProvider_Impl for Element_Impl {
     }
 }
 
+impl ISelectionItemProvider_Impl for Element_Impl {
+    fn Select(&self) -> windows::core::Result<()> {
+        self.tree.hold(Mode::HoldsSelect);
+        self.tree
+            .selects
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.tree.note();
+        Ok(())
+    }
+
+    fn AddToSelection(&self) -> windows::core::Result<()> {
+        nothing()
+    }
+
+    fn RemoveFromSelection(&self) -> windows::core::Result<()> {
+        nothing()
+    }
+
+    fn IsSelected(&self) -> windows::core::Result<windows::core::BOOL> {
+        Ok(false.into())
+    }
+
+    fn SelectionContainer(&self) -> windows::core::Result<IRawElementProviderSimple> {
+        nothing()
+    }
+}
+
 thread_local! {
     /// The window's root provider, its tree and how it answers, made with the window.
     static ROOT: std::cell::RefCell<Option<(IRawElementProviderSimple, Arc<Tree>, Mode)>> =
@@ -521,6 +623,46 @@ impl Provider {
     /// Lets a [`Mode::SlowOnce`] hold go, and any that comes after it.
     pub(crate) fn release(&self) {
         set(self.release);
+    }
+
+    /// How many times a tab's selection pattern has been asked for and a tab selected, read from
+    /// the window's title ([`Tree::note`]); `(0, 0)` before either.
+    pub(crate) fn counts(&self) -> (usize, usize) {
+        use windows::Win32::UI::WindowsAndMessaging::GetWindowTextW;
+        let mut text = [0u16; 64];
+        // SAFETY: a buffer of its own length, for the provider's window.
+        let length = unsafe { GetWindowTextW(HWND(self.window as *mut _), &mut text) };
+        let title = String::from_utf16_lossy(&text[..length.max(0) as usize]);
+        let mut words = title.split(' ');
+        match (words.next(), words.next(), words.next(), words.next()) {
+            (Some("asks"), Some(asks), Some("selects"), Some(selects)) => (
+                asks.parse().unwrap_or_default(),
+                selects.parse().unwrap_or_default(),
+            ),
+            _ => (0, 0),
+        }
+    }
+
+    /// A deadline that passes the moment one of this provider's calls begins to hold: a thread
+    /// waits on the provider's `stalled` event and ends the deadline then, so the call it holds
+    /// is the one the deadline passes during, however slow the machine (it holds
+    /// [`HOLD`] or [`SLOW`] at most, far past the thread's waking). The thread ends with the
+    /// hold; the deadline's own wait is only a hang breaker.
+    pub(crate) fn deadline_ending_at_the_hold(&self) -> crate::uia::Deadline {
+        let ended = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let flip = std::sync::Arc::clone(&ended);
+        let stalled = self.stalled;
+        std::thread::spawn(move || {
+            // SAFETY: an event this case made and holds while the provider lives.
+            unsafe {
+                windows::Win32::System::Threading::WaitForSingleObject(
+                    HANDLE(stalled as *mut _),
+                    STAND_UP.as_millis() as u32,
+                );
+            }
+            flip.store(1, std::sync::atomic::Ordering::Release);
+        });
+        crate::uia::Deadline::after(STAND_UP).while_summon(ended, 0)
     }
 
     /// From now on the layout or mode that waits for it hangs or slows: a case reads the window
@@ -598,6 +740,8 @@ fn host() {
         Mode::StopsAfterConnect,
         Mode::Slow,
         Mode::SlowOnce,
+        Mode::HoldsPattern,
+        Mode::HoldsSelect,
     ]
     .into_iter()
     .find(|one| format!("{one:?}") == mode)

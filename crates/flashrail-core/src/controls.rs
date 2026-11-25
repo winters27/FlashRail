@@ -315,8 +315,17 @@ const CONTROLS_PER_WINDOW: usize = 400;
 /// is said to be not answering, and the press's own thread invokes nothing ([`press_until`]).
 pub const PRESS_WAIT: std::time::Duration = std::time::Duration::from_millis(2500);
 
+/// The longest a read of a window's controls walks ([`read`]): the controls search waits as long
+/// as a press does, and the walk asks no parent past it, so a window answering every call just
+/// inside the client's wait ends the read at this and one call more, not at a wait per parent
+/// (L1FIX7 M10: forty parents at 1.5 s a call held a keystroke a minute).
+pub const READ_WAIT: std::time::Duration = PRESS_WAIT;
+
+/// What a read or a press says when the window ran out of the client's wait or of its own.
+pub const NOT_ANSWERING: &str = "that window is not answering";
+
 #[cfg(windows)]
-pub use windows_impl::{press, press_until, read};
+pub use windows_impl::{press, press_until, read, read_until};
 
 #[cfg(all(windows, test))]
 pub(crate) use windows_impl::switched_on;
@@ -334,8 +343,7 @@ mod windows_impl {
         UIA_NamePropertyId, UIA_SelectionItemPatternId, UIA_TogglePatternId, UIA_E_TIMEOUT,
     };
 
-    /// What a walk says when a call ran out of the client's wait.
-    const NOT_ANSWERING: &str = "that window is not answering";
+    use super::NOT_ANSWERING;
 
     /// What every element in the walk is asked for, in one go.
     ///
@@ -447,12 +455,14 @@ mod windows_impl {
     /// every one of them before it returns.
     ///
     /// A call that runs out of the client's wait ends the walk with an error: the window
-    /// is not answering, and each further parent would cost the same wait again.
+    /// is not answering, and each further parent would cost the same wait again. So does
+    /// `until` passing: no parent is asked for its children past it, however each call answers.
     fn walk(
         automation: &IUIAutomation,
         asking: &IUIAutomationCacheRequest,
         root: &IUIAutomationElement,
         window: isize,
+        until: &crate::uia::Deadline,
     ) -> Result<Vec<(Control, IUIAutomationElement)>, String> {
         let timed_out = windows::core::HRESULT(UIA_E_TIMEOUT as i32);
         // SAFETY: everything below comes from the automation object passed in
@@ -470,6 +480,9 @@ mod windows_impl {
                 let mut next = Vec::new();
 
                 for parent in &level {
+                    if !until.allows() {
+                        return Err(NOT_ANSWERING.to_string());
+                    }
                     /*
                      * A whole level of children in one crossing.
                      *
@@ -573,6 +586,11 @@ mod windows_impl {
     /// walk held is dropped before this returns, which is the module's whole
     /// rule: what comes back is a list of descriptions.
     pub fn read(window: isize) -> Result<Vec<Control>, String> {
+        read_until(window, &crate::uia::Deadline::after(super::READ_WAIT))
+    }
+
+    /// [`read`], walking only while `until` allows.
+    pub fn read_until(window: isize, until: &crate::uia::Deadline) -> Result<Vec<Control>, String> {
         refuse_our_own(window)?;
 
         crate::uia::with_com(|| {
@@ -586,7 +604,7 @@ mod windows_impl {
                 let asking = asking_for(&automation)?;
                 let root = automation.ElementFromHandle(HWND(window as *mut _))?;
 
-                Ok(walk(&automation, &asking, &root, window).map(|found| {
+                Ok(walk(&automation, &asking, &root, window, until).map(|found| {
                     found.into_iter().map(|(control, _)| control).collect()
                 }))
             }
@@ -619,7 +637,7 @@ mod windows_impl {
                     crate::uia::client()?.cast()?;
                 let asking = asking_for(&automation)?;
                 let root = automation.ElementFromHandle(HWND(want.window as *mut _))?;
-                let found = match walk(&automation, &asking, &root, want.window) {
+                let found = match walk(&automation, &asking, &root, want.window, until) {
                     Ok(found) => found,
                     Err(said) => return Ok(Err(said)),
                 };
@@ -703,7 +721,8 @@ mod windows_impl {
                     crate::uia::client()?.cast()?;
                 let asking = asking_for(&automation)?;
                 let root = automation.ElementFromHandle(HWND(want.window as *mut _))?;
-                let Ok(found) = walk(&automation, &asking, &root, want.window) else {
+                let until = crate::uia::Deadline::after(super::READ_WAIT);
+                let Ok(found) = walk(&automation, &asking, &root, want.window, &until) else {
                     return Ok(None);
                 };
 
@@ -726,6 +745,11 @@ mod windows_impl {
 
 #[cfg(not(windows))]
 pub fn read(_window: isize) -> Result<Vec<Control>, String> {
+    Err("pressing a control is a Windows feature".to_string())
+}
+
+#[cfg(not(windows))]
+pub fn read_until(_window: isize, _until: &crate::uia::Deadline) -> Result<Vec<Control>, String> {
     Err("pressing a control is a Windows feature".to_string())
 }
 
