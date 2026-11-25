@@ -64,6 +64,20 @@ fn read_key_line(line: &str) -> Option<(String, u64, u32)> {
     Some((name.to_string(), step.parse().ok()?, time.parse().ok()?))
 }
 
+/// Whether a key message waits in this thread's queue for the drain to take: asked as the drain
+/// asks (`PeekMessage` with `PM_QS_INPUT`), leaving it there. `GetQueueStatus` is not enough: in
+/// one run of 25 its `QS_KEY` was up while the drain's own peek, right after, found no key.
+fn key_queued() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        PeekMessageW, PM_NOREMOVE, PM_QS_INPUT, WM_KEYFIRST, WM_KEYLAST,
+    };
+    let mut msg = MSG::default();
+    // SAFETY: a look at this thread's own queue into a message this frame owns, taking nothing;
+    // what it dispatches on the way (messages sent to this thread) the drain's own peek would.
+    unsafe { PeekMessageW(&mut msg, None, WM_KEYFIRST, WM_KEYLAST, PM_NOREMOVE | PM_QS_INPUT) }
+        .as_bool()
+}
+
 fn is_ours(taken: &Taken) -> bool {
     (taken.message == WM_KEYDOWN || taken.message == WM_KEYUP)
         && (taken.key == usize::from(VK_DOWN.0) || taken.key == usize::from(VK_UP.0))
@@ -93,9 +107,22 @@ pub async fn steps_twice(test: &Case, cx: &mut AsyncApp) {
     pause(cx, 200).await;
     crate::ime::send(&[VK_DOWN.0, VK_UP.0]);
     pause(cx, 300).await;
-    // Held inside this task while the keys are queued: the loop's drain takes them next.
+    // Held inside this task until the keys are in this thread's queue: the loop's drain takes
+    // them next. GPUI drains input once, as the task that ran past its 10 ms ends, and takes
+    // what is in the queue then; a key Windows has not delivered yet is taken by the loop
+    // instead, and the drain's steps go unread. `SendInput` delivers through every low-level
+    // hook in the session, the run's hold among them, so how soon is not this process's to say
+    // (one run in many had none delivered 78 ms after sending): the task holds until a key is
+    // queued, and at least 80 ms. The 20 s only turns keys never delivered into a failure.
     crate::ime::send(&[VK_DOWN.0, VK_UP.0]);
-    std::thread::sleep(std::time::Duration::from_millis(80));
+    let held = std::time::Instant::now();
+    while !key_queued() || held.elapsed() < std::time::Duration::from_millis(80) {
+        assert!(
+            held.elapsed() < std::time::Duration::from_secs(20),
+            "the keys sent inside the long task never reached this thread's queue"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
     pause(cx, 300).await;
     // SAFETY: the hook set above.
     unsafe {
