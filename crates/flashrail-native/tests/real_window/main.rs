@@ -54,6 +54,7 @@ in_child!(
     a_destroyed_window_is_made_again,
     a_window_gpui_removed_is_made_again,
     clicking_away_dismisses_once,
+    a_summon_as_another_programs_window_appears_takes_the_keyboard,
     autohide_off_keeps_it_and_the_key_brings_it_forward,
     typing_searches_and_enter_opens_the_selected_row,
     the_brains_own_search_answers,
@@ -111,6 +112,10 @@ const CASES: &[(&str, fn())] = &[
     (
         "launcher::clicking_away_dismisses_once",
         clicking_away_dismisses_once,
+    ),
+    (
+        "launcher::a_summon_as_another_programs_window_appears_takes_the_keyboard",
+        a_summon_as_another_programs_window_appears_takes_the_keyboard,
     ),
     (
         "launcher::autohide_off_keeps_it_and_the_key_brings_it_forward",

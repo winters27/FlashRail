@@ -47,6 +47,10 @@ pub const CHILDREN: &[(&str, u32)] = &[
     ("a_destroyed_window_is_made_again", 0),
     ("a_window_gpui_removed_is_made_again", 0),
     ("clicking_away_dismisses_once", 0),
+    (
+        "a_summon_as_another_programs_window_appears_takes_the_keyboard",
+        0,
+    ),
     ("autohide_off_keeps_it_and_the_key_brings_it_forward", 0),
     ("typing_searches_and_enter_opens_the_selected_row", 0),
     ("the_brains_own_search_answers", 0),
@@ -1574,6 +1578,9 @@ pub fn child(case: &str) {
                     a_window_gpui_removed_is_made_again(&test, cx).await
                 }
                 "clicking_away_dismisses_once" => clicking_away_dismisses_once(&test, cx).await,
+                "a_summon_as_another_programs_window_appears_takes_the_keyboard" => {
+                    a_summon_as_another_programs_window_appears(&test, cx).await
+                }
                 "autohide_off_keeps_it_and_the_key_brings_it_forward" => {
                     autohide_off_keeps_it(&test, cx).await
                 }
@@ -1737,13 +1744,53 @@ async fn within(
         assert!(
             started.elapsed() < Duration::from_secs(seconds),
             "never: {what}\nthe drain's last applied commands:\n{}\nthe last losses of the \
-             keyboard:\n{}\nthe foreground's last changes:\n{}",
+             keyboard:\n{}\nthe foreground's last changes:\n{}\n{}",
             applied(),
             blurs_said(0),
-            ForeignForeground::said()
+            ForeignForeground::said(),
+            keyboard_said()
         );
         pause(cx, 10).await;
     }
+}
+
+/// The window in front, and the active and focused windows of the launcher's thread as Windows
+/// keeps them (`GetGUIThreadInfo`), each said and marked when it is the launcher: a launcher in
+/// front whose thread's active window is not the launcher is in front without the keyboard.
+fn keyboard_said() -> String {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetGUIThreadInfo, GetWindowThreadProcessId, GUITHREADINFO,
+    };
+    let Some(raw) = SHELL.get().and_then(|shell| shell.launcher_hwnd()) else {
+        return "the keyboard: (no launcher window)".to_string();
+    };
+    let mark = |window: isize| {
+        format!(
+            "{}{}",
+            crate::front::window_of(hwnd(window)),
+            if window == raw { " (the launcher)" } else { "" }
+        )
+    };
+    // SAFETY: reads the thread that owns a window handle, or 0 for none.
+    let thread = unsafe { GetWindowThreadProcessId(hwnd(raw), None) };
+    let mut info = GUITHREADINFO {
+        cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: an owned, sized out-parameter.
+    let read = unsafe { GetGUIThreadInfo(thread, &mut info) };
+    let thread_said = match read {
+        Ok(()) => format!(
+            "its thread's active window {}, focus {}",
+            mark(info.hwndActive.0 as isize),
+            mark(info.hwndFocus.0 as isize)
+        ),
+        Err(why) => format!("its thread's windows unread: {why}"),
+    };
+    format!(
+        "the keyboard: in front {}; {thread_said}",
+        mark(foreground())
+    )
 }
 
 /// Waits up to 5 s for `holds`.
@@ -2255,6 +2302,48 @@ async fn clicking_away_dismisses_once(test: &Case, cx: &mut AsyncApp) {
         "the keyboard was taken back from where it went"
     );
     drop(foreign);
+}
+
+/// A summon sent as another program's window appears takes the keyboard: a form held until the
+/// summon is sent shows itself, and so takes the foreground, while the launcher is being shown
+/// and put in front, and the launcher still ends in front as the active window of its own thread,
+/// its field focused and its paint reported. The race of `clicking_away_dismisses_once`'s
+/// failure of 2026-11-25 (DIAG-NATIVE-REAL-CB4B failure 3), made certain.
+async fn a_summon_as_another_programs_window_appears(test: &Case, cx: &mut AsyncApp) {
+    let foreign = Foreign::held(cx).await;
+    // As `toggle_unfocused` sends a summon, with the form let go just before it.
+    until_still(cx).await;
+    in_front(test.other, cx).await;
+    test.toggled_at
+        .store(test.core.launcher.went_away_count(), Ordering::SeqCst);
+    test.summons.fetch_add(1, Ordering::SeqCst);
+    foreign.show();
+    flashrail_core::summon::toggle_main(test.core, Instant::now());
+    summoned(test, cx, 0).await;
+    assert!(
+        launcher_has_the_keyboard(test),
+        "the launcher is not the active window of its thread: {}",
+        keyboard_said()
+    );
+    toggle(test, cx).await;
+    put_away(test, cx, "hidden").await;
+    drop(foreign);
+}
+
+/// Whether the launcher is in front and the active window of its own thread.
+fn launcher_has_the_keyboard(test: &Case) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetGUIThreadInfo, GetWindowThreadProcessId, GUITHREADINFO,
+    };
+    let raw = launcher(test);
+    let mut info = GUITHREADINFO {
+        cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: reads the thread that owns a window handle, and that thread's windows into an
+    // owned, sized out-parameter.
+    let read = unsafe { GetGUIThreadInfo(GetWindowThreadProcessId(hwnd(raw), None), &mut info) };
+    raw != 0 && foreground() == raw && read.is_ok() && info.hwndActive.0 as isize == raw
 }
 
 /// A dialog the brain asks for while the launcher is up is shown over it, owned by it, and
@@ -3583,40 +3672,105 @@ fn judge_the_judge() {
 struct Foreign {
     child: std::process::Child,
     window: isize,
+    /// The event a held form waits on before it shows itself ([`Foreign::held`]).
+    show: Option<windows::Win32::Foundation::HANDLE>,
 }
 
+/// The form's title once it is on screen ([`Foreign::start`]).
+const FOREIGN_TITLE: &str = "Flashrail real-window: another program";
+/// A held form's title while it waits to be shown ([`Foreign::held`]).
+const HELD_TITLE: &str = "Flashrail real-window: another program, held";
+
 impl Foreign {
-    /// Starts the form and waits for its window.
-    async fn start(cx: &mut AsyncApp) -> Foreign {
+    /// Starts PowerShell with the form `script` makes, unseen but for the form.
+    fn spawn(script: &str) -> std::process::Child {
         // CREATE_NO_WINDOW: the PowerShell console stays unseen; the form is the only window.
-        let mut spec = flashrail_core::helper::Spec::person("powershell.exe");
-        spec.args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
+        let command = format!(
             "Add-Type -AssemblyName System.Windows.Forms; \
              $f = New-Object System.Windows.Forms.Form; \
-             $f.Text = 'Flashrail real-window: another program'; \
              $f.StartPosition = 'Manual'; $f.Left = 60; $f.Top = 60; \
-             $f.Width = 320; $f.Height = 200; [void]$f.ShowDialog()",
-        ])
+             $f.Width = 320; $f.Height = 200; {script}; [void]$f.ShowDialog()"
+        );
+        let mut spec = flashrail_core::helper::Spec::person("powershell.exe");
+        spec.args(["-NoProfile", "-NonInteractive", "-Command", command.as_str()])
         .stdin(flashrail_core::helper::Io::Null)
         .stdout(flashrail_core::helper::Io::Null)
         .stderr(flashrail_core::helper::Io::Null)
         .creation_flags(0x0800_0000);
-        let child = flashrail_core::helper::spawn_person(&spec).expect("PowerShell starts");
-        let mut foreign = Foreign { child, window: 0 };
+        flashrail_core::helper::spawn_person(&spec).expect("PowerShell starts")
+    }
+
+    /// The top-level window titled `title`, waited for up to 30 s.
+    async fn found(cx: &mut AsyncApp, title: &str) -> isize {
+        let title = HSTRING::from(title);
         let mut found = 0isize;
         within(cx, 30, "the other program's window is made", |_| {
             // SAFETY: a lookup by title.
-            found = unsafe { FindWindowW(None, w!("Flashrail real-window: another program")) }
+            found = unsafe { FindWindowW(None, PCWSTR(title.as_ptr())) }
                 .map(|window| window.0 as isize)
                 .unwrap_or(0);
             found != 0
         })
         .await;
-        foreign.window = found;
+        found
+    }
+
+    /// Starts the form and returns once it is on screen and in front, so no activation of its
+    /// own is still on its way to a summon the case sends next ([`toggle`]). It takes its title
+    /// only once shown (`Shown`): WinForms makes the window, titled, before it shows and activates
+    /// it, so a title given at the start is found while the form's activation is still to come.
+    async fn start(cx: &mut AsyncApp) -> Foreign {
+        let child = Foreign::spawn(&format!("$f.Add_Shown({{ $f.Text = '{FOREIGN_TITLE}' }})"));
+        let mut foreign = Foreign {
+            child,
+            window: 0,
+            show: None,
+        };
+        foreign.window = Foreign::found(cx, FOREIGN_TITLE).await;
+        flashrail_core::summon::force_foreground(hwnd(foreign.window));
+        let form = foreign.window;
+        within(cx, 10, "the other program's window is in front", |_| {
+            foreground() == form
+        })
+        .await;
         foreign
+    }
+
+    /// Starts the form held: its window is made, titled [`HELD_TITLE`] and hidden, and it shows
+    /// itself, and so takes the foreground, only once [`Foreign::show`] is called.
+    async fn held(cx: &mut AsyncApp) -> Foreign {
+        let name = format!(r"Local\FlashrailRealWindowShowHeld-{}", std::process::id());
+        let wide = HSTRING::from(name.as_str());
+        // SAFETY: a named manual-reset event, closed on drop.
+        let show = unsafe {
+            windows::Win32::System::Threading::CreateEventW(
+                None,
+                true,
+                false,
+                PCWSTR(wide.as_ptr()),
+            )
+        }
+        .expect("the held form's event");
+        let child = Foreign::spawn(&format!(
+            "$f.Text = '{HELD_TITLE}'; \
+             $e = [System.Threading.EventWaitHandle]::OpenExisting('{name}'); \
+             $f.Add_HandleCreated({{ [void]$e.WaitOne(30000) }})"
+        ));
+        let mut foreign = Foreign {
+            child,
+            window: 0,
+            show: Some(show),
+        };
+        foreign.window = Foreign::found(cx, HELD_TITLE).await;
+        foreign
+    }
+
+    /// Lets a held form show itself.
+    fn show(&self) {
+        if let Some(event) = self.show {
+            // SAFETY: the event `held` made.
+            unsafe { windows::Win32::System::Threading::SetEvent(event) }.expect("the form is let go");
+        }
     }
 }
 
@@ -3624,6 +3778,10 @@ impl Drop for Foreign {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        if let Some(event) = self.show.take() {
+            // SAFETY: the event `held` made.
+            let _ = unsafe { windows::Win32::Foundation::CloseHandle(event) };
+        }
     }
 }
 

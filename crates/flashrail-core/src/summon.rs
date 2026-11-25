@@ -291,6 +291,16 @@ pub fn restore_foreground() {
 /// duration of the call makes Windows treat the change as user-driven, which
 /// is the standard approach and what every launcher on this platform does.
 ///
+/// Asked plainly first, and through the attach only when Windows refuses: a
+/// process allowed to take the foreground (the summon key's `WM_HOTKEY` allows
+/// it) takes it outright. The attach is no substitute for that. With another
+/// program's window activating as the summon ran (a form shown as the summon
+/// was sent, `a_summon_as_another_programs_window_appears_takes_the_keyboard`),
+/// the attach put the launcher in front and its thread lost its active window
+/// right after the detach: `GetForegroundWindow` named the launcher while
+/// `GetGUIThreadInfo` of its thread named no active window and no focus, so
+/// typing reached nothing (16 of 16 runs; asked plainly first, 0 of 6).
+///
 /// Says whether the window really ended up in front. It used to throw that
 /// answer away, and a launcher that is up but has not got the keyboard looks
 /// exactly like a launcher that is broken: the user types and the characters go
@@ -300,6 +310,10 @@ pub fn force_foreground(hwnd: HWND) -> bool {
     // SAFETY: all handles and thread ids come from Win32 itself, and the
     // attach is unwound before returning in every path.
     unsafe {
+        if SetForegroundWindow(hwnd).as_bool() && holds_the_keyboard(hwnd) {
+            return true;
+        }
+
         let foreground = GetForegroundWindow();
         let foreground_thread = GetWindowThreadProcessId(foreground, None);
         let this_thread = GetCurrentThreadId();
@@ -317,6 +331,25 @@ pub fn force_foreground(hwnd: HWND) -> bool {
         // cases where the change went through anyway. Reporting a problem the
         // user does not have is worse than reporting nothing.
         taken || GetForegroundWindow() == hwnd
+    }
+}
+
+/// Whether `hwnd` is the window in front and the active window of its own
+/// thread, which is where the keyboard goes.
+#[cfg(windows)]
+fn holds_the_keyboard(hwnd: HWND) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetGUIThreadInfo, GUITHREADINFO};
+    let mut info = GUITHREADINFO {
+        cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: reads the thread that owns a window handle, and that thread's
+    // windows into an owned, sized out-parameter.
+    unsafe {
+        let thread = GetWindowThreadProcessId(hwnd, None);
+        GetForegroundWindow() == hwnd
+            && GetGUIThreadInfo(thread, &mut info).is_ok()
+            && info.hwndActive == hwnd
     }
 }
 
