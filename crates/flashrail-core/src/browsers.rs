@@ -5951,9 +5951,10 @@ mod tests {
     mod copies {
         use super::*;
 
-        /// **A copy on disk is read as it is** (D247 b): a copy its record vouches for is read
-        /// without being made again, so a keystroke reads it at once; made fresh, it carries the
-        /// source as it is now.
+        /// **A copy on disk is read as it is until it is made fresh** (D255): `search_in` reads a
+        /// copy its record vouches for without making it again, as every keystroke after its
+        /// summon's update does (the summon's first search waits for [`freshen`] before it
+        /// reads); made fresh, it carries the source as it is now.
         #[test]
         fn a_copy_on_disk_is_read_as_it_is_until_it_is_made_fresh() {
             let dir = scratch("copy-reuse");

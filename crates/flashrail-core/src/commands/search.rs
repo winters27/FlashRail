@@ -1638,9 +1638,11 @@ pub async fn late_tabs(
 }
 
 /// What decides whether a tab's address is shown: the browser's regular history, read from
-/// the copy the page search keeps, one lookup at a time on the page search's own lane, never
-/// behind a summon's update of the copies, which runs on a lane of its own (D250); a copy being
-/// written is waited for by its lock, never read; with history reading off, no address is shown.
+/// the copy the page search keeps, one lookup at a time on the page search's own lane. A
+/// summon's update of the copies runs on a lane of its own (D250), so a lookup never queues
+/// behind it on a lane, but it can wait for that update's making of a copy through the copy's
+/// lock (below): a copy being written is waited for, never read. With history reading off, no
+/// address is shown.
 ///
 /// **The true wait** (CB4B M4): on the lane, the one page search's reads ahead of it; through the
 /// copies' locks, which reads share, only makings: at most one a profile of the tab's browser
