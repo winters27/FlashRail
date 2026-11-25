@@ -7,7 +7,12 @@
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join, extname, sep } from "node:path";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync as makeScratch, rmSync as removeScratch, writeFileSync as writeScratch } from "node:fs";
+import {
+  mkdirSync as makeScratchFolder,
+  mkdtempSync as makeScratch,
+  rmSync as removeScratch,
+  writeFileSync as writeScratch,
+} from "node:fs";
 import { tmpdir as scratchRoot } from "node:os";
 
 import { SOURCE, TAURI_POINTER, read, source, tauriVersion } from "./versions.mjs";
@@ -5913,11 +5918,14 @@ if (tracked.status !== 0) {
 
 /*
  * A Flashrail packaging step runs the notices' gate on what it built (CB3B m4). A step is picked by
- * what it does, never by its name (CB4 m3): every npm script, every script in `scripts/` and every
- * workflow in `.github/workflows/` that builds Flashrail's release binary (`--release` with
- * `-p flashrail-native` or `flashrail.exe`) or runs an installer maker (WiX, `makensis`, Inno
- * Setup's `iscc`, `cargo packager`) names `third-party.mjs --package`, both read with their comments
- * taken out: a comment that mentions the gate runs nothing, and one that describes a build builds
+ * what it does, never by its name (CB4 m3): every npm script, every script anywhere under `scripts/`
+ * (CB4B m5: `.mjs`, `.js`, `.cjs`, `.ts`, `.ps1`, `.psm1`, `.sh`, `.cmd`, `.bat`), every workflow
+ * under `.github/workflows/` and every `.rs` under `xtask/` that builds Flashrail's release binary
+ * (`--release` with `-p flashrail-native` or `flashrail.exe`) or runs an installer maker (WiX,
+ * `makensis`, Inno Setup's `iscc`, `cargo packager`) names `third-party.mjs --package`, both read
+ * with their comments taken out: a comment that mentions the gate runs nothing, and one that
+ * describes a build builds nothing. The gate is looked for with what log lines say taken out too
+ * (`console.*`, `Write-Host`, `Write-Output`, `echo`): a line telling somebody to run it runs
  * nothing. None exists yet; the first one written without the gate fails here rather than shipping
  * a package without the notices, the licences or the Public Suffix List.
  */
@@ -5933,27 +5941,54 @@ if (tracked.status !== 0) {
   const INSTALLER = /\b(wix|makensis|iscc|cargo["'\s,]+packager)\b/i;
   // `third-party.mjs --package`, in a command line or as two arguments of an array.
   const GATED = /third-party\.mjs["']?(\s*,\s*["'])?\s*--package\b/;
+  // What a log line says is not run (CB4B m5): the arguments of `console.*(`, `Write-Host`,
+  // `Write-Output` and `echo`, quoted or bare, up to the end of the call or the command, are
+  // dropped before the gate is looked for. A build is still looked for in the whole text.
+  const QUOTED = String.raw`"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|\x60(?:[^\x60\\]|\\.)*\x60`;
+  const LOGGED = new RegExp(
+    String.raw`(\bconsole\.\w+[ \t]*\(|\bWrite-(?:Host|Output)\b|\becho\b)` +
+      String.raw`((?:[ \t]*(?:${QUOTED}|[^\s"'\x60;|&()]+)[ \t]*[,+]?)*)`,
+    "gi",
+  );
+  const unlogged = (text) => text.replace(LOGGED, "$1");
   /** `text` of the file at `path` with its comments taken out; an npm script has none. */
   const uncommented = (path, text) => {
-    if (/\.(mjs|js|cjs)$/.test(path)) {
+    if (/\.(mjs|js|cjs|ts|rs)$/.test(path)) {
       return text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|\s)\/\/.*$/gm, "$1");
     }
-    if (/\.(ps1|sh|ya?ml)$/.test(path)) {
+    if (/\.(ps1|psm1|sh|ya?ml)$/.test(path)) {
       return text.replace(/<#[\s\S]*?#>/g, "").replace(/(^|\s)#.*$/gm, "$1");
+    }
+    if (/\.(cmd|bat)$/.test(path)) {
+      return text.replace(/^[ \t@]*(rem\b|::).*$/gim, "");
     }
     return text;
   };
   const packages = (text) => RELEASE.test(text) || INSTALLER.test(text);
+  const gated = (text) => GATED.test(unlogged(text));
   /** The packaging steps of `scripts` (an npm scripts map) and `files` (path to text) not gated. */
   const ungated = (scripts, files) => [
     ...Object.entries(scripts)
-      .filter(([, command]) => packages(command) && !GATED.test(command))
+      .filter(([, command]) => packages(command) && !gated(command))
       .map(([name]) => `package.json script "${name}"`),
     ...Object.entries(files)
       .map(([path, text]) => [path, uncommented(path, text)])
-      .filter(([, text]) => packages(text) && !GATED.test(text))
+      .filter(([, text]) => packages(text) && !gated(text))
       .map(([path]) => path),
   ];
+  /** Every file under `root` that can hold a step: `scripts/` by `kinds`, recursively. */
+  const STEP_KINDS = /\.(mjs|js|cjs|ts|ps1|psm1|sh|cmd|bat)$/;
+  const stepFiles = (root, kinds = STEP_KINDS) => {
+    if (!existsSync(root)) return [];
+    const found = [];
+    for (const name of readdirSync(root)) {
+      if (name === "node_modules") continue;
+      const path = `${root}/${name}`;
+      if (statSync(path).isDirectory()) found.push(...stepFiles(path, kinds));
+      else if (kinds.test(name)) found.push(path);
+    }
+    return found;
+  };
   const build = "cargo build --release -p flashrail-native";
   const gate = "node scripts/third-party.mjs --package target/release";
   const releaseArgs = "run('cargo', ['build', '--release', '-p', 'flashrail-native']);";
@@ -5972,23 +6007,37 @@ if (tracked.status !== 0) {
     ungated({ dist: "vite build" }, { "scripts/distill.mjs": "summarise();", "scripts/bundle-size.mjs": "measure();" }).length !== 0 ||
     ungated({}, { "scripts/notes.mjs": `// ${build}\nsay();`, "scripts/notes.ps1": `# ${build}\nSay` }).length !== 0 ||
     ungated({}, { "scripts/measure.ps1": "$Exe = '..\\target\\release\\flashrail.exe'\nthrow 'Build it first: cargo build --release --workspace'" }).length !== 0 ||
-    ungated({}, { "scripts/zip.ps1": "cargo build --release; Compress-Archive target\\release\\flashrail.exe out.zip" }).length !== 1
+    ungated({}, { "scripts/zip.ps1": "cargo build --release; Compress-Archive target\\release\\flashrail.exe out.zip" }).length !== 1 ||
+    ungated({}, { "scripts/release.mjs": `${releaseArgs}\nconsole.log("then run node scripts/third-party.mjs --package out");` }).length !== 1 ||
+    ungated({}, { "scripts/release.ps1": `${build}\nWrite-Host "node scripts/third-party.mjs --package out"` }).length !== 1 ||
+    ungated({}, { "scripts/release.cmd": `${build}\r\necho node scripts/third-party.mjs --package out` }).length !== 1 ||
+    ungated({}, { "scripts/release.mjs": `${releaseArgs}\nconsole.log("gating");\nrun('node', ['scripts/third-party.mjs', '--package', out]);` }).length !== 0 ||
+    ungated({ "release:win": `echo building && ${build} && ${gate}` }, {}).length !== 0 ||
+    ungated({}, { "xtask/src/main.rs": `// ${gate}\ncmd!("cargo build --release -p flashrail-native");` }).length !== 1
   ) {
     fail("scripts/verify-source.mjs", null, "the packaging gate rule no longer tells a gated step from one that is not (self-test)");
   }
+  {
+    const scratch = makeScratch(join(scratchRoot(), "flashrail-verify-steps-"));
+    try {
+      makeScratchFolder(join(scratch, "scripts", "release", "win"), { recursive: true });
+      writeScratch(join(scratch, "scripts", "release", "win", "make.mjs"), releaseArgs);
+      writeScratch(join(scratch, "scripts", "notes.txt"), build);
+      const nested = stepFiles(`${scratch.replaceAll("\\", "/")}/scripts`);
+      if (nested.length !== 1 || !nested[0].endsWith("release/win/make.mjs")) {
+        fail("scripts/verify-source.mjs", null, "the packaging gate rule no longer reads a nested script (self-test)");
+      }
+    } finally {
+      removeScratch(scratch, { recursive: true, force: true });
+    }
+  }
   const scripts = JSON.parse(readFileSync("package.json", "utf8")).scripts ?? {};
-  const workflows = existsSync(join(".github", "workflows"))
-    ? readdirSync(join(".github", "workflows"))
-        .filter((name) => /\.ya?ml$/.test(name))
-        .map((name) => `.github/workflows/${name}`)
-    : [];
   const files = Object.fromEntries(
     [
-      ...readdirSync("scripts")
-        // This file's self-test holds packaging steps of its own, as text.
-        .filter((name) => /\.(mjs|js|cjs|ps1|sh)$/.test(name) && name !== "verify-source.mjs")
-        .map((name) => `scripts/${name}`),
-      ...workflows,
+      // This file's self-test holds packaging steps of its own, as text.
+      ...stepFiles("scripts").filter((path) => path !== "scripts/verify-source.mjs"),
+      ...stepFiles(".github/workflows", /\.ya?ml$/),
+      ...stepFiles("xtask", /\.rs$/),
     ].map((path) => [path, readFileSync(path, "utf8")]),
   );
   for (const step of ungated(scripts, files)) {
