@@ -108,9 +108,10 @@ pub fn open_word(row: Option<&crate::launcher::rows::Row>) -> Option<&'static st
     Some(row.verb.unwrap_or("Open"))
 }
 
-/// What the footer says Enter does on the selected `row` (SECTION-CE 4.6): the row's own verb
-/// first ("Switch to Tab", "Open in Browser"), else the action by its kind ("Open Application",
-/// "Run Command", "Open Windows Setting", "Search Google", "Ask AI"); "Open" for any other kind.
+/// What the footer says Enter does on the selected `row` (SECTION-CE rev. 4, D279): a remembered
+/// page's "Open Page", else the row's own verb ("Switch to Tab", "Open in Browser"), else the
+/// action by its kind ("Open Application", "Open Setting", "Open Control Panel Item", "Run
+/// Command", "Search Google", "Ask Quick AI", "Copy", "Paste"); "Open" for any other kind.
 /// None with no row, and on the notice that the files are being read, where Enter has nothing
 /// to do. `emoji` is what Enter does to an emoji, as its preference says.
 pub fn enter_words(
@@ -119,6 +120,10 @@ pub fn enter_words(
 ) -> Option<std::borrow::Cow<'static, str>> {
     use std::borrow::Cow;
     let row = row?;
+    // A page a browser remembers (history or a bookmark) opens as a page, in its browser.
+    if row.id.starts_with("browser:") {
+        return Some(Cow::Borrowed("Open Page"));
+    }
     if let Some(verb) = row.verb {
         return Some(Cow::Borrowed(verb));
     }
@@ -131,7 +136,7 @@ pub fn enter_words(
     }
     if crate::launcher::elsewhere::is_fallback(row) {
         if row.id == format!("{}quickAi", crate::websearch::ROW_PREFIX) {
-            return Some(Cow::Borrowed("Ask AI"));
+            return Some(Cow::Borrowed("Ask Quick AI"));
         }
         // A web search's title is its engine's name and "Search".
         return Some(match row.title.strip_suffix(" Search") {
@@ -146,18 +151,23 @@ pub fn enter_words(
         "Game" => "Open Game",
         "Command" if has_view => "Open Command",
         "Command" | "System Control" => "Run Command",
-        "Windows Setting" => "Open Windows Setting",
-        "Control Panel" => "Open Control Panel",
+        "Windows Setting" | "Flashrail Setting" => "Open Setting",
+        "Control Panel" => "Open Control Panel Item",
         "Windows Tool" => "Open Windows Tool",
-        "Flashrail Setting" => "Open Setting",
         "File" => "Open File",
         "Folder" => "Open Folder",
         "Website" => "Open Website",
         "Bookmark" => "Open Bookmark",
+        "Tab" => "Switch to Tab",
+        "Window" => "Switch to Window",
+        // An answer is copied; an emoji goes where its preference says; a clipboard entry is
+        // pasted where the person was typing.
+        "Answer" => "Copy",
         "Emoji" => match emoji {
-            crate::emoji::Primary::Paste => "Paste Emoji",
-            crate::emoji::Primary::Copy => "Copy Emoji",
+            crate::emoji::Primary::Paste => "Paste",
+            crate::emoji::Primary::Copy => "Copy",
         },
+        _ if row.mode == "clipboard" => "Paste",
         _ => "Open",
     }))
 }
@@ -237,17 +247,6 @@ pub fn legend(key: &str) -> String {
     .to_string()
 }
 
-/// What Escape does now, as the footer names it: a view's Back, else Clear while the field
-/// holds text (Escape empties it first), else Dismiss.
-pub fn esc_word(in_view: bool, field: &str) -> &'static str {
-    if in_view {
-        "Back"
-    } else if field.is_empty() {
-        "Dismiss"
-    } else {
-        "Clear"
-    }
-}
 
 /// What the Flashrail menu offers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -641,11 +640,11 @@ mod tests {
             (row("system:wifi", "system", "System Control", "Wi-Fi"), "Run Command"),
             (
                 row("setting:wifi", "setting", "Windows Setting", "Wi-Fi"),
-                "Open Windows Setting",
+                "Open Setting",
             ),
             (
                 row("setting:mouse", "setting", "Control Panel", "Mouse"),
-                "Open Control Panel",
+                "Open Control Panel Item",
             ),
             (
                 row("setting:events", "setting", "Windows Tool", "Event Viewer"),
@@ -664,8 +663,12 @@ mod tests {
                 row("fallback:duckduckgo", "websearch", "Command", "DuckDuckGo Search"),
                 "Search DuckDuckGo",
             ),
-            (row("fallback:quickAi", "websearch", "Command", "Quick AI"), "Ask AI"),
-            (row("emoji:x", "emoji", "Emoji", "Fire"), "Paste Emoji"),
+            (row("fallback:quickAi", "websearch", "Command", "Quick AI"), "Ask Quick AI"),
+            (row("emoji:x", "emoji", "Emoji", "Fire"), "Paste"),
+            (row("answer:x", "answer", "Answer", "4"), "Copy"),
+            (row("clipboard:1", "clipboard", "Picture", "Screenshot"), "Paste"),
+            (row("window:1", "window", "Window", "Notes"), "Switch to Window"),
+            (row("browser-tab:1", "browser-tab", "Tab", "Inbox"), "Switch to Tab"),
             (row("note:x", "note", "Note", "Groceries"), "Open"),
             (row("cli:x", "cli", "Application", "ffmpeg"), "Run in Terminal"),
         ] {
@@ -674,26 +677,22 @@ mod tests {
         let mut tab = row("browser-tab:1", "browser-tab", "Tab", "Inbox");
         tab.verb = Some("Switch to Tab");
         assert_eq!(words(&tab), "Switch to Tab", "a row's own verb wins");
+        let mut typed = row("url:typed", "url", "Website", "Open example.com");
+        typed.verb = Some("Open in Browser");
+        assert_eq!(words(&typed), "Open in Browser", "a row's own verb wins");
+        // A remembered page is a page, whatever its verb says of its browser.
+        let mut page = row("browser:https://a.com", "url", "Bookmark", "A");
+        page.verb = Some("Open in Browser");
+        assert_eq!(words(&page), "Open Page");
         assert_eq!(
             enter_words(Some(&row("emoji:x", "emoji", "Emoji", "Fire")), Primary::Copy).as_deref(),
-            Some("Copy Emoji")
+            Some("Copy")
         );
         assert_eq!(enter_words(None, Primary::Paste), None);
         assert_eq!(
             enter_words(Some(&row("flashrail:file-search", "file-setup", "File", "x")), Primary::Paste),
             None
         );
-    }
-
-    /// Escape's word in the footer says what Escape will do now: Back inside a view, Clear while
-    /// the field holds text (whitespace counts: Escape empties it first), Dismiss when empty.
-    #[test]
-    fn esc_says_clear_with_text_dismiss_when_empty_and_back_in_a_view() {
-        assert_eq!(esc_word(false, "fire"), "Clear");
-        assert_eq!(esc_word(false, " "), "Clear");
-        assert_eq!(esc_word(false, ""), "Dismiss");
-        assert_eq!(esc_word(true, ""), "Back");
-        assert_eq!(esc_word(true, "fire"), "Back");
     }
 
     #[test]

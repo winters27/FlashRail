@@ -94,8 +94,8 @@ pub const EDGE_LEFT: f32 = 0.14;
 pub const FRINGE_AT: f32 = 8.0;
 pub const FRINGE_LENGTH: f32 = 72.0;
 pub const FRINGE_TRACE: f32 = 36.0;
-/// How far the window's lit top edge fades in from each end, before the corners.
-pub const EDGE_FADE: f32 = 16.0;
+/// How far down the selected slab the grain lies under its lit top edge: the only grain drawn.
+pub const LIGHT_BAND: f32 = 8.0;
 /// How long the summon's light takes to rise, in milliseconds (SECTION-CE 5.3).
 pub const RISE_MS: f32 = 120.0;
 /// The room between a row's own shortcut and its kind (SECTION-CE 4.9).
@@ -4912,7 +4912,19 @@ impl LauncherView {
                 Some(_) => this.bg(fill),
                 None => this.bg(fill).shadow(vec![edge(catch, 0., 1.)]),
             })
-            .children(grain.map(|tile| grain_layer("slab-grain", &tile, width, ROW_HEIGHT)))
+            // Grain only where the light falls: the band under the slab's lit top edge, along
+            // its bright head (Brandon: "we only want grain where light comes in").
+            .children(grain.map(|tile| {
+                let (across, down) = (width * EDGE_KNEE, LIGHT_BAND);
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .w(px(across))
+                    .h(px(down))
+                    .overflow_hidden()
+                    .child(grain_layer("slab-grain", &tile, across, down))
+            }))
             .children(light)
             .when(row.update, |this| {
                 this.border_b_1().border_color(colours.hairline)
@@ -5432,7 +5444,7 @@ impl LauncherView {
         self.menu_fills.clear();
         self.look_at_selected(cx);
         // Spectral's light rises from the summon's first frame, asking for frames only while it
-        // does; its grain is made once at this scale and drawn under every word.
+        // does; its grain is made once at this scale and drawn only where the light falls.
         let lit_at = cx.background_executor().now();
         if self.up && self.light_since.is_none() {
             self.light_since = Some(lit_at);
@@ -5440,7 +5452,6 @@ impl LauncherView {
         if self.up && self.light_rising(lit_at) {
             window.request_animation_frame();
         }
-        let (window_light, _) = self.light_rise(lit_at);
         self.grain_tile = self.grain(window, cx);
         self.list_width = f32::from(window.viewport_size().width) - 2.0 * LIST_INSET;
         let strip = self.strip_element(window, cx);
@@ -5664,15 +5675,6 @@ impl LauncherView {
                     .size_full()
                     .object_fit(ObjectFit::Fill)
             }))
-            // Spectral's grain, over the surface and under every word.
-            .children(self.grain_tile.as_ref().map(|tile| {
-                grain_layer(
-                    "window-grain",
-                    tile,
-                    f32::from(window.viewport_size().width),
-                    frame_height,
-                )
-            }))
             .child(
                 div()
                     .h(px(SEARCH_HEIGHT))
@@ -5823,31 +5825,6 @@ impl LauncherView {
                         .border_color(colours.hairline),
                 )
             })
-            // Spectral's window is lit along its top, one pixel inside DWM's ring: one step
-            // above the ring along the straight run, fading into the surface before each
-            // corner so the corner is the ring's alone; it rises with the summon's light.
-            .children(colours.spectral.map(|s| {
-                let lit = crate::ui::theme::mix(s.edge_lit, window_light, s.border);
-                let clear = lit.opacity(0.0);
-                let run = |from: Hsla, to: Hsla| {
-                    div().h_full().bg(gpui_kit::linear_gradient(
-                        90.,
-                        gpui_kit::linear_color_stop(from, 0.),
-                        gpui_kit::linear_color_stop(to, 1.),
-                    ))
-                };
-                div()
-                    .debug_selector(|| "window-edge-lit".to_string())
-                    .absolute()
-                    .top(px(1.))
-                    .left(px(WINDOW_RADIUS))
-                    .right(px(WINDOW_RADIUS))
-                    .h(px(1.))
-                    .flex()
-                    .child(run(clear, lit).w(px(EDGE_FADE)).flex_none())
-                    .child(div().flex_1().h_full().bg(lit))
-                    .child(run(lit, clear).w(px(EDGE_FADE)).flex_none())
-            }))
             .when(!bar, |this| this.children(menu).children(action_panel))
             // Over everything, and taking no press.
             .children(tooltip)
@@ -6021,10 +5998,10 @@ impl LauncherView {
     }
 
     /// Spectral's footer (SECTION-CE 4.6): Flashrail's mark, then `↑ ↓ Navigate` or the status
-    /// line in its room; on the right `Enter` and what it does (the footer's one loud line),
-    /// `Ctrl + K Actions`, and `Esc` with what Escape does now, split by 1 px rules. The Actions
-    /// room is kept with nothing to act on and the Enter room with nothing selected, so the
-    /// right edge never moves.
+    /// line in its room; on the right `Enter` and what it does on the selected row (the
+    /// footer's one loud line), then `Ctrl + K Actions` at the right edge, split by a 1 px rule;
+    /// no Escape hint (D279). The Actions room is kept with nothing to act on and the Enter room
+    /// with nothing selected, so the right edge never moves.
     fn spectral_chin(&mut self, s: Spectral, cx: &mut Context<Self>) -> gpui_kit::Div {
         let colours = self.colours;
         self.hints_drawn.clear();
@@ -6112,14 +6089,6 @@ impl LauncherView {
                 cx,
             )
         });
-        let esc = self.hint_element(
-            "footer-esc",
-            vec![footer::legend("Escape")],
-            footer::esc_word(false, &self.query(cx)).into(),
-            (colours.footer, FontWeight::NORMAL),
-            None,
-            cx,
-        );
         let split = || {
             div()
                 .w(px(1.))
@@ -6142,7 +6111,6 @@ impl LauncherView {
                 .children(chord_caps(&keys, colours, false))
                 .child(words)
         };
-        let across = self.list_width + 2.0 * LIST_INSET;
         div()
             .h(px(CHIN_HEIGHT))
             .flex_none()
@@ -6152,11 +6120,6 @@ impl LauncherView {
             .items_center()
             .gap(px(CHIN_INSET))
             .bg(colours.chin)
-            .children(
-                self.grain_tile
-                    .as_ref()
-                    .map(|tile| grain_layer("chin-grain", tile, across, CHIN_HEIGHT)),
-            )
             .child(
                 div()
                     .absolute()
@@ -6194,9 +6157,7 @@ impl LauncherView {
                     .child(match actions {
                         Some(actions) => actions.into_any_element(),
                         None => room("footer-actions-room", chord, "Actions").into_any_element(),
-                    })
-                    .child(split())
-                    .child(esc),
+                    }),
             )
     }
 
@@ -6307,11 +6268,9 @@ impl LauncherView {
                 .flex_none()
                 .bg(colours.hairline_strong)
         });
-        let across = self.list_width + 2.0 * LIST_INSET;
         div()
             .h(px(CHIN_HEIGHT))
             .flex_none()
-            .relative()
             .px(px(CHIN_INSET))
             .flex()
             .items_center()
@@ -6319,23 +6278,6 @@ impl LauncherView {
             .bg(colours.chin)
             .text_size(px(META_SIZE))
             .text_color(colours.meta)
-            // Spectral's chin: the grain at the surface's strength, a hairline over it.
-            .children(
-                self.grain_tile
-                    .as_ref()
-                    .map(|tile| grain_layer("chin-grain", tile, across, CHIN_HEIGHT)),
-            )
-            .when(colours.spectral.is_some(), |this| {
-                this.child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .right_0()
-                        .h(px(1.))
-                        .bg(colours.hairline),
-                )
-            })
             // Three tracks, as v0.4.8's footer grid: the two sides share what the middle leaves
             // equally, so a long status line gives way at the window's centre, and the keys'
             // side never shrinks under its keys.

@@ -1606,7 +1606,7 @@
   /* Frosted (Brandon, 2026-11-25): the desktop blurred under a tint of
      --surface at --backdrop-tint, the surface at --frost over it. */
   --backdrop-tint: 0.8;
-  --frost: 0.55;
+  --frost: 0.82;
   --text-row-meta: 13px;
 }
 

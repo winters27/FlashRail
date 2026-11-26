@@ -303,9 +303,15 @@ fn hex(rgb: u32) -> Hsla {
 /// backdrop sheet while it is frosted.
 pub const SPECTRAL_SURFACE: u32 = 0x111113;
 
-/// How opaque Spectral's surface is over its frosted backdrop (`--frost`): with the sheet's
-/// tint at 0.8 under it (`--backdrop-tint`), the inks keep at least 4.5:1 over a white desktop.
-pub const FROST: f32 = 0.55;
+/// How opaque Spectral's surface is over its frosted backdrop (`--frost`): enough that the
+/// inks keep at least 4.5:1 over a white desktop through the sheet as Windows draws it, which
+/// over white reads luma [`SHEET_OVER_WHITE`] whatever its tint's alpha asks (measured on the
+/// real window; at 0.55 the prompt read 2.75:1 there).
+pub const FROST: f32 = 0.82;
+
+/// The acrylic sheet's luma over a white window, measured on the real launcher at 100 %
+/// (2026-11-25, `--backdrop-tint` 0.8): the worst ground the surface is laid over.
+pub const SHEET_OVER_WHITE: f32 = 146.0;
 
 /// How strongly a lighter step and a darker one (the hairline, a hovered row, the slab; the
 /// chin) are laid over the surface: each a colour at this alpha that lands exactly on its token
@@ -798,8 +804,11 @@ mod tests {
             b: f32::from(b) / 255.0,
             a: f32::from(Theme::Spectral.tint_alpha(232)) / 255.0,
         });
-        for (desktop, named) in [([1.0f32; 3], "white"), ([0.0f32; 3], "black")] {
-            let window = over(c.fill, over(tint, desktop));
+        // The sheet over white as Windows draws it (lighter than its tint's alpha says), and
+        // over black as the tint says.
+        let measured = [SHEET_OVER_WHITE / 255.0; 3];
+        for (sheet, named) in [(measured, "white"), (over(tint, [0.0f32; 3]), "black")] {
+            let window = over(c.fill, sheet);
             let slab = over(s.slab.0, window);
             for (what, ink, ground) in [
                 ("a title", c.text, window),
@@ -809,10 +818,17 @@ mod tests {
                 ("a source on the slab", c.text_2, slab),
             ] {
                 let ratio = contrast(over(ink, ground), ground);
-                assert!(ratio >= 4.5, "{what} reads {ratio:.2}:1 over a {named} desktop");
+                assert!(
+                    ratio >= 4.5,
+                    "{what} reads {ratio:.2}:1 over a {named} desktop"
+                );
             }
         }
-        assert_eq!(spectral_colours(false).fill.a, 1.0, "the solid surface is not solid");
+        assert_eq!(
+            spectral_colours(false).fill.a,
+            1.0,
+            "the solid surface is not solid"
+        );
         use flashrail_core::preferences::{Appearance, Backdrop, Effects};
         let look = |appearance: Appearance| flashrail_core::presenter::Look::of(&appearance);
         assert_eq!(colours_of(&look(Appearance::default())).fill.a, FROST);
@@ -820,12 +836,20 @@ mod tests {
             effects: Effects::Reduced,
             ..Appearance::default()
         };
-        assert_eq!(colours_of(&look(reduced)).fill.a, 1.0, "reduced effects are frosted");
+        assert_eq!(
+            colours_of(&look(reduced)).fill.a,
+            1.0,
+            "reduced effects are frosted"
+        );
         let bare = Appearance {
             backdrop: Backdrop::None,
             ..Appearance::default()
         };
-        assert_eq!(colours_of(&look(bare)).fill.a, 1.0, "frosted with no backdrop under it");
+        assert_eq!(
+            colours_of(&look(bare)).fill.a,
+            1.0,
+            "frosted with no backdrop under it"
+        );
     }
 
     /// The surface thickens as the glass strength drops: the tint alone at 1, solid at 0.

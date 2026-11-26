@@ -303,9 +303,11 @@ fn spectral_inks_are_opaque_and_one_per_role() {
     }
 }
 
-/// In Spectral the selected row is a neutral slab lit along its top and left, the window's ring
-/// is lit along its top, and the grain lies over the surface, the slab and the chin; with
-/// effects full the slab's light splits into the fringe at its head.
+/// In Spectral the selected row is a neutral slab lit along its top and left; with effects full
+/// the slab's light splits into the fringe at its head, and grain lies only where that light
+/// falls: a band under the slab's lit top edge, never over the window, the rows or the chin
+/// (Brandon: "we only want grain where light comes in"). The window draws no edge of its own:
+/// DWM's ring is its one edge.
 #[gpui::test]
 fn the_selected_row_is_a_neutral_slab_with_a_lit_top_and_left_edge(cx: &mut TestAppContext) {
     let rows = vec![
@@ -320,15 +322,20 @@ fn the_selected_row_is_a_neutral_slab_with_a_lit_top_and_left_edge(cx: &mut Test
         "slab-edge-left",
         "slab-fringe",
         "slab-grain",
-        "window-grain",
-        "chin-grain",
-        "window-edge-lit",
     ] {
         assert!(
             launcher.cx.debug_bounds(drawn).is_some(),
             "{drawn} is not drawn"
         );
     }
+    for gone in ["window-grain", "chin-grain", "window-edge-lit", "window-ring"] {
+        assert!(launcher.cx.debug_bounds(gone).is_none(), "{gone} is drawn");
+    }
+    let grain = launcher.cx.debug_bounds("slab-grain").expect("the slab's grain");
+    assert!(
+        f32::from(grain.size.height) <= flashrail_native::ui::launcher::LIGHT_BAND,
+        "the grain runs past the light's band: {grain:?}"
+    );
     // The selected row is the slab (the slab's probe is the row's own): the first, a row above
     // the second.
     let slab = launcher.cx.debug_bounds("slab").expect("the slab");
@@ -368,13 +375,13 @@ fn reduced_effects_draw_no_grain_and_no_fringe(cx: &mut TestAppContext) {
     spectral(&mut launcher, flashrail_core::preferences::Effects::Full);
     assert!(launcher.view.read_with(launcher.cx, |view, _| view.grain_held()));
     spectral(&mut launcher, flashrail_core::preferences::Effects::Reduced);
-    for gone in ["slab-fringe", "slab-grain", "window-grain", "chin-grain"] {
+    for gone in ["slab-fringe", "slab-grain"] {
         assert!(
             launcher.cx.debug_bounds(gone).is_none(),
             "{gone} drawn with effects reduced"
         );
     }
-    for kept in ["slab", "slab-edge-top", "slab-edge-left", "window-edge-lit"] {
+    for kept in ["slab", "slab-edge-top", "slab-edge-left"] {
         assert!(
             launcher.cx.debug_bounds(kept).is_some(),
             "{kept} is missing with effects reduced"
@@ -391,15 +398,18 @@ fn reduced_effects_draw_no_grain_and_no_fringe(cx: &mut TestAppContext) {
             ..Appearance::default()
         },
     );
-    for gone in ["slab", "slab-fringe", "window-grain", "window-edge-lit"] {
+    for gone in ["slab", "slab-fringe", "slab-grain"] {
         assert!(launcher.cx.debug_bounds(gone).is_none(), "{gone} drawn in Frost");
     }
+    assert!(
+        launcher.cx.debug_bounds("window-ring").is_some(),
+        "Frost draws its own ring"
+    );
 }
 
 /// Spectral's footer is a row of key hints, each a cap and what it does now: Navigate on the
-/// left, then on the right the selected row's Enter words, Actions, and Escape's word, which
-/// says Clear while the field holds text and Dismiss when it is empty; the status line takes
-/// Navigate's room while it shows (SECTION-CE 4.6).
+/// left, then on the right the selected row's Enter words and Actions at the right edge, with no
+/// Escape hint (D279); the status line takes Navigate's room while it shows (SECTION-CE 4.6).
 #[gpui::test]
 fn the_hints_pair_each_key_with_its_word_and_the_status_takes_navigates_room(
     cx: &mut TestAppContext,
@@ -427,23 +437,83 @@ fn the_hints_pair_each_key_with_its_word_and_the_status_takes_navigates_room(
     let empty = hints(&mut launcher);
     assert_eq!(words(&empty, "footer-navigate").as_deref(), Some("Navigate"));
     assert_eq!(words(&empty, "footer-open").as_deref(), Some("Open Application"));
-    assert_eq!(words(&empty, "footer-esc").as_deref(), Some("Dismiss"));
-    assert!(
-        launcher.cx.debug_bounds("footer-actions").is_some()
-            || launcher.cx.debug_bounds("footer-actions-room").is_some(),
-        "the Actions room is not kept"
-    );
-    launcher.typed("fi");
-    let typed = hints(&mut launcher);
-    assert_eq!(words(&typed, "footer-esc").as_deref(), Some("Clear"));
-    // The Enter words are the footer's one loud line: the primary ink at 500.
+    assert_eq!(words(&empty, "footer-esc"), None, "an Escape hint is drawn");
+    assert!(launcher.cx.debug_bounds("footer-esc").is_none());
+    // Enter, then Actions at the right edge, the room for Actions kept with nothing to act on.
     let open = launcher.cx.debug_bounds("footer-open").expect("the Enter hint");
-    let esc = launcher.cx.debug_bounds("footer-esc").expect("the Esc hint");
-    assert!(open.origin.x < esc.origin.x, "Enter is not before Esc");
+    let actions = launcher
+        .cx
+        .debug_bounds("footer-actions")
+        .or_else(|| launcher.cx.debug_bounds("footer-actions-room"))
+        .expect("the Actions hint or its room");
+    assert!(open.origin.x < actions.origin.x, "Enter is not before Actions");
+    let keys = launcher.cx.debug_bounds("footer-keys").expect("the footer's keys");
+    assert_eq!(
+        actions.origin.x + actions.size.width,
+        keys.origin.x + keys.size.width,
+        "Actions is not at the right edge"
+    );
     launcher.pressed("enter");
     let said = hints(&mut launcher);
     assert_eq!(words(&said, "footer-navigate"), None, "Navigate beside the status line");
     assert!(launcher.cx.debug_bounds("footer-status").is_some());
+}
+
+/// The Enter hint names what Enter does on the row selected now, from the brain's words for its
+/// kind, and follows the selection: an application, a Windows page, a Control Panel item, a
+/// Flashrail command, a file, a folder, an answer, a remembered page, a web search and Quick AI.
+#[gpui::test]
+fn the_enter_hint_names_each_rows_action_as_the_selection_moves(cx: &mut TestAppContext) {
+    let kinds = [
+        (crate::row("app", "Firefox", "", "Application"), "Open Application"),
+        (crate::row("setting", "Display", "System", "Windows Setting"), "Open Setting"),
+        (crate::row("setting", "Mouse", "Hardware", "Control Panel"), "Open Control Panel Item"),
+        (crate::row("builtin", "Lock Screen", "", "Command"), "Run Command"),
+        (crate::row("file", "notes.txt", "", "File"), "Open File"),
+        (crate::row("file", "Projects", "", "Folder"), "Open Folder"),
+        (crate::row("answer", "4", "2+2", "Answer"), "Copy"),
+        (
+            {
+                let mut page = crate::row("url", "Rust docs", "", "Bookmark");
+                page.id = "browser:https://doc.rust-lang.org".into();
+                page.verb = Some("Open in Browser");
+                page
+            },
+            "Open Page",
+        ),
+        (
+            {
+                let mut google = crate::row("websearch", "Google Search", "Web Searches", "Command");
+                google.id = "fallback:google".into();
+                google
+            },
+            "Search Google",
+        ),
+        (
+            {
+                let mut ai = crate::row("websearch", "Quick AI", "AI Chat", "Command");
+                ai.id = "fallback:quickAi".into();
+                ai
+            },
+            "Ask Quick AI",
+        ),
+    ];
+    let rows: Vec<_> = kinds.iter().map(|(row, _)| row.clone()).collect();
+    let mut launcher = open(cx, rows);
+    spectral(&mut launcher, flashrail_core::preferences::Effects::Full);
+    for (at, (row, said)) in kinds.iter().enumerate() {
+        if at > 0 {
+            launcher.pressed("down");
+        }
+        assert_eq!(launcher.selected(), at);
+        let drawn = launcher.view.read_with(launcher.cx, |view, _| {
+            view.hints_drawn()
+                .iter()
+                .find(|(id, _)| *id == "footer-open")
+                .map(|(_, words)| words.clone())
+        });
+        assert_eq!(drawn.as_deref(), Some(*said), "{} ({})", row.title, row.kind);
+    }
 }
 
 /// Spectral's Quick AI control has no fill, says "Set up AI" with the Tab key on an empty field,
