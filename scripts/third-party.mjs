@@ -134,6 +134,10 @@ const NOTICES = [
   { heading: "gpui-kit, gpui-base and gpui-component", lines: ["GPUI Kit and GPUI Component, by Longbridge", "LICENSE-APACHE-2.0.txt"] },
   { heading: "Lucide and Feather icons, via gpui-kit-assets", lines: ["Copyright (c) 2026 Lucide Icons and Contributors", "Copyright (c) 2013-present Cole Bemis"] },
   { heading: "Public Suffix List (vendor/public_suffix_list.dat)", lines: ["Mozilla Public License, v. 2.0", "Its source form is the file in", "ships beside this file as public_suffix_list.dat"] },
+  {
+    heading: "Search engine marks (Simple Icons 16.37.0, in crates/flashrail-native/src/ui/engines.rs)",
+    lines: ["released under CC0 1.0 Universal", "Each is a trademark of its owner", "no endorsement by any of them is implied"],
+  },
   { heading: "Every other Rust crate the native build ships", lines: ["THIRD-PARTY.txt"] },
 ];
 
