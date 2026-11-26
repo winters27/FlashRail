@@ -30,8 +30,707 @@
   "AAA_SystemSettings_StorageSense_SaveLocationsLink": "savelocations"
  },
  "groups": {},
- "headerAs": {},
- "headers": {},
+ "headerAs": {
+  "ms-settings:crossdevice": "Share",
+  "ms-settings:display-advancedgraphics": "Graphics",
+  "ms-settings:easeofaccess-mousepointer": "Mouse pointer and touch",
+  "ms-settings:easeofaccess-speechrecognition": "Speech",
+  "ms-settings:emailandaccounts": "Your accounts",
+  "ms-settings:gaming-gamebar": "Game Bar",
+  "ms-settings:nightlight": "Night light",
+  "ms-settings:notifications": "Notifications",
+  "ms-settings:personalization-start-places": "Folders",
+  "ms-settings:powersleep": "Power",
+  "ms-settings:privacy-downloadsfolder": "Downloads",
+  "ms-settings:privacy-musiclibrary": "Music",
+  "ms-settings:privacy-phonecalls": "Calls",
+  "ms-settings:privacy-speechtyping": "Custom dictionary",
+  "ms-settings:savelocations": "Where new content is saved",
+  "ms-settings:search-permissions": "Search",
+  "windowsdefender:": "Security at a glance",
+  "windowsdefender://AccountProtection": "Account protection",
+  "windowsdefender://AllowAppThroughFolder": "Virus & threat protection",
+  "windowsdefender://CoreIsolation": "Device security",
+  "windowsdefender://DataEncryption": "Device security",
+  "windowsdefender://ExploitProtection": "App & browser control",
+  "windowsdefender://ProtectedFolders": "Virus & threat protection",
+  "windowsdefender://RansomwareProtection": "Virus & threat protection",
+  "windowsdefender://SecurityProcessor": "Device security",
+  "windowsdefender://SecurityProcessorTroubleshooting": "More",
+  "windowsdefender://SmartApp": "App & browser control",
+  "windowsdefender://SmartScreenPua": "App & browser control",
+  "windowsdefender://ThreatSettings": "Virus & threat protection"
+ },
+ "headers": {
+  "ms-settings:about": {
+   "header": "About",
+   "read": "2026-11-26"
+  },
+  "ms-settings:accounts": {
+   "header": "Accounts",
+   "read": "2026-11-26"
+  },
+  "ms-settings:activation": {
+   "header": "Activation",
+   "read": "2026-11-26"
+  },
+  "ms-settings:advanced-apps": {
+   "header": "Advanced app settings",
+   "read": "2026-11-26"
+  },
+  "ms-settings:aicomponents": {
+   "header": "AI components",
+   "read": "2026-11-26"
+  },
+  "ms-settings:appactions": {
+   "header": "Actions",
+   "read": "2026-11-26"
+  },
+  "ms-settings:appsfeatures": {
+   "header": "Installed apps",
+   "read": "2026-11-26"
+  },
+  "ms-settings:appsforwebsites": {
+   "header": "Apps for websites",
+   "read": "2026-11-26"
+  },
+  "ms-settings:appupdate": {
+   "notHere": true,
+   "read": "2026-11-26"
+  },
+  "ms-settings:autoplay": {
+   "header": "AutoPlay",
+   "read": "2026-11-26"
+  },
+  "ms-settings:backup": {
+   "header": "Windows backup",
+   "read": "2026-11-26"
+  },
+  "ms-settings:camera": {
+   "header": "Cameras",
+   "read": "2026-11-26"
+  },
+  "ms-settings:clicktodo": {
+   "notHere": true,
+   "read": "2026-11-26"
+  },
+  "ms-settings:clipboard": {
+   "header": "Clipboard",
+   "read": "2026-11-26"
+  },
+  "ms-settings:colors": {
+   "header": "Colors",
+   "read": "2026-11-26"
+  },
+  "ms-settings:connecteddevices": {
+   "header": "Devices",
+   "read": "2026-11-26"
+  },
+  "ms-settings:crossdevice": {
+   "header": "Share",
+   "read": "2026-11-26"
+  },
+  "ms-settings:dateandtime": {
+   "header": "Date & time",
+   "read": "2026-11-26"
+  },
+  "ms-settings:defaultapps": {
+   "header": "Default apps",
+   "read": "2026-11-26"
+  },
+  "ms-settings:deviceencryption": {
+   "header": "Device encryption",
+   "read": "2026-11-26"
+  },
+  "ms-settings:devices-keyboard": {
+   "header": "Keyboard",
+   "read": "2026-11-26"
+  },
+  "ms-settings:devices-touch": {
+   "notHere": true,
+   "read": "2026-11-26"
+  },
+  "ms-settings:devices-touchpad": {
+   "notHere": true,
+   "read": "2026-11-26"
+  },
+  "ms-settings:deviceusage": {
+   "header": "Device usage",
+   "read": "2026-11-26"
+  },
+  "ms-settings:display": {
+   "header": "Display",
+   "read": "2026-11-26"
+  },
+  "ms-settings:display-advancedgraphics": {
+   "header": "Graphics",
+   "read": "2026-11-26"
+  },
+  "ms-settings:easeofaccess-audio": {
+   "header": "Audio",
+   "read": "2026-11-26"
+  },
+  "ms-settings:easeofaccess-closedcaptioning": {
+   "header": "Captions",
+   "read": "2026-11-26"
+  },
+  "ms-settings:easeofaccess-colorfilter": {
+   "header": "Color filters",
+   "read": "2026-11-26"
+  },
+  "ms-settings:easeofaccess-cursor": {
+   "header": "Text cursor",
+   "read": "2026-11-26"
+  },
+  "ms-settings:easeofaccess-display": {
+   "header": "Text size",
+   "read": "2026-11-26"
+  },
+  "ms-settings:easeofaccess-eyecontrol": {
+   "header": "Eye control",
+   "read": "2026-11-26"
+  },
+  "ms-settings:easeofaccess-hearingaids": {
+   "header": "Hearing devices",
+   "read": "2026-11-26"
+  },
+  "ms-settings:easeofaccess-highcontrast": {
+   "header": "Contrast themes",
+   "read": "2026-11-26"
+  },
+  "ms-settings:easeofaccess-keyboard": {
+   "header": "Keyboard",
+   "read": "2026-11-26"
+  },
+  "ms-settings:easeofaccess-magnifier": {
+   "header": "Magnifier",
+   "read": "2026-11-26"
+  },
+  "ms-settings:easeofaccess-mouse": {
+   "header": "Mouse",
+   "read": "2026-11-26"
+  },
+  "ms-settings:easeofaccess-mousepointer": {
+   "header": "Mouse pointer and touch",
+   "read": "2026-11-26"
+  },
+  "ms-settings:easeofaccess-narrator": {
+   "header": "Narrator",
+   "read": "2026-11-26"
+  },
+  "ms-settings:easeofaccess-screentint": {
+   "header": "Screen tint",
+   "read": "2026-11-26"
+  },
+  "ms-settings:easeofaccess-speechrecognition": {
+   "header": "Speech",
+   "read": "2026-11-26"
+  },
+  "ms-settings:easeofaccess-visualeffects": {
+   "header": "Visual effects",
+   "read": "2026-11-26"
+  },
+  "ms-settings:emailandaccounts": {
+   "header": "Your accounts",
+   "read": "2026-11-26"
+  },
+  "ms-settings:family-group": {
+   "header": "Family",
+   "read": "2026-11-26"
+  },
+  "ms-settings:findmydevice": {
+   "header": "Find my device",
+   "read": "2026-11-26"
+  },
+  "ms-settings:fonts": {
+   "header": "Fonts",
+   "read": "2026-11-26"
+  },
+  "ms-settings:gaming-fullscreen": {
+   "header": "XBOX mode",
+   "read": "2026-11-26"
+  },
+  "ms-settings:gaming-gamebar": {
+   "header": "Game Bar",
+   "read": "2026-11-26"
+  },
+  "ms-settings:gaming-gamedvr": {
+   "header": "Captures",
+   "read": "2026-11-26"
+  },
+  "ms-settings:gaming-gamemode": {
+   "header": "Game Mode",
+   "read": "2026-11-26"
+  },
+  "ms-settings:keyboard": {
+   "header": "Language & region",
+   "read": "2026-11-26"
+  },
+  "ms-settings:lockscreen": {
+   "header": "Lock screen",
+   "read": "2026-11-26"
+  },
+  "ms-settings:maps": {
+   "header": "Offline maps",
+   "read": "2026-11-26"
+  },
+  "ms-settings:mobile-devices": {
+   "header": "Mobile devices",
+   "read": "2026-11-26"
+  },
+  "ms-settings:mousetouchpad": {
+   "header": "Mouse",
+   "read": "2026-11-26"
+  },
+  "ms-settings:multitasking": {
+   "header": "Multitasking",
+   "read": "2026-11-26"
+  },
+  "ms-settings:network-advancedsettings": {
+   "header": "Advanced network settings",
+   "read": "2026-11-26"
+  },
+  "ms-settings:network-airplanemode": {
+   "header": "Airplane mode",
+   "read": "2026-11-26"
+  },
+  "ms-settings:network-cellular": {
+   "notHere": true,
+   "read": "2026-11-26"
+  },
+  "ms-settings:network-dialup": {
+   "header": "Dial-up",
+   "read": "2026-11-26"
+  },
+  "ms-settings:network-directaccess": {
+   "notHere": true,
+   "read": "2026-11-26"
+  },
+  "ms-settings:network-ethernet": {
+   "header": "Ethernet",
+   "read": "2026-11-26"
+  },
+  "ms-settings:network-mobilehotspot": {
+   "header": "Mobile hotspot",
+   "read": "2026-11-26"
+  },
+  "ms-settings:network-proxy": {
+   "header": "Proxy",
+   "read": "2026-11-26"
+  },
+  "ms-settings:network-vpn": {
+   "header": "VPN",
+   "read": "2026-11-26"
+  },
+  "ms-settings:network-wifi": {
+   "header": "Wi-Fi",
+   "read": "2026-11-26"
+  },
+  "ms-settings:nightlight": {
+   "header": "Night light",
+   "read": "2026-11-26"
+  },
+  "ms-settings:notifications": {
+   "header": "Notifications",
+   "read": "2026-11-26"
+  },
+  "ms-settings:optionalfeatures": {
+   "header": "Optional features",
+   "read": "2026-11-26"
+  },
+  "ms-settings:otherusers": {
+   "header": "Other Users",
+   "read": "2026-11-26"
+  },
+  "ms-settings:pen": {
+   "header": "Pen & Windows Ink",
+   "read": "2026-11-26"
+  },
+  "ms-settings:personalization-background": {
+   "header": "Background",
+   "read": "2026-11-26"
+  },
+  "ms-settings:personalization-contextmenu": {
+   "header": "Context menu",
+   "read": "2026-11-26"
+  },
+  "ms-settings:personalization-copilot": {
+   "notHere": true,
+   "read": "2026-11-26"
+  },
+  "ms-settings:personalization-lighting": {
+   "header": "Dynamic Lighting",
+   "read": "2026-11-26"
+  },
+  "ms-settings:personalization-start": {
+   "header": "Start",
+   "read": "2026-11-26"
+  },
+  "ms-settings:personalization-start-places": {
+   "header": "Folders",
+   "read": "2026-11-26"
+  },
+  "ms-settings:personalization-textinput": {
+   "header": "Text input",
+   "read": "2026-11-26"
+  },
+  "ms-settings:powersleep": {
+   "header": "Power",
+   "read": "2026-11-26"
+  },
+  "ms-settings:printers": {
+   "header": "Printers & scanners",
+   "read": "2026-11-26"
+  },
+  "ms-settings:privacy-accountinfo": {
+   "header": "Account info",
+   "read": "2026-11-26"
+  },
+  "ms-settings:privacy-activityhistory": {
+   "notHere": true,
+   "read": "2026-11-26"
+  },
+  "ms-settings:privacy-appdiagnostics": {
+   "header": "App diagnostics",
+   "read": "2026-11-26"
+  },
+  "ms-settings:privacy-automaticfiledownloads": {
+   "header": "Automatic file downloads",
+   "read": "2026-11-26"
+  },
+  "ms-settings:privacy-backgroundapps": {
+   "notHere": true,
+   "read": "2026-11-26"
+  },
+  "ms-settings:privacy-broadfilesystemaccess": {
+   "header": "File system",
+   "read": "2026-11-26"
+  },
+  "ms-settings:privacy-calendar": {
+   "header": "Calendar",
+   "read": "2026-11-26"
+  },
+  "ms-settings:privacy-callhistory": {
+   "header": "Call history",
+   "read": "2026-11-26"
+  },
+  "ms-settings:privacy-cloudpc": {
+   "notHere": true,
+   "read": "2026-11-26"
+  },
+  "ms-settings:privacy-contacts": {
+   "header": "Contacts",
+   "read": "2026-11-26"
+  },
+  "ms-settings:privacy-customdevices": {
+   "header": "Other devices",
+   "read": "2026-11-26"
+  },
+  "ms-settings:privacy-documents": {
+   "header": "Documents",
+   "read": "2026-11-26"
+  },
+  "ms-settings:privacy-downloadsfolder": {
+   "header": "Downloads",
+   "read": "2026-11-26"
+  },
+  "ms-settings:privacy-email": {
+   "header": "Email",
+   "read": "2026-11-26"
+  },
+  "ms-settings:privacy-eyetracker": {
+   "notHere": true,
+   "read": "2026-11-26"
+  },
+  "ms-settings:privacy-feedback": {
+   "header": "Diagnostics & feedback",
+   "read": "2026-11-26"
+  },
+  "ms-settings:privacy-foregroundtextaccess": {
+   "header": "Foreground text access",
+   "read": "2026-11-26"
+  },
+  "ms-settings:privacy-general": {
+   "header": "Recommendations & offers",
+   "read": "2026-11-26"
+  },
+  "ms-settings:privacy-graphicscaptureprogrammatic": {
+   "header": "Screenshots and screen recording",
+   "read": "2026-11-26"
+  },
+  "ms-settings:privacy-graphicscapturewithoutborder": {
+   "header": "Screenshot borders",
+   "read": "2026-11-26"
+  },
+  "ms-settings:privacy-location": {
+   "header": "Location",
+   "read": "2026-11-26"
+  },
+  "ms-settings:privacy-messaging": {
+   "header": "Messaging",
+   "read": "2026-11-26"
+  },
+  "ms-settings:privacy-microphone": {
+   "header": "Microphone",
+   "read": "2026-11-26"
+  },
+  "ms-settings:privacy-motion": {
+   "notHere": true,
+   "read": "2026-11-26"
+  },
+  "ms-settings:privacy-musiclibrary": {
+   "header": "Music",
+   "read": "2026-11-26"
+  },
+  "ms-settings:privacy-notifications": {
+   "header": "Notifications",
+   "read": "2026-11-26"
+  },
+  "ms-settings:privacy-passkeys": {
+   "header": "Passkeys",
+   "read": "2026-11-26"
+  },
+  "ms-settings:privacy-phonecalls": {
+   "header": "Calls",
+   "read": "2026-11-26"
+  },
+  "ms-settings:privacy-pictures": {
+   "header": "Pictures",
+   "read": "2026-11-26"
+  },
+  "ms-settings:privacy-presencesensing": {
+   "notHere": true,
+   "read": "2026-11-26"
+  },
+  "ms-settings:privacy-radios": {
+   "header": "Radios",
+   "read": "2026-11-26"
+  },
+  "ms-settings:privacy-speech": {
+   "header": "Speech",
+   "read": "2026-11-26"
+  },
+  "ms-settings:privacy-speechtyping": {
+   "header": "Custom dictionary",
+   "read": "2026-11-26"
+  },
+  "ms-settings:privacy-systemaimodels": {
+   "header": "Text and image generation",
+   "read": "2026-11-26"
+  },
+  "ms-settings:privacy-tasks": {
+   "header": "Tasks",
+   "read": "2026-11-26"
+  },
+  "ms-settings:privacy-videos": {
+   "header": "Videos",
+   "read": "2026-11-26"
+  },
+  "ms-settings:privacy-voiceactivation": {
+   "header": "Voice activation",
+   "read": "2026-11-26"
+  },
+  "ms-settings:privacy-webcam": {
+   "header": "Camera",
+   "read": "2026-11-26"
+  },
+  "ms-settings:project": {
+   "header": "Projecting to this PC",
+   "read": "2026-11-26"
+  },
+  "ms-settings:quiethours": {
+   "header": "Focus",
+   "read": "2026-11-26"
+  },
+  "ms-settings:recall": {
+   "notHere": true,
+   "read": "2026-11-26"
+  },
+  "ms-settings:recovery": {
+   "header": "Recovery",
+   "read": "2026-11-26"
+  },
+  "ms-settings:regionformatting": {
+   "header": "Language & region",
+   "read": "2026-11-26"
+  },
+  "ms-settings:regionlanguage": {
+   "header": "Language & region",
+   "read": "2026-11-26"
+  },
+  "ms-settings:remotedesktop": {
+   "header": "Remote Desktop",
+   "read": "2026-11-26"
+  },
+  "ms-settings:savedpasskeys": {
+   "header": "Passkeys",
+   "read": "2026-11-26"
+  },
+  "ms-settings:savelocations": {
+   "header": "Where new content is saved",
+   "read": "2026-11-26"
+  },
+  "ms-settings:search": {
+   "header": "Search",
+   "read": "2026-11-26"
+  },
+  "ms-settings:search-permissions": {
+   "header": "Search",
+   "read": "2026-11-26"
+  },
+  "ms-settings:signinoptions": {
+   "header": "Sign-in options",
+   "read": "2026-11-26"
+  },
+  "ms-settings:sound": {
+   "header": "Sound",
+   "read": "2026-11-26"
+  },
+  "ms-settings:speech": {
+   "header": "Speech",
+   "read": "2026-11-26"
+  },
+  "ms-settings:startupapps": {
+   "header": "Startup",
+   "read": "2026-11-26"
+  },
+  "ms-settings:storagesense": {
+   "header": "Storage",
+   "read": "2026-11-26"
+  },
+  "ms-settings:system-resume": {
+   "header": "Resume",
+   "read": "2026-11-26"
+  },
+  "ms-settings:systemcomponents": {
+   "header": "System components",
+   "read": "2026-11-26"
+  },
+  "ms-settings:taskbar": {
+   "header": "Taskbar",
+   "read": "2026-11-26"
+  },
+  "ms-settings:themes": {
+   "header": "Themes",
+   "read": "2026-11-26"
+  },
+  "ms-settings:troubleshoot": {
+   "header": "Troubleshoot",
+   "read": "2026-11-26"
+  },
+  "ms-settings:typing": {
+   "header": "Typing",
+   "read": "2026-11-26"
+  },
+  "ms-settings:usb": {
+   "header": "USB",
+   "read": "2026-11-26"
+  },
+  "ms-settings:videoplayback": {
+   "header": "Video playback",
+   "read": "2026-11-26"
+  },
+  "ms-settings:wheel": {
+   "notHere": true,
+   "read": "2026-11-26"
+  },
+  "ms-settings:windowsdefender": {
+   "header": "Windows Security",
+   "read": "2026-11-26"
+  },
+  "ms-settings:windowsinsider": {
+   "header": "Windows Insider Program",
+   "read": "2026-11-26"
+  },
+  "ms-settings:windowsupdate": {
+   "header": "Windows Update",
+   "read": "2026-11-26"
+  },
+  "ms-settings:workplace": {
+   "header": "Access work or school",
+   "read": "2026-11-26"
+  },
+  "ms-settings:yourinfo": {
+   "header": "Your info",
+   "read": "2026-11-26"
+  },
+  "windowsdefender:": {
+   "header": "Security at a glance",
+   "read": "2026-11-26"
+  },
+  "windowsdefender://AccountProtection": {
+   "header": "Account protection",
+   "read": "2026-11-26"
+  },
+  "windowsdefender://AllowAppThroughFolder": {
+   "header": "Virus & threat protection",
+   "read": "2026-11-26"
+  },
+  "windowsdefender://AppBrowser": {
+   "header": "App & browser control",
+   "read": "2026-11-26"
+  },
+  "windowsdefender://CoreIsolation": {
+   "header": "Device security",
+   "read": "2026-11-26"
+  },
+  "windowsdefender://DataEncryption": {
+   "header": "Device security",
+   "read": "2026-11-26"
+  },
+  "windowsdefender://DeviceSecurity": {
+   "header": "Device security",
+   "read": "2026-11-26"
+  },
+  "windowsdefender://ExploitProtection": {
+   "header": "App & browser control",
+   "read": "2026-11-26"
+  },
+  "windowsdefender://Family": {
+   "header": "Family options",
+   "read": "2026-11-26"
+  },
+  "windowsdefender://Network": {
+   "header": "Firewall & network protection",
+   "read": "2026-11-26"
+  },
+  "windowsdefender://PerfHealth": {
+   "header": "Device performance & health",
+   "read": "2026-11-26"
+  },
+  "windowsdefender://ProtectedFolders": {
+   "header": "Virus & threat protection",
+   "read": "2026-11-26"
+  },
+  "windowsdefender://RansomwareProtection": {
+   "header": "Virus & threat protection",
+   "read": "2026-11-26"
+  },
+  "windowsdefender://SecurityProcessor": {
+   "header": "Device security",
+   "read": "2026-11-26"
+  },
+  "windowsdefender://SecurityProcessorTroubleshooting": {
+   "header": "More",
+   "read": "2026-11-26"
+  },
+  "windowsdefender://SmartApp": {
+   "header": "App & browser control",
+   "read": "2026-11-26"
+  },
+  "windowsdefender://SmartScreenPua": {
+   "header": "App & browser control",
+   "read": "2026-11-26"
+  },
+  "windowsdefender://Threat": {
+   "header": "Virus & threat protection",
+   "read": "2026-11-26"
+  },
+  "windowsdefender://ThreatSettings": {
+   "header": "Virus & threat protection",
+   "read": "2026-11-26"
+  }
+ },
  "names": {
   "applet:Microsoft.IndexingOptions": "Indexing Options",
   "console:certlm.msc": "Certificates - Local Computer",
@@ -83,149 +782,651 @@
   "kept:ms-settings:windowsupdate-restartoptions": "Restart options"
  },
  "pages": {
-  "SettingsPageA9": {"address": "ms-settings:recall", "group": "SettingsPageGroupPrivacy", "needs": "none"},
-  "SettingsPageAIComponents": {"address": "ms-settings:aicomponents", "group": "SettingsPageGroupPCSystem", "needs": "none"},
-  "SettingsPageAbout": {"address": "ms-settings:about", "group": "SettingsPageGroupPCSystem", "needs": "none"},
-  "SettingsPageAccountsEmailApp": {"address": "ms-settings:emailandaccounts", "group": "SettingsPageGroupAccounts", "needs": "none"},
-  "SettingsPageAccountsPicture": {"address": "ms-settings:yourinfo", "group": "SettingsPageGroupAccounts", "needs": "none"},
-  "SettingsPageAccountsSync": {"address": "ms-settings:backup", "group": "SettingsPageGroupAccounts", "needs": "none"},
-  "SettingsPageActivate": {"address": "ms-settings:activation", "group": "SettingsPageGroupPCSystem", "needs": "none"},
-  "SettingsPageAdvancedApps": {"address": "ms-settings:advanced-apps", "group": "SettingsPageGroupApps", "needs": "none"},
-  "SettingsPageAppActions": {"address": "ms-settings:appactions", "group": "SettingsPageGroupApps", "needs": "none"},
-  "SettingsPageAppUpdates": {"address": "ms-settings:appupdate", "group": "SettingsPageGroupApps", "needs": "none"},
-  "SettingsPageAppsDefaults": {"address": "ms-settings:defaultapps", "group": "SettingsPageGroupApps", "needs": "none"},
-  "SettingsPageAppsForWebsites": {"address": "ms-settings:appsforwebsites", "group": "SettingsPageGroupApps", "needs": "none"},
-  "SettingsPageAppsNotifications": {"address": "ms-settings:notifications", "group": "SettingsPageGroupPCSystem", "needs": "none"},
-  "SettingsPageAudio": {"address": "ms-settings:sound", "group": "SettingsPageGroupPCSystem", "needs": "none"},
-  "SettingsPageBackground": {"address": "ms-settings:personalization-background", "group": "SettingsPageGroupPersonalization", "needs": "none"},
-  "SettingsPageC2D": {"address": "ms-settings:clicktodo", "group": "SettingsPageGroupPrivacy", "needs": "none"},
-  "SettingsPageClipboard": {"address": "ms-settings:clipboard", "group": "SettingsPageGroupPCSystem", "needs": "none"},
-  "SettingsPageCloudPC": {"address": "ms-settings:privacy-cloudpc", "group": "SettingsPageGroupPrivacy", "needs": "none"},
-  "SettingsPageColors": {"address": "ms-settings:colors", "group": "SettingsPageGroupPersonalization", "needs": "none"},
-  "SettingsPageContinuum": {"address": "ms-settings:project", "group": "SettingsPageGroupPCSystem", "needs": "none"},
-  "SettingsPageDeviceEncryption": {"address": "ms-settings:deviceencryption", "group": "SettingsPageGroupPrivacy", "needs": "none"},
-  "SettingsPageDevices": {"address": "ms-settings:connecteddevices", "group": "SettingsPageGroupDevices", "needs": "none"},
-  "SettingsPageDevicesCameras": {"address": "ms-settings:camera", "group": "SettingsPageGroupDevices", "needs": "none"},
-  "SettingsPageDevicesDL": {"address": "ms-settings:personalization-lighting", "group": "SettingsPageGroupPersonalization", "needs": "none"},
-  "SettingsPageDevicesKeyboard": {"address": "ms-settings:devices-keyboard", "group": "SettingsPageGroupDevices", "needs": "none"},
-  "SettingsPageDevicesMobileDevices": {"address": "ms-settings:mobile-devices", "group": "SettingsPageGroupDevices", "needs": "none"},
-  "SettingsPageDevicesPen": {"address": "ms-settings:pen", "group": "SettingsPageGroupDevices", "needs": "pen"},
-  "SettingsPageDevicesPrinters": {"address": "ms-settings:printers", "group": "SettingsPageGroupDevices", "needs": "none"},
-  "SettingsPageDevicesTouch": {"address": "ms-settings:devices-touch", "group": "SettingsPageGroupDevices", "needs": "touch"},
-  "SettingsPageDevicesTouchpad": {"address": "ms-settings:devices-touchpad", "group": "SettingsPageGroupDevices", "needs": "touchpad"},
-  "SettingsPageEaseOfAccessAudio": {"address": "ms-settings:easeofaccess-audio", "group": "SettingsPageGroupEaseOfAccess", "needs": "none"},
-  "SettingsPageEaseOfAccessClosedCaptioning": {"address": "ms-settings:easeofaccess-closedcaptioning", "group": "SettingsPageGroupEaseOfAccess", "needs": "none"},
-  "SettingsPageEaseOfAccessColorFilter": {"address": "ms-settings:easeofaccess-colorfilter", "group": "SettingsPageGroupEaseOfAccess", "needs": "none"},
-  "SettingsPageEaseOfAccessEyeGaze": {"address": "ms-settings:easeofaccess-eyecontrol", "group": "SettingsPageGroupEaseOfAccess", "needs": "none"},
-  "SettingsPageEaseOfAccessHearingAids": {"address": "ms-settings:easeofaccess-hearingaids", "group": "SettingsPageGroupEaseOfAccess", "needs": "none"},
-  "SettingsPageEaseOfAccessHighContrast": {"address": "ms-settings:easeofaccess-highcontrast", "group": "SettingsPageGroupEaseOfAccess", "needs": "none"},
-  "SettingsPageEaseOfAccessKeyboard": {"address": "ms-settings:easeofaccess-keyboard", "group": "SettingsPageGroupEaseOfAccess", "needs": "none"},
-  "SettingsPageEaseOfAccessMagnifier": {"address": "ms-settings:easeofaccess-magnifier", "group": "SettingsPageGroupEaseOfAccess", "needs": "none"},
-  "SettingsPageEaseOfAccessMouse": {"address": "ms-settings:easeofaccess-mouse", "group": "SettingsPageGroupEaseOfAccess", "needs": "none"},
-  "SettingsPageEaseOfAccessMousePointer": {"address": "ms-settings:easeofaccess-mousepointer", "group": "SettingsPageGroupEaseOfAccess", "needs": "none"},
-  "SettingsPageEaseOfAccessNarrator": {"address": "ms-settings:easeofaccess-narrator", "group": "SettingsPageGroupEaseOfAccess", "needs": "none"},
-  "SettingsPageEaseOfAccessScreenTint": {"address": "ms-settings:easeofaccess-screentint", "group": "SettingsPageGroupEaseOfAccess", "needs": "none"},
-  "SettingsPageEaseOfAccessSpeechRecognition": {"address": "ms-settings:easeofaccess-speechrecognition", "group": "SettingsPageGroupEaseOfAccess", "needs": "none"},
-  "SettingsPageEaseOfAccessTextCursor": {"address": "ms-settings:easeofaccess-cursor", "group": "SettingsPageGroupEaseOfAccess", "needs": "none"},
-  "SettingsPageEaseOfAccessTextSize": {"address": "ms-settings:easeofaccess-display", "group": "SettingsPageGroupEaseOfAccess", "needs": "none"},
-  "SettingsPageEaseOfAccessVisualEffects": {"address": "ms-settings:easeofaccess-visualeffects", "group": "SettingsPageGroupEaseOfAccess", "needs": "none"},
-  "SettingsPageFindMyDevice": {"address": "ms-settings:findmydevice", "group": "SettingsPageGroupPrivacy", "needs": "none"},
-  "SettingsPageFlights": {"address": "ms-settings:windowsinsider", "group": "SettingsPageGroupRestore", "needs": "none"},
-  "SettingsPageFocus": {"address": "ms-settings:quiethours", "group": "SettingsPageGroupPCSystem", "needs": "none"},
-  "SettingsPageFonts": {"address": "ms-settings:fonts", "group": "SettingsPageGroupPersonalization", "needs": "none"},
-  "SettingsPageGameBar": {"address": "ms-settings:gaming-gamebar", "group": "SettingsPageGroupGaming", "needs": "none"},
-  "SettingsPageGameDVR": {"address": "ms-settings:gaming-gamedvr", "group": "SettingsPageGroupGaming", "needs": "none"},
-  "SettingsPageGameMode": {"address": "ms-settings:gaming-gamemode", "group": "SettingsPageGroupGaming", "needs": "none"},
-  "SettingsPageGamingPosture": {"address": "ms-settings:gaming-fullscreen", "group": "SettingsPageGroupGaming", "needs": "none"},
-  "SettingsPageGroupAccounts_Home": {"address": "ms-settings:accounts", "group": "SettingsPageGroupAccounts", "needs": "none"},
-  "SettingsPageInstalledApps": {"address": "ms-settings:appsfeatures", "group": "SettingsPageGroupApps", "needs": "none"},
-  "SettingsPageLockScreen": {"address": "ms-settings:lockscreen", "group": "SettingsPageGroupPersonalization", "needs": "none"},
-  "SettingsPageMaps": {"address": "ms-settings:maps", "group": "SettingsPageGroupApps", "needs": "none"},
-  "SettingsPageMultiTasking": {"address": "ms-settings:multitasking", "group": "SettingsPageGroupPCSystem", "needs": "none"},
-  "SettingsPageNetworkAirplaneMode": {"address": "ms-settings:network-airplanemode", "group": "SettingsPageGroupNetwork", "needs": "none"},
-  "SettingsPageNetworkDialup": {"address": "ms-settings:network-dialup", "group": "SettingsPageGroupNetwork", "needs": "none"},
-  "SettingsPageNetworkDirectAccess": {"address": "ms-settings:network-directaccess", "group": "SettingsPageGroupNetwork", "needs": "none"},
-  "SettingsPageNetworkEthernet": {"address": "ms-settings:network-ethernet", "group": "SettingsPageGroupNetwork", "needs": "none"},
-  "SettingsPageNetworkManageAdapterOptions": {"address": "ms-settings:network-advancedsettings", "group": "SettingsPageGroupNetwork", "needs": "none"},
-  "SettingsPageNetworkMobileBroadband": {"address": "ms-settings:network-cellular", "group": "SettingsPageGroupNetwork", "needs": "none"},
-  "SettingsPageNetworkMobileHotspot": {"address": "ms-settings:network-mobilehotspot", "group": "SettingsPageGroupNetwork", "needs": "none"},
-  "SettingsPageNetworkProxy": {"address": "ms-settings:network-proxy", "group": "SettingsPageGroupNetwork", "needs": "none"},
-  "SettingsPageNetworkVPN": {"address": "ms-settings:network-vpn", "group": "SettingsPageGroupNetwork", "needs": "none"},
-  "SettingsPageNetworkWiFi": {"address": "ms-settings:network-wifi", "group": "SettingsPageGroupNetwork", "needs": "none"},
-  "SettingsPageOptionalFeatures": {"address": "ms-settings:optionalfeatures", "group": "SettingsPageGroupPCSystem", "needs": "none"},
-  "SettingsPageOtherUsers": {"address": "ms-settings:otherusers", "group": "SettingsPageGroupAccounts", "needs": "none"},
-  "SettingsPagePCSystemAutoPlay": {"address": "ms-settings:autoplay", "group": "SettingsPageGroupDevices", "needs": "none"},
-  "SettingsPagePCSystemDeviceSettings": {"address": "ms-settings:mousetouchpad", "group": "SettingsPageGroupDevices", "needs": "none"},
-  "SettingsPagePCSystemDisplay": {"address": "ms-settings:display", "group": "SettingsPageGroupPCSystem", "needs": "none"},
-  "SettingsPagePasskeysManagement": {"address": "ms-settings:savedpasskeys", "group": "SettingsPageGroupAccounts", "needs": "none"},
-  "SettingsPagePersonalization60813048": {"address": "ms-settings:personalization-contextmenu", "group": "SettingsPageGroupPersonalization", "needs": "none"},
-  "SettingsPagePersonalizationTextInput": {"address": "ms-settings:personalization-textinput", "group": "SettingsPageGroupPersonalization", "needs": "none"},
-  "SettingsPagePersonalizeCopilot": {"address": "ms-settings:personalization-copilot", "group": "SettingsPageGroupPersonalization", "needs": "none"},
-  "SettingsPagePowerAndBattery": {"address": "ms-settings:powersleep", "group": "SettingsPageGroupPCSystem", "needs": "none"},
-  "SettingsPagePrivacyAccountInfo": {"address": "ms-settings:privacy-accountinfo", "group": "SettingsPageGroupPrivacy", "needs": "none"},
-  "SettingsPagePrivacyActivityHistory": {"address": "ms-settings:privacy-activityhistory", "group": "SettingsPageGroupPrivacy", "needs": "none"},
-  "SettingsPagePrivacyAppDiagnostics": {"address": "ms-settings:privacy-appdiagnostics", "group": "SettingsPageGroupPrivacy", "needs": "none"},
-  "SettingsPagePrivacyAppRequestedDownloads": {"address": "ms-settings:privacy-automaticfiledownloads", "group": "SettingsPageGroupPrivacy", "needs": "none"},
-  "SettingsPagePrivacyBackgroundApps": {"address": "ms-settings:privacy-backgroundapps", "group": "SettingsPageGroupPrivacy", "needs": "none"},
-  "SettingsPagePrivacyBroadFileSystemAccess": {"address": "ms-settings:privacy-broadfilesystemaccess", "group": "SettingsPageGroupPrivacy", "needs": "none"},
-  "SettingsPagePrivacyCalendar": {"address": "ms-settings:privacy-calendar", "group": "SettingsPageGroupPrivacy", "needs": "none"},
-  "SettingsPagePrivacyCallHistory": {"address": "ms-settings:privacy-callhistory", "group": "SettingsPageGroupPrivacy", "needs": "none"},
-  "SettingsPagePrivacyContacts": {"address": "ms-settings:privacy-contacts", "group": "SettingsPageGroupPrivacy", "needs": "none"},
-  "SettingsPagePrivacyCustomPeripherals": {"address": "ms-settings:privacy-customdevices", "group": "SettingsPageGroupPrivacy", "needs": "none"},
-  "SettingsPagePrivacyDocuments": {"address": "ms-settings:privacy-documents", "group": "SettingsPageGroupPrivacy", "needs": "none"},
-  "SettingsPagePrivacyDownloadsFolder": {"address": "ms-settings:privacy-downloadsfolder", "group": "SettingsPageGroupPrivacy", "needs": "none"},
-  "SettingsPagePrivacyEmail": {"address": "ms-settings:privacy-email", "group": "SettingsPageGroupPrivacy", "needs": "none"},
-  "SettingsPagePrivacyForegroundTextAccess": {"address": "ms-settings:privacy-foregroundtextaccess", "group": "SettingsPageGroupPrivacy", "needs": "none"},
-  "SettingsPagePrivacyGaze": {"address": "ms-settings:privacy-eyetracker", "group": "SettingsPageGroupPrivacy", "needs": "none"},
-  "SettingsPagePrivacyGeneral": {"address": "ms-settings:privacy-general", "group": "SettingsPageGroupPrivacy", "needs": "none"},
-  "SettingsPagePrivacyGraphicsCaptureProgrammatic": {"address": "ms-settings:privacy-graphicscaptureprogrammatic", "group": "SettingsPageGroupPrivacy", "needs": "none"},
-  "SettingsPagePrivacyGraphicsCaptureWithoutBorder": {"address": "ms-settings:privacy-graphicscapturewithoutborder", "group": "SettingsPageGroupPrivacy", "needs": "none"},
-  "SettingsPagePrivacyHumanPresence": {"address": "ms-settings:privacy-presencesensing", "group": "SettingsPageGroupPrivacy", "needs": "none"},
-  "SettingsPagePrivacyLocation": {"address": "ms-settings:privacy-location", "group": "SettingsPageGroupPrivacy", "needs": "none"},
-  "SettingsPagePrivacyMessaging": {"address": "ms-settings:privacy-messaging", "group": "SettingsPageGroupPrivacy", "needs": "none"},
-  "SettingsPagePrivacyMicrophone": {"address": "ms-settings:privacy-microphone", "group": "SettingsPageGroupPrivacy", "needs": "none"},
-  "SettingsPagePrivacyMotionData": {"address": "ms-settings:privacy-motion", "group": "SettingsPageGroupPrivacy", "needs": "none"},
-  "SettingsPagePrivacyMusicLibrary": {"address": "ms-settings:privacy-musiclibrary", "group": "SettingsPageGroupPrivacy", "needs": "none"},
-  "SettingsPagePrivacyNotifications": {"address": "ms-settings:privacy-notifications", "group": "SettingsPageGroupPrivacy", "needs": "none"},
-  "SettingsPagePrivacyPasskeys": {"address": "ms-settings:privacy-passkeys", "group": "SettingsPageGroupPrivacy", "needs": "none"},
-  "SettingsPagePrivacyPersonalization": {"address": "ms-settings:privacy-speechtyping", "group": "SettingsPageGroupPrivacy", "needs": "none"},
-  "SettingsPagePrivacyPhoneCall": {"address": "ms-settings:privacy-phonecalls", "group": "SettingsPageGroupPrivacy", "needs": "none"},
-  "SettingsPagePrivacyPictures": {"address": "ms-settings:privacy-pictures", "group": "SettingsPageGroupPrivacy", "needs": "none"},
-  "SettingsPagePrivacyRadios": {"address": "ms-settings:privacy-radios", "group": "SettingsPageGroupPrivacy", "needs": "none"},
-  "SettingsPagePrivacySIUFSettings": {"address": "ms-settings:privacy-feedback", "group": "SettingsPageGroupPrivacy", "needs": "none"},
-  "SettingsPagePrivacySpeech": {"address": "ms-settings:privacy-speech", "group": "SettingsPageGroupPrivacy", "needs": "none"},
-  "SettingsPagePrivacySystemAIModels": {"address": "ms-settings:privacy-systemaimodels", "group": "SettingsPageGroupPrivacy", "needs": "none"},
-  "SettingsPagePrivacyTasks": {"address": "ms-settings:privacy-tasks", "group": "SettingsPageGroupPrivacy", "needs": "none"},
-  "SettingsPagePrivacyVideos": {"address": "ms-settings:privacy-videos", "group": "SettingsPageGroupPrivacy", "needs": "none"},
-  "SettingsPagePrivacyVoiceActivation": {"address": "ms-settings:privacy-voiceactivation", "group": "SettingsPageGroupPrivacy", "needs": "none"},
-  "SettingsPagePrivacyWebcam": {"address": "ms-settings:privacy-webcam", "group": "SettingsPageGroupPrivacy", "needs": "none"},
-  "SettingsPageRadialController": {"address": "ms-settings:wheel", "group": "SettingsPageGroupDevices", "needs": "none"},
-  "SettingsPageRationalizedSearchSettings": {"address": "ms-settings:search", "group": "SettingsPageGroupPrivacy", "needs": "none"},
-  "SettingsPageRemoteDesktop": {"address": "ms-settings:remotedesktop", "group": "SettingsPageGroupPCSystem", "needs": "none"},
-  "SettingsPageRestoreMusUpdate": {"address": "ms-settings:windowsupdate", "group": "SettingsPageGroupRestore", "needs": "none"},
-  "SettingsPageRestoreRestore": {"address": "ms-settings:recovery", "group": "SettingsPageGroupPCSystem", "needs": "none"},
-  "SettingsPageResume": {"address": "ms-settings:system-resume", "group": "SettingsPageGroupPCSystem", "needs": "none"},
-  "SettingsPageSearchPermissionsAndHistory": {"address": "ms-settings:search-permissions", "group": "SettingsPageGroupPrivacy", "needs": "none"},
-  "SettingsPageSharedExperiences": {"address": "ms-settings:crossdevice", "group": "SettingsPageGroupPCSystem", "needs": "none"},
-  "SettingsPageSignInOptions": {"address": "ms-settings:signinoptions", "group": "SettingsPageGroupAccounts", "needs": "none"},
-  "SettingsPageSpeech": {"address": "ms-settings:speech", "group": "SettingsPageGroupTimeRegion", "needs": "none"},
-  "SettingsPageStart": {"address": "ms-settings:personalization-start", "group": "SettingsPageGroupPersonalization", "needs": "none"},
-  "SettingsPageStartup": {"address": "ms-settings:startupapps", "group": "SettingsPageGroupApps", "needs": "none"},
-  "SettingsPageStorageSenseStorageOverview": {"address": "ms-settings:storagesense", "group": "SettingsPageGroupPCSystem", "needs": "none"},
-  "SettingsPageSystemComponents": {"address": "ms-settings:systemcomponents", "group": "SettingsPageGroupPCSystem", "needs": "none"},
-  "SettingsPageTaskbar": {"address": "ms-settings:taskbar", "group": "SettingsPageGroupPersonalization", "needs": "none"},
-  "SettingsPageThemes": {"address": "ms-settings:themes", "group": "SettingsPageGroupPersonalization", "needs": "none"},
-  "SettingsPageTimeRegionDateTime": {"address": "ms-settings:dateandtime", "group": "SettingsPageGroupTimeRegion", "needs": "none"},
-  "SettingsPageTimeRegionKeyboard": {"address": "ms-settings:keyboard", "group": "SettingsPageGroupTimeRegion", "needs": "none"},
-  "SettingsPageTimeRegionLanguage": {"address": "ms-settings:regionlanguage", "group": "SettingsPageGroupTimeRegion", "needs": "none"},
-  "SettingsPageTimeRegionSpelling": {"address": "ms-settings:typing", "group": "SettingsPageGroupTimeRegion", "needs": "none"},
-  "SettingsPageTroubleshoot": {"address": "ms-settings:troubleshoot", "group": "SettingsPageGroupPCSystem", "needs": "none"},
-  "SettingsPageUsb": {"address": "ms-settings:usb", "group": "SettingsPageGroupDevices", "needs": "none"},
-  "SettingsPageUserIntent": {"address": "ms-settings:deviceusage", "group": "SettingsPageGroupPersonalization", "needs": "none"},
-  "SettingsPageVideo": {"address": "ms-settings:videoplayback", "group": "SettingsPageGroupApps", "needs": "none"},
-  "SettingsPageWindowsDefender": {"address": "ms-settings:windowsdefender", "group": "SettingsPageGroupPrivacy", "needs": "none"},
-  "SettingsPageWorkAccess": {"address": "ms-settings:workplace", "group": "SettingsPageGroupAccounts", "needs": "none"},
-  "SettingsPageYourFamilyGroup": {"address": "ms-settings:family-group", "group": "SettingsPageGroupAccounts", "needs": "none"}
+  "SettingsPageAIComponents": {
+   "address": "ms-settings:aicomponents",
+   "group": "SettingsPageGroupPCSystem",
+   "needs": "none"
+  },
+  "SettingsPageAbout": {
+   "address": "ms-settings:about",
+   "group": "SettingsPageGroupPCSystem",
+   "needs": "none"
+  },
+  "SettingsPageAccountsEmailApp": {
+   "address": "ms-settings:emailandaccounts",
+   "group": "SettingsPageGroupAccounts",
+   "needs": "none"
+  },
+  "SettingsPageAccountsPicture": {
+   "address": "ms-settings:yourinfo",
+   "group": "SettingsPageGroupAccounts",
+   "needs": "none"
+  },
+  "SettingsPageAccountsSync": {
+   "address": "ms-settings:backup",
+   "group": "SettingsPageGroupAccounts",
+   "needs": "none"
+  },
+  "SettingsPageActivate": {
+   "address": "ms-settings:activation",
+   "group": "SettingsPageGroupPCSystem",
+   "needs": "none"
+  },
+  "SettingsPageAdvancedApps": {
+   "address": "ms-settings:advanced-apps",
+   "group": "SettingsPageGroupApps",
+   "needs": "none"
+  },
+  "SettingsPageAppActions": {
+   "address": "ms-settings:appactions",
+   "group": "SettingsPageGroupApps",
+   "needs": "none"
+  },
+  "SettingsPageAppsDefaults": {
+   "address": "ms-settings:defaultapps",
+   "group": "SettingsPageGroupApps",
+   "needs": "none"
+  },
+  "SettingsPageAppsForWebsites": {
+   "address": "ms-settings:appsforwebsites",
+   "group": "SettingsPageGroupApps",
+   "needs": "none"
+  },
+  "SettingsPageAppsNotifications": {
+   "address": "ms-settings:notifications",
+   "group": "SettingsPageGroupPCSystem",
+   "needs": "none"
+  },
+  "SettingsPageAudio": {
+   "address": "ms-settings:sound",
+   "group": "SettingsPageGroupPCSystem",
+   "needs": "none"
+  },
+  "SettingsPageBackground": {
+   "address": "ms-settings:personalization-background",
+   "group": "SettingsPageGroupPersonalization",
+   "needs": "none"
+  },
+  "SettingsPageClipboard": {
+   "address": "ms-settings:clipboard",
+   "group": "SettingsPageGroupPCSystem",
+   "needs": "none"
+  },
+  "SettingsPageColors": {
+   "address": "ms-settings:colors",
+   "group": "SettingsPageGroupPersonalization",
+   "needs": "none"
+  },
+  "SettingsPageContinuum": {
+   "address": "ms-settings:project",
+   "group": "SettingsPageGroupPCSystem",
+   "needs": "none"
+  },
+  "SettingsPageDeviceEncryption": {
+   "address": "ms-settings:deviceencryption",
+   "group": "SettingsPageGroupPrivacy",
+   "needs": "none"
+  },
+  "SettingsPageDevices": {
+   "address": "ms-settings:connecteddevices",
+   "group": "SettingsPageGroupDevices",
+   "needs": "none"
+  },
+  "SettingsPageDevicesCameras": {
+   "address": "ms-settings:camera",
+   "group": "SettingsPageGroupDevices",
+   "needs": "none"
+  },
+  "SettingsPageDevicesDL": {
+   "address": "ms-settings:personalization-lighting",
+   "group": "SettingsPageGroupPersonalization",
+   "needs": "none"
+  },
+  "SettingsPageDevicesKeyboard": {
+   "address": "ms-settings:devices-keyboard",
+   "group": "SettingsPageGroupDevices",
+   "needs": "none"
+  },
+  "SettingsPageDevicesMobileDevices": {
+   "address": "ms-settings:mobile-devices",
+   "group": "SettingsPageGroupDevices",
+   "needs": "none"
+  },
+  "SettingsPageDevicesPen": {
+   "address": "ms-settings:pen",
+   "group": "SettingsPageGroupDevices",
+   "needs": "pen"
+  },
+  "SettingsPageDevicesPrinters": {
+   "address": "ms-settings:printers",
+   "group": "SettingsPageGroupDevices",
+   "needs": "none"
+  },
+  "SettingsPageDevicesTouch": {
+   "address": "ms-settings:devices-touch",
+   "group": "SettingsPageGroupDevices",
+   "needs": "touch"
+  },
+  "SettingsPageDevicesTouchpad": {
+   "address": "ms-settings:devices-touchpad",
+   "group": "SettingsPageGroupDevices",
+   "needs": "touchpad"
+  },
+  "SettingsPageEaseOfAccessAudio": {
+   "address": "ms-settings:easeofaccess-audio",
+   "group": "SettingsPageGroupEaseOfAccess",
+   "needs": "none"
+  },
+  "SettingsPageEaseOfAccessClosedCaptioning": {
+   "address": "ms-settings:easeofaccess-closedcaptioning",
+   "group": "SettingsPageGroupEaseOfAccess",
+   "needs": "none"
+  },
+  "SettingsPageEaseOfAccessColorFilter": {
+   "address": "ms-settings:easeofaccess-colorfilter",
+   "group": "SettingsPageGroupEaseOfAccess",
+   "needs": "none"
+  },
+  "SettingsPageEaseOfAccessEyeGaze": {
+   "address": "ms-settings:easeofaccess-eyecontrol",
+   "group": "SettingsPageGroupEaseOfAccess",
+   "needs": "none"
+  },
+  "SettingsPageEaseOfAccessHearingAids": {
+   "address": "ms-settings:easeofaccess-hearingaids",
+   "group": "SettingsPageGroupEaseOfAccess",
+   "needs": "none"
+  },
+  "SettingsPageEaseOfAccessHighContrast": {
+   "address": "ms-settings:easeofaccess-highcontrast",
+   "group": "SettingsPageGroupEaseOfAccess",
+   "needs": "none"
+  },
+  "SettingsPageEaseOfAccessKeyboard": {
+   "address": "ms-settings:easeofaccess-keyboard",
+   "group": "SettingsPageGroupEaseOfAccess",
+   "needs": "none"
+  },
+  "SettingsPageEaseOfAccessMagnifier": {
+   "address": "ms-settings:easeofaccess-magnifier",
+   "group": "SettingsPageGroupEaseOfAccess",
+   "needs": "none"
+  },
+  "SettingsPageEaseOfAccessMouse": {
+   "address": "ms-settings:easeofaccess-mouse",
+   "group": "SettingsPageGroupEaseOfAccess",
+   "needs": "none"
+  },
+  "SettingsPageEaseOfAccessMousePointer": {
+   "address": "ms-settings:easeofaccess-mousepointer",
+   "group": "SettingsPageGroupEaseOfAccess",
+   "needs": "none"
+  },
+  "SettingsPageEaseOfAccessNarrator": {
+   "address": "ms-settings:easeofaccess-narrator",
+   "group": "SettingsPageGroupEaseOfAccess",
+   "needs": "none"
+  },
+  "SettingsPageEaseOfAccessScreenTint": {
+   "address": "ms-settings:easeofaccess-screentint",
+   "group": "SettingsPageGroupEaseOfAccess",
+   "needs": "none"
+  },
+  "SettingsPageEaseOfAccessSpeechRecognition": {
+   "address": "ms-settings:easeofaccess-speechrecognition",
+   "group": "SettingsPageGroupEaseOfAccess",
+   "needs": "none"
+  },
+  "SettingsPageEaseOfAccessTextCursor": {
+   "address": "ms-settings:easeofaccess-cursor",
+   "group": "SettingsPageGroupEaseOfAccess",
+   "needs": "none"
+  },
+  "SettingsPageEaseOfAccessTextSize": {
+   "address": "ms-settings:easeofaccess-display",
+   "group": "SettingsPageGroupEaseOfAccess",
+   "needs": "none"
+  },
+  "SettingsPageEaseOfAccessVisualEffects": {
+   "address": "ms-settings:easeofaccess-visualeffects",
+   "group": "SettingsPageGroupEaseOfAccess",
+   "needs": "none"
+  },
+  "SettingsPageFindMyDevice": {
+   "address": "ms-settings:findmydevice",
+   "group": "SettingsPageGroupPrivacy",
+   "needs": "none"
+  },
+  "SettingsPageFlights": {
+   "address": "ms-settings:windowsinsider",
+   "group": "SettingsPageGroupRestore",
+   "needs": "none"
+  },
+  "SettingsPageFocus": {
+   "address": "ms-settings:quiethours",
+   "group": "SettingsPageGroupPCSystem",
+   "needs": "none"
+  },
+  "SettingsPageFonts": {
+   "address": "ms-settings:fonts",
+   "group": "SettingsPageGroupPersonalization",
+   "needs": "none"
+  },
+  "SettingsPageGameBar": {
+   "address": "ms-settings:gaming-gamebar",
+   "group": "SettingsPageGroupGaming",
+   "needs": "none"
+  },
+  "SettingsPageGameDVR": {
+   "address": "ms-settings:gaming-gamedvr",
+   "group": "SettingsPageGroupGaming",
+   "needs": "none"
+  },
+  "SettingsPageGameMode": {
+   "address": "ms-settings:gaming-gamemode",
+   "group": "SettingsPageGroupGaming",
+   "needs": "none"
+  },
+  "SettingsPageGamingPosture": {
+   "address": "ms-settings:gaming-fullscreen",
+   "group": "SettingsPageGroupGaming",
+   "needs": "none"
+  },
+  "SettingsPageGroupAccounts_Home": {
+   "address": "ms-settings:accounts",
+   "group": "SettingsPageGroupAccounts",
+   "needs": "none"
+  },
+  "SettingsPageInstalledApps": {
+   "address": "ms-settings:appsfeatures",
+   "group": "SettingsPageGroupApps",
+   "needs": "none"
+  },
+  "SettingsPageLockScreen": {
+   "address": "ms-settings:lockscreen",
+   "group": "SettingsPageGroupPersonalization",
+   "needs": "none"
+  },
+  "SettingsPageMaps": {
+   "address": "ms-settings:maps",
+   "group": "SettingsPageGroupApps",
+   "needs": "none"
+  },
+  "SettingsPageMultiTasking": {
+   "address": "ms-settings:multitasking",
+   "group": "SettingsPageGroupPCSystem",
+   "needs": "none"
+  },
+  "SettingsPageNetworkAirplaneMode": {
+   "address": "ms-settings:network-airplanemode",
+   "group": "SettingsPageGroupNetwork",
+   "needs": "none"
+  },
+  "SettingsPageNetworkDialup": {
+   "address": "ms-settings:network-dialup",
+   "group": "SettingsPageGroupNetwork",
+   "needs": "none"
+  },
+  "SettingsPageNetworkEthernet": {
+   "address": "ms-settings:network-ethernet",
+   "group": "SettingsPageGroupNetwork",
+   "needs": "none"
+  },
+  "SettingsPageNetworkManageAdapterOptions": {
+   "address": "ms-settings:network-advancedsettings",
+   "group": "SettingsPageGroupNetwork",
+   "needs": "none"
+  },
+  "SettingsPageNetworkMobileHotspot": {
+   "address": "ms-settings:network-mobilehotspot",
+   "group": "SettingsPageGroupNetwork",
+   "needs": "none"
+  },
+  "SettingsPageNetworkProxy": {
+   "address": "ms-settings:network-proxy",
+   "group": "SettingsPageGroupNetwork",
+   "needs": "none"
+  },
+  "SettingsPageNetworkVPN": {
+   "address": "ms-settings:network-vpn",
+   "group": "SettingsPageGroupNetwork",
+   "needs": "none"
+  },
+  "SettingsPageNetworkWiFi": {
+   "address": "ms-settings:network-wifi",
+   "group": "SettingsPageGroupNetwork",
+   "needs": "none"
+  },
+  "SettingsPageOptionalFeatures": {
+   "address": "ms-settings:optionalfeatures",
+   "group": "SettingsPageGroupPCSystem",
+   "needs": "none"
+  },
+  "SettingsPageOtherUsers": {
+   "address": "ms-settings:otherusers",
+   "group": "SettingsPageGroupAccounts",
+   "needs": "none"
+  },
+  "SettingsPagePCSystemAutoPlay": {
+   "address": "ms-settings:autoplay",
+   "group": "SettingsPageGroupDevices",
+   "needs": "none"
+  },
+  "SettingsPagePCSystemDeviceSettings": {
+   "address": "ms-settings:mousetouchpad",
+   "group": "SettingsPageGroupDevices",
+   "needs": "none"
+  },
+  "SettingsPagePCSystemDisplay": {
+   "address": "ms-settings:display",
+   "group": "SettingsPageGroupPCSystem",
+   "needs": "none"
+  },
+  "SettingsPagePasskeysManagement": {
+   "address": "ms-settings:savedpasskeys",
+   "group": "SettingsPageGroupAccounts",
+   "needs": "none"
+  },
+  "SettingsPagePersonalization60813048": {
+   "address": "ms-settings:personalization-contextmenu",
+   "group": "SettingsPageGroupPersonalization",
+   "needs": "none"
+  },
+  "SettingsPagePersonalizationTextInput": {
+   "address": "ms-settings:personalization-textinput",
+   "group": "SettingsPageGroupPersonalization",
+   "needs": "none"
+  },
+  "SettingsPagePowerAndBattery": {
+   "address": "ms-settings:powersleep",
+   "group": "SettingsPageGroupPCSystem",
+   "needs": "none"
+  },
+  "SettingsPagePrivacyAccountInfo": {
+   "address": "ms-settings:privacy-accountinfo",
+   "group": "SettingsPageGroupPrivacy",
+   "needs": "none"
+  },
+  "SettingsPagePrivacyAppDiagnostics": {
+   "address": "ms-settings:privacy-appdiagnostics",
+   "group": "SettingsPageGroupPrivacy",
+   "needs": "none"
+  },
+  "SettingsPagePrivacyAppRequestedDownloads": {
+   "address": "ms-settings:privacy-automaticfiledownloads",
+   "group": "SettingsPageGroupPrivacy",
+   "needs": "none"
+  },
+  "SettingsPagePrivacyBroadFileSystemAccess": {
+   "address": "ms-settings:privacy-broadfilesystemaccess",
+   "group": "SettingsPageGroupPrivacy",
+   "needs": "none"
+  },
+  "SettingsPagePrivacyCalendar": {
+   "address": "ms-settings:privacy-calendar",
+   "group": "SettingsPageGroupPrivacy",
+   "needs": "none"
+  },
+  "SettingsPagePrivacyCallHistory": {
+   "address": "ms-settings:privacy-callhistory",
+   "group": "SettingsPageGroupPrivacy",
+   "needs": "none"
+  },
+  "SettingsPagePrivacyContacts": {
+   "address": "ms-settings:privacy-contacts",
+   "group": "SettingsPageGroupPrivacy",
+   "needs": "none"
+  },
+  "SettingsPagePrivacyCustomPeripherals": {
+   "address": "ms-settings:privacy-customdevices",
+   "group": "SettingsPageGroupPrivacy",
+   "needs": "none"
+  },
+  "SettingsPagePrivacyDocuments": {
+   "address": "ms-settings:privacy-documents",
+   "group": "SettingsPageGroupPrivacy",
+   "needs": "none"
+  },
+  "SettingsPagePrivacyDownloadsFolder": {
+   "address": "ms-settings:privacy-downloadsfolder",
+   "group": "SettingsPageGroupPrivacy",
+   "needs": "none"
+  },
+  "SettingsPagePrivacyEmail": {
+   "address": "ms-settings:privacy-email",
+   "group": "SettingsPageGroupPrivacy",
+   "needs": "none"
+  },
+  "SettingsPagePrivacyForegroundTextAccess": {
+   "address": "ms-settings:privacy-foregroundtextaccess",
+   "group": "SettingsPageGroupPrivacy",
+   "needs": "none"
+  },
+  "SettingsPagePrivacyGeneral": {
+   "address": "ms-settings:privacy-general",
+   "group": "SettingsPageGroupPrivacy",
+   "needs": "none"
+  },
+  "SettingsPagePrivacyGraphicsCaptureProgrammatic": {
+   "address": "ms-settings:privacy-graphicscaptureprogrammatic",
+   "group": "SettingsPageGroupPrivacy",
+   "needs": "none"
+  },
+  "SettingsPagePrivacyGraphicsCaptureWithoutBorder": {
+   "address": "ms-settings:privacy-graphicscapturewithoutborder",
+   "group": "SettingsPageGroupPrivacy",
+   "needs": "none"
+  },
+  "SettingsPagePrivacyLocation": {
+   "address": "ms-settings:privacy-location",
+   "group": "SettingsPageGroupPrivacy",
+   "needs": "none"
+  },
+  "SettingsPagePrivacyMessaging": {
+   "address": "ms-settings:privacy-messaging",
+   "group": "SettingsPageGroupPrivacy",
+   "needs": "none"
+  },
+  "SettingsPagePrivacyMicrophone": {
+   "address": "ms-settings:privacy-microphone",
+   "group": "SettingsPageGroupPrivacy",
+   "needs": "none"
+  },
+  "SettingsPagePrivacyMusicLibrary": {
+   "address": "ms-settings:privacy-musiclibrary",
+   "group": "SettingsPageGroupPrivacy",
+   "needs": "none"
+  },
+  "SettingsPagePrivacyNotifications": {
+   "address": "ms-settings:privacy-notifications",
+   "group": "SettingsPageGroupPrivacy",
+   "needs": "none"
+  },
+  "SettingsPagePrivacyPasskeys": {
+   "address": "ms-settings:privacy-passkeys",
+   "group": "SettingsPageGroupPrivacy",
+   "needs": "none"
+  },
+  "SettingsPagePrivacyPersonalization": {
+   "address": "ms-settings:privacy-speechtyping",
+   "group": "SettingsPageGroupPrivacy",
+   "needs": "none"
+  },
+  "SettingsPagePrivacyPhoneCall": {
+   "address": "ms-settings:privacy-phonecalls",
+   "group": "SettingsPageGroupPrivacy",
+   "needs": "none"
+  },
+  "SettingsPagePrivacyPictures": {
+   "address": "ms-settings:privacy-pictures",
+   "group": "SettingsPageGroupPrivacy",
+   "needs": "none"
+  },
+  "SettingsPagePrivacyRadios": {
+   "address": "ms-settings:privacy-radios",
+   "group": "SettingsPageGroupPrivacy",
+   "needs": "none"
+  },
+  "SettingsPagePrivacySIUFSettings": {
+   "address": "ms-settings:privacy-feedback",
+   "group": "SettingsPageGroupPrivacy",
+   "needs": "none"
+  },
+  "SettingsPagePrivacySpeech": {
+   "address": "ms-settings:privacy-speech",
+   "group": "SettingsPageGroupPrivacy",
+   "needs": "none"
+  },
+  "SettingsPagePrivacySystemAIModels": {
+   "address": "ms-settings:privacy-systemaimodels",
+   "group": "SettingsPageGroupPrivacy",
+   "needs": "none"
+  },
+  "SettingsPagePrivacyTasks": {
+   "address": "ms-settings:privacy-tasks",
+   "group": "SettingsPageGroupPrivacy",
+   "needs": "none"
+  },
+  "SettingsPagePrivacyVideos": {
+   "address": "ms-settings:privacy-videos",
+   "group": "SettingsPageGroupPrivacy",
+   "needs": "none"
+  },
+  "SettingsPagePrivacyVoiceActivation": {
+   "address": "ms-settings:privacy-voiceactivation",
+   "group": "SettingsPageGroupPrivacy",
+   "needs": "none"
+  },
+  "SettingsPagePrivacyWebcam": {
+   "address": "ms-settings:privacy-webcam",
+   "group": "SettingsPageGroupPrivacy",
+   "needs": "none"
+  },
+  "SettingsPageRationalizedSearchSettings": {
+   "address": "ms-settings:search",
+   "group": "SettingsPageGroupPrivacy",
+   "needs": "none"
+  },
+  "SettingsPageRemoteDesktop": {
+   "address": "ms-settings:remotedesktop",
+   "group": "SettingsPageGroupPCSystem",
+   "needs": "none"
+  },
+  "SettingsPageRestoreMusUpdate": {
+   "address": "ms-settings:windowsupdate",
+   "group": "SettingsPageGroupRestore",
+   "needs": "none"
+  },
+  "SettingsPageRestoreRestore": {
+   "address": "ms-settings:recovery",
+   "group": "SettingsPageGroupPCSystem",
+   "needs": "none"
+  },
+  "SettingsPageResume": {
+   "address": "ms-settings:system-resume",
+   "group": "SettingsPageGroupPCSystem",
+   "needs": "none"
+  },
+  "SettingsPageSearchPermissionsAndHistory": {
+   "address": "ms-settings:search-permissions",
+   "group": "SettingsPageGroupPrivacy",
+   "needs": "none"
+  },
+  "SettingsPageSharedExperiences": {
+   "address": "ms-settings:crossdevice",
+   "group": "SettingsPageGroupPCSystem",
+   "needs": "none"
+  },
+  "SettingsPageSignInOptions": {
+   "address": "ms-settings:signinoptions",
+   "group": "SettingsPageGroupAccounts",
+   "needs": "none"
+  },
+  "SettingsPageSpeech": {
+   "address": "ms-settings:speech",
+   "group": "SettingsPageGroupTimeRegion",
+   "needs": "none"
+  },
+  "SettingsPageStart": {
+   "address": "ms-settings:personalization-start",
+   "group": "SettingsPageGroupPersonalization",
+   "needs": "none"
+  },
+  "SettingsPageStartup": {
+   "address": "ms-settings:startupapps",
+   "group": "SettingsPageGroupApps",
+   "needs": "none"
+  },
+  "SettingsPageStorageSenseStorageOverview": {
+   "address": "ms-settings:storagesense",
+   "group": "SettingsPageGroupPCSystem",
+   "needs": "none"
+  },
+  "SettingsPageSystemComponents": {
+   "address": "ms-settings:systemcomponents",
+   "group": "SettingsPageGroupPCSystem",
+   "needs": "none"
+  },
+  "SettingsPageTaskbar": {
+   "address": "ms-settings:taskbar",
+   "group": "SettingsPageGroupPersonalization",
+   "needs": "none"
+  },
+  "SettingsPageThemes": {
+   "address": "ms-settings:themes",
+   "group": "SettingsPageGroupPersonalization",
+   "needs": "none"
+  },
+  "SettingsPageTimeRegionDateTime": {
+   "address": "ms-settings:dateandtime",
+   "group": "SettingsPageGroupTimeRegion",
+   "needs": "none"
+  },
+  "SettingsPageTimeRegionLanguage": {
+   "address": "ms-settings:regionlanguage",
+   "group": "SettingsPageGroupTimeRegion",
+   "needs": "none"
+  },
+  "SettingsPageTimeRegionSpelling": {
+   "address": "ms-settings:typing",
+   "group": "SettingsPageGroupTimeRegion",
+   "needs": "none"
+  },
+  "SettingsPageTroubleshoot": {
+   "address": "ms-settings:troubleshoot",
+   "group": "SettingsPageGroupPCSystem",
+   "needs": "none"
+  },
+  "SettingsPageUsb": {
+   "address": "ms-settings:usb",
+   "group": "SettingsPageGroupDevices",
+   "needs": "none"
+  },
+  "SettingsPageUserIntent": {
+   "address": "ms-settings:deviceusage",
+   "group": "SettingsPageGroupPersonalization",
+   "needs": "none"
+  },
+  "SettingsPageVideo": {
+   "address": "ms-settings:videoplayback",
+   "group": "SettingsPageGroupApps",
+   "needs": "none"
+  },
+  "SettingsPageWindowsDefender": {
+   "address": "ms-settings:windowsdefender",
+   "group": "SettingsPageGroupPrivacy",
+   "needs": "none"
+  },
+  "SettingsPageWorkAccess": {
+   "address": "ms-settings:workplace",
+   "group": "SettingsPageGroupAccounts",
+   "needs": "none"
+  },
+  "SettingsPageYourFamilyGroup": {
+   "address": "ms-settings:family-group",
+   "group": "SettingsPageGroupAccounts",
+   "needs": "none"
+  }
  },
  "pairingFixture": {
   "addresses": [
@@ -255,6 +1456,13 @@
   }
  },
  "retired": {
+  "setting:ms-settings:network-cellular": "Settings shows its front page for it on this PC",
+  "setting:ms-settings:network-directaccess": "Settings shows its front page for it on this PC",
+  "setting:ms-settings:privacy-activityhistory": "Settings shows its front page for it on this PC",
+  "setting:ms-settings:privacy-backgroundapps": "Settings shows its front page for it on this PC",
+  "setting:ms-settings:privacy-eyetracker": "Settings shows its front page for it on this PC",
+  "setting:ms-settings:privacy-motion": "Settings shows its front page for it on this PC",
+  "setting:ms-settings:wheel": "Settings shows its front page for it on this PC",
   "setting:comexp.msc": "Windows Tools opens it",
   "setting:compmgmt.msc": "Windows Tools opens it",
   "setting:control /bthprops.cpl": "Bluetooth is a Settings page in Windows 11",
@@ -326,6 +1534,7 @@
  },
  "security": {},
  "successors": {
+  "setting:ms-settings:keyboard": "AAA_SettingsPageTimeRegionLanguage-2",
   "setting:%windir%/system32/odbcad32.exe": "{4BCD16D0-BA72-4F0D-88F9-50D912BFA2B2}",
   "setting:SystemPropertiesAdvanced.exe": "{B1FE5142-DEDD-409B-BCC8-547EC08DE84E}",
   "setting:control /name Microsoft.GameControllers": "{CD2A5953-36A2-427D-B762-3610F37A5D89}",

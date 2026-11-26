@@ -64,17 +64,23 @@ fn page_window() -> Option<isize> {
         .map(|(hwnd, _)| hwnd)
 }
 
-/// The text elements of the window, each with its automation id, name and top edge, top first.
-fn texts(automation: &IUIAutomation, hwnd: isize) -> Vec<(i32, i32, String, String)> {
+/// The text elements of the window (with `any`, every element with a name, its control type
+/// after its id), each with its automation id, name and top edge, top first.
+fn texts(automation: &IUIAutomation, hwnd: isize, any: bool) -> Vec<(i32, i32, String, String)> {
     // SAFETY: COM calls on a live automation client; every interface is released by Drop.
     unsafe {
         let Ok(root) = automation.ElementFromHandle(HWND(hwnd as *mut _)) else {
             return Vec::new();
         };
-        let Ok(condition) = automation.CreatePropertyCondition(
-            windows::Win32::UI::Accessibility::UIA_ControlTypePropertyId,
-            &windows::Win32::System::Variant::VARIANT::from(UIA_TextControlTypeId.0),
-        ) else {
+        let condition = if any {
+            automation.CreateTrueCondition()
+        } else {
+            automation.CreatePropertyCondition(
+                windows::Win32::UI::Accessibility::UIA_ControlTypePropertyId,
+                &windows::Win32::System::Variant::VARIANT::from(UIA_TextControlTypeId.0),
+            )
+        };
+        let Ok(condition) = condition else {
             return Vec::new();
         };
         let Ok(all) = root.FindAll(TreeScope_Descendants, &condition) else {
@@ -89,10 +95,17 @@ fn texts(automation: &IUIAutomation, hwnd: isize) -> Vec<(i32, i32, String, Stri
                 .CurrentName()
                 .map(|n| n.to_string())
                 .unwrap_or_default();
-            let id = element
+            let mut id = element
                 .CurrentAutomationId()
                 .map(|n| n.to_string())
                 .unwrap_or_default();
+            if any {
+                if name.is_empty() {
+                    continue;
+                }
+                let kind = element.CurrentControlType().map(|t| t.0).unwrap_or(0);
+                id = format!("{id} [{kind}]");
+            }
             let rect = element.CurrentBoundingRectangle().unwrap_or_default();
             out.push((rect.top, rect.left, id, name));
         }
@@ -108,18 +121,42 @@ fn window_top(hwnd: isize) -> i32 {
     rect.top
 }
 
-/// The page's title: the text element `PageTitle` names, else the first text element of the
-/// window's header band whose name is not the window's own.
-fn header(automation: &IUIAutomation, hwnd: isize) -> Option<String> {
-    let found = texts(automation, hwnd);
-    if let Some((_, _, _, name)) = found.iter().find(|(_, _, id, _)| id == TITLE_ID) {
-        return Some(name.clone());
+/// The page's title, as the spike found it (2.8). Settings draws its title as a breadcrumb, a
+/// row of text elements with no automation id under the window's "Settings" label ("System",
+/// "Display", "Night light"): the title is the row's last. Windows Security's title is its
+/// element `TITLE_ID` names.
+fn header(automation: &IUIAutomation, hwnd: isize, security: bool) -> Option<String> {
+    let found = texts(automation, hwnd, security);
+    let top = window_top(hwnd);
+    if security {
+        // Windows Security's title is an element with no automation id in the band under its
+        // label, beside the back button (the spike: "Virus & threat protection" at 57 px).
+        return found
+            .iter()
+            .find(|(y, _, id, name)| {
+                (TITLE_BAND.0..=TITLE_BAND.1).contains(&(*y - top))
+                    && id.starts_with(" [")
+                    && name != "Back"
+            })
+            .map(|(_, _, _, name)| name.clone());
     }
-    None
+    let row = found
+        .iter()
+        .filter(|(y, _, id, name)| *y - top >= 30 && id.is_empty() && !name.is_empty())
+        .map(|(y, ..)| *y)
+        .min()?;
+    found
+        .iter()
+        .filter(|(y, _, id, _)| *y == row && id.is_empty())
+        .max_by_key(|(_, x, ..)| *x)
+        .map(|(_, _, _, name)| name.clone())
 }
 
-/// The automation id of a Settings or Windows Security page's title, from the spike.
-const TITLE_ID: &str = "PageTitle";
+/// What Settings' front page reads in its breadcrumb, from the spike.
+const FRONT_PAGE: &str = "Home";
+
+/// Where a Windows Security page's title sits, in pixels below the window's top (the spike).
+const TITLE_BAND: (i32, i32) = (45, 70);
 
 fn open(address: &str) {
     // SAFETY: wide strings alive for the call; the shell's default verb on an address.
@@ -151,7 +188,10 @@ fn read_the_settings_headers() {
     let spike = std::env::var("FLASHRAIL_HEADER_SPIKE").as_deref() == Ok("1");
     let root = concat!(env!("FLASHRAIL_WORKSPACE_ROOT"), "/target/windows-settings");
     let wanted: Vec<String> = if spike {
-        SPIKE.iter().map(|s| s.to_string()).collect()
+        match std::env::var("FLASHRAIL_HEADER_SPIKE_ADDRESSES") {
+            Ok(list) => list.split(',').map(str::to_string).collect(),
+            Err(_) => SPIKE.iter().map(|s| s.to_string()).collect(),
+        }
     } else {
         let text = std::fs::read_to_string(format!("{root}/to-confirm.json"))
             .expect("target/windows-settings/to-confirm.json: run the generator first");
@@ -178,34 +218,50 @@ fn read_the_settings_headers() {
     let read = std::env::var("FLASHRAIL_HEADERS_READ").unwrap_or_else(|_| "unknown".into());
     let mut out = Vec::new();
     for address in &wanted {
+        // Each page in a window of its own, so no reading is the page before's.
+        close_all();
+        let gone = Instant::now() + Duration::from_secs(5);
+        while page_window().is_some() && Instant::now() < gone {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let security = address.starts_with("windowsdefender:");
         open(address);
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut got: Option<String> = None;
+        let mut before: Option<String> = None;
         let mut window = None;
+        std::thread::sleep(Duration::from_millis(700));
         while Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(250));
+            std::thread::sleep(Duration::from_millis(300));
             window = page_window();
             if let Some(hwnd) = window {
                 if spike {
                     continue;
                 }
-                if let Some(title) = header(&automation, hwnd) {
-                    got = Some(title);
+                // The same title twice in a row: the page has settled.
+                let now = header(&automation, hwnd, security);
+                if now.is_some() && now == before {
+                    got = now;
                     break;
                 }
+                before = now;
             }
         }
         if spike {
             println!("== {address}: window {window:?}");
             if let Some(hwnd) = window {
                 let top = window_top(hwnd);
-                for (y, x, id, name) in texts(&automation, hwnd).into_iter().take(40) {
+                for (y, x, id, name) in texts(&automation, hwnd, security).into_iter().take(40) {
                     println!("  y {:4} x {:4} id {id:?} name {name:?}", y - top, x);
                 }
             }
             continue;
         }
-        let record = match got {
+        let record = match got.or(before) {
+            // Settings shows its front page for an address its PC does not have.
+            Some(title) if title == FRONT_PAGE => {
+                serde_json::json!({"address": address, "notHere": true, "header": title, "read": read})
+            }
             Some(title) => serde_json::json!({"address": address, "header": title, "read": read}),
             None => serde_json::json!({"address": address, "header": null, "read": read}),
         };

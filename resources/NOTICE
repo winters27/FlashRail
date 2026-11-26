@@ -1,13 +1,18 @@
-WindowsSettings.json
+The Windows settings list (resources/windows-settings/)
 
-Taken from Microsoft PowerToys, src/modules/launcher/Plugins/
-Microsoft.PowerToys.Run.Plugin.WindowsSettings/WindowsSettings.json
+Built by scripts/windows-settings.py from what Windows says about itself: the
+names and search keywords of its Settings pages and Control Panel tasks are
+Windows' own, read from Windows' settings search cache and shell32's task file.
+
+Rows and their former names kept from Microsoft PowerToys,
+src/modules/launcher/Plugins/Microsoft.PowerToys.Run.Plugin.WindowsSettings/
+WindowsSettings.json:
 
 Copyright (c) Microsoft Corporation.
 Licensed under the MIT License.
 
 Windows settings pages are not files, so no filesystem or registry scan can
-find them. They exist only as a catalog, and this is Microsoft's own.
+find them. They exist only as a catalog, and this one is Windows' own.
 
 --------------------------------------------------------------------------
 
