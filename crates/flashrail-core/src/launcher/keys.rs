@@ -347,8 +347,9 @@ pub fn route(input: &KeyInput, state: &KeyState) -> Outcome {
 /// What Tab does with the field's text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TabDoes {
-    /// Nothing typed: nothing.
-    Nothing,
+    /// Nothing typed: Quick AI with an empty prompt, or the AI settings while nobody is set up
+    /// to answer (SECTION-CE 4.7, the Tab key always offered).
+    QuickAi,
     /// A path: finish it, as every shell and address bar does.
     Complete(String),
     /// Anything else: ask the model.
@@ -356,11 +357,11 @@ pub enum TabDoes {
 }
 
 /// What Tab does with `query` in the field, trimmed: a path finishes itself, anything else is a
-/// question for the model, and nothing typed asks nothing.
+/// question for the model, and nothing typed opens Quick AI.
 pub fn tab_does(query: &str) -> TabDoes {
     let typed = query.trim();
     if typed.is_empty() {
-        TabDoes::Nothing
+        TabDoes::QuickAi
     } else if crate::launcher::elsewhere::is_path(typed) {
         TabDoes::Complete(typed.to_string())
     } else {
@@ -931,10 +932,10 @@ mod tests {
         assert_eq!(pressed(0x31, "!", "1").base_chord, None, "a digit");
     }
 
-    /// Tab finishes a path, asks the model anything else, and does nothing with nothing typed.
+    /// Tab finishes a path, asks the model anything else, and opens Quick AI with nothing typed.
     #[test]
     fn tab_finishes_a_path_or_asks_the_model() {
-        assert_eq!(tab_does("  "), TabDoes::Nothing);
+        assert_eq!(tab_does("  "), TabDoes::QuickAi);
         assert_eq!(
             tab_does(" C:\\Us "),
             TabDoes::Complete("C:\\Us".to_string())

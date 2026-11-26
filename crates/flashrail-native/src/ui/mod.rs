@@ -7,6 +7,7 @@ pub mod driver;
 pub mod events;
 pub mod fold;
 pub mod glaze;
+pub mod grain;
 pub mod guard;
 pub mod icons;
 pub mod launcher;
@@ -167,7 +168,7 @@ pub fn open_launcher(
     loaded: theme::Loaded,
     cx: &mut App,
 ) -> Result<Opened, String> {
-    let colours = theme::row_colours(look.theme, look.glass_strength);
+    let colours = theme::colours_of(&look);
     let mut hwnd = 0isize;
     let (view_brain, view_send) = (brain.clone(), send.clone());
     let (window, view) = gpui_kit::open_window(launcher_options(launcher, cx), cx, |window, cx| {

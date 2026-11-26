@@ -143,8 +143,14 @@ impl Default for Hotkey {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum Theme {
-    /// Neutral near-black with a desaturated blue-grey accent. The default,
-    /// and the palette Flashrail shares with StreamNook.
+    /// Spectral Monochrome, the default: near-black opaque surfaces in four neutral steps,
+    /// every ink opaque, no accent. Colour appears only as light: a lit edge on the selected
+    /// row splitting into a faint spectrum, native icons, and the semantic reds. Drawn on a
+    /// solid window, so the backdrop material is never applied under it.
+    #[default]
+    Spectral,
+    /// Neutral near-black with a desaturated blue-grey accent, and the palette Flashrail
+    /// shares with StreamNook.
     ///
     /// The alias is a rename, not a spare spelling. This was called
     /// `winters-glass` and is written `frost` now, and every preferences file
@@ -153,7 +159,6 @@ pub enum Theme {
     /// not reset somebody's theme, it would reset **every preference they
     /// have**. It is read for as long as files written before the rename can
     /// still be around, which is longer than it feels like.
-    #[default]
     #[serde(alias = "winters-glass")]
     Frost,
     /// The same glass on a pale ground. The only theme that is not dark, and
@@ -197,6 +202,8 @@ impl Theme {
     /// neither of those is the canvas.
     pub fn tint(self) -> (u8, u8, u8) {
         match self {
+            // Spectral's surface, `--surface: #111113`: neutral, no cast.
+            Theme::Spectral => (17, 17, 19),
             // Matches `--core-background: #c9cacd`.
             Theme::FrostLight => (201, 202, 205),
             // Two levels under `--core-background` (#0c0c0d), as v0.4.8's Rust tinted it: the
@@ -226,9 +233,35 @@ impl Theme {
     pub fn tint_alpha(self, asked: u8) -> u8 {
         match self {
             Theme::FrostLight => (u16::from(asked) * 7 / 10) as u8,
+            // Spectral's frost is fixed, with its surface's own alpha over it, so its inks hold
+            // their contrast over any wallpaper, a white one included (`--backdrop-tint`).
+            Theme::Spectral => SPECTRAL_TINT_ALPHA,
             _ => asked,
         }
     }
+
+    /// The ring DWM draws along the window's rounded corner in this theme, as a COLORREF
+    /// (`0x00BBGGRR`): Spectral's `--border`. The other themes draw their own edge and ask DWM
+    /// for none.
+    pub fn ring(self) -> Option<u32> {
+        matches!(self, Theme::Spectral).then_some(0x0031_2d2d)
+    }
+}
+
+/// The opacity of Spectral's tint on the backdrop sheet, out of 255 (`--backdrop-tint`, 0.8).
+pub const SPECTRAL_TINT_ALPHA: u8 = 204;
+
+/// How much of the launcher's light and texture is drawn (`appearance.effects`).
+///
+/// `Reduced` drops the grain, the spectral fringe, the sparkle's colour split and the focus
+/// ring's coloured sides, and draws the lit edges as solid lines at their mean strength. The
+/// launcher is complete either way: only texture and light change.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Effects {
+    #[default]
+    Full,
+    Reduced,
 }
 
 /// Which face the interface is set in.
@@ -343,13 +376,16 @@ pub struct Appearance {
     /// In compact mode, the favorites as icons in the bar while the field is empty (Raycast's
     /// "Show Favorites in Compact Mode"). Off by default.
     pub compact_favorites: bool,
+    /// The launcher's grain, fringe and coloured light, or none of them.
+    #[serde(default, deserialize_with = "crate::json_store::forgiving")]
+    pub effects: Effects,
 }
 
 impl Default for Appearance {
     fn default() -> Self {
         Self {
             backdrop: Backdrop::Acrylic,
-            theme: Theme::Frost,
+            theme: Theme::Spectral,
             chroma_strength: 1.0,
             font: InterfaceFont::Satoshi,
             glass_strength: 1.0,
@@ -359,6 +395,7 @@ impl Default for Appearance {
             summon_on: SummonOn::Cursor,
             window_mode: WindowMode::Expanded,
             compact_favorites: false,
+            effects: Effects::Full,
         }
     }
 }
@@ -3191,6 +3228,7 @@ mod sealed_paths {
 
         assert_eq!(Backdrop::default(), fresh.backdrop);
         assert_eq!(Theme::default(), fresh.theme);
+        assert_eq!(Effects::default(), fresh.effects);
         assert_eq!(InterfaceFont::default(), fresh.font);
         assert_eq!(SummonOn::default(), fresh.summon_on);
         assert_eq!(AfterCapture::default(), Screenshot::default().after);
@@ -3198,6 +3236,33 @@ mod sealed_paths {
             Option::<crate::taps::Modifier>::default(),
             Taps::default().modifier
         );
+    }
+
+    /// A fresh install draws Spectral with every effect on; "Reduce effects" is written as
+    /// `"reduced"` and read back; a file from before either existed keeps its theme and gets
+    /// the effects on; an effects value Flashrail does not know falls back to on, keeping the
+    /// rest of the file.
+    #[test]
+    fn effects_default_to_full_and_round_trip() {
+        let fresh = Appearance::default();
+        assert_eq!((fresh.theme, fresh.effects), (Theme::Spectral, Effects::Full));
+        assert!(Theme::Spectral.ring().is_some() && Theme::Frost.ring().is_none());
+        assert_eq!(Theme::Spectral.tint_alpha(232), SPECTRAL_TINT_ALPHA);
+        let reduced = Appearance {
+            effects: Effects::Reduced,
+            ..Appearance::default()
+        };
+        let written = serde_json::to_value(&reduced).expect("written");
+        assert_eq!(written["effects"], "reduced");
+        assert_eq!(written["theme"], "spectral");
+        let read: Appearance = serde_json::from_value(written).expect("read");
+        assert_eq!(read.effects, Effects::Reduced);
+        let older: Appearance =
+            serde_json::from_str(r#"{ "theme": "oilslick" }"#).expect("an older file");
+        assert_eq!((older.theme, older.effects), (Theme::Oilslick, Effects::Full));
+        let unknown: Appearance =
+            serde_json::from_str(r#"{ "theme": "moss", "effects": "sparkly" }"#).expect("read");
+        assert_eq!((unknown.theme, unknown.effects), (Theme::Moss, Effects::Full));
     }
 
     /// One unreadable value must not cost every other setting.

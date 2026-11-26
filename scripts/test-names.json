@@ -4368,7 +4368,9 @@
         "keysheet::tests::the_sections_read_in_the_order_somebody_meets_them",
         "keysheet::tests::the_summon_key_leads_because_nothing_else_is_reachable_without_it",
         "launcher::chip::tests::the_chip_says_who_answers_and_offers_tab_once_something_is_typed",
+        "launcher::chip::tests::the_control_says_set_up_ai_or_quick_ai_and_always_offers_tab",
         "launcher::elsewhere::tests::a_blank_query_wants_nothing_below_its_commands",
+        "launcher::elsewhere::tests::a_file_row_marks_its_match_in_the_paths_tail",
         "launcher::elsewhere::tests::a_files_name_is_offered_but_never_leads",
         "launcher::elsewhere::tests::a_tab_and_a_page_are_marked_in_the_title_and_the_address",
         "launcher::elsewhere::tests::a_typed_address_is_at_the_top_and_stays_there",
@@ -4406,6 +4408,9 @@
         "launcher::footer::tests::a_failed_search_says_so_and_why_in_a_sentence",
         "launcher::footer::tests::a_hint_is_cut_into_its_sentences",
         "launcher::footer::tests::a_pass_through_reason_starts_a_sentence",
+        "launcher::footer::tests::enter_words_name_the_action_by_kind",
+        "launcher::footer::tests::esc_says_clear_with_text_dismiss_when_empty_and_back_in_a_view",
+        "launcher::footer::tests::every_key_is_spelled_as_windows_prints_it",
         "launcher::footer::tests::every_menu_entry_has_its_drawing",
         "launcher::footer::tests::still_reading_does_not_blame_the_word_typed",
         "launcher::footer::tests::the_footer_names_ctrl_k_unless_the_map_moved_the_actions_elsewhere",
@@ -4562,6 +4567,7 @@
         "launcher::rows::tests::a_path_keeps_its_end_and_anything_else_its_start",
         "launcher::rows::tests::a_recent_setting_says_where_it_lives",
         "launcher::rows::tests::a_repeated_id_keeps_its_first_row",
+        "launcher::rows::tests::a_rows_shortcut_is_its_binding_else_windows_own_for_its_target",
         "launcher::rows::tests::an_application_and_an_emoji_say_nothing_after_their_title",
         "launcher::rows::tests::an_empty_list_keeps_the_selection_and_a_shorter_one_clamps_it",
         "launcher::rows::tests::an_extension_command_names_its_extension_and_says_more_only_when_there_is_more",
@@ -4672,6 +4678,7 @@
         "placement::tests::every_choice_survives_being_stored",
         "placement::tests::the_work_area_is_used_rather_than_the_full_screen",
         "preferences::sealed_paths::a_binding_that_cannot_be_read_does_not_take_the_others_with_it",
+        "preferences::sealed_paths::effects_default_to_full_and_round_trip",
         "preferences::sealed_paths::every_object_reachable_from_preferences_reads_from_an_empty_one",
         "preferences::sealed_paths::every_sealed_path_leads_somewhere_real",
         "preferences::sealed_paths::no_api_key_is_written_in_plain_text",
@@ -5838,6 +5845,7 @@
         "websearch::tests::the_default_engine_is_the_first_one",
         "websearch::tests::the_fallbacks_are_read_in_their_order_each_once",
         "websearch::tests::the_heading_names_the_query_and_keeps_its_end",
+        "websearch::tests::the_heading_quotes_the_query_curly",
         "websearch::tests::the_words_are_escaped_and_the_address_around_them_is_not",
         "welcome::tests::a_first_run_lets_the_welcome_say_it_rather_than_opening_settings",
         "welcome::tests::a_key_that_works_is_not_a_thing_to_go_and_fix",
@@ -6929,6 +6937,7 @@
         "ui::glaze::tests::a_faces_light_is_drawn_in_flat_bands_a_level_apart",
         "ui::glaze::tests::a_masked_layer_is_banded_along_its_mask",
         "ui::glaze::tests::a_shadows_blur_is_the_stylesheets_halved",
+        "ui::grain::tests::the_grain_is_one_fixed_faint_tile",
         "ui::guard::tests::a_callback_that_returns_answers_through_the_guard_and_leaves_no_depth",
         "ui::guard::tests::every_poll_of_a_polled_future_runs_inside_the_guard",
         "ui::guard::tests::with_no_path_installed_a_panic_goes_on_and_the_depth_is_put_back",
@@ -6943,6 +6952,7 @@
         "ui::tests::a_trim_is_busy_while_the_launcher_is_up_and_answers_what_it_holds_when_hidden",
         "ui::tests::memory_recovering_is_told_to_the_view",
         "ui::theme::tests::each_face_is_v048s_with_its_features",
+        "ui::theme::tests::frosted_spectral_reads_over_a_white_or_a_black_desktop",
         "ui::theme::tests::the_caret_blinks_as_windows_has_it",
         "ui::theme::tests::the_dark_theme_keeps_v048s_secondary_text_and_match_colour",
         "ui::theme::tests::the_footers_words_are_a_headings_ink_on_both_themes",
@@ -6953,6 +6963,7 @@
         "ui::theme_parity::the_evaluator_reads_what_the_stylesheet_writes",
         "ui::theme_parity::the_glaze_is_v048s_on_every_theme",
         "ui::theme_parity::the_launchers_colours_are_v048s_tokens_on_every_theme_and_glass",
+        "ui::theme_parity::the_spectral_colours_are_its_tokens",
         "ui::theme_parity::the_tracking_is_v048s",
         "ui::tray_menu::tests::a_point_survives_the_message",
         "ui::tray_menu::tests::open_summons_and_quit_quits"
@@ -6967,10 +6978,13 @@
       ]
     },
     "flashrail-native/test/fonts": {
-      "ignored": [],
+      "ignored": [
+        "grayscale_coverage_levels_against_cleartype_collapsed"
+      ],
       "run": [
         "a_build_with_a_retired_variable_set_is_refused_naming_the_new_one",
-        "satoshi_loads_from_the_embedded_bytes_at_exact_weights"
+        "satoshi_loads_from_the_embedded_bytes_at_exact_weights",
+        "text_without_subpixel_rendering_is_rastered_with_many_coverage_levels"
       ]
     },
     "flashrail-native/test/real_window": {
@@ -7118,10 +7132,18 @@
         "list::the_list_is_drawn_under_headings_and_the_section_keys_step_through_them",
         "list::the_wait_for_an_icon_is_given_up_when_the_list_changes",
         "look::a_fonts_row_shows_a_line_in_its_own_face",
+        "look::a_shortcut_chip_sits_left_of_the_kind_and_gives_way_last",
         "look::a_themes_wash_and_the_face_follow_the_look",
+        "look::keycaps_are_one_quiet_cap_per_chord",
+        "look::nothing_animates_at_rest_in_spectral",
+        "look::reduced_effects_draw_no_grain_and_no_fringe",
+        "look::spectral_inks_are_opaque_and_one_per_role",
         "look::the_answer_takes_the_querys_display_face_and_each_run_its_tracking",
         "look::the_empty_marks_contrast_is_the_same_on_light_and_dark",
         "look::the_footer_mark_is_the_vector_in_the_themes_ink",
+        "look::the_hints_pair_each_key_with_its_word_and_the_status_takes_navigates_room",
+        "look::the_quick_ai_control_has_no_fill_and_always_offers_tab",
+        "look::the_selected_row_is_a_neutral_slab_with_a_lit_top_and_left_edge",
         "motion::a_change_in_a_launcher_behind_another_window_runs_to_its_end",
         "motion::a_menu_entrys_fill_eases_as_the_choice_moves",
         "motion::a_rows_fill_eases_as_the_selection_moves",
@@ -7166,7 +7188,8 @@
         "tab::a_stuck_completion_holds_no_tab_for_other_text",
         "tab::a_tab_for_other_text_gives_up_the_wait_for_the_first",
         "tab::tab_asks_the_model_or_says_why_it_cannot",
-        "tab::tab_finishes_a_path_typed"
+        "tab::tab_finishes_a_path_typed",
+        "tab::tab_on_an_empty_field_opens_quick_ai_or_its_settings"
       ]
     },
     "flashrail-native/test/vsync_park": {

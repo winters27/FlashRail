@@ -50,6 +50,49 @@ pub struct Row {
     /// The program the row came from: for a remembered page or an open tab, its browser's, which
     /// a page opens in (D217 h).
     pub program: Option<String>,
+    /// The row's own shortcut as a chord (`Win+E`), drawn as one keycap left of its kind
+    /// (D274): the person's binding for it, else Windows' own for its target.
+    pub shortcut: Option<String>,
+}
+
+/// Windows' own shortcuts for the targets that have one (SECTION-CE 4.9), matched by what the
+/// row opens, never by its title: the program's file name, or its packaged app id.
+pub fn windows_shortcut(mode: &str, target: &str) -> Option<&'static str> {
+    if !matches!(mode, "app" | "exe" | "setting") {
+        return None;
+    }
+    let lower = target.to_ascii_lowercase();
+    let file = lower
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(&lower)
+        .trim_end_matches('"');
+    let app_id = lower.strip_prefix("shell:appsfolder\\").unwrap_or("");
+    Some(match () {
+        _ if file == "explorer.exe" || app_id == "microsoft.windows.explorer" => "Win+E",
+        _ if lower == "ms-settings:"
+            || app_id.starts_with("windows.immersivecontrolpanel_cw5n1h2txyewy!") =>
+        {
+            "Win+I"
+        }
+        _ if file == "taskmgr.exe" => "Ctrl+Shift+Escape",
+        _ if file == "snippingtool.exe" || app_id.starts_with("microsoft.screensketch_") => {
+            "Win+Shift+S"
+        }
+        _ if lower == "shell:::{2559a1f3-21d7-11d4-bdaf-00c04f60b9f0}" => "Win+R",
+        _ if lower == "ms-actioncenter:" => "Win+N",
+        _ if lower == "ms-actioncenter:controlcenter/&showfooter=true" => "Win+A",
+        _ => return None,
+    })
+}
+
+/// `row` with the shortcut the person bound to it, when one of `bindings` runs its id: a
+/// person's binding wins over Windows' own.
+pub fn bound(mut row: Row, bindings: &[crate::bindings::Binding]) -> Row {
+    if let Some(binding) = bindings.iter().find(|binding| binding.action == row.id) {
+        row.shortcut = Some(binding.accelerator.clone());
+    }
+    row
 }
 
 /// The row for `result`.
@@ -91,6 +134,7 @@ pub fn row(result: &SearchResult) -> Row {
         source_matched: Vec::new(),
         address: None,
         program: None,
+        shortcut: windows_shortcut(&result.mode, &result.entrypoint).map(str::to_string),
     }
 }
 
@@ -767,6 +811,82 @@ mod tests {
         let own = crate::registry::SearchResult { heading: None, ..recent };
         let shown = row(&own);
         assert_eq!((shown.group.as_str(), shown.source.as_str()), ("Windows Settings", "System"));
+    }
+
+    /// A row's shortcut is Windows' own for what it opens (D274): File Explorer's Win+E by its
+    /// program, whatever it is titled, never by a title alone; the person's binding wins.
+    #[test]
+    fn a_rows_shortcut_is_its_binding_else_windows_own_for_its_target() {
+        let result = |mode: &str, title: &str, target: &str| crate::registry::SearchResult {
+            id: format!("{mode}:{title}"),
+            extension: String::new(),
+            extension_title: "Applications".into(),
+            title: title.into(),
+            subtitle: String::new(),
+            mode: mode.into(),
+            entrypoint: target.into(),
+            icon: None,
+            panel: None,
+            toggle: None,
+            matched: Vec::new(),
+            alias: None,
+            heading: None,
+            strong: false,
+        };
+        let shortcut = |mode: &str, title: &str, target: &str| row(&result(mode, title, target)).shortcut;
+        assert_eq!(
+            shortcut("app", "File Explorer", r"C:\Windows\explorer.exe").as_deref(),
+            Some("Win+E")
+        );
+        assert_eq!(
+            shortcut("app", "Files", r"shell:AppsFolder\Microsoft.Windows.Explorer").as_deref(),
+            Some("Win+E"),
+            "by its target, whatever it is titled"
+        );
+        assert_eq!(
+            shortcut("app", "File Explorer", r"C:\Tools\fe.exe"),
+            None,
+            "a title alone gives no shortcut"
+        );
+        assert_eq!(
+            shortcut(
+                "app",
+                "Settings",
+                r"shell:AppsFolder\windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel"
+            )
+            .as_deref(),
+            Some("Win+I")
+        );
+        assert_eq!(
+            shortcut("app", "Task Manager", r"C:\Windows\System32\Taskmgr.exe").as_deref(),
+            Some("Ctrl+Shift+Escape")
+        );
+        assert_eq!(
+            shortcut("app", "Snipping Tool", r"shell:AppsFolder\Microsoft.ScreenSketch_8wekyb3d8bbwe!App")
+                .as_deref(),
+            Some("Win+Shift+S")
+        );
+        assert_eq!(shortcut("app", "Notepad", r"C:\Windows\notepad.exe"), None);
+        assert_eq!(
+            shortcut("file", "explorer.exe", r"C:\Windows\explorer.exe"),
+            None,
+            "a file found by name is not the program"
+        );
+        let bindings = [crate::bindings::Binding {
+            accelerator: "Ctrl+Shift+F".into(),
+            action: "app:File Explorer".into(),
+            source: crate::bindings::Source::Selection,
+            replace: true,
+            argument: None,
+        }];
+        let mine = bound(row(&result("app", "File Explorer", r"C:\Windows\explorer.exe")), &bindings);
+        assert_eq!(mine.shortcut.as_deref(), Some("Ctrl+Shift+F"), "the person's binding wins");
+        let other = bound(row(&result("app", "Notepad", r"C:\Windows\notepad.exe")), &bindings);
+        assert_eq!(other.shortcut, None);
+        assert_eq!(
+            crate::launcher::footer::keycaps("Ctrl+Shift+Escape"),
+            ["Ctrl", "Shift", "Esc"]
+        );
     }
 
     #[test]

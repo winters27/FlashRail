@@ -102,6 +102,7 @@ pub struct Look {
     pub glass_strength: f32,
     pub chroma_strength: f32,
     pub font: crate::preferences::InterfaceFont,
+    pub effects: crate::preferences::Effects,
 }
 
 impl Look {
@@ -114,6 +115,7 @@ impl Look {
             glass_strength: appearance.glass_strength,
             chroma_strength: appearance.chroma_strength,
             font: appearance.font,
+            effects: appearance.effects,
         }
     }
 }

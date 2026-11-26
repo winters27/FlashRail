@@ -74,6 +74,31 @@ pub fn face(asker: &Asker, query: &str) -> Face {
     }
 }
 
+/// Spectral's Quick AI control (SECTION-CE 4.7): a mark, a short label and the Tab key, always
+/// offered, since Tab on an empty field opens Quick AI too. Who answers and on which model move
+/// to its tooltip and accessible name ([`tooltip`], [`label`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Control {
+    /// "Set up AI" while nobody is set up, else "Quick AI".
+    pub label: &'static str,
+    /// The provider's mark, once somebody is set up; before, the sparkle.
+    pub mark: Option<String>,
+    pub tab: bool,
+}
+
+/// The words Spectral's control says while nobody is set up, and once somebody is.
+pub const SET_UP: &str = "Set up AI";
+pub const QUICK_AI: &str = "Quick AI";
+
+/// Spectral's control for `asker`.
+pub fn control(asker: &Asker) -> Control {
+    Control {
+        label: if asker.ready { QUICK_AI } else { SET_UP },
+        mark: asker.ready.then(|| asker.id.clone()),
+        tab: true,
+    }
+}
+
 /// What a screen reader names the chip, a button that opens the AI settings: what it asks for
 /// while nothing is set up, else who answers.
 pub fn label(face: &Face) -> String {
@@ -151,5 +176,38 @@ mod tests {
         assert_eq!(not_ready(&openai("x")), None);
         assert_eq!(tooltip(&unset), "Nothing is set up to answer yet.");
         assert_eq!(tooltip(&openai("x")), "OpenAI answers when you press Tab");
+    }
+
+    /// Spectral's control says "Set up AI" with the sparkle until somebody is set up, then
+    /// "Quick AI" with their mark; the Tab key is offered either way, typed or not; who answers
+    /// stays in the accessible name and the tooltip.
+    #[test]
+    fn the_control_says_set_up_ai_or_quick_ai_and_always_offers_tab() {
+        let unset = Asker::default();
+        assert_eq!(
+            control(&unset),
+            Control {
+                label: "Set up AI",
+                mark: None,
+                tab: true
+            }
+        );
+        assert_eq!(
+            control(&openai("gpt-5")),
+            Control {
+                label: "Quick AI",
+                mark: Some("openai".into()),
+                tab: true
+            }
+        );
+        assert_eq!(
+            label(&face(&openai("gpt-5"), "")),
+            "AI settings, gpt-5 answers"
+        );
+        assert_eq!(
+            crate::launcher::keys::tab_does(""),
+            crate::launcher::keys::TabDoes::QuickAi,
+            "the Tab key is offered on an empty field, so Tab there must do something"
+        );
     }
 }

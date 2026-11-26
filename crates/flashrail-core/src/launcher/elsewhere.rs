@@ -320,6 +320,8 @@ pub fn matched(mut rows: Vec<Row>, query: &str) -> Vec<Row> {
         let Some(address) = address else {
             if let Some((_, matched)) = crate::registry::match_name(&needle, &row.title) {
                 row.matched = matched;
+            } else if matches!(row.mode.as_str(), "file" | "folder") {
+                row.source_matched = path_tail_matched(&needle, &row.source);
             }
             continue;
         };
@@ -336,6 +338,34 @@ pub fn matched(mut rows: Vec<Row>, query: &str) -> Vec<Row> {
         }
     }
     rows
+}
+
+/// The letters of `path` that `needle` (lower case) matches within its last two components, as
+/// indices into `path` counted in characters: a file found by its folder is marked there
+/// (SECTION-CE 8). A match deeper in the path is not marked.
+fn path_tail_matched(needle: &[char], path: &str) -> Vec<usize> {
+    let chars: Vec<char> = path.chars().collect();
+    let cuts: Vec<usize> = chars
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| matches!(c, '\\' | '/'))
+        .map(|(at, _)| at)
+        .collect();
+    // A path ending in a separator ends with an empty component, not counted.
+    let parts = if chars.last().is_some_and(|c| matches!(c, '\\' | '/')) {
+        &cuts[..cuts.len() - 1]
+    } else {
+        &cuts[..]
+    };
+    let start = if parts.len() >= 2 {
+        parts[parts.len() - 2] + 1
+    } else {
+        0
+    };
+    let tail: String = chars[start..].iter().collect();
+    crate::registry::match_name(needle, &tail)
+        .map(|(_, matched)| matched.into_iter().map(|at| start + at).collect())
+        .unwrap_or_default()
 }
 
 /// A file or folder the file search found.
@@ -784,6 +814,38 @@ mod tests {
         assert!(matched(vec![file("Quarterly report.pdf")], "  ")[0]
             .matched
             .is_empty());
+    }
+
+    /// A file found by its folder has the letters the query matched marked in its path's last
+    /// two components, where the path is drawn after its name; a match only deeper in the path
+    /// marks nothing, and a file whose name matched keeps its path plain (SECTION-CE 8).
+    #[test]
+    fn a_file_row_marks_its_match_in_the_paths_tail() {
+        let file = |path: &str| {
+            let name = path.rsplit('\\').next().unwrap_or(path);
+            file_row(&FileHit {
+                name: name.into(),
+                path: path.into(),
+                is_dir: false,
+                snippet: None,
+            })
+        };
+        let marked = |row: &Row| -> String {
+            row.source
+                .chars()
+                .enumerate()
+                .filter(|(at, _)| row.source_matched.contains(at))
+                .map(|(_, c)| c)
+                .collect()
+        };
+        let found = matched(vec![file(r"C:\Users\b\Projects\flashrail\notes.txt")], "flashrail");
+        assert!(found[0].matched.is_empty(), "the name matched");
+        assert_eq!(marked(&found[0]), "flashrail", "{:?} in {}", found[0].source_matched, found[0].source);
+        let deep = matched(vec![file(r"C:\Users\b\Projects\flashrail\notes.txt")], "users");
+        assert!(deep[0].source_matched.is_empty(), "a match deep in the path was marked");
+        let named = matched(vec![file(r"C:\Users\b\notes.txt")], "notes");
+        assert!(!named[0].matched.is_empty());
+        assert!(named[0].source_matched.is_empty(), "a file found by its name marked its path");
     }
 
     /// Tabs read late take the place of the tab rows on screen, after the files and before the
@@ -1442,7 +1504,7 @@ mod tests {
             ]
         );
         for row in &rows {
-            assert_eq!(row.group, "Use \"qqzzv\" with\u{2026}");
+            assert_eq!(row.group, "Use \u{201c}qqzzv\u{201d} with\u{2026}");
             assert_eq!(row.mode, "websearch");
             assert_eq!(
                 crate::launcher::footer::open_word(Some(row)),
@@ -1475,7 +1537,7 @@ mod tests {
 
         // Alone: the section's heading, then its rows.
         let alone = lines_for(&rows, true);
-        assert_eq!(alone[0], Line::Heading("Use \"qqzzv\" with\u{2026}".into()));
+        assert_eq!(alone[0], Line::Heading("Use \u{201c}qqzzv\u{201d} with\u{2026}".into()));
         assert_eq!(alone.len(), 4);
         // At the foot: a command, then the section under its own heading.
         let mut both = vec![command("app:q", "Qq app")];
@@ -1483,7 +1545,7 @@ mod tests {
         let both = crate::launcher::list::in_display_order(both);
         assert_eq!(both[0].id, "app:q");
         let lines = lines_for(&both, true);
-        assert_eq!(lines[2], Line::Heading("Use \"qqzzv\" with\u{2026}".into()));
+        assert_eq!(lines[2], Line::Heading("Use \u{201c}qqzzv\u{201d} with\u{2026}".into()));
         assert_eq!(lines.last(), Some(&Line::Row(3)));
     }
 

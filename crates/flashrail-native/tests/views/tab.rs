@@ -20,8 +20,7 @@ fn named(launcher: &mut Launcher) -> Option<String> {
         .read_with(launcher.cx, |view, _| view.not_drawn().map(str::to_string))
 }
 
-/// A path finishes itself in the field; Tab with nothing typed does nothing and asks nothing;
-/// Tab never types a tab.
+/// A path finishes itself in the field; Tab never types a tab.
 #[gpui::test]
 fn tab_finishes_a_path_typed(cx: &mut TestAppContext) {
     let brain = std::sync::Arc::new(FakeBrain::new());
@@ -29,18 +28,12 @@ fn tab_finishes_a_path_typed(cx: &mut TestAppContext) {
     let mut launcher = open_over(cx, brain);
     launcher.pressed("tab");
     assert_eq!(launcher.query(), "", "Tab typed into an empty field");
-    let asked = |launcher: &Launcher| {
-        launcher
+    assert!(
+        !launcher
             .calls()
             .iter()
-            .filter(|call| matches!(call, BrainCall::CompletePath(_) | BrainCall::AiReady))
-            .count()
-    };
-    // The one `ai_ready` is the chip's, asked as the view was made.
-    assert_eq!(
-        asked(&launcher),
-        1,
-        "Tab with nothing typed asked something"
+            .any(|call| matches!(call, BrainCall::CompletePath(_))),
+        "Tab with nothing typed asked for a completion"
     );
     launcher.typed("C:\\Us");
     launcher.pressed("tab");
@@ -177,6 +170,37 @@ fn tab_asks_the_model_or_says_why_it_cannot(cx: &mut TestAppContext) {
     brain.set_ai(Err("the brain stopped".into()));
     launcher.pressed("tab");
     assert_eq!(status(&mut launcher), "The brain stopped");
+}
+
+/// Tab on an empty field is Quick AI's (SECTION-CE 4.7, the Tab key always shown): with nobody
+/// set up it goes to the AI settings, as a press on the control does (named as not drawn
+/// natively); with somebody set up it would open Quick AI with an empty prompt, named the same
+/// way; nothing is typed either way.
+#[gpui::test]
+fn tab_on_an_empty_field_opens_quick_ai_or_its_settings(cx: &mut TestAppContext) {
+    let brain = std::sync::Arc::new(FakeBrain::new());
+    brain.set_ai(Ok(Asker {
+        why_not: "Nothing is set up to answer yet.".into(),
+        ..Asker::default()
+    }));
+    let mut launcher = open_over(cx, brain.clone());
+    launcher.pressed("tab");
+    assert_eq!(
+        named(&mut launcher),
+        Some(flashrail_core::launcher::enter::settings_not_drawn()),
+        "Tab on an empty field with nobody set up did not go to the AI settings"
+    );
+    assert_eq!(launcher.query(), "");
+    launcher.pressed("down");
+    brain.set_ai(Ok(Asker {
+        ready: true,
+        id: "openai".into(),
+        name: "OpenAI".into(),
+        ..Asker::default()
+    }));
+    launcher.pressed("tab");
+    assert_eq!(named(&mut launcher), Some(not_drawn("AI Chat")));
+    assert_eq!(launcher.query(), "");
 }
 
 /// `?` on an exactly empty field names the keyboard reference and types nothing; after any

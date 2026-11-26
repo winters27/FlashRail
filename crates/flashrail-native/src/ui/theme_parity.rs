@@ -1247,6 +1247,106 @@ fn the_chroma_washes_are_v048s() {
     }
 }
 
+/// Spectral's colours are its tokens in the stylesheet (`[data-theme="spectral"]`), each one
+/// opaque: the surfaces, the inks, the ring, the lit edge, the slab, the tiles and the fringe's
+/// five colours; the window's surface whatever the glass strength, since Spectral has no glass.
+#[test]
+fn the_spectral_colours_are_its_tokens() {
+    let s = Sheet::of("spectral");
+    for glass in GLASS {
+        let c = row_colours(Theme::Spectral, glass as f32);
+        let p = c.spectral.expect("Spectral's own colours");
+        // The window's own steps are laid over its surface, and land on their tokens there.
+        let surface = s.colour("--surface");
+        let on_surface = |colour: Hsla| laid(drawn(colour), surface);
+        let laid_pairs = [
+            ("the footer's band", c.chin, "--chin"),
+            ("the fade into the footer", c.fade, "--chin"),
+            ("the line under the search row", c.hairline, "--hairline"),
+            ("the selected row, flat", c.selected, "--selected-fill"),
+            ("the slab's top", p.slab.0, "--slab-top"),
+            ("the slab's foot", p.slab.1, "--slab-foot"),
+            ("a row under the pointer", c.hover, "--hover-fill"),
+            ("a lettered face", c.tile, "--elevated"),
+        ];
+        for (what, native, token) in laid_pairs {
+            same(
+                &format!("spectral: {what} over the surface"),
+                on_surface(native),
+                s.colour(token),
+            );
+            assert!(native.a < 1.0, "{what} is not laid over the surface");
+        }
+        let frost: f64 = s.value("--frost").trim().parse().expect("a number");
+        same(
+            "the window's surface, frosted",
+            drawn(c.fill),
+            [surface[0], surface[1], surface[2], frost],
+        );
+        let solid = crate::ui::theme::spectral_colours(false);
+        same("the window's surface, solid", drawn(solid.fill), surface);
+        let tint: f64 = s.value("--backdrop-tint").trim().parse().expect("a number");
+        assert_eq!(
+            f64::from(Theme::Spectral.tint_alpha(232)),
+            (tint * 255.0).round(),
+            "the backdrop's tint is --backdrop-tint"
+        );
+        assert_eq!(Theme::Spectral.tint(), (17, 17, 19), "the backdrop's tint is --surface");
+        let pairs = [
+            ("titles and the query", c.text, "--text-1"),
+            ("a row's source and kind", c.meta, "--text-2"),
+            ("the footer's words", c.footer, "--text-2"),
+            ("the magnifier", c.lead, "--text-3"),
+            ("headings", p.heading, "--text-3"),
+            ("the ring", p.border, "--border"),
+            ("the splits", c.hairline_strong, "--border"),
+            ("the scrollbar's thumb", c.thumb, "--border"),
+            ("the lit top edge", p.edge_lit, "--edge-lit"),
+            ("a popover", c.menu_fill, "--elevated"),
+            ("a keycap's face", p.elevated, "--elevated"),
+            ("matched letters", c.matched, "--light"),
+            ("light", p.light, "--light"),
+            ("a keycap's legend", p.legend, "--legend"),
+            ("a lettered face's letter", c.tile_text, "--legend"),
+            ("a tile's top", p.tile.0, "--tile-face-top"),
+            ("a tile's foot", p.tile.1, "--tile-face-foot"),
+            ("a tile's glyph", p.tile_glyph, "--tile-glyph"),
+            ("the update chip's words", p.info_text, "--info-text"),
+            ("cyan", p.fringe[0], "--spectral-cyan"),
+            ("violet", p.fringe[1], "--spectral-violet"),
+            ("magenta", p.fringe[2], "--spectral-magenta"),
+            ("amber", p.fringe[3], "--spectral-amber"),
+            ("warm red", p.fringe[4], "--spectral-red"),
+        ];
+        let wrong: Vec<String> = pairs
+            .into_iter()
+            .filter(|(_, native, token)| !alike(drawn(*native), s.colour(token)))
+            .map(|(what, native, token)| {
+                format!(
+                    "{what}: drawn {:?}, {token} {:?}",
+                    bytes(drawn(native)),
+                    bytes(s.colour(token))
+                )
+            })
+            .collect();
+        assert!(wrong.is_empty(), "spectral at glass {glass}:\n{}", wrong.join("\n"));
+        for (what, colour) in [("text", c.text), ("secondary", c.meta), ("headings", p.heading)] {
+            assert_eq!(colour.a, 1.0, "{what} is not opaque");
+        }
+    }
+    assert_eq!(s.value("--text-row-meta").trim(), "13px");
+    assert_eq!(
+        s.value("--grain-peak").trim().parse::<f32>().ok(),
+        Some(crate::ui::grain::PEAK),
+        "the grain's peak is --grain-peak"
+    );
+    assert_eq!(
+        crate::ui::launcher::SPECTRAL_META_SIZE,
+        13.0,
+        "a row's source and kind are drawn at --text-row-meta"
+    );
+}
+
 /// The tracking the launcher sets is the stylesheet's: `--track-tight` on the query and an
 /// answer's title, `--track-micro` on an alias chip.
 #[test]

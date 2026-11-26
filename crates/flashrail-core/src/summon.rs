@@ -74,6 +74,11 @@ pub fn apply_backdrop(
         let _ = window_vibrancy::clear_acrylic(window);
         let _ = window_vibrancy::clear_blur(window);
 
+        // A theme whose ring DWM draws (Spectral) has it drawn along DWM's own corner.
+        if let Some(ring) = theme.ring() {
+            dwm_ring(hwnd, ring);
+        }
+
         // The canvas colour belongs to the theme, and the sheet is the only
         // part of it the page cannot paint. See `Theme::tint`.
         let (r, g, b) = theme.tint();
@@ -179,6 +184,31 @@ fn round_corners(hwnd: isize) {
     match result {
         Ok(()) => println!("[flashrail] window corners rounded by DWM"),
         Err(err) => crate::say!("could not round window corners: {err}"),
+    }
+}
+
+/// The ring a theme's window wears (Spectral's `--border`, #2D2D31, as a COLORREF), drawn by
+/// DWM along the rounded corner it clips the window and its backdrop to.
+///
+/// A ring the page draws itself cannot agree with that clip: DWM's corner is not the page's
+/// arc, so at every corner the page's ring was cut where DWM's curve ran inside it, and the
+/// window's shadow showed through where it ran outside. With DWM drawing the ring on its own
+/// clip, the window's edge, its ring and its corner are one line; the page fills its whole
+/// rectangle and draws no ring.
+#[cfg(windows)]
+fn dwm_ring(hwnd: isize, ring: u32) {
+    use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_BORDER_COLOR};
+    // SAFETY: the attribute's value is a COLORREF, four bytes, that outlives the call.
+    let result = unsafe {
+        DwmSetWindowAttribute(
+            HWND(hwnd as *mut core::ffi::c_void),
+            DWMWA_BORDER_COLOR,
+            &ring as *const _ as *const core::ffi::c_void,
+            std::mem::size_of_val(&ring) as u32,
+        )
+    };
+    if let Err(err) = result {
+        crate::say!("could not colour the window's ring: {err}");
     }
 }
 

@@ -189,7 +189,8 @@ pub fn heading(query: &str) -> String {
     } else {
         typed.to_string()
     };
-    format!("Use \"{shown}\" with\u{2026}")
+    // Curly quotes (U+201C, U+201D), as type sets them (D240 b).
+    format!("Use \u{201c}{shown}\u{201d} with\u{2026}")
 }
 
 /// How many characters of a query the section's heading shows.
@@ -376,16 +377,27 @@ mod tests {
     /// sixty characters cut with an ellipsis inside the quotes.
     #[test]
     fn the_heading_names_the_query_and_keeps_its_end() {
-        assert_eq!(heading("  qqzzv "), "Use \"qqzzv\" with\u{2026}");
+        assert_eq!(heading("  qqzzv "), "Use \u{201c}qqzzv\u{201d} with\u{2026}");
         let long = "a".repeat(61);
         assert_eq!(
             heading(&long),
-            format!("Use \"{}\u{2026}\" with\u{2026}", "a".repeat(60))
+            format!("Use \u{201c}{}\u{2026}\u{201d} with\u{2026}", "a".repeat(60))
         );
         assert_eq!(
             heading(&"b".repeat(60)),
-            format!("Use \"{}\" with\u{2026}", "b".repeat(60))
+            format!("Use \u{201c}{}\u{201d} with\u{2026}", "b".repeat(60))
         );
+    }
+
+    /// The heading quotes the query curly (D240 b): an opening U+201C and a closing U+201D,
+    /// never a straight quote, a long query's cut inside them.
+    #[test]
+    fn the_heading_quotes_the_query_curly() {
+        let said = heading("weather tomorrow");
+        assert_eq!(said, "Use \u{201c}weather tomorrow\u{201d} with\u{2026}");
+        assert!(!said.contains('"'), "a straight quote in {said}");
+        let cut = heading(&"z".repeat(70));
+        assert!(cut.ends_with("\u{2026}\u{201d} with\u{2026}"), "{cut}");
     }
 
     /// **Web searches open in the browser picked while it is installed** (D235 c): by its name,

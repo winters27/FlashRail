@@ -1567,6 +1567,49 @@
   --accent-rgb: 157, 187, 150;
 }
 
+/*
+ * Spectral Monochrome, the native launcher's default (SECTION-CE 2.1).
+ *
+ * Opaque near-black steps with no cast, opaque inks, no accent. Light is the
+ * only colour: white along lit edges, splitting into the spectral traces at
+ * their brightest, never more than a 1px line. The native launcher draws it;
+ * the frozen front end never sets this theme.
+ */
+[data-theme="spectral"] {
+  --canvas: #09090b;
+  --surface: #111113;
+  --elevated: #19191c;
+  --selected-fill: #242427;
+  --slab-top: #28282b;
+  --slab-foot: #222225;
+  --hover-fill: #1a1a1d;
+  --border: #2d2d31;
+  --edge-lit: #3a3a3f;
+  --hairline: #1f1f22;
+  --chin: #0d0d0f;
+  --text-1: #f2f2f4;
+  --text-2: #a8a8ae;
+  --text-3: #909096;
+  --text-4: #5f5f66;
+  --legend: #c4c4ca;
+  --info-text: #d8d8dc;
+  --light: #ffffff;
+  --tile-face-top: #25252a;
+  --tile-face-foot: #1a1a1d;
+  --tile-glyph: #e6e6ea;
+  --spectral-cyan: #7fe7ff;
+  --spectral-violet: #b79cff;
+  --spectral-magenta: #ff7ad9;
+  --spectral-amber: #ffc46b;
+  --spectral-red: #ff7a66;
+  --grain-peak: 0.012;
+  /* Frosted (Brandon, 2026-11-25): the desktop blurred under a tint of
+     --surface at --backdrop-tint, the surface at --frost over it. */
+  --backdrop-tint: 0.8;
+  --frost: 0.55;
+  --text-row-meta: 13px;
+}
+
 :root {
   /* Overridden per face: only Segoe has a separate display cut. */
   --font-display: var(--font);

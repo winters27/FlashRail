@@ -218,6 +218,7 @@ fn a_new_backdrop_restyles_every_window() {
             glass_strength: 0.5,
             chroma_strength: 1.5,
             font: flashrail_core::preferences::InterfaceFont::Inter,
+            effects: flashrail_core::preferences::Effects::Full,
         })]
     );
 }

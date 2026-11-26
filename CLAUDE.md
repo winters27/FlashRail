@@ -85,12 +85,27 @@ the command that produced it.
 
 ## Design system
 
-`src/lib/theme/theme.css` owns every size and colour. Literal pixel font
-sizes and inline accent colours fail `npm run verify:source`. The accent
-is for selection, matches, focus and affirmative state, nothing else.
+`src/lib/theme/theme.css` owns every size and colour; the native launcher
+mirrors them in `crates/flashrail-native/src/ui/theme.rs`, held to the
+stylesheet by `theme_parity.rs`. Literal pixel font sizes and inline accent
+colours fail `npm run verify:source`.
 
-Restraint is the house style: no glows, 1px separators, no bordered chip
-buttons, no toast spam, and do not surface internal machinery as UI.
+The look is Brandon's Spectral Monochrome (`DESIGN-DIRECTION-SPECTRAL.md`,
+D273), the default theme: monochrome by foundation, spectral by
+interaction. Near-black opaque surfaces in neutral steps, opaque inks with
+one meaning each, and no accent: selection is a neutral slab, matches are
+white at a heavier weight, focus is a light ring. Colour appears only as
+light, as 1px lit edges splitting into faint spectral traces, plus native
+icons and semantic reds. Grain is one pre-made tile, never per frame.
+Nothing draws or animates at rest, and the launcher stays complete with
+every effect off ("Reduce effects", Windows' reduced motion). Today's seven
+themes stay selectable and keep their accent for selection, matches, focus
+and affirmative state.
+
+Restraint is the house style: no glow, bloom or blur (light is 1px lines),
+1px separators, no bordered chip buttons, no toast spam, and do not surface
+internal machinery as UI. Keys are spelled out as Windows prints them in
+quiet keycaps; no macOS symbols.
 
 ## Writing a commit message
 

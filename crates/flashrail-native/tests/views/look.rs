@@ -14,10 +14,7 @@ fn restyled(launcher: &mut Launcher, appearance: Appearance) {
     let view = launcher.view.clone();
     launcher.cx.update(|_, cx| {
         view.update(cx, |view, cx| {
-            view.set_colours(
-                flashrail_native::ui::theme::row_colours(look.theme, look.glass_strength),
-                cx,
-            );
+            view.set_colours(flashrail_native::ui::theme::colours_of(&look), cx);
             view.set_look(look, typeface(look.font, Loaded::default()), cx);
         })
     });
@@ -258,4 +255,297 @@ fn the_empty_marks_contrast_is_the_same_on_light_and_dark() {
         (dark - light).abs() <= 0.25,
         "the mark reads at {light:.2}:1 on light against {dark:.2}:1 on dark"
     );
+}
+
+/// The launcher in Spectral with `effects`, drawn.
+fn spectral(launcher: &mut Launcher, effects: flashrail_core::preferences::Effects) {
+    restyled(
+        launcher,
+        Appearance {
+            theme: Theme::Spectral,
+            effects,
+            ..Appearance::default()
+        },
+    );
+}
+
+/// Every Spectral ink is opaque and each role has one: titles in `--text-1`, a row's source
+/// and kind in `--text-2` on every row, selected or not, headings in `--text-3`, matches light;
+/// no accent anywhere (SECTION-CE 2.1, 3.2).
+#[test]
+fn spectral_inks_are_opaque_and_one_per_role() {
+    use flashrail_native::ui::theme::row_colours;
+    let c = row_colours(Theme::Spectral, 1.0);
+    let s = c.spectral.expect("Spectral's own colours");
+    let inks = [
+        ("title", c.text),
+        ("source and kind", c.meta),
+        ("source and kind on the selected row", c.text_2),
+        ("heading", s.heading),
+        ("matched letters", c.matched),
+        ("footer words", c.footer),
+        ("keycap legend", s.legend),
+    ];
+    for (role, ink) in inks {
+        assert_eq!(ink.a, 1.0, "{role} is not opaque");
+    }
+    assert_eq!(c.meta, c.text_2, "the secondary words change on the selected row");
+    assert_eq!(c.meta, c.footer);
+    for (a, b) in [(c.text, c.meta), (c.meta, s.heading), (c.text, c.matched)] {
+        assert_ne!(a, b, "two roles share an ink");
+    }
+    // Neutral: no channel more than six levels from another.
+    for (role, ink) in inks {
+        let rgb = ink.to_rgb();
+        let spread = [rgb.r, rgb.g, rgb.b].iter().copied().fold(0.0f32, f32::max)
+            - [rgb.r, rgb.g, rgb.b].iter().copied().fold(1.0f32, f32::min);
+        assert!(spread * 255.0 <= 6.5, "{role} has a cast: {ink:?}");
+    }
+}
+
+/// In Spectral the selected row is a neutral slab lit along its top and left, the window's ring
+/// is lit along its top, and the grain lies over the surface, the slab and the chin; with
+/// effects full the slab's light splits into the fringe at its head.
+#[gpui::test]
+fn the_selected_row_is_a_neutral_slab_with_a_lit_top_and_left_edge(cx: &mut TestAppContext) {
+    let rows = vec![
+        crate::row("app", "Firefox", "", "Application"),
+        crate::row("app", "Files", "", "Application"),
+    ];
+    let mut launcher = open(cx, rows);
+    spectral(&mut launcher, flashrail_core::preferences::Effects::Full);
+    for drawn in [
+        "slab",
+        "slab-edge-top",
+        "slab-edge-left",
+        "slab-fringe",
+        "slab-grain",
+        "window-grain",
+        "chin-grain",
+        "window-edge-lit",
+    ] {
+        assert!(
+            launcher.cx.debug_bounds(drawn).is_some(),
+            "{drawn} is not drawn"
+        );
+    }
+    // The selected row is the slab (the slab's probe is the row's own): the first, a row above
+    // the second.
+    let slab = launcher.cx.debug_bounds("slab").expect("the slab");
+    let second = launcher.cx.debug_bounds("row-1").expect("the second row");
+    assert_eq!(slab.size, second.size, "the slab is not a row");
+    assert!(slab.origin.y < second.origin.y, "the slab is not the first row");
+    assert!(launcher.cx.debug_bounds("row-0").is_none(), "the first row is not the slab");
+    let top = launcher.cx.debug_bounds("slab-edge-top").expect("its top edge");
+    assert_eq!(
+        (f32::from(top.size.height), top.origin.y),
+        (1.0, slab.origin.y),
+        "the top edge is one pixel along the slab's top"
+    );
+    let left = launcher.cx.debug_bounds("slab-edge-left").expect("its left edge");
+    assert_eq!(
+        (f32::from(left.size.width), left.origin.x),
+        (1.0, slab.origin.x),
+        "the left edge is one pixel along the slab's left"
+    );
+    // Moved off, the first row is no slab: no edge light on an unselected row.
+    launcher.pressed("down");
+    let moved = launcher.cx.debug_bounds("slab").expect("the slab moved");
+    assert_eq!(moved.origin, second.origin, "the slab did not move with the selection");
+    assert!(
+        launcher.cx.debug_bounds("row-0").is_some(),
+        "the first row is still the slab"
+    );
+    assert!(launcher.view.read_with(launcher.cx, |view, _| view.grain_held()));
+}
+
+/// "Reduce effects" draws no grain and no fringe and lets the grain's tile go; the slab keeps
+/// its edges, each one solid line; the glass themes draw neither.
+#[gpui::test]
+fn reduced_effects_draw_no_grain_and_no_fringe(cx: &mut TestAppContext) {
+    let rows = vec![crate::row("app", "Firefox", "", "Application")];
+    let mut launcher = open(cx, rows);
+    spectral(&mut launcher, flashrail_core::preferences::Effects::Full);
+    assert!(launcher.view.read_with(launcher.cx, |view, _| view.grain_held()));
+    spectral(&mut launcher, flashrail_core::preferences::Effects::Reduced);
+    for gone in ["slab-fringe", "slab-grain", "window-grain", "chin-grain"] {
+        assert!(
+            launcher.cx.debug_bounds(gone).is_none(),
+            "{gone} drawn with effects reduced"
+        );
+    }
+    for kept in ["slab", "slab-edge-top", "slab-edge-left", "window-edge-lit"] {
+        assert!(
+            launcher.cx.debug_bounds(kept).is_some(),
+            "{kept} is missing with effects reduced"
+        );
+    }
+    assert!(
+        !launcher.view.read_with(launcher.cx, |view, _| view.grain_held()),
+        "the grain's tile is held with effects reduced"
+    );
+    restyled(
+        &mut launcher,
+        Appearance {
+            theme: Theme::Frost,
+            ..Appearance::default()
+        },
+    );
+    for gone in ["slab", "slab-fringe", "window-grain", "window-edge-lit"] {
+        assert!(launcher.cx.debug_bounds(gone).is_none(), "{gone} drawn in Frost");
+    }
+}
+
+/// Spectral's footer is a row of key hints, each a cap and what it does now: Navigate on the
+/// left, then on the right the selected row's Enter words, Actions, and Escape's word, which
+/// says Clear while the field holds text and Dismiss when it is empty; the status line takes
+/// Navigate's room while it shows (SECTION-CE 4.6).
+#[gpui::test]
+fn the_hints_pair_each_key_with_its_word_and_the_status_takes_navigates_room(
+    cx: &mut TestAppContext,
+) {
+    use flashrail_core::launcher::enter::{Follow, Opened};
+    let brain = std::sync::Arc::new(flashrail_native::ui::brain::FakeBrain::new());
+    brain.set_rows(vec![crate::row("app", "Firefox", "", "Application")]);
+    brain.set_opened(Ok(Opened {
+        message: "Opening Firefox".to_string(),
+        follow: Follow::Nothing,
+    }));
+    let mut launcher = crate::open_over(cx, brain);
+    spectral(&mut launcher, flashrail_core::preferences::Effects::Full);
+    let hints = |launcher: &mut Launcher| {
+        launcher
+            .view
+            .read_with(launcher.cx, |view, _| view.hints_drawn().to_vec())
+    };
+    let words = |hints: &[(&'static str, String)], id: &str| {
+        hints
+            .iter()
+            .find(|(at, _)| *at == id)
+            .map(|(_, words)| words.clone())
+    };
+    let empty = hints(&mut launcher);
+    assert_eq!(words(&empty, "footer-navigate").as_deref(), Some("Navigate"));
+    assert_eq!(words(&empty, "footer-open").as_deref(), Some("Open Application"));
+    assert_eq!(words(&empty, "footer-esc").as_deref(), Some("Dismiss"));
+    assert!(
+        launcher.cx.debug_bounds("footer-actions").is_some()
+            || launcher.cx.debug_bounds("footer-actions-room").is_some(),
+        "the Actions room is not kept"
+    );
+    launcher.typed("fi");
+    let typed = hints(&mut launcher);
+    assert_eq!(words(&typed, "footer-esc").as_deref(), Some("Clear"));
+    // The Enter words are the footer's one loud line: the primary ink at 500.
+    let open = launcher.cx.debug_bounds("footer-open").expect("the Enter hint");
+    let esc = launcher.cx.debug_bounds("footer-esc").expect("the Esc hint");
+    assert!(open.origin.x < esc.origin.x, "Enter is not before Esc");
+    launcher.pressed("enter");
+    let said = hints(&mut launcher);
+    assert_eq!(words(&said, "footer-navigate"), None, "Navigate beside the status line");
+    assert!(launcher.cx.debug_bounds("footer-status").is_some());
+}
+
+/// Spectral's Quick AI control has no fill, says "Set up AI" with the Tab key on an empty field,
+/// and wears the sparkle split into cyan and magenta with effects on, the white alone with
+/// effects reduced (SECTION-CE 4.7).
+#[gpui::test]
+fn the_quick_ai_control_has_no_fill_and_always_offers_tab(cx: &mut TestAppContext) {
+    let brain = std::sync::Arc::new(flashrail_native::ui::brain::FakeBrain::new());
+    brain.set_ai(Ok(flashrail_core::launcher::chip::Asker {
+        why_not: "Nothing is set up to answer yet.".into(),
+        ..Default::default()
+    }));
+    let mut launcher = crate::open_over(cx, brain);
+    spectral(&mut launcher, flashrail_core::preferences::Effects::Full);
+    assert_eq!(launcher.query(), "");
+    assert!(
+        launcher.cx.debug_bounds("ai-chip-tab").is_some(),
+        "no Tab key on an empty field"
+    );
+    assert!(launcher.cx.debug_bounds("ai-chip-label").is_some());
+    assert!(
+        launcher.painted_fills("ai-chip").is_empty(),
+        "the control has a fill"
+    );
+    assert!(launcher.cx.debug_bounds("sparkle-split").is_some());
+    spectral(&mut launcher, flashrail_core::preferences::Effects::Reduced);
+    assert!(launcher.cx.debug_bounds("sparkle").is_some());
+    assert!(
+        launcher.cx.debug_bounds("sparkle-split").is_none(),
+        "the sparkle split with effects reduced"
+    );
+}
+
+/// The summon's light rises over 120 ms and asks for frames only while it does: past it,
+/// nothing in Spectral moves at rest (SECTION-CE 5.3).
+#[gpui::test]
+fn nothing_animates_at_rest_in_spectral(cx: &mut TestAppContext) {
+    let rows = vec![crate::row("app", "Firefox", "", "Application")];
+    let mut launcher = open(cx, rows);
+    spectral(&mut launcher, flashrail_core::preferences::Effects::Full);
+    let rising = |launcher: &mut Launcher| {
+        let view = launcher.view.clone();
+        launcher.cx.update(|_, cx| {
+            let now = cx.background_executor().now();
+            view.read(cx).light_rising(now)
+        })
+    };
+    assert!(rising(&mut launcher), "the light did not rise at the summon");
+    launcher
+        .cx
+        .executor()
+        .advance_clock(std::time::Duration::from_millis(130));
+    launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(!rising(&mut launcher), "the light still rising after 120 ms");
+    assert!(
+        !launcher
+            .view
+            .read_with(launcher.cx, |view, _| view.state_moving()),
+        "something still moving at rest"
+    );
+}
+
+/// A row with a shortcut of its own shows it as one cap ending 12 px before its kind label, the
+/// kind still on the rows' right edge; a row without one shows none (SECTION-CE 4.9).
+#[gpui::test]
+fn a_shortcut_chip_sits_left_of_the_kind_and_gives_way_last(cx: &mut TestAppContext) {
+    let mut explorer = crate::row("app", "File Explorer", "", "Application");
+    explorer.shortcut = Some("Win+E".into());
+    let notepad = crate::row("app", "Notepad", "", "Application");
+    let mut launcher = open(cx, vec![explorer, notepad]);
+    spectral(&mut launcher, flashrail_core::preferences::Effects::Full);
+    let chip = launcher.cx.debug_bounds("shortcut-0").expect("the shortcut chip");
+    let kind = launcher.cx.debug_bounds("kind-0").expect("the kind label");
+    let gap = f32::from(kind.origin.x) - f32::from(chip.origin.x + chip.size.width);
+    assert!((gap - 12.0).abs() < 0.5, "the chip ends {gap} px before the kind");
+    assert_eq!(f32::from(chip.size.height), 20.0, "the chip is not one quiet cap");
+    let other = launcher.cx.debug_bounds("kind-1").expect("the second kind");
+    assert_eq!(
+        kind.origin.x + kind.size.width,
+        other.origin.x + other.size.width,
+        "the kind labels are not on one right edge"
+    );
+    assert!(launcher.cx.debug_bounds("shortcut-1").is_none());
+}
+
+/// Spectral's keys are quiet caps, one a chord, 20 px tall: the footer's `Ctrl + K` is one cap,
+/// and every hint pairs its cap with its words (D274).
+#[gpui::test]
+fn keycaps_are_one_quiet_cap_per_chord(cx: &mut TestAppContext) {
+    let rows = vec![crate::row("app", "Firefox", "", "Application")];
+    let mut launcher = open(cx, rows);
+    spectral(&mut launcher, flashrail_core::preferences::Effects::Full);
+    let cap = launcher.cx.debug_bounds("keycap").expect("a keycap");
+    assert_eq!(f32::from(cap.size.height), 20.0, "a keycap is 20 px tall");
+    assert!(f32::from(cap.size.width) >= 20.0);
+    let chord = ["Ctrl".to_string(), "K".to_string()];
+    let colours = flashrail_native::ui::theme::row_colours(Theme::Spectral, 1.0);
+    assert_eq!(
+        flashrail_native::ui::launcher::chord_caps(&chord, colours, false).len(),
+        1,
+        "a chord is more than one cap"
+    );
+    let frost = flashrail_native::ui::theme::row_colours(Theme::Frost, 1.0);
+    assert_eq!(flashrail_native::ui::launcher::chord_caps(&chord, frost, false).len(), 2);
 }

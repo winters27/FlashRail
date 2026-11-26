@@ -50,6 +50,9 @@ pub fn palette(theme: flashrail_core::preferences::Theme) -> Palette {
         accent_bright,
     };
     match theme {
+        // Spectral's canvas, surface, primary text and light (`[data-theme="spectral"]`): what
+        // the shared helpers derive from; its launcher colours are [`spectral_colours`].
+        Spectral => dark(0x09090b, 0x111113, 0xf2f2f4, 0xffffff),
         Frost => dark(0x0c0c0d, 0x1a1a1b, 0x97b1b9, 0xc8e0e8),
         FrostLight => Palette {
             light: true,
@@ -291,8 +294,161 @@ pub fn fade(p: Palette, glass: f32) -> Hsla {
     .into()
 }
 
-/// The launcher's colours for `theme` at the glass strength `glass`.
+/// A colour written as `0xRRGGBB`, opaque.
+fn hex(rgb: u32) -> Hsla {
+    gpui_kit::rgb(rgb).into()
+}
+
+/// Spectral's surface (`--surface`), which the window's own fill is, at [`FROST`] over the
+/// backdrop sheet while it is frosted.
+pub const SPECTRAL_SURFACE: u32 = 0x111113;
+
+/// How opaque Spectral's surface is over its frosted backdrop (`--frost`): with the sheet's
+/// tint at 0.8 under it (`--backdrop-tint`), the inks keep at least 4.5:1 over a white desktop.
+pub const FROST: f32 = 0.55;
+
+/// How strongly a lighter step and a darker one (the hairline, a hovered row, the slab; the
+/// chin) are laid over the surface: each a colour at this alpha that lands exactly on its token
+/// over an opaque surface, so a frosted window keeps one see-through for every step.
+pub const LIGHTER_STEP: f32 = 0.12;
+pub const DARKER_STEP: f32 = 0.25;
+
+/// `token`, as a colour laid at `alpha` over Spectral's surface lands on it: each channel solved
+/// from `alpha * c + (1 - alpha) * surface = token`.
+pub fn step(token: u32, alpha: f32) -> Hsla {
+    let (t, s) = (hex(token).to_rgb(), hex(SPECTRAL_SURFACE).to_rgb());
+    let solve = |t: f32, s: f32| ((t - (1.0 - alpha) * s) / alpha).clamp(0.0, 1.0);
+    gpui_kit::Rgba {
+        r: solve(t.r, s.r),
+        g: solve(t.g, s.g),
+        b: solve(t.b, s.b),
+        a: alpha,
+    }
+    .into()
+}
+
+/// Spectral Monochrome's own colours (`[data-theme="spectral"]` in `theme.css`, SECTION-CE 2.1).
+pub fn spectral() -> crate::ui::launcher::Spectral {
+    crate::ui::launcher::Spectral {
+        border: hex(0x2d2d31),
+        edge_lit: hex(0x3a3a3f),
+        elevated: hex(0x19191c),
+        slab: (step(0x28282b, LIGHTER_STEP), step(0x222225, LIGHTER_STEP)),
+        heading: hex(0x909096),
+        legend: hex(0xc4c4ca),
+        light: hex(0xffffff),
+        tile: (hex(0x25252a), hex(0x1a1a1d)),
+        tile_glyph: hex(0xe6e6ea),
+        fringe: [
+            hex(0x7fe7ff),
+            hex(0xb79cff),
+            hex(0xff7ad9),
+            hex(0xffc46b),
+            hex(0xff7a66),
+        ],
+        info_text: hex(0xd8d8dc),
+    }
+}
+
+/// The launcher's colours in Spectral: every ink opaque, the surfaces one neutral step apart,
+/// no accent (selection is the slab, matches are light, an on switch is the primary ink). The
+/// window's surface is [`FROST`] over the frosted backdrop when `frosted`, else solid; every
+/// other step of the window is laid over it ([`step`]), so it is the same either way.
+pub fn spectral_colours(frosted: bool) -> RowColours {
+    let s = spectral();
+    let clear = hsla(0., 0., 0., 0.);
+    let white = |alpha| hsla(0., 0., 1., alpha);
+    let surface = hex(SPECTRAL_SURFACE);
+    let chin = step(0x0d0d0f, DARKER_STEP);
+    let (text_1, text_2) = (hex(0xf2f2f4), hex(0xa8a8ae));
+    let hover = step(0x1a1a1d, LIGHTER_STEP);
+    let flat = |colour: Hsla| (colour, colour);
+    RowColours {
+        light: false,
+        hover,
+        // The slab's own lit edges are drawn by the row; the glass themes' catch is not.
+        catch: clear,
+        bevel_lit: white(0.13),
+        bevel_shade: clear,
+        accent: text_1,
+        accent_bright: text_2,
+        chip: s.elevated,
+        knob_on: surface,
+        thumb: s.border,
+        chin,
+        hairline_strong: s.border,
+        menu_fill: s.elevated,
+        menu_edge: s.border,
+        menu_drop: popover_drop(false),
+        glaze: crate::ui::glaze::Glaze {
+            control: flat(s.elevated),
+            unset: flat(s.elevated),
+            card: flat(s.elevated),
+            menu: flat(s.elevated),
+            edge: clear,
+            ring: s.border,
+            ring_lit: s.edge_lit,
+            inner: clear,
+            bounce: clear,
+            lift: white(0.03),
+            spec: s.edge_lit,
+            spec_lit: s.edge_lit,
+            spec_soft: clear,
+            menu_rim: s.border,
+            menu_inner: clear,
+            menu_spec: s.edge_lit,
+            menu_spec_soft: clear,
+            opacity: 1.0,
+        },
+        danger: hex(0xef4444),
+        danger_text: hex(0xfca5a5),
+        keycap_lit: s.edge_lit,
+        keycap_shade: clear,
+        keycap_drop: clear,
+        keycap_drop_raised: clear,
+        fill: if frosted {
+            surface.opacity(FROST)
+        } else {
+            surface
+        },
+        fade: chin,
+        text: text_1,
+        lead: s.heading,
+        hairline: step(0x1f1f22, LIGHTER_STEP),
+        selected: step(0x242427, LIGHTER_STEP),
+        matched: s.light,
+        meta: text_2,
+        footer: text_2,
+        info: s.info_text,
+        info_fill: s.elevated,
+        info_fill_strong: hex(0x242427),
+        info_rim: s.border,
+        info_top: s.edge_lit,
+        info_foot: clear,
+        tile: step(0x19191c, LIGHTER_STEP),
+        tile_text: s.legend,
+        text_2,
+        spectral: Some(s),
+    }
+}
+
+/// The launcher's colours for `look`: Spectral frosted while a backdrop is under it and its
+/// effects are on, solid with "Reduce effects" or no backdrop (the desktop would show through
+/// unblurred); every other theme at its glass strength.
+pub fn colours_of(look: &flashrail_core::presenter::Look) -> RowColours {
+    if look.theme == flashrail_core::preferences::Theme::Spectral {
+        let frosted = look.backdrop != flashrail_core::preferences::Backdrop::None
+            && look.effects == flashrail_core::preferences::Effects::Full;
+        return spectral_colours(frosted);
+    }
+    row_colours(look.theme, look.glass_strength)
+}
+
+/// The launcher's colours for `theme` at the glass strength `glass` (Spectral frosted).
 pub fn row_colours(theme: flashrail_core::preferences::Theme, glass: f32) -> RowColours {
+    if theme == flashrail_core::preferences::Theme::Spectral {
+        return spectral_colours(true);
+    }
     let p = palette(theme);
     let light = p.light;
     let black = |alpha| hsla(0., 0., 0., alpha);
@@ -346,6 +502,7 @@ pub fn row_colours(theme: flashrail_core::preferences::Theme, glass: f32) -> Row
         keycap_shade: black(if light { 0.12 } else { 0.35 }),
         keycap_drop: black(if light { 0.12 } else { 0.45 }),
         keycap_drop_raised: black(if light { 0.16 } else { 0.45 }),
+        spectral: None,
     }
 }
 
@@ -453,11 +610,19 @@ pub fn apply(look: flashrail_core::presenter::Look, loaded: Loaded, cx: &mut App
             current.mode = mode;
         }
     });
+    // Spectral's inks are opaque: the field's text, its prompt in `--text-3`, its border the
+    // hairline, its selection light at 40 %.
+    let (foreground, prompt, border) = if theme == flashrail_core::preferences::Theme::Spectral {
+        let c = spectral_colours(true);
+        (c.text, c.lead, c.hairline)
+    } else {
+        (text(light), text_prompt(light), hairline(light))
+    };
     Theme::update(cx, |current| {
         current.font_family = face.family.clone();
-        current.colors.foreground = text(light);
-        current.colors.muted_foreground = text_prompt(light);
-        current.colors.border = hairline(light);
+        current.colors.foreground = foreground;
+        current.colors.muted_foreground = prompt;
+        current.colors.border = border;
         // A field draws its selected text in the accent at 40 %.
         current.colors.accent = accent(p, 1.0);
         current.tokens.background = gpui_kit::transparent_black().into();
@@ -616,6 +781,51 @@ mod tests {
             tight.tag_value_list()[3],
             gpui_windows::letter_spacing_feature(-0.01)
         );
+    }
+
+    /// Frosted Spectral keeps its inks readable over any desktop: over a white one and a black
+    /// one, through the backdrop's tint and the surface's frost, titles, the secondary words,
+    /// headings and the prompt hold at least 4.5:1 on the window, and the secondary words on
+    /// the selected slab; with effects reduced the surface is solid.
+    #[test]
+    fn frosted_spectral_reads_over_a_white_or_a_black_desktop() {
+        let c = spectral_colours(true);
+        let s = c.spectral.expect("Spectral");
+        let (r, g, b) = Theme::Spectral.tint();
+        let tint = Hsla::from(gpui_kit::Rgba {
+            r: f32::from(r) / 255.0,
+            g: f32::from(g) / 255.0,
+            b: f32::from(b) / 255.0,
+            a: f32::from(Theme::Spectral.tint_alpha(232)) / 255.0,
+        });
+        for (desktop, named) in [([1.0f32; 3], "white"), ([0.0f32; 3], "black")] {
+            let window = over(c.fill, over(tint, desktop));
+            let slab = over(s.slab.0, window);
+            for (what, ink, ground) in [
+                ("a title", c.text, window),
+                ("a source or kind", c.meta, window),
+                ("a heading", s.heading, window),
+                ("the prompt", c.lead, window),
+                ("a source on the slab", c.text_2, slab),
+            ] {
+                let ratio = contrast(over(ink, ground), ground);
+                assert!(ratio >= 4.5, "{what} reads {ratio:.2}:1 over a {named} desktop");
+            }
+        }
+        assert_eq!(spectral_colours(false).fill.a, 1.0, "the solid surface is not solid");
+        use flashrail_core::preferences::{Appearance, Backdrop, Effects};
+        let look = |appearance: Appearance| flashrail_core::presenter::Look::of(&appearance);
+        assert_eq!(colours_of(&look(Appearance::default())).fill.a, FROST);
+        let reduced = Appearance {
+            effects: Effects::Reduced,
+            ..Appearance::default()
+        };
+        assert_eq!(colours_of(&look(reduced)).fill.a, 1.0, "reduced effects are frosted");
+        let bare = Appearance {
+            backdrop: Backdrop::None,
+            ..Appearance::default()
+        };
+        assert_eq!(colours_of(&look(bare)).fill.a, 1.0, "frosted with no backdrop under it");
     }
 
     /// The surface thickens as the glass strength drops: the tint alone at 1, solid at 0.

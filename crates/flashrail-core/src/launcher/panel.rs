@@ -117,19 +117,7 @@ pub fn keycaps(shortcut: &Shortcut) -> Vec<String> {
             .to_string()
         })
         .collect();
-    caps.push(match shortcut.key.to_lowercase().as_str() {
-        "arrowup" | "up" => "\u{2191}".to_string(),
-        "arrowdown" | "down" => "\u{2193}".to_string(),
-        "arrowleft" | "left" => "\u{2190}".to_string(),
-        "arrowright" | "right" => "\u{2192}".to_string(),
-        "enter" | "return" => "\u{21b5}".to_string(),
-        "delete" => "Del".to_string(),
-        "backspace" => "\u{232b}".to_string(),
-        "escape" => "Esc".to_string(),
-        "space" => "Space".to_string(),
-        "tab" => "Tab".to_string(),
-        _ => shortcut.key.to_uppercase(),
-    });
+    caps.push(crate::launcher::footer::legend(&shortcut.key));
     caps
 }
 
@@ -325,7 +313,7 @@ mod tests {
         ]);
         assert_eq!(
             keycaps(found[0].shortcut.as_ref().unwrap()),
-            vec!["\u{21b5}"]
+            vec!["Enter"]
         );
         assert_eq!(
             keycaps(found[1].shortcut.as_ref().unwrap()),

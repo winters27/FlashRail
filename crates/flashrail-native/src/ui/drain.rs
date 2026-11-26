@@ -473,7 +473,7 @@ fn restyle(presenter: &Presenter, before: &Look, cx: &mut AsyncApp) {
     let loaded = presenter.loaded;
     cx.update(|cx| theme::apply(look, loaded, cx));
     with_view(presenter, cx, |view, _, cx| {
-        view.set_colours(theme::row_colours(look.theme, look.glass_strength), cx);
+        view.set_colours(theme::colours_of(&look), cx);
         view.set_look(look, theme::typeface(look.font, loaded), cx);
     });
 }

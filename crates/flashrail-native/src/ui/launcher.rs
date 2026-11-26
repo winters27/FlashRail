@@ -69,6 +69,46 @@ pub const META_SIZE: f32 = 12.0;
 /// A second line of meta under a title (`--line-meta`): set, or GPUI gives 12 px text about
 /// 19 px of line.
 pub const META_LINE: f32 = 14.0;
+/// In Spectral: a row's source and kind (`--text-row-meta`) and the line they sit on; the
+/// corners of a row, a tile and a popover, and of a keycap (SECTION-CE 2.2, 3.2).
+pub const SPECTRAL_META_SIZE: f32 = 13.0;
+pub const SPECTRAL_META_LINE: f32 = 16.0;
+pub const SPECTRAL_ROW_RADIUS: f32 = 6.0;
+pub const SPECTRAL_TILE_RADIUS: f32 = 6.0;
+pub const SPECTRAL_MENU_RADIUS: f32 = 10.0;
+pub const KEY_RADIUS: f32 = 4.0;
+/// A Spectral keycap: its height and least width, its side padding, its legend's size, and the
+/// room either side of a chord's `+` (SECTION-CE 2.3).
+pub const KEY_HEIGHT: f32 = 20.0;
+pub const KEY_INSET: f32 = 7.0;
+pub const KEY_SIZE: f32 = 12.0;
+pub const KEY_PLUS_GAP: f32 = 4.0;
+/// The selected slab's lit edges at full light (white at these alphas): the top edge's head,
+/// where it has fallen to at [`EDGE_KNEE`] of the way across, and the left edge's top; with
+/// effects reduced, each a solid line at its mean (SECTION-CE 4.2, 5.4).
+pub const EDGE_TOP: f32 = 0.22;
+pub const EDGE_KNEE_ALPHA: f32 = 0.07;
+pub const EDGE_KNEE: f32 = 0.55;
+pub const EDGE_LEFT: f32 = 0.14;
+/// The fringe at the top edge's head: where it starts, how long it runs, and the trace under it.
+pub const FRINGE_AT: f32 = 8.0;
+pub const FRINGE_LENGTH: f32 = 72.0;
+pub const FRINGE_TRACE: f32 = 36.0;
+/// How far the window's lit top edge fades in from each end, before the corners.
+pub const EDGE_FADE: f32 = 16.0;
+/// How long the summon's light takes to rise, in milliseconds (SECTION-CE 5.3).
+pub const RISE_MS: f32 = 120.0;
+/// The room between a row's own shortcut and its kind (SECTION-CE 4.9).
+pub const SHORTCUT_GAP: f32 = 12.0;
+/// A Windows page's bare line glyph in Spectral (SECTION-CE 4.3).
+pub const BARE_GLYPH: f32 = 20.0;
+/// Spectral's Quick AI mark, and how far its sparkle's coloured copies sit off the white.
+pub const QUICK_AI_MARK: f32 = 16.0;
+pub const SPARKLE_SPLIT: f32 = 0.55;
+/// The sparkle Quick AI wears before anybody is set up: a four-point star of concentrated light
+/// with a small companion star, on the 256-unit box [`Icons::mark`] fills.
+pub const SPARKLE: &str = "M108,40 Q116,132 204,140 Q116,148 108,240 Q100,148 12,140 Q100,132 \
+     108,40 Z M200,16 Q203,53 240,56 Q203,59 200,96 Q197,59 160,56 Q197,53 200,16 Z";
 /// The tile a row's first letter is drawn on, and its corners.
 pub const TILE: f32 = 26.0;
 /// How far a row's tile sits below the row's middle, onto the title's cap middle.
@@ -325,6 +365,37 @@ pub struct RowColours {
     pub tile_text: Hsla,
     /// `--text-2` as v0.4.8 drew it on both themes: the AI chip's words at rest.
     pub text_2: Hsla,
+    /// Spectral Monochrome's own (`[data-theme="spectral"]`); on the other themes each is the
+    /// nearest of their own colours, and nothing draws them.
+    pub spectral: Option<Spectral>,
+}
+
+/// What Spectral draws that no other theme does: an opaque window inside its own ring with a lit
+/// top edge, the selected row a neutral slab lit along its top and left, quiet keycaps, and
+/// monochrome tiles (SECTION-CE 2.1, 4).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Spectral {
+    /// The window's, a popover's and a keycap's ring (`--border`), and the top edge lit above
+    /// it (`--edge-lit`).
+    pub border: Hsla,
+    pub edge_lit: Hsla,
+    /// A popover's, a keycap's and a lettered face's ground (`--elevated`).
+    pub elevated: Hsla,
+    /// The selected slab, its top and its foot.
+    pub slab: (Hsla, Hsla),
+    /// Headings, the prompt and the status line (`--text-3`).
+    pub heading: Hsla,
+    /// A keycap's legend and a bare line glyph (`--legend`).
+    pub legend: Hsla,
+    /// Light itself (`--light`): matched letters, the update dot, the lit edges' peak.
+    pub light: Hsla,
+    /// A monochrome tile's face, its top and its foot, and its glyph.
+    pub tile: (Hsla, Hsla),
+    pub tile_glyph: Hsla,
+    /// The fringe's colours, each at full strength: cyan, violet, magenta, amber, warm red.
+    pub fringe: [Hsla; 5],
+    /// The update chip's words (`--info-text`).
+    pub info_text: Hsla,
 }
 
 /// The launcher's view now, as the app holds it: replaced when a destroyed window is made again.
@@ -487,6 +558,16 @@ pub struct LauncherView {
     /// The theme's chroma wash as last drawn, and the theme, strength and size it was drawn
     /// for.
     wash: Option<(WashFor, Option<Arc<gpui_kit::Image>>)>,
+    /// Spectral's grain tile, and the display scale (in thousandths) it was made at; the tile and
+    /// its side as this frame draws it, and the rows' width.
+    grain: Option<(u32, Arc<gpui_kit::Image>)>,
+    grain_tile: Option<(Arc<gpui_kit::Image>, f32)>,
+    list_width: f32,
+    /// When the summon's light began to rise: the slab's edges and the window's top edge from
+    /// 40 % to full, the fringe from twice its strength, over [`RISE_MS`].
+    light_since: Option<std::time::Instant>,
+    /// The key hints Spectral's footer drew last, in order: each one's id and its words.
+    hints_drawn: Vec<(&'static str, String)>,
     /// The 120 ms state changes; the row the pointer last moved over and the footer control
     /// under it; whether the pointer is over the list, whatever the last input was, and the row
     /// under it as this frame draws it; and each row's fill as drawn.
@@ -864,6 +945,11 @@ impl LauncherView {
             look: flashrail_core::presenter::Look::of(&Default::default()),
             face: crate::ui::theme::typeface(Default::default(), Default::default()),
             wash: None,
+            grain: None,
+            grain_tile: None,
+            list_width: 0.0,
+            light_since: None,
+            hints_drawn: Vec::new(),
             tweens: Default::default(),
             pointer_row: None,
             footer_at: Default::default(),
@@ -1479,6 +1565,8 @@ impl LauncherView {
         // notice takes their place once.
         self.status = self.brain.notice().unwrap_or_default();
         self.up = true;
+        // The light rises from the summon's first frame.
+        self.light_since = None;
         self.images_in_use
             .store(true, std::sync::atomic::Ordering::SeqCst);
         self.menu = None;
@@ -1796,6 +1884,7 @@ impl LauncherView {
             }
             image.remove_asset(cx);
         }
+        self.let_go_of_grain(window, cx);
         self.count_images();
     }
 
@@ -2078,6 +2167,9 @@ impl LauncherView {
     /// asking for that on the accent's fill, without the edge. Lit while the pointer is over it.
     fn ai_chip(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let asker = self.asker.clone()?;
+        if let Some(s) = self.colours.spectral {
+            return Some(self.quick_ai(asker, s, cx));
+        }
         let face = chip::face(&asker, &self.query(cx));
         let colours = self.colours;
         let glaze = colours.glaze;
@@ -2237,6 +2329,107 @@ impl LauncherView {
                 .child(content)
                 .into_any_element(),
         )
+    }
+
+    /// Spectral's Quick AI control at the end of the search row (SECTION-CE 4.7): its mark, its
+    /// label in `--text-2` (lifted to `--text-1` under the pointer, no fill) and the Tab key in
+    /// the quiet cap every hint wears. The mark is the provider's once somebody is set up, in
+    /// the label's ink; before, a white sparkle with a cyan and a magenta copy split a little
+    /// either side under it (the white alone with effects reduced). A press opens the AI
+    /// settings; who answers is in its tooltip and accessible name.
+    fn quick_ai(&mut self, asker: chip::Asker, s: Spectral, cx: &mut Context<Self>) -> AnyElement {
+        let colours = self.colours;
+        let control = chip::control(&asker);
+        let name = chip::label(&chip::face(&asker, &self.query(cx)));
+        let ink = if self.chip_lit() {
+            colours.text
+        } else {
+            colours.text_2
+        };
+        let mark = match &control.mark {
+            Some(id) => {
+                let rgb = ink.to_rgb();
+                let drawn = self.icons.ai_mark(
+                    id,
+                    QUICK_AI_MARK as u32,
+                    (
+                        (rgb.r * 255.0).round() as u8,
+                        (rgb.g * 255.0).round() as u8,
+                        (rgb.b * 255.0).round() as u8,
+                    ),
+                );
+                img(drawn)
+                    .size(px(QUICK_AI_MARK))
+                    .flex_none()
+                    .into_any_element()
+            }
+            None => {
+                let split = self.effects_on();
+                let [cyan, _, magenta, _, _] = s.fringe;
+                let mut copies = Vec::new();
+                if split {
+                    for (colour, alpha, (x, y)) in [
+                        (cyan, 0.7, (-SPARKLE_SPLIT, SPARKLE_SPLIT)),
+                        (magenta, 0.6, (SPARKLE_SPLIT, -SPARKLE_SPLIT)),
+                    ] {
+                        let drawn = self.icons.mark(
+                            SPARKLE,
+                            QUICK_AI_MARK as u32,
+                            (fill_of(colour).0, fill_of(colour).1, fill_of(colour).2, alpha),
+                        );
+                        copies.push(
+                            img(drawn)
+                                .debug_selector(|| "sparkle-split".to_string())
+                                .absolute()
+                                .left(px(x))
+                                .top(px(y))
+                                .size(px(QUICK_AI_MARK)),
+                        );
+                    }
+                }
+                let white = self
+                    .icons
+                    .mark(SPARKLE, QUICK_AI_MARK as u32, fill_of(s.light));
+                div()
+                    .debug_selector(|| "sparkle".to_string())
+                    .flex_none()
+                    .relative()
+                    .size(px(QUICK_AI_MARK))
+                    .children(copies)
+                    .child(img(white).absolute().top_0().left_0().size(px(QUICK_AI_MARK)))
+                    .into_any_element()
+            }
+        };
+        let surface = div()
+            .id("ai-chip")
+            .role(Role::Button)
+            .aria_label(name)
+            .debug_selector(|| "ai-chip".to_string())
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(ASKER_GAP))
+            .cursor_pointer()
+            .text_size(px(SPECTRAL_META_SIZE))
+            .text_color(ink)
+            .whitespace_nowrap()
+            .on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
+                guard("a press on the Quick AI control", || view.chip_pressed(cx))
+            }));
+        self.hinted(HintOn::Chip, surface, cx)
+            .child(mark)
+            .child(
+                div()
+                    .debug_selector(|| "ai-chip-label".to_string())
+                    .child(control.label),
+            )
+            .when(control.tab, |this| {
+                this.child(
+                    quiet_cap(&[footer::legend("Tab")], &s)
+                        .debug_selector(|| "ai-chip-tab".to_string()),
+                )
+            })
+            .into_any_element()
     }
 
     /// The launcher's size and mode, from now on: compact or not, and whether its bar draws the
@@ -2464,6 +2657,84 @@ impl LauncherView {
         self.wash.as_ref().and_then(|(_, image)| image.clone())
     }
 
+    /// Whether Spectral's effects are drawn: the grain, the fringe and the coloured light. Off in
+    /// every other theme, and in Spectral with "Reduce effects".
+    pub fn effects_on(&self) -> bool {
+        self.colours.spectral.is_some()
+            && self.look.effects == flashrail_core::preferences::Effects::Full
+    }
+
+    /// Spectral's grain tile at the window's scale and its side in logical pixels, made the
+    /// first time a frame asks for it at that scale; none, and the tile let go of, while the
+    /// look draws no grain.
+    fn grain(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<(Arc<gpui_kit::Image>, f32)> {
+        if !self.effects_on() {
+            self.let_go_of_grain(window, cx);
+            return None;
+        }
+        let scale = window.scale_factor();
+        let wanted = (scale * 1000.0).round() as u32;
+        if self.grain.as_ref().map(|(at, _)| *at) != Some(wanted) {
+            self.let_go_of_grain(window, cx);
+            self.grain = crate::ui::grain::png().map(|png| {
+                (
+                    wanted,
+                    Arc::new(gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Png, png)),
+                )
+            });
+        }
+        self.grain
+            .as_ref()
+            .map(|(_, image)| (image.clone(), crate::ui::grain::TILE as f32 / scale))
+    }
+
+    /// The grain tile let go of in GPUI's caches, if one was made.
+    fn let_go_of_grain(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((_, old)) = self.grain.take() {
+            if let Some(render) = old.clone().get_render_image(window, cx) {
+                cx.drop_image(render, Some(window));
+            }
+            old.remove_asset(cx);
+        }
+    }
+
+    /// The key hints Spectral's footer drew last, in order, each by its id with its words.
+    pub fn hints_drawn(&self) -> &[(&'static str, String)] {
+        &self.hints_drawn
+    }
+
+    /// Whether a grain tile is held now.
+    pub fn grain_held(&self) -> bool {
+        self.grain.is_some()
+    }
+
+    /// How far the summon's light has risen at `now`, as the strength the lit edges are drawn
+    /// at (40 % to full) and the fringe's multiple of its own (twice to once), over [`RISE_MS`]
+    /// from the summon's first frame. Full at once with less motion asked for, with effects
+    /// reduced, or outside Spectral; once risen, nothing asks for another frame.
+    fn light_rise(&self, now: std::time::Instant) -> (f32, f32) {
+        if self.reduce_motion || !self.effects_on() {
+            return (1.0, 1.0);
+        }
+        let Some(since) = self.light_since else {
+            return (1.0, 1.0);
+        };
+        let t = (now.saturating_duration_since(since).as_secs_f32() * 1000.0 / RISE_MS)
+            .clamp(0.0, 1.0);
+        // Out of the summon on an ease that settles: quick at first, gentle at the end.
+        let eased = 1.0 - (1.0 - t).powi(3);
+        (0.4 + 0.6 * eased, 2.0 - eased)
+    }
+
+    /// Whether the summon's light is still rising: a probe for the frames it asks for.
+    pub fn light_rising(&self, now: std::time::Instant) -> bool {
+        self.light_rise(now) != (1.0, 1.0)
+    }
+
     /// The row the pointer last moved over, while it has not left the list.
     pub fn pointer_row(&self) -> Option<usize> {
         self.pointer_row
@@ -2559,7 +2830,29 @@ impl LauncherView {
     /// an answer would open the AI chat, which the native launcher does not draw yet.
     fn tab_pressed(&mut self, cx: &mut Context<Self>) {
         match keys::tab_does(&self.query(cx)) {
-            keys::TabDoes::Nothing => {}
+            // Nothing typed: Quick AI with an empty prompt, which the native launcher does not
+            // draw yet (named in place of the list), or the AI settings while nobody is set up.
+            keys::TabDoes::QuickAi => {
+                let answer = self.brain.ai_ready();
+                cx.spawn(async move |view, cx| {
+                    polled("who would answer", async move {
+                        let asker = answer.await;
+                        let _ = view.update(cx, |view, cx| match asker {
+                            Err(why) => {
+                                view.status = footer::sentence(&why);
+                                cx.notify();
+                            }
+                            Ok(asker) if asker.ready => view.refused(
+                                flashrail_core::launcher::enter::not_drawn("AI Chat"),
+                                cx,
+                            ),
+                            Ok(_) => view.chip_pressed(cx),
+                        });
+                    })
+                    .await
+                })
+                .detach();
+            }
             // One completion per text: a Tab for the text being completed asks nothing more
             // while the folder is read (a share can take as long as SMB does, and the answer
             // still applies when it comes); a Tab for other text asks at once, and only the
@@ -3716,6 +4009,137 @@ pub fn raw_key(event: &KeystrokeEvent) -> keys::RawKey {
 }
 
 /// `title` with the characters at `matched` in the match colour, stronger.
+/// Copies of the grain tile (its image and its side in logical pixels) covering `width` by
+/// `height` from the top left of the element they are put in, over its fill and under all it
+/// holds after them; `id` names the layer for a probe.
+fn grain_layer(
+    id: &'static str,
+    tile: &(Arc<gpui_kit::Image>, f32),
+    width: f32,
+    height: f32,
+) -> gpui_kit::Div {
+    let (image, side) = (tile.0.clone(), tile.1);
+    div()
+        .debug_selector(move || id.to_string())
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .overflow_hidden()
+        .children(
+            crate::ui::grain::placed(width, height, side)
+                .into_iter()
+                .map(move |(x, y)| {
+                    img(image.clone())
+                        .absolute()
+                        .left(px(x))
+                        .top(px(y))
+                        .size(px(side))
+                }),
+        )
+}
+
+/// A one-pixel run of light from `from` to `to`, laid along `angle` (90 across, 180 down).
+fn light_run(angle: f32, from: Hsla, to: Hsla) -> gpui_kit::Div {
+    div().absolute().bg(gpui_kit::linear_gradient(
+        angle,
+        gpui_kit::linear_color_stop(from, 0.),
+        gpui_kit::linear_color_stop(to, 1.),
+    ))
+}
+
+/// The selected slab's light (SECTION-CE 4.2), lit from the top left at `strength` of its full
+/// light: a top edge falling from [`EDGE_TOP`] at its head to [`EDGE_KNEE_ALPHA`] at
+/// [`EDGE_KNEE`] of the way across and to nothing at its end, a left edge falling from
+/// [`EDGE_LEFT`] to nothing, each one pixel inside the slab's straight sides. With `effects` the
+/// top edge's head splits into the fringe at `fringe` of its strength (twice it as the summon's
+/// light rises); without, each edge is one solid line at its mean and there is no fringe.
+fn slab_light(s: &Spectral, strength: f32, fringe: f32, effects: bool) -> Vec<gpui_kit::Div> {
+    let white = |alpha: f32| s.light.opacity(alpha * strength);
+    let clear = s.light.opacity(0.0);
+    let inset = px(SPECTRAL_ROW_RADIUS);
+    if !effects {
+        let top = (EDGE_TOP + EDGE_KNEE_ALPHA) / 2.0 * EDGE_KNEE
+            + EDGE_KNEE_ALPHA / 2.0 * (1.0 - EDGE_KNEE);
+        return vec![
+            div()
+                .debug_selector(|| "slab-edge-top".to_string())
+                .absolute()
+                .top_0()
+                .left(inset)
+                .right(inset)
+                .h(px(1.))
+                .bg(white(top)),
+            div()
+                .debug_selector(|| "slab-edge-left".to_string())
+                .absolute()
+                .left_0()
+                .top(inset)
+                .bottom(inset)
+                .w(px(1.))
+                .bg(white(EDGE_LEFT / 2.0)),
+        ];
+    }
+    let mut light = vec![
+        light_run(90., white(EDGE_TOP), white(EDGE_KNEE_ALPHA))
+            .debug_selector(|| "slab-edge-top".to_string())
+            .top_0()
+            .left(inset)
+            .w(gpui_kit::relative(EDGE_KNEE))
+            .h(px(1.)),
+        light_run(90., white(EDGE_KNEE_ALPHA), clear)
+            .top_0()
+            .left(gpui_kit::relative(EDGE_KNEE))
+            .right(inset)
+            .h(px(1.)),
+        light_run(180., white(EDGE_LEFT), clear)
+            .debug_selector(|| "slab-edge-left".to_string())
+            .left_0()
+            .top(inset)
+            .bottom(inset)
+            .w(px(1.)),
+    ];
+    // The white splitting where the light is brightest: cyan, white, amber, warm red, fading at
+    // both ends; under it a shorter trace of cyan into violet.
+    let [cyan, violet, _, amber, red] = s.fringe;
+    let k = strength * fringe;
+    let head = [
+        (cyan.opacity(0.0), cyan.opacity(0.38 * k)),
+        (cyan.opacity(0.38 * k), s.light.opacity(0.34 * k)),
+        (s.light.opacity(0.34 * k), amber.opacity(0.28 * k)),
+        (amber.opacity(0.28 * k), red.opacity(0.16 * k)),
+        (red.opacity(0.16 * k), red.opacity(0.0)),
+    ];
+    let step = FRINGE_LENGTH / head.len() as f32;
+    for (at, (from, to)) in head.into_iter().enumerate() {
+        light.push(
+            light_run(90., from, to)
+                .debug_selector(|| "slab-fringe".to_string())
+                .top_0()
+                .left(px(FRINGE_AT + at as f32 * step))
+                .w(px(step))
+                .h(px(1.)),
+        );
+    }
+    let half = FRINGE_TRACE / 2.0;
+    for (at, (from, to)) in [
+        (cyan.opacity(0.14 * k), violet.opacity(0.10 * k)),
+        (violet.opacity(0.10 * k), violet.opacity(0.0)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        light.push(
+            light_run(90., from, to)
+                .top(px(1.))
+                .left(px(FRINGE_AT + 2.0 + at as f32 * half))
+                .w(px(half))
+                .h(px(1.)),
+        );
+    }
+    light
+}
+
 fn highlighted(title: &str, matched: &[usize], colour: Hsla) -> StyledText {
     let mut highlights: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
     for (at, (start, ch)) in title.char_indices().enumerate() {
@@ -3787,6 +4211,70 @@ pub fn keycap(text: impl Into<SharedString>, colours: RowColours) -> gpui_kit::D
     keycap_on(text, colours, false)
 }
 
+/// A chord's keys as the theme draws them: in Spectral one quiet cap for the whole chord, its
+/// keys joined by a quieter `+` (D274); elsewhere one raised keycap a key.
+pub fn chord_caps(keys: &[String], colours: RowColours, raised: bool) -> Vec<gpui_kit::Div> {
+    match colours.spectral {
+        Some(s) if !keys.is_empty() => vec![quiet_cap(keys, &s)],
+        _ => keys
+            .iter()
+            .map(|key| keycap_on(key.clone(), colours, raised))
+            .collect(),
+    }
+}
+
+/// Spectral's keycap (SECTION-CE 2.3): one cap a chord, 20 px tall and at least as wide (an
+/// arrow or a lone letter exactly square), 7 px either side of its legend, corners of 4; its
+/// face `--elevated` inside a 1 px `--border` ring lit along its top by `--edge-lit`; no drop,
+/// no gradient. The legend is 12 px at 500 in `--legend`; between a chord's keys a `+` in
+/// `--text-3` at 400 with 4 px either side.
+pub fn quiet_cap(keys: &[String], s: &Spectral) -> gpui_kit::Div {
+    let square = keys.len() == 1 && keys[0].chars().count() == 1;
+    let mut legend = div().flex().items_center();
+    for (at, key) in keys.iter().enumerate() {
+        if at > 0 {
+            legend = legend.child(
+                div()
+                    .mx(px(KEY_PLUS_GAP))
+                    .font_weight(FontWeight::NORMAL)
+                    .text_color(s.heading)
+                    .child("+"),
+            );
+        }
+        legend = legend.child(key.clone());
+    }
+    div()
+        .debug_selector(|| "keycap".to_string())
+        .flex_none()
+        .relative()
+        .h(px(KEY_HEIGHT))
+        .min_w(px(KEY_HEIGHT))
+        .when(!square, |this| this.px(px(KEY_INSET)))
+        .when(square, |this| this.w(px(KEY_HEIGHT)))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(KEY_RADIUS))
+        .bg(s.elevated)
+        .border_1()
+        .border_color(s.border)
+        .text_size(px(KEY_SIZE))
+        .line_height(px(KEY_HEIGHT - 2.0))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(s.legend)
+        .whitespace_nowrap()
+        .child(
+            div()
+                .absolute()
+                .top(px(-1.))
+                .left(px(KEY_RADIUS))
+                .right(px(KEY_RADIUS))
+                .h(px(1.))
+                .bg(s.edge_lit),
+        )
+        .child(legend)
+}
+
 /// A keycap reading `text`, on the footer's band or on a `raised` surface (the AI chip, a
 /// popover), whose face on the light theme is lighter so the key reads raised there too.
 pub fn keycap_on(
@@ -3795,6 +4283,9 @@ pub fn keycap_on(
     raised: bool,
 ) -> gpui_kit::Div {
     let text: SharedString = text.into();
+    if let Some(s) = colours.spectral {
+        return quiet_cap(&[text.to_string()], &s);
+    }
     // A lone arrow is drawn from a symbol font whose glyph sits small and low at the cap's
     // text size, so it is drawn larger, on a line the cap's own height; so is a lone mark of
     // punctuation (the comma of `Ctrl ,`), which at the cap's size reads as an empty key.
@@ -3918,9 +4409,15 @@ fn switch(
     now: std::time::Instant,
     reduced: bool,
 ) -> gpui_kit::Div {
+    // Spectral's: on, the primary ink's track under the surface's knob; off, the ring's track
+    // under a `--text-3` knob.
+    let (off_track, off_knob) = match colours.spectral {
+        Some(s) => (s.border, s.heading),
+        None => (colours.chip, colours.tile_text),
+    };
     let track = tweens.colour(
         &format!("track:{key}"),
-        if on { colours.accent } else { colours.chip },
+        if on { colours.accent } else { off_track },
         now,
         reduced,
     );
@@ -3942,11 +4439,7 @@ fn switch(
     );
     let knob = tweens.colour(
         &format!("knob-ink:{key}"),
-        if on {
-            colours.knob_on
-        } else {
-            colours.tile_text
-        },
+        if on { colours.knob_on } else { off_knob },
         now,
         reduced,
     );
@@ -3984,7 +4477,64 @@ impl LauncherView {
     fn icon_slot(&mut self, index: usize, cx: &mut Context<Self>) -> gpui_kit::Div {
         // Moved down off the row's middle onto the title's cap middle, which sits below it.
         let slot = icon_box().relative().top(px(TILE_DROP));
-        self.icon_face(self.rows[index].icon.clone(), slot, cx)
+        let row = &self.rows[index];
+        // In Spectral a Windows page (Settings, Control Panel, Windows Tools) wears its glyph
+        // bare: kinds are told apart by shape (SECTION-CE 4.3).
+        let bare = self.colours.spectral.is_some() && row.mode == "setting";
+        let icon = row.icon.clone();
+        self.icon_drawn(icon, slot, bare, cx)
+    }
+
+    /// `icon` drawn in `slot`, as [`Self::icon_face`] draws it; in Spectral a mark is a
+    /// monochrome tile (`bare`: its line glyph alone, larger, in `--legend`).
+    fn icon_drawn(
+        &mut self,
+        icon: Icon,
+        slot: gpui_kit::Div,
+        bare: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::Div {
+        let (Some(s), Icon::Tile(name)) = (self.colours.spectral, &icon) else {
+            return self.icon_face(icon, slot, cx);
+        };
+        let mark = self.icons.tables.mark(name);
+        let slot = slot.rounded(px(SPECTRAL_TILE_RADIUS));
+        if mark.path.is_empty() {
+            return self.icon_face(icon, slot, cx);
+        }
+        if bare {
+            let drawing = self
+                .icons
+                .line(mark.path, BARE_GLYPH as u32, fill_of(s.legend), false);
+            return slot.child(
+                div()
+                    .debug_selector(|| "bare-glyph".to_string())
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(img(drawing).size(px(BARE_GLYPH))),
+            );
+        }
+        let drawing = self
+            .icons
+            .line(mark.path, TILE_GLYPH as u32, fill_of(s.tile_glyph), true);
+        slot.child(
+            div()
+                .debug_selector(|| "mono-tile".to_string())
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(SPECTRAL_TILE_RADIUS))
+                .bg(gpui_kit::linear_gradient(
+                    180.,
+                    gpui_kit::linear_color_stop(s.tile.0, 0.),
+                    gpui_kit::linear_color_stop(s.tile.1, 1.),
+                ))
+                .shadow(vec![edge(self.colours.bevel_lit, 0., 1.)])
+                .child(img(drawing).size(px(TILE_GLYPH))),
+        )
     }
 
     /// `icon` drawn in `slot`, asking for a file's icon the first time it is drawn.
@@ -4126,12 +4676,22 @@ impl LauncherView {
         let icon = self.icon_slot(index, cx);
         let now = cx.background_executor().now();
         let reduced = self.reduce_motion;
+        let spectral = colours.spectral;
+        let effects = self.effects_on();
+        let (rise, fringe) = self.light_rise(now);
+        let width = self.list_width;
+        let grain = if selected && spectral.is_some() {
+            self.grain_tile.clone()
+        } else {
+            None
+        };
         let row = &self.rows[index];
         let fill = self.tweens.colour(
             &format!("row:{}", row.id),
             // The row under the pointer is `--fill-1`, which wins as v0.4.8's `:hover` rule
             // did; the row the pointer last moved over keeps `--fill-2` while the pointer is
-            // elsewhere (a keyboard scroll moved it off). Each eases in and out.
+            // elsewhere (a keyboard scroll moved it off). Each eases in and out; in Spectral
+            // each is there at once, and the selected row is its slab.
             if selected {
                 colours.selected
             } else if self.under_pointer == Some(index) {
@@ -4142,7 +4702,7 @@ impl LauncherView {
                 colours.tile.opacity(0.0)
             },
             now,
-            reduced,
+            reduced || spectral.is_some(),
         );
         self.fills.insert(index, fill);
         let catch = self.tweens.colour(
@@ -4151,14 +4711,33 @@ impl LauncherView {
             now,
             reduced,
         );
+        // The slab's edge light eases in on the row the selection moved to.
+        let lit = self
+            .tweens
+            .number(
+                &format!("light:{}", row.id),
+                if selected { 1.0 } else { 0.0 },
+                now,
+                reduced || !effects,
+            )
+            .clamp(0.0, 1.0);
+        let light = spectral
+            .filter(|_| selected)
+            .map(|s| slab_light(&s, lit * rise, fringe, effects))
+            .unwrap_or_default();
         let face = &self.face;
         let stacked = row.update && self.updating.stacked();
         // The source and kind, a step brighter on the selected row's fill, where the plain
-        // secondary ink falls under 4.5:1 on the dark themes.
+        // secondary ink falls under 4.5:1 on the dark themes (one ink on every row in Spectral).
         let secondary = if selected {
             colours.text_2
         } else {
             colours.meta
+        };
+        let (meta_size, meta_line) = if spectral.is_some() {
+            (SPECTRAL_META_SIZE, SPECTRAL_META_LINE)
+        } else {
+            (META_SIZE, META_LINE)
         };
         let title = div()
             .flex_shrink(1.)
@@ -4186,6 +4765,9 @@ impl LauncherView {
                 .py(px(CHIP_INSET_Y))
                 .rounded(px(TILE_RADIUS))
                 .bg(colours.chip)
+                .when_some(colours.spectral, |this, s| {
+                    this.rounded(px(KEY_RADIUS)).border_1().border_color(s.border)
+                })
                 .text_size(px(CHIP_SIZE))
                 .font_features(crate::ui::theme::tracked(face, TRACK_MICRO))
                 .font_weight(FontWeight::MEDIUM)
@@ -4226,8 +4808,8 @@ impl LauncherView {
                 .min_w_0()
                 .overflow_hidden()
                 .whitespace_nowrap()
-                .text_size(px(META_SIZE))
-                .line_height(px(META_LINE))
+                .text_size(px(meta_size))
+                .line_height(px(meta_line))
                 .text_color(secondary)
                 // A page's or a tab's address marked where it matched (D217 d), as a title is.
                 .child(highlighted(&row.source, &row.source_matched, colours.matched));
@@ -4263,10 +4845,22 @@ impl LauncherView {
                 .flex()
                 .items_center()
                 .whitespace_nowrap()
-                .text_size(px(META_SIZE))
+                .text_size(px(meta_size))
                 .text_color(secondary)
                 .when(opening, |this| {
                     this.debug_selector(|| "opening".to_string())
+                })
+                // The row's own shortcut, one cap 12 px before its kind (D274).
+                .when_some(row.shortcut.as_deref(), |this, chord| {
+                    this.child(
+                        div()
+                            .debug_selector(move || format!("shortcut-{index}"))
+                            .flex_none()
+                            .flex()
+                            .gap(px(MENU_CAP_GAP))
+                            .mr(px(SHORTCUT_GAP))
+                            .children(chord_caps(&footer::keycaps(chord), colours, false)),
+                    )
                 })
                 .when(row.update, |this| {
                     this.child(
@@ -4277,7 +4871,11 @@ impl LauncherView {
                             .bg(colours.accent),
                     )
                 })
-                .child(kind),
+                .child(
+                    div()
+                        .debug_selector(move || format!("kind-{index}"))
+                        .child(kind),
+                ),
         };
         let count = self.rows.len();
         div()
@@ -4289,15 +4887,33 @@ impl LauncherView {
             .aria_position_in_set(index + 1)
             .aria_size_of_set(count)
             .size_full()
+            .relative()
             .px(px(ROW_INSET))
             .flex()
             .items_center()
             .gap(px(ROW_GAP))
-            .rounded(px(ROW_RADIUS))
+            .rounded(px(if spectral.is_some() {
+                SPECTRAL_ROW_RADIUS
+            } else {
+                ROW_RADIUS
+            }))
             // The selected row's fill and lit top, or the fill under the pointer, easing in and
-            // out over 120 ms.
-            .bg(fill)
-            .shadow(vec![edge(catch, 0., 1.)])
+            // out over 120 ms; in Spectral the selected row is a neutral slab, lighter at its
+            // top, with its own light (`slab_light`) and the grain over it.
+            .map(|this| match spectral {
+                Some(s) if selected => this
+                    .debug_selector(|| "slab".to_string())
+                    .bg(gpui_kit::linear_gradient(
+                        180.,
+                        gpui_kit::linear_color_stop(s.slab.0, 0.),
+                        gpui_kit::linear_color_stop(s.slab.1, 1.),
+                    ))
+                    .overflow_hidden(),
+                Some(_) => this.bg(fill),
+                None => this.bg(fill).shadow(vec![edge(catch, 0., 1.)]),
+            })
+            .children(grain.map(|tile| grain_layer("slab-grain", &tile, width, ROW_HEIGHT)))
+            .children(light)
             .when(row.update, |this| {
                 this.border_b_1().border_color(colours.hairline)
             })
@@ -4376,6 +4992,7 @@ impl LauncherView {
     /// The line at `at`: a heading, or a row.
     fn line_element(&mut self, at: usize, cx: &mut Context<Self>) -> AnyElement {
         match self.lines[at].clone() {
+            // In Spectral a heading is structure: 12 px at 600 in `--text-3`.
             Line::Heading(label) => div()
                 .size_full()
                 .flex()
@@ -4383,8 +5000,14 @@ impl LauncherView {
                 .px(px(ROW_INSET))
                 .pb(px(HEADING_BELOW))
                 .text_size(px(META_SIZE))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(self.colours.meta)
+                .map(|this| match self.colours.spectral {
+                    Some(s) => this
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(s.heading),
+                    None => this
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(self.colours.meta),
+                })
                 .child(label)
                 .into_any_element(),
             Line::Row(index) | Line::Stacked(index) => self.row_element(index, cx),
@@ -4808,6 +5431,18 @@ impl LauncherView {
         self.fills.clear();
         self.menu_fills.clear();
         self.look_at_selected(cx);
+        // Spectral's light rises from the summon's first frame, asking for frames only while it
+        // does; its grain is made once at this scale and drawn under every word.
+        let lit_at = cx.background_executor().now();
+        if self.up && self.light_since.is_none() {
+            self.light_since = Some(lit_at);
+        }
+        if self.up && self.light_rising(lit_at) {
+            window.request_animation_frame();
+        }
+        let (window_light, _) = self.light_rise(lit_at);
+        self.grain_tile = self.grain(window, cx);
+        self.list_width = f32::from(window.viewport_size().width) - 2.0 * LIST_INSET;
         let strip = self.strip_element(window, cx);
         let lines = self.list(strip, cx);
         let colours = self.colours;
@@ -4997,7 +5632,12 @@ impl LauncherView {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .rounded(px(WINDOW_RADIUS))
+            // Spectral fills the whole rectangle: DWM clips it to its own rounded corner and
+            // draws the ring on that clip (`summon::apply_backdrop`), so nothing of the page's
+            // lies outside the corner or under the ring.
+            .when(colours.spectral.is_none(), |this| {
+                this.rounded(px(WINDOW_RADIUS))
+            })
             .bg(colours.fill)
             .font_features(face.features.clone())
             // A press anywhere puts the list back in place of a view's name, before whatever
@@ -5023,6 +5663,15 @@ impl LauncherView {
                     .left_0()
                     .size_full()
                     .object_fit(ObjectFit::Fill)
+            }))
+            // Spectral's grain, over the surface and under every word.
+            .children(self.grain_tile.as_ref().map(|tile| {
+                grain_layer(
+                    "window-grain",
+                    tile,
+                    f32::from(window.viewport_size().width),
+                    frame_height,
+                )
             }))
             .child(
                 div()
@@ -5161,16 +5810,44 @@ impl LauncherView {
             .when(!bar, |this| this.child(chin))
             // The window's inner edge (`--bevel-window`), a hairline all the way round, drawn as a
             // one-pixel border so it snaps at every scale, and taking no room.
-            .child(
+            .when(colours.spectral.is_none(), |this| {
+                this.child(
+                    div()
+                        .debug_selector(|| "window-ring".to_string())
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .rounded(px(WINDOW_RADIUS))
+                        .border_1()
+                        .border_color(colours.hairline),
+                )
+            })
+            // Spectral's window is lit along its top, one pixel inside DWM's ring: one step
+            // above the ring along the straight run, fading into the surface before each
+            // corner so the corner is the ring's alone; it rises with the summon's light.
+            .children(colours.spectral.map(|s| {
+                let lit = crate::ui::theme::mix(s.edge_lit, window_light, s.border);
+                let clear = lit.opacity(0.0);
+                let run = |from: Hsla, to: Hsla| {
+                    div().h_full().bg(gpui_kit::linear_gradient(
+                        90.,
+                        gpui_kit::linear_color_stop(from, 0.),
+                        gpui_kit::linear_color_stop(to, 1.),
+                    ))
+                };
                 div()
+                    .debug_selector(|| "window-edge-lit".to_string())
                     .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full()
-                    .rounded(px(WINDOW_RADIUS))
-                    .border_1()
-                    .border_color(colours.hairline),
-            )
+                    .top(px(1.))
+                    .left(px(WINDOW_RADIUS))
+                    .right(px(WINDOW_RADIUS))
+                    .h(px(1.))
+                    .flex()
+                    .child(run(clear, lit).w(px(EDGE_FADE)).flex_none())
+                    .child(div().flex_1().h_full().bg(lit))
+                    .child(run(lit, clear).w(px(EDGE_FADE)).flex_none())
+            }))
             .when(!bar, |this| this.children(menu).children(action_panel))
             // Over everything, and taking no press.
             .children(tooltip)
@@ -5294,10 +5971,243 @@ impl LauncherView {
             .children(caps.into_iter().map(|cap| keycap(cap, colours)))
     }
 
+    /// One of Spectral's key hints in the footer (D274): the key's quiet cap, then what it does
+    /// now in `ink` at `weight`; lit like a footer control while the pointer is over it, and
+    /// pressed with the mouse when it has a `pressed`.
+    fn hint_element(
+        &mut self,
+        id: &'static str,
+        keys: Vec<String>,
+        words: SharedString,
+        (ink, weight): (Hsla, FontWeight),
+        pressed: Option<fn(&mut LauncherView, &mut Context<LauncherView>)>,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::Stateful<gpui_kit::Div> {
+        let colours = self.colours;
+        self.hints_drawn.push((id, words.to_string()));
+        let held = id == "footer-actions" && self.panel.is_some();
+        let (fill, lit) = self.lit(id, held, cx);
+        let on = held || self.pointer_over(id);
+        let element = div()
+            .id(id)
+            .debug_selector(move || id.to_string())
+            .flex_none()
+            .h(px(CONTROL_HEIGHT))
+            .px(px(CONTROL_INSET))
+            .flex()
+            .items_center()
+            .gap(px(CHIN_INSET))
+            .rounded(px(SPECTRAL_TILE_RADIUS))
+            .bg(fill)
+            .text_size(px(SPECTRAL_META_SIZE))
+            .font_weight(weight)
+            .text_color(if on { lit } else { ink })
+            // Keys pressed one or the other (the arrows) are a cap each; a chord is one cap.
+            .children(if keys.len() > 1 && keys.iter().all(|key| key.chars().count() == 1) {
+                keys.iter()
+                    .flat_map(|key| chord_caps(std::slice::from_ref(key), colours, false))
+                    .collect()
+            } else {
+                chord_caps(&keys, colours, false)
+            })
+            .child(div().whitespace_nowrap().child(words));
+        let element = self.pointed_at(id, element, cx);
+        match pressed {
+            Some(pressed) => element.on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
+                guard("a press on the footer", || pressed(view, cx))
+            })),
+            None => element,
+        }
+    }
+
+    /// Spectral's footer (SECTION-CE 4.6): Flashrail's mark, then `↑ ↓ Navigate` or the status
+    /// line in its room; on the right `Enter` and what it does (the footer's one loud line),
+    /// `Ctrl + K Actions`, and `Esc` with what Escape does now, split by 1 px rules. The Actions
+    /// room is kept with nothing to act on and the Enter room with nothing selected, so the
+    /// right edge never moves.
+    fn spectral_chin(&mut self, s: Spectral, cx: &mut Context<Self>) -> gpui_kit::Div {
+        let colours = self.colours;
+        self.hints_drawn.clear();
+        let open = self.menu.is_some();
+        let (fill, _) = self.lit("flashrail-menu", open, cx);
+        let mark = self
+            .icons
+            .mark(MARK, MENU_MARK as u32, fill_of(s.heading));
+        let button = div()
+            .id("flashrail-menu")
+            .flex_none()
+            .h(px(CONTROL_HEIGHT))
+            .px(px(CONTROL_INSET))
+            .flex()
+            .items_center()
+            .rounded(px(SPECTRAL_TILE_RADIUS))
+            .bg(fill);
+        let button = self
+            .pointed_at("flashrail-menu", button, cx)
+            .on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
+                guard("a press on the Flashrail menu", || view.toggle_menu(cx))
+            }))
+            .child(
+                img(mark)
+                    .size(px(MENU_MARK))
+                    .relative()
+                    .top(px(MENU_MARK_DROP)),
+            );
+        // The status line takes Navigate's room while it shows, then the update chip.
+        let status = (!self.status.is_empty()).then(|| {
+            div()
+                .debug_selector(|| "footer-status".to_string())
+                .flex_shrink(1.)
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_size(px(META_SIZE))
+                .text_color(s.heading)
+                .child(self.status.clone())
+                .into_any_element()
+        });
+        let pill = status.is_none().then(|| {
+            self.update_pill_shown()
+                .cloned()
+                .map(|pill| self.update_pill(pill, cx))
+        });
+        let left = match (status, pill.flatten()) {
+            (Some(status), _) => status,
+            (None, Some(pill)) => pill,
+            (None, None) => self
+                .hint_element(
+                    "footer-navigate",
+                    vec![footer::legend("Up"), footer::legend("Down")]
+                        .into_iter()
+                        .collect::<Vec<_>>(),
+                    "Navigate".into(),
+                    (colours.footer, FontWeight::NORMAL),
+                    None,
+                    cx,
+                )
+                .into_any_element(),
+        };
+        let emoji = flashrail_core::emoji::Primary::default();
+        let words = footer::enter_words(self.rows.get(self.selected), emoji)
+            .filter(|_| self.search_failed.is_none() && self.not_drawn.is_none());
+        let enter = words.map(|words| {
+            self.hint_element(
+                "footer-open",
+                vec![footer::legend("Enter")],
+                SharedString::from(words.into_owned()),
+                (colours.text, FontWeight::MEDIUM),
+                Some(|view, cx| view.open_selected(cx)),
+                cx,
+            )
+        });
+        let chord = footer::keycaps(&footer::actions_chord(&self.keys.navigation));
+        let actions = (!self.actions.is_empty() && self.not_drawn.is_none()).then(|| {
+            self.hint_element(
+                "footer-actions",
+                chord.clone(),
+                "Actions".into(),
+                (colours.footer, FontWeight::NORMAL),
+                Some(|view, cx| view.toggle_panel(cx)),
+                cx,
+            )
+        });
+        let esc = self.hint_element(
+            "footer-esc",
+            vec![footer::legend("Escape")],
+            footer::esc_word(false, &self.query(cx)).into(),
+            (colours.footer, FontWeight::NORMAL),
+            None,
+            cx,
+        );
+        let split = || {
+            div()
+                .w(px(1.))
+                .h(px(SPLIT_HEIGHT))
+                .flex_none()
+                .bg(s.border)
+        };
+        // A room kept for a hint not drawn now: its width, drawn as nothing and taking no press.
+        let room = |name: &'static str, keys: Vec<String>, words: &'static str| {
+            div()
+                .debug_selector(move || name.to_string())
+                .invisible()
+                .flex_none()
+                .h(px(CONTROL_HEIGHT))
+                .px(px(CONTROL_INSET))
+                .flex()
+                .items_center()
+                .gap(px(CHIN_INSET))
+                .text_size(px(SPECTRAL_META_SIZE))
+                .children(chord_caps(&keys, colours, false))
+                .child(words)
+        };
+        let across = self.list_width + 2.0 * LIST_INSET;
+        div()
+            .h(px(CHIN_HEIGHT))
+            .flex_none()
+            .relative()
+            .px(px(CHIN_INSET))
+            .flex()
+            .items_center()
+            .gap(px(CHIN_INSET))
+            .bg(colours.chin)
+            .children(
+                self.grain_tile
+                    .as_ref()
+                    .map(|tile| grain_layer("chin-grain", tile, across, CHIN_HEIGHT)),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(1.))
+                    .bg(colours.hairline),
+            )
+            .child(
+                div()
+                    .debug_selector(|| "footer-side".to_string())
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(CHIN_INSET))
+                    .child(button)
+                    .child(left),
+            )
+            .child(
+                div()
+                    .debug_selector(|| "footer-keys".to_string())
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap(px(CHIN_INSET))
+                    .child(match enter {
+                        Some(enter) => enter.into_any_element(),
+                        None => room("footer-open-room", vec![footer::legend("Enter")], "Open")
+                            .into_any_element(),
+                    })
+                    .child(split())
+                    .child(match actions {
+                        Some(actions) => actions.into_any_element(),
+                        None => room("footer-actions-room", chord, "Actions").into_any_element(),
+                    })
+                    .child(split())
+                    .child(esc),
+            )
+    }
+
     /// The footer: the Flashrail menu's button and the status line on the left, the keys somebody
     /// reaches for on the right.
     fn chin(&mut self, cx: &mut Context<Self>) -> gpui_kit::Div {
         let colours = self.colours;
+        self.hints_drawn.clear();
+        if let Some(s) = colours.spectral {
+            return self.spectral_chin(s, cx);
+        }
         let open = self.menu.is_some();
         let (fill, _) = self.lit("flashrail-menu", open, cx);
         // The mark in the footer's words' ink, flat.
@@ -5397,9 +6307,11 @@ impl LauncherView {
                 .flex_none()
                 .bg(colours.hairline_strong)
         });
+        let across = self.list_width + 2.0 * LIST_INSET;
         div()
             .h(px(CHIN_HEIGHT))
             .flex_none()
+            .relative()
             .px(px(CHIN_INSET))
             .flex()
             .items_center()
@@ -5407,6 +6319,23 @@ impl LauncherView {
             .bg(colours.chin)
             .text_size(px(META_SIZE))
             .text_color(colours.meta)
+            // Spectral's chin: the grain at the surface's strength, a hairline over it.
+            .children(
+                self.grain_tile
+                    .as_ref()
+                    .map(|tile| grain_layer("chin-grain", tile, across, CHIN_HEIGHT)),
+            )
+            .when(colours.spectral.is_some(), |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .h(px(1.))
+                        .bg(colours.hairline),
+                )
+            })
             // Three tracks, as v0.4.8's footer grid: the two sides share what the middle leaves
             // equally, so a long status line gives way at the window's centre, and the keys'
             // side never shrinks under its keys.
@@ -5453,7 +6382,7 @@ impl LauncherView {
     fn popover(&self, id: &'static str, across: f32) -> gpui_kit::Stateful<gpui_kit::Div> {
         glaze::face(
             self.colours.glaze.menu,
-            MENU_RADIUS,
+            self.menu_radius(),
             div()
                 .absolute()
                 .bottom(px(MENU_ABOVE))
@@ -5461,7 +6390,7 @@ impl LauncherView {
                 .flex()
                 .flex_col()
                 .overflow_hidden()
-                .rounded(px(MENU_RADIUS))
+                .rounded(px(self.menu_radius()))
                 .shadow(self.popover_shadow()),
         )
         .id(id)
@@ -5531,9 +6460,18 @@ impl LauncherView {
     fn popover_light(&self, across: f32, tall: f32) -> [gpui_kit::Div; 2] {
         let glaze = self.colours.glaze;
         [
-            glaze.menu_rim(MENU_RADIUS, tall),
-            glaze.menu_spec(MENU_RADIUS, across),
+            glaze.menu_rim(self.menu_radius(), tall),
+            glaze.menu_spec(self.menu_radius(), across),
         ]
+    }
+
+    /// A popover's corners: Spectral's are less round (SECTION-CE 2.2).
+    fn menu_radius(&self) -> f32 {
+        if self.colours.spectral.is_some() {
+            SPECTRAL_MENU_RADIUS
+        } else {
+            MENU_RADIUS
+        }
     }
 
     /// The action panel over the window, at its bottom right, its scrim closing it.
@@ -5688,7 +6626,7 @@ impl LauncherView {
                             .flex_none()
                             .flex()
                             .gap(px(MENU_CAP_GAP))
-                            .children(caps.into_iter().map(|cap| keycap_on(cap, colours, true))),
+                            .children(chord_caps(&caps, colours, true)),
                     )
                     .into_any_element(),
             );
@@ -5897,7 +6835,15 @@ impl LauncherView {
                             .flex_none()
                             .flex()
                             .gap(px(MENU_CAP_GAP))
-                            .children(entry.keys.iter().map(|key| keycap_on(*key, colours, true))),
+                            .children(chord_caps(
+                                &entry
+                                    .keys
+                                    .iter()
+                                    .map(|key| footer::legend(key))
+                                    .collect::<Vec<_>>(),
+                                colours,
+                                true,
+                            )),
                     )
                     .into_any_element(),
             );
@@ -5921,7 +6867,7 @@ impl LauncherView {
             .child(Scaled::new(
                 glaze::face(
                     colours.glaze.menu,
-                    MENU_RADIUS,
+                    self.menu_radius(),
                     div()
                         .absolute()
                         .left(px(MENU_EDGE))
@@ -5932,7 +6878,7 @@ impl LauncherView {
                         .flex()
                         .flex_col()
                         .overflow_hidden()
-                        .rounded(px(MENU_RADIUS))
+                        .rounded(px(self.menu_radius()))
                         .shadow(self.popover_shadow()),
                 )
                 .id("flashrail-menu-surface")

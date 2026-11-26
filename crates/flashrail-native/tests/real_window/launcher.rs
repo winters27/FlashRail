@@ -433,6 +433,12 @@ fn scripted(query: &str) -> Vec<Row> {
             bluetooth,
         ];
     }
+    if query == ROOT_F {
+        return root_f();
+    }
+    if query == ROOT_WIFI {
+        return root_wifi();
+    }
     if !query.starts_with('f') {
         return Vec::new();
     }
@@ -459,6 +465,101 @@ fn scripted(query: &str) -> Vec<Row> {
         ),
         fire,
     ]
+}
+
+/// The root list for one letter, as C-s1's `f` puts every kind in it (SECTION-CE 13.3, shot 60):
+/// programs wearing their own icons (File Explorer with Windows' own Win+E), a Flashrail command
+/// on its mark, a system control, Windows pages, a Control Panel applet and a Flashrail setting;
+/// the fallback commands follow at the foot.
+const ROOT_F: &str = "f";
+
+/// The root list for `wifi` (shot 61): the switch first, then the pages that hold its word.
+const ROOT_WIFI: &str = "wifi";
+
+fn root_f() -> Vec<Row> {
+    use flashrail_core::launcher::marks::Icon;
+    let row = |id: &str, title: &str, source: &str, kind: &str| {
+        scripted_row(id, title, source, kind, &[0])
+    };
+    let program = |id: &str, title: &str, exe: &str| {
+        let mut one = row(id, title, "", "Application");
+        one.target = if exe == "explorer.exe" {
+            let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".to_string());
+            format!("{windir}\\{exe}")
+        } else {
+            system_program(exe)
+        };
+        one.icon = Icon::File {
+            path: one.target.clone(),
+            letter: flashrail_core::launcher::marks::letter(title),
+        };
+        one.shortcut = flashrail_core::launcher::rows::windows_shortcut("app", &one.target)
+            .map(str::to_string);
+        one
+    };
+    let marked = |mut one: Row, mark: &str| {
+        one.icon = Icon::Tile(mark.to_string());
+        one
+    };
+    let mut focus = marked(row("system:focus", "Focus", "", "System Control"), "general");
+    focus.toggle = Some(false);
+    vec![
+        program("app:explorer", "File Explorer", "explorer.exe"),
+        program("app:fax", "Fax and Scan", "WFS.exe"),
+        marked(row("builtin:files", "Find Files", "File Search", "Command"), "files"),
+        focus,
+        marked(row("setting:fonts", "Fonts", "Personalization", "Windows Settings"), "fonts"),
+        marked(
+            row("setting:folders", "File Explorer Options", "Appearance and Personalization", "Control Panel"),
+            "folder",
+        ),
+        marked(
+            row("flashrail-setting:appearance:Font", "Font", "Appearance", "Flashrail Setting"),
+            "appearance",
+        ),
+    ]
+}
+
+fn root_wifi() -> Vec<Row> {
+    use flashrail_core::launcher::marks::Icon;
+    let matched: Vec<usize> = (0..4).collect();
+    let mut switch = scripted_row("system:wifi", "Wi-Fi", "", "System Control", &[0, 1, 3, 4]);
+    switch.icon = Icon::Tile("general".into());
+    switch.toggle = Some(true);
+    let page = |id: &str, title: &str, source: &str, kind: &str, mark: &str, at: &[usize]| {
+        let mut one = scripted_row(id, title, source, kind, at);
+        one.icon = Icon::Tile(mark.into());
+        one
+    };
+    vec![
+        switch,
+        page("setting:wifi", "Wi-Fi", "Network & internet", "Windows Settings", "server", &[0, 1, 3, 4]),
+        page(
+            "setting:known",
+            "Manage known Wi-Fi networks",
+            "Network & internet",
+            "Windows Settings",
+            "server",
+            &[]
+        ),
+        page(
+            "setting:sharing",
+            "Network and Sharing Center",
+            "Network and Internet",
+            "Control Panel",
+            "server",
+            &[],
+        ),
+    ]
+    .into_iter()
+    .map(|mut one| {
+        if one.matched.is_empty() && one.title.contains("Wi-Fi") {
+            let at = one.title.find("Wi-Fi").unwrap_or(0);
+            one.matched = matched.iter().map(|m| at + m).filter(|m| *m != at + 2).collect();
+        }
+        one
+    })
+    .collect()
 }
 
 /// A brain that counts what the launcher reported, and otherwise is the real
@@ -1665,7 +1766,7 @@ pub fn child(case: &str) {
                 "a_file_named_what_was_typed_goes_above_the_typed_address" => {
                     a_file_named_what_was_typed_goes_above_the_typed_address(&test, cx).await
                 }
-                "shots" => shots(&test, cx, "dark").await,
+                "shots" => shots(&test, cx, "spectral").await,
                 "shots_light" => shots(&test, cx, "light").await,
                 "shots_oilslick" => shots(&test, cx, "oilslick").await,
                 crate::steps::CHILD => crate::steps::steps_twice(&test, cx).await,
@@ -5291,6 +5392,99 @@ async fn shots(test: &Case, cx: &mut AsyncApp, theme: &str) {
     take(rect, "26-file-search-off");
     test.brain.gap.store(false, Ordering::SeqCst);
     on_view(cx, |view, window, cx| view.set_query("", window, cx));
+    // Spectral's own states (SECTION-CE 13.3): the root for one letter and for `wifi`, a Windows
+    // page selected, a web search selected, Quick AI set up, and the root again with every
+    // effect off.
+    if theme == "spectral" {
+        on_view(cx, |view, window, cx| view.set_query(ROOT_F, window, cx));
+        until(cx, "the root for one letter is drawn", |cx| {
+            rows(cx).0.first().is_some_and(|id| id == "app:explorer")
+        })
+        .await;
+        pause(cx, 600).await;
+        take(rect, "60-root-f");
+        // The frost over a white and a black desktop: the inks hold either way.
+        for (white, behind) in [(true, "white"), (false, "black")] {
+            let under = crate::shot::backdrop(launcher(test), white);
+            pause(cx, 700).await;
+            in_front_still(test, cx, &format!("before 60 over the {behind} window")).await;
+            take(rect, &format!("60-root-f-over-{behind}"));
+            crate::shot::remove(under);
+        }
+        let fonts = rows(cx)
+            .0
+            .iter()
+            .position(|id| id == "setting:fonts")
+            .expect("the Windows page");
+        for _ in 0..fonts {
+            press(launcher(test), VK_DOWN.0);
+        }
+        until(cx, "the Windows page is selected", |cx| rows(cx).1 == fonts).await;
+        pause(cx, 400).await;
+        take(rect, "62-footer-setting-selected");
+        on_view(cx, |view, window, cx| view.set_query(ROOT_WIFI, window, cx));
+        until(cx, "the root for wifi is drawn", |cx| {
+            rows(cx).0.first().is_some_and(|id| id == "system:wifi")
+        })
+        .await;
+        pause(cx, 500).await;
+        take(rect, "61-root-wifi");
+        on_view(cx, |view, window, cx| view.set_query(FALLBACK_ALONE, window, cx));
+        // The file search's row (asked at the summon 26 took) may still lead the list.
+        until(cx, "the web search is drawn", |cx| {
+            rows(cx).0.iter().any(|id| id == "fallback:google")
+        })
+        .await;
+        let google = rows(cx)
+            .0
+            .iter()
+            .position(|id| id == "fallback:google")
+            .expect("the web search");
+        for _ in 0..google {
+            press(launcher(test), VK_DOWN.0);
+        }
+        until(cx, "the web search is selected", |cx| rows(cx).1 == google).await;
+        pause(cx, 500).await;
+        println!("shots: 63 drawn with rows {:?}, row {} selected", rows(cx).0, rows(cx).1);
+        take(rect, "63-web-search-selected");
+        on_view(cx, |view, window, cx| view.set_query("", window, cx));
+        pause(cx, 400).await;
+        take(rect, "64-quick-ai-unset");
+        *test.brain.asker.lock().unwrap_or_else(|p| p.into_inner()) =
+            Some(flashrail_core::launcher::chip::Asker {
+                ready: true,
+                id: "claudeCode".into(),
+                name: "Claude Code".into(),
+                model: "Sonnet 4.5".into(),
+                kind: "cli".into(),
+                why_not: String::new(),
+            });
+        on_view(cx, |view, _, cx| view.read_ai(cx));
+        pause(cx, 500).await;
+        take(rect, "65-quick-ai-ready");
+        *test.brain.asker.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        on_view(cx, |view, _, cx| view.read_ai(cx));
+        let reduced = flashrail_core::presenter::Look::of(&flashrail_core::preferences::Appearance {
+            effects: flashrail_core::preferences::Effects::Reduced,
+            ..Default::default()
+        });
+        flashrail_core::presenter::Shell::restyle(test.shell.as_ref(), reduced);
+        on_view(cx, |view, window, cx| view.set_query(ROOT_F, window, cx));
+        until(cx, "the root for one letter is drawn again", |cx| {
+            rows(cx).0.first().is_some_and(|id| id == "app:explorer")
+                && cx.update(|cx| current(cx).is_some_and(|view| !view.read(cx).effects_on()))
+        })
+        .await;
+        pause(cx, 500).await;
+        take(rect, "70-effects-reduced");
+        let full = flashrail_core::presenter::Look::of(&Default::default());
+        flashrail_core::presenter::Shell::restyle(test.shell.as_ref(), full);
+        on_view(cx, |view, window, cx| view.set_query("", window, cx));
+        until(cx, "the effects are back", |cx| {
+            cx.update(|cx| current(cx).is_some_and(|view| view.read(cx).effects_on()))
+        })
+        .await;
+    }
     // Compact: the bar alone, the results opened under it, and the bar with its favorites.
     {
         use flashrail_core::launcher::{fold, place};

@@ -108,6 +108,60 @@ pub fn open_word(row: Option<&crate::launcher::rows::Row>) -> Option<&'static st
     Some(row.verb.unwrap_or("Open"))
 }
 
+/// What the footer says Enter does on the selected `row` (SECTION-CE 4.6): the row's own verb
+/// first ("Switch to Tab", "Open in Browser"), else the action by its kind ("Open Application",
+/// "Run Command", "Open Windows Setting", "Search Google", "Ask AI"); "Open" for any other kind.
+/// None with no row, and on the notice that the files are being read, where Enter has nothing
+/// to do. `emoji` is what Enter does to an emoji, as its preference says.
+pub fn enter_words(
+    row: Option<&crate::launcher::rows::Row>,
+    emoji: crate::emoji::Primary,
+) -> Option<std::borrow::Cow<'static, str>> {
+    use std::borrow::Cow;
+    let row = row?;
+    if let Some(verb) = row.verb {
+        return Some(Cow::Borrowed(verb));
+    }
+    if row.mode == "file-setup" {
+        return None;
+    }
+    // A console tool opens in a terminal of its own, which is the word for it.
+    if row.mode == "cli" {
+        return Some(Cow::Borrowed("Run in Terminal"));
+    }
+    if crate::launcher::elsewhere::is_fallback(row) {
+        if row.id == format!("{}quickAi", crate::websearch::ROW_PREFIX) {
+            return Some(Cow::Borrowed("Ask AI"));
+        }
+        // A web search's title is its engine's name and "Search".
+        return Some(match row.title.strip_suffix(" Search") {
+            Some(engine) if !engine.is_empty() => Cow::Owned(format!("Search {engine}")),
+            _ => Cow::Borrowed("Search"),
+        });
+    }
+    let has_view = matches!(row.mode.as_str(), "view")
+        || (row.mode == "builtin" && crate::launcher::rows::view_of_id(&row.id).is_some());
+    Some(Cow::Borrowed(match row.kind.as_str() {
+        "Application" => "Open Application",
+        "Game" => "Open Game",
+        "Command" if has_view => "Open Command",
+        "Command" | "System Control" => "Run Command",
+        "Windows Setting" => "Open Windows Setting",
+        "Control Panel" => "Open Control Panel",
+        "Windows Tool" => "Open Windows Tool",
+        "Flashrail Setting" => "Open Setting",
+        "File" => "Open File",
+        "Folder" => "Open Folder",
+        "Website" => "Open Website",
+        "Bookmark" => "Open Bookmark",
+        "Emoji" => match emoji {
+            crate::emoji::Primary::Paste => "Paste Emoji",
+            crate::emoji::Primary::Copy => "Copy Emoji",
+        },
+        _ => "Open",
+    }))
+}
+
 /// What the status line says while a launch is under way.
 pub fn opening(title: &str) -> String {
     format!("Opening {title}")
@@ -145,29 +199,54 @@ pub fn actions_chord(navigation: &BTreeMap<String, Move>) -> String {
         .map_or_else(|| "Ctrl+K".to_string(), |(chord, _)| chord.clone())
 }
 
-/// The keycaps a chord is drawn as, one per key, each in the glyph v0.4.8 drew it in.
+/// The keys of a chord as its keycaps spell them, one per key: each key's legend as Windows
+/// prints and documents it (D274), never a macOS symbol; arrows as arrows.
 pub fn keycaps(chord: &str) -> Vec<String> {
     chord
         .split('+')
         .filter(|key| !key.is_empty())
-        .map(|key| {
-            match key {
-                "Enter" => "\u{21b5}",
-                "Up" => "\u{2191}",
-                "Down" => "\u{2193}",
-                "Left" => "\u{2190}",
-                "Right" => "\u{2192}",
-                "Delete" => "Del",
-                "Escape" => "Esc",
-                "PageUp" => "PgUp",
-                "PageDown" => "PgDn",
-                "Super" => "Win",
-                "Backspace" => "\u{232b}",
-                other => other,
-            }
-            .to_string()
-        })
+        .map(legend)
         .collect()
+}
+
+/// One key's legend: Enter, Esc, Tab, Backspace, Delete, Space, Ctrl, Shift, Alt, Win, Page Up,
+/// Page Down, Home, End, the four arrows as `↑ ↓ ← →`, and a letter or digit as printed. The
+/// Windows key is "Win" inside a chord; a sentence names it "Windows key".
+pub fn legend(key: &str) -> String {
+    match key.to_ascii_lowercase().as_str() {
+        "enter" | "return" => "Enter",
+        "escape" | "esc" => "Esc",
+        "tab" => "Tab",
+        "backspace" => "Backspace",
+        "delete" | "del" => "Delete",
+        "space" | " " => "Space",
+        "ctrl" | "control" => "Ctrl",
+        "shift" => "Shift",
+        "alt" | "option" => "Alt",
+        "super" | "win" | "meta" | "cmd" | "command" => "Win",
+        "pageup" | "pgup" => "Page Up",
+        "pagedown" | "pgdn" => "Page Down",
+        "home" => "Home",
+        "end" => "End",
+        "up" | "arrowup" => "\u{2191}",
+        "down" | "arrowdown" => "\u{2193}",
+        "left" | "arrowleft" => "\u{2190}",
+        "right" | "arrowright" => "\u{2192}",
+        _ => return key.to_uppercase(),
+    }
+    .to_string()
+}
+
+/// What Escape does now, as the footer names it: a view's Back, else Clear while the field
+/// holds text (Escape empties it first), else Dismiss.
+pub fn esc_word(in_view: bool, field: &str) -> &'static str {
+    if in_view {
+        "Back"
+    } else if field.is_empty() {
+        "Dismiss"
+    } else {
+        "Clear"
+    }
 }
 
 /// What the Flashrail menu offers.
@@ -478,10 +557,143 @@ mod tests {
         let mut vim = standard.clone();
         vim.insert("Ctrl+K".to_string(), Move::Previous);
         assert_eq!(actions_chord(&vim), "Alt+Enter");
-        assert_eq!(keycaps("Alt+Enter"), vec!["Alt", "\u{21b5}"]);
+        assert_eq!(keycaps("Alt+Enter"), vec!["Alt", "Enter"]);
         assert_eq!(actions_chord(&BTreeMap::new()), "Ctrl+K");
         assert_eq!(keycaps("Ctrl+K"), vec!["Ctrl", "K"]);
-        assert_eq!(keycaps("PageDown"), vec!["PgDn"]);
+        assert_eq!(keycaps("PageDown"), vec!["Page Down"]);
+    }
+
+    /// Every key is spelled as Windows prints and documents it (D274): words for the named keys,
+    /// "Win" for the Windows key in a chord, arrows as arrows, letters and digits as printed;
+    /// never `↵`, `⌫` or a macOS symbol.
+    #[test]
+    fn every_key_is_spelled_as_windows_prints_it() {
+        for (key, spelled) in [
+            ("Enter", "Enter"),
+            ("Return", "Enter"),
+            ("Escape", "Esc"),
+            ("Tab", "Tab"),
+            ("Backspace", "Backspace"),
+            ("Delete", "Delete"),
+            ("Space", "Space"),
+            ("Ctrl", "Ctrl"),
+            ("Shift", "Shift"),
+            ("Alt", "Alt"),
+            ("Super", "Win"),
+            ("Meta", "Win"),
+            ("PageUp", "Page Up"),
+            ("PageDown", "Page Down"),
+            ("Home", "Home"),
+            ("End", "End"),
+            ("Up", "\u{2191}"),
+            ("Down", "\u{2193}"),
+            ("Left", "\u{2190}"),
+            ("Right", "\u{2192}"),
+            ("k", "K"),
+            ("7", "7"),
+            (",", ","),
+        ] {
+            assert_eq!(legend(key), spelled, "{key}");
+        }
+        assert_eq!(keycaps("Ctrl+Shift+F"), ["Ctrl", "Shift", "F"]);
+        assert_eq!(keycaps("Super+E"), ["Win", "E"]);
+        let macos = ['\u{21b5}', '\u{232b}', '\u{2318}', '\u{2325}', '\u{21e7}', '\u{2303}', '\u{238b}'];
+        for key in [
+            "Enter", "Backspace", "Escape", "Shift", "Ctrl", "Alt", "Super", "Delete", "Tab",
+        ] {
+            assert!(
+                !legend(key).contains(macos),
+                "{key} is drawn with a macOS symbol: {}",
+                legend(key)
+            );
+        }
+    }
+
+    /// The footer's Enter words name the action by the row's kind (SECTION-CE 4.6), the row's
+    /// own verb winning; a web search names its engine, Quick AI asks; an emoji follows its
+    /// preference; nothing with no row or on the file notice.
+    #[test]
+    fn enter_words_name_the_action_by_kind() {
+        use crate::emoji::Primary;
+        use crate::launcher::rows::Row;
+        let row = |id: &str, mode: &str, kind: &str, title: &str| Row {
+            id: id.into(),
+            mode: mode.into(),
+            kind: kind.into(),
+            title: title.into(),
+            ..Row::default()
+        };
+        let words = |one: &Row| {
+            enter_words(Some(one), Primary::Paste)
+                .map(|words| words.into_owned())
+                .unwrap_or_default()
+        };
+        for (one, said) in [
+            (row("app:code", "app", "Application", "Code"), "Open Application"),
+            (row("app:game", "app", "Game", "Hades"), "Open Game"),
+            (
+                row("flashrail:clipboard", "builtin", "Command", "Clipboard History"),
+                "Open Command",
+            ),
+            (row("flashrail:lock", "builtin", "Command", "Lock Screen"), "Run Command"),
+            (row("ext:x:view", "view", "Command", "Search Repos"), "Open Command"),
+            (row("ext:x:run", "no-view", "Command", "Toggle"), "Run Command"),
+            (row("system:wifi", "system", "System Control", "Wi-Fi"), "Run Command"),
+            (
+                row("setting:wifi", "setting", "Windows Setting", "Wi-Fi"),
+                "Open Windows Setting",
+            ),
+            (
+                row("setting:mouse", "setting", "Control Panel", "Mouse"),
+                "Open Control Panel",
+            ),
+            (
+                row("setting:events", "setting", "Windows Tool", "Event Viewer"),
+                "Open Windows Tool",
+            ),
+            (
+                row("flashrail-setting:x", "flashrail-setting", "Flashrail Setting", "Width"),
+                "Open Setting",
+            ),
+            (row("file:a", "file", "File", "a.txt"), "Open File"),
+            (row("file:b", "file", "Folder", "b"), "Open Folder"),
+            (row("url:a", "url", "Website", "a.com"), "Open Website"),
+            (row("url:b", "url", "Bookmark", "b.com"), "Open Bookmark"),
+            (row("fallback:google", "websearch", "Command", "Google Search"), "Search Google"),
+            (
+                row("fallback:duckduckgo", "websearch", "Command", "DuckDuckGo Search"),
+                "Search DuckDuckGo",
+            ),
+            (row("fallback:quickAi", "websearch", "Command", "Quick AI"), "Ask AI"),
+            (row("emoji:x", "emoji", "Emoji", "Fire"), "Paste Emoji"),
+            (row("note:x", "note", "Note", "Groceries"), "Open"),
+            (row("cli:x", "cli", "Application", "ffmpeg"), "Run in Terminal"),
+        ] {
+            assert_eq!(words(&one), said, "{} ({})", one.title, one.kind);
+        }
+        let mut tab = row("browser-tab:1", "browser-tab", "Tab", "Inbox");
+        tab.verb = Some("Switch to Tab");
+        assert_eq!(words(&tab), "Switch to Tab", "a row's own verb wins");
+        assert_eq!(
+            enter_words(Some(&row("emoji:x", "emoji", "Emoji", "Fire")), Primary::Copy).as_deref(),
+            Some("Copy Emoji")
+        );
+        assert_eq!(enter_words(None, Primary::Paste), None);
+        assert_eq!(
+            enter_words(Some(&row("flashrail:file-search", "file-setup", "File", "x")), Primary::Paste),
+            None
+        );
+    }
+
+    /// Escape's word in the footer says what Escape will do now: Back inside a view, Clear while
+    /// the field holds text (whitespace counts: Escape empties it first), Dismiss when empty.
+    #[test]
+    fn esc_says_clear_with_text_dismiss_when_empty_and_back_in_a_view() {
+        assert_eq!(esc_word(false, "fire"), "Clear");
+        assert_eq!(esc_word(false, " "), "Clear");
+        assert_eq!(esc_word(false, ""), "Dismiss");
+        assert_eq!(esc_word(true, ""), "Back");
+        assert_eq!(esc_word(true, "fire"), "Back");
     }
 
     #[test]
