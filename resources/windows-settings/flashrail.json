@@ -55,12 +55,20 @@
  },
  "groups": {},
  "headerAs": {
+  "ms-settings:apps-volume": "Volume mixer",
+  "ms-settings:assignedaccess": "Kiosk",
+  "ms-settings:batterysaver": "Power",
+  "ms-settings:batterysaver-settings": "Power",
   "ms-settings:crossdevice": "Share",
+  "ms-settings:datausage": "Network & internet",
+  "ms-settings:developers": "Advanced",
   "ms-settings:display-advancedgraphics": "Graphics",
   "ms-settings:easeofaccess-mousepointer": "Mouse pointer and touch",
   "ms-settings:easeofaccess-speechrecognition": "Speech",
   "ms-settings:emailandaccounts": "Your accounts",
   "ms-settings:gaming-gamebar": "Game Bar",
+  "ms-settings:network-status": "Network & internet",
+  "ms-settings:network-wifisettings": "Manage known networks",
   "ms-settings:nightlight": "Night light",
   "ms-settings:notifications": "Notifications",
   "ms-settings:personalization-start-places": "Folders",
@@ -69,8 +77,14 @@
   "ms-settings:privacy-musiclibrary": "Music",
   "ms-settings:privacy-phonecalls": "Calls",
   "ms-settings:privacy-speechtyping": "Custom dictionary",
+  "ms-settings:quietmomentsgame": "Notifications",
+  "ms-settings:quietmomentspresentation": "Notifications",
+  "ms-settings:quietmomentsscheduled": "Notifications",
   "ms-settings:savelocations": "Where new content is saved",
   "ms-settings:search-permissions": "Search",
+  "ms-settings:storagepolicies": "Storage Sense",
+  "ms-settings:windowsupdate-options": "Advanced options",
+  "ms-settings:windowsupdate-restartoptions": "Windows Update",
   "windowsdefender:": "Security at a glance",
   "windowsdefender://AccountProtection": "Account protection",
   "windowsdefender://AllowAppThroughFolder": "Virus & threat protection",
@@ -110,7 +124,15 @@
    "header": "Actions",
    "read": "2026-11-26"
   },
+  "ms-settings:apps-volume": {
+   "header": "Volume mixer",
+   "read": "2026-11-26"
+  },
   "ms-settings:appsfeatures": {
+   "header": "Installed apps",
+   "read": "2026-11-26"
+  },
+  "ms-settings:appsfeatures-app": {
    "header": "Installed apps",
    "read": "2026-11-26"
   },
@@ -122,12 +144,32 @@
    "notHere": true,
    "read": "2026-11-26"
   },
+  "ms-settings:assignedaccess": {
+   "header": "Kiosk",
+   "read": "2026-11-26"
+  },
   "ms-settings:autoplay": {
    "header": "AutoPlay",
    "read": "2026-11-26"
   },
   "ms-settings:backup": {
    "header": "Windows backup",
+   "read": "2026-11-26"
+  },
+  "ms-settings:batterysaver": {
+   "header": "Power",
+   "read": "2026-11-26"
+  },
+  "ms-settings:batterysaver-settings": {
+   "header": "Power",
+   "read": "2026-11-26"
+  },
+  "ms-settings:batterysaver-usagedetails": {
+   "notHere": true,
+   "read": "2026-11-26"
+  },
+  "ms-settings:bluetooth": {
+   "header": "Devices",
    "read": "2026-11-26"
   },
   "ms-settings:camera": {
@@ -150,8 +192,16 @@
    "header": "Devices",
    "read": "2026-11-26"
   },
+  "ms-settings:cortana-windowssearch": {
+   "header": "Search",
+   "read": "2026-11-26"
+  },
   "ms-settings:crossdevice": {
    "header": "Share",
+   "read": "2026-11-26"
+  },
+  "ms-settings:datausage": {
+   "header": "Network & internet",
    "read": "2026-11-26"
   },
   "ms-settings:dateandtime": {
@@ -162,8 +212,20 @@
    "header": "Default apps",
    "read": "2026-11-26"
   },
+  "ms-settings:delivery-optimization": {
+   "header": "Delivery Optimization",
+   "read": "2026-11-26"
+  },
+  "ms-settings:developers": {
+   "header": "Advanced",
+   "read": "2026-11-26"
+  },
   "ms-settings:deviceencryption": {
    "header": "Device encryption",
+   "read": "2026-11-26"
+  },
+  "ms-settings:devices": {
+   "header": "Bluetooth & devices",
    "read": "2026-11-26"
   },
   "ms-settings:devices-keyboard": {
@@ -183,6 +245,10 @@
    "read": "2026-11-26"
   },
   "ms-settings:display": {
+   "header": "Display",
+   "read": "2026-11-26"
+  },
+  "ms-settings:display-advanced": {
    "header": "Display",
    "read": "2026-11-26"
   },
@@ -258,6 +324,10 @@
    "header": "Your accounts",
    "read": "2026-11-26"
   },
+  "ms-settings:extras": {
+   "notHere": true,
+   "read": "2026-11-26"
+  },
   "ms-settings:family-group": {
    "header": "Family",
    "read": "2026-11-26"
@@ -298,6 +368,10 @@
    "header": "Offline maps",
    "read": "2026-11-26"
   },
+  "ms-settings:maps-downloadmaps": {
+   "header": "Offline maps",
+   "read": "2026-11-26"
+  },
   "ms-settings:mobile-devices": {
    "header": "Mobile devices",
    "read": "2026-11-26"
@@ -308,6 +382,10 @@
   },
   "ms-settings:multitasking": {
    "header": "Multitasking",
+   "read": "2026-11-26"
+  },
+  "ms-settings:network": {
+   "header": "Network & internet",
    "read": "2026-11-26"
   },
   "ms-settings:network-advancedsettings": {
@@ -342,12 +420,20 @@
    "header": "Proxy",
    "read": "2026-11-26"
   },
+  "ms-settings:network-status": {
+   "header": "Network & internet",
+   "read": "2026-11-26"
+  },
   "ms-settings:network-vpn": {
    "header": "VPN",
    "read": "2026-11-26"
   },
   "ms-settings:network-wifi": {
    "header": "Wi-Fi",
+   "read": "2026-11-26"
+  },
+  "ms-settings:network-wifisettings": {
+   "header": "Manage known networks",
    "read": "2026-11-26"
   },
   "ms-settings:nightlight": {
@@ -368,6 +454,10 @@
   },
   "ms-settings:pen": {
    "header": "Pen & Windows Ink",
+   "read": "2026-11-26"
+  },
+  "ms-settings:personalization": {
+   "header": "Personalization",
    "read": "2026-11-26"
   },
   "ms-settings:personalization-background": {
@@ -396,6 +486,10 @@
   },
   "ms-settings:personalization-textinput": {
    "header": "Text input",
+   "read": "2026-11-26"
+  },
+  "ms-settings:phone-defaultapps": {
+   "notHere": true,
    "read": "2026-11-26"
   },
   "ms-settings:powersleep": {
@@ -562,8 +656,24 @@
    "header": "Projecting to this PC",
    "read": "2026-11-26"
   },
+  "ms-settings:proximity": {
+   "header": "Airplane mode",
+   "read": "2026-11-26"
+  },
   "ms-settings:quiethours": {
    "header": "Focus",
+   "read": "2026-11-26"
+  },
+  "ms-settings:quietmomentsgame": {
+   "header": "Notifications",
+   "read": "2026-11-26"
+  },
+  "ms-settings:quietmomentspresentation": {
+   "header": "Notifications",
+   "read": "2026-11-26"
+  },
+  "ms-settings:quietmomentsscheduled": {
+   "header": "Notifications",
    "read": "2026-11-26"
   },
   "ms-settings:recall": {
@@ -582,6 +692,46 @@
    "header": "Language & region",
    "read": "2026-11-26"
   },
+  "ms-settings:regionlanguage-bpmfime": {
+   "header": "Language & region",
+   "read": "2026-11-26"
+  },
+  "ms-settings:regionlanguage-cangjieime": {
+   "header": "Language & region",
+   "read": "2026-11-26"
+  },
+  "ms-settings:regionlanguage-chsime-pinyin": {
+   "header": "Language & region",
+   "read": "2026-11-26"
+  },
+  "ms-settings:regionlanguage-chsime-pinyin-domainlexicon": {
+   "header": "Language & region",
+   "read": "2026-11-26"
+  },
+  "ms-settings:regionlanguage-chsime-pinyin-keyconfig": {
+   "header": "Language & region",
+   "read": "2026-11-26"
+  },
+  "ms-settings:regionlanguage-chsime-pinyin-udp": {
+   "header": "Language & region",
+   "read": "2026-11-26"
+  },
+  "ms-settings:regionlanguage-chsime-wubi": {
+   "header": "Language & region",
+   "read": "2026-11-26"
+  },
+  "ms-settings:regionlanguage-chsime-wubi-udp": {
+   "header": "Language & region",
+   "read": "2026-11-26"
+  },
+  "ms-settings:regionlanguage-jpnime": {
+   "header": "Language & region",
+   "read": "2026-11-26"
+  },
+  "ms-settings:regionlanguage-quickime": {
+   "header": "Language & region",
+   "read": "2026-11-26"
+  },
   "ms-settings:remotedesktop": {
    "header": "Remote Desktop",
    "read": "2026-11-26"
@@ -594,6 +744,10 @@
    "header": "Where new content is saved",
    "read": "2026-11-26"
   },
+  "ms-settings:screenrotation": {
+   "header": "Display",
+   "read": "2026-11-26"
+  },
   "ms-settings:search": {
    "header": "Search",
    "read": "2026-11-26"
@@ -603,6 +757,10 @@
    "read": "2026-11-26"
   },
   "ms-settings:signinoptions": {
+   "header": "Sign-in options",
+   "read": "2026-11-26"
+  },
+  "ms-settings:signinoptions-dynamiclock": {
    "header": "Sign-in options",
    "read": "2026-11-26"
   },
@@ -618,8 +776,16 @@
    "header": "Startup",
    "read": "2026-11-26"
   },
+  "ms-settings:storagepolicies": {
+   "header": "Storage Sense",
+   "read": "2026-11-26"
+  },
   "ms-settings:storagesense": {
    "header": "Storage",
+   "read": "2026-11-26"
+  },
+  "ms-settings:sync": {
+   "header": "Windows backup",
    "read": "2026-11-26"
   },
   "ms-settings:system-resume": {
@@ -667,6 +833,22 @@
    "read": "2026-11-26"
   },
   "ms-settings:windowsupdate": {
+   "header": "Windows Update",
+   "read": "2026-11-26"
+  },
+  "ms-settings:windowsupdate-history": {
+   "header": "Update history",
+   "read": "2026-11-26"
+  },
+  "ms-settings:windowsupdate-optionalupdates": {
+   "header": "Optional updates",
+   "read": "2026-11-26"
+  },
+  "ms-settings:windowsupdate-options": {
+   "header": "Advanced options",
+   "read": "2026-11-26"
+  },
+  "ms-settings:windowsupdate-restartoptions": {
    "header": "Windows Update",
    "read": "2026-11-26"
   },
@@ -1480,13 +1662,6 @@
   }
  },
  "retired": {
-  "setting:ms-settings:network-cellular": "Settings shows its front page for it on this PC",
-  "setting:ms-settings:network-directaccess": "Settings shows its front page for it on this PC",
-  "setting:ms-settings:privacy-activityhistory": "Settings shows its front page for it on this PC",
-  "setting:ms-settings:privacy-backgroundapps": "Settings shows its front page for it on this PC",
-  "setting:ms-settings:privacy-eyetracker": "Settings shows its front page for it on this PC",
-  "setting:ms-settings:privacy-motion": "Settings shows its front page for it on this PC",
-  "setting:ms-settings:wheel": "Settings shows its front page for it on this PC",
   "setting:comexp.msc": "Windows Tools opens it",
   "setting:compmgmt.msc": "Windows Tools opens it",
   "setting:control /bthprops.cpl": "Bluetooth is a Settings page in Windows 11",
@@ -1514,6 +1689,7 @@
   "setting:control netsetup.cpl": "a Control Panel file Windows no longer has",
   "setting:control nwc.cpl": "a Control Panel file Windows no longer has",
   "setting:mmc.exe": "it opens an empty management console",
+  "setting:ms-settings:batterysaver-usagedetails": "Settings shows its front page for it on this PC",
   "setting:ms-settings:cortana": "not in Windows 11's Settings",
   "setting:ms-settings:cortana-language": "not in Windows 11's Settings",
   "setting:ms-settings:cortana-moredetails": "not in Windows 11's Settings",
@@ -1521,6 +1697,7 @@
   "setting:ms-settings:cortana-permissions": "not in Windows 11's Settings",
   "setting:ms-settings:cortana-talktocortana": "not in Windows 11's Settings",
   "setting:ms-settings:easeofaccess-otheroptions": "not in Windows 11's Settings",
+  "setting:ms-settings:extras": "Settings shows its front page for it on this PC",
   "setting:ms-settings:gaming-broadcasting": "not in Windows 11's Settings",
   "setting:ms-settings:gaming-trueplay": "not in Windows 11's Settings",
   "setting:ms-settings:gaming-xboxnetworking": "not in Windows 11's Settings",
@@ -1530,14 +1707,21 @@
   "setting:ms-settings:messaging": "not in Windows 11's Settings",
   "setting:ms-settings:mobile-devices-addphone": "an action address, not a page",
   "setting:ms-settings:mobile-devices-addphone-direct": "an action address, not a page",
+  "setting:ms-settings:network-cellular": "Settings shows its front page for it on this PC",
+  "setting:ms-settings:network-directaccess": "Settings shows its front page for it on this PC",
   "setting:ms-settings:network-wificalling": "not in Windows 11's Settings",
   "setting:ms-settings:nfctransactions": "not in Windows 11's Settings",
   "setting:ms-settings:personalization-glance": "not in Windows 11's Settings",
   "setting:ms-settings:personalization-navbar": "not in Windows 11's Settings",
   "setting:ms-settings:phone": "not in Windows 11's Settings",
+  "setting:ms-settings:phone-defaultapps": "Settings shows its front page for it on this PC",
   "setting:ms-settings:privacy-accessoryapps": "not in Windows 11's Settings",
+  "setting:ms-settings:privacy-activityhistory": "Settings shows its front page for it on this PC",
   "setting:ms-settings:privacy-advertisingid": "not in Windows 11's Settings",
+  "setting:ms-settings:privacy-backgroundapps": "Settings shows its front page for it on this PC",
+  "setting:ms-settings:privacy-eyetracker": "Settings shows its front page for it on this PC",
   "setting:ms-settings:privacy-holographic-environment": "mixed reality, removed from Windows 11",
+  "setting:ms-settings:privacy-motion": "Settings shows its front page for it on this PC",
   "setting:ms-settings:provisioning": "an action address, not a page",
   "setting:ms-settings:quietmomentshome": "not in Windows 11's Settings",
   "setting:ms-settings:signinoptions-launchfaceenrollment": "an action address, not a page",
@@ -1548,6 +1732,7 @@
   "setting:ms-settings:surfacehub-sessioncleanup": "Surface Hub only",
   "setting:ms-settings:surfacehub-welcome": "Surface Hub only",
   "setting:ms-settings:tabletmode": "not in Windows 11's Settings",
+  "setting:ms-settings:wheel": "Settings shows its front page for it on this PC",
   "setting:ms-settings:windowsanywhere": "not in Windows 11's Settings",
   "setting:ms-settings:windowsupdate-action": "an action address, not a page",
   "setting:ms-settings:workplace-provisioning": "an action address, not a page",
@@ -1560,7 +1745,6 @@
  },
  "security": {},
  "successors": {
-  "setting:ms-settings:keyboard": "AAA_SettingsPageTimeRegionLanguage-2",
   "setting:%windir%/system32/odbcad32.exe": "{4BCD16D0-BA72-4F0D-88F9-50D912BFA2B2}",
   "setting:SystemPropertiesAdvanced.exe": "{B1FE5142-DEDD-409B-BCC8-547EC08DE84E}",
   "setting:control /name Microsoft.GameControllers": "{CD2A5953-36A2-427D-B762-3610F37A5D89}",
@@ -1587,6 +1771,7 @@
   "setting:explorer.exe shell:::{A8A91A66-3A7D-4424-8D24-04E180695C7A}": "{A8A91A66-3A7D-4424-8D24-04E180695C7A}",
   "setting:ms-settings-connectabledevices:devicediscovery": "AAA_SystemSettings_Display_ConnectWireless",
   "setting:ms-settings:appsfeatures": "AAA_SettingsPageInstalledApps-2",
+  "setting:ms-settings:keyboard": "AAA_SettingsPageTimeRegionLanguage-2",
   "setting:ms-settings:privacy-phonecalls": "AAA_SettingsPagePrivacyPhoneCall-2",
   "setting:ms-settings:privacy-speechtyping": "AAA_SettingsPagePrivacyPersonalization-2",
   "setting:ms-settings:regionlanguage": "AAA_SettingsPageTimeRegionLanguage-2"

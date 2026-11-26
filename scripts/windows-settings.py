@@ -1473,8 +1473,8 @@ def propose_page(page, capture, history):
 
 
 def unconfirmed(listed, capture, decisions):
-    """The addresses rows open through pages, entry targets and Windows Security with no
-    recorded header, each with the header it should read."""
+    """The addresses rows open through pages, entry targets, Windows Security and kept rows with
+    no recorded header, each with the header it should read."""
     headers = decisions.get("headers", {})
     wanted = expected_headers(listed, capture, decisions)
     return [
@@ -1485,8 +1485,8 @@ def unconfirmed(listed, capture, decisions):
 
 
 def expected_headers(listed, capture, decisions):
-    """Each confirmed address and the header it should read: its page's name, or its Windows
-    Security entry's name."""
+    """Each confirmed address and the header it should read: its page's name, its Windows
+    Security entry's name, or a kept row's page name or title."""
     wanted = {}
     for page, decided in decisions.get("pages", {}).items():
         wanted[decided["address"]] = capture["pageNames"].get(page) or capture["groups"].get(page.replace("_Home", "")) or page
@@ -1500,6 +1500,13 @@ def expected_headers(listed, capture, decisions):
     for row in listed["rows"]:
         if row["area"] == "Windows Security":
             wanted[row["open"]["url"]] = row["title"]
+    # A kept row opens today's own address, which no page decision confirmed (m4): its page's
+    # name, or its own title where the DLL pairs it with no page.
+    for row in listed["rows"]:
+        if row["key"].startswith("kept:"):
+            page = row.get("page")
+            named = capture["pageNames"].get(page) if page else None
+            wanted.setdefault(row["open"]["url"], named or row["title"])
     return wanted
 
 
@@ -1530,8 +1537,8 @@ def check_rules(listed, capture, decisions, history, pending=None):
             page = None if row["key"].startswith("kept:") else row.get("page")
             if page and alias not in chosen and extends_another(alias, capture["pairing"].get(page) or []):
                 raise Refused(f"rule 2: {row['id']} opens {url}, which extends another alias of its page")
-    # Rule 3: every address opened through pages, entry targets or Windows Security has a
-    # recorded header that matches, or `notHere` on a page with a hardware kind.
+    # Rule 3: every address opened through pages, entry targets, Windows Security or a kept row
+    # has a recorded header that matches, or `notHere` on a page with a hardware kind.
     headers = decisions.get("headers", {})
     header_as = decisions.get("headerAs", {})
     needs_of = {d["address"]: d.get("needs", "none") for d in decisions.get("pages", {}).values()}
@@ -1986,6 +1993,8 @@ def fixture():
             "setting:fsmgmt.msc": record("Shared Folders", "fsmgmt.msc", "Windows Tools"),
             "setting:compmgmt.msc": record("Computer Management", "compmgmt.msc", "Windows Tools"),
             "setting:diskmgmt.msc": record("Disk Management", "diskmgmt.msc", "Windows Tools", ("GPT", "MBR")),
+            # An address no entry opens: kept as its own row.
+            "setting:ms-settings:display-advanced": record("Advanced display", "ms-settings:display-advanced"),
         },
     }
     header = lambda text: {"header": text, "read": "2026-11-26"}
@@ -2006,7 +2015,9 @@ def fixture():
             "ms-settings:nightlight": header("Display"),
             "ms-settings:sound": header("Sound"),
             "windowsdefender://Threat": header("Virus & threat protection"),
+            "ms-settings:display-advanced": header("Display"),
         },
+        "names": {"kept:ms-settings:display-advanced": "Advanced display"},
         "retired": {"setting:compmgmt.msc": "Windows Tools opens it"},
     }
     return capture_data, decisions, history
@@ -2232,7 +2243,17 @@ def run_cases():
     assert rows["{HELPME}"]["when"] == [{"file": "%SystemRoot%\\system32\\ndf.exe"}], f"G18: {rows['{HELPME}']['when']}"
     pen_task = rows["{PENTASK}"]["when"]
     assert pen_task == [pen_key, {"is": "pen"}], f"G18: a task's Classic check of its applet's key {pen_task}"
-    print("windows-settings: G1 to G18 passed")
+
+    # G19 a kept row's address is confirmed by its header like any other, and waits for the
+    # header probe until it is (m4).
+    assert "kept:ms-settings:display-advanced" in rows, "G19: the fixture's kept row"
+    c, d, h = fixture()
+    d["headers"].pop("ms-settings:display-advanced")
+    why = refused("G19", c, d, h)
+    assert "rule 3: ms-settings:display-advanced has no recorded header" in why, f"G19: {why}"
+    waiting = unconfirmed(listed, c, d)
+    assert waiting == [{"address": "ms-settings:display-advanced", "expect": "Display"}], f"G19: {waiting}"
+    print("windows-settings: G1 to G19 passed")
 
 
 # ---------------------------------------------------------------------------------------------
