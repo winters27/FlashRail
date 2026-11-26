@@ -70,6 +70,7 @@ mod real_tabs;
 mod real_tasks;
 mod real_terminals;
 mod registry;
+mod root_order;
 mod settings_apply_live;
 pub(crate) mod uia_provider;
 mod watch_filter;

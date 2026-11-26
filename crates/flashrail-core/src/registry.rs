@@ -2701,6 +2701,25 @@ impl Frecency {
         self.learned.get(query.trim().to_lowercase().as_str())
     }
 
+    /// What `query` and every remembered query it begins taught, summed by id: the root list's
+    /// learned picks (SECTION-CS-SORT 2.7), so "no" leads with what "notepad" was picked for.
+    /// One pass over at most [`LEARNED_QUERIES`] queries, once per search.
+    pub fn learned_by_prefix(&self, query: &str) -> HashMap<&str, u32> {
+        let query = query.trim().to_lowercase();
+        let mut picks: HashMap<&str, u32> = HashMap::new();
+        if query.is_empty() {
+            return picks;
+        }
+        for (asked, reached) in &self.learned {
+            if asked.starts_with(query.as_str()) {
+                for (id, (count, _)) in reached {
+                    *picks.entry(id.as_str()).or_insert(0) += count;
+                }
+            }
+        }
+        picks
+    }
+
     /// How many distinct queries have taught something. For diagnostics.
     pub fn learned_len(&self) -> usize {
         self.learned.len()
@@ -3570,6 +3589,347 @@ pub fn search_excluding<'a>(
         .collect()
 }
 
+/// How a root row was found (SECTION-CS-SORT 2.3, step 3): by its title, then by a name (an
+/// extension's own, a program's, a snippet collection's), then by a keyword, a phrase across
+/// fields or its category, then as a typo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum FoundBy {
+    Title,
+    Name,
+    Keyword,
+    Typo,
+}
+
+/// Where a root row's kind sorts inside a level (SECTION-CS-SORT 2.4): applications; commands;
+/// open windows; Windows Settings and Control Panel; Flashrail's own settings; PATH tools;
+/// anything else.
+pub fn root_kind(mode: &str) -> u8 {
+    match mode {
+        "app" | "cli" => 0,
+        "builtin" | "view" | "no-view" | "script" | "script-arg" | "quicklink"
+        | "quicklink-arg" | "snippet" | "system" | "workspace" | "conversation" => 1,
+        "window" | "control" => 2,
+        "setting" => 3,
+        "flashrail-setting" => 4,
+        "exe" => 5,
+        _ => 6,
+    }
+}
+
+/// For one title: Windows Settings, then Control Panel, then Windows Tools (2.3 step 9).
+fn settings_rank(category: &str) -> u8 {
+    match category {
+        "Windows Settings" => 0,
+        "Control Panel" => 1,
+        "Windows Tools" => 2,
+        _ => 3,
+    }
+}
+
+/// The name a root row is also found by, for the modes whose `extension_title` is a name: an
+/// extension's own, a window's or a control's program, a snippet's collection (not the filler
+/// "Snippets"). Every other mode's `extension_title` is a category, which never matches.
+fn root_name(command: &CommandRecord) -> Option<&str> {
+    let name = command.extension_title.as_str();
+    let named = match command.mode.as_str() {
+        "view" | "no-view" | "window" | "control" => true,
+        "snippet" => name != "Snippets",
+        _ => false,
+    };
+    (named && !name.trim().is_empty()).then_some(name)
+}
+
+/// The keyword of a snippet's record that is its text (`snippet_record` writes the trigger, the
+/// text, the collection and then the tags).
+const SNIPPET_BODY: usize = 1;
+
+/// How the typed query lists one row in the root list: its points, what found it and its
+/// title's own points; `None` when nothing does (SECTION-CS-SORT 2.1, 2.2; D267).
+pub(crate) fn root_found(
+    needle: &crate::root_match::Needle,
+    command: &CommandRecord,
+    scratch: &mut crate::root_match::Scratch,
+) -> Option<(i16, FoundBy, i16)> {
+    use crate::root_match as root;
+
+    let mut title = root::root_points(needle, &command.title, scratch)
+        .filter(|points| *points >= 1)
+        .unwrap_or(0);
+    // D267 a: a switch that holds the query as a whole word leads every page that holds it.
+    if title > 0 && command.mode == "system" && crate::system::is_switch(&command.entrypoint) {
+        if let Some(lifted) = root::as_whole_title(needle, &command.title, scratch) {
+            title = title.max(lifted);
+        }
+    }
+    let mut best = (title > 0).then_some((title, FoundBy::Title, title));
+    if let Some(name) = root_name(command) {
+        if let Some(by_name) =
+            root::root_points(needle, name, scratch).filter(|points| *points >= 1 && *points > title)
+        {
+            best = Some((by_name, FoundBy::Name, title));
+        }
+    }
+    if best.is_some() {
+        return best;
+    }
+
+    let snippet = command.mode == "snippet";
+    let by_keyword = command.keywords.iter().enumerate().any(|(at, keyword)| {
+        if snippet && at == SNIPPET_BODY {
+            root::body_hit(needle, keyword)
+        } else {
+            root::keyword_hit(needle, keyword)
+        }
+    });
+    let area = (command.mode == "setting").then_some(command.subtitle.as_str());
+    // D267 c: a game is listed for its category typed in full, below every name match.
+    let category = command.mode == "app"
+        && command.extension_title == "Game"
+        && needle.chars.iter().copied().eq("game".chars());
+    if by_keyword || category || root::phrase_hit(needle, &command.title, &command.keywords, area)
+    {
+        return Some((0, FoundBy::Keyword, 0));
+    }
+
+    let budget = typo_budget(needle.chars.len());
+    looks_like_a_typo_of(&needle.chars, &command.title, budget).then_some((-1, FoundBy::Typo, 0))
+}
+
+/// One root row on its way through the sort.
+#[derive(Clone, Copy)]
+struct Rooted<'a> {
+    command: &'a CommandRecord,
+    /// 0 an alias typed in full, 1 a learned pick, 2 everything else.
+    stated: u8,
+    picks: u32,
+    points: i16,
+    by: FoundBy,
+    own: i16,
+    weight: i64,
+    /// Whose place it takes (D267 b): its own, or the application its extension is about.
+    place: usize,
+    /// 0 when it takes an application's place, just before it.
+    lead: u8,
+}
+
+/// The root list: the launcher's search of everything it holds (SECTION-CS-SORT).
+///
+/// With something typed, every row is scored by how the letters land in its title (or its name),
+/// and the list is one comparison, total: an alias typed in full, then a learned pick (by its
+/// picks for this query and the queries it begins); then points; then found by title, name,
+/// keyword, typo; then kind; then the title's own points; then usage; then A to Z (accents and
+/// case folded, digits as numbers); then the title as written; then Windows Settings, Control
+/// Panel, Windows Tools; then the id. An extension's commands take the place of the application
+/// they are about at equal points, just before it (D267 b).
+///
+/// It takes [`search_excluding`]'s duties (CS1 M3): excluded terms and hidden ids are left out
+/// before anything is scored; aliases and learned picks lead; pins lead the empty query only. A
+/// row's `class` is [`MatchClass::Alias`] or [`MatchClass::Learned`] for a stated row, and
+/// otherwise strong exactly when it sits above SECTION-CS-SORT 2.9's line (found by its title or
+/// a name with at least as many points as letters typed): `TitleWordStarts` above it,
+/// `TitleSubsequence` below it, `TitleTypo` for a typo. `splice_suggestions` reads that line.
+///
+/// The empty query is the root list as it always was (pins, then usage, a PATH tool 12 below),
+/// its ties A to Z.
+#[allow(clippy::too_many_arguments)]
+pub fn search_root<'a>(
+    commands: impl IntoIterator<Item = &'a CommandRecord>,
+    query: &str,
+    frecency: &Frecency,
+    aliases: &Aliases,
+    now: i64,
+    limit: usize,
+    off: Excluded<'_>,
+    pinned: &[String],
+) -> Vec<RankedCommand> {
+    use crate::root_match as root;
+    use std::cmp::Ordering;
+
+    let query = query.trim();
+    let excluded: Vec<String> = off
+        .terms
+        .iter()
+        .map(|t| t.trim().to_lowercase())
+        .filter(|t| !t.is_empty())
+        .collect();
+    let left_out = |command: &CommandRecord| {
+        (!excluded.is_empty() && is_excluded(command, &excluded))
+            || (!off.ids.is_empty() && is_hidden(command, off.ids))
+    };
+    let usage = |command: &CommandRecord| {
+        let mut weight = frecency.score(&command.id, now);
+        if command.mode == "exe" {
+            weight -= 12;
+        }
+        if command.mode == "conversation" {
+            weight = weight.max(CONVERSATION_FLOOR);
+        }
+        weight
+    };
+
+    if query.is_empty() {
+        let pin_of = |id: &str| {
+            pinned
+                .iter()
+                .position(|one| one == id)
+                .unwrap_or(usize::MAX)
+        };
+        let mut rows: Vec<(usize, i64, &CommandRecord)> = commands
+            .into_iter()
+            .filter(|command| !left_out(command))
+            .map(|command| (pin_of(&command.id), usage(command), command))
+            .collect();
+        rows.sort_by(|(a_pin, a_weight, a), (b_pin, b_weight, b)| {
+            a_pin
+                .cmp(b_pin)
+                .then_with(|| b_weight.cmp(a_weight))
+                .then_with(|| root::a_to_z(&a.title, &b.title))
+                .then_with(|| a.title.cmp(&b.title))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        rows.truncate(limit);
+        return rows
+            .into_iter()
+            .map(|(_, weight, command)| RankedCommand {
+                command: command.clone(),
+                score: weight,
+                matched: Vec::new(),
+                class: MatchClass::ExactTitle,
+            })
+            .collect();
+    }
+
+    let needle = root::Needle::new(query);
+    let learned = frecency.learned_by_prefix(query);
+    let mut scratch = root::Scratch::default();
+    let mut rows: Vec<Rooted<'a>> = Vec::new();
+
+    for command in commands {
+        if left_out(command) {
+            continue;
+        }
+        let aliased = aliases
+            .for_command(&command.id)
+            .is_some_and(|alias| alias.chars().eq(needle.chars.iter().copied()));
+        let found = root_found(&needle, command, &mut scratch);
+        let picks = learned.get(command.id.as_str()).copied().unwrap_or(0);
+        // A pick still needs the text to match: the root's rules, or the matcher the pick was
+        // learned under, so one recorded before C-s keeps leading (R1 M6).
+        let taught = picks >= LEARNED_AT
+            && (found.is_some() || classify_text(&needle.chars, command).is_some());
+        let stated = if aliased {
+            0
+        } else if taught {
+            1
+        } else {
+            2
+        };
+        let Some((points, by, own)) = found.or((stated < 2).then_some((0, FoundBy::Keyword, 0)))
+        else {
+            continue;
+        };
+        let place = rows.len();
+        rows.push(Rooted {
+            command,
+            stated,
+            picks,
+            points,
+            by,
+            own,
+            weight: usage(command),
+            place,
+            lead: 1,
+        });
+    }
+
+    // D267 b: an extension's commands lead the program they are about at equal points.
+    let mut programs: HashMap<(String, i16), usize> = HashMap::new();
+    for (at, row) in rows.iter().enumerate() {
+        if row.command.mode == "app" && row.stated == 2 {
+            // Two programs of one name: the one with the first id, whatever order they came in.
+            programs
+                .entry((row.command.title.to_lowercase(), row.points))
+                .and_modify(|kept| {
+                    if rows[*kept].command.id > row.command.id {
+                        *kept = at;
+                    }
+                })
+                .or_insert(at);
+        }
+    }
+    if !programs.is_empty() {
+        for row in rows.iter_mut() {
+            if from_an_extension(row.command) && row.stated == 2 {
+                let about = (row.command.extension_title.to_lowercase(), row.points);
+                if let Some(&program) = programs.get(&about) {
+                    row.place = program;
+                    row.lead = 0;
+                }
+            }
+        }
+    }
+
+    let place_order = |a: &Rooted<'_>, b: &Rooted<'_>| {
+        a.by.cmp(&b.by)
+            .then_with(|| root_kind(&a.command.mode).cmp(&root_kind(&b.command.mode)))
+            .then_with(|| b.own.cmp(&a.own))
+            .then_with(|| b.weight.cmp(&a.weight))
+            .then_with(|| root::a_to_z(&a.command.title, &b.command.title))
+            .then_with(|| a.command.title.cmp(&b.command.title))
+            .then_with(|| {
+                settings_rank(&a.command.extension_title)
+                    .cmp(&settings_rank(&b.command.extension_title))
+            })
+    };
+    let snapshot: Vec<Rooted<'a>> = rows.clone();
+    rows.sort_by(|a, b| {
+        let (a_place, b_place) = (&snapshot[a.place], &snapshot[b.place]);
+        let order = a
+            .stated
+            .cmp(&b.stated)
+            .then_with(|| {
+                if a.stated == 1 && b.stated == 1 {
+                    b.picks.cmp(&a.picks)
+                } else {
+                    Ordering::Equal
+                }
+            })
+            .then_with(|| b.points.cmp(&a.points))
+            .then_with(|| place_order(a_place, b_place))
+            .then_with(|| a_place.command.id.cmp(&b_place.command.id))
+            .then_with(|| a.lead.cmp(&b.lead))
+            .then_with(|| place_order(a, b));
+        order.then_with(|| a.command.id.cmp(&b.command.id))
+    });
+    rows.truncate(limit);
+
+    let letters = needle.letters() as i16;
+    rows.into_iter()
+        .map(|row| {
+            let class = match (row.stated, row.by) {
+                (0, _) => MatchClass::Alias,
+                (1, _) => MatchClass::Learned,
+                (_, FoundBy::Typo) => MatchClass::TitleTypo,
+                (_, FoundBy::Title | FoundBy::Name) if row.points >= letters => {
+                    MatchClass::TitleWordStarts
+                }
+                _ => MatchClass::TitleSubsequence,
+            };
+            let matched = if row.by == FoundBy::Title {
+                root::highlight(&needle, &row.command.title)
+            } else {
+                Vec::new()
+            };
+            RankedCommand {
+                command: row.command.clone(),
+                score: row.weight,
+                matched,
+                class,
+            }
+        })
+        .collect()
+}
+
 /// Whether this row is a command an installed extension provides.
 ///
 /// By mode, which is what the manifest declared: a view or a command with no
@@ -3918,7 +4278,7 @@ mod extensions_first {
     }
 
     fn ranked(query: &str, frecency: &Frecency) -> Vec<String> {
-        search_excluding(
+        search_root(
             &corpus(),
             query,
             frecency,
@@ -4094,7 +4454,7 @@ mod pinned_rows {
     }
 
     fn ranked(query: &str, frecency: &Frecency, pinned: &[String]) -> Vec<String> {
-        search_excluding(
+        search_root(
             &corpus(),
             query,
             frecency,
@@ -4186,17 +4546,19 @@ mod pinned_rows {
     /// with the guard removed and proved nothing.
     #[test]
     fn a_pin_does_not_lead_a_query_somebody_typed() {
-        let pinned = vec!["random-password".to_string()];
+        // The root's order for "generate" is A to Z between the two, so the pin is the one
+        // that would sort second.
+        let pinned = vec!["generate-uuid".to_string()];
         let order = ranked("generate", &Frecency::default(), &pinned);
 
         assert!(
-            order.contains(&"random-password".to_string()),
+            order.contains(&"generate-uuid".to_string()),
             "the pinned entry does not match this query, so this proves nothing"
         );
         assert_eq!(
             order.first().map(String::as_str),
-            Some("generate-uuid"),
-            "a pin displaced the shorter title on a query somebody typed"
+            Some("random-password"),
+            "a pin displaced the row A to Z puts first on a query somebody typed"
         );
     }
 

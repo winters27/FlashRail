@@ -3,7 +3,29 @@
 //! This is the part of a launcher users judge hardest, so the tests are about
 //! ordering outcomes rather than the arithmetic that produces them.
 
-use crate::registry::{self, search, Alias, Aliases, CommandRecord, Excluded, Frecency};
+use crate::registry::{self, Alias, Aliases, CommandRecord, Excluded, Frecency};
+
+/// The root list's search (SECTION-CS-SORT): the root behaviors here are held against it, and
+/// the cases about another caller (the emoji volunteered beside a search) call
+/// `registry::search_excluding` by name.
+fn search(
+    commands: &[CommandRecord],
+    query: &str,
+    frecency: &Frecency,
+    now: i64,
+    limit: usize,
+) -> Vec<registry::RankedCommand> {
+    registry::search_root(
+        commands,
+        query,
+        frecency,
+        &Aliases::default(),
+        now,
+        limit,
+        Excluded::none(),
+        &[],
+    )
+}
 
 const NOW: i64 = 1_756_000_000;
 const HOUR: i64 = 3600;
@@ -85,13 +107,14 @@ fn a_prefix_outranks_a_mid_word_match() {
         "Generate UUID should match 'gen', got {found:?}"
     );
 
-    // "Generate UUID" starts with the query; the others only contain it via
-    // their extension title, so the direct hit must lead.
+    // Both "Generate" titles start with the query and go A to Z; "View History" is reached
+    // only through its extension's name ("UUID Generator", a later word), below them.
     assert_eq!(
-        generate,
-        Some(0),
-        "the prefix match should lead, got {found:?}"
+        found,
+        ["Generate Random Password", "Generate UUID", "View History"],
+        "the prefix matches should lead, got {found:?}"
     );
+    assert_eq!(generate, Some(1));
 }
 
 #[test]
@@ -493,7 +516,7 @@ fn an_exclusion_term_hides_matching_entries() {
     let commands = corpus();
     let frecency = Frecency::default();
 
-    let before = crate::registry::search_excluding(
+    let before = crate::registry::search_root(
         &commands,
         "",
         &frecency,
@@ -503,7 +526,7 @@ fn an_exclusion_term_hides_matching_entries() {
         Excluded::none(),
         &[],
     );
-    let after = crate::registry::search_excluding(
+    let after = crate::registry::search_root(
         &commands,
         "",
         &frecency,
@@ -539,7 +562,7 @@ fn an_exclusion_term_is_case_insensitive_and_ignores_blanks() {
     let commands = corpus();
     let frecency = Frecency::default();
 
-    let results = crate::registry::search_excluding(
+    let results = crate::registry::search_root(
         &commands,
         "",
         &frecency,
@@ -576,7 +599,7 @@ fn searching_borrows_its_corpus_from_more_than_one_source() {
         "Best,\nBrandon",
     ))];
 
-    let results = crate::registry::search_excluding(
+    let results = crate::registry::search_root(
         index.iter().chain(extra.iter()),
         "sig",
         &Frecency::default(),
@@ -604,7 +627,7 @@ fn a_snippet_is_findable_by_what_is_inside_it() {
         "Kind regards, Brandon Winters",
     ))];
 
-    let results = crate::registry::search_excluding(
+    let results = crate::registry::search_root(
         extra.iter(),
         "regards",
         &Frecency::default(),
@@ -985,7 +1008,7 @@ fn an_alias_finds_something_its_name_does_not_contain() {
     // without one there is no query that reaches it by that word at all.
     let (commands, aliases) = aliased();
 
-    let found = registry::search_excluding(
+    let found = registry::search_root(
         commands.iter(),
         ALIAS,
         &Frecency::default(),
@@ -1026,7 +1049,7 @@ fn an_alias_outranks_an_exact_title_match() {
         command: target,
     }]);
 
-    let found = registry::search_excluding(
+    let found = registry::search_root(
         commands.iter(),
         ALIAS,
         &Frecency::default(),
@@ -1058,7 +1081,7 @@ fn an_alias_only_applies_when_it_is_typed_in_full() {
     let (commands, aliases) = aliased();
 
     for partial in ["m", "mu", "mus", "musi"] {
-        let found = registry::search_excluding(
+        let found = registry::search_root(
             commands.iter(),
             partial,
             &Frecency::default(),
@@ -1097,7 +1120,7 @@ fn an_alias_is_matched_regardless_of_case() {
     }]);
 
     for typed in ["music", "MUSIC", "Music"] {
-        let found = registry::search_excluding(
+        let found = registry::search_root(
             commands.iter(),
             typed,
             &Frecency::default(),
@@ -1129,7 +1152,7 @@ fn an_alias_pointing_at_something_that_is_gone_changes_nothing() {
         command: "app:C:/gone/forever.exe".into(),
     }]);
 
-    let with = registry::search_excluding(
+    let with = registry::search_root(
         commands.iter(),
         "disc",
         &Frecency::default(),
@@ -1139,7 +1162,7 @@ fn an_alias_pointing_at_something_that_is_gone_changes_nothing() {
         Excluded::none(),
         &[],
     );
-    let without = registry::search_excluding(
+    let without = registry::search_root(
         commands.iter(),
         "disc",
         &Frecency::default(),
@@ -1178,7 +1201,7 @@ fn a_blank_alias_is_not_an_alias_that_matches_everything() {
 
     // And the ordering is exactly what it would be with no aliases at all,
     // rather than merely "not obviously wrong".
-    let with = registry::search_excluding(
+    let with = registry::search_root(
         commands.iter(),
         "docker",
         &Frecency::default(),
@@ -1188,7 +1211,7 @@ fn a_blank_alias_is_not_an_alias_that_matches_everything() {
         Excluded::none(),
         &[],
     );
-    let without = registry::search_excluding(
+    let without = registry::search_root(
         commands.iter(),
         "docker",
         &Frecency::default(),
@@ -1230,7 +1253,7 @@ fn taught(commands: &[CommandRecord], query: &str, title: &str, times: u32) -> F
 }
 
 fn ranked(commands: &[CommandRecord], query: &str, frecency: &Frecency) -> Vec<String> {
-    registry::search_excluding(
+    registry::search_root(
         commands.iter(),
         query,
         frecency,
@@ -1304,14 +1327,15 @@ fn learning_never_invents_a_match_that_was_not_there() {
 
 #[test]
 fn what_was_learned_for_one_query_stays_there() {
-    // Learning is per query. Teaching "notepad" must not change "note", which
-    // is a different thing the user might mean differently.
+    // Learning is per query and the queries it begins (SECTION-CS-SORT 2.7): teaching
+    // "notepad" teaches "note", and nothing it does not begin, such as "pad".
     let commands = realistic();
     let learned = taught(&commands, "notepad", "Notepad++", 3);
 
+    assert_eq!(ranked(&commands, "note", &learned)[0], "Notepad++");
     assert_eq!(
-        ranked(&commands, "note", &learned),
-        ranked(&commands, "note", &Frecency::default()),
+        ranked(&commands, "pad", &learned),
+        ranked(&commands, "pad", &Frecency::default()),
         "teaching one query leaked into another"
     );
 }
@@ -1422,7 +1446,7 @@ fn an_alias_still_beats_something_learned() {
         command: spotify,
     }]);
 
-    let found = registry::search_excluding(
+    let found = registry::search_root(
         commands.iter(),
         "steam",
         &learned,
@@ -1454,7 +1478,7 @@ fn hiding_one_entry_hides_exactly_that_one() {
         .id
         .clone();
 
-    let found = registry::search_excluding(
+    let found = registry::search_root(
         commands.iter(),
         "notepad",
         &Frecency::default(),
@@ -1482,7 +1506,7 @@ fn hiding_by_id_never_matches_a_title_that_merely_contains_it() {
     // would hide every entry under the same directory.
     let commands = realistic();
 
-    let found = registry::search_excluding(
+    let found = registry::search_root(
         commands.iter(),
         "",
         &Frecency::default(),
@@ -1516,7 +1540,7 @@ fn the_term_list_and_the_hidden_list_both_apply() {
         .id
         .clone();
 
-    let found = registry::search_excluding(
+    let found = registry::search_root(
         commands.iter(),
         "",
         &Frecency::default(),
@@ -1625,7 +1649,7 @@ fn an_exact_keyword_beats_letters_found_scattered_in_a_title() {
 
     let commands = vec![scattered, declared];
 
-    let found = registry::search_excluding(
+    let found = registry::search_root(
         commands.iter(),
         "tada",
         &Frecency::default(),
@@ -1636,10 +1660,18 @@ fn an_exact_keyword_beats_letters_found_scattered_in_a_title() {
         &[],
     );
 
+    // The root list puts a declared keyword typed in full below every title match (D261 b,
+    // Brandon: "Below every name match"); the emoji picker's own search still leads with it.
     assert_eq!(
-        found.first().map(|r| r.command.title.as_str()),
+        found.iter().map(|r| r.command.title.as_str()).collect::<Vec<_>>(),
+        ["trade mark", "party popper"],
+        "the root list's order"
+    );
+    let picker = registry::search(&commands, "tada", &Frecency::default(), NOW, 50);
+    assert_eq!(
+        picker.first().map(|r| r.command.title.as_str()),
         Some("party popper"),
-        "the scattered match won"
+        "the scattered match won outside the root"
     );
     assert_eq!(found.len(), 2, "and the other is still findable");
 }
@@ -1670,7 +1702,7 @@ fn an_exact_keyword_does_not_outrank_the_title_itself() {
 
     let commands = vec![aliased, named];
 
-    let found = registry::search_excluding(
+    let found = registry::search_root(
         commands.iter(),
         "note",
         &Frecency::default(),
@@ -1774,6 +1806,7 @@ fn volunteered(query: &str) -> Vec<String> {
     let aliases = Aliases::default();
     let records = crate::emoji::records(crate::emoji::Tone::Default);
 
+    // `inline_emoji`'s own search, which is not the root's.
     registry::search_excluding(
         records.iter(),
         query,
@@ -1975,7 +2008,8 @@ fn typing_a_whole_word_finds_it_wherever_it_sits_in_the_title() {
         command("emoji:decor", "heart decoration", "Smileys and Emotion"),
     ];
 
-    let found = ids(&search(&corpus, "heart", &Frecency::default(), NOW, 50));
+    // The emoji picker's order (`search_excluding`), not the root's.
+    let found = ids(&registry::search(&corpus, "heart", &Frecency::default(), NOW, 50));
 
     assert_eq!(
         found.first().map(String::as_str),
@@ -2093,6 +2127,8 @@ mod a_switch_is_reached_first {
     fn switch(id: &str, title: &str, keywords: &[&str]) -> CommandRecord {
         let mut row = command(id, title, "System Controls");
         row.mode = "system".to_string();
+        // As `system_switch` writes it: the id less "flashrail:", which `system::is_switch` reads.
+        row.entrypoint = id.trim_start_matches("flashrail:").to_string();
         row.keywords = keywords.iter().map(|k| k.to_string()).collect();
         row
     }
@@ -2261,9 +2297,10 @@ mod a_switch_is_reached_first {
         /// which is why it is a record rather than a row spliced on top.
         #[test]
         fn typing_the_question_finds_it() {
+            // The question as it was left in the field is its whole title.
             let found = search(
                 &with_a_conversation(),
-                "bluetooth",
+                "why is my bluetooth dropping",
                 &Frecency::default(),
                 NOW,
                 20,
@@ -2273,6 +2310,13 @@ mod a_switch_is_reached_first {
                 found.first().map(|hit| hit.command.mode.as_str()),
                 Some("conversation"),
                 "it lost to a switch of the same name",
+            );
+            // A word of it finds it too, by the points of that word (SECTION-CS-SORT 2.3: the
+            // floor is usage, below points).
+            let word = search(&with_a_conversation(), "dropping", &Frecency::default(), NOW, 20);
+            assert_eq!(
+                word.first().map(|hit| hit.command.mode.as_str()),
+                Some("conversation")
             );
         }
 
@@ -2322,16 +2366,18 @@ mod a_switch_is_reached_first {
         assert_eq!(found[0].command.title, "Turn Bluetooth Off");
     }
 
-    /// The floor is a starting point. It does not overrule what somebody uses.
+    /// Usage orders rows of one level and kind, never a level or a kind (SECTION-CS-SORT 2.3,
+    /// D267 a): a page opened every day stays below the switch, and leads the other pages.
     #[test]
-    fn a_page_someone_opens_every_day_still_wins() {
+    fn a_page_someone_opens_every_day_leads_the_pages_below_the_switch() {
         let mut frecency = Frecency::default();
         for _ in 0..5 {
             frecency.record("setting:bluetooth", NOW - HOUR);
         }
 
         let found = search(&corpus(), "bluetooth", &frecency, NOW, 20);
-        assert_eq!(found[0].command.title, "Bluetooth Devices");
+        assert_eq!(found[0].command.title, "Turn Bluetooth Off");
+        assert_eq!(found[1].command.title, "Bluetooth Devices");
     }
 
     /// The root list is ordered by what you reach for, not by what is a switch.
@@ -2816,7 +2862,7 @@ mod flashrails_own_settings_are_findable {
         let commands = registry::builtins();
         let own = crate::settings_index::records();
 
-        registry::search_excluding(
+        registry::search_root(
             commands.iter().chain(own.iter()),
             query,
             &Frecency::default(),
@@ -3104,26 +3150,47 @@ fn saving_the_ranking_history_leaves_nothing_half_written_behind() {
 /// of thing, and it deserves to beat a coincidence of spelling.
 #[test]
 fn naming_a_category_exactly_finds_the_things_in_it() {
-    let mut corpus: Vec<CommandRecord> = vec![
-        command("app:enshrouded", "Enshrouded", "Game"),
-        command("app:apex", "Apex Legends", "Game"),
-        // The emoji, whose own name really does contain the word.
-        command("emoji:videogame", "video game", "Activities"),
+    // Games as the index holds them: applications whose category is "Game".
+    let game = |id: &str, title: &str| {
+        let mut row = command(id, title, "Game");
+        row.mode = "app".to_string();
+        row
+    };
+    let mut bar = command("app:gamebar", "Xbox Game Bar", "Application");
+    bar.mode = "app".to_string();
+    let corpus: Vec<CommandRecord> = vec![
+        game("app:enshrouded", "Enshrouded"),
+        game("app:apex", "Apex Legends"),
+        bar,
     ];
 
-    // Something the word only appears inside, which must stay weak.
-    corpus.push(command("app:gamebar", "Xbox Game Bar", "Application"));
-
+    // The root list (D267 c, Brandon's "Keep, labeled Game"): the games are listed for their
+    // category typed in full, below every name match, so below the line.
     let results = search(&corpus, "game", &Frecency::default(), NOW, 20);
-    let strong: Vec<&str> = results
+    let found: Vec<(&str, bool)> = results
         .iter()
-        .filter(|hit| crate::registry::is_strong(hit.class))
-        .map(|hit| hit.command.title.as_str())
+        .map(|hit| {
+            (
+                hit.command.title.as_str(),
+                crate::registry::is_strong(hit.class),
+            )
+        })
         .collect();
 
+    assert_eq!(
+        found,
+        [
+            ("Xbox Game Bar", true),
+            ("Apex Legends", false),
+            ("Enshrouded", false)
+        ],
+        "the games by their category, below the name match"
+    );
     assert!(
-        strong.contains(&"Enshrouded") && strong.contains(&"Apex Legends"),
-        "a game is not a strong answer to \"game\": {strong:?}"
+        search(&corpus, "gam", &Frecency::default(), NOW, 20)
+            .iter()
+            .all(|hit| hit.command.title == "Xbox Game Bar"),
+        "a category is named in full or not at all"
     );
 }
 

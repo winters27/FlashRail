@@ -746,7 +746,9 @@ pub fn typed_address_below_names(mut rows: Vec<Row>, typed: &str) -> (Vec<Row>, 
     if at > last_named {
         return (rows, false);
     }
-    let address = rows.remove(at);
+    let mut address = rows.remove(at);
+    // Among the offers it files with them, never inside the Results list it led (SECTION-CS 2.5).
+    address.group = crate::websearch::heading(typed);
     let to = rows.iter().position(is_offer).unwrap_or(rows.len());
     rows.insert(to, address);
     (rows, true)

@@ -113,7 +113,8 @@ fn humanize(key: &str) -> String {
         out.push(c);
     }
 
-    out
+    // Windows writes it "Wi-Fi", and that is what is typed and read (CS1 M2).
+    out.replace("Wi Fi", "Wi-Fi")
 }
 
 /// A file whose icon represents this command.
@@ -418,13 +419,10 @@ pub fn load() -> Vec<CommandRecord> {
                 _ => "Windows Settings",
             };
 
-            // Searchable by section and by whatever aliases the catalog knows,
-            // so "network proxy" finds the proxy page even though its own name
-            // is only "Proxy".
-            let mut keywords: Vec<String> = entry.alt_names.iter().map(|a| humanize(a)).collect();
-            if !area.is_empty() {
-                keywords.push(area.clone());
-            }
+            // Searchable by whatever aliases the catalog knows. The section is the subtitle and
+            // never a keyword (CS1 M2): the root list reads it only inside a phrase, so
+            // "network proxy" finds the proxy page and "net" alone does not list a section.
+            let keywords: Vec<String> = entry.alt_names.iter().map(|a| humanize(a)).collect();
 
             // The section it lives in, then the program that opens it. A page
             // wearing its section's mark says where it came from, which is how

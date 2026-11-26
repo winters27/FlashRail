@@ -41,7 +41,7 @@ fn where_the_switches_land() {
         "speakers",
         "lock",
     ] {
-        let found = registry::search_excluding(
+        let found = registry::search_root(
             records.iter(),
             query,
             &Frecency::default(),
@@ -104,7 +104,7 @@ fn what_ordinary_queries_return() {
         "new folder",
         "sound",
     ] {
-        let found = registry::search_excluding(
+        let found = registry::search_root(
             records.iter(),
             query,
             &Frecency::default(),

@@ -33,6 +33,13 @@ fn said_about(offer: &crate::ai::chat::Offer) -> String {
 /// another thing to search through, and the search field is right there.
 const RECENT_ROWS: usize = 5;
 
+/// The heading of a typed root query's rows: one list, whatever each row is (its kind is the
+/// label on its right).
+pub const RESULTS: &str = "Results";
+
+/// The heading of the rows below a suggestion spliced into that list.
+pub const MORE_RESULTS: &str = "More Results";
+
 /// The favorites, in the order they were pinned: each pinned id the index holds now, as a
 /// result, less what the person switched off since (a hidden entry, or one an excluded term
 /// matches), as the root list leaves it out. What a compact launcher's bar draws as icons;
@@ -128,8 +135,9 @@ pub async fn search_commands(
         windowing::recent_records(core)
     };
 
-    // Chained, not collected: both sides are borrowed and nothing is copied.
-    let mut results = registry::search_excluding(
+    // Chained, not collected: both sides are borrowed and nothing is copied. The root's own
+    // order (SECTION-CS-SORT): every other caller keeps `search_excluding`'s.
+    let mut results = registry::search_root(
         index
             .everything()
             .chain(offered.iter())
@@ -149,6 +157,16 @@ pub async fn search_commands(
     if let Some(tag) = &tag {
         results.retain(|hit| registry::tagged(&hit.command, tag));
     }
+
+    // The index's rows of a typed query: those above the line, which `search_root` puts first,
+    // and those below it. Every suggestion below is spliced between the two, and the answers go
+    // above both, so the two runs are found again by their counts when the rows are filed.
+    let typed = !query.trim().is_empty();
+    let above_the_line = results
+        .iter()
+        .take_while(|hit| registry::is_strong(hit.class))
+        .count();
+    let below_the_line = results.len() - above_the_line;
 
     /*
      * A switch says which way it is set.
@@ -452,6 +470,8 @@ pub async fn search_commands(
     // A colour written one way is offered in the others, above everything,
     // the way a sum's answer is. The gate is the first character, so a
     // search that is not a colour pays one comparison.
+    // The rows put above everything: a colour's other forms, then the answer above them.
+    let mut ahead = 0;
     if let Some(colour) = crate::colour::parse(&query) {
         let hex = colour.hex();
         let rows: Vec<registry::RankedCommand> = colour
@@ -460,6 +480,7 @@ pub async fn search_commands(
             .map(|(which, text)| registry::colour_record(which, &text, &query, &hex))
             .collect();
 
+        ahead += rows.len();
         results.splice(0..0, rows);
     }
 
@@ -468,6 +489,7 @@ pub async fn search_commands(
         .or_else(|| crate::utilities::evaluate(&query));
 
     if let Some(answer) = answer {
+        ahead += 1;
         results.insert(0, registry::answer_record(&answer.text, &answer.input));
     }
 
@@ -545,12 +567,25 @@ pub async fn search_commands(
         }
     }
 
+    // One Results list for a typed query (SECTION-CS 2.5, SECTION-CS-SORT 2.9): the index's rows
+    // above the line are "Results"; below a spliced suggestion the rest are "More Results", and
+    // with nothing above the line the suggestion leads and the rows after it are "Results".
+    let filed = Filed {
+        typed,
+        ahead,
+        above: above_the_line,
+        below: below_the_line,
+        total: results.len(),
+    };
+    let heading_at = |at: usize| filed.heading(at);
+
     // Narrowed to what the window actually reads on the way out. The ranked
     // form carries the fields matching needs, which is most of the bytes and
     // none of the use once ranking is over.
     Ok(results
         .into_iter()
-        .map(|ranked| {
+        .enumerate()
+        .map(|(at, ranked)| {
             // Looked up here rather than carried through ranking: only the
             // rows that survive are drawn, and only drawn rows show a name.
             let alias = index
@@ -566,10 +601,48 @@ pub async fn search_commands(
             if recent.iter().any(|id| *id == result.id) {
                 result.heading = Some("Recents".to_string());
             }
+            if let Some(heading) = heading_at(at) {
+                result.heading = Some(heading.to_string());
+            }
 
             result
         })
         .collect())
+}
+
+/// How a typed root query's list is laid out once every suggestion is in it: `ahead` rows put
+/// above everything (a colour's forms, the answer), then the index's `above` rows above the line,
+/// the spliced suggestions, and the index's `below` rows last, `total` in all.
+#[derive(Clone, Copy, Debug)]
+struct Filed {
+    typed: bool,
+    ahead: usize,
+    above: usize,
+    below: usize,
+    total: usize,
+}
+
+impl Filed {
+    /// The heading the row at `at` files under (SECTION-CS 2.5, SECTION-CS-SORT 2.9): the index's
+    /// rows above the line are "Results"; below a spliced suggestion the rest are "More
+    /// Results", and with nothing above the line the suggestion leads and the rows after it are
+    /// "Results". `None` for every other row (its own kind's heading), and for an empty query.
+    fn heading(&self, at: usize) -> Option<&'static str> {
+        let spliced = self.total - self.ahead - self.above - self.below;
+        if !self.typed || at < self.ahead {
+            None
+        } else if at < self.ahead + self.above {
+            Some(RESULTS)
+        } else if at >= self.total - self.below {
+            Some(if spliced > 0 && self.above > 0 {
+                MORE_RESULTS
+            } else {
+                RESULTS
+            })
+        } else {
+            None
+        }
+    }
 }
 
 /// Where a set of switches are set, right now.
@@ -2753,6 +2826,94 @@ mod tests {
                 "a search that waited did not read the fresh copy: {pages:?}"
             );
         }
+    }
+
+    /// Every heading of `filed`'s rows, in order.
+    fn headings(filed: super::Filed) -> Vec<Option<&'static str>> {
+        (0..filed.total).map(|at| filed.heading(at)).collect()
+    }
+
+    /// **A suggestion spliced into the Results list puts "More Results" under it** (SECTION-CS
+    /// 2.5, SECTION-CS-SORT 2.9): an answer keeps its own heading, the index's rows above the
+    /// line are Results, the suggestion its own, the rows below it More Results.
+    #[test]
+    fn a_gated_row_sits_above_the_rows_under_the_line() {
+        let filed = super::Filed {
+            typed: true,
+            ahead: 1,
+            above: 2,
+            below: 2,
+            total: 6,
+        };
+        assert_eq!(
+            headings(filed),
+            [
+                None,
+                Some("Results"),
+                Some("Results"),
+                None,
+                Some("More Results"),
+                Some("More Results")
+            ]
+        );
+    }
+
+    /// **With nothing above the line the suggestion leads and the rows after it are Results.**
+    #[test]
+    fn rows_after_a_leading_suggestion_are_results() {
+        let filed = super::Filed {
+            typed: true,
+            ahead: 0,
+            above: 0,
+            below: 2,
+            total: 3,
+        };
+        assert_eq!(headings(filed), [None, Some("Results"), Some("Results")]);
+    }
+
+    /// **With nothing spliced there is one Results list, and the empty query keeps its kinds.**
+    #[test]
+    fn one_results_list_with_nothing_spliced() {
+        let filed = super::Filed {
+            typed: true,
+            ahead: 0,
+            above: 1,
+            below: 2,
+            total: 3,
+        };
+        assert_eq!(headings(filed), [Some("Results"); 3]);
+        let empty = super::Filed {
+            typed: false,
+            ..filed
+        };
+        assert_eq!(headings(empty), [None; 3]);
+    }
+
+    /// **A row with no points is under the line** (R2 m1): one built by another source and
+    /// handed to the splice is never strong, so a suggestion goes above it.
+    #[test]
+    fn a_row_with_no_points_is_under_the_line() {
+        let rows = crate::registry::search_root(
+            &[crate::registry::app_record("Fax Viewer", "C:/fax.exe", None, "Application")],
+            "fax",
+            &crate::registry::Frecency::default(),
+            &crate::registry::Aliases::default(),
+            0,
+            10,
+            crate::registry::Excluded::none(),
+            &[],
+        );
+        assert!(crate::registry::is_strong(rows[0].class), "a title that starts with it");
+        let mut results = rows;
+        let mut weak = results[0].clone();
+        weak.class = crate::registry::MatchClass::TitleSubsequence;
+        weak.command.id = "other:weak".into();
+        results.push(weak);
+        let mut offered = results[0].clone();
+        offered.command.id = "emoji:fax".into();
+        super::splice_suggestions(&mut results, vec![offered]);
+        let ids: Vec<&str> = results.iter().map(|r| r.command.id.as_str()).collect();
+        assert_eq!(ids[1], "emoji:fax", "{ids:?}");
     }
 
     /// **The files are handed back however the file search ended** (CB3 m5): its files, or

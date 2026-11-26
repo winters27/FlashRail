@@ -306,15 +306,16 @@ pub fn enter(row: &Row) -> Enter {
 }
 
 /// The text after a row's title, where it came from: an extension's command names the
-/// extension, a setting where it lives (unless that is the heading it is filed under already:
-/// `group`, the one the row files under, which a recent setting under "Recents" is not), a
-/// control or a player whose it is, each with its own subtitle when that says something more;
-/// an emoji and an application say nothing; anything else says its subtitle.
-pub fn source(mode: &str, extension_title: &str, subtitle: &str, group: &str) -> String {
+/// extension, a control or a player whose it is, each with its own subtitle when that says
+/// something more; a setting its area alone, under any heading (its program is its kind on the
+/// right); an emoji and an application say nothing; anything else says its subtitle. `_group`,
+/// the heading the row files under, no longer changes what it says.
+pub fn source(mode: &str, extension_title: &str, subtitle: &str, _group: &str) -> String {
     match mode {
-        "setting" if group == extension_title => subtitle.to_string(),
-        "view" | "no-view" | "setting" | "control" | "media" => joined(extension_title, subtitle),
-        "emoji" | "app" => String::new(),
+        // The area alone (SECTION-CS 2.6): which program it lives in is the row's kind label.
+        "setting" => subtitle.to_string(),
+        "view" | "no-view" | "control" | "media" => joined(extension_title, subtitle),
+        "emoji" | "app" | "cli" => String::new(),
         _ => subtitle.to_string(),
     }
 }
@@ -337,9 +338,17 @@ pub fn kind<'a>(mode: &str, extension_title: &'a str) -> &'a str {
     match mode {
         "answer" => "Answer",
         "snippet" => "Snippet",
-        "flashrail-setting" | "setting" => "Setting",
+        // Where it lives says which: "Windows Setting", "Control Panel", "Windows Tool".
+        "setting" => match extension_title {
+            "Control Panel" => "Control Panel",
+            "Windows Tools" => "Windows Tool",
+            _ => "Windows Setting",
+        },
+        "flashrail-setting" => "Flashrail Setting",
         "builtin" | "view" | "no-view" => "Command",
-        "app" | "exe" => "Application",
+        // A game is an application whose category says so (D267 c).
+        "app" if extension_title == "Game" => "Game",
+        "app" | "exe" | "cli" => "Application",
         // A row made by the file search says which it is; a typed path is not sure.
         "file" | "file-setup" => match extension_title {
             "Folder" | "Folders" => "Folder",
@@ -570,21 +579,15 @@ mod tests {
             ""
         );
         assert_eq!(source("emoji", "Emoji", "\u{1f525}", "Emoji"), "");
-        // Where a setting lives moved here from the kind column, which says "Setting", unless
-        // the heading it is filed under says it already.
-        assert_eq!(
-            source("setting", "Windows Settings", "Display", "Windows Settings"),
-            "Display"
-        );
-        assert_eq!(
-            source("setting", "Control Panel", "Mouse", "Windows Settings"),
-            "Control Panel \u{b7} Mouse"
-        );
-        // Filed under "Recents", nothing else says where it lives.
-        assert_eq!(
-            source("setting", "Windows Settings", "Display", "Recents"),
-            "Windows Settings \u{b7} Display"
-        );
+        // A setting says its area alone, under any heading: which program it lives in is its
+        // kind on the right (SECTION-CS 2.6).
+        for heading in ["Windows Settings", "Results", "Recents"] {
+            assert_eq!(
+                source("setting", "Windows Settings", "Display", heading),
+                "Display"
+            );
+            assert_eq!(source("setting", "Control Panel", "Mouse", heading), "Mouse");
+        }
     }
 
     #[test]
@@ -628,7 +631,12 @@ mod tests {
             "Reminder",
             "Script",
             "Search",
-            "Setting",
+            // Where a setting lives, as its kind (SECTION-CS 2.6), and a game (D267 c).
+            "Windows Setting",
+            "Control Panel",
+            "Windows Tool",
+            "Flashrail Setting",
+            "Game",
             "Snippet",
             "System Control",
             "Tab",
@@ -642,6 +650,7 @@ mod tests {
         const MODES: &[&str] = &[
             "answer",
             "app",
+            "cli",
             "audio-session",
             "browser-tab",
             "builtin",
@@ -718,14 +727,20 @@ mod tests {
         assert_eq!(kind("file", "Folder"), "Folder");
         assert_eq!(kind("file", "Path"), "Path");
         assert_eq!(kind("browser-tab", "Firefox"), "Tab");
+        assert_eq!(kind("setting", "Windows Settings"), "Windows Setting");
+        assert_eq!(kind("setting", "Control Panel"), "Control Panel");
+        assert_eq!(kind("setting", "Windows Tools"), "Windows Tool");
+        assert_eq!(kind("flashrail-setting", "General"), "Flashrail Setting");
+        assert_eq!(kind("app", "Game"), "Game");
+        assert_eq!(kind("cli", "Command Line"), "Application");
         assert_eq!(
             source("setting", "Control Panel", "Mouse", "Windows Settings"),
-            "Control Panel \u{b7} Mouse"
+            "Mouse"
         );
     }
 
-    /// A Windows setting opened recently is filed under "Recents", so nothing else on its row
-    /// says where it lives: its source does, as the one filed under its own heading does not.
+    /// A Windows setting opened recently is filed under "Recents" and says its area, as it does
+    /// under its own heading; its kind says which program it lives in.
     #[test]
     fn a_recent_setting_says_where_it_lives() {
         let recent = crate::registry::SearchResult {
@@ -745,7 +760,8 @@ mod tests {
             strong: false,
         };
         let shown = row(&recent);
-        assert_eq!((shown.group.as_str(), shown.source.as_str()), ("Recents", "Windows Settings \u{b7} System"));
+        assert_eq!((shown.group.as_str(), shown.source.as_str()), ("Recents", "System"));
+        assert_eq!(shown.kind, "Windows Setting");
         let own = crate::registry::SearchResult { heading: None, ..recent };
         let shown = row(&own);
         assert_eq!((shown.group.as_str(), shown.source.as_str()), ("Windows Settings", "System"));

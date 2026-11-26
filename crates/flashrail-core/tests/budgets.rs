@@ -109,7 +109,8 @@ fn rank_on_processor(corpus: &[CommandRecord], query: &str) -> u128 {
 fn rank(corpus: &[CommandRecord], query: &str) -> u128 {
     let start = Instant::now();
 
-    let found = registry::search_excluding(
+    // The root list's search, the one a keystroke in the launcher runs (SECTION-CS-SORT).
+    let found = registry::search_root(
         corpus.iter(),
         query,
         &Frecency::default(),
@@ -269,10 +270,10 @@ fn ranking_grows_with_the_corpus_and_not_faster() {
 #[test]
 #[ignore]
 fn measured() {
-    for size in [500, 1_500, 4_000] {
+    for size in [500, 1_500, 4_000, 5_000] {
         let corpus = corpus(size);
 
-        for query in ["v", "visual", "zzqx", ""] {
+        for query in ["v", "f", "se", "pow", "visual", "visual studio", "zzqx", ""] {
             // Warmed, then the best of five: the slowest run measures the
             // machine's other work rather than this code.
             rank(&corpus, query);
