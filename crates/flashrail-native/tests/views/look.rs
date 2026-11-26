@@ -604,7 +604,7 @@ fn a_shortcut_chip_sits_left_of_the_kind_and_gives_way_last(cx: &mut TestAppCont
 /// never in the footer (D281).
 #[gpui::test]
 fn the_field_leads_with_the_mark_and_the_menu_button_is_a_menu_glyph(cx: &mut TestAppContext) {
-    use flashrail_native::ui::launcher::{LEAD_GLYPH, MARK, MENU_LINES, MENU_LINES_SIZE, MENU_MARK};
+    use flashrail_native::ui::launcher::{LEAD_GLYPH, MARK, MENU_MARK};
     let mut launcher = open(cx, vec![crate::row("app", "Firefox", "", "Application")]);
     spectral(&mut launcher, flashrail_core::preferences::Effects::Full);
     assert!(launcher.cx.debug_bounds("lead-mark").is_some(), "no mark leads the field");
@@ -614,19 +614,19 @@ fn the_field_leads_with_the_mark_and_the_menu_button_is_a_menu_glyph(cx: &mut Te
         let (r, g, b, a) = flashrail_native::ui::launcher::fill_of(colour);
         [r, g, b, (a * 255.0) as u8]
     };
-    let (marks, lines) = launcher.view.read_with(launcher.cx, |view, _| {
-        (
-            view.icons().inks_of(MARK, LEAD_GLYPH as u32),
-            view.icons().inks_of(MENU_LINES, MENU_LINES_SIZE as u32),
-        )
-    });
+    // The mark is a vector path in the field, no picture of it anywhere: the footer draws none.
+    let marks = launcher
+        .view
+        .read_with(launcher.cx, |view, _| view.icons().inks_of(MARK, MENU_MARK as u32));
+    let lines = launcher.painted_fills("menu-line");
+    let lead = launcher.cx.debug_bounds("lead-mark").expect("the mark");
+    assert_eq!(f32::from(lead.size.width), LEAD_GLYPH, "the mark is not at the lead's size");
     assert_eq!(LEAD_GLYPH, MENU_MARK, "the mark is drawn at the footer's old size");
-    assert!(marks.contains(&ink(s.legend)), "the field's mark is not in --legend: {marks:?}");
     assert!(
         !marks.contains(&ink(s.heading)),
-        "the mark is drawn in the footer's ink too: {marks:?}"
+        "the mark is drawn in the footer too: {marks:?}"
     );
-    assert!(lines.contains(&ink(s.heading)), "the menu glyph is not quiet: {lines:?}");
+    assert_eq!(lines, vec![s.heading], "the menu glyph's line is not quiet");
     restyled(
         &mut launcher,
         Appearance {

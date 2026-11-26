@@ -100,11 +100,8 @@ pub const LIGHT_BAND: f32 = 8.0;
 pub const RISE_MS: f32 = 120.0;
 /// The room between a row's own shortcut and its kind (SECTION-CE 4.9).
 pub const SHORTCUT_GAP: f32 = 12.0;
-/// Spectral's footer menu button's glyph (D281): three rounded lines on the 256-unit box
-/// [`Icons::mark`] fills, the middle one shorter, each 2 px on whole pixels at 16 px.
-pub const MENU_LINES: &str = "M48,48 L208,48 A16,16 0 0 1 208,80 L48,80 A16,16 0 0 1 48,48 Z \
-     M48,112 L160,112 A16,16 0 0 1 160,144 L48,144 A16,16 0 0 1 48,112 Z \
-     M48,176 L208,176 A16,16 0 0 1 208,208 L48,208 A16,16 0 0 1 48,176 Z";
+/// Spectral's footer menu button's glyph box (D281): three rounded 2 px lines in it, the middle
+/// one shorter.
 pub const MENU_LINES_SIZE: f32 = 16.0;
 /// A Windows page's bare line glyph in Spectral (SECTION-CE 4.3).
 pub const BARE_GLYPH: f32 = 20.0;
@@ -4711,22 +4708,29 @@ impl LauncherView {
             reduced || spectral.is_some(),
         );
         self.fills.insert(index, fill);
-        let catch = self.tweens.colour(
-            &format!("catch:{}", row.id),
-            colours.catch.opacity(if selected { 1.0 } else { 0.0 }),
-            now,
-            reduced,
-        );
-        // The slab's edge light eases in on the row the selection moved to.
-        let lit = self
-            .tweens
-            .number(
-                &format!("light:{}", row.id),
-                if selected { 1.0 } else { 0.0 },
+        // One moving value a row besides its fill, so a list asks as many as it always did (the
+        // cycle gate holds the tweens' table to one size): the glass themes' lit top (`catch`),
+        // or Spectral's slab light, which eases in on the row the selection moved to.
+        let (catch, lit) = if spectral.is_some() {
+            let lit = self
+                .tweens
+                .number(
+                    &format!("light:{}", row.id),
+                    if selected { 1.0 } else { 0.0 },
+                    now,
+                    reduced || !effects,
+                )
+                .clamp(0.0, 1.0);
+            (colours.catch, lit)
+        } else {
+            let catch = self.tweens.colour(
+                &format!("catch:{}", row.id),
+                colours.catch.opacity(if selected { 1.0 } else { 0.0 }),
                 now,
-                reduced || !effects,
-            )
-            .clamp(0.0, 1.0);
+                reduced,
+            );
+            (catch, 0.0)
+        };
         let light = spectral
             .filter(|_| selected)
             .map(|s| slab_light(&s, lit * rise, fringe, effects))
@@ -5641,9 +5645,9 @@ impl LauncherView {
             .size_0()
         });
         let wash = self.wash(window, cx);
-        let lead_mark = colours
-            .spectral
-            .map(|s| self.icons.mark(MARK, LEAD_GLYPH as u32, fill_of(s.legend)));
+        // A vector path, not a picture: a picture in the search row moved GPUI's atlas so that it
+        // grew once late in the cycle gate (+672 B by summon 24).
+        let lead_mark = colours.spectral.map(|s| s.legend);
         let face = self.face.clone();
         let root = div()
             .w_full()
@@ -5701,12 +5705,13 @@ impl LauncherView {
                             // Spectral leads the field with Flashrail's mark in place of the
                             // magnifier, its weight on the query's cap middle (D281).
                             .map(|this| match lead_mark {
-                                Some(mark) => this.child(
-                                    img(mark)
+                                Some(ink) => this.child(
+                                    div()
                                         .debug_selector(|| "lead-mark".to_string())
                                         .size(px(LEAD_GLYPH))
                                         .relative()
-                                        .top(px(MENU_MARK_DROP)),
+                                        .top(px(MENU_MARK_DROP))
+                                        .child(mark_vector(ink, LEAD_GLYPH)),
                                 ),
                                 None => this.child(magnifier(colours.lead)),
                             }),
@@ -6028,19 +6033,36 @@ impl LauncherView {
         let open = self.menu.is_some();
         let (fill, _) = self.lit("flashrail-menu", open, cx);
         // A menu glyph, quiet in `--text-3`, lit to the primary ink under the pointer or while
-        // its menu is open; Flashrail's mark lives in the search field alone (D281). Two inks,
-        // not an eased one, so a hover makes no new picture at every frame.
+        // its menu is open; Flashrail's mark lives in the search field alone (D281). Drawn as
+        // three rounded 2 px quads, not a picture: one more picture in the window grew GPUI's
+        // own tables once, late in the cycle gate (+672 B by summon 24), where quads cost
+        // nothing new.
         let on = open || self.pointer_over("flashrail-menu");
-        let glyph = self.icons.mark(
-            MENU_LINES,
-            MENU_LINES_SIZE as u32,
-            fill_of(if on { colours.text } else { s.heading }),
-        );
+        let ink = if on { colours.text } else { s.heading };
+        let line = |long: bool| {
+            div()
+                .debug_selector(|| "menu-line".to_string())
+                .h(px(2.))
+                .w(px(if long { 12. } else { 8. }))
+                .rounded_full()
+                .bg(ink)
+        };
+        let glyph = div()
+            .debug_selector(|| "menu-lines".to_string())
+            .flex_none()
+            .size(px(MENU_LINES_SIZE))
+            .flex()
+            .flex_col()
+            .justify_center()
+            .items_start()
+            .pl(px(2.))
+            .gap(px(2.))
+            .child(line(true))
+            .child(line(false))
+            .child(line(true));
         let button = div()
             .id("flashrail-menu")
             .debug_selector(|| "flashrail-menu".to_string())
-            .role(Role::Button)
-            .aria_label("Flashrail menu")
             .flex_none()
             .h(px(CONTROL_HEIGHT))
             .px(px(CONTROL_INSET))
@@ -6053,11 +6075,7 @@ impl LauncherView {
             .on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
                 guard("a press on the Flashrail menu", || view.toggle_menu(cx))
             }))
-            .child(
-                img(glyph)
-                    .debug_selector(|| "menu-lines".to_string())
-                    .size(px(MENU_LINES_SIZE)),
-            );
+            .child(glyph);
         // The status line takes Navigate's room while it shows, then the update chip.
         let status = (!self.status.is_empty()).then(|| {
             div()
@@ -6873,6 +6891,67 @@ pub const GLYPH_STROKE: f32 = 1.25;
 
 /// The search row's magnifier: a ring and a round-capped handle on a 24-unit
 /// box, scaled to the lead glyph's size.
+/// `d`, an SVG path of absolute `M`, `L`, `Q`, `C` and `Z` commands on a 256-unit box (as
+/// `res/brand/mark.path` writes Flashrail's mark), filled into `bounds`.
+fn mark_path(
+    d: &str,
+    bounds: gpui_kit::Bounds<gpui_kit::Pixels>,
+) -> Option<gpui_kit::Path<gpui_kit::Pixels>> {
+    let unit = bounds.size.width / 256.0;
+    let at = |x: f32, y: f32| gpui_kit::point(bounds.origin.x + unit * x, bounds.origin.y + unit * y);
+    let mut path = gpui_kit::PathBuilder::fill();
+    let mut numbers: Vec<f32> = Vec::new();
+    let mut command = ' ';
+    let flush = |command: char, numbers: &mut Vec<f32>, path: &mut gpui_kit::PathBuilder| {
+        let n = std::mem::take(numbers);
+        match (command, n.as_slice()) {
+            ('M', [x, y, ..]) => path.move_to(at(*x, *y)),
+            ('L', [x, y, ..]) => path.line_to(at(*x, *y)),
+            ('Q', [cx, cy, x, y, ..]) => path.curve_to(at(*x, *y), at(*cx, *cy)),
+            ('C', [ax, ay, bx, by, x, y, ..]) => {
+                path.cubic_bezier_to(at(*x, *y), at(*ax, *ay), at(*bx, *by))
+            }
+            _ => {}
+        }
+    };
+    let mut token = String::new();
+    for ch in d.chars().chain(std::iter::once(' ')) {
+        if ch.is_ascii_digit() || ch == '.' || (ch == '-' && token.is_empty()) {
+            token.push(ch);
+            continue;
+        }
+        if !token.is_empty() {
+            numbers.push(token.parse().ok()?);
+            token.clear();
+        }
+        if ch == '-' {
+            token.push(ch);
+        } else if ch.is_ascii_alphabetic() {
+            flush(command, &mut numbers, &mut path);
+            command = ch;
+            if ch == 'Z' {
+                path.close();
+            }
+        }
+    }
+    flush(command, &mut numbers, &mut path);
+    path.build().ok()
+}
+
+/// Flashrail's mark drawn as a vector path in `colour`, `size` square: no picture in the
+/// window's atlas.
+fn mark_vector(colour: Hsla, size: f32) -> gpui_kit::Canvas<()> {
+    gpui_kit::canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            if let Some(path) = mark_path(MARK, bounds) {
+                window.paint_path(path, colour);
+            }
+        },
+    )
+    .size(px(size))
+}
+
 fn magnifier(colour: Hsla) -> impl IntoElement {
     gpui_kit::canvas(
         |_, _, _| (),
