@@ -9,7 +9,7 @@
 //! policy Windows' administrators set is read. Nothing runs at rest.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde::Deserialize;
 
@@ -93,6 +93,10 @@ pub struct List {
     pub rows: Vec<Row>,
     #[serde(default)]
     pub retired: Vec<Row>,
+    /// Pages the list's Windows pairs that the build did not take (a header showed Settings'
+    /// front page, or nothing confirmed an address): the live reader never adds a row on one.
+    #[serde(default)]
+    pub withheld: BTreeSet<String>,
 }
 
 /// A Settings page the list confirmed: its address, group, hardware kind, icon and aliases.
@@ -406,9 +410,44 @@ fn view_flag(view: u32) -> windows::Win32::System::Registry::REG_SAM_FLAGS {
     }
 }
 
+/// What one ask for a registry value answered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Asked {
+    /// The value, this many bytes of the buffer.
+    Read(u32),
+    /// The buffer is too small: the value holds this many bytes.
+    More(u32),
+    Failed,
+}
+
+/// The first buffer a registry value is asked into.
+const FIRST_ASK: usize = 1024;
+
+/// A value of a size not known before it is read: asked into [`FIRST_ASK`] bytes, and again at
+/// the size the call answers while it says there is more (a `SettingsPageVisibility` list
+/// runs past 511 characters). A value that keeps growing between asks is not read.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn read_sized(mut ask: impl FnMut(&mut [u8]) -> Asked) -> Option<Vec<u8>> {
+    let mut buffer = vec![0u8; FIRST_ASK];
+    for _ in 0..4 {
+        match ask(&mut buffer) {
+            Asked::Read(size) => {
+                buffer.truncate(size as usize);
+                return Some(buffer);
+            }
+            Asked::More(size) if size as usize > buffer.len() => {
+                buffer = vec![0u8; size as usize];
+            }
+            Asked::More(_) | Asked::Failed => return None,
+        }
+    }
+    None
+}
+
 #[cfg(windows)]
 fn registry_text(path: &str, name: &str, view: u32) -> Option<String> {
     use windows::core::HSTRING;
+    use windows::Win32::Foundation::ERROR_MORE_DATA;
     use windows::Win32::System::Registry::{
         RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, KEY_QUERY_VALUE, REG_DWORD,
         REG_EXPAND_SZ, REG_SZ, REG_VALUE_TYPE,
@@ -429,25 +468,31 @@ fn registry_text(path: &str, name: &str, view: u32) -> Option<String> {
         return None;
     }
     let mut kind = REG_VALUE_TYPE::default();
-    let mut buffer = vec![0u8; 1024];
-    let mut size = buffer.len() as u32;
-    // SAFETY: an open key, a wide name alive for the call, a buffer of the size stated.
-    let read = unsafe {
-        RegQueryValueExW(
-            key,
-            &HSTRING::from(name),
-            None,
-            Some(&mut kind),
-            Some(buffer.as_mut_ptr()),
-            Some(&mut size),
-        )
-    };
+    let wide_name = HSTRING::from(name);
+    let read = read_sized(|buffer| {
+        let mut size = buffer.len() as u32;
+        // SAFETY: an open key, a wide name alive for the call, a buffer of the size stated.
+        let read = unsafe {
+            RegQueryValueExW(
+                key,
+                &wide_name,
+                None,
+                Some(&mut kind),
+                Some(buffer.as_mut_ptr()),
+                Some(&mut size),
+            )
+        };
+        if read == ERROR_MORE_DATA {
+            Asked::More(size)
+        } else if read.is_err() {
+            Asked::Failed
+        } else {
+            Asked::Read(size)
+        }
+    });
     // SAFETY: the key opened above, closed once.
     let _ = unsafe { RegCloseKey(key) };
-    if read.is_err() {
-        return None;
-    }
-    buffer.truncate(size as usize);
+    let buffer = read?;
     if kind == REG_DWORD && buffer.len() >= 4 {
         return Some(u32::from_le_bytes([buffer[0], buffer[1], buffer[2], buffer[3]]).to_string());
     }
@@ -628,7 +673,8 @@ mod tests {
     use super::*;
     use crate::settings_rows::{OpenCommand, SettingsRow};
 
-    /// A PC that answers every check from a table; anything not in it holds.
+    /// A PC that answers every check from a table; anything not in it holds. A `no` entry
+    /// written `64:<text>` is missing only from that registry view.
     #[derive(Default)]
     struct Table {
         no: Vec<String>,
@@ -638,8 +684,12 @@ mod tests {
     }
 
     impl Checks for Table {
-        fn key(&self, path: &str, _view: u32) -> bool {
-            !self.no.iter().any(|n| path.contains(n.as_str()))
+        fn key(&self, path: &str, view: u32) -> bool {
+            let in_view = format!("{view}:");
+            !self.no.iter().any(|n| match n.strip_prefix(&in_view) {
+                Some(text) => path.contains(text),
+                None => !n.starts_with("32:") && !n.starts_with("64:") && path.contains(n.as_str()),
+            })
         }
         fn value(&self, path: &str, name: &str, _view: u32) -> Option<String> {
             self.values.get(&format!("{path}|{name}")).cloned()
@@ -860,7 +910,8 @@ mod tests {
 
     /// C1: a row shows only where Windows would show it: the lid task on a mobile PC; Edit group
     /// policy off Home and with its console; an IME task with its layout; Tablet PC Settings
-    /// with a digitizer; the touchpad page with a touchpad.
+    /// with a digitizer; BitLocker off Home; Indexing Options by its 32-bit key; Pen and Touch
+    /// with a pen; a task where its applet shows; the touchpad page with a touchpad.
     #[test]
     fn a_row_shows_only_where_windows_would() {
         let with = |no: &[&str], edition: &str, values: &[(&str, &str)]| {
@@ -903,6 +954,58 @@ mod tests {
         )
         .is_none());
         assert!(titled(&with(&[], "Professional", &[]), "Tablet PC Settings").is_some());
+        // BitLocker shows on Professional though none of its COM classes is registered in HKCR
+        // (this PC), and not on Home (CHECK-DELTA-DIFF-CS2 M2).
+        let no_classes = with(&["HKEY_CLASSES_ROOT"], "Professional", &[]);
+        for bitlocker in ["BitLocker Drive Encryption", "Manage BitLocker"] {
+            assert!(
+                titled(&no_classes, bitlocker).is_some(),
+                "{bitlocker} hidden on Professional"
+            );
+            assert!(
+                titled(&with(&[], "Core", &[]), bitlocker).is_none(),
+                "{bitlocker} on Home"
+            );
+        }
+        // Indexing Options is registered only in the 32-bit view.
+        let indexing = "{87D66A43-7B11-4A28-9811-C86EE395ACF7}";
+        assert!(
+            titled(
+                &with(&[&format!("64:{indexing}")], "Professional", &[]),
+                "Indexing Options"
+            )
+            .is_some(),
+            "Indexing Options hidden with only its 32-bit key"
+        );
+        assert!(
+            titled(
+                &with(&[&format!("32:{indexing}")], "Professional", &[]),
+                "Indexing Options"
+            )
+            .is_none(),
+            "Indexing Options with no key in its view"
+        );
+        // Pen and Touch with a pen only; Mobility Center's tasks where it shows (m2).
+        assert!(
+            titled(&with(&["pen"], "Professional", &[]), "Pen and Touch").is_none(),
+            "Pen and Touch with no pen"
+        );
+        assert!(
+            titled(
+                &with(&["mobile"], "Professional", &[]),
+                "Adjust commonly used mobility settings"
+            )
+            .is_none(),
+            "a Mobility Center task off a laptop"
+        );
+        // One title and one open under conditions that exclude each other: one row on any PC (m1).
+        for (pc, no) in [("a desktop", &["mobile"][..]), ("a laptop", &[][..])] {
+            let clicks = with(no, "Professional", &[])
+                .iter()
+                .filter(|r| &*r.title == "Change mouse click settings")
+                .count();
+            assert_eq!(clicks, 1, "Change mouse click settings on {pc}");
+        }
         let touchpad = |all: &[SettingsRow]| {
             all.iter()
                 .any(|r| r.open == OpenCommand::Url("ms-settings:devices-touchpad".into()))
@@ -983,6 +1086,38 @@ mod tests {
         );
         let lid = titled(&all, "Change what closing the lid does").expect("lid");
         assert!(only.allows(&lid.scopes), "show-only reached Control Panel");
+    }
+
+    /// m7: a registry value longer than the first buffer is asked for again at its own size and
+    /// read whole (a `SettingsPageVisibility` list of 3,000 bytes); one that keeps growing, or a
+    /// failed ask, reads as no value.
+    #[test]
+    fn a_value_longer_than_the_first_buffer_is_read_whole() {
+        let value: Vec<u8> = (0..3000u32).map(|n| (n % 251) as u8).collect();
+        let mut asks = 0;
+        let read = read_sized(|buffer| {
+            asks += 1;
+            if buffer.len() < value.len() {
+                return Asked::More(value.len() as u32);
+            }
+            buffer[..value.len()].copy_from_slice(&value);
+            Asked::Read(value.len() as u32)
+        });
+        assert!(
+            read.as_deref() == Some(&value[..]),
+            "a 3000-byte value is not read whole: {:?} bytes read",
+            read.map(|bytes| bytes.len())
+        );
+        assert_eq!(asks, 2);
+        let mut growing = 2000;
+        assert_eq!(
+            read_sized(|_| {
+                growing += 1000;
+                Asked::More(growing)
+            }),
+            None
+        );
+        assert_eq!(read_sized(|_| Asked::Failed), None);
     }
 
     /// O3: Windows' parameter text reaches the shell whole: for every program row, the request
@@ -1078,8 +1213,9 @@ mod tests {
     }
 
     /// R8: on this PC the live read uses Windows' files (it does not fall back), and where those
-    /// files are the captured ones it finds no built-in row missing and no name changed. The
-    /// module list half is the source check in `tests/core/settings.rs`.
+    /// files are the captured ones it finds no built-in row missing, no name changed and no row
+    /// added: every refusal the build recorded holds (CHECK-DELTA-DIFF-CS2 M1). The module list
+    /// half is the source check in `tests/core/settings.rs`.
     #[test]
     #[cfg(windows)]
     fn the_live_read_reads_this_pcs_files() {
@@ -1127,6 +1263,12 @@ mod tests {
             "names changed: {:?}",
             difference.renamed
         );
+        let added: Vec<(&str, &str)> = difference
+            .added
+            .iter()
+            .map(|r| (r.title.as_str(), r.page.as_deref().unwrap_or_default()))
+            .collect();
+        assert!(added.is_empty(), "rows the build refused, added: {added:?}");
         assert!(
             difference.held_bytes() < 64 * 1024,
             "the remembered difference holds {} bytes",

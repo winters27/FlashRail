@@ -259,6 +259,40 @@ def newest(candidates):
     return max(candidates, key=lambda pair: pair[1])[0]
 
 
+ALL_TASKS = "shell:::{ED7BA470-8E54-465E-825C-99712043E01C}"
+ALL_ITEMS = "shell:::{21EC2020-3AEA-1069-A2DD-08002B30309D}"
+
+
+def shell_names():
+    """The names the shell itself lists in All Tasks and All Control Panel Items on this PC,
+    read through `Shell.Application` (read-only, no window): Windows' own answer to every
+    condition, which the build's report compares the list with (CHECK-DELTA-DIFF-CS2 M2)."""
+    import subprocess
+
+    script = (
+        "[Console]::OutputEncoding = [Text.Encoding]::UTF8; $s = New-Object -ComObject Shell.Application; "
+        "foreach ($f in @('%s', '%s')) { '#' + $f; $s.NameSpace($f).Items() | ForEach-Object { $_.Name } }"
+        % (ALL_TASKS, ALL_ITEMS)
+    )
+    done = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+        capture_output=True,
+        check=False,
+    )
+    if done.returncode != 0:
+        raise Refused(f"the shell's lists could not be read: {done.stderr.decode('utf-8', 'replace')}")
+    lists, at = {ALL_TASKS: [], ALL_ITEMS: []}, None
+    for line in done.stdout.decode("utf-8-sig", "replace").splitlines():
+        line = line.strip()
+        if line.startswith("#shell:::"):
+            at = line[1:]
+        elif line and at:
+            lists[at].append(line)
+    if not lists[ALL_TASKS] or not lists[ALL_ITEMS]:
+        raise Refused("the shell listed no tasks or no Control Panel items")
+    return {"tasks": sorted(set(lists[ALL_TASKS])), "items": sorted(set(lists[ALL_ITEMS]))}
+
+
 def capture():
     """Reads this PC's Windows into `capture.json`. Opens no window and starts no program."""
     import ctypes
@@ -438,6 +472,8 @@ def capture():
             for console in re.findall(r"([A-Za-z0-9_.-]+\.msc)", encoded):
                 tools.add(console.lower())
 
+    shell = shell_names()
+
     with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion") as key:
         build = winreg.QueryValueEx(key, "CurrentBuild")[0]
         ubr = winreg.QueryValueEx(key, "UBR")[0]
@@ -464,6 +500,7 @@ def capture():
         "tasks": tasks,
         "consoles": consoles,
         "tools": sorted(tools),
+        "shell": shell,
     }
     write_json(HERE / "capture.json", out)
     print(
@@ -673,26 +710,55 @@ def url_ok(url):
     return url == "ms-availablenetworks:"
 
 
+def check_handlings(handlings):
+    """Every kind's handling is one of `HANDLINGS`; `COMCondition`'s is one decision per class
+    instead (CHECK-DELTA-DIFF-CS2 M2): `holds`, `fails` or a `when` check."""
+    for kind, handling in handlings.items():
+        if kind == "comcondition":
+            if not isinstance(handling, dict):
+                raise Refused("COMCondition's handling is not one decision per COM class")
+            for clsid, decision in handling.items():
+                if decision not in ("holds", "fails") and not isinstance(decision, dict):
+                    raise Refused(f"the COM class {clsid}'s decision {decision!r} is not holds, fails or a check")
+        elif handling not in HANDLINGS:
+            raise Refused(f"the condition kind {kind}'s handling {handling!r} is not one of {HANDLINGS}")
+
+
 def condition_when(condition, handlings):
     """A Windows condition as a `when` check, or True (holds) or False (fails) when its kind
-    is a fixed decision (3.3). An unknown kind stops the build (rule 4)."""
+    is a fixed decision (3.3). An unknown kind stops the build (rule 4).
+
+    `COMCondition` asks Windows whether a COM class says yes, which no registry read answers
+    (none of the five classes is registered in HKCR on a Professional PC whose shell lists
+    BitLocker): each class has its own decision, and an undecided class stops the build."""
     kind = condition["kind"]
     handling = handlings.get(kind.lower())
     if handling is None:
         raise Refused(f"rule 4: the condition kind {kind} has no handling in flashrail.json")
     invert = condition.get("invert", False)
-    if handling in ("holds", "fails"):
-        return (handling == "holds") != invert
     params = {k.lower(): v for k, v in (condition.get("params") or {}).items()}
     low = kind.lower()
+    if low == "comcondition":
+        clsid = params["clsid"].upper()
+        decision = handling.get(clsid)
+        if decision is None:
+            raise Refused(f"rule 4: the COM class {clsid} has no decision in flashrail.json")
+        if decision in ("holds", "fails"):
+            return (decision == "holds") != invert
+        check = dict(decision)
+        if invert:
+            check["not"] = not check.get("not", False)
+        if not check.get("not"):
+            check.pop("not", None)
+        return check
+    if handling in ("holds", "fails"):
+        return (handling == "holds") != invert
     if low == "regkeyexists":
         check = {"key": params["regkey"]}
     elif low == "regvalexists":
         check = {"key": params["regkey"], "value": params["regval"]}
     elif low == "regvalequals":
         check = {"key": params["regkey"], "value": params["regval"], "equals": params["regvalexpected"]}
-    elif low == "comcondition":
-        check = {"key": "HKEY_CLASSES_ROOT\\CLSID\\" + params["clsid"]}
     elif low == "skuequals":
         sku = params["sku"].lower()
         check = {"edition": "home" if sku == "anyhome" else sku}
@@ -737,6 +803,50 @@ def applet_key(applet):
     return check
 
 
+def own_namespace(condition, applet):
+    """Whether `condition` is a `RegkeyExists` of `applet`'s own NameSpace key."""
+    own = {f"{hive}\\{NAMESPACE}\\{applet['clsid']}".lower() for hive in ("HKEY_LOCAL_MACHINE", "HKEY_CURRENT_USER")}
+    regkey = {k.lower(): v for k, v in (condition.get("params") or {}).items()}.get("regkey", "")
+    return condition["kind"].lower() == "regkeyexists" and regkey.lower() in own
+
+
+def classic_opens_task(context, task):
+    """Whether a Classic entry's `context` opens what `task` opens: its command, or its applet
+    and page."""
+    if "command" in task:
+        return norm_command(context) == norm_command(task["command"])
+    panel = task["controlpanel"]
+    named = panel["name"] + ("\\" + panel["page"] if panel.get("page") else "")
+    return context.lower() == named.lower()
+
+
+def applet_when(applet, handlings, decided):
+    """What an applet needs to show, which its tasks need too (CHECK-DELTA-DIFF-CS2 M2, m2): its
+    NameSpace key in the view it is registered in, its Classic condition, and a person's checks
+    for it (`applets` in `flashrail.json`); `(None, kind)` when the condition fails for good.
+
+    A Classic `RegkeyExists` naming the applet's own NameSpace key is the key check already, in
+    the right view (Indexing Options is registered only in the 32-bit view, where a 64-bit read
+    finds nothing); any other registry check is read in the view the applet is registered in."""
+    when = [applet_key(applet)]
+    condition = applet.get("condition")
+    if condition:
+        if not own_namespace(condition, applet):
+            more, failed = resolve_conditions([condition], handlings)
+            if more is None:
+                return None, failed
+            view = when[0].get("view")
+            for check in more:
+                if view and "key" in check and not check["key"].upper().startswith("HKEY_CLASSES_ROOT"):
+                    check = dict(check, view=view)
+                if check not in when:
+                    when.append(check)
+    for check in (decided.get(applet.get("canonical") or "", {}) or {}).get("when", []):
+        if check not in when:
+            when.append(check)
+    return when, None
+
+
 def humanize_title(record):
     return record.get("title") or (record.get("last") or {}).get("title") or ""
 
@@ -760,9 +870,10 @@ def build(capture, decisions, history, previous, proposals=None, pending=None):
     pairing = capture["pairing"]
     addresses = set(capture["addresses"])
     handlings = {k.lower(): v for k, v in decisions.get("conditions", {}).items()}
-    for kind, handling in handlings.items():
-        if handling not in HANDLINGS:
-            raise Refused(f"the condition kind {kind}'s handling {handling!r} is not one of {HANDLINGS}")
+    if isinstance(handlings.get("comcondition"), dict):
+        handlings["comcondition"] = {k.upper(): v for k, v in handlings["comcondition"].items()}
+    check_handlings(handlings)
+    applet_decisions = decisions.get("applets", {})
     names = decisions.get("names", {})
     entry_targets = decisions.get("entryTargets", {})
     today = history.get("ids", {})
@@ -905,13 +1016,10 @@ def build(capture, decisions, history, previous, proposals=None, pending=None):
             proposals.setdefault("names", {})["applet:" + applet["canonical"]] = applet["canonical"][len("Microsoft.") :]
             leave("no name", applet["clsid"])
             continue
-        when = [applet_key(applet)]
-        if applet["condition"]:
-            more, failed = resolve_conditions([applet["condition"]], handlings)
-            if more is None:
-                leave(f"condition {failed}", applet["canonical"])
-                continue
-            when += [m for m in more if m not in when]
+        when, failed = applet_when(applet, handlings, applet_decisions)
+        if when is None:
+            leave(f"condition {failed}", applet["canonical"])
+            continue
         rows.append(
             {
                 "kind": "applet",
@@ -941,7 +1049,6 @@ def build(capture, decisions, history, previous, proposals=None, pending=None):
             if task["controlpanel"].get("page"):
                 parameters += " /page " + task["controlpanel"]["page"]
             opened = {"program": CONTROL, "parameters": parameters}
-            when.append(applet_key(named))
             owner = named
         else:
             if task["command"].lower().startswith("%programfiles%"):
@@ -970,7 +1077,24 @@ def build(capture, decisions, history, previous, proposals=None, pending=None):
                 for token in opened["parameters"].split():
                     if token.lower().endswith(".msc") and token.startswith("%"):
                         when.append({"file": system_path(token)})
-        more, failed = resolve_conditions(task["conditions"], handlings)
+        # A task shows where its applet shows, whichever way it opens (m2).
+        if owner is not None:
+            needed, failed = applet_when(owner, handlings, applet_decisions)
+            if needed is None:
+                leave(f"condition {failed}", task["id"])
+                continue
+            when += [m for m in needed if m not in when]
+        # The task's own Classic entry carries the condition Windows' search shows it under,
+        # which the task file can lack ("Send or receive a file": `IsIrDASupported`); only where
+        # the entry opens what the task opens (Windows' search opens Get Help for "Find and fix
+        # network problems", under that program's condition), and not a `RegkeyExists` of the
+        # applet's own NameSpace key, which `applet_when` reads in the right view.
+        classic = (capture.get("classic") or {}).get(task["id"]) or {}
+        conditions = list(task["conditions"])
+        if classic.get("condition") and classic_opens_task(classic.get("context") or "", task):
+            if owner is None or not own_namespace(classic["condition"], owner):
+                conditions.append(classic["condition"])
+        more, failed = resolve_conditions(conditions, handlings)
         if more is None:
             leave(f"condition {failed}", task["id"])
             continue
@@ -1043,17 +1167,36 @@ def build(capture, decisions, history, previous, proposals=None, pending=None):
     )
 
     # Across kinds: one folded title and one open are one row, an applet over a task over a
-    # console over a Settings row.
+    # console over a Settings row, when one of them shows wherever the other would (m1): equal
+    # `when` checks, or one row's checks a part of the other's, whose row is the one kept. Rows
+    # whose checks differ otherwise both ship ("Change mouse click settings" in Mouse and in
+    # Mobility Center, the zh-Hant and zh-Hans IME tasks).
     rows.sort(key=lambda r: (KIND_ORDER[r["kind"]], r["key"]))
     seen, collapsed = {}, []
+
+    def within(inner, outer):
+        return all(check in outer for check in inner)
+
     for row in rows:
         same = (fold(row["title"]), norm_command(open_text(row["open"])))
-        if same in seen:
-            held = seen[same]
-            held["words"] = keywords_of([";".join(held["words"]), ";".join(row["words"])])
-            leave(f"the same as a row of kind {held['kind']}", row["key"])
+        merged = False
+        for at, held in enumerate(seen.get(same, [])):
+            if within(held["when"], row["when"]):
+                keep, drop = held, row
+            elif within(row["when"], held["when"]):
+                keep, drop = row, held
+            else:
+                continue
+            keep["words"] = keywords_of([";".join(keep["words"]), ";".join(drop["words"])])
+            leave(f"the same as a row of kind {keep['kind']}", drop["key"])
+            if keep is row:
+                seen[same][at] = row
+                collapsed[collapsed.index(held)] = row
+            merged = True
+            break
+        if merged:
             continue
-        seen[same] = row
+        seen.setdefault(same, []).append(row)
         collapsed.append(row)
     rows = collapsed
 
@@ -1259,6 +1402,10 @@ def build(capture, decisions, history, previous, proposals=None, pending=None):
         "pages": pages_out,
         "rows": out_rows,
         "retired": retired_rows,
+        # The pages this capture's Windows pairs that the build did not take (a header showed
+        # Settings' front page, or no address or decision was confirmed): the live reader never
+        # lays a row back on one of them (CHECK-DELTA-DIFF-CS2 M1).
+        "withheld": sorted(page for page in pairing if page not in pages_decided),
     }
     check_rules(listed, capture, decisions, history, pending)
 
@@ -1439,7 +1586,8 @@ def dump_list(listed):
         for k, value in enumerate(items):
             lines.append(one(value) + ("," if k < len(items) - 1 else ""))
         lines.append("],")
-    lines.append(f'"version":{listed["version"]}')
+    lines.append(f'"version":{listed["version"]},')
+    lines.append(f'"withheld":{one(listed["withheld"])}')
     lines.append("}")
     return "\n".join(lines) + "\n"
 
@@ -1455,6 +1603,88 @@ def load_inputs():
     return capture_data, decisions, history, previous
 
 
+def here_holds(check):
+    """Whether one `when` check holds on this PC, read as the Windows loader reads it: for the
+    build's report only, which compares the list with the shell's own lists (M2)."""
+    import ctypes
+    import os
+    import winreg
+
+    def key_of(path, view):
+        hive, _, rest = path.partition("\\")
+        hives = {
+            "HKEY_LOCAL_MACHINE": winreg.HKEY_LOCAL_MACHINE,
+            "HKEY_CURRENT_USER": winreg.HKEY_CURRENT_USER,
+            "HKEY_CLASSES_ROOT": winreg.HKEY_CLASSES_ROOT,
+        }
+        flag = winreg.KEY_WOW64_32KEY if view == 32 else winreg.KEY_WOW64_64KEY
+        return winreg.OpenKey(hives[hive.upper()], rest, 0, winreg.KEY_READ | flag)
+
+    yes = True
+    view = check.get("view", 64)
+    if "file" in check:
+        yes = os.path.exists(os.path.expandvars(check["file"].replace("%SystemRoot%", os.environ["SystemRoot"])))
+    elif "is" in check:
+        user32 = ctypes.windll.user32
+        digitizer = user32.GetSystemMetrics(94)
+        kind = check["is"]
+        if kind == "mobile":
+            yes = ctypes.windll.powrprof.PowerDeterminePlatformRoleEx(2) in (2, 8)
+        elif kind == "pen":
+            yes = digitizer & 0x0C != 0
+        elif kind == "touch":
+            yes = digitizer & 0x03 != 0
+        elif kind == "digitizer":
+            yes = digitizer & 0x0F != 0
+        elif kind == "battery":
+            status = (ctypes.c_ubyte * 12)()
+            yes = not ctypes.windll.kernel32.GetSystemPowerStatus(status) or status[1] not in (128, 255)
+        elif kind == "touchpad":
+            parameters = (ctypes.c_uint32 * 11)(1)
+            ok = user32.SystemParametersInfoW(0xAE, ctypes.sizeof(parameters), parameters, 0)
+            yes = not ok or parameters[3] & 1 != 0
+        elif kind == "domain":
+            buffer = ctypes.create_unicode_buffer(256)
+            size = ctypes.c_uint32(256)
+            yes = bool(ctypes.windll.kernel32.GetComputerNameExW(2, buffer, ctypes.byref(size))) and size.value > 0
+    elif "edition" in check:
+        with key_of(r"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion", 64) as key:
+            have = winreg.QueryValueEx(key, "EditionID")[0]
+        want = check["edition"]
+        yes = have.lower().startswith("core") if want == "home" else have.lower() == want.lower()
+    elif "key" in check:
+        try:
+            with key_of(check["key"], view) as key:
+                if "value" in check:
+                    have = str(winreg.QueryValueEx(key, check["value"])[0])
+                    yes = "equals" not in check or have.lower() == check["equals"].lower()
+        except OSError:
+            yes = False
+    return yes != check.get("not", False)
+
+
+def shell_report(listed, capture_data):
+    """Control Panel's rows this PC's checks show, against what its shell lists (M2 3): each
+    name one shows and the other does not."""
+    shell = capture_data.get("shell")
+    if not shell:
+        return ["the capture holds no shell lists: rerun --capture"]
+    listed_here = {
+        r["title"]
+        for r in listed["rows"]
+        if r["source"] == "control-panel" and not r["key"].startswith("console:") and all(map(here_holds, r["when"]))
+    }
+    theirs = set(shell["tasks"]) | set(shell["items"])
+    lines = []
+    for label, names in (
+        ("the list shows here and the shell does not", listed_here - theirs),
+        ("the shell shows and the list does not here", theirs - listed_here),
+    ):
+        lines.append(f"{label}: {len(names)}")
+        lines += [f"  {name}" for name in sorted(names)]
+    return lines
+
+
 def run_build():
     """The build: writes the list and the history only when every rule holds, and always the
     proposals and the addresses still to confirm."""
@@ -1467,6 +1697,8 @@ def run_build():
         write_json(TARGET / "proposals.json", proposals)
     write_json(TARGET / "to-confirm.json", to_confirm)
     print("\n".join(report))
+    if sys.platform == "win32":
+        print("\n".join(shell_report(listed, capture_data)))
     if pending:
         raise Refused(
             f"rule 3: {len(pending)} addresses have no recorded header; the header probe reads "
@@ -1639,6 +1871,10 @@ def fixture():
     entry = lambda ident, name, page, keywords="": {
         "id": ident, "name": name, "keywords": keywords, "pages": [page], "host": None, "context": None,
     }
+    task = lambda ident, applet, name, program, conditions: {
+        "id": ident, "applet": applet, "name": name, "keywords": [], "needsElevation": False,
+        "command": "%windir%\\system32\\" + program, "conditions": conditions,
+    }
     capture_data = {
         "windows": {"build": "1.1", "language": "en-US", "edition": "Professional"},
         "settings": [
@@ -1652,15 +1888,30 @@ def fixture():
             {"id": "ControlPanel", "name": "Control Panel", "keywords": "", "pages": [], "host": COMMAND_HOST,
              "context": None},
         ],
-        "classic": {},
+        "classic": {
+            # Windows' search shows the task only where IrDA is: a condition the task file lacks.
+            "{IRDA}": {"condition": {"kind": "IsIrDASupported", "invert": False},
+                       "context": "%windir%\\system32\\irftp.exe", "name": "Send a file"},
+            # Windows' search opens another program for this one, under that program's condition.
+            "{HELPME}": {"condition": {"kind": "RegKeyExists", "invert": False,
+                                       "params": {"Regkey": "HKEY_CURRENT_USER\\SOFTWARE\\Classes\\ms-help"}},
+                         "context": "ms-help://network", "name": "Fix the network"},
+            # A task's Classic check of its applet's own NameSpace key, which is registered only in
+            # the 32-bit view.
+            "{PENTASK}": {"condition": {"kind": "RegkeyExists", "invert": False,
+                                        "params": {"Regkey": f"HKEY_LOCAL_MACHINE\\{NAMESPACE}\\{{PEN}}"}},
+                          "context": "Microsoft.PenAndTouch", "name": "Change pen settings"},
+        },
         "addresses": sorted([
             "ms-settings:display", "ms-settings:nightlight", "ms-settings:display-advanced", "ms-settings:sound",
             "ms-settings:windowsupdate-action", "ms-settings:signinoptions-launchfaceenrollment",
-            "ms-settings:windowsinsider-optin",
+            "ms-settings:windowsinsider-optin", "ms-settings:refused",
         ]),
         "pairing": {
             "SettingsPageDisplay": ["display", "nightlight", "display-advanced"],
             "SettingsPageSound": ["sound"],
+            # Paired, and no decision took it (its header showed Settings' front page).
+            "SettingsPageRefused": ["refused"],
         },
         "groups": {"SettingsPageGroupPCSystem": "System"},
         "pageNames": {"SettingsPageDisplay": "Display", "SettingsPageSound": "Sound"},
@@ -1669,6 +1920,17 @@ def fixture():
              "icon": "%SystemRoot%\\System32\\powercpl.dll,-1", "module": None, "condition": None},
             {"clsid": "{THIRD}", "canonical": "Vendor.Panel", "name": "Vendor panel", "where": ["HKLM64"],
              "icon": None, "module": None, "condition": None},
+            # Registered only in the 32-bit view, its Classic condition its own NameSpace key.
+            {"clsid": "{PEN}", "canonical": "Microsoft.PenAndTouch", "name": "Pen and Touch", "where": ["HKLM32"],
+             "icon": None, "module": None,
+             "condition": {"kind": "RegkeyExists", "invert": False,
+                           "params": {"Regkey": f"HKEY_LOCAL_MACHINE\\{NAMESPACE}\\{{PEN}}"}}},
+            {"clsid": "{SEARCH}", "canonical": "Microsoft.Search", "name": "Search", "where": ["HKLM32"],
+             "icon": None, "module": None,
+             "condition": {"kind": "RegkeyExists", "invert": False, "params": {"Regkey": "HKEY_LOCAL_MACHINE\\SOFTWARE\\Search"}}},
+            {"clsid": "{LOCKER}", "canonical": "Microsoft.Locker", "name": "Locker", "where": ["HKLM64"],
+             "icon": None, "module": None,
+             "condition": {"kind": "COMCondition", "invert": False, "params": {"CLSID": "{class-a}"}}},
         ],
         "tasks": [
             {"id": "{LID}", "applet": POWER, "name": "Change what closing the lid does", "keywords": ["lid;close"],
@@ -1687,6 +1949,22 @@ def fixture():
             {"id": "{DISK}", "applet": POWER, "name": "Create and format hard disk partitions",
              "keywords": ["partition;format"], "needsElevation": True,
              "command": "%windir%\\system32\\mmc.exe %windir%\\system32\\diskmgmt.msc", "conditions": []},
+            task("{FLICKS}", "{PEN}", "Change flicks", "pen.exe", []),
+            {"id": "{PENTASK}", "applet": "{PEN}", "name": "Change pen settings", "keywords": [], "needsElevation": False,
+             "controlpanel": {"name": "Microsoft.PenAndTouch", "page": None}, "conditions": []},
+            task("{IRDA}", "{GONE}", "Send a file", "irftp.exe", []),
+            task("{HELPME}", "{GONE}", "Fix the network", "ndf.exe", []),
+            {"id": "{LOCK}", "applet": "{LOCKER}", "name": "Manage the locker", "keywords": [], "needsElevation": False,
+             "controlpanel": {"name": "Microsoft.Locker", "page": None},
+             "conditions": [{"kind": "COMCondition", "invert": False, "params": {"CLSID": "{CLASS-B}"}}]},
+            task("{UNLOCK}", POWER, "Open the locker", "unlock.exe",
+                 [{"kind": "COMCondition", "invert": True, "params": {"CLSID": "{class-b}"}}]),
+            # One title and one open under conditions that exclude each other, and under a part of
+            # another's.
+            task("{CLICK1}", POWER, "Change clicks", "click.exe", [{"kind": "IsMobilePC", "invert": False}]),
+            task("{CLICK2}", POWER, "Change clicks", "click.exe", [{"kind": "IsMobilePC", "invert": True}]),
+            task("{NARROW}", POWER, "Wide", "wide.exe", [{"kind": "IsMobilePC", "invert": False}]),
+            task("{WIDE}", POWER, "Wide", "wide.exe", []),
         ],
         "consoles": {"fsmgmt.msc": "Shared Folders", "compmgmt.msc": "Computer Management"},
         "tools": ["compmgmt.msc"],
@@ -1712,7 +1990,12 @@ def fixture():
     }
     header = lambda text: {"header": text, "read": "2026-11-26"}
     decisions = {
-        "conditions": {"IsMobilePC": "check", "SkuEquals": "check", "IsAuxDisplayConnected": "fails"},
+        "applets": {"Microsoft.PenAndTouch": {"when": [{"is": "pen"}]}},
+        "conditions": {
+            "IsMobilePC": "check", "SkuEquals": "check", "IsAuxDisplayConnected": "fails", "IsIrDASupported": "fails",
+            "RegKeyExists": "check",
+            "COMCondition": {"{CLASS-A}": {"edition": "home", "not": True}, "{class-b}": {"edition": "home", "not": True}},
+        },
         "pages": {
             "SettingsPageDisplay": {"address": "ms-settings:display", "group": "SettingsPageGroupPCSystem", "needs": "none"},
             "SettingsPageSound": {"address": "ms-settings:sound", "group": "SettingsPageGroupPCSystem", "needs": "none"},
@@ -1864,9 +2147,9 @@ def run_cases():
     ])
     assert [s["id"] for s in settings] == ["AAA_New"] and list(classic) == ["{X}"], "G8: a Classic entry is a row"
     assert "{MSDT}" not in rows and "{HELP}" not in rows and "{SIDESHOW}" not in rows, "G8: a task left out shipped"
-    assert rows["{HOME}"]["when"] == [{"file": "%SystemRoot%\\system32\\upgrade.exe"}, {"edition": "home"}], (
-        f"G8: {rows['{HOME}']['when']}"
-    )
+    power_key = {"key": f"HKEY_LOCAL_MACHINE\\{NAMESPACE}\\{POWER}"}
+    home = rows["{HOME}"]["when"]
+    assert home[0] == {"file": "%SystemRoot%\\system32\\upgrade.exe"} and home[-1] == {"edition": "home"}, f"G8: {home}"
     assert rows["{LID}"]["when"] == [
         {"key": f"HKEY_LOCAL_MACHINE\\{NAMESPACE}\\{POWER}"}, {"is": "mobile"}], f"G8: {rows['{LID}']['when']}"
     assert rows["{LID}"]["area"] == "Power Options", "G8: the task's area"
@@ -1906,7 +2189,50 @@ def run_cases():
     # G13 the pairing fixture pairs to its declared table.
     addresses, pages = pair_pages(pairing_fixture(), least=0)
     assert {"addresses": addresses, "pages": pages} == FIXTURE_EXPECTED, f"G13: {pages}"
-    print("windows-settings: G1 to G13 passed")
+
+    # G14 the list names the pages the capture pairs and the build did not take (M1).
+    assert listed["withheld"] == ["SettingsPageRefused"], f"G14: withheld {listed['withheld']}"
+    assert '"withheld":["SettingsPageRefused"]' in dump_list(listed), "G14: list.json does not carry withheld"
+
+    # G15 each COM class has its own decision, inverted where Windows inverts it; an undecided
+    # class, or COMCondition handled as one kind, stops the build (M2).
+    locker = {"key": f"HKEY_LOCAL_MACHINE\\{NAMESPACE}\\{{LOCKER}}"}
+    not_home = {"edition": "home", "not": True}
+    assert rows["{LOCKER}"]["when"] == [locker, not_home], f"G15: the applet {rows['{LOCKER}']['when']}"
+    assert rows["{LOCK}"]["when"] == [locker, not_home], f"G15: its task {rows['{LOCK}']['when']}"
+    assert {"edition": "home"} in rows["{UNLOCK}"]["when"], f"G15: the inverted class {rows['{UNLOCK}']['when']}"
+    c, d, h = fixture()
+    del d["conditions"]["COMCondition"]["{class-b}"]
+    why = refused("G15", c, d, h)
+    assert "rule 4: the COM class {CLASS-B}" in why, f"G15: {why}"
+    c, d, h = fixture()
+    d["conditions"]["COMCondition"] = "check"
+    why = refused("G15", c, d, h)
+    assert "one decision per COM class" in why, f"G15: {why}"
+
+    # G16 an applet registered only in the 32-bit view is checked there, its Classic check of its
+    # own NameSpace key with it, and a person's check for it joins (M2, m2).
+    pen_key = {"key": f"HKEY_LOCAL_MACHINE\\{NAMESPACE}\\{{PEN}}", "view": 32}
+    assert rows["{PEN}"]["when"] == [pen_key, {"is": "pen"}], f"G16: {rows['{PEN}']['when']}"
+    search = [{"key": f"HKEY_LOCAL_MACHINE\\{NAMESPACE}\\{{SEARCH}}", "view": 32},
+              {"key": "HKEY_LOCAL_MACHINE\\SOFTWARE\\Search", "view": 32}]
+    assert rows["{SEARCH}"]["when"] == search, f"G16: a 32-bit applet's condition {rows['{SEARCH}']['when']}"
+
+    # G17 one title and one open collapse only where one row shows wherever the other would:
+    # the row with fewer checks is kept; checks that exclude each other ship both (m1).
+    assert "{CLICK1}" in rows and "{CLICK2}" in rows, "G17: a row under one condition was collapsed into another"
+    assert "{WIDE}" in rows and "{NARROW}" not in rows, "G17: the row with more checks was kept"
+    assert {"is": "mobile"} not in rows["{WIDE}"]["when"], f"G17: the kept row's checks {rows['{WIDE}']['when']}"
+
+    # G18 a task opening a program needs what its applet needs, and its Classic entry's
+    # condition where that entry opens the same program (m2).
+    flicks = rows["{FLICKS}"]["when"]
+    assert flicks == [{"file": "%SystemRoot%\\system32\\pen.exe"}, pen_key, {"is": "pen"}], f"G18: {flicks}"
+    assert "{IRDA}" not in rows, "G18: a task its Classic condition hides shipped"
+    assert rows["{HELPME}"]["when"] == [{"file": "%SystemRoot%\\system32\\ndf.exe"}], f"G18: {rows['{HELPME}']['when']}"
+    pen_task = rows["{PENTASK}"]["when"]
+    assert pen_task == [pen_key, {"is": "pen"}], f"G18: a task's Classic check of its applet's key {pen_task}"
+    print("windows-settings: G1 to G18 passed")
 
 
 # ---------------------------------------------------------------------------------------------

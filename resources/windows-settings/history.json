@@ -12398,6 +12398,17 @@
     "title": "Magnify portions of the screen using Magnifier"
    }
   },
+  "setting:task:{3E89109C-F33A-4816-97BB-4AAFB2A4CC3A}": {
+   "last": {
+    "area": "",
+    "open": {
+     "parameters": "/EXPRESS",
+     "program": "%SystemRoot%\\system32\\ime\\imesc\\imscprop.exe"
+    },
+    "source": "control-panel",
+    "title": "Microsoft Pinyin SimpleFast Options"
+   }
+  },
   "setting:task:{3F0AD6DB-3246-48E4-ACD7-696FF62AE68D}": {
    "last": {
     "area": "",
@@ -12992,6 +13003,17 @@
     "title": "Manage BitLocker"
    }
   },
+  "setting:task:{889971BE-C1C8-43DC-AE16-C8BFC27CE564}": {
+   "last": {
+    "area": "",
+    "open": {
+     "parameters": "/QK",
+     "program": "%SystemRoot%\\system32\\ime\\imetc\\imtcprop.exe"
+    },
+    "source": "control-panel",
+    "title": "Microsoft Quick Settings"
+   }
+  },
   "setting:task:{88ABF088-D78C-4F13-A7DE-6FC3F3C987D8}": {
    "last": {
     "area": "Mouse",
@@ -13223,6 +13245,17 @@
     "title": "Turn Magnifier on or off"
    }
   },
+  "setting:task:{A06064A2-4D92-4283-A7A3-4B071750880D}": {
+   "last": {
+    "area": "",
+    "open": {
+     "parameters": "/CJ",
+     "program": "%SystemRoot%\\system32\\ime\\imetc\\imtcprop.exe"
+    },
+    "source": "control-panel",
+    "title": "Microsoft ChangJie Settings"
+   }
+  },
   "setting:task:{A10DFF38-B2D2-44AC-952B-A2B5DC5D0C9F}": {
    "last": {
     "area": "Tablet PC Settings",
@@ -13232,6 +13265,17 @@
     },
     "source": "control-panel",
     "title": "Choose the order of how your screen rotates"
+   }
+  },
+  "setting:task:{A1C946BA-B127-444D-AC3A-716099E2C92F}": {
+   "last": {
+    "area": "",
+    "open": {
+     "parameters": "/QK",
+     "program": "%SystemRoot%\\system32\\ime\\imetc\\imtcprop.exe"
+    },
+    "source": "control-panel",
+    "title": "Microsoft Quick Settings"
    }
   },
   "setting:task:{A3C2D653-DD00-40F1-8E53-796F9BA1EE01}": {
@@ -13421,6 +13465,17 @@
     "title": "Configure proxy server"
    }
   },
+  "setting:task:{B76C505D-3E8F-48E6-AFEA-60DD2998A3C9}": {
+   "last": {
+    "area": "",
+    "open": {
+     "parameters": "/CJ",
+     "program": "%SystemRoot%\\system32\\ime\\imetc\\imtcprop.exe"
+    },
+    "source": "control-panel",
+    "title": "Microsoft ChangJie Settings"
+   }
+  },
   "setting:task:{B935C3B6-969C-4FC2-B96C-7F06794471AF}": {
    "last": {
     "area": "System",
@@ -13485,6 +13540,17 @@
     },
     "source": "control-panel",
     "title": "Create a recovery drive"
+   }
+  },
+  "setting:task:{CA265C6E-A2CC-43BD-A89F-15A5DD36B864}": {
+   "last": {
+    "area": "",
+    "open": {
+     "parameters": "/NPH",
+     "program": "%SystemRoot%\\system32\\ime\\imetc\\imtcprop.exe"
+    },
+    "source": "control-panel",
+    "title": "Microsoft New Phonetic Settings"
    }
   },
   "setting:task:{CD95D0E3-6B3A-495B-9FDA-57FAD586304D}": {
@@ -13586,6 +13652,17 @@
     "title": "Set the time and date"
    }
   },
+  "setting:task:{D5BAC999-E706-4311-9DB0-86E117B1FD25}": {
+   "last": {
+    "area": "Windows Tools",
+    "open": {
+     "parameters": "",
+     "program": "%SystemRoot%\\system32\\odbcad32.exe"
+    },
+    "source": "control-panel",
+    "title": "Set up ODBC data sources"
+   }
+  },
   "setting:task:{D5D5B38A-0FD8-43B6-8C7D-372D84BD357D}": {
    "last": {
     "area": "Internet Options",
@@ -13650,6 +13727,17 @@
     },
     "source": "control-panel",
     "title": "Change the Narrator voice"
+   }
+  },
+  "setting:task:{DCDFF5FE-976A-4EBB-B3AF-48D6502F95A5}": {
+   "last": {
+    "area": "",
+    "open": {
+     "parameters": "/NPH",
+     "program": "%SystemRoot%\\system32\\ime\\imetc\\imtcprop.exe"
+    },
+    "source": "control-panel",
+    "title": "Microsoft New Phonetic Settings"
    }
   },
   "setting:task:{DD338333-7000-45CC-A84D-64680D6E683D}": {
@@ -13913,6 +14001,17 @@
     },
     "source": "control-panel",
     "title": "Let Windows suggest Ease of Access settings"
+   }
+  },
+  "setting:task:{F14A9477-D4A5-4AEE-AF28-8F750F1B85FA}": {
+   "last": {
+    "area": "Mouse",
+    "open": {
+     "parameters": "/name Microsoft.Mouse",
+     "program": "%SystemRoot%\\System32\\control.exe"
+    },
+    "source": "control-panel",
+    "title": "Change mouse click settings"
    }
   },
   "setting:task:{F2E71049-6F88-4A3B-9475-5A2B40B36092}": {

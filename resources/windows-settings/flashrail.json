@@ -1,10 +1,34 @@
 {
+ "applets": {
+  "Microsoft.PenAndTouch": {
+   "when": [
+    {
+     "is": "pen"
+    }
+   ]
+  }
+ },
  "conditions": {
-  "COMCondition": "check",
+  "COMCondition": {
+   "{133736A7-1B6C-4FE8-BDD6-DF1F4CF7102A}": "fails",
+   "{1478864A-2452-442C-B972-D4A7BA3F8BC3}": {
+    "file": "%SystemRoot%\\System32\\ServerManager.exe"
+   },
+   "{23562980-5DED-4367-8DF1-F7F1F3AEEDDF}": {
+    "edition": "home",
+    "not": true
+   },
+   "{8D29C9D4-762D-4AC3-8E77-395AAD7790CA}": {
+    "edition": "home",
+    "not": true
+   },
+   "{FA7FE544-5D0C-48D8-A05F-DC0EE14D61E8}": "fails"
+  },
   "IsAppDefaultsEnabled": "holds",
   "IsAuxDisplayConnected": "fails",
   "IsAuxDisplayConnectedAndAutoWakeEnabled": "fails",
   "IsConnectedToInternet": "holds",
+  "IsIrDASupported": "fails",
   "IsMachineNotOnDomainAndDomainIsAvail": "check",
   "IsMachineOnDomain": "check",
   "IsMobilePC": "check",
@@ -1530,6 +1554,8 @@
   "setting:perfmon.msc": "Windows Tools opens it",
   "setting:printmanagement.msc": "Windows Tools opens it",
   "setting:secpol.msc": "Windows Tools opens it",
+  "setting:task:{06D12455-F35D-44D6-8E00-3F6A360CC030}": "Windows shows it only where IrDA is supported (IsIrDASupported), which no PC Flashrail runs on has",
+  "setting:task:{7F8B6C83-2A89-47A0-B334-AA58D042CDEC}": "Server Manager's twin of Turn Windows features on or off, shown only on Windows Server (IsServer)",
   "setting:wf.msc": "Windows Tools opens it"
  },
  "security": {},

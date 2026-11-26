@@ -296,7 +296,8 @@ pub fn merge(list: &List, entries: &[Entry], table: &PageTable) -> Difference {
             continue;
         }
         // A new entry: the first of its pages the list knows, else the first this PC's DLL can
-        // address by one alias (m5).
+        // address by one alias (m5) that the build did not withhold (CHECK-DELTA-DIFF-CS2 M1: a
+        // page whose header showed Settings' front page is never laid back).
         let decided = entry
             .pages
             .iter()
@@ -314,6 +315,7 @@ pub fn merge(list: &List, entries: &[Entry], table: &PageTable) -> Difference {
                 let Some((p, address)) = entry
                     .pages
                     .iter()
+                    .filter(|p| !list.withheld.contains(&***p))
                     .find_map(|p| unique_address(table, p).map(|a| (p, a)))
                 else {
                     continue;
@@ -586,6 +588,8 @@ mod tests {
                 ..row("kept", "Gone history", "ms-settings:gone-history", "")
             },
         ];
+        // Its one address showed Settings' front page when the list was built.
+        list.withheld.insert("Withheld".into());
         list
     }
 
@@ -610,6 +614,7 @@ mod tests {
         add("ActionOnly", &["only-action"]);
         add("TwoWays", &["two-a", "two-b"]);
         add("Shared", &["display"]);
+        add("Withheld", &["withheld"]);
         for page in table.pages.values().flatten().cloned().collect::<Vec<_>>() {
             table.strings.insert(format!("ms-settings:{page}").into());
         }
@@ -620,7 +625,8 @@ mod tests {
     }
 
     /// R6: the merge keeps what the list confirmed, and gives a page new to the PC its one
-    /// address or nothing (M1, M2, M3, m1, m5).
+    /// address or nothing (M1, M2, M3, m1, m5), and a page the build withheld nothing
+    /// (CHECK-DELTA-DIFF-CS2 M1).
     #[test]
     fn the_merge_keeps_what_the_list_confirmed() {
         let entries = vec![
@@ -632,6 +638,7 @@ mod tests {
             entry("AAA_Two", "Two", &["TwoWays"]),
             entry("AAA_SharedOnly", "Shared", &["Shared"]),
             entry("AAA_Renamed", "Brightness", &["Display"]),
+            entry("AAA_OnWithheld", "Background apps", &["Withheld"]),
         ];
         let base = list();
         let diff = merge(&base, &entries, &table());
@@ -689,6 +696,10 @@ mod tests {
         assert!(
             by_key("AAA_SharedOnly").is_none(),
             "a page whose candidate pairs with another page"
+        );
+        assert!(
+            by_key("AAA_OnWithheld").is_none(),
+            "a row laid on a page the build withheld"
         );
         assert!(
             by_key("AAA_Gone").is_none(),
