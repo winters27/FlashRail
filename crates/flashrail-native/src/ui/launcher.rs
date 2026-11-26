@@ -374,8 +374,8 @@ pub struct Spectral {
     pub edge_lit: Hsla,
     /// A popover's, a keycap's and a lettered face's ground (`--elevated`).
     pub elevated: Hsla,
-    /// The selected slab, white over the glass at its top and its foot, and its edge.
-    pub slab: (Hsla, Hsla),
+    /// The selected slab, one flat white over the glass, and its edge.
+    pub slab: Hsla,
     pub slab_edge: Hsla,
     /// The optical material the window's glass and light are drawn from.
     pub material: crate::ui::material::Material,
@@ -4101,10 +4101,13 @@ fn bevel_element(
 ) -> gpui_kit::Div {
     let colour = run.colour.map_or(s.light, |at| s.fringe[at]);
     let thickness = s.material.bevel_thickness.max(1.0);
-    // Row 0 is the lit run, one device pixel in from the ring; the fringe's rows lie under it.
+    // DWM's ring covers the client's top row and lies just below its last (read on the display:
+    // ring at y 0, and at the row under the client's foot), so the lit run is the client's
+    // second row at the top and its last at the foot; the fringe's rows lie inward of it.
+    let ring = if at_top { 1.0 } else { 0.0 };
     let (inward, tall) = match run.row {
-        0 => (1.0, thickness),
-        row => (1.0 + thickness + (row - 1) as f32, 1.0),
+        0 => (ring, thickness),
+        row => (ring + thickness + (row - 1) as f32, 1.0),
     };
     let (inward, tall) = (inward / scale, tall / scale);
     let y = if at_top { inward } else { height - inward - tall };
@@ -4114,7 +4117,7 @@ fn bevel_element(
         colour.opacity(run.to * strength),
     )
     .debug_selector(move || {
-        if run.colour.is_some() {
+        if run.row > 0 {
             "bevel-fringe".to_string()
         } else if at_top {
             "bevel-top".to_string()
@@ -4494,12 +4497,23 @@ pub fn badge_inks(engine: &str, colours: RowColours) -> (Hsla, Hsla, Option<&'st
     }
 }
 
+/// The ring round an engine's badge: the ground the badge sits on, so it reads as cut out of
+/// the icon rather than outlined: the glass, or the selected slab over it.
+pub fn badge_ring(colours: RowColours, selected: bool) -> Hsla {
+    let glass = colours.fill.opacity(1.0);
+    match (selected, colours.spectral) {
+        (true, Some(s)) => crate::ui::theme::over(s.slab, glass),
+        (true, None) => crate::ui::theme::over(colours.selected, glass),
+        (false, _) => glass,
+    }
+}
+
 /// A web search row's engine badge (D240 a, E7): the engine's mark from Simple Icons drawn as a
 /// vector on a small disc at the browser icon's bottom right, or a globe for an engine with no
 /// mark; no picture in the window's atlas.
-fn engine_badge(engine: &str, colours: RowColours) -> gpui_kit::Div {
+fn engine_badge(engine: &str, colours: RowColours, selected: bool) -> gpui_kit::Div {
     let (disc, ink, path) = badge_inks(engine, colours);
-    let ring = colours.fill.opacity(1.0);
+    let ring = badge_ring(colours, selected);
     let at = TILE - BADGE_INSET - BADGE / 2.0;
     let named = engine.to_string();
     div()
@@ -4673,6 +4687,7 @@ impl LauncherView {
             .map(str::to_string);
         if let Some(engine) = engine {
             let colours = self.colours;
+            let selected = index == self.selected;
             let drawn = self.icon_drawn(icon, icon_box(), bare, cx);
             return div()
                 .size(px(TILE))
@@ -4680,7 +4695,7 @@ impl LauncherView {
                 .relative()
                 .top(px(TILE_DROP))
                 .child(drawn)
-                .child(engine_badge(&engine, colours));
+                .child(engine_badge(&engine, colours, selected));
         }
         self.icon_drawn(icon, slot, bare, cx)
     }
@@ -5103,13 +5118,11 @@ impl LauncherView {
             // the glass, a touch more at its top, with a delicate edge (`slab_edge`): no grain
             // and no fringe of its own, the window's light being the one light.
             .map(|this| match spectral {
+                // One flat colour: GPUI dithers a gradient, which on a slab this quiet reads as
+                // grain (a spread of 32 to 42 along each row, measured on the display).
                 Some(s) if selected => this
                     .debug_selector(|| "slab".to_string())
-                    .bg(gpui_kit::linear_gradient(
-                        180.,
-                        gpui_kit::linear_color_stop(s.slab.0, 0.),
-                        gpui_kit::linear_color_stop(s.slab.1, 1.),
-                    ))
+                    .bg(s.slab)
                     .shadow(slab_edges),
                 Some(_) => this.bg(fill),
                 None => this.bg(fill).shadow(vec![edge(catch, 0., 1.)]),

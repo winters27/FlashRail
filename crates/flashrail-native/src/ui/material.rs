@@ -106,19 +106,19 @@ pub const GLASS: [Glass; 3] = [
 /// Three strengths of the upper light, softest and narrowest to brightest and broadest.
 pub const LIGHT: [Light; 3] = [
     Light {
-        intensity: 0.06,
+        intensity: 0.07,
         position: 0.5,
         spread: 150.0,
         falloff: 110.0,
     },
     Light {
-        intensity: 0.085,
+        intensity: 0.11,
         position: 0.5,
         spread: 200.0,
         falloff: 120.0,
     },
     Light {
-        intensity: 0.15,
+        intensity: 0.17,
         position: 0.5,
         spread: 250.0,
         falloff: 135.0,
@@ -137,7 +137,7 @@ pub const fn material(glass: usize, light: usize) -> Material {
         grain_scale: 1.0,
         grain_intensity: 0.07,
         grain_density: 0.24,
-        spectral_intensity: 0.32,
+        spectral_intensity: 0.24,
         spectral_spread: 56.0,
         bevel_thickness: 1.0,
         selected_opacity: 0.075,
@@ -205,7 +205,7 @@ pub fn light_at(glows: &[Glow], x: f32, y: f32) -> f32 {
 /// The stacked shapes of a spill: each a half-width and a softness as shares of the light's
 /// spread and falloff, and its share of the white at the head. The tight first one is the
 /// concentrated light just under the head; the wider, softer ones are its broad fall.
-const SPILL: [(f32, f32, f32); 3] = [(0.18, 0.16, 0.35), (0.45, 0.35, 0.30), (0.8, 0.55, 0.35)];
+const SPILL: [(f32, f32, f32); 3] = [(0.18, 0.16, 0.5), (0.45, 0.35, 0.25), (0.8, 0.55, 0.25)];
 
 /// The shapes of a light whose head is at `head` across and `edge` down (the window's top or
 /// bottom), falling `down` (1 into the window from the top, -1 up from the bottom), with `light`
@@ -350,6 +350,9 @@ pub fn bevel(m: &Material, width: f32, share: f32) -> Vec<Run> {
 /// amber, warm red).
 const FRINGE: [(usize, usize, u32, f32); 2] = [(0, 3, 1, 1.0), (1, 2, 2, 0.6)];
 
+/// The white under the head in the fringe's first row, as a share of the run's peak.
+const CORE_WHITE: f32 = 0.25;
+
 /// The white head splitting at its brightest part: under the run's white core, a short cyan
 /// run out to the left and an amber one to the right, and under those violet and magenta at a
 /// little more than half their strength, each rising over the fringe's spread to its colour
@@ -361,6 +364,18 @@ pub fn fringe(m: &Material, width: f32, strength: f32) -> Vec<Run> {
     let reach = m.spectral_spread;
     let k = m.spectral_intensity * strength;
     let mut runs = Vec::new();
+    // White under the head itself, so the colours split from white at its edges rather than
+    // leaving a dark notch between them; at the strength the colours take, it scales with them.
+    let white = CORE_WHITE * bevel_peak(m.light.intensity) * strength;
+    for (left, right, from, to) in [
+        (head - core - reach / 3.0, head, 0.0, white),
+        (head, head + core + reach / 3.0, white, 0.0),
+    ] {
+        if let Some(mut run) = cut(left, right, from, to, width) {
+            run.row = 1;
+            runs.push(run);
+        }
+    }
     for (left_colour, right_colour, row, share) in FRINGE {
         let out = if row == 1 { 0.0 } else { 0.25 * reach };
         let alpha = k * share;
@@ -498,7 +513,8 @@ mod tests {
 
     /// The fringe is small and only at the head: four colours in the rows under the run, none
     /// past the core's edge plus its spread, its strongest colour the token's, far under the
-    /// white; nothing at strength 0.
+    /// white; white under the head itself in the first row, at least as bright there as either
+    /// colour, so no dark notch parts them; nothing at strength 0.
     #[test]
     fn the_fringe_lies_only_at_the_heads_brightest_part() {
         let m = MATERIAL;
@@ -508,23 +524,38 @@ mod tests {
         let core = BEVEL[1].0 * m.light.spread;
         let reach = core + 0.25 * m.spectral_spread + m.spectral_spread;
         for run in &runs {
-            assert!(
-                run.colour.is_some() && (1..=2).contains(&run.row),
-                "{run:?}"
-            );
+            assert!((1..=2).contains(&run.row), "{run:?}");
             assert!(run.left >= head - reach - 1e-3 && run.left + run.width <= head + reach + 1e-3);
         }
-        let mut colours: Vec<usize> = runs.iter().filter_map(|r| r.colour).collect();
+        let coloured: Vec<&Run> = runs.iter().filter(|r| r.colour.is_some()).collect();
+        let mut colours: Vec<usize> = coloured.iter().filter_map(|r| r.colour).collect();
         colours.sort();
         colours.dedup();
         assert_eq!(colours, [0, 1, 2, 3], "cyan, violet, magenta and amber");
-        let strongest = runs.iter().map(|r| r.from.max(r.to)).fold(0.0, f32::max);
-        assert_eq!(strongest, m.spectral_intensity);
+        let strongest = coloured
+            .iter()
+            .map(|r| r.from.max(r.to))
+            .fold(0.0, f32::max);
+        assert!((strongest - m.spectral_intensity).abs() < 1e-5, "{strongest}");
         assert!(
             strongest < 0.5 * bevel_peak(m.light.intensity),
             "the colour outshines the white"
         );
-        let lit: f32 = runs.iter().map(|r| r.width).sum::<f32>() / 2.0;
+        // Under the head, row 1 is white, as bright as the colours beside it.
+        let white_at = |x: f32| {
+            runs.iter()
+                .filter(|r| r.colour.is_none() && r.row == 1)
+                .filter(|r| (r.left..=r.left + r.width).contains(&x))
+                .map(|r| r.from + (r.to - r.from) * (x - r.left) / r.width)
+                .fold(0.0, f32::max)
+        };
+        assert!(
+            white_at(head) >= strongest,
+            "a dark notch under the head: {}",
+            white_at(head)
+        );
+        assert!(white_at(head + 0.5 * core) > 0.0 && white_at(head - 0.5 * core) > 0.0);
+        let lit: f32 = coloured.iter().map(|r| r.width).sum::<f32>() / 2.0;
         assert!(lit < 0.25 * width, "the fringe runs {lit} px of the top");
         assert!(fringe(&m, width, 0.0)
             .iter()

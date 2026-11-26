@@ -372,6 +372,12 @@ fn the_selected_row_is_a_clean_slab_with_a_delicate_edge_and_no_light_of_its_own
     assert_eq!(slab.size, second.size, "the slab is not a row");
     assert!(slab.origin.y < second.origin.y, "the slab is not the first row");
     assert!(launcher.cx.debug_bounds("row-0").is_none(), "the first row is not the slab");
+    // One flat fill: a gradient is dithered, which reads as grain on a slab this quiet.
+    assert_eq!(
+        launcher.painted_fills("slab"),
+        vec![flashrail_native::ui::theme::spectral().slab],
+        "the slab is not one flat fill"
+    );
     // No speck of grain on a row, the slab included: the grain stays above the search row's line.
     let grains = grain_painted(&mut launcher);
     assert!(!grains.is_empty(), "no grain in the light");
@@ -431,8 +437,10 @@ fn the_window_is_lit_at_the_top_bevels_head_with_a_weaker_reflection_below(
     let foot = launcher.cx.debug_bounds("bevel-bottom").expect("the bottom run");
     let window = launcher.cx.debug_bounds("window-light").expect("the window's light");
     let bottom = f32::from(window.origin.y + window.size.height);
+    // DWM's ring lies just under the client's last row: the bottom run is that last row.
     assert!(
-        ((bottom - f32::from(foot.origin.y + foot.size.height)) * scale - 1.0).abs() < 0.01,
+        ((bottom - f32::from(foot.origin.y + foot.size.height)) * scale).abs() < 0.01
+            && (f32::from(foot.size.height) * scale - 1.0).abs() < 0.01,
         "the bottom run is not the device pixel row inside DWM's ring: {foot:?} in {window:?}"
     );
     let grains = grain_painted(&mut launcher);
@@ -760,7 +768,7 @@ fn keycaps_are_one_quiet_cap_per_chord(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_web_search_wears_its_engines_badge_and_a_custom_one_the_globe(cx: &mut TestAppContext) {
     use flashrail_native::ui::engines::{MARKS, VERSION};
-    use flashrail_native::ui::launcher::{badge_inks, BADGE, BADGE_INSET, TILE};
+    use flashrail_native::ui::launcher::{badge_inks, badge_ring, BADGE, BADGE_INSET, TILE};
     let web = |key: &str, title: &str| {
         let mut row = crate::row("websearch", title, "Web Searches", "Command");
         row.id = format!("fallback:{key}");
@@ -797,6 +805,15 @@ fn a_web_search_wears_its_engines_badge_and_a_custom_one_the_globe(cx: &mut Test
     let (_, ink, path) = badge_inks("google", colours);
     assert_eq!(ink, gpui::rgb(0x4285f4).into(), "Google's mark is not in its colour");
     assert!(path.is_some());
+    // Ringed in the ground it sits on: the slab over the glass on the selected row.
+    let s = colours.spectral.expect("Spectral");
+    let glass = colours.fill.opacity(1.0);
+    assert_eq!(badge_ring(colours, false), glass);
+    assert_eq!(
+        badge_ring(colours, true),
+        flashrail_native::ui::theme::over(s.slab, glass),
+        "the selected row's badge is ringed in the glass, a dark halo on the slab"
+    );
     let (_, ink, _) = badge_inks("wikipedia", colours);
     assert_eq!(ink, colours.text, "Wikipedia's black mark is not lifted to the primary ink");
     for globe in ["bing", "custom:https://example.org/?q={query}"] {

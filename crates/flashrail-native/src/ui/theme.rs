@@ -329,19 +329,15 @@ pub fn spectral() -> crate::ui::launcher::Spectral {
     spectral_of(crate::ui::material::MATERIAL)
 }
 
-/// Spectral's own colours with the material `m`: the slab is white laid over the glass at
-/// `m.selected_opacity`, a touch more at its top than its foot, with an edge at
-/// `m.selected_edge`.
+/// Spectral's own colours with the material `m`: the slab is white laid flat over the glass at
+/// `m.selected_opacity`, with an edge at `m.selected_edge`.
 pub fn spectral_of(m: crate::ui::material::Material) -> crate::ui::launcher::Spectral {
     let white = |alpha: f32| hsla(0., 0., 1., alpha);
     crate::ui::launcher::Spectral {
         border: hex(0x2d2d31),
         edge_lit: hex(0x3a3a3f),
         elevated: hex(0x19191c),
-        slab: (
-            white(m.selected_opacity + SLAB_LIFT),
-            white(m.selected_opacity - SLAB_LIFT),
-        ),
+        slab: white(m.selected_opacity),
         slab_edge: white(m.selected_edge),
         material: m,
         heading: hex(0x909096),
@@ -359,10 +355,6 @@ pub fn spectral_of(m: crate::ui::material::Material) -> crate::ui::launcher::Spe
         info_text: hex(0xd8d8dc),
     }
 }
-
-/// How much more white the slab's top has than its foot, either side of the selected opacity:
-/// the slight lift of a raised surface, with no gradient you could see as one.
-pub const SLAB_LIFT: f32 = 0.012;
 
 /// The launcher's colours in Spectral: every ink opaque, the surfaces one neutral step apart,
 /// no accent (selection is the slab, matches are light, an on switch is the primary ink). The
@@ -858,7 +850,7 @@ mod tests {
                     SEARCH_HEIGHT + 12.0,
                 ));
                 let row = under(lit(&glows, 0.0, width, SEARCH_HEIGHT + 1.0 + 20.0));
-                let slab = over(s.slab.0, row);
+                let slab = over(s.slab, row);
                 for (what, ink, ground) in [
                     ("a title", c.text, row),
                     ("a source or kind", c.meta, row),

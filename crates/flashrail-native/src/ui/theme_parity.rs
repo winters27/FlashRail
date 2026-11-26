@@ -1299,9 +1299,7 @@ fn the_spectral_colours_are_its_tokens() {
             "the compositor's blur carries a tint under the page's glass"
         );
         let selected = s.number("--selected-opacity");
-        let lift = f64::from(crate::ui::theme::SLAB_LIFT);
-        same("the slab's top", drawn(p.slab.0), [1.0, 1.0, 1.0, selected + lift]);
-        same("the slab's foot", drawn(p.slab.1), [1.0, 1.0, 1.0, selected - lift]);
+        same("the slab", drawn(p.slab), [1.0, 1.0, 1.0, selected]);
         same(
             "the slab's edge",
             drawn(p.slab_edge),
