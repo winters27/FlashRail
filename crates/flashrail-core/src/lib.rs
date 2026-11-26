@@ -338,11 +338,6 @@ pub(crate) fn scan_everything(
     // be searched, aliased and given a key of their own.
     out.extend(profiles_store::records(workspaces));
 
-    // Settings pages are not files, so no scan finds them.
-    if sources.windows_settings {
-        out.extend(settings_catalog::load());
-    }
-
     let shortcuts = if sources.shortcuts {
         apps::scan_shortcuts()
     } else {
@@ -375,9 +370,16 @@ pub(crate) fn scan_everything(
         Vec::new()
     };
 
+    // **Not from a Windows setting.** Settings rows are added after the applications below, so
+    // an application called "Display" or "Sound" is not deleted by a page of the same title:
+    // the name a setting holds is not a name an application has to give up.
     // Matched on the launch as well as the name ([`apps::Taken::keep`]): the Start Menu says
     // "Google Chrome" and App Paths says "chrome", and both run the same binary.
-    let mut taken = apps::Taken::seeded(out.iter().map(|c| c.title.clone()));
+    let mut taken = apps::Taken::seeded(
+        out.iter()
+            .filter(|c| c.mode != "setting")
+            .map(|c| c.title.clone()),
+    );
 
     for app in &shortcuts {
         if taken.keep(app) {
@@ -454,6 +456,12 @@ pub(crate) fn scan_everything(
                 "Command Line",
             ));
         }
+    }
+
+    // Settings pages are not files, so no scan finds them. After the applications, and
+    // never judged against their names (see `taken` above).
+    if sources.windows_settings {
+        out.extend(settings_catalog::load());
     }
 
     println!(
@@ -1084,6 +1092,48 @@ pub fn capture_over(core: &'static core::Core) {
 mod tests {
     use super::{FirstRun, HotkeyConflicts};
 
+    /// A Windows setting never deletes an application of the same title: both are in the index.
+    /// Seven titles the shipped catalog holds, each as a program in a folder somebody named.
+    #[test]
+    fn an_application_named_like_a_setting_is_kept() {
+        const TITLES: [&str; 7] = [
+            "Display", "Sound", "Camera", "Keyboard", "Taskbar", "About", "Region",
+        ];
+        let folder = tempfile::tempdir().expect("a folder");
+        for title in TITLES {
+            std::fs::write(folder.path().join(format!("{title}.exe")), b"x").expect("a program");
+        }
+        let sources = crate::preferences::Sources {
+            shortcuts: false,
+            packaged_apps: false,
+            app_paths: false,
+            installed_programs: false,
+            path_executables: false,
+            windows_settings: true,
+            games: false,
+            folders: vec![folder.path().to_string_lossy().into_owned()],
+            ..crate::preferences::Sources::default()
+        };
+        // The registry sources are all off, so nothing is asked of PowerShell.
+        let start = |_: &crate::helper::Spec, _: Option<&crate::job::Job>| {
+            Err(crate::helper::SpawnError {
+                jobs: false,
+                error: std::io::Error::other("nothing starts here"),
+            })
+        };
+        let index = super::scan_everything(
+            &start,
+            &sources,
+            &[],
+            &folder.path().join("no arrangements"),
+        );
+
+        for title in TITLES {
+            let of = |mode: &str| index.iter().any(|c| c.title == title && c.mode == mode);
+            assert!(of("setting"), "the catalog has no {title} setting");
+            assert!(of("app"), "the {title} application was deleted by the setting");
+        }
+    }
 
     /**
     The welcome is not answered before the summon key has been asked for.
