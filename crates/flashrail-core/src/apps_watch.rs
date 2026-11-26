@@ -414,6 +414,23 @@ impl AppWatcher {
             done,
         })
     }
+
+    /// Something outside the watch says what it watches may have changed: taken as a change the
+    /// watch saw itself, so it is rebuilt at the same pace (`settle` after the last of a burst,
+    /// never sooner than `quiet` after the rebuild before).
+    pub fn changed(&self) {
+        let _ = self.done.send(Seen::Changed);
+    }
+}
+
+/// What a settings broadcast naming "Environment" asks for (CS1 m3): the install watcher's
+/// paced rebuild, so programs that broadcast in bursts cost one scan; with no watcher, `reload`
+/// at once.
+pub fn environment_changed(watcher: Option<&AppWatcher>, reload: impl FnOnce()) {
+    match watcher {
+        Some(watcher) => watcher.changed(),
+        None => reload(),
+    }
 }
 
 /// Takes changes until `span` passes, or, when `restart` is set, until `span`

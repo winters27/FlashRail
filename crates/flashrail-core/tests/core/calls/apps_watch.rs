@@ -69,6 +69,54 @@ fn start() {
     drop(watcher);
 }
 
+/// CS1 m3: "Environment" broadcasts go through the install watcher, so five of them inside a
+/// second are one rebuild once they settle, and nothing is scanned beside the watcher.
+#[test]
+fn five_environment_broadcasts_in_a_second_are_one_reload() {
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let root = temp.path().join("Start Menu");
+    std::fs::create_dir_all(&root).expect("a folder to watch");
+
+    let (asked, rebuilds) = std::sync::mpsc::channel();
+    let pace = Pace {
+        settle: Duration::from_millis(400),
+        quiet: Duration::ZERO,
+    };
+    let watcher = AppWatcher::start(built.core, vec![root], pace, move || {
+        let _ = asked.send(());
+    })
+    .expect("the folder is watched");
+
+    let direct = std::sync::atomic::AtomicUsize::new(0);
+    for _ in 0..5 {
+        flashrail_core::apps_watch::environment_changed(Some(&watcher), || {
+            direct.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        });
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert_eq!(
+        direct.load(std::sync::atomic::Ordering::Relaxed),
+        0,
+        "a broadcast scanned beside the watcher"
+    );
+    rebuilds
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the broadcasts ask for a rebuild");
+    assert!(
+        rebuilds.recv_timeout(Duration::from_secs(1)).is_err(),
+        "five broadcasts in a second, one reload"
+    );
+
+    // With no watcher, the reload is asked for at once.
+    let mut alone = 0;
+    flashrail_core::apps_watch::environment_changed(None, || alone += 1);
+    assert_eq!(alone, 1);
+
+    drop(watcher);
+    let _ = built.core.shutdown();
+}
+
 /// A tool folder that does not exist yet is waited for from the nearest folder above it, by that
 /// folder's own entries: nothing written beside the way to it, or below a sibling, asks for a
 /// rebuild; each step toward it moves the watch down, and the folder appearing asks for one;

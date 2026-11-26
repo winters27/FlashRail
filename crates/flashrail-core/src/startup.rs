@@ -85,9 +85,12 @@ impl Startup for RealStartup {
     fn environment_changed(&self, core: &'static Core) {
         // On the runtime, not on the window's thread the broadcast arrived on: the setting is
         // behind an async lock, and the scan it may start is not that thread's to wait for.
+        // Through the install watcher, which paces a burst of broadcasts into one scan.
         core.threads.handle().spawn(async move {
             if core.prefs.inner.lock().await.sources.winget_links {
-                crate::reload_index(core);
+                crate::apps_watch::environment_changed(core.installs.get(), || {
+                    crate::reload_index(core)
+                });
             }
         });
     }
