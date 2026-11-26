@@ -4943,9 +4943,11 @@ fn drop_shadows() -> bool {
     on.as_bool()
 }
 
-/// The field's prompt in `picture`, taken of the launcher window `raw`'s rectangle: the
-/// contrast of its strongest ink, where the prompt is drawn, against the ground the field's
-/// empty end shows, with the ink and the ground.
+/// The field's prompt in `picture`, taken of the launcher window `raw`'s rectangle: along the
+/// prompt in runs of 60 px, the contrast of each run's strongest ink against the ground under
+/// that run (its median pixel: most of a run of text is ground), the least of the runs that
+/// hold ink, with its ink and ground. Measured under the prompt itself, since Spectral's light
+/// makes the ground brighter toward the top's middle than at the prompt's start.
 fn prompt_contrast(picture: &crate::shot::Picture, raw: isize) -> (f64, [u8; 3], [u8; 3]) {
     use flashrail_native::ui::launcher::{LEAD_BOX, SEARCH_GAP, SEARCH_HEIGHT, SEARCH_INSET};
     use windows::Win32::Foundation::POINT;
@@ -4959,34 +4961,274 @@ fn prompt_contrast(picture: &crate::shot::Picture, raw: isize) -> (f64, [u8; 3],
     let at = |logical: f32| (f64::from(logical) * scale).round() as i32;
     let text = SEARCH_INSET + LEAD_BOX + SEARCH_GAP;
     let rows = y0 + at(6.0)..y0 + at(SEARCH_HEIGHT - 6.0);
-    // The prompt is about 250 px long at 18 px; its end is well short of 300.
-    let inked = x0 + at(text)..x0 + at(text + 300.0);
-    // The field's empty run between the prompt's end and the AI chip, which sits at the row's
-    // end on a surface of its own.
-    let empty = x0 + at(text + 300.0)..x0 + at(text + 420.0);
-    let mut sum = [0u64; 3];
-    let mut count = 0u64;
-    for y in rows.clone() {
-        for x in empty.clone() {
-            for (channel, value) in picture.at(x, y).iter().enumerate() {
-                sum[channel] += u64::from(*value);
-            }
-            count += 1;
+    let luma = |p: [u8; 3]| 2126 * u32::from(p[0]) + 7152 * u32::from(p[1]) + 722 * u32::from(p[2]);
+    let mut least: Option<(f64, [u8; 3], [u8; 3])> = None;
+    // The prompt is about 250 px long at 18 px: five runs reach past its end.
+    for run in 0..5 {
+        let columns = x0 + at(text + 60.0 * run as f32)..x0 + at(text + 60.0 * (run + 1) as f32);
+        let mut pixels: Vec<[u8; 3]> = rows
+            .clone()
+            .flat_map(|y| columns.clone().map(move |x| (x, y)))
+            .map(|(x, y)| picture.at(x, y))
+            .collect();
+        pixels.sort_by_key(|p| luma(*p));
+        let ground = pixels[pixels.len() / 2];
+        let (ratio, ink) = pixels
+            .iter()
+            .map(|p| (contrast(*p, ground), *p))
+            .fold((1.0, ground), |a, b| if b.0 > a.0 { b } else { a });
+        // A run with no glyph in it says nothing about the prompt.
+        if ratio < 2.0 {
+            continue;
+        }
+        if least.is_none_or(|(at_least, ..)| ratio < at_least) {
+            least = Some((ratio, ink, ground));
         }
     }
-    assert!(count > 0, "no ground to measure against");
-    let ground = sum.map(|total| (total as f64 / count as f64).round() as u8);
-    let mut strongest = (1.0, ground);
+    least.expect("no run of the prompt holds ink")
+}
+
+
+/// The compositor materials a window can be given, set directly for the bare-sheet probe.
+mod material_probe {
+    use windows::core::PCSTR;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Dwm::DwmSetWindowAttribute;
+    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryA};
+
+    fn hwnd(raw: isize) -> HWND {
+        HWND(raw as *mut core::ffi::c_void)
+    }
+
+    /// `SetWindowCompositionAttribute`'s accent policy: its state, flags and ABGR colour.
+    pub fn accent(raw: isize, state: u32, colour: u32, flags: u32) {
+        #[repr(C)]
+        struct Policy {
+            state: u32,
+            flags: u32,
+            colour: u32,
+            animation: u32,
+        }
+        #[repr(C)]
+        struct Data {
+            attribute: u32,
+            data: *mut core::ffi::c_void,
+            size: usize,
+        }
+        let mut policy = Policy {
+            state,
+            flags,
+            colour,
+            animation: 0,
+        };
+        let mut data = Data {
+            attribute: 0x13,
+            data: &mut policy as *mut Policy as *mut core::ffi::c_void,
+            size: std::mem::size_of::<Policy>(),
+        };
+        // SAFETY: user32's export by name, called with the documented-in-practice layout, on
+        // locals that outlive the call.
+        unsafe {
+            let user32 = LoadLibraryA(PCSTR(c"user32.dll".as_ptr().cast())).expect("user32");
+            let set = GetProcAddress(user32, PCSTR(c"SetWindowCompositionAttribute".as_ptr().cast()))
+                .expect("SetWindowCompositionAttribute");
+            let set: unsafe extern "system" fn(HWND, *mut Data) -> i32 = std::mem::transmute(set);
+            set(hwnd(raw), &mut data);
+        }
+    }
+
+    /// The frame extended over the whole client area (`all`), or not at all.
+    pub fn extend(raw: isize, all: bool) {
+        let side = if all { -1 } else { 0 };
+        let margins = [side; 4];
+        // SAFETY: dwmapi's export by name, taking a window and four i32 margins that outlive it.
+        unsafe {
+            let dwm = LoadLibraryA(PCSTR(c"dwmapi.dll".as_ptr().cast())).expect("dwmapi");
+            let extend = GetProcAddress(dwm, PCSTR(c"DwmExtendFrameIntoClientArea".as_ptr().cast()))
+                .expect("DwmExtendFrameIntoClientArea");
+            let extend: unsafe extern "system" fn(HWND, *const [i32; 4]) -> i32 =
+                std::mem::transmute(extend);
+            extend(hwnd(raw), &margins);
+        }
+    }
+
+    /// The system backdrop type (`DWMWA_SYSTEMBACKDROP_TYPE`).
+    pub fn system(raw: isize, kind: u32) {
+        // SAFETY: a DWORD attribute from a local that outlives the call.
+        let _ = unsafe {
+            DwmSetWindowAttribute(
+                hwnd(raw),
+                windows::Win32::Graphics::Dwm::DWMWINDOWATTRIBUTE(38),
+                &kind as *const u32 as *const core::ffi::c_void,
+                4,
+            )
+        };
+    }
+
+    /// The window as GPUI leaves a transparent one: no system backdrop, its frame not extended,
+    /// the transparent gradient accent with a clear colour.
+    pub fn plain(raw: isize) {
+        system(raw, 1);
+        extend(raw, false);
+        accent(raw, 2, 0, 2);
+    }
+
+    /// The window's frame drawn active or inactive (`WM_NCACTIVATE`), which is what a system
+    /// backdrop follows: a window summoned to the front is told it is active.
+    pub fn activated(raw: isize, active: bool) {
+        use windows::Win32::Foundation::{LPARAM, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_NCACTIVATE};
+        // SAFETY: a message to a window of this thread, with no pointers in it.
+        unsafe {
+            SendMessageW(
+                hwnd(raw),
+                WM_NCACTIVATE,
+                Some(WPARAM(usize::from(active))),
+                Some(LPARAM(0)),
+            )
+        };
+    }
+}
+
+/// The launcher put away and summoned again, its field keeping what it held.
+async fn summoned_again(test: &Case, cx: &mut AsyncApp) {
+    toggle(test, cx).await;
+    put_away(test, cx, "hidden").await;
+    let painted = test.brain.painted.load(Ordering::SeqCst);
+    toggle(test, cx).await;
+    summoned(test, cx, painted).await;
+}
+
+/// The mean colour of `picture` in the search row's empty middle (the share of its width from
+/// 45 % to 75 %, 10 px inside its top and bottom), as red, green and blue, and its luma.
+fn sheet_mean(picture: &crate::shot::Picture, raw: isize) -> ([f64; 3], f64) {
+    use flashrail_native::ui::launcher::SEARCH_HEIGHT;
+    let scale = f64::from(flashrail_core::launcher::place::window_dpi(raw)) / 96.0;
+    let rows = (10.0 * scale) as i32..((f64::from(SEARCH_HEIGHT) - 10.0) * scale) as i32;
+    let columns = (f64::from(picture.width) * 0.45) as i32..(f64::from(picture.width) * 0.75) as i32;
+    let mut sum = [0f64; 3];
+    let mut count = 0f64;
     for y in rows {
-        for x in inked.clone() {
-            let pixel = picture.at(x, y);
-            let ratio = contrast(pixel, ground);
-            if ratio > strongest.0 {
-                strongest = (ratio, pixel);
+        for x in columns.clone() {
+            for (channel, value) in picture.at(x, y).iter().enumerate() {
+                sum[channel] += f64::from(*value);
             }
+            count += 1.0;
         }
     }
-    (strongest.0, strongest.1, ground)
+    let mean = sum.map(|total| total / count.max(1.0));
+    (mean, 0.2126 * mean[0] + 0.7152 * mean[1] + 0.0722 * mean[2])
+}
+
+/// Brandon's picks (`FLASHRAIL_PICK_DIR`): the root for one letter with each of the three
+/// strengths of the glass and of the light, the other at its default, over a dark and a bright
+/// scene, as `glass-<n>-<dark|bright>` and `light-<n>-<dark|bright>`; then the bare sheet each
+/// compositor material lays with the page clear, over black, white, red and blue, as
+/// `sheet-<material>-<colour>`, with its mean printed: what the washed-out glass came from.
+async fn pick_shots(
+    test: &Case,
+    cx: &mut AsyncApp,
+    rect: (i32, i32, i32, i32),
+    dir: &std::path::Path,
+) {
+    use crate::shot::Scene;
+    use flashrail_core::preferences::{Backdrop, Theme};
+    use flashrail_native::ui::material::{material, GLASS, LIGHT, PICK};
+    use flashrail_native::ui::theme::{row_colours, spectral_colours_of};
+    on_view(cx, |_, window, cx| window.blur(cx));
+    on_view(cx, |view, window, cx| view.set_query(ROOT_F, window, cx));
+    until(cx, "the root for one letter is drawn", |cx| {
+        rows(cx).0.first().is_some_and(|id| id == "app:explorer")
+    })
+    .await;
+    let strengths = (0..GLASS.len())
+        .map(|at| (format!("glass-{}", at + 1), material(at, PICK)))
+        .chain((0..LIGHT.len()).map(|at| (format!("light-{}", at + 1), material(PICK, at))));
+    for (name, m) in strengths {
+        on_view(cx, |view, _, cx| view.set_colours(spectral_colours_of(true, m), cx));
+        for (scene, behind) in [(Scene::Dark, "dark"), (Scene::Bright, "bright")] {
+            let under = crate::shot::scene(launcher(test), scene);
+            // Put away and summoned again over the scene, as a person summons it over a desktop.
+            summoned_again(test, cx).await;
+            pause(cx, 900).await;
+            in_front_still(test, cx, &format!("before {name} over the {behind} scene")).await;
+            crate::shot::write(
+                &crate::shot::shown(rect),
+                &dir.join(format!("{name}-{behind}.bmp")),
+            );
+            crate::shot::remove(under);
+        }
+    }
+    // The bare sheets: the page clear (a theme with no light of its own, its fill let go).
+    on_view(cx, |view, window, cx| view.set_query("", window, cx));
+    let mut clear = row_colours(Theme::Frost, 1.0);
+    clear.fill = clear.fill.opacity(0.0);
+    on_view(cx, |view, _, cx| view.set_colours(clear, cx));
+    let raw = launcher(test);
+    // The window with no material; Windows' acrylic as an active window and as an inactive one
+    // shows it (its fallback colour); and the plain composition blur.
+    let materials: [(&str, &dyn Fn(), bool); 4] = [
+        ("transparent", &|| material_probe::plain(raw), true),
+        (
+            "acrylic",
+            &|| {
+                flashrail_core::summon::apply_backdrop(raw, Backdrop::Acrylic, 232, Theme::Frost);
+            },
+            true,
+        ),
+        (
+            "acrylic-inactive",
+            &|| {
+                flashrail_core::summon::apply_backdrop(raw, Backdrop::Acrylic, 232, Theme::Frost);
+            },
+            false,
+        ),
+        (
+            "blur",
+            &|| {
+                flashrail_core::summon::apply_backdrop(raw, Backdrop::Blur, 0, Theme::Frost);
+            },
+            true,
+        ),
+    ];
+    for (named, apply, active) in materials {
+        material_probe::plain(raw);
+        apply();
+        for (colour, behind) in [
+            (0x000000, "black"),
+            (0xffffff, "white"),
+            (0xe53935, "red"),
+            (0x0d1220, "navy"),
+        ] {
+            let under = crate::shot::scene(launcher(test), Scene::Flat(colour));
+            summoned_again(test, cx).await;
+            pause(cx, 900).await;
+            in_front_still(test, cx, &format!("before the {named} sheet over {behind}")).await;
+            if !active {
+                material_probe::activated(raw, false);
+                pause(cx, 600).await;
+            }
+            // As the display shows it, and as a GDI copy of the screen reads it.
+            for (how, picture) in [
+                ("display", crate::shot::shown(rect)),
+                ("gdi", crate::shot::capture(rect)),
+            ] {
+                let (mean, luma) = sheet_mean(&picture, launcher(test));
+                println!(
+                    "sheet: {named} over {behind} (#{colour:06x}), {how}: mean [{:.1}, {:.1}, {:.1}], luma {luma:.1}",
+                    mean[0], mean[1], mean[2]
+                );
+                crate::shot::write(&picture, &dir.join(format!("sheet-{named}-{behind}-{how}.bmp")));
+            }
+            crate::shot::remove(under);
+        }
+    }
+    material_probe::plain(raw);
+    let look = flashrail_core::presenter::Look::of(&Default::default());
+    flashrail_core::summon::apply_backdrop(raw, look.backdrop, look.tint_alpha, look.theme);
+    on_view(cx, |view, _, cx| {
+        view.set_colours(flashrail_native::ui::theme::colours_of(&look), cx)
+    });
 }
 
 async fn shots(test: &Case, cx: &mut AsyncApp, theme: &str) {
@@ -5004,6 +5246,14 @@ async fn shots(test: &Case, cx: &mut AsyncApp, theme: &str) {
     assert_eq!(field(cx).0, "", "a fresh launcher has text in its field");
     pause(cx, 400).await;
     let rect = crate::shot::window_rect(launcher(test));
+    // Brandon's picks, asked for by `FLASHRAIL_PICK_DIR`: the strengths and the bare sheets,
+    // and nothing else.
+    if theme == "spectral" {
+        if let Some(pick) = std::env::var_os("FLASHRAIL_PICK_DIR").map(PathBuf::from) {
+            pick_shots(test, cx, rect, &pick).await;
+            return;
+        }
+    }
     take(rect, "1-empty");
     // The prompt over a black window and a white window behind the launcher, in this one batch
     // with no Enter before it. The field lets go of the keyboard first, so no caret is drawn
@@ -5067,6 +5317,12 @@ async fn shots(test: &Case, cx: &mut AsyncApp, theme: &str) {
         window.focus(&view.field_focus(cx), cx)
     });
     until(cx, "the field has the keyboard again", |cx| field(cx).2).await;
+    // GPUI hands a WM_CHAR to the input handler the last drawn frame installed, and drops it
+    // when there is none: the field's focus is GPUI state at once, its handler only after the
+    // next frame. Characters posted before that frame were lost ("the field holds \"\""), so a
+    // frame is drawn first.
+    on_view(cx, |_, window, _| window.refresh());
+    pause(cx, 100).await;
     type_into(launcher(test), "fire");
     let mut seen = (String::new(), 0);
     let drawn = |cx: &mut AsyncApp, seen: &mut (String, usize)| {
@@ -5408,6 +5664,20 @@ async fn shots(test: &Case, cx: &mut AsyncApp, theme: &str) {
             let under = crate::shot::backdrop(launcher(test), white);
             pause(cx, 700).await;
             in_front_still(test, cx, &format!("before 60 over the {behind} window")).await;
+            take(rect, &format!("60-root-f-over-{behind}"));
+            crate::shot::remove(under);
+        }
+        // Over a dark and a bright wallpaper's area, saturated colour and an open program's
+        // high-contrast content (brief 2, section 9).
+        for (scene, behind) in [
+            (crate::shot::Scene::Dark, "dark"),
+            (crate::shot::Scene::Bright, "bright"),
+            (crate::shot::Scene::Colorful, "colorful"),
+            (crate::shot::Scene::Contrast, "contrast"),
+        ] {
+            let under = crate::shot::scene(launcher(test), scene);
+            pause(cx, 900).await;
+            in_front_still(test, cx, &format!("before 60 over the {behind} scene")).await;
             take(rect, &format!("60-root-f-over-{behind}"));
             crate::shot::remove(under);
         }

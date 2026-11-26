@@ -57,6 +57,9 @@ pub struct Presenter {
     /// a resize or a restyle, so every window made draws the same.
     pub size: LauncherSize,
     pub look: Look,
+    /// Whether the backdrop last applied to the window shows: Spectral lays its glass only over
+    /// one that does, and draws its surface solid otherwise.
+    pub backdrop_shown: bool,
     /// The faces Flashrail carries that loaded.
     pub loaded: theme::Loaded,
     pub tray: Option<tray_menu::Owner>,
@@ -92,6 +95,7 @@ impl Presenter {
             hwnd: 0,
             size,
             look,
+            backdrop_shown: false,
             loaded,
             tray: None,
             quitting: None,
@@ -121,6 +125,7 @@ impl Presenter {
         self.window = Some(opened.window);
         self.view = Some(opened.view);
         self.hwnd = opened.hwnd;
+        self.backdrop_shown = opened.backdrop_shown;
         self.shell.set_launcher(opened.hwnd);
         self.brain.window_made();
         if let Some(area) = flashrail_core::placement::own_area(self.hwnd) {
@@ -443,37 +448,39 @@ fn place_on(presenter: &Presenter, area: flashrail_core::placement::Area, cx: &m
 /// Applies the backdrop of `after` through `apply` to the window `hwnd`, when it is a window and
 /// the backdrop, its tint or the theme (which sets the tint's colour) is not what `before` had.
 /// A font or a glass strength changes nothing DWM holds, and applying clears and makes the
-/// material again. Answers whether it applied.
+/// material again. Answers whether the new backdrop shows when it applied, none when it did not.
 fn backdrop_restyled(
     hwnd: isize,
     before: &Look,
     after: &Look,
-    apply: &mut dyn FnMut(isize, flashrail_core::preferences::Backdrop, u8, flashrail_core::preferences::Theme),
-) -> bool {
+    apply: &mut dyn FnMut(isize, flashrail_core::preferences::Backdrop, u8, flashrail_core::preferences::Theme) -> bool,
+) -> Option<bool> {
     let changed = after.backdrop != before.backdrop
         || after.tint_alpha != before.tint_alpha
         || after.theme != before.theme;
     if hwnd == 0 || !changed {
-        return false;
+        return None;
     }
-    apply(hwnd, after.backdrop, after.tint_alpha, after.theme);
-    true
+    Some(apply(hwnd, after.backdrop, after.tint_alpha, after.theme))
 }
 
 /// The look, applied to the window and the view; the window's backdrop only if it changed from
 /// `before`.
-fn restyle(presenter: &Presenter, before: &Look, cx: &mut AsyncApp) {
+fn restyle(presenter: &mut Presenter, before: &Look, cx: &mut AsyncApp) {
     let look = presenter.look;
-    backdrop_restyled(
+    if let Some(shown) = backdrop_restyled(
         presenter.hwnd,
         before,
         &look,
         &mut flashrail_core::summon::apply_backdrop,
-    );
+    ) {
+        presenter.backdrop_shown = shown;
+    }
     let loaded = presenter.loaded;
+    let shown = presenter.backdrop_shown;
     cx.update(|cx| theme::apply(look, loaded, cx));
     with_view(presenter, cx, |view, _, cx| {
-        view.set_colours(theme::colours_of(&look), cx);
+        view.set_colours(theme::colours_shown(&look, shown), cx);
         view.set_look(look, theme::typeface(look.font, loaded), cx);
     });
 }
@@ -653,8 +660,11 @@ mod tests {
         let base = Look::of(&Appearance::default());
         let applied = |hwnd: isize, after: Look| {
             let mut times = 0;
-            let did = backdrop_restyled(hwnd, &base, &after, &mut |_, _, _, _| times += 1);
-            assert_eq!(did, times == 1);
+            let did = backdrop_restyled(hwnd, &base, &after, &mut |_, _, _, _| {
+                times += 1;
+                true
+            });
+            assert_eq!(did.is_some(), times == 1);
             times
         };
         assert_eq!(applied(1, base), 0, "the same look");

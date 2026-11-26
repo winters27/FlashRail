@@ -50,7 +50,11 @@ static PREVIOUS_FOREGROUND: Mutex<Option<isize>> = Mutex::new(None);
 /// which is the point for something that appears over your work.
 ///
 /// Failure is not fatal. On a machine or build without it, the window simply
-/// renders on its solid background.
+/// renders on its solid background: answers whether a backdrop shows now, which the
+/// presenter keeps so the page lays its glass only over one that does.
+///
+/// The material is the theme's ([`crate::preferences::Theme::material`]). The plain
+/// blur is not given where Windows would not show it ([`glass_shows`]).
 ///
 /// `hwnd` is the window's handle, a window of this process.
 pub fn apply_backdrop(
@@ -58,7 +62,53 @@ pub fn apply_backdrop(
     backdrop: Backdrop,
     tint_alpha: u8,
     theme: crate::preferences::Theme,
-) {
+) -> bool {
+    apply_material(hwnd, theme.material(backdrop), tint_alpha, theme)
+}
+
+/// Whether Windows shows the plain composition blur behind a window: not with "Transparency
+/// effects" off (`transparency`, `EnableTransparency` under `Themes\Personalize`), nor in a
+/// remote session (`remote`), where the compositor's blur is not drawn. Acrylic decides this
+/// itself, falling back to its solid colour.
+pub fn glass_shows(transparency: bool, remote: bool) -> bool {
+    transparency && !remote
+}
+
+/// This session's "Transparency effects" setting and whether it is a remote one, read when a
+/// backdrop is applied (a summon never reads them).
+#[cfg(windows)]
+fn transparency_and_remote() -> (bool, bool) {
+    use windows::core::w;
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+    use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_REMOTESESSION};
+    let mut on = 1u32;
+    let mut size = std::mem::size_of::<u32>() as u32;
+    // SAFETY: reads a DWORD into a local of that size; a missing value leaves it on, as Windows
+    // treats a missing value.
+    let _ = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"),
+            w!("EnableTransparency"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some(&mut on as *mut u32 as *mut core::ffi::c_void),
+            Some(&mut size),
+        )
+    };
+    let transparency = on != 0;
+    // SAFETY: takes an index and returns a number.
+    let remote = unsafe { GetSystemMetrics(SM_REMOTESESSION) } != 0;
+    (transparency, remote)
+}
+
+/// `backdrop` (the theme's material) on the window: whether it shows.
+fn apply_material(
+    hwnd: isize,
+    backdrop: Backdrop,
+    tint_alpha: u8,
+    theme: crate::preferences::Theme,
+) -> bool {
     #[cfg(windows)]
     {
         // Rounding comes first. The backdrop sheet and the drop shadow are
@@ -88,23 +138,43 @@ pub fn apply_backdrop(
         let alpha = theme.tint_alpha(tint_alpha);
         let tint = (r, g, b, alpha);
 
+        if backdrop == Backdrop::Blur {
+            let (transparency, remote) = transparency_and_remote();
+            if !glass_shows(transparency, remote) {
+                println!(
+                    "[flashrail] no blur (transparency effects {transparency}, remote {remote}): \
+                     the page paints its own surface"
+                );
+                return false;
+            }
+        }
+
         let result = match backdrop {
             Backdrop::Acrylic => window_vibrancy::apply_acrylic(window, Some(tint)),
             Backdrop::Blur => window_vibrancy::apply_blur(window, Some(tint)),
             Backdrop::None => {
                 println!("[flashrail] no backdrop: the page paints its own surface");
-                return;
+                return false;
             }
         };
 
         match result {
-            Ok(()) => println!("[flashrail] {backdrop:?} backdrop applied, tint alpha {alpha}"),
-            Err(err) => crate::say!("no {backdrop:?} backdrop: {err}"),
+            Ok(()) => {
+                println!("[flashrail] {backdrop:?} backdrop applied, tint alpha {alpha}");
+                true
+            }
+            Err(err) => {
+                crate::say!("no {backdrop:?} backdrop: {err}");
+                false
+            }
         }
     }
 
     #[cfg(not(windows))]
-    let _ = (hwnd, backdrop, tint_alpha, theme);
+    {
+        let _ = (hwnd, backdrop, tint_alpha, theme);
+        false
+    }
 }
 
 /// A window's handle in the shape `window-vibrancy` asks for.
@@ -1076,6 +1146,19 @@ mod tests {
     #[test]
     fn a_window_with_no_process_is_not() {
         assert!(!worth_returning_to(0, 4321));
+    }
+
+    /// The plain blur is given only where Windows draws it: "Transparency effects" on and a
+    /// local session; otherwise the page draws its surface solid.
+    #[test]
+    fn the_blur_shows_only_with_transparency_on_in_a_local_session() {
+        assert!(super::glass_shows(true, false));
+        assert!(
+            !super::glass_shows(false, false),
+            "transparency effects off"
+        );
+        assert!(!super::glass_shows(true, true), "a remote session");
+        assert!(!super::glass_shows(false, true));
     }
 
     use super::{blocked_by, Blocked};

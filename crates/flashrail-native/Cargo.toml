@@ -79,8 +79,9 @@ windows-core = "0.62.2"
 gpui = { package = "gpui-pre", version = "=0.3.12", features = ["test-support"] }
 # Reads scripts/events.json in the events tests. The version already in the lock.
 serde_json = "1.0.151"
-# The real-window suite starts Flashrail from pwsh under a pseudoconsole, as a terminal does.
-windows = { version = "0.62.2", features = ["Win32_Security", "Win32_System_Console", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_System_Memory", "Win32_System_SystemInformation", "Win32_System_Registry", "Win32_UI_Input_Ime"] }
+# The real-window suite starts Flashrail from pwsh under a pseudoconsole, as a terminal does, and
+# reads the screen as the display shows it (DXGI desktop duplication, `shot::shown`).
+windows = { version = "0.62.2", features = ["Win32_Security", "Win32_System_Console", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_System_Memory", "Win32_System_SystemInformation", "Win32_System_Registry", "Win32_UI_Input_Ime", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common"] }
 
 [build-dependencies]
 # The resource compiler driver tauri-build used, at the version already in the lock.

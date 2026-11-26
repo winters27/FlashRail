@@ -299,23 +299,13 @@ fn hex(rgb: u32) -> Hsla {
     gpui_kit::rgb(rgb).into()
 }
 
-/// Spectral's surface (`--surface`), which the window's own fill is, at [`FROST`] over the
-/// backdrop sheet while it is frosted.
+/// Spectral's surface (`--surface`): the window's fill where no glass shows (the opaque
+/// fallback), and the ground every step of the window is worked out on.
 pub const SPECTRAL_SURFACE: u32 = 0x111113;
 
-/// How opaque Spectral's surface is over its frosted backdrop (`--frost`): enough that the
-/// inks keep at least 4.5:1 over a white desktop through the sheet as Windows draws it, which
-/// over white reads luma [`SHEET_OVER_WHITE`] whatever its tint's alpha asks (measured on the
-/// real window; at 0.55 the prompt read 2.75:1 there).
-pub const FROST: f32 = 0.82;
-
-/// The acrylic sheet's luma over a white window, measured on the real launcher at 100 %
-/// (2026-11-25, `--backdrop-tint` 0.8): the worst ground the surface is laid over.
-pub const SHEET_OVER_WHITE: f32 = 146.0;
-
-/// How strongly a lighter step and a darker one (the hairline, a hovered row, the slab; the
-/// chin) are laid over the surface: each a colour at this alpha that lands exactly on its token
-/// over an opaque surface, so a frosted window keeps one see-through for every step.
+/// How strongly a lighter step and a darker one (the hairline, a hovered row; the chin) are
+/// laid over the window's fill: each a colour at this alpha that lands exactly on its token over
+/// an opaque surface, so the glass keeps one see-through for every step.
 pub const LIGHTER_STEP: f32 = 0.12;
 pub const DARKER_STEP: f32 = 0.25;
 
@@ -333,13 +323,27 @@ pub fn step(token: u32, alpha: f32) -> Hsla {
     .into()
 }
 
-/// Spectral Monochrome's own colours (`[data-theme="spectral"]` in `theme.css`, SECTION-CE 2.1).
+/// Spectral Monochrome's own colours (`[data-theme="spectral"]` in `theme.css`, SECTION-CE 2.1),
+/// with its material as drawn ([`crate::ui::material::MATERIAL`]).
 pub fn spectral() -> crate::ui::launcher::Spectral {
+    spectral_of(crate::ui::material::MATERIAL)
+}
+
+/// Spectral's own colours with the material `m`: the slab is white laid over the glass at
+/// `m.selected_opacity`, a touch more at its top than its foot, with an edge at
+/// `m.selected_edge`.
+pub fn spectral_of(m: crate::ui::material::Material) -> crate::ui::launcher::Spectral {
+    let white = |alpha: f32| hsla(0., 0., 1., alpha);
     crate::ui::launcher::Spectral {
         border: hex(0x2d2d31),
         edge_lit: hex(0x3a3a3f),
         elevated: hex(0x19191c),
-        slab: (step(0x28282b, LIGHTER_STEP), step(0x222225, LIGHTER_STEP)),
+        slab: (
+            white(m.selected_opacity + SLAB_LIFT),
+            white(m.selected_opacity - SLAB_LIFT),
+        ),
+        slab_edge: white(m.selected_edge),
+        material: m,
         heading: hex(0x909096),
         legend: hex(0xc4c4ca),
         light: hex(0xffffff),
@@ -356,12 +360,22 @@ pub fn spectral() -> crate::ui::launcher::Spectral {
     }
 }
 
+/// How much more white the slab's top has than its foot, either side of the selected opacity:
+/// the slight lift of a raised surface, with no gradient you could see as one.
+pub const SLAB_LIFT: f32 = 0.012;
+
 /// The launcher's colours in Spectral: every ink opaque, the surfaces one neutral step apart,
 /// no accent (selection is the slab, matches are light, an on switch is the primary ink). The
-/// window's surface is [`FROST`] over the frosted backdrop when `frosted`, else solid; every
-/// other step of the window is laid over it ([`step`]), so it is the same either way.
+/// window's fill is the material's smoked glass over the compositor's sheet when `frosted`, else
+/// the solid surface; every other step of the window is laid over it ([`step`]), so it is the
+/// same either way.
 pub fn spectral_colours(frosted: bool) -> RowColours {
-    let s = spectral();
+    spectral_colours_of(frosted, crate::ui::material::MATERIAL)
+}
+
+/// [`spectral_colours`] with the material `m` (the pick shots draw each strength through this).
+pub fn spectral_colours_of(frosted: bool, m: crate::ui::material::Material) -> RowColours {
+    let s = spectral_of(m);
     let clear = hsla(0., 0., 0., 0.);
     let white = |alpha| hsla(0., 0., 1., alpha);
     let surface = hex(SPECTRAL_SURFACE);
@@ -413,7 +427,7 @@ pub fn spectral_colours(frosted: bool) -> RowColours {
         keycap_drop: clear,
         keycap_drop_raised: clear,
         fill: if frosted {
-            surface.opacity(FROST)
+            hex(m.glass.tint).opacity(m.glass.opacity)
         } else {
             surface
         },
@@ -438,12 +452,20 @@ pub fn spectral_colours(frosted: bool) -> RowColours {
     }
 }
 
-/// The launcher's colours for `look`: Spectral frosted while a backdrop is under it and its
-/// effects are on, solid with "Reduce effects" or no backdrop (the desktop would show through
-/// unblurred); every other theme at its glass strength.
+/// The launcher's colours for `look` over a backdrop that shows: Spectral's smoked glass while a
+/// backdrop is under it and its effects are on, solid with "Reduce effects" or no backdrop (the
+/// desktop would show through unblurred); every other theme at its glass strength.
 pub fn colours_of(look: &flashrail_core::presenter::Look) -> RowColours {
+    colours_shown(look, true)
+}
+
+/// [`colours_of`], with whether the backdrop Windows was asked for shows (`shown`,
+/// `summon::backdrop_shown`): Spectral's glass only over one that does, its surface solid
+/// otherwise (the opaque fallback).
+pub fn colours_shown(look: &flashrail_core::presenter::Look, shown: bool) -> RowColours {
     if look.theme == flashrail_core::preferences::Theme::Spectral {
-        let frosted = look.backdrop != flashrail_core::preferences::Backdrop::None
+        let frosted = shown
+            && look.backdrop != flashrail_core::preferences::Backdrop::None
             && look.effects == flashrail_core::preferences::Effects::Full;
         return spectral_colours(frosted);
     }
@@ -789,39 +811,68 @@ mod tests {
         );
     }
 
-    /// Frosted Spectral keeps its inks readable over any desktop: over a white one and a black
-    /// one, through the backdrop's tint and the surface's frost, titles, the secondary words,
-    /// headings and the prompt hold at least 4.5:1 on the window, and the secondary words on
-    /// the selected slab; with effects reduced the surface is solid.
+    /// Spectral's smoked glass keeps its inks readable over any desktop. The glass lies over
+    /// Windows' acrylic sheet, which reads as measured over a white and a black desktop
+    /// (`SHEET_OVER_WHITE`, `SHEET_OVER_BLACK`); the upper light adds its white where it falls.
+    /// Titles, the secondary words, a
+    /// heading and the prompt hold at least 4.5:1 on the glass, each under the most light that
+    /// falls on it, and the secondary words on the selected slab; for every strength of the glass
+    /// with the light drawn and every strength of the light with the glass drawn, so a pick is a
+    /// token change only. With effects reduced, no backdrop, or one Windows does not show, the
+    /// surface is solid.
     #[test]
-    fn frosted_spectral_reads_over_a_white_or_a_black_desktop() {
-        let c = spectral_colours(true);
-        let s = c.spectral.expect("Spectral");
-        let (r, g, b) = Theme::Spectral.tint();
-        let tint = Hsla::from(gpui_kit::Rgba {
-            r: f32::from(r) / 255.0,
-            g: f32::from(g) / 255.0,
-            b: f32::from(b) / 255.0,
-            a: f32::from(Theme::Spectral.tint_alpha(232)) / 255.0,
-        });
-        // The sheet over white as Windows draws it (lighter than its tint's alpha says), and
-        // over black as the tint says.
-        let measured = [SHEET_OVER_WHITE / 255.0; 3];
-        for (sheet, named) in [(measured, "white"), (over(tint, [0.0f32; 3]), "black")] {
-            let window = over(c.fill, sheet);
-            let slab = over(s.slab.0, window);
-            for (what, ink, ground) in [
-                ("a title", c.text, window),
-                ("a source or kind", c.meta, window),
-                ("a heading", s.heading, window),
-                ("the prompt", c.lead, window),
-                ("a source on the slab", c.text_2, slab),
+    fn spectral_glass_reads_over_a_white_or_a_black_desktop() {
+        use crate::ui::launcher::{
+            LEAD_BOX, LIST_INSET, ROW_INSET, SEARCH_GAP, SEARCH_HEIGHT, SEARCH_INSET,
+        };
+        use crate::ui::material::{light_at, material, spill, GLASS, LIGHT, PICK};
+        let width = 750.0;
+        let prompt = SEARCH_INSET + LEAD_BOX + SEARCH_GAP;
+        // The most light along a run of `length` from `x` at `y`.
+        let lit = |glows: &[crate::ui::material::Glow], x: f32, length: f32, y: f32| {
+            (0..=length as u32)
+                .map(|dx| light_at(glows, x + dx as f32, y))
+                .fold(0.0, f32::max)
+        };
+        let picks = (0..GLASS.len())
+            .map(|glass| (glass, PICK))
+            .chain((0..LIGHT.len()).map(|light| (PICK, light)));
+        for (glass, light) in picks {
+            let m = material(glass, light);
+            let c = spectral_colours_of(true, m);
+            let s = c.spectral.expect("Spectral");
+            let glows = spill(&m, width);
+            let white = |alpha: f32| hsla(0., 0., 1., alpha);
+            let sheet = |luma: f32| [luma / 255.0; 3];
+            for (desktop, named) in [
+                (sheet(crate::ui::material::SHEET_OVER_WHITE), "white"),
+                (sheet(crate::ui::material::SHEET_OVER_BLACK), "black"),
             ] {
-                let ratio = contrast(over(ink, ground), ground);
-                assert!(
-                    ratio >= 4.5,
-                    "{what} reads {ratio:.2}:1 over a {named} desktop"
-                );
+                let glass_over = over(c.fill, desktop);
+                let under = |light: f32| over(white(light), glass_over);
+                let field = under(lit(&glows, prompt, 260.0, SEARCH_HEIGHT / 2.0));
+                let heading = under(lit(
+                    &glows,
+                    LIST_INSET + ROW_INSET,
+                    120.0,
+                    SEARCH_HEIGHT + 12.0,
+                ));
+                let row = under(lit(&glows, 0.0, width, SEARCH_HEIGHT + 1.0 + 20.0));
+                let slab = over(s.slab.0, row);
+                for (what, ink, ground) in [
+                    ("a title", c.text, row),
+                    ("a source or kind", c.meta, row),
+                    ("a heading", s.heading, heading),
+                    ("the prompt", c.lead, field),
+                    ("a source on the slab", c.text_2, slab),
+                ] {
+                    let ratio = contrast(over(ink, ground), ground);
+                    assert!(
+                        ratio >= 4.5,
+                        "glass {glass}, light {light}: {what} reads {ratio:.2}:1 over a \
+                         {named} desktop"
+                    );
+                }
             }
         }
         assert_eq!(
@@ -831,7 +882,15 @@ mod tests {
         );
         use flashrail_core::preferences::{Appearance, Backdrop, Effects};
         let look = |appearance: Appearance| flashrail_core::presenter::Look::of(&appearance);
-        assert_eq!(colours_of(&look(Appearance::default())).fill.a, FROST);
+        assert_eq!(
+            colours_of(&look(Appearance::default())).fill.a,
+            crate::ui::material::MATERIAL.glass.opacity
+        );
+        assert_eq!(
+            colours_shown(&look(Appearance::default()), false).fill.a,
+            1.0,
+            "the glass is laid over a backdrop Windows does not show"
+        );
         let reduced = Appearance {
             effects: Effects::Reduced,
             ..Appearance::default()

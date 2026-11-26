@@ -4683,6 +4683,7 @@
         "preferences::sealed_paths::no_api_key_is_written_in_plain_text",
         "preferences::sealed_paths::one_unknown_value_does_not_cost_every_other_setting",
         "preferences::sealed_paths::preferences_saved_with_a_byte_order_mark_still_read",
+        "preferences::sealed_paths::spectral_glass_is_acrylic_under_the_pages_own_tint",
         "preferences::sealed_paths::what_an_unknown_value_falls_back_to_is_what_a_fresh_install_gets",
         "preferences::tests::a_clipboard_section_from_an_older_build_keeps_the_new_defaults",
         "preferences::tests::a_default_taken_off_never_comes_back",
@@ -5615,6 +5616,7 @@
         "summon::tests::an_elevated_window_is_named_ahead_of_a_full_screen_one",
         "summon::tests::another_application_is",
         "summon::tests::flashrails_own_windows_are_not_somewhere_to_return_to",
+        "summon::tests::the_blur_shows_only_with_transparency_on_in_a_local_session",
         "sums::tests::a_word_after_it_narrows",
         "sums::tests::an_empty_sum_is_not_remembered",
         "sums::tests::at_most_twelve_are_shown",
@@ -6946,13 +6948,16 @@
         "ui::glaze::tests::a_faces_light_is_drawn_in_flat_bands_a_level_apart",
         "ui::glaze::tests::a_masked_layer_is_banded_along_its_mask",
         "ui::glaze::tests::a_shadows_blur_is_the_stylesheets_halved",
-        "ui::grain::tests::the_grain_is_one_fixed_faint_tile",
+        "ui::grain::tests::the_grain_follows_the_light_and_is_gone_where_the_light_is",
         "ui::guard::tests::a_callback_that_returns_answers_through_the_guard_and_leaves_no_depth",
         "ui::guard::tests::every_poll_of_a_polled_future_runs_inside_the_guard",
         "ui::guard::tests::with_no_path_installed_a_panic_goes_on_and_the_depth_is_put_back",
         "ui::icons::tests::a_heavier_line_is_stroked_in_its_own_ink",
         "ui::icons::tests::a_pngs_decoded_size_comes_from_its_header",
         "ui::icons::tests::large_icons_are_kept_to_a_byte_cap_as_well_as_a_count",
+        "ui::material::tests::the_bevel_runs_graphite_to_silver_to_white_at_its_head",
+        "ui::material::tests::the_fringe_lies_only_at_the_heads_brightest_part",
+        "ui::material::tests::the_light_falls_from_the_bevels_head_and_its_reflection_is_weaker",
         "ui::motion::tests::a_popover_turned_part_way_runs_from_where_it_was_drawn",
         "ui::motion::tests::a_state_change_eases_to_its_target_from_where_it_was",
         "ui::paint::tests::a_wash_puts_its_colour_where_its_layers_say",
@@ -6961,7 +6966,7 @@
         "ui::tests::a_trim_is_busy_while_the_launcher_is_up_and_answers_what_it_holds_when_hidden",
         "ui::tests::memory_recovering_is_told_to_the_view",
         "ui::theme::tests::each_face_is_v048s_with_its_features",
-        "ui::theme::tests::frosted_spectral_reads_over_a_white_or_a_black_desktop",
+        "ui::theme::tests::spectral_glass_reads_over_a_white_or_a_black_desktop",
         "ui::theme::tests::the_caret_blinks_as_windows_has_it",
         "ui::theme::tests::the_dark_theme_keeps_v048s_secondary_text_and_match_colour",
         "ui::theme::tests::the_footers_words_are_a_headings_ink_on_both_themes",
@@ -7143,9 +7148,10 @@
         "look::a_fonts_row_shows_a_line_in_its_own_face",
         "look::a_shortcut_chip_sits_left_of_the_kind_and_gives_way_last",
         "look::a_themes_wash_and_the_face_follow_the_look",
+        "look::a_web_search_wears_its_engines_badge_and_a_custom_one_the_globe",
         "look::keycaps_are_one_quiet_cap_per_chord",
         "look::nothing_animates_at_rest_in_spectral",
-        "look::reduced_effects_draw_no_grain_and_no_fringe",
+        "look::reduced_effects_draw_no_light_grain_or_fringe",
         "look::spectral_inks_are_opaque_and_one_per_role",
         "look::the_answer_takes_the_querys_display_face_and_each_run_its_tracking",
         "look::the_empty_marks_contrast_is_the_same_on_light_and_dark",
@@ -7154,7 +7160,8 @@
         "look::the_footer_mark_is_the_vector_in_the_themes_ink",
         "look::the_hints_pair_each_key_with_its_word_and_the_status_takes_navigates_room",
         "look::the_quick_ai_control_has_no_fill_and_always_offers_tab",
-        "look::the_selected_row_is_a_neutral_slab_with_a_lit_top_and_left_edge",
+        "look::the_selected_row_is_a_clean_slab_with_a_delicate_edge_and_no_light_of_its_own",
+        "look::the_window_is_lit_at_the_top_bevels_head_with_a_weaker_reflection_below",
         "motion::a_change_in_a_launcher_behind_another_window_runs_to_its_end",
         "motion::a_menu_entrys_fill_eases_as_the_choice_moves",
         "motion::a_rows_fill_eases_as_the_selection_moves",
@@ -7954,6 +7961,26 @@
       "binary": "flashrail-core/lib/flashrail_core",
       "name": "launcher::footer::tests::esc_says_clear_with_text_dismiss_when_empty_and_back_in_a_view",
       "reason": "the Escape hint left the footer (D279), and esc_word with it"
+    },
+    {
+      "binary": "flashrail-native/lib/flashrail_native",
+      "name": "ui::grain::tests::the_grain_is_one_fixed_faint_tile",
+      "reason": "C-e2 (D284): the grain tile, the frost and the slab light gave way to the smoked glass, the window light with its masked grain and a clean slab, each with a case of its own name"
+    },
+    {
+      "binary": "flashrail-native/lib/flashrail_native",
+      "name": "ui::theme::tests::frosted_spectral_reads_over_a_white_or_a_black_desktop",
+      "reason": "C-e2 (D284): the grain tile, the frost and the slab light gave way to the smoked glass, the window light with its masked grain and a clean slab, each with a case of its own name"
+    },
+    {
+      "binary": "flashrail-native/test/views",
+      "name": "look::reduced_effects_draw_no_grain_and_no_fringe",
+      "reason": "C-e2 (D284): the grain tile, the frost and the slab light gave way to the smoked glass, the window light with its masked grain and a clean slab, each with a case of its own name"
+    },
+    {
+      "binary": "flashrail-native/test/views",
+      "name": "look::the_selected_row_is_a_neutral_slab_with_a_lit_top_and_left_edge",
+      "reason": "C-e2 (D284): the grain tile, the frost and the slab light gave way to the smoked glass, the window light with its masked grain and a clean slab, each with a case of its own name"
     }
   ]
 }

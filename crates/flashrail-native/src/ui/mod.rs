@@ -4,6 +4,7 @@ pub mod brain;
 pub mod dialog;
 pub mod drain;
 pub mod driver;
+pub mod engines;
 pub mod events;
 pub mod fold;
 pub mod glaze;
@@ -11,6 +12,7 @@ pub mod grain;
 pub mod guard;
 pub mod icons;
 pub mod launcher;
+pub mod material;
 pub mod motion;
 pub mod paint;
 pub mod placed;
@@ -150,11 +152,13 @@ mod tests {
     }
 }
 
-/// The launcher's window, made and dressed: its handle, its view and its HWND.
+/// The launcher's window, made and dressed: its handle, its view and its HWND, and whether the
+/// backdrop applied to it shows.
 pub struct Opened {
     pub window: AnyWindowHandle,
     pub view: Entity<LauncherView>,
     pub hwnd: isize,
+    pub backdrop_shown: bool,
 }
 
 /// Makes the launcher's window, hidden, at `launcher`'s size and with `look`,
@@ -218,12 +222,24 @@ pub fn open_launcher(
     });
     // The backdrop is applied after the view's background is clear, and
     // nothing changes the window's background appearance after it.
-    flashrail_core::summon::apply_backdrop(hwnd, look.backdrop, look.tint_alpha, look.theme);
+    // A backdrop Windows does not show leaves the page's surface solid (the opaque fallback).
+    let backdrop_shown =
+        flashrail_core::summon::apply_backdrop(hwnd, look.backdrop, look.tint_alpha, look.theme);
+    if !backdrop_shown {
+        view.update(cx, |view, cx| {
+            view.set_colours(theme::colours_shown(&look, false), cx)
+        });
+    }
     flashrail_core::system_menu::decline_alt_space(hwnd);
     if let Some(core) = core {
         flashrail_core::session::watch(core, hwnd);
     }
-    Ok(Opened { window, view, hwnd })
+    Ok(Opened {
+        window,
+        view,
+        hwnd,
+        backdrop_shown,
+    })
 }
 
 /// Every keystroke in a window `ours` names reaches the brain's key table, through `view`,

@@ -83,19 +83,8 @@ pub const KEY_HEIGHT: f32 = 20.0;
 pub const KEY_INSET: f32 = 7.0;
 pub const KEY_SIZE: f32 = 12.0;
 pub const KEY_PLUS_GAP: f32 = 4.0;
-/// The selected slab's lit edges at full light (white at these alphas): the top edge's head,
-/// where it has fallen to at [`EDGE_KNEE`] of the way across, and the left edge's top; with
-/// effects reduced, each a solid line at its mean (SECTION-CE 4.2, 5.4).
-pub const EDGE_TOP: f32 = 0.22;
-pub const EDGE_KNEE_ALPHA: f32 = 0.07;
-pub const EDGE_KNEE: f32 = 0.55;
-pub const EDGE_LEFT: f32 = 0.14;
-/// The fringe at the top edge's head: where it starts, how long it runs, and the trace under it.
-pub const FRINGE_AT: f32 = 8.0;
-pub const FRINGE_LENGTH: f32 = 72.0;
-pub const FRINGE_TRACE: f32 = 36.0;
-/// How far down the selected slab the grain lies under its lit top edge: the only grain drawn.
-pub const LIGHT_BAND: f32 = 8.0;
+/// How far above the search row's line the upper light's grain fades out.
+pub const GRAIN_FADE: f32 = 16.0;
 /// How long the summon's light takes to rise, in milliseconds (SECTION-CE 5.3).
 pub const RISE_MS: f32 = 120.0;
 /// The room between a row's own shortcut and its kind (SECTION-CE 4.9).
@@ -373,19 +362,23 @@ pub struct RowColours {
     pub spectral: Option<Spectral>,
 }
 
-/// What Spectral draws that no other theme does: an opaque window inside its own ring with a lit
-/// top edge, the selected row a neutral slab lit along its top and left, quiet keycaps, and
-/// monochrome tiles (SECTION-CE 2.1, 4).
+/// What Spectral draws that no other theme does: smoked glass inside DWM's ring, lit at the top
+/// bevel's head with a weaker reflection along the bottom, grain only in that light, the
+/// selected row a clean translucent slab with a delicate edge, quiet keycaps, and monochrome
+/// tiles (SECTION-CE 2.1, 4; brief 2).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Spectral {
-    /// The window's, a popover's and a keycap's ring (`--border`), and the top edge lit above
-    /// it (`--edge-lit`).
+    /// The window's, a popover's and a keycap's ring (`--border`), and a keycap's and a
+    /// popover's lit top edge (`--edge-lit`).
     pub border: Hsla,
     pub edge_lit: Hsla,
     /// A popover's, a keycap's and a lettered face's ground (`--elevated`).
     pub elevated: Hsla,
-    /// The selected slab, its top and its foot.
+    /// The selected slab, white over the glass at its top and its foot, and its edge.
     pub slab: (Hsla, Hsla),
+    pub slab_edge: Hsla,
+    /// The optical material the window's glass and light are drawn from.
+    pub material: crate::ui::material::Material,
     /// Headings, the prompt and the status line (`--text-3`).
     pub heading: Hsla,
     /// A keycap's legend and a bare line glyph (`--legend`).
@@ -561,13 +554,12 @@ pub struct LauncherView {
     /// The theme's chroma wash as last drawn, and the theme, strength and size it was drawn
     /// for.
     wash: Option<(WashFor, Option<Arc<gpui_kit::Image>>)>,
-    /// Spectral's grain tile, and the display scale (in thousandths) it was made at; the tile and
-    /// its side as this frame draws it, and the rows' width.
-    grain: Option<(u32, Arc<gpui_kit::Image>)>,
-    grain_tile: Option<(Arc<gpui_kit::Image>, f32)>,
+    /// Spectral's grain as last worked out, for the window's size and scale and the material;
+    /// the rows' width.
+    grain: Option<Grained>,
     list_width: f32,
-    /// When the summon's light began to rise: the slab's edges and the window's top edge from
-    /// 40 % to full, the fringe from twice its strength, over [`RISE_MS`].
+    /// When the summon's light began to rise: the window's light and the slab's edge from 40 %
+    /// to full, the fringe from twice its strength, over [`RISE_MS`].
     light_since: Option<std::time::Instant>,
     /// The key hints Spectral's footer drew last, in order: each one's id and its words.
     hints_drawn: Vec<(&'static str, String)>,
@@ -718,6 +710,19 @@ struct WashFor {
     strength: u32,
     width: u32,
     height: u32,
+}
+
+/// Spectral's grain, worked out for a window `width` by `height` device pixels at `scale`
+/// (thousandths) in the material `material`: the specks under the upper light, and under the
+/// bottom's reflection.
+#[derive(Clone, Debug)]
+struct Grained {
+    width: u32,
+    height: u32,
+    scale: u32,
+    material: crate::ui::material::Material,
+    top: Arc<[crate::ui::grain::Speck]>,
+    bottom: Arc<[crate::ui::grain::Speck]>,
 }
 
 /// What a tooltip describes.
@@ -949,7 +954,6 @@ impl LauncherView {
             face: crate::ui::theme::typeface(Default::default(), Default::default()),
             wash: None,
             grain: None,
-            grain_tile: None,
             list_width: 0.0,
             light_since: None,
             hints_drawn: Vec::new(),
@@ -1887,7 +1891,7 @@ impl LauncherView {
             }
             image.remove_asset(cx);
         }
-        self.let_go_of_grain(window, cx);
+        self.let_go_of_grain();
         self.count_images();
     }
 
@@ -2667,42 +2671,65 @@ impl LauncherView {
             && self.look.effects == flashrail_core::preferences::Effects::Full
     }
 
-    /// Spectral's grain tile at the window's scale and its side in logical pixels, made the
-    /// first time a frame asks for it at that scale; none, and the tile let go of, while the
-    /// look draws no grain.
+    /// Spectral's grain for a window `width` by `height` logical pixels at `scale` in the
+    /// material `m`: worked out the first time a frame asks for it at that size, scale and
+    /// material and kept while they hold; none, and the specks let go of, while the look draws
+    /// no grain.
     fn grain(
         &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<(Arc<gpui_kit::Image>, f32)> {
-        if !self.effects_on() {
-            self.let_go_of_grain(window, cx);
+        m: Option<crate::ui::material::Material>,
+        (width, height): (f32, f32),
+        scale: f32,
+    ) -> Option<Grained> {
+        let Some(m) = m.filter(|_| self.effects_on()) else {
+            self.let_go_of_grain();
             return None;
-        }
-        let scale = window.scale_factor();
-        let wanted = (scale * 1000.0).round() as u32;
-        if self.grain.as_ref().map(|(at, _)| *at) != Some(wanted) {
-            self.let_go_of_grain(window, cx);
-            self.grain = crate::ui::grain::png().map(|png| {
-                (
-                    wanted,
-                    Arc::new(gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Png, png)),
-                )
+        };
+        let device = |logical: f32| (logical * scale).round().max(0.0) as u32;
+        let (w, h, s) = (device(width), device(height), (scale * 1000.0).round() as u32);
+        let same = self.grain.as_ref().is_some_and(|g| {
+            (g.width, g.height, g.scale) == (w, h, s) && g.material == m
+        });
+        if !same {
+            use crate::ui::material::{reflection, spill};
+            let peak = m.light.intensity;
+            // The upper light's grain stays above the search row's line, fading out over the
+            // last of it, so no result row is grained; its light falls on past it, smooth.
+            let reach = device(SEARCH_HEIGHT).min(h);
+            let fade = device(GRAIN_FADE).max(1);
+            let top: Vec<_> =
+                crate::ui::grain::specks(&spill(&m, width), peak, &m, w, 0..reach, scale)
+                    .into_iter()
+                    .map(|speck| crate::ui::grain::Speck {
+                        alpha: speck.alpha * ((reach - speck.y) as f32 / fade as f32).min(1.0),
+                        ..speck
+                    })
+                    .collect();
+            // The reflection's grain stays in the footer's band it is drawn in.
+            let up = device(CHIN_HEIGHT).min(h);
+            let bottom = crate::ui::grain::specks(
+                &reflection(&m, width, height),
+                peak,
+                &m,
+                w,
+                h - up..h,
+                scale,
+            );
+            self.grain = Some(Grained {
+                width: w,
+                height: h,
+                scale: s,
+                material: m,
+                top: top.into(),
+                bottom: bottom.into(),
             });
         }
-        self.grain
-            .as_ref()
-            .map(|(_, image)| (image.clone(), crate::ui::grain::TILE as f32 / scale))
+        self.grain.clone()
     }
 
-    /// The grain tile let go of in GPUI's caches, if one was made.
-    fn let_go_of_grain(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((_, old)) = self.grain.take() {
-            if let Some(render) = old.clone().get_render_image(window, cx) {
-                cx.drop_image(render, Some(window));
-            }
-            old.remove_asset(cx);
-        }
+    /// The grain's specks let go of, if any were worked out.
+    fn let_go_of_grain(&mut self) {
+        self.grain = None;
     }
 
     /// The key hints Spectral's footer drew last, in order, each by its id with its words.
@@ -2710,9 +2737,12 @@ impl LauncherView {
         &self.hints_drawn
     }
 
-    /// Whether a grain tile is held now.
-    pub fn grain_held(&self) -> bool {
-        self.grain.is_some()
+    /// How many specks of grain are held now, under the upper light and the bottom's
+    /// reflection.
+    pub fn grain_held(&self) -> (usize, usize) {
+        self.grain
+            .as_ref()
+            .map_or((0, 0), |g| (g.top.len(), g.bottom.len()))
     }
 
     /// How far the summon's light has risen at `now`, as the strength the lit edges are drawn
@@ -4012,36 +4042,6 @@ pub fn raw_key(event: &KeystrokeEvent) -> keys::RawKey {
 }
 
 /// `title` with the characters at `matched` in the match colour, stronger.
-/// Copies of the grain tile (its image and its side in logical pixels) covering `width` by
-/// `height` from the top left of the element they are put in, over its fill and under all it
-/// holds after them; `id` names the layer for a probe.
-fn grain_layer(
-    id: &'static str,
-    tile: &(Arc<gpui_kit::Image>, f32),
-    width: f32,
-    height: f32,
-) -> gpui_kit::Div {
-    let (image, side) = (tile.0.clone(), tile.1);
-    div()
-        .debug_selector(move || id.to_string())
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full()
-        .overflow_hidden()
-        .children(
-            crate::ui::grain::placed(width, height, side)
-                .into_iter()
-                .map(move |(x, y)| {
-                    img(image.clone())
-                        .absolute()
-                        .left(px(x))
-                        .top(px(y))
-                        .size(px(side))
-                }),
-        )
-}
-
 /// A one-pixel run of light from `from` to `to`, laid along `angle` (90 across, 180 down).
 fn light_run(angle: f32, from: Hsla, to: Hsla) -> gpui_kit::Div {
     div().absolute().bg(gpui_kit::linear_gradient(
@@ -4051,96 +4051,172 @@ fn light_run(angle: f32, from: Hsla, to: Hsla) -> gpui_kit::Div {
     ))
 }
 
-/// The selected slab's light (SECTION-CE 4.2), lit from the top left at `strength` of its full
-/// light: a top edge falling from [`EDGE_TOP`] at its head to [`EDGE_KNEE_ALPHA`] at
-/// [`EDGE_KNEE`] of the way across and to nothing at its end, a left edge falling from
-/// [`EDGE_LEFT`] to nothing, each one pixel inside the slab's straight sides. With `effects` the
-/// top edge's head splits into the fringe at `fringe` of its strength (twice it as the summon's
-/// light rises); without, each edge is one solid line at its mean and there is no fringe.
-fn slab_light(s: &Spectral, strength: f32, fringe: f32, effects: bool) -> Vec<gpui_kit::Div> {
-    let white = |alpha: f32| s.light.opacity(alpha * strength);
-    let clear = s.light.opacity(0.0);
-    let inset = px(SPECTRAL_ROW_RADIUS);
-    if !effects {
-        let top = (EDGE_TOP + EDGE_KNEE_ALPHA) / 2.0 * EDGE_KNEE
-            + EDGE_KNEE_ALPHA / 2.0 * (1.0 - EDGE_KNEE);
-        return vec![
-            div()
-                .debug_selector(|| "slab-edge-top".to_string())
-                .absolute()
-                .top_0()
-                .left(inset)
-                .right(inset)
-                .h(px(1.))
-                .bg(white(top)),
-            div()
-                .debug_selector(|| "slab-edge-left".to_string())
-                .absolute()
-                .left_0()
-                .top(inset)
-                .bottom(inset)
-                .w(px(1.))
-                .bg(white(EDGE_LEFT / 2.0)),
-        ];
-    }
-    let mut light = vec![
-        light_run(90., white(EDGE_TOP), white(EDGE_KNEE_ALPHA))
-            .debug_selector(|| "slab-edge-top".to_string())
-            .top_0()
-            .left(inset)
-            .w(gpui_kit::relative(EDGE_KNEE))
-            .h(px(1.)),
-        light_run(90., white(EDGE_KNEE_ALPHA), clear)
-            .top_0()
-            .left(gpui_kit::relative(EDGE_KNEE))
-            .right(inset)
-            .h(px(1.)),
-        light_run(180., white(EDGE_LEFT), clear)
-            .debug_selector(|| "slab-edge-left".to_string())
-            .left_0()
-            .top(inset)
-            .bottom(inset)
-            .w(px(1.)),
-    ];
-    // The white splitting where the light is brightest: cyan, white, amber, warm red, fading at
-    // both ends; under it a shorter trace of cyan into violet.
-    let [cyan, violet, _, amber, red] = s.fringe;
-    let k = strength * fringe;
-    let head = [
-        (cyan.opacity(0.0), cyan.opacity(0.38 * k)),
-        (cyan.opacity(0.38 * k), s.light.opacity(0.34 * k)),
-        (s.light.opacity(0.34 * k), amber.opacity(0.28 * k)),
-        (amber.opacity(0.28 * k), red.opacity(0.16 * k)),
-        (red.opacity(0.16 * k), red.opacity(0.0)),
-    ];
-    let step = FRINGE_LENGTH / head.len() as f32;
-    for (at, (from, to)) in head.into_iter().enumerate() {
-        light.push(
-            light_run(90., from, to)
-                .debug_selector(|| "slab-fringe".to_string())
-                .top_0()
-                .left(px(FRINGE_AT + at as f32 * step))
-                .w(px(step))
-                .h(px(1.)),
-        );
-    }
-    let half = FRINGE_TRACE / 2.0;
-    for (at, (from, to)) in [
-        (cyan.opacity(0.14 * k), violet.opacity(0.10 * k)),
-        (violet.opacity(0.10 * k), violet.opacity(0.0)),
+/// The selected slab's delicate edge (brief 2, section 7): a one-pixel ring of white just
+/// inside its corners, and as much again along its top, at `strength` of the material's edge.
+/// Drawn whatever the effects: it is the slab's shape, not light, so the selection reads with
+/// effects reduced.
+fn slab_edge(s: &Spectral, strength: f32) -> Vec<BoxShadow> {
+    let edge_white = s.slab_edge.opacity(s.slab_edge.a * strength);
+    vec![
+        BoxShadow {
+            color: edge_white,
+            offset: point(px(0.), px(0.)),
+            blur_radius: px(0.),
+            spread_radius: px(1.),
+            inset: true,
+        },
+        edge(edge_white, 0., 1.),
     ]
-    .into_iter()
-    .enumerate()
-    {
-        light.push(
-            light_run(90., from, to)
-                .top(px(1.))
-                .left(px(FRINGE_AT + 2.0 + at as f32 * half))
-                .w(px(half))
-                .h(px(1.)),
+}
+
+/// One glow of the window's light: a rectangle with no fill whose shadow, blurred by the glow's
+/// softness, is the light; `down` moves it into the element it is drawn in.
+fn glow_element(glow: &crate::ui::material::Glow, white: Hsla, down: f32) -> gpui_kit::Div {
+    div()
+        .debug_selector(|| "light-spill".to_string())
+        .absolute()
+        .left(px(glow.left))
+        .top(px(glow.top - down))
+        .w(px(glow.width))
+        .h(px(glow.height))
+        .shadow(vec![BoxShadow {
+            color: white.opacity(glow.alpha * white.a),
+            offset: point(px(0.), px(0.)),
+            blur_radius: px(glow.sigma),
+            spread_radius: px(0.),
+            inset: false,
+        }])
+}
+
+/// One run of a bevel: white, or a colour of the fringe's, from its start's alpha to its end's
+/// at `strength`, on its device pixel row inside DWM's ring at the top of the element it is
+/// drawn in (`at_top`) or the bottom of one `height` tall, at `scale`.
+fn bevel_element(
+    s: &Spectral,
+    run: &crate::ui::material::Run,
+    strength: f32,
+    scale: f32,
+    at_top: bool,
+    height: f32,
+) -> gpui_kit::Div {
+    let colour = run.colour.map_or(s.light, |at| s.fringe[at]);
+    let thickness = s.material.bevel_thickness.max(1.0);
+    // Row 0 is the lit run, one device pixel in from the ring; the fringe's rows lie under it.
+    let (inward, tall) = match run.row {
+        0 => (1.0, thickness),
+        row => (1.0 + thickness + (row - 1) as f32, 1.0),
+    };
+    let (inward, tall) = (inward / scale, tall / scale);
+    let y = if at_top { inward } else { height - inward - tall };
+    light_run(
+        90.,
+        colour.opacity(run.from * strength),
+        colour.opacity(run.to * strength),
+    )
+    .debug_selector(move || {
+        if run.colour.is_some() {
+            "bevel-fringe".to_string()
+        } else if at_top {
+            "bevel-top".to_string()
+        } else {
+            "bevel-bottom".to_string()
+        }
+    })
+    .left(px(run.left))
+    .top(px(y))
+    .w(px(run.width))
+    .h(px(tall))
+}
+
+/// The grain's specks painted at `strength`: each a quad one grain across on its device pixel,
+/// white for a speck of light and black for one of shade, at `scale`.
+fn grain_element(
+    specks: Arc<[crate::ui::grain::Speck]>,
+    grain: f32,
+    strength: f32,
+    scale: f32,
+) -> gpui_kit::Div {
+    div()
+        .debug_selector(|| "light-grain".to_string())
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .child(
+            gpui_kit::canvas(
+                |_, _, _| (),
+                move |_, _, window, _| {
+                    let side = px(grain.max(1.0).round() / scale);
+                    for speck in specks.iter() {
+                        let ink = if speck.light { 1.0 } else { 0.0 };
+                        let at = point(px(speck.x as f32 / scale), px(speck.y as f32 / scale));
+                        window.paint_quad(gpui_kit::fill(
+                            gpui_kit::Bounds::new(at, gpui_kit::size(side, side)),
+                            gpui_kit::hsla(0., 0., ink, speck.alpha * strength),
+                        ));
+                    }
+                },
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full(),
+        )
+}
+
+/// Spectral's window light (brief 2, layers 3 to 5), at `rise` of its strength and the fringe
+/// at `fringe` of its own, in a window `width` by `height` at `scale`: the upper light's spill,
+/// its grain and the top bevel's run and fringe, drawn under everything the window holds; and
+/// the bottom's weaker reflection, its grain, run and fringe, drawn in the footer's band
+/// (`CHIN_HEIGHT` tall, at the window's foot) over its fill and under its words. None with
+/// effects reduced.
+fn window_light(
+    s: &Spectral,
+    (width, height): (f32, f32),
+    scale: f32,
+    (rise, fringe): (f32, f32),
+    grain: Option<&Grained>,
+) -> (gpui_kit::Div, gpui_kit::Div) {
+    use crate::ui::material::{bevel, fringe as split, reflection, spill};
+    let m = s.material;
+    let white = s.light.opacity(rise);
+    let band = |selector: &'static str| {
+        div()
+            .debug_selector(move || selector.to_string())
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .overflow_hidden()
+    };
+    let top = band("window-light")
+        .children(spill(&m, width).iter().map(|glow| glow_element(glow, white, 0.0)))
+        .children(grain.map(|g| grain_element(g.top.clone(), m.grain_scale, rise, scale)))
+        .children(
+            bevel(&m, width, 1.0)
+                .iter()
+                .chain(split(&m, width, fringe).iter())
+                .map(|run| bevel_element(s, run, rise, scale, true, height))
+                .collect::<Vec<_>>(),
         );
-    }
-    light
+    let chin_top = height - CHIN_HEIGHT;
+    let share = m.bottom_reflection;
+    let reflected = split(&m, width, fringe * share * 0.5);
+    let bottom = band("window-reflection")
+        .children(
+            reflection(&m, width, height)
+                .iter()
+                .map(|glow| glow_element(glow, white, chin_top)),
+        )
+        .children(grain.map(|g| grain_element(g.bottom.clone(), m.grain_scale, rise, scale)))
+        .children(
+            bevel(&m, width, share)
+                .iter()
+                .chain(reflected.iter().filter(|run| run.row == 1))
+                .map(|run| bevel_element(s, run, rise, scale, false, CHIN_HEIGHT))
+                .collect::<Vec<_>>(),
+        );
+    (top, bottom)
 }
 
 fn highlighted(title: &str, matched: &[usize], colour: Hsla) -> StyledText {
@@ -4372,6 +4448,109 @@ fn icon_box() -> gpui_kit::Div {
         .overflow_hidden()
 }
 
+/// An engine's badge: a disc this wide, its centre this far inside the icon's bottom-right
+/// corner, ringed this thick in the window's own colour so it reads cut out of the icon; the
+/// engine's mark this wide on it.
+pub const BADGE: f32 = 14.0;
+pub const BADGE_INSET: f32 = 3.0;
+pub const BADGE_RING: f32 = 1.5;
+pub const BADGE_MARK: f32 = 9.0;
+
+/// WCAG's contrast between two opaque colours.
+fn contrast_of(a: Hsla, b: Hsla) -> f32 {
+    let luminance = |colour: Hsla| {
+        let rgb = colour.to_rgb();
+        let linear = |c: f32| {
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * linear(rgb.r) + 0.7152 * linear(rgb.g) + 0.0722 * linear(rgb.b)
+    };
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// The disc an engine's badge is drawn on, and the ink its mark takes there: the brand's colour
+/// where it reads at 3:1 on the disc, else the primary ink (Wikipedia's black); a plain globe in
+/// the secondary ink for an engine with no mark of its own (`None`: Bing, an engine of the
+/// person's own).
+pub fn badge_inks(engine: &str, colours: RowColours) -> (Hsla, Hsla, Option<&'static str>) {
+    let disc = colours.spectral.map_or(colours.menu_fill, |s| s.elevated);
+    let disc = disc.opacity(1.0);
+    match crate::ui::engines::mark(engine) {
+        Some(mark) => {
+            let brand: Hsla = gpui_kit::rgb(mark.colour).into();
+            let ink = if contrast_of(brand, disc) >= 3.0 {
+                brand
+            } else {
+                colours.text
+            };
+            (disc, ink, Some(mark.path))
+        }
+        None => (disc, colours.text_2, None),
+    }
+}
+
+/// A web search row's engine badge (D240 a, E7): the engine's mark from Simple Icons drawn as a
+/// vector on a small disc at the browser icon's bottom right, or a globe for an engine with no
+/// mark; no picture in the window's atlas.
+fn engine_badge(engine: &str, colours: RowColours) -> gpui_kit::Div {
+    let (disc, ink, path) = badge_inks(engine, colours);
+    let ring = colours.fill.opacity(1.0);
+    let at = TILE - BADGE_INSET - BADGE / 2.0;
+    let named = engine.to_string();
+    div()
+        .debug_selector(move || format!("engine-badge-{named}"))
+        .absolute()
+        .left(px(at))
+        .top(px(at))
+        .size(px(BADGE))
+        .rounded_full()
+        .bg(disc)
+        .border(px(BADGE_RING))
+        .border_color(ring)
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            gpui_kit::canvas(
+                |_, _, _| (),
+                move |bounds, _, window, _| match path {
+                    Some(d) => {
+                        if let Some(drawn) = mark_path(d, bounds) {
+                            window.paint_path(drawn, ink);
+                        }
+                    }
+                    None => paint_globe(bounds, ink, window),
+                },
+            )
+            .size(px(BADGE_MARK)),
+        )
+}
+
+/// A plain globe in `colour` filling `bounds`: its rim, a meridian and the equator, as strokes.
+fn paint_globe(bounds: gpui_kit::Bounds<gpui_kit::Pixels>, colour: Hsla, window: &mut Window) {
+    let unit = bounds.size.width / 24.0;
+    let at = |x: f32, y: f32| gpui_kit::point(bounds.origin.x + unit * x, bounds.origin.y + unit * y);
+    let mut stroke = gpui_kit::PathBuilder::stroke(unit * 2.0);
+    let rim = gpui_kit::point(unit * 10.5, unit * 10.5);
+    stroke.move_to(at(1.5, 12.0));
+    stroke.arc_to(rim, px(0.), false, true, at(22.5, 12.0));
+    stroke.arc_to(rim, px(0.), false, true, at(1.5, 12.0));
+    let meridian = gpui_kit::point(unit * 4.5, unit * 10.5);
+    stroke.move_to(at(12.0, 1.5));
+    stroke.arc_to(meridian, px(0.), false, true, at(12.0, 22.5));
+    stroke.arc_to(meridian, px(0.), false, true, at(12.0, 1.5));
+    stroke.move_to(at(1.5, 12.0));
+    stroke.line_to(at(22.5, 12.0));
+    if let Ok(path) = stroke.build() {
+        window.paint_path(path, colour);
+    }
+}
+
 /// A lettered tile.
 fn lettered(letter: &str, colours: RowColours) -> gpui_kit::Div {
     div()
@@ -4485,6 +4664,24 @@ impl LauncherView {
         // bare: kinds are told apart by shape (SECTION-CE 4.3).
         let bare = self.colours.spectral.is_some() && row.mode == "setting";
         let icon = row.icon.clone();
+        // A web search wears its engine's badge at the browser icon's bottom right (D240 a),
+        // outside the icon's own clip.
+        let engine = (row.mode == "websearch")
+            .then(|| row.id.strip_prefix(flashrail_core::websearch::ROW_PREFIX))
+            .flatten()
+            .filter(|key| *key != flashrail_core::websearch::QUICK_AI)
+            .map(str::to_string);
+        if let Some(engine) = engine {
+            let colours = self.colours;
+            let drawn = self.icon_drawn(icon, icon_box(), bare, cx);
+            return div()
+                .size(px(TILE))
+                .flex_none()
+                .relative()
+                .top(px(TILE_DROP))
+                .child(drawn)
+                .child(engine_badge(&engine, colours));
+        }
         self.icon_drawn(icon, slot, bare, cx)
     }
 
@@ -4681,13 +4878,7 @@ impl LauncherView {
         let reduced = self.reduce_motion;
         let spectral = colours.spectral;
         let effects = self.effects_on();
-        let (rise, fringe) = self.light_rise(now);
-        let width = self.list_width;
-        let grain = if selected && spectral.is_some() {
-            self.grain_tile.clone()
-        } else {
-            None
-        };
+        let (rise, _) = self.light_rise(now);
         let row = &self.rows[index];
         let fill = self.tweens.colour(
             &format!("row:{}", row.id),
@@ -4710,7 +4901,7 @@ impl LauncherView {
         self.fills.insert(index, fill);
         // One moving value a row besides its fill, so a list asks as many as it always did (the
         // cycle gate holds the tweens' table to one size): the glass themes' lit top (`catch`),
-        // or Spectral's slab light, which eases in on the row the selection moved to.
+        // or Spectral's slab edge, which eases in on the row the selection moved to.
         let (catch, lit) = if spectral.is_some() {
             let lit = self
                 .tweens
@@ -4731,9 +4922,9 @@ impl LauncherView {
             );
             (catch, 0.0)
         };
-        let light = spectral
+        let slab_edges = spectral
             .filter(|_| selected)
-            .map(|s| slab_light(&s, lit * rise, fringe, effects))
+            .map(|s| slab_edge(&s, lit * rise))
             .unwrap_or_default();
         let face = &self.face;
         let stacked = row.update && self.updating.stacked();
@@ -4908,8 +5099,9 @@ impl LauncherView {
                 ROW_RADIUS
             }))
             // The selected row's fill and lit top, or the fill under the pointer, easing in and
-            // out over 120 ms; in Spectral the selected row is a neutral slab, lighter at its
-            // top, with its own light (`slab_light`) and the grain over it.
+            // out over 120 ms; in Spectral the selected row is a clean slab of white laid over
+            // the glass, a touch more at its top, with a delicate edge (`slab_edge`): no grain
+            // and no fringe of its own, the window's light being the one light.
             .map(|this| match spectral {
                 Some(s) if selected => this
                     .debug_selector(|| "slab".to_string())
@@ -4918,24 +5110,10 @@ impl LauncherView {
                         gpui_kit::linear_color_stop(s.slab.0, 0.),
                         gpui_kit::linear_color_stop(s.slab.1, 1.),
                     ))
-                    .overflow_hidden(),
+                    .shadow(slab_edges),
                 Some(_) => this.bg(fill),
                 None => this.bg(fill).shadow(vec![edge(catch, 0., 1.)]),
             })
-            // Grain only where the light falls: the band under the slab's lit top edge, along
-            // its bright head (Brandon: "we only want grain where light comes in").
-            .children(grain.map(|tile| {
-                let (across, down) = (width * EDGE_KNEE, LIGHT_BAND);
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .w(px(across))
-                    .h(px(down))
-                    .overflow_hidden()
-                    .child(grain_layer("slab-grain", &tile, across, down))
-            }))
-            .children(light)
             .when(row.update, |this| {
                 this.border_b_1().border_color(colours.hairline)
             })
@@ -5462,8 +5640,26 @@ impl LauncherView {
         if self.up && self.light_rising(lit_at) {
             window.request_animation_frame();
         }
-        self.grain_tile = self.grain(window, cx);
-        self.list_width = f32::from(window.viewport_size().width) - 2.0 * LIST_INSET;
+        let scale = window.scale_factor();
+        let across = f32::from(window.viewport_size().width);
+        let spectral = self.colours.spectral;
+        let grain = self.grain(spectral.map(|s| s.material), (across, frame_height), scale);
+        // The window's light, drawn only with effects on: under the search row and the list at
+        // the top, in the footer's band at the foot.
+        let (light_top, light_foot) = match spectral.filter(|_| self.effects_on()) {
+            Some(s) => {
+                let (top, foot) = window_light(
+                    &s,
+                    (across, frame_height),
+                    scale,
+                    self.light_rise(lit_at),
+                    grain.as_ref(),
+                );
+                (Some(top), Some(foot))
+            }
+            None => (None, None),
+        };
+        self.list_width = across - 2.0 * LIST_INSET;
         let strip = self.strip_element(window, cx);
         let lines = self.list(strip, cx);
         let colours = self.colours;
@@ -5524,7 +5720,7 @@ impl LauncherView {
         let empty_mark = self
             .icons
             .mark(MARK_32, EMPTY_MARK as u32, fill_of(colours.text));
-        let chin = self.chin(cx);
+        let chin = self.chin(light_foot, cx);
         self.swap_closing();
         // A popover that opened or closed since the last frame starts its transition here,
         // and asks for frames until it is done.
@@ -5688,6 +5884,8 @@ impl LauncherView {
                     .size_full()
                     .object_fit(ObjectFit::Fill)
             }))
+            // Spectral's upper light: over the glass, under every word, line and row.
+            .children(light_top)
             .child(
                 div()
                     .h(px(SEARCH_HEIGHT))
@@ -6027,7 +6225,12 @@ impl LauncherView {
     /// footer's one loud line), then `Ctrl + K Actions` at the right edge, split by a 1 px rule;
     /// no Escape hint (D279). The Actions room is kept with nothing to act on and the Enter room
     /// with nothing selected, so the right edge never moves.
-    fn spectral_chin(&mut self, s: Spectral, cx: &mut Context<Self>) -> gpui_kit::Div {
+    fn spectral_chin(
+        &mut self,
+        s: Spectral,
+        light: Option<gpui_kit::Div>,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::Div {
         let colours = self.colours;
         self.hints_drawn.clear();
         let open = self.menu.is_some();
@@ -6166,6 +6369,7 @@ impl LauncherView {
             .items_center()
             .gap(px(CHIN_INSET))
             .bg(colours.chin)
+            .children(light)
             .child(
                 div()
                     .absolute()
@@ -6208,12 +6412,13 @@ impl LauncherView {
     }
 
     /// The footer: the Flashrail menu's button and the status line on the left, the keys somebody
-    /// reaches for on the right.
-    fn chin(&mut self, cx: &mut Context<Self>) -> gpui_kit::Div {
+    /// reaches for on the right; in Spectral, `light` (the bottom bevel's reflection) over its
+    /// band and under its words.
+    fn chin(&mut self, light: Option<gpui_kit::Div>, cx: &mut Context<Self>) -> gpui_kit::Div {
         let colours = self.colours;
         self.hints_drawn.clear();
         if let Some(s) = colours.spectral {
-            return self.spectral_chin(s, cx);
+            return self.spectral_chin(s, light, cx);
         }
         let open = self.menu.is_some();
         let (fill, _) = self.lit("flashrail-menu", open, cx);

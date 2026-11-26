@@ -562,6 +562,16 @@ impl Sheet {
             .unwrap_or_else(|why| panic!("{}: {token}: {why}", self.theme))
     }
 
+    /// The number a token comes to, a length's `px` dropped.
+    fn number(&self, token: &str) -> f64 {
+        let value = self.value(token);
+        value
+            .trim()
+            .trim_end_matches("px")
+            .parse()
+            .unwrap_or_else(|_| panic!("{}: {token}: not a number: {value}", self.theme))
+    }
+
     /// The colour a token comes to, before it is drawn in 8 bits.
     fn exact(&self, token: &str) -> Rgba {
         colour(&self.value(token)).unwrap_or_else(|why| panic!("{}: {token}: {why}", self.theme))
@@ -1264,8 +1274,6 @@ fn the_spectral_colours_are_its_tokens() {
             ("the fade into the footer", c.fade, "--chin"),
             ("the line under the search row", c.hairline, "--hairline"),
             ("the selected row, flat", c.selected, "--selected-fill"),
-            ("the slab's top", p.slab.0, "--slab-top"),
-            ("the slab's foot", p.slab.1, "--slab-foot"),
             ("a row under the pointer", c.hover, "--hover-fill"),
             ("a lettered face", c.tile, "--elevated"),
         ];
@@ -1277,21 +1285,28 @@ fn the_spectral_colours_are_its_tokens() {
             );
             assert!(native.a < 1.0, "{what} is not laid over the surface");
         }
-        let frost: f64 = s.value("--frost").trim().parse().expect("a number");
+        let tint = s.colour("--glass-tint");
         same(
-            "the window's surface, frosted",
+            "the window's smoked glass",
             drawn(c.fill),
-            [surface[0], surface[1], surface[2], frost],
+            [tint[0], tint[1], tint[2], s.number("--glass-opacity")],
         );
         let solid = crate::ui::theme::spectral_colours(false);
         same("the window's surface, solid", drawn(solid.fill), surface);
-        let tint: f64 = s.value("--backdrop-tint").trim().parse().expect("a number");
         assert_eq!(
-            f64::from(Theme::Spectral.tint_alpha(232)),
-            (tint * 255.0).round(),
-            "the backdrop's tint is --backdrop-tint"
+            Theme::Spectral.tint_alpha(232),
+            0,
+            "the compositor's blur carries a tint under the page's glass"
         );
-        assert_eq!(Theme::Spectral.tint(), (17, 17, 19), "the backdrop's tint is --surface");
+        let selected = s.number("--selected-opacity");
+        let lift = f64::from(crate::ui::theme::SLAB_LIFT);
+        same("the slab's top", drawn(p.slab.0), [1.0, 1.0, 1.0, selected + lift]);
+        same("the slab's foot", drawn(p.slab.1), [1.0, 1.0, 1.0, selected - lift]);
+        same(
+            "the slab's edge",
+            drawn(p.slab_edge),
+            [1.0, 1.0, 1.0, s.number("--selected-edge")],
+        );
         let pairs = [
             ("titles and the query", c.text, "--text-1"),
             ("a row's source and kind", c.meta, "--text-2"),
@@ -1335,10 +1350,38 @@ fn the_spectral_colours_are_its_tokens() {
         }
     }
     assert_eq!(s.value("--text-row-meta").trim(), "13px");
-    assert_eq!(
-        s.value("--grain-peak").trim().parse::<f32>().ok(),
-        Some(crate::ui::grain::PEAK),
-        "the grain's peak is --grain-peak"
+    // The material's tokens, each the stylesheet's.
+    let m = crate::ui::material::MATERIAL;
+    let numbers = [
+        ("--glass-opacity", m.glass.opacity),
+        ("--light-intensity", m.light.intensity),
+        ("--light-position", m.light.position),
+        ("--light-spread", m.light.spread),
+        ("--light-falloff", m.light.falloff),
+        ("--bottom-reflection", m.bottom_reflection),
+        ("--grain-scale", m.grain_scale),
+        ("--grain-intensity", m.grain_intensity),
+        ("--grain-density", m.grain_density),
+        ("--spectral-intensity", m.spectral_intensity),
+        ("--spectral-spread", m.spectral_spread),
+        ("--bevel-thickness", m.bevel_thickness),
+        ("--selected-opacity", m.selected_opacity),
+        ("--selected-edge", m.selected_edge),
+        ("--row-radius", m.radii.row),
+        ("--tile-radius", m.radii.tile),
+        ("--popover-radius", m.radii.popover),
+        ("--key-radius", m.radii.key),
+    ];
+    let wrong: Vec<String> = numbers
+        .into_iter()
+        .filter(|(token, native)| (s.number(token) - f64::from(*native)).abs() > 1e-6)
+        .map(|(token, native)| format!("{token}: drawn {native}, the sheet {}", s.value(token)))
+        .collect();
+    assert!(wrong.is_empty(), "the material:\n{}", wrong.join("\n"));
+    same(
+        "the glass's tint",
+        s.colour("--glass-tint"),
+        drawn(Hsla::from(gpui_kit::rgb(m.glass.tint))),
     );
     assert_eq!(
         crate::ui::launcher::SPECTRAL_META_SIZE,

@@ -1580,8 +1580,6 @@
   --surface: #111113;
   --elevated: #19191c;
   --selected-fill: #242427;
-  --slab-top: #28282b;
-  --slab-foot: #222225;
   --hover-fill: #1a1a1d;
   --border: #2d2d31;
   --edge-lit: #3a3a3f;
@@ -1602,11 +1600,29 @@
   --spectral-magenta: #ff7ad9;
   --spectral-amber: #ffc46b;
   --spectral-red: #ff7a66;
-  --grain-peak: 0.012;
-  /* Frosted (Brandon, 2026-11-25): the desktop blurred under a tint of
-     --surface at --backdrop-tint, the surface at --frost over it. */
-  --backdrop-tint: 0.8;
-  --frost: 0.82;
+  /* The material (brief 2, section 10). Windows' acrylic blurs the desktop
+     and takes no strength for it; the page lays the smoked glass over its
+     sheet, the light at the top bevel's head and its weaker reflection at
+     the bottom, grain only inside that light, the bevel's run and fringe. */
+  --glass-tint: #0e0e10;
+  --glass-opacity: 0.9;
+  --light-intensity: 0.085;
+  --light-position: 0.5;
+  --light-spread: 200px;
+  --light-falloff: 120px;
+  --bottom-reflection: 0.3;
+  --grain-scale: 1px;
+  --grain-intensity: 0.07;
+  --grain-density: 0.24;
+  --spectral-intensity: 0.32;
+  --spectral-spread: 56px;
+  --bevel-thickness: 1px;
+  --selected-opacity: 0.075;
+  --selected-edge: 0.06;
+  --row-radius: 6px;
+  --tile-radius: 6px;
+  --popover-radius: 10px;
+  --key-radius: 4px;
   --text-row-meta: 13px;
 }
 

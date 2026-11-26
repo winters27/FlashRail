@@ -303,39 +303,68 @@ fn spectral_inks_are_opaque_and_one_per_role() {
     }
 }
 
-/// In Spectral the selected row is a neutral slab lit along its top and left; with effects full
-/// the slab's light splits into the fringe at its head, and grain lies only where that light
-/// falls: a band under the slab's lit top edge, never over the window, the rows or the chin
-/// (Brandon: "we only want grain where light comes in"). The window draws no edge of its own:
-/// DWM's ring is its one edge.
+/// The specks of grain the last frame painted, as their device rectangles and colours: quads one
+/// grain across, white or black, fainter than any fill.
+fn grain_painted(launcher: &mut Launcher) -> Vec<(Speck, gpui::Hsla)> {
+    launcher.cx.update(|window, _| {
+        let scale = window.scale_factor();
+        let side = flashrail_native::ui::material::MATERIAL.grain_scale;
+        window
+            .painted_quads()
+            .iter()
+            .filter_map(|quad| {
+                let colour = quad.background.as_solid()?;
+                let b = quad.bounds;
+                let one = |length: f32| (length - side).abs() < 0.01;
+                let grain = one(b.size.width.0)
+                    && one(b.size.height.0)
+                    && colour.s == 0.0
+                    && (colour.l == 0.0 || colour.l == 1.0)
+                    && colour.a > 0.0
+                    && colour.a < 0.1;
+                grain.then(|| {
+                    let at = Speck {
+                        y: b.origin.y.0 / scale,
+                        side: b.size.height.0 / scale,
+                    };
+                    (at, colour)
+                })
+            })
+            .collect()
+    })
+}
+
+/// Where a speck of grain was painted, in logical pixels: its top and its side.
+#[derive(Clone, Copy, Debug)]
+struct Speck {
+    y: f32,
+    side: f32,
+}
+
+/// In Spectral the selected row is a clean slab, a touch brighter than the glass, with a
+/// delicate edge and no light of its own: no grain on it or on any row, no fringe, no lit
+/// head (brief 2, section 7). It moves with the selection and stays as distinct with effects
+/// reduced. The window draws no ring of its own: DWM's is its one edge.
 #[gpui::test]
-fn the_selected_row_is_a_neutral_slab_with_a_lit_top_and_left_edge(cx: &mut TestAppContext) {
+fn the_selected_row_is_a_clean_slab_with_a_delicate_edge_and_no_light_of_its_own(
+    cx: &mut TestAppContext,
+) {
     let rows = vec![
         crate::row("app", "Firefox", "", "Application"),
         crate::row("app", "Files", "", "Application"),
     ];
     let mut launcher = open(cx, rows);
     spectral(&mut launcher, flashrail_core::preferences::Effects::Full);
-    for drawn in [
-        "slab",
+    assert!(launcher.cx.debug_bounds("slab").is_some(), "the slab is not drawn");
+    for gone in [
         "slab-edge-top",
         "slab-edge-left",
         "slab-fringe",
         "slab-grain",
+        "window-ring",
     ] {
-        assert!(
-            launcher.cx.debug_bounds(drawn).is_some(),
-            "{drawn} is not drawn"
-        );
-    }
-    for gone in ["window-grain", "chin-grain", "window-edge-lit", "window-ring"] {
         assert!(launcher.cx.debug_bounds(gone).is_none(), "{gone} is drawn");
     }
-    let grain = launcher.cx.debug_bounds("slab-grain").expect("the slab's grain");
-    assert!(
-        f32::from(grain.size.height) <= flashrail_native::ui::launcher::LIGHT_BAND,
-        "the grain runs past the light's band: {grain:?}"
-    );
     // The selected row is the slab (the slab's probe is the row's own): the first, a row above
     // the second.
     let slab = launcher.cx.debug_bounds("slab").expect("the slab");
@@ -343,19 +372,19 @@ fn the_selected_row_is_a_neutral_slab_with_a_lit_top_and_left_edge(cx: &mut Test
     assert_eq!(slab.size, second.size, "the slab is not a row");
     assert!(slab.origin.y < second.origin.y, "the slab is not the first row");
     assert!(launcher.cx.debug_bounds("row-0").is_none(), "the first row is not the slab");
-    let top = launcher.cx.debug_bounds("slab-edge-top").expect("its top edge");
-    assert_eq!(
-        (f32::from(top.size.height), top.origin.y),
-        (1.0, slab.origin.y),
-        "the top edge is one pixel along the slab's top"
-    );
-    let left = launcher.cx.debug_bounds("slab-edge-left").expect("its left edge");
-    assert_eq!(
-        (f32::from(left.size.width), left.origin.x),
-        (1.0, slab.origin.x),
-        "the left edge is one pixel along the slab's left"
-    );
-    // Moved off, the first row is no slab: no edge light on an unselected row.
+    // No speck of grain on a row, the slab included: the grain stays above the search row's line.
+    let grains = grain_painted(&mut launcher);
+    assert!(!grains.is_empty(), "no grain in the light");
+    let rows_top = f32::from(slab.origin.y);
+    let window = launcher.cx.debug_bounds("window-light").expect("the window's light");
+    let chin_top = f32::from(window.origin.y + window.size.height)
+        - flashrail_native::ui::launcher::CHIN_HEIGHT;
+    let on_rows: Vec<_> = grains
+        .iter()
+        .filter(|(at, _)| at.y + at.side > rows_top && at.y < chin_top)
+        .collect();
+    assert!(on_rows.is_empty(), "grain on the rows: {:?}", &on_rows[..on_rows.len().min(4)]);
+    // Moved off, the first row is no slab.
     launcher.pressed("down");
     let moved = launcher.cx.debug_bounds("slab").expect("the slab moved");
     assert_eq!(moved.origin, second.origin, "the slab did not move with the selection");
@@ -363,33 +392,98 @@ fn the_selected_row_is_a_neutral_slab_with_a_lit_top_and_left_edge(cx: &mut Test
         launcher.cx.debug_bounds("row-0").is_some(),
         "the first row is still the slab"
     );
-    assert!(launcher.view.read_with(launcher.cx, |view, _| view.grain_held()));
+    // With effects reduced the slab is the same slab.
+    spectral(&mut launcher, flashrail_core::preferences::Effects::Reduced);
+    let reduced = launcher.cx.debug_bounds("slab").expect("no slab with effects reduced");
+    assert_eq!(reduced, moved, "the slab changed with effects reduced");
 }
 
-/// "Reduce effects" draws no grain and no fringe and lets the grain's tile go; the slab keeps
-/// its edges, each one solid line; the glass themes draw neither.
+/// Spectral's window is lit at the top bevel's head: a soft spill under it, a one-pixel run just
+/// inside DWM's ring, a fringe only at its brightest part, grain only in that light and above the
+/// search row's line; the bottom bevel carries a weaker reflection inside the footer's band,
+/// with less grain (brief 2, sections 3 and 4).
 #[gpui::test]
-fn reduced_effects_draw_no_grain_and_no_fringe(cx: &mut TestAppContext) {
+fn the_window_is_lit_at_the_top_bevels_head_with_a_weaker_reflection_below(
+    cx: &mut TestAppContext,
+) {
+    use flashrail_native::ui::launcher::SEARCH_HEIGHT;
     let rows = vec![crate::row("app", "Firefox", "", "Application")];
     let mut launcher = open(cx, rows);
     spectral(&mut launcher, flashrail_core::preferences::Effects::Full);
-    assert!(launcher.view.read_with(launcher.cx, |view, _| view.grain_held()));
+    for drawn in [
+        "window-light",
+        "light-spill",
+        "light-grain",
+        "bevel-top",
+        "bevel-fringe",
+        "window-reflection",
+        "bevel-bottom",
+    ] {
+        assert!(launcher.cx.debug_bounds(drawn).is_some(), "{drawn} is not drawn");
+    }
+    let scale = launcher.cx.update(|window, _| window.scale_factor());
+    let run = launcher.cx.debug_bounds("bevel-top").expect("the top run");
+    assert_eq!(
+        (f32::from(run.origin.y) * scale, f32::from(run.size.height) * scale),
+        (1.0, 1.0),
+        "the top run is not the device pixel row inside DWM's ring"
+    );
+    let foot = launcher.cx.debug_bounds("bevel-bottom").expect("the bottom run");
+    let window = launcher.cx.debug_bounds("window-light").expect("the window's light");
+    let bottom = f32::from(window.origin.y + window.size.height);
+    assert!(
+        ((bottom - f32::from(foot.origin.y + foot.size.height)) * scale - 1.0).abs() < 0.01,
+        "the bottom run is not the device pixel row inside DWM's ring: {foot:?} in {window:?}"
+    );
+    let grains = grain_painted(&mut launcher);
+    let (upper, lower): (Vec<_>, Vec<_>) = grains.iter().partition(|(at, _)| at.y < bottom / 2.0);
+    assert!(!upper.is_empty() && !lower.is_empty(), "{} and {}", upper.len(), lower.len());
+    assert!(
+        upper.iter().all(|(at, _)| at.y + at.side <= SEARCH_HEIGHT + 0.01),
+        "grain past the search row's line"
+    );
+    assert!(
+        lower.iter().all(|(at, _)| at.y >= bottom - flashrail_native::ui::launcher::CHIN_HEIGHT),
+        "the reflection's grain outside the footer's band"
+    );
+    assert!(lower.len() * 3 < upper.len(), "the reflection grains as much as the light");
+    let held = launcher.view.read_with(launcher.cx, |view, _| view.grain_held());
+    assert_eq!(held, (upper.len(), lower.len()), "painted grain is not the held grain");
+    // Mostly specks of light, some of shade.
+    let light = upper.iter().filter(|(_, c)| c.l == 1.0).count();
+    assert!(light * 2 > upper.len() && light < upper.len(), "{light} of {}", upper.len());
+}
+
+/// "Reduce effects" draws no light, no grain and no fringe, and lets the grain go; the slab
+/// stays; the glass themes draw none of Spectral's light and keep their own ring.
+#[gpui::test]
+fn reduced_effects_draw_no_light_grain_or_fringe(cx: &mut TestAppContext) {
+    let rows = vec![crate::row("app", "Firefox", "", "Application")];
+    let mut launcher = open(cx, rows);
+    spectral(&mut launcher, flashrail_core::preferences::Effects::Full);
+    assert_ne!(launcher.view.read_with(launcher.cx, |view, _| view.grain_held()), (0, 0));
     spectral(&mut launcher, flashrail_core::preferences::Effects::Reduced);
-    for gone in ["slab-fringe", "slab-grain"] {
+    let light = [
+        "window-light",
+        "light-spill",
+        "light-grain",
+        "bevel-top",
+        "bevel-fringe",
+        "window-reflection",
+        "bevel-bottom",
+    ];
+    for gone in light {
         assert!(
             launcher.cx.debug_bounds(gone).is_none(),
             "{gone} drawn with effects reduced"
         );
     }
-    for kept in ["slab", "slab-edge-top", "slab-edge-left"] {
-        assert!(
-            launcher.cx.debug_bounds(kept).is_some(),
-            "{kept} is missing with effects reduced"
-        );
-    }
-    assert!(
-        !launcher.view.read_with(launcher.cx, |view, _| view.grain_held()),
-        "the grain's tile is held with effects reduced"
+    assert!(grain_painted(&mut launcher).is_empty(), "grain painted with effects reduced");
+    assert!(launcher.cx.debug_bounds("slab").is_some(), "the slab is missing with effects reduced");
+    assert_eq!(
+        launcher.view.read_with(launcher.cx, |view, _| view.grain_held()),
+        (0, 0),
+        "the grain is held with effects reduced"
     );
     restyled(
         &mut launcher,
@@ -398,7 +492,7 @@ fn reduced_effects_draw_no_grain_and_no_fringe(cx: &mut TestAppContext) {
             ..Appearance::default()
         },
     );
-    for gone in ["slab", "slab-fringe", "slab-grain"] {
+    for gone in light.iter().chain(&["slab"]) {
         assert!(launcher.cx.debug_bounds(gone).is_none(), "{gone} drawn in Frost");
     }
     assert!(
@@ -656,4 +750,77 @@ fn keycaps_are_one_quiet_cap_per_chord(cx: &mut TestAppContext) {
     );
     let frost = flashrail_native::ui::theme::row_colours(Theme::Frost, 1.0);
     assert_eq!(flashrail_native::ui::launcher::chord_caps(&chord, frost, false).len(), 2);
+}
+
+/// A web search row wears its engine's badge at the icon's bottom right (D240 a, E7): the
+/// engine's mark from Simple Icons in its brand colour, or the primary ink where that colour
+/// would not read on the disc; a globe for an engine Simple Icons has no mark for (Bing) and for
+/// one of the person's own; Quick AI's row none. Every built-in engine but Bing has a mark, each
+/// a path the launcher's reader takes, from the version the notices name.
+#[gpui::test]
+fn a_web_search_wears_its_engines_badge_and_a_custom_one_the_globe(cx: &mut TestAppContext) {
+    use flashrail_native::ui::engines::{MARKS, VERSION};
+    use flashrail_native::ui::launcher::{badge_inks, BADGE, BADGE_INSET, TILE};
+    let web = |key: &str, title: &str| {
+        let mut row = crate::row("websearch", title, "Web Searches", "Command");
+        row.id = format!("fallback:{key}");
+        row
+    };
+    let rows = vec![
+        web("google", "Google Search"),
+        web("bing", "Bing Search"),
+        web("custom:https://example.org/?q={query}", "Example Search"),
+        web("quickAi", "Quick AI"),
+    ];
+    let mut launcher = open(cx, rows);
+    spectral(&mut launcher, flashrail_core::preferences::Effects::Full);
+    for key in ["google", "bing", "custom:https://example.org/?q={query}"] {
+        let selector: &'static str = Box::leak(format!("engine-badge-{key}").into_boxed_str());
+        let badge = launcher.cx.debug_bounds(selector).unwrap_or_else(|| panic!("{key}: no badge"));
+        assert_eq!(f32::from(badge.size.width), BADGE, "{key}: the badge's size");
+        assert_eq!(f32::from(badge.size.height), BADGE);
+    }
+    assert!(
+        launcher.cx.debug_bounds("engine-badge-quickAi").is_none(),
+        "Quick AI wears an engine's badge"
+    );
+    // At the icon's bottom right: its centre BADGE_INSET inside the icon's corner.
+    let google = launcher.cx.debug_bounds("engine-badge-google").expect("Google's badge");
+    let row = launcher.cx.debug_bounds("slab").expect("the selected row");
+    let centre = f32::from(google.origin.x) + BADGE / 2.0;
+    let corner = f32::from(row.origin.x) + flashrail_native::ui::launcher::ROW_INSET + TILE;
+    assert!(
+        (centre - (corner - BADGE_INSET)).abs() < 0.5,
+        "the badge is not at the icon's bottom right: {google:?} in {row:?}"
+    );
+    let colours = flashrail_native::ui::theme::row_colours(Theme::Spectral, 1.0);
+    let (_, ink, path) = badge_inks("google", colours);
+    assert_eq!(ink, gpui::rgb(0x4285f4).into(), "Google's mark is not in its colour");
+    assert!(path.is_some());
+    let (_, ink, _) = badge_inks("wikipedia", colours);
+    assert_eq!(ink, colours.text, "Wikipedia's black mark is not lifted to the primary ink");
+    for globe in ["bing", "custom:https://example.org/?q={query}"] {
+        let (_, ink, path) = badge_inks(globe, colours);
+        assert_eq!((ink, path), (colours.text_2, None), "{globe} is not the globe");
+    }
+    let unmarked: Vec<&str> = flashrail_core::websearch::ENGINES
+        .iter()
+        .map(|engine| engine.id)
+        .filter(|id| !MARKS.iter().any(|mark| mark.id == *id))
+        .collect();
+    assert_eq!(unmarked, ["bing"], "an engine lost or gained its mark");
+    for mark in MARKS {
+        assert!(mark.path.starts_with('M') && mark.path.ends_with('Z'), "{}", mark.id);
+        assert!(
+            mark.path.chars().all(|c| "MLCZ0123456789.,- ".contains(c)),
+            "{}: a command the reader does not take",
+            mark.id
+        );
+    }
+    let notice = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../resources/NOTICE"))
+        .expect("the notices");
+    assert!(
+        notice.contains(&format!("Search engine marks (Simple Icons {VERSION},")),
+        "the notices do not name Simple Icons {VERSION}"
+    );
 }

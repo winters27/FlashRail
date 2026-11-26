@@ -233,10 +233,29 @@ impl Theme {
     pub fn tint_alpha(self, asked: u8) -> u8 {
         match self {
             Theme::FrostLight => (u16::from(asked) * 7 / 10) as u8,
-            // Spectral's frost is fixed, with its surface's own alpha over it, so its inks hold
-            // their contrast over any wallpaper, a white one included (`--backdrop-tint`).
+            // Spectral's smoked glass is the page's own tint, laid at `--glass-opacity` over the
+            // compositor's sheet (`Material::glass`), so the sheet carries none.
             Theme::Spectral => SPECTRAL_TINT_ALPHA,
             _ => asked,
+        }
+    }
+
+    /// The compositor material this theme's window is given when `asked` is the preference.
+    ///
+    /// Spectral's is Windows' acrylic whatever was asked, short of none: the plain composition
+    /// blur draws near black behind the launcher's DirectComposition window (luma 3.6 over
+    /// black, white and red alike, read from the display, build 26300), so it is no glass.
+    /// The acrylic (`DWMSBT_TRANSIENTWINDOW`) ignores the tint it is handed and lays a
+    /// luminosity layer of its own that lifts and greys what is behind it (black reads luma 54
+    /// through it, a near-black navy +40, white 146), and shows a flat fallback grey (65) while
+    /// Windows draws the window inactive: that is the washed-out glass. Spectral's smoked glass
+    /// is the page's own tint laid over it dense enough to take that lift back out. The other
+    /// themes keep what was asked.
+    pub fn material(self, asked: Backdrop) -> Backdrop {
+        match (self, asked) {
+            (_, Backdrop::None) => Backdrop::None,
+            (Theme::Spectral, _) => Backdrop::Acrylic,
+            (_, asked) => asked,
         }
     }
 
@@ -248,8 +267,9 @@ impl Theme {
     }
 }
 
-/// The opacity of Spectral's tint on the backdrop sheet, out of 255 (`--backdrop-tint`, 0.8).
-pub const SPECTRAL_TINT_ALPHA: u8 = 204;
+/// The opacity of Spectral's tint on the compositor's sheet, out of 255: none, since the page
+/// lays the smoked glass itself ([`Theme::material`]); Windows 11's acrylic ignores it anyway.
+pub const SPECTRAL_TINT_ALPHA: u8 = 0;
 
 /// How much of the launcher's light and texture is drawn (`appearance.effects`).
 ///
@@ -3263,6 +3283,21 @@ mod sealed_paths {
         let unknown: Appearance =
             serde_json::from_str(r#"{ "theme": "moss", "effects": "sparkly" }"#).expect("read");
         assert_eq!((unknown.theme, unknown.effects), (Theme::Moss, Effects::Full));
+    }
+
+    /// Spectral's window is given Windows' acrylic whatever backdrop is asked, none excepted
+    /// (the plain blur draws black behind it), and its sheet no tint (the page lays the smoked
+    /// glass); the other themes keep what was asked.
+    #[test]
+    fn spectral_glass_is_acrylic_under_the_pages_own_tint() {
+        for asked in [Backdrop::Acrylic, Backdrop::Blur] {
+            assert_eq!(Theme::Spectral.material(asked), Backdrop::Acrylic, "{asked:?}");
+        }
+        assert_eq!(Theme::Spectral.material(Backdrop::None), Backdrop::None);
+        for asked in [Backdrop::Acrylic, Backdrop::Blur, Backdrop::None] {
+            assert_eq!(Theme::Frost.material(asked), asked, "{asked:?}");
+        }
+        assert_eq!(Theme::Spectral.tint_alpha(232), 0, "the sheet carries a tint");
     }
 
     /// One unreadable value must not cost every other setting.
