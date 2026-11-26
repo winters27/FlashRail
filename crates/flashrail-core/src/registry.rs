@@ -291,6 +291,19 @@ pub fn app_record(name: &str, path: &str, icon: Option<String>, kind: &str) -> C
     app_entry(name, path, icon, "app", kind)
 }
 
+/// The row for a program WinGet installed: mode `cli` for a console program, which opens in a
+/// terminal of its own, and `app` for one with a window of its own.
+pub fn winget_record(app: &crate::apps::AppRecord) -> CommandRecord {
+    let console = app.winget.as_ref().is_some_and(|tool| tool.console);
+    app_entry(
+        &app.name,
+        &app.path,
+        app.icon_source.clone(),
+        if console { "cli" } else { "app" },
+        crate::apps::categorize(app),
+    )
+}
+
 /// A bare executable found on `%PATH%`.
 ///
 /// Kept distinct from an application because there are an order of magnitude

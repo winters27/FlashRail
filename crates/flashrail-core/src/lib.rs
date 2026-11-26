@@ -362,6 +362,13 @@ pub(crate) fn scan_everything(
     // Folders somebody named themselves, walked exactly as the Start Menu is.
     let mine = apps::scan_folders(&sources.folders);
 
+    // What WinGet installed: its links, and the Path folders of its packages.
+    let winget = if sources.winget_links {
+        apps::scan_winget()
+    } else {
+        Vec::new()
+    };
+
     // Games, which no other source above can see: Steam writes a Start Menu
     // entry for almost nothing, so a machine full of them looks empty.
     let games = if sources.games {
@@ -417,6 +424,20 @@ pub(crate) fn scan_everything(
         }
     }
 
+    /*
+     * WinGet's programs, after the shortcuts and before everything the registry or the Path
+     * adds, sharing the names and launches those are judged by.
+     *
+     * Judged by what a link points at, not by the link: two names for one executable, or a
+     * Path folder the PATH scan also reads, are one row. A console program is `cli`, which
+     * Enter opens in a terminal that stays; one with a window is an ordinary application.
+     */
+    for app in &winget {
+        if taken.keep(app) {
+            out.push(registry::winget_record(app));
+        }
+    }
+
     for app in &packaged {
         if taken.keep(app) {
             out.push(registry::app_record(
@@ -465,9 +486,11 @@ pub(crate) fn scan_everything(
     }
 
     println!(
-        "[flashrail] {} shortcuts, {} packaged, {} on PATH, {} in named folders, {} games",
+        "[flashrail] {} shortcuts, {} packaged, {} from WinGet, {} on PATH, {} in named folders, \
+         {} games",
         shortcuts.len(),
         packaged.len(),
+        winget.len(),
         on_path.len(),
         mine.len(),
         games.len()
@@ -1109,6 +1132,7 @@ mod tests {
             app_paths: false,
             installed_programs: false,
             path_executables: false,
+            winget_links: false,
             windows_settings: true,
             games: false,
             folders: vec![folder.path().to_string_lossy().into_owned()],

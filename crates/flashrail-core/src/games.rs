@@ -520,6 +520,7 @@ fn steam_games(root: &Path) -> Vec<AppRecord> {
                 icon_source: steam_logo(root, &id),
                 path: format!("{GAME}steam/{id}"),
                 name,
+                winget: None,
             });
         }
     }
@@ -550,6 +551,7 @@ fn epic_games(folder: &Path) -> Vec<AppRecord> {
                 icon_source: icon,
                 path: format!("{GAME}epic/{id}"),
                 name,
+                winget: None,
             });
         }
     }

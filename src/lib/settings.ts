@@ -126,6 +126,8 @@ export interface Sources {
   appPaths: boolean;
   installedPrograms: boolean;
   pathExecutables: boolean;
+  /** Programs WinGet installed: its Links folders and the Path folders of its packages. */
+  wingetLinks: boolean;
   windowsSettings: boolean;
   /** Installed games, read from the Steam and Epic libraries. */
   games: boolean;

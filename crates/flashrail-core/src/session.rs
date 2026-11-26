@@ -199,6 +199,26 @@ mod windows_impl {
         }
     }
 
+    /// Whether a `WM_SETTINGCHANGE`'s `lParam` is the text "Environment", which is how Windows
+    /// says an environment variable (the Path) was changed. Any other area, and none, is not.
+    /// At most twelve characters are read, and none past the terminator.
+    fn names_environment(lparam: LPARAM) -> bool {
+        if lparam.0 == 0 {
+            return false;
+        }
+        const NAME: &str = "Environment";
+        let text = lparam.0 as *const u16;
+        for (at, wanted) in NAME.encode_utf16().chain([0]).enumerate() {
+            // SAFETY: `lParam` of this message is a NUL-terminated string or null; a unit is
+            // read only after the ones before it were not the terminator.
+            let unit = unsafe { *text.add(at) };
+            if !(unit == wanted || (unit < 128 && (unit as u8).eq_ignore_ascii_case(&(wanted as u8)))) {
+                return false;
+            }
+        }
+        true
+    }
+
     /// Tells this subclass apart from anybody else's on the same window.
     ///
     /// The pair of the procedure address and this number is the identity
@@ -290,6 +310,11 @@ mod windows_impl {
                 // The taskbar's theme is one of the settings a broadcast announces; the tray's
                 // mark follows it here, on the thread that owns the icon.
                 core.platform.follow_taskbar();
+                // The environment (the Path among it) changed: what WinGet put on it is looked
+                // for again. An event, as every install is: nothing polls for it.
+                if names_environment(lparam) {
+                    core.startup.environment_changed(core);
+                }
                 return next();
             }
             WM_DISPLAYCHANGE | WM_DPICHANGED => {

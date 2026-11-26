@@ -30,8 +30,13 @@ pub trait Startup: Send + Sync {
     fn arm_keyboard_hook(&self, core: &'static Core);
     /// Gives dictation its settings and arms or removes its hook as they say.
     fn apply_dictation(&self, core: &'static Core, settings: &DictationSettings, paused: bool);
-    /// Watches the folders applications install shortcuts into, and reindexes when one changes.
-    fn watch_installs(&self, core: &'static Core, roots: Vec<PathBuf>);
+    /// Watches the folders applications install shortcuts into, and reindexes when one changes;
+    /// and the `tools` folders (WinGet's Links and package folders), each by its own entries
+    /// and waited for where it does not exist yet.
+    fn watch_installs(&self, core: &'static Core, roots: Vec<PathBuf>, tools: Vec<PathBuf>);
+    /// The Path or another environment variable changed (`WM_SETTINGCHANGE` "Environment"):
+    /// the index is built again when what the Path reaches is indexed.
+    fn environment_changed(&self, core: &'static Core);
     /// Reads last run's index and ranking, then scans what is installed.
     fn load_index(&self, core: &'static Core);
     /// Reads last run's file index of `scope`'s roots, walks them again and watches them, less
@@ -60,12 +65,14 @@ impl Startup for RealStartup {
         crate::apply_dictation(core, settings, paused);
     }
 
-    fn watch_installs(&self, core: &'static Core, roots: Vec<PathBuf>) {
-        let watcher = crate::apps_watch::AppWatcher::start(
+    fn watch_installs(&self, core: &'static Core, roots: Vec<PathBuf>, tools: Vec<PathBuf>) {
+        let watcher = crate::apps_watch::AppWatcher::start_tools(
             core,
             roots,
+            tools,
             crate::apps_watch::Pace::USUAL,
             move || crate::reload_index(core),
+            || {},
         );
         if let Some(watcher) = watcher {
             // Held for the life of the core: dropping it ends the watch.
@@ -73,6 +80,16 @@ impl Startup for RealStartup {
                 crate::say!("the install watch was started twice; the second is let go");
             }
         }
+    }
+
+    fn environment_changed(&self, core: &'static Core) {
+        // On the runtime, not on the window's thread the broadcast arrived on: the setting is
+        // behind an async lock, and the scan it may start is not that thread's to wait for.
+        core.threads.handle().spawn(async move {
+            if core.prefs.inner.lock().await.sources.winget_links {
+                crate::reload_index(core);
+            }
+        });
     }
 
     fn load_index(&self, core: &'static Core) {
@@ -102,6 +119,10 @@ pub enum StartupCall {
     ArmKeyboardHook,
     ApplyDictation { enabled: bool, paused: bool },
     WatchInstalls(Vec<PathBuf>),
+    /// The folders watched for what WinGet installs, beside the install roots.
+    WatchTools(Vec<PathBuf>),
+    /// The environment changed.
+    EnvironmentChanged,
     LoadIndex,
     IndexFiles(Vec<PathBuf>),
     Args,
@@ -168,8 +189,13 @@ impl Startup for FakeStartup {
         });
     }
 
-    fn watch_installs(&self, _core: &'static Core, roots: Vec<PathBuf>) {
+    fn watch_installs(&self, _core: &'static Core, roots: Vec<PathBuf>, tools: Vec<PathBuf>) {
         self.record(StartupCall::WatchInstalls(roots));
+        self.record(StartupCall::WatchTools(tools));
+    }
+
+    fn environment_changed(&self, _core: &'static Core) {
+        self.record(StartupCall::EnvironmentChanged);
     }
 
     fn load_index(&self, _core: &'static Core) {
@@ -321,7 +347,8 @@ fn reads(core: &'static Core, prefs: &Preferences) {
             prefs.general.open_at_login,
             crate::autostart::Asked::AtStart,
         );
-        core.startup.watch_installs(core, install_roots(&prefs));
+        core.startup
+            .watch_installs(core, install_roots(&prefs), tool_folders(&prefs));
         let scope = prefs.files.indexed_scope();
         // As the preferences were built, so a settings change that applied its own folders
         // while this one resolved is not walked over with the start's.
@@ -387,9 +414,37 @@ pub(crate) fn install_roots(prefs: &Preferences) -> Vec<PathBuf> {
     roots
 }
 
+/// The folders WinGet's programs show up in, when they are listed: its Links folders, and the
+/// Path folders of its packages (the ones that are on the Path now: a package added to it later
+/// is found by the environment's change, and watched from the next start).
+pub(crate) fn tool_folders(prefs: &Preferences) -> Vec<PathBuf> {
+    if !prefs.sources.winget_links {
+        return Vec::new();
+    }
+    let mut folders = crate::apps::winget_link_folders();
+    folders.extend(crate::apps::winget_path_folders());
+    folders
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// WinGet's folders are watched when its programs are listed, and not otherwise.
+    #[test]
+    fn winget_folders_are_watched_only_while_its_programs_are_listed() {
+        let mut prefs = Preferences::default();
+        prefs.sources.winget_links = false;
+        assert!(tool_folders(&prefs).is_empty());
+
+        prefs.sources.winget_links = true;
+        let folders = tool_folders(&prefs);
+        let links = crate::apps::winget_link_folders();
+        assert!(!links.is_empty(), "no Links folder is named");
+        for link in links {
+            assert!(folders.contains(&link), "{link:?} is not watched: {folders:?}");
+        }
+    }
 
     /// A forced welcome on a machine that has settings writes nothing; a real first run writes them.
     #[test]

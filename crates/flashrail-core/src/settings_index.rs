@@ -707,6 +707,12 @@ pub const SETTINGS: &[Setting] = &[
     s(
         "sources",
         "Applications",
+        "WinGet command-line tools",
+        "winget links packages cli command line ffmpeg terminal",
+    ),
+    s(
+        "sources",
+        "Applications",
         "Windows settings pages",
         "control panel applets",
     ),

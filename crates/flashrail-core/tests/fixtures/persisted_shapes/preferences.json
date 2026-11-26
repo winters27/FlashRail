@@ -110,6 +110,7 @@
     "appPaths": true,
     "installedPrograms": true,
     "pathExecutables": false,
+    "wingetLinks": true,
     "windowsSettings": true,
     "games": true,
     "folders": [],

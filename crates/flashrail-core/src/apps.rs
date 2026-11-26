@@ -28,6 +28,22 @@ pub struct AppRecord {
     /// nothing here and fall back to a lettered tile.
     #[serde(default)]
     pub icon_source: Option<String>,
+    /// Set for a program WinGet put on the Path: what it is run as.
+    #[serde(default)]
+    pub winget: Option<Tool>,
+}
+
+/// A program WinGet put on the Path, by a link in its Links folder or a Path folder of its package.
+///
+/// The record's `path` is the link or the executable, which is the name the program is run by;
+/// this is what it resolves to, which is what it is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tool {
+    /// The executable the link points at (the executable itself for a package's own).
+    pub target: String,
+    /// Whether it is a console program (PE subsystem 3), which is opened in a terminal of its
+    /// own; a program with a window of its own is an application.
+    pub console: bool,
 }
 
 /// Prefix marking an entry that is launched through the Apps folder.
@@ -169,6 +185,7 @@ fn walk(dir: &Path, depth: usize, out: &mut Vec<AppRecord>) {
             name: name.to_string(),
             icon_source: Some(full.clone()),
             path: full,
+            winget: None,
         });
     }
 }
@@ -390,6 +407,7 @@ pub fn scan_apps_folder_within(
                         .or_else(|| package_logo(&e.install)),
                     path: format!("{APPS_FOLDER}{}", e.app_id),
                     name: e.name,
+                    winget: None,
                 }
             } else {
                 // An App Paths entry is a plain executable, so it launches and
@@ -398,6 +416,7 @@ pub fn scan_apps_folder_within(
                     icon_source: Some(e.target.clone()),
                     path: e.target,
                     name: tidy_name(&e.name),
+                    winget: None,
                 }
             }
         })
@@ -643,6 +662,12 @@ pub fn target_key(record: &AppRecord) -> Option<String> {
         return None;
     }
 
+    // A program WinGet linked is what the link points at, however many names reach it: the
+    // link's own path says nothing about what runs.
+    if let Some(tool) = &record.winget {
+        return Some(tool.target.to_ascii_lowercase());
+    }
+
     let path = std::path::Path::new(&record.path);
 
     let resolved = if record.path.to_ascii_lowercase().ends_with(".lnk") {
@@ -714,6 +739,241 @@ pub fn differ_only_in_arguments(a: &AppRecord, b: &AppRecord) -> bool {
     matches!((launch_key(a), launch_key(b)), (Some(x), Some(y)) if x != y)
 }
 
+// ------------------------------------------------------------------ WinGet
+
+/*
+ * The programs WinGet installs.
+ *
+ * A portable package is not in the Start Menu, and WinGet makes it reachable two ways: a link to
+ * its executable in a `Links` folder (one per scope, both on the Path), or the package's own
+ * folder added to the Path. Neither reaches the other sources: `scan_path_executables` skips a
+ * symlink, and a package's folder is one of a thousand Path entries it takes whole or not at all.
+ * Raycast lists them, so a launcher that does not looks as if it lost ffmpeg.
+ */
+
+/// `%LOCALAPPDATA%\Microsoft\WinGet` and `%ProgramFiles%\WinGet`: where a user's and a machine's
+/// links and packages live.
+fn winget_homes() -> Vec<PathBuf> {
+    let mut homes = Vec::new();
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        homes.push(PathBuf::from(local).join("Microsoft").join("WinGet"));
+    }
+    if let Ok(files) = std::env::var("ProgramFiles") {
+        homes.push(PathBuf::from(files).join("WinGet"));
+    }
+    homes
+}
+
+/// The folders WinGet puts its links in.
+pub(crate) fn winget_link_folders() -> Vec<PathBuf> {
+    winget_homes()
+        .into_iter()
+        .map(|home| home.join("Links"))
+        .collect()
+}
+
+/// The folders WinGet unpacks packages under.
+pub(crate) fn winget_package_roots() -> Vec<PathBuf> {
+    winget_homes()
+        .into_iter()
+        .map(|home| home.join("Packages"))
+        .collect()
+}
+
+/// The directories of `paths` (each a `;`-separated Path, its variables already expanded) that
+/// are inside one of the package `roots`, once each, in the order they are named.
+pub(crate) fn path_package_folders(paths: &[String], roots: &[PathBuf]) -> Vec<PathBuf> {
+    let roots: Vec<String> = roots
+        .iter()
+        .map(|root| root.to_string_lossy().into_owned())
+        .collect();
+    let mut seen = std::collections::HashSet::new();
+    let mut found = Vec::new();
+    for entry in paths.iter().flat_map(|path| path.split(';')) {
+        let dir = entry.trim().trim_matches('"');
+        if dir.is_empty() || roots.is_empty() || !crate::catalog::inside_any(dir, &roots) {
+            continue;
+        }
+        if seen.insert(dir.trim_end_matches('\\').to_lowercase()) {
+            found.push(PathBuf::from(dir));
+        }
+    }
+    found
+}
+
+/// The user's and the machine's `Path` as the registry holds them, with their variables
+/// expanded: `Path` is `REG_EXPAND_SZ`, so `%USERPROFILE%` is in it as such, and a prefix test
+/// on the unexpanded text would never match a package folder.
+#[cfg(windows)]
+fn registry_paths() -> Vec<String> {
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+
+    [
+        read_string(HKEY_CURRENT_USER, "Environment", "Path"),
+        read_string(
+            HKEY_LOCAL_MACHINE,
+            r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
+            "Path",
+        ),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|path| crate::icons::expand_env(&path))
+    .collect()
+}
+
+#[cfg(not(windows))]
+fn registry_paths() -> Vec<String> {
+    Vec::new()
+}
+
+/// The folders of the Path (the registry's, so a change WinGet has just made is in it) that
+/// are WinGet packages'.
+pub(crate) fn winget_path_folders() -> Vec<PathBuf> {
+    path_package_folders(&registry_paths(), &winget_package_roots())
+}
+
+/// Whether the executable at `path` is a console program: the PE optional header's Subsystem
+/// is 3 (`IMAGE_SUBSYSTEM_WINDOWS_CUI`). The same offset in a 32-bit and a 64-bit image. A file
+/// that cannot be read, or is not a PE image, is not one.
+pub(crate) fn is_console_program(path: &Path) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut dos = [0u8; 64];
+    if file.read_exact(&mut dos).is_err() || &dos[..2] != b"MZ" {
+        return false;
+    }
+    let at = u32::from_le_bytes([dos[0x3C], dos[0x3D], dos[0x3E], dos[0x3F]]) as u64;
+    let mut pe = [0u8; 4 + 20 + 70];
+    if file.seek(SeekFrom::Start(at)).is_err()
+        || file.read_exact(&mut pe).is_err()
+        || &pe[..4] != b"PE\0\0"
+    {
+        return false;
+    }
+    // The signature, the 20-byte file header, then the Subsystem 68 bytes into the optional one.
+    u16::from_le_bytes([pe[4 + 20 + 68], pe[4 + 20 + 69]]) == 3
+}
+
+/// A link's target: what `read_link` says, joined to the link's folder when it is relative, and
+/// without the `\\?\` prefix the file system puts on a full path.
+fn link_target(folder: &Path, said: PathBuf) -> PathBuf {
+    let full = if said.is_relative() {
+        folder.join(said)
+    } else {
+        said
+    };
+    // `..` and `.` taken out as text: `canonicalize` would put the prefix back, and two names
+    // for one file have to come out as one string to be one program.
+    let mut clean = PathBuf::new();
+    for part in full.components() {
+        match part {
+            std::path::Component::ParentDir => {
+                clean.pop();
+            }
+            std::path::Component::CurDir => {}
+            other => clean.push(other.as_os_str()),
+        }
+    }
+    match clean.to_string_lossy().strip_prefix(r"\\?\") {
+        Some(plain) if !plain.starts_with("UNC\\") => PathBuf::from(plain),
+        _ => clean,
+    }
+}
+
+/// The programs WinGet linked in `links` and the executables directly in `package_folders`,
+/// one row per program.
+///
+/// A link's target is `read_link` made absolute; a package's executable is its own target, so a
+/// program reached both ways is one row. A link whose target is gone is dropped (the package was
+/// removed and the link was left). Of several names for one target the shorter wins, and of two
+/// of one length the first in ordinal order. The name is the file's stem, the path the link or
+/// the executable (what is run), the icon the target's, and the mode `cli` for a console
+/// program and `app` for one with a window.
+pub(crate) fn winget_tools(links: &[PathBuf], package_folders: &[PathBuf]) -> Vec<AppRecord> {
+    let mut best: std::collections::HashMap<String, (String, PathBuf, PathBuf)> =
+        std::collections::HashMap::new();
+    let mut consider = |name: String, path: PathBuf, target: PathBuf| {
+        let key = target.to_string_lossy().to_lowercase();
+        let better = best.get(&key).is_none_or(|(held, ..)| {
+            (name.chars().count(), name.as_str()) < (held.chars().count(), held.as_str())
+        });
+        if better {
+            best.insert(key, (name, path, target));
+        }
+    };
+    let is_exe = |path: &Path| {
+        path.extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+    };
+
+    for folder in links {
+        let Ok(entries) = std::fs::read_dir(folder) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !is_exe(&path) {
+                continue;
+            }
+            let target = match std::fs::read_link(&path) {
+                Ok(said) => link_target(folder, said),
+                Err(_) if entry.file_type().is_ok_and(|t| t.is_file()) => path.clone(),
+                Err(_) => continue,
+            };
+            let Some(name) = path.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if target.exists() && !is_noise(name) {
+                consider(name.to_string(), path.clone(), target);
+            }
+        }
+    }
+
+    for folder in package_folders {
+        let Ok(entries) = std::fs::read_dir(folder) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !is_exe(&path) || !entry.file_type().is_ok_and(|t| t.is_file()) {
+                continue;
+            }
+            let Some(name) = path.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if !is_noise(name) {
+                consider(name.to_string(), path.clone(), path);
+            }
+        }
+    }
+
+    let mut found: Vec<AppRecord> = best
+        .into_values()
+        .map(|(name, path, target)| {
+            let console = is_console_program(&target);
+            let target = target.to_string_lossy().into_owned();
+            AppRecord {
+                name,
+                path: path.to_string_lossy().into_owned(),
+                icon_source: Some(target.clone()),
+                winget: Some(Tool { target, console }),
+            }
+        })
+        .collect();
+    found.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then(a.path.cmp(&b.path)));
+    found
+}
+
+/// What WinGet installed: its links, and the executables in the Path folders of its packages.
+pub fn scan_winget() -> Vec<AppRecord> {
+    winget_tools(&winget_link_folders(), &winget_path_folders())
+}
+
 /// The names and the launches already in the index, which each later source is judged against:
 /// an entry is kept unless its name is taken or something that launches the same way is.
 pub struct Taken {
@@ -778,7 +1038,11 @@ pub fn scan_path_executables() -> Vec<AppRecord> {
     let Ok(path) = std::env::var("PATH") else {
         return Vec::new();
     };
+    scan_path_dirs(&path)
+}
 
+/// [`scan_path_executables`] over a `;`-separated `path`, which a case can name.
+pub(crate) fn scan_path_dirs(path: &str) -> Vec<AppRecord> {
     let covered: Vec<PathBuf> = shortcut_roots();
     let mut seen_dirs = std::collections::HashSet::new();
     let mut found = Vec::new();
@@ -827,6 +1091,7 @@ pub fn scan_path_executables() -> Vec<AppRecord> {
                 name: name.to_string(),
                 icon_source: Some(path.to_string_lossy().to_string()),
                 path: path.to_string_lossy().to_string(),
+                winget: None,
             });
         }
     }
@@ -1402,6 +1667,7 @@ mod launches {
             name: name.to_string(),
             path: path.to_string(),
             icon_source: Some(path.to_string()),
+            winget: None,
         }
     }
 
@@ -1519,5 +1785,162 @@ mod launches {
         assert!(!taken.keep(&record("Prompt", &cut.to_string_lossy())));
         // A program that is not a shortcut never does.
         assert!(!taken.keep(&record("Prompt", r"C:\Elsewhere\prompt.exe")));
+    }
+}
+
+#[cfg(test)]
+mod winget {
+    use super::*;
+
+    /// The smallest PE image the subsystem is read from: the DOS header's `e_lfanew` at 0x3C,
+    /// the signature, a 20-byte file header and an optional header whose Subsystem is 68 bytes in.
+    fn pe_image(subsystem: u16) -> Vec<u8> {
+        let mut bytes = vec![0u8; 0x40 + 4 + 20 + 70];
+        bytes[..2].copy_from_slice(b"MZ");
+        bytes[0x3C..0x40].copy_from_slice(&0x40u32.to_le_bytes());
+        bytes[0x40..0x44].copy_from_slice(b"PE\0\0");
+        let at = 0x40 + 4 + 20 + 68;
+        bytes[at..at + 2].copy_from_slice(&subsystem.to_le_bytes());
+        bytes
+    }
+
+    fn program(path: &Path, subsystem: u16) -> PathBuf {
+        std::fs::create_dir_all(path.parent().expect("a folder")).expect("folders");
+        std::fs::write(path, pe_image(subsystem)).expect("a program");
+        path.to_path_buf()
+    }
+
+    fn link(at: &Path, target: &str) {
+        std::fs::create_dir_all(at.parent().expect("a folder")).expect("folders");
+        std::os::windows::fs::symlink_file(target, at)
+            .unwrap_or_else(|err| panic!("a symbolic link cannot be made here ({err}); the case needs Developer Mode or elevation"));
+    }
+
+    /// The PE subsystem decides the mode: 3 is a console, 2 a window, anything else (not a PE
+    /// image, too short, missing) is not a console.
+    #[test]
+    fn the_subsystem_says_console_or_window() {
+        let dir = tempfile::tempdir().expect("a folder");
+        assert!(is_console_program(&program(&dir.path().join("cui.exe"), 3)));
+        assert!(!is_console_program(&program(&dir.path().join("gui.exe"), 2)));
+        std::fs::write(dir.path().join("text.exe"), b"not an image at all, but long enough to read")
+            .expect("a file");
+        assert!(!is_console_program(&dir.path().join("text.exe")));
+        std::fs::write(dir.path().join("short.exe"), b"MZ").expect("a file");
+        assert!(!is_console_program(&dir.path().join("short.exe")));
+        assert!(!is_console_program(&dir.path().join("missing.exe")));
+    }
+
+    /// Links resolve (a relative target against the link's folder), a program reached by two
+    /// links and a Path folder is one row under the shorter name, equal lengths go to the first
+    /// in ordinal order, a link whose target is gone is dropped, and the mode is the PE's.
+    #[test]
+    fn links_and_path_packages_share_one_set_of_targets() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let root = dir.path();
+        let one = program(&root.join("Packages").join("A").join("one.exe"), 3);
+        let two = program(&root.join("Packages").join("B").join("two.exe"), 2);
+        let solo = program(&root.join("Packages").join("C").join("solo.exe"), 3);
+        let links = root.join("Links");
+        // Relative, then absolute: one program however the link says where it is.
+        link(&links.join("one.exe"), r"..\Packages\A\one.exe");
+        link(&links.join("longer-name.exe"), &one.to_string_lossy());
+        link(&links.join("bb.exe"), &two.to_string_lossy());
+        link(&links.join("ba.exe"), &two.to_string_lossy());
+        link(&links.join("gone.exe"), &root.join("Packages").join("Removed").join("gone.exe").to_string_lossy());
+        std::fs::write(links.join("readme.txt"), b"not a program").expect("a file");
+
+        let found = winget_tools(
+            &[links.clone(), root.join("no Links here")],
+            &[root.join("Packages").join("A"), root.join("Packages").join("C")],
+        );
+
+        let shown: Vec<(&str, bool)> = found
+            .iter()
+            .map(|one| (one.name.as_str(), one.winget.as_ref().expect("a tool").console))
+            .collect();
+        assert_eq!(shown, [("ba", false), ("one", true), ("solo", true)], "{found:?}");
+        let by = |name: &str| found.iter().find(|one| one.name == name).expect("a row");
+        assert_eq!(by("one").path, links.join("one.exe").to_string_lossy());
+        assert_eq!(by("one").icon_source.as_deref(), Some(&*one.to_string_lossy()));
+        assert_eq!(by("one").winget.as_ref().map(|t| t.target.as_str()), Some(&*one.to_string_lossy()));
+        assert_eq!(by("ba").path, links.join("ba.exe").to_string_lossy());
+        assert_eq!(by("ba").icon_source.as_deref(), Some(&*two.to_string_lossy()));
+        assert_eq!(by("solo").path, solo.to_string_lossy(), "a package's own is the program itself");
+
+        // Judged by what a link points at: the launch is the same as the program's own.
+        let direct = AppRecord {
+            name: "one".to_string(),
+            path: one.to_string_lossy().into_owned(),
+            icon_source: None,
+            winget: None,
+        };
+        assert!(launch_key(by("one")).is_some());
+        assert_eq!(launch_key(by("one")), launch_key(&direct));
+
+        // The rows: a console program is `cli`, one with a window is an application.
+        assert_eq!(crate::registry::winget_record(by("one")).mode, "cli");
+        assert_eq!(crate::registry::winget_record(by("ba")).mode, "app");
+        assert_eq!(crate::registry::winget_record(by("solo")).extension_title, "Application");
+    }
+
+    /// With the Path on as well, a package folder on the Path gives one row, not two: what the
+    /// PATH scan finds and what WinGet's scan finds are one launch, judged by the executable.
+    #[test]
+    fn a_path_package_the_path_scan_also_finds_is_one_row() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let folder = dir.path().join("Packages").join("Tool.Solo");
+        program(&folder.join("solo.exe"), 3);
+
+        let winget = winget_tools(&[], std::slice::from_ref(&folder));
+        let on_path = scan_path_dirs(&folder.to_string_lossy());
+        assert_eq!((winget.len(), on_path.len()), (1, 1));
+
+        let mut taken = Taken::seeded(["Builtin".to_string()]);
+        let mut rows = Vec::new();
+        for app in winget.iter().chain(&on_path) {
+            if taken.keep(app) {
+                rows.push(app.name.clone());
+            }
+        }
+        assert_eq!(rows, ["solo"]);
+        // Under another name, still the same executable.
+        let mut renamed = on_path[0].clone();
+        renamed.name = "solo-again".to_string();
+        assert!(!taken.keep(&renamed), "the launch was already taken");
+    }
+
+    /// Only Path directories inside a packages folder count, whatever their case or trailing
+    /// separator, and each once; a sibling that merely starts with the folder's name does not.
+    #[test]
+    fn only_path_folders_inside_the_packages_folder_are_packages() {
+        let roots = [PathBuf::from(r"C:\Users\x\AppData\Local\Microsoft\WinGet\Packages")];
+        let paths = [
+            r"C:\Windows;c:\users\X\appdata\local\microsoft\winget\packages\Foo.Bar_src\;".to_string(),
+            r"C:\Users\x\AppData\Local\Microsoft\WinGet\Packages;C:\Users\x\AppData\Local\Microsoft\WinGet\PackagesOld\y;C:\Users\x\AppData\Local\Microsoft\WinGet\Packages\Foo.Bar_src".to_string(),
+        ];
+        assert_eq!(
+            path_package_folders(&paths, &roots),
+            [PathBuf::from(r"c:\users\X\appdata\local\microsoft\winget\packages\Foo.Bar_src\")]
+        );
+        assert!(path_package_folders(&paths, &[]).is_empty());
+    }
+
+    /// The registry's Path is `REG_EXPAND_SZ`: what is read has no variable left in it, or a
+    /// prefix test against a packages folder would never match a package that is on it.
+    #[test]
+    fn the_registry_path_is_read_expanded() {
+        let paths = registry_paths();
+        for path in &paths {
+            let lower = path.to_lowercase();
+            for variable in ["%systemroot%", "%userprofile%", "%localappdata%", "%programfiles%"] {
+                assert!(!lower.contains(variable), "{variable} left in {path}");
+            }
+        }
+        // The machine's Path always names the system folder.
+        assert!(
+            paths.iter().any(|path| path.to_lowercase().contains("\\system32")),
+            "no Path was read: {paths:?}"
+        );
     }
 }

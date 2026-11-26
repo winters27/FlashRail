@@ -115,3 +115,39 @@ fn a_settings_broadcast_publishes_only_a_change() {
     window.send(WM_SETTINGCHANGE, 0, 0);
     assert_eq!(*heard.lock().unwrap(), [now], "the change was published once, as it reads now");
 }
+
+/// A settings broadcast whose area is "Environment" (the Path changed) asks the start to look
+/// again, once each; any other area, or none, does not, and a longer word that begins the same
+/// way is not the area either.
+#[test]
+fn an_environment_broadcast_asks_for_the_index_to_be_read_again() {
+    use flashrail_core::startup::StartupCall;
+
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let asked = |built: &crate::support::Built| {
+        built
+            .startup
+            .calls()
+            .iter()
+            .filter(|call| matches!(call, StartupCall::EnvironmentChanged))
+            .count()
+    };
+    let window = OwnWindow::open(200, 100);
+    assert!(flashrail_core::session::watch(built.core, window.hwnd));
+
+    let text = |said: &str| -> Vec<u16> { said.encode_utf16().chain([0]).collect() };
+    for said in ["intl", "Policy", "Environments", "Environ", ""] {
+        let wide = text(said);
+        window.send(WM_SETTINGCHANGE, 0, wide.as_ptr() as isize);
+    }
+    window.send(WM_SETTINGCHANGE, 0, 0);
+    assert_eq!(asked(&built), 0, "an area that is not the environment asked");
+
+    let wide = text("Environment");
+    window.send(WM_SETTINGCHANGE, 0, wide.as_ptr() as isize);
+    assert_eq!(asked(&built), 1);
+    let lower = text("environment");
+    window.send(WM_SETTINGCHANGE, 0, lower.as_ptr() as isize);
+    assert_eq!(asked(&built), 2, "the area's case is not part of its name");
+}

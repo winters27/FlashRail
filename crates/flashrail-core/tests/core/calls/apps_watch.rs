@@ -69,6 +69,75 @@ fn start() {
     drop(watcher);
 }
 
+/// A tool folder that does not exist yet is waited for from the nearest folder above it, by that
+/// folder's own entries: nothing written beside the way to it, or below a sibling, asks for a
+/// rebuild; each step toward it moves the watch down, and the folder appearing asks for one;
+/// then an executable in it does, and a file that is not one does not.
+#[test]
+fn start_tools() {
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let home = temp.path().join("Home");
+    let wanted = home.join("WinGet").join("Links");
+    std::fs::create_dir_all(home.join("Other")).expect("a folder above, with a sibling");
+
+    let (asked, rebuilds) = std::sync::mpsc::channel();
+    let pace = Pace {
+        settle: Duration::from_millis(100),
+        quiet: Duration::ZERO,
+    };
+    let watcher = AppWatcher::start_tools(
+        built.core,
+        Vec::new(),
+        vec![wanted.clone()],
+        pace,
+        move || {
+            let _ = asked.send(());
+        },
+        || {},
+    )
+    .expect("the nearest folder above is watched");
+    let nothing = |why: &str| {
+        assert!(rebuilds.recv_timeout(Duration::from_millis(1500)).is_err(), "{why}");
+    };
+
+    // Beside the way to it, and below something that is not on it.
+    std::fs::write(home.join("Other").join("tool.exe"), "x").expect("a file under a sibling");
+    std::fs::create_dir(home.join("Other").join("deeper")).expect("a folder under a sibling");
+    std::fs::write(home.join("Other").join("deeper").join("more.exe"), "x").expect("a file");
+    std::fs::write(home.join("beside.exe"), "x").expect("an executable beside the way");
+    std::fs::create_dir(home.join("Elsewhere")).expect("a sibling folder");
+    nothing("what is written beside the way to the folder asked for a rebuild");
+
+    // The first step toward it: the watch moves down, and nothing is in it yet.
+    std::fs::create_dir(home.join("WinGet")).expect("the first folder on the way");
+    nothing("a folder on the way, with the wanted one not there yet, asked for a rebuild");
+    std::fs::write(home.join("Other").join("late.exe"), "x").expect("a file under a sibling");
+    nothing("the watch above was kept");
+
+    // The folder itself.
+    std::fs::create_dir(&wanted).expect("the wanted folder");
+    rebuilds
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the wanted folder appearing asks for a rebuild");
+    while rebuilds.recv_timeout(Duration::from_millis(500)).is_ok() {}
+
+    // In it: an executable counts, and a file that is not one does not.
+    std::fs::write(wanted.join("readme.txt"), "x").expect("a file");
+    nothing("a file that is not a program asked for a rebuild");
+    std::fs::write(wanted.join("rg.exe"), "x").expect("an executable");
+    rebuilds
+        .recv_timeout(Duration::from_secs(10))
+        .expect("an executable in the folder asks for a rebuild");
+
+    let report = built.core.shutdown();
+    assert!(
+        !report.not_stopped.iter().any(|name| name == "flashrail-install-watch"),
+        "a quit ends the waiting thread: {report:?}"
+    );
+    drop(watcher);
+}
+
 /// A burst that overflows a root's buffer while the watch's thread is held (3,000 files
 /// written, a program group made among them) loses its events: the watch reads the roots again
 /// and asks for a rebuild, and the group made in the burst is watched from then on.

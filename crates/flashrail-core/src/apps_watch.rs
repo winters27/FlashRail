@@ -73,8 +73,112 @@ enum Seen {
     /// The watch lost changes (a directory's buffer overflowed in a burst): every root is
     /// watched again, and the index rebuilt.
     Lost,
+    /// The next folder on the way to one the tools are waited for in appeared: the watches are
+    /// brought to what exists now.
+    Appeared,
     /// The watcher was dropped, or Flashrail is stopping.
     Done,
+}
+
+/// What the watch's handler needs to know about the tool folders, which the thread that waits
+/// keeps up to date as folders appear.
+#[derive(Default)]
+struct Aim {
+    /// Each tool folder that exists, in lower case: an executable appearing in one counts.
+    folders: std::collections::HashSet<String>,
+    /// Each entry of an existing folder that leads toward one that does not exist yet, in lower
+    /// case: it appearing is the only thing the folder above it is watched for.
+    next: std::collections::HashSet<String>,
+}
+
+/// A path as the handler compares them: lower case, no trailing separator.
+fn key_of(path: &Path) -> String {
+    path.to_string_lossy()
+        .trim_end_matches('\\')
+        .to_lowercase()
+}
+
+/// The folders programs show up in that are not roots (WinGet's Links, and package folders on the
+/// Path), each watched for its own entries and nothing below them.
+///
+/// A folder that does not exist yet is waited for from the nearest folder above it that does,
+/// **by that folder's own entries and not recursively**: watching `C:\Program Files` whole
+/// would report every file any program writes below it. The handler passes on only the one
+/// entry that leads toward the wanted folder appearing ([`Aim::next`]); the watch is then moved
+/// to the folder that appeared, and the one above it let go.
+struct ToolWatches {
+    wanted: Vec<PathBuf>,
+    watched: std::collections::HashSet<PathBuf>,
+    real: std::collections::HashSet<PathBuf>,
+}
+
+impl ToolWatches {
+    fn new(wanted: Vec<PathBuf>) -> ToolWatches {
+        ToolWatches {
+            wanted,
+            watched: Default::default(),
+            real: Default::default(),
+        }
+    }
+
+    /// Brings the watches to what exists now, saying each one that failed through `failed`.
+    /// Answers whether a wanted folder exists that did not when this last looked.
+    fn settle(
+        &mut self,
+        watcher: &mut dyn notify::Watcher,
+        aim: &std::sync::Mutex<Aim>,
+        mut failed: impl FnMut(&Path, &notify::Error),
+    ) -> bool {
+        let mut desired = std::collections::HashSet::new();
+        let mut real = std::collections::HashSet::new();
+        let mut now = Aim::default();
+        for folder in &self.wanted {
+            if folder.is_dir() {
+                desired.insert(folder.clone());
+                real.insert(folder.clone());
+                now.folders.insert(key_of(folder));
+            } else if let Some(above) = folder.ancestors().skip(1).find(|one| one.is_dir()) {
+                if let Some(step) = folder
+                    .strip_prefix(above)
+                    .ok()
+                    .and_then(|rest| rest.components().next())
+                {
+                    now.next.insert(key_of(&above.join(step)));
+                }
+                desired.insert(above.to_path_buf());
+            }
+        }
+        for gone in self.watched.difference(&desired).cloned().collect::<Vec<_>>() {
+            // A folder deleted under its watch has lost it already.
+            let _ = watcher.unwatch(&gone);
+            self.watched.remove(&gone);
+        }
+        for new in desired.difference(&self.watched).cloned().collect::<Vec<_>>() {
+            match watcher.watch(&new, notify::RecursiveMode::NonRecursive) {
+                Ok(()) => {
+                    self.watched.insert(new);
+                }
+                Err(err) => failed(&new, &err),
+            }
+        }
+        let grew = real.iter().any(|one| !self.real.contains(one));
+        self.real = real;
+        *aim.lock().unwrap_or_else(|e| e.into_inner()) = now;
+        grew
+    }
+
+    /// Every watch let go and made again, after the watch lost changes.
+    fn reset(
+        &mut self,
+        watcher: &mut dyn notify::Watcher,
+        aim: &std::sync::Mutex<Aim>,
+        failed: impl FnMut(&Path, &notify::Error),
+    ) {
+        for one in std::mem::take(&mut self.watched) {
+            let _ = watcher.unwatch(&one);
+        }
+        self.settle(watcher, aim, failed);
+    }
 }
 
 /// Watches for applications appearing and disappearing.
@@ -121,13 +225,29 @@ impl AppWatcher {
         reindex: impl Fn() + Send + 'static,
         hold: impl Fn() + Send + 'static,
     ) -> Option<Self> {
-        if roots.is_empty() {
+        Self::start_tools(core, roots, Vec::new(), pace, reindex, hold)
+    }
+
+    /// [`AppWatcher::start_holding`], and the `tools` folders watched beside the roots: each by
+    /// its own entries, and a folder that does not exist yet from the nearest one above it that
+    /// does ([`ToolWatches`]). The tool folders are what WinGet's programs show up in.
+    pub fn start_tools(
+        core: &'static crate::core::Core,
+        roots: Vec<PathBuf>,
+        tools: Vec<PathBuf>,
+        pace: Pace,
+        reindex: impl Fn() + Send + 'static,
+        hold: impl Fn() + Send + 'static,
+    ) -> Option<Self> {
+        if roots.is_empty() && tools.is_empty() {
             return None;
         }
 
         let (tx, rx) = std::sync::mpsc::channel();
         let (done, wake) = (tx.clone(), tx.clone());
         let watched = roots.clone();
+        let aim: Arc<std::sync::Mutex<Aim>> = Arc::default();
+        let looking = aim.clone();
 
         let mut watcher =
             notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
@@ -147,11 +267,37 @@ impl AppWatcher {
                     return;
                 }
 
+                // The tool folders first, which the roots' rules do not cover: the entry that
+                // leads toward a folder being waited for appearing, then an executable in one
+                // that exists. Anything else in them is somebody else's.
+                let mut seen = None;
+                {
+                    let aim = looking.lock().unwrap_or_else(|e| e.into_inner());
+                    for path in &event.paths {
+                        if aim.next.contains(&key_of(path)) {
+                            seen = Some(Seen::Appeared);
+                            break;
+                        }
+                        let in_tools = path
+                            .parent()
+                            .is_some_and(|parent| aim.folders.contains(&key_of(parent)));
+                        if in_tools && worth_reindexing(path) {
+                            seen = Some(Seen::Changed);
+                        }
+                    }
+                }
+                if let Some(seen) = seen {
+                    let _ = tx.send(seen);
+                    return;
+                }
+
                 // Each root is watched whole, so a build or a package cache in a folder on the
                 // Desktop reports here too: what the file index's walk skips by name is dropped
                 // by the path alone, as its own watch drops it.
                 if !event.paths.iter().any(|path| {
-                    worth_reindexing(path) && crate::catalog::worth_watching(path, &watched, &[])
+                    watched.iter().any(|root| path.starts_with(root))
+                        && worth_reindexing(path)
+                        && crate::catalog::worth_watching(path, &watched, &[])
                 }) {
                     return;
                 }
@@ -167,8 +313,11 @@ impl AppWatcher {
         let cannot = |path: &Path, err: &notify::Error| {
             crate::say!("apps: cannot watch {}: {err}", path.display())
         };
-        let (mut folders, watching) =
+        let (mut folders, roots_watched) =
             crate::catalog::RootWatches::start(&mut watcher, &roots, cannot);
+        let mut tool_watches = ToolWatches::new(tools);
+        tool_watches.settle(&mut watcher, &aim, cannot);
+        let watching = roots_watched + tool_watches.watched.len();
 
         if watching == 0 {
             return None;
@@ -199,19 +348,37 @@ impl AppWatcher {
                 // The watch lost changes: every root is watched again (one removed and made
                 // again lost its watch), and that counts as a change whatever it finds, since
                 // what was lost may be a shortcut written in a watched folder.
-                let mut rewatch = || {
+                //
+                // When `lost` is false the folder a tool folder was waited for in has appeared
+                // instead: the watches move to what exists, and the answer is whether a wanted
+                // folder exists now that did not, which is a change, since what is in it was
+                // written before it was watched. Losing changes always counts as one.
+                let mut rewatch = |lost: bool| -> bool {
                     let Some(watcher) = keeping.upgrade() else {
-                        return;
+                        return false;
                     };
                     let mut watcher = watcher.lock().unwrap_or_else(|e| e.into_inner());
-                    crate::say!("apps: the watch lost changes; watching the roots again");
-                    folders.rescan(&mut **watcher, cannot);
+                    if lost {
+                        crate::say!("apps: the watch lost changes; watching the roots again");
+                        folders.rescan(&mut **watcher, cannot);
+                        tool_watches.reset(&mut **watcher, &aim, cannot);
+                        true
+                    } else {
+                        tool_watches.settle(&mut **watcher, &aim, cannot)
+                    }
                 };
 
                 loop {
                     match rx.recv() {
                         Ok(Seen::Changed) => {}
-                        Ok(Seen::Lost) => rewatch(),
+                        Ok(Seen::Lost) => {
+                            rewatch(true);
+                        }
+                        Ok(Seen::Appeared) => {
+                            if !rewatch(false) {
+                                continue;
+                            }
+                        }
                         Ok(Seen::Done) | Err(_) => return,
                     }
 
@@ -250,13 +417,14 @@ impl AppWatcher {
 }
 
 /// Takes changes until `span` passes, or, when `restart` is set, until `span`
-/// passes with none arriving; lost changes are handed to `rewatch` as they come,
-/// and count as a change. Returns false when the watching is over.
+/// passes with none arriving; lost changes are handed to `rewatch(true)` as they come, and
+/// count as a change, and a folder appearing to `rewatch(false)`, which counts as one when it
+/// says a wanted folder exists now. Returns false when the watching is over.
 fn quiet_for(
     rx: &Receiver<Seen>,
     span: Duration,
     restart: bool,
-    rewatch: &mut impl FnMut(),
+    rewatch: &mut impl FnMut(bool) -> bool,
 ) -> bool {
     let mut until = Instant::now() + span;
     loop {
@@ -267,8 +435,13 @@ fn quiet_for(
                 }
             }
             Ok(Seen::Lost) => {
-                rewatch();
+                rewatch(true);
                 if restart {
+                    until = Instant::now() + span;
+                }
+            }
+            Ok(Seen::Appeared) => {
+                if rewatch(false) && restart {
                     until = Instant::now() + span;
                 }
             }

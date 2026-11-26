@@ -393,6 +393,7 @@ fn entries_are_categorised_by_where_they_resolve() {
         name: name.to_string(),
         path: path.to_string(),
         icon_source: None,
+        winget: None,
     };
 
     // A management console is a system tool whatever it is called.

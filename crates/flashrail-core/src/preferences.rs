@@ -601,6 +601,14 @@ pub struct Sources {
     /// The reverse, a first run where a search for "co" offers forty compiler
     /// front ends, is the impression that does not get a second chance.
     pub path_executables: bool,
+    /// The programs WinGet puts on the Path: its Links folders, and the packages it adds Path
+    /// folders for. Mostly command-line tools (ffmpeg, rg), listed as applications that open in
+    /// a terminal.
+    ///
+    /// On for a new install and for a saved file that has no such key: it is a short list of
+    /// programs somebody asked a package manager for by name, where `path_executables` is the
+    /// whole Path.
+    pub winget_links: bool,
     /// Windows settings pages and Control Panel applets.
     pub windows_settings: bool,
     /// Installed games, read from the Steam and Epic libraries.
@@ -780,6 +788,7 @@ impl Default for Sources {
             // of somebody's index on an update is not a default change, it is
             // a bug they cannot explain.
             path_executables: false,
+            winget_links: true,
             windows_settings: true,
             games: true,
             folders: Vec::new(),
@@ -1850,7 +1859,7 @@ impl Sources {
     /// every query, so a word added to either takes effect on the next
     /// keystroke and asking the machine to scan itself again for them would
     /// be a minute of work to change nothing.
-    fn scanned(&self) -> ([bool; 7], &[String]) {
+    fn scanned(&self) -> ([bool; 8], &[String]) {
         (
             [
                 self.shortcuts,
@@ -1858,6 +1867,7 @@ impl Sources {
                 self.app_paths,
                 self.installed_programs,
                 self.path_executables,
+                self.winget_links,
                 self.windows_settings,
                 self.games,
             ],
@@ -2655,6 +2665,22 @@ mod tests {
             "an omitted section keeps a default of false as well"
         );
         assert_eq!(parsed.files.max_results, 20);
+    }
+
+    /// WinGet's programs are on for a file that never heard of them, and a file that turned
+    /// them off keeps them off: the default is the struct's, with no function of its own that
+    /// a stated value could lose to.
+    #[test]
+    fn winget_tools_are_on_for_a_file_with_no_such_key_and_off_for_one_that_says_so() {
+        let older: Preferences =
+            serde_json::from_str(r#"{"sources":{"shortcuts":false}}"#).expect("parses");
+        assert!(!older.sources.shortcuts, "the stated value wins");
+        assert!(older.sources.winget_links, "an older file's sources gain the new one on");
+
+        let off: Preferences =
+            serde_json::from_str(r#"{"sources":{"wingetLinks":false}}"#).expect("parses");
+        assert!(!off.sources.winget_links);
+        assert!(Preferences::default().sources.winget_links);
     }
 
     /// What the editor was last drawing with is what it opens with next time.
