@@ -4601,6 +4601,7 @@
         "leavings::tests::the_entry_that_starts_flashrail_is_always_removed",
         "leavings::tests::the_folder_with_their_work_in_it_is_asked_about",
         "leavings::tests::the_scheduled_tasks_go_without_asking",
+        "lnk::tests::a_shortcut_named_by_environment_variables_gives_that_target",
         "lnk::tests::a_shortcut_with_no_arguments_has_empty_ones",
         "lnk::tests::a_shortcut_with_no_link_info_has_no_link",
         "lnk::tests::a_truncated_shortcut_keeps_its_target_and_not_its_arguments",
@@ -5390,6 +5391,7 @@
         "suite::registry::a_better_kind_of_match_is_what_promotes_a_result",
         "suite::registry::a_blank_alias_is_not_an_alias_that_matches_everything",
         "suite::registry::a_category_the_word_is_only_part_of_stays_weak",
+        "suite::registry::a_control_panel_row_gives_way_to_the_application_its_shortcut_starts",
         "suite::registry::a_guess_is_the_last_thing_offered",
         "suite::registry::a_guess_never_outranks_something_that_actually_matched",
         "suite::registry::a_keyword_has_to_be_the_whole_query_to_count_as_exact",
@@ -6969,7 +6971,9 @@
         "ui::guard::tests::a_callback_that_returns_answers_through_the_guard_and_leaves_no_depth",
         "ui::guard::tests::every_poll_of_a_polled_future_runs_inside_the_guard",
         "ui::guard::tests::with_no_path_installed_a_panic_goes_on_and_the_depth_is_put_back",
+        "ui::icons::tests::a_file_icon_is_drawn_from_a_picture_of_its_slots_size",
         "ui::icons::tests::a_heavier_line_is_stroked_in_its_own_ink",
+        "ui::icons::tests::a_picture_keeps_no_detail_finer_than_its_pixels",
         "ui::icons::tests::a_pngs_decoded_size_comes_from_its_header",
         "ui::icons::tests::large_icons_are_kept_to_a_byte_cap_as_well_as_a_count",
         "ui::material::tests::the_bevel_runs_graphite_to_silver_to_white_at_its_head",
@@ -7156,6 +7160,7 @@
         "list::a_move_pressed_under_a_failing_search_is_dropped_not_kept_for_the_next_answer",
         "list::a_pressure_trim_kept_for_the_hide_is_dropped_when_memory_recovers",
         "list::a_pressure_trim_while_shown_waits_for_the_hide",
+        "list::a_rows_icon_is_drawn_at_the_tiles_size_in_device_pixels",
         "list::a_rows_right_edge_stays_put_when_the_list_starts_to_scroll",
         "list::a_rows_source_sits_on_a_14_px_line",
         "list::open_is_offered_only_with_something_to_open",
@@ -8118,6 +8123,11 @@
       "binary": "flashrail-core/test/probes",
       "name": "probe_settings_history::write_the_id_history_from_todays_catalog",
       "reason": "C-s2: the catalog loader and its humanize, area and icon cases gave way to the Windows settings list (L1 to L5 cover the marks and names); the history probe seeded history.json once"
+    },
+    {
+      "binary": "flashrail-native/lib/flashrail_native",
+      "name": "ui::icons::tests::a_picture_averages_every_pixel_it_covers",
+      "reason": "D289: the picture test also checks an edge stays within two pixels (Lanczos), renamed for it"
     }
   ]
 }

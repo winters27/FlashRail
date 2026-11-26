@@ -299,6 +299,49 @@ fn the_wait_for_an_icon_is_given_up_when_the_list_changes(cx: &mut TestAppContex
     assert_eq!(brain.waiting_asks(), 0);
 }
 
+/// D289: a row's file icon, answered at 64 pixels, is drawn from a picture of the tile's size in
+/// the window's device pixels, so the GPU never samples it down from a larger one.
+#[gpui::test]
+fn a_rows_icon_is_drawn_at_the_tiles_size_in_device_pixels(cx: &mut TestAppContext) {
+    use flashrail_native::ui::icons::Held;
+    use flashrail_native::ui::launcher::TILE;
+    let mut file = row("app", "Steam", "", "Application");
+    file.icon = Icon::File {
+        path: "C:\\steam.exe".into(),
+        letter: "S".into(),
+    };
+    let mut large = tiny_skia::Pixmap::new(64, 64).expect("a pixmap");
+    large.fill(tiny_skia::Color::from_rgba8(20, 40, 160, 255));
+    let brain = std::sync::Arc::new(flashrail_native::ui::brain::FakeBrain::new());
+    brain.set_rows(vec![file]);
+    brain.set_icon("C:\\steam.exe", Ok(Some(large.encode_png().expect("a PNG"))));
+    let launcher = crate::open_over(cx, brain);
+    for _ in 0..3 {
+        launcher.view.update(launcher.cx, |_, cx| cx.notify());
+        launcher.cx.run_until_parked();
+        launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+    let scale = launcher.cx.update(|window, _| window.scale_factor());
+    let held = launcher
+        .view
+        .read_with(launcher.cx, |view, _| view.icons().held("C:\\steam.exe"));
+    let Held::Answered(Some(image)) = held else {
+        panic!("the icon was not answered");
+    };
+    let bytes = image.bytes();
+    let side = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+    assert_eq!(
+        side,
+        (TILE * scale).round() as u32,
+        "the row draws a {side}-pixel picture into a {TILE}-point tile at scale {scale}: the GPU \
+         samples it down"
+    );
+    assert!(
+        launcher.cx.update(|_, cx| image.is_asset_cached(cx)),
+        "the picture the row draws is not the one GPUI holds"
+    );
+}
+
 /// A launcher with one drawn file icon (a real PNG), its image in GPUI's cache.
 fn drawn_icon(cx: &mut TestAppContext) -> (crate::Launcher<'_>, std::sync::Arc<gpui::Image>) {
     use flashrail_native::ui::icons::Held;

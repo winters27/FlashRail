@@ -6,6 +6,12 @@
 //! lettered tile. A failed ask is not kept: the row is lettered until the list next changes,
 //! and asked again then. A mark is Phosphor's
 //! path data made into a small SVG, drawn by GPUI's own image element.
+//!
+//! The brain extracts a file icon larger than any slot draws it (64 pixels). GPUI samples an
+//! image bilinearly with no smaller copies to fall back on, so a picture drawn at a third of its
+//! size skips pixels and its edges break up. Each slot size is drawn from a picture made here at
+//! that slot's size in device pixels with a Lanczos filter, so the GPU draws it pixel for pixel.
+//! An area average was tried first and drew as soft as before: Lanczos keeps an icon's edges.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
@@ -33,10 +39,138 @@ pub enum Held {
     Failed,
 }
 
+/// A file's icon as the brain extracted it, and the pictures of it made for the sizes drawn.
+struct Found {
+    /// The PNG the brain answered.
+    png: Vec<u8>,
+    /// Its picture at each size in device pixels it was drawn at, the latest last.
+    drawn: Vec<(u32, Arc<Image>)>,
+}
+
+impl Found {
+    /// Its picture `pixels` across, made once: the answered PNG made smaller by [`picture`], or
+    /// the PNG itself when it is no larger.
+    fn at(&mut self, pixels: u32) -> Arc<Image> {
+        if let Some(at) = self.drawn.iter().position(|(size, _)| *size == pixels) {
+            let picture = self.drawn.remove(at);
+            self.drawn.push(picture);
+        } else {
+            let bytes = picture(&self.png, pixels).unwrap_or_else(|| self.png.clone());
+            let image = Arc::new(Image::from_bytes(ImageFormat::Png, bytes));
+            self.drawn.push((pixels, image));
+        }
+        self.drawn.last().expect("just pushed").1.clone()
+    }
+
+    /// What it holds: the answered PNG, and each picture's bytes and GPUI's decoded copy.
+    fn bytes(&self) -> usize {
+        self.png.len()
+            + self
+                .drawn
+                .iter()
+                .map(|(_, image)| image.bytes().len() + decoded_png(image.bytes()))
+                .sum::<usize>()
+    }
+
+    fn images(self) -> impl Iterator<Item = Arc<Image>> {
+        self.drawn.into_iter().map(|(_, image)| image)
+    }
+}
+
+/// The lobes of the Lanczos filter [`picture`] makes pictures with.
+const LOBES: f32 = 3.0;
+
+/// The Lanczos filter's weight `x` source steps from a new pixel's centre.
+fn lanczos(x: f32) -> f32 {
+    let sinc = |v: f32| {
+        if v.abs() < 1e-6 {
+            1.0
+        } else {
+            let turned = std::f32::consts::PI * v;
+            turned.sin() / turned
+        }
+    };
+    if x.abs() >= LOBES {
+        0.0
+    } else {
+        sinc(x) * sinc(x / LOBES)
+    }
+}
+
+/// For each of `made` new pixels along a side of `source` old ones, the old pixels it is made
+/// from and their weights, summing to one.
+fn taps(source: u32, made: u32) -> Vec<Vec<(usize, f32)>> {
+    let step = source as f32 / made as f32;
+    (0..made)
+        .map(|at| {
+            let centre = (at as f32 + 0.5) * step;
+            let first = (centre - LOBES * step).floor().max(0.0) as u32;
+            let last = ((centre + LOBES * step).ceil() as u32).min(source);
+            let mut weights: Vec<(usize, f32)> = (first..last)
+                .map(|old| (old as usize, lanczos((old as f32 + 0.5 - centre) / step)))
+                .collect();
+            let total: f32 = weights.iter().map(|(_, w)| w).sum();
+            for (_, weight) in &mut weights {
+                *weight /= total;
+            }
+            weights
+        })
+        .collect()
+}
+
+/// `png` made `pixels` across on its longer side with a Lanczos filter (three lobes, widened to
+/// the step, so every old pixel counts and edges stay sharp), in premultiplied channels so a
+/// transparent pixel lends no colour; `None` when `png` is no larger, or does not decode.
+pub fn picture(png: &[u8], pixels: u32) -> Option<Vec<u8>> {
+    let source = tiny_skia::Pixmap::decode_png(png).ok()?;
+    let (width, height) = (source.width(), source.height());
+    let longer = width.max(height);
+    if pixels == 0 || longer <= pixels {
+        return None;
+    }
+    let ratio = longer as f32 / pixels as f32;
+    let across = ((width as f32 / ratio).round() as u32).max(1);
+    let down = ((height as f32 / ratio).round() as u32).max(1);
+    let from = source.data();
+    // Across first, into `across` by `height`; then down.
+    let mut wide = vec![0.0f32; (across * height * 4) as usize];
+    for (x, weights) in taps(width, across).iter().enumerate() {
+        for y in 0..height as usize {
+            for &(old, weight) in weights {
+                let at = (y * width as usize + old) * 4;
+                for channel in 0..4 {
+                    wide[(y * across as usize + x) * 4 + channel] += from[at + channel] as f32 * weight;
+                }
+            }
+        }
+    }
+    let mut made = tiny_skia::Pixmap::new(across, down)?;
+    let into = made.data_mut();
+    for (y, weights) in taps(height, down).iter().enumerate() {
+        for x in 0..across as usize {
+            let mut sum = [0.0f32; 4];
+            for &(old, weight) in weights {
+                for (channel, total) in sum.iter_mut().enumerate() {
+                    *total += wide[(old * across as usize + x) * 4 + channel] * weight;
+                }
+            }
+            // The filter rings past the old range: alpha back into 0 to 255, each colour into
+            // 0 to its alpha, as premultiplied colour must be.
+            let alpha = sum[3].round().clamp(0.0, 255.0);
+            let at = (y * across as usize + x) * 4;
+            for channel in 0..3 {
+                into[at + channel] = sum[channel].round().clamp(0.0, alpha) as u8;
+            }
+            into[at + 3] = alpha as u8;
+        }
+    }
+    made.encode_png().ok()
+}
+
 /// The file icons answered so far, and the marks made so far.
 #[derive(Default)]
 pub struct Icons {
-    files: HashMap<String, Option<Arc<Image>>>,
+    files: HashMap<String, Option<Found>>,
     order: VecDeque<String>,
     asking: HashSet<String>,
     failed: HashSet<String>,
@@ -47,10 +181,14 @@ pub struct Icons {
 }
 
 impl Icons {
-    /// What is held for `path`.
+    /// What is held for `path`: an answered icon as the picture last drawn of it, or none
+    /// before any is drawn.
     pub fn held(&self, path: &str) -> Held {
         if let Some(icon) = self.files.get(path) {
-            return Held::Answered(icon.clone());
+            return Held::Answered(
+                icon.as_ref()
+                    .and_then(|found| found.drawn.last().map(|(_, image)| image.clone())),
+            );
         }
         if self.asking.contains(path) {
             return Held::Asking;
@@ -59,6 +197,16 @@ impl Icons {
             return Held::Failed;
         }
         Held::Unknown
+    }
+
+    /// What is held for `path`, an answered icon as its picture `pixels` across in device
+    /// pixels, made the first time it is drawn at that size.
+    pub fn at(&mut self, path: &str, pixels: u32) -> Held {
+        match self.files.get_mut(path) {
+            Some(Some(found)) => Held::Answered(Some(found.at(pixels))),
+            Some(None) => Held::Answered(None),
+            None => self.held(path),
+        }
     }
 
     /// How many file icons are answered, asked for and not answered yet, and failed and waiting
@@ -96,19 +244,24 @@ impl Icons {
             self.failed.insert(path);
             return Vec::new();
         };
-        let icon = bytes.map(|bytes| Arc::new(Image::from_bytes(ImageFormat::Png, bytes)));
-        if self.files.insert(path.clone(), icon).is_none() {
-            self.order.push_back(path);
-        }
+        let icon = bytes.map(|png| Found {
+            png,
+            drawn: Vec::new(),
+        });
         let mut forgotten = Vec::new();
+        match self.files.insert(path.clone(), icon) {
+            None => self.order.push_back(path),
+            // Answered again: the pictures of the old answer go.
+            Some(old) => forgotten.extend(old.into_iter().flat_map(Found::images)),
+        }
         let mut held = self.file_bytes();
         // Past the count, or past the bytes: a few big icons hold as much as many small ones.
         // The one just answered is never the one forgotten to make room for itself.
         while self.order.len() > KEPT || (held > KEPT_BYTES && self.order.len() > 1) {
             if let Some(oldest) = self.order.pop_front() {
-                if let Some(Some(image)) = self.files.remove(&oldest) {
-                    held = held.saturating_sub(image.bytes().len() + decoded_png(image.bytes()));
-                    forgotten.push(image);
+                if let Some(Some(found)) = self.files.remove(&oldest) {
+                    held = held.saturating_sub(found.bytes());
+                    forgotten.extend(found.images());
                 }
             }
         }
@@ -117,19 +270,16 @@ impl Icons {
                 .files
                 .values()
                 .flatten()
-                .any(|kept| kept.id() == image.id())
+                .flat_map(|found| found.drawn.iter())
+                .any(|(_, kept)| kept.id() == image.id())
         });
         forgotten
     }
 
-    /// What the kept file icons hold: each PNG's bytes, and the decoded copy GPUI keeps of it
-    /// (width x height x 4, from the PNG's header).
+    /// What the kept file icons hold: each answered PNG's bytes, and each picture made of it with
+    /// the decoded copy GPUI keeps (width x height x 4, from the PNG's header).
     pub fn file_bytes(&self) -> usize {
-        self.files
-            .values()
-            .flatten()
-            .map(|image| image.bytes().len() + decoded_png(image.bytes()))
-            .sum()
+        self.files.values().flatten().map(Found::bytes).sum()
     }
 
     /// What the marks hold: each drawing's SVG text, and GPUI's decoded copy at its size.
@@ -156,6 +306,7 @@ impl Icons {
         files
             .into_values()
             .flatten()
+            .flat_map(Found::images)
             .chain(marks.into_values())
             .chain(ai_marks.into_values())
             .collect()
@@ -280,15 +431,24 @@ mod tests {
             square.fill(tiny_skia::Color::from_rgba8(n, 0, 7, 255));
             square.encode_png().expect("a PNG")
         };
+        // Each drawn at its own size, so GPUI's copy of it is 4 MiB.
         for n in 0..100u8 {
-            icons.answered(format!("C:\\big{n}.exe"), Ok(Some(png(n))));
+            let path = format!("C:\\big{n}.exe");
+            icons.answered(path.clone(), Ok(Some(png(n))));
+            icons.at(&path, 1024);
         }
+        // The next answer makes room.
+        icons.answered("C:\\none.exe".to_string(), Ok(None));
         assert!(
             icons.file_bytes() <= KEPT_BYTES,
             "{} bytes held past the cap of {KEPT_BYTES}",
             icons.file_bytes()
         );
-        assert!(icons.len() < 100 && icons.len() >= 1, "{} kept", icons.len());
+        assert!(
+            icons.len() < 100 && icons.len() >= 2,
+            "{} kept",
+            icons.len()
+        );
         assert!(
             matches!(icons.held("C:\\big99.exe"), Held::Answered(Some(_))),
             "the newest icon was forgotten"
@@ -297,6 +457,81 @@ mod tests {
             matches!(icons.held("C:\\big0.exe"), Held::Unknown),
             "the oldest icon was kept"
         );
+    }
+
+    /// A file icon is drawn from a picture of the slot's size in device pixels, made once per
+    /// size; an icon no larger than the slot is drawn as answered.
+    #[test]
+    fn a_file_icon_is_drawn_from_a_picture_of_its_slots_size() {
+        let mut icons = Icons::default();
+        let mut square = tiny_skia::Pixmap::new(64, 64).expect("a pixmap");
+        square.fill(tiny_skia::Color::from_rgba8(200, 40, 40, 255));
+        let png = square.encode_png().expect("a PNG");
+        icons.answered("C:\\app.exe".to_string(), Ok(Some(png.clone())));
+        let side = |held: Held| match held {
+            Held::Answered(Some(image)) => {
+                let bytes = image.bytes();
+                (
+                    u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]),
+                    u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]),
+                )
+            }
+            _ => panic!("no picture"),
+        };
+        assert_eq!(side(icons.at("C:\\app.exe", 26)), (26, 26), "at 100 %");
+        assert_eq!(side(icons.at("C:\\app.exe", 39)), (39, 39), "at 150 %");
+        let Held::Answered(Some(again)) = icons.at("C:\\app.exe", 26) else {
+            panic!("no picture");
+        };
+        let Held::Answered(Some(first)) = icons.at("C:\\app.exe", 26) else {
+            panic!("no picture");
+        };
+        assert!(Arc::ptr_eq(&again, &first), "the picture was made again");
+        let Held::Answered(Some(whole)) = icons.at("C:\\app.exe", 64) else {
+            panic!("no picture");
+        };
+        assert_eq!(
+            whole.bytes(),
+            &png[..],
+            "a picture made at the icon's own size"
+        );
+    }
+
+    /// A picture keeps no detail finer than its own pixels, and keeps its edges: one-pixel
+    /// stripes of black and white made 26 across from 64 are grey everywhere, where sampling them
+    /// would keep stripes; a black half beside a white half turns within two new pixels.
+    #[test]
+    fn a_picture_keeps_no_detail_finer_than_its_pixels() {
+        let mut halves = tiny_skia::Pixmap::new(64, 64).expect("a pixmap");
+        for (at, pixel) in halves.pixels_mut().iter_mut().enumerate() {
+            let v = if at % 64 < 32 { 0 } else { 255 };
+            *pixel = tiny_skia::PremultipliedColorU8::from_rgba(v, v, v, 255).expect("opaque");
+        }
+        let made = picture(&halves.encode_png().expect("a PNG"), 26).expect("made");
+        let made = tiny_skia::Pixmap::decode_png(&made).expect("decoded");
+        let row: Vec<u8> = made.pixels()[..26].iter().map(|p| p.red()).collect();
+        assert!(
+            row[..12].iter().all(|v| *v <= 10) && row[14..].iter().all(|v| *v >= 245),
+            "the edge spread past two pixels: {row:?}"
+        );
+        let mut stripes = tiny_skia::Pixmap::new(64, 64).expect("a pixmap");
+        for (at, pixel) in stripes.pixels_mut().iter_mut().enumerate() {
+            let white = at % 2 == 0;
+            let v = if white { 255 } else { 0 };
+            *pixel = tiny_skia::PremultipliedColorU8::from_rgba(v, v, v, 255).expect("opaque");
+        }
+        let made = picture(&stripes.encode_png().expect("a PNG"), 26).expect("made");
+        let made = tiny_skia::Pixmap::decode_png(&made).expect("decoded");
+        assert_eq!((made.width(), made.height()), (26, 26));
+        for pixel in made.pixels() {
+            assert!(
+                // 2.46 stripes a pixel: at most 1.46 of them white, at least 1.
+                (100..=156).contains(&pixel.red()) && pixel.alpha() == 255,
+                "a pixel of {} where the stripes average to grey",
+                pixel.red()
+            );
+        }
+        assert_eq!(picture(&stripes.encode_png().expect("a PNG"), 64), None);
     }
 
     /// A line drawn heavier carries an 8-unit stroke in its own ink round its fill, and is kept

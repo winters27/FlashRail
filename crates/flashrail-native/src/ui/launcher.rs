@@ -469,6 +469,9 @@ pub struct LauncherView {
     /// The pointer chose the selection, so it is not scrolled into view.
     pointer_selected: bool,
     icons: Icons,
+    /// The window's device pixels per point at the last draw: what a file icon's picture is
+    /// made at.
+    scale: f32,
     /// What the icons and marks hold, for the memory registry, which reads it from any thread.
     images_held: Arc<std::sync::atomic::AtomicUsize>,
     /// Whether the launcher is up, for the memory registry: a trim it cannot apply while up is
@@ -913,6 +916,7 @@ impl LauncherView {
             viewport: 0.0,
             pointer_selected: false,
             icons: Icons::default(),
+            scale: 1.0,
             images_held: Arc::default(),
             images_in_use: Arc::default(),
             pending_trim: None,
@@ -4460,6 +4464,11 @@ pub fn keycap_on(
 }
 
 /// An icon's box: a tile's size and corners, its picture clipped to them.
+/// `points` in device pixels at `scale`, the size a file icon's picture is made at.
+fn device_pixels(points: f32, scale: f32) -> u32 {
+    (points * scale).round().max(1.0) as u32
+}
+
 fn icon_box() -> gpui_kit::Div {
     div()
         .size(px(TILE))
@@ -4727,12 +4736,12 @@ impl LauncherView {
         cx: &mut Context<Self>,
     ) -> gpui_kit::Div {
         let (Some(s), Icon::Tile(name)) = (self.colours.spectral, &icon) else {
-            return self.icon_face(icon, slot, cx);
+            return self.icon_face(icon, slot, TILE, cx);
         };
         let mark = self.icons.tables.mark(name);
         let slot = slot.rounded(px(SPECTRAL_TILE_RADIUS));
         if mark.path.is_empty() {
-            return self.icon_face(icon, slot, cx);
+            return self.icon_face(icon, slot, TILE, cx);
         }
         if bare {
             let drawing = self
@@ -4769,14 +4778,17 @@ impl LauncherView {
         )
     }
 
-    /// `icon` drawn in `slot`, asking for a file's icon the first time it is drawn.
+    /// `icon` drawn in `slot`, `size` points across, asking for a file's icon the first time it
+    /// is drawn.
     fn icon_face(
         &mut self,
         icon: Icon,
         slot: gpui_kit::Div,
+        size: f32,
         cx: &mut Context<Self>,
     ) -> gpui_kit::Div {
         let colours = self.colours;
+        let pixels = device_pixels(size, self.scale);
         match icon {
             Icon::Emoji(text) | Icon::Glyph(text) => slot.child(character(&text, colours)),
             Icon::Swatch { r, g, b, a } => {
@@ -4838,7 +4850,8 @@ impl LauncherView {
                         }),
                 )
             }
-            Icon::File { path, letter } => match self.icons.held(&path) {
+            Icon::File { path, letter } => match self.icons.at(&path, pixels) {
+                // A picture of the slot's size in device pixels, drawn pixel for pixel.
                 Held::Answered(Some(image)) => {
                     slot.child(img(image).size_full().object_fit(ObjectFit::Contain))
                 }
@@ -5550,13 +5563,13 @@ impl LauncherView {
                     Icon::Letter(letter) => letter_face(letter, slot),
                     Icon::File { path, letter }
                         if matches!(
-                            self.icons.held(&path),
+                            self.icons.at(&path, device_pixels(FAVORITE_ICON, self.scale)),
                             Held::Answered(None) | Held::Failed
                         ) =>
                     {
                         letter_face(letter, slot)
                     }
-                    icon => self.icon_face(icon, slot, cx),
+                    icon => self.icon_face(icon, slot, FAVORITE_ICON, cx),
                 };
                 // The key's place among them is a ring in the accent, as focus is drawn.
                 let focused = self.favorite_at == Some(at);
@@ -5591,6 +5604,7 @@ impl LauncherView {
     }
     /// The launcher's frame: the search row, the line under it, and the list or its empty state.
     fn draw(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui_kit::Div {
+        self.scale = window.scale_factor();
         self.tweens.begin();
         self.sweep_still = !window.is_window_active();
         // The panel's filter field: emptied with a panel that opens empty, the keyboard's while
