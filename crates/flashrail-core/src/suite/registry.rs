@@ -484,6 +484,53 @@ fn windows_settings_are_searchable() {
     eprintln!("{} settings across kinds {:?}", settings.len(), kinds);
 }
 
+/// D6 through a shortcut: the Start menu's "Task Manager" is a shortcut to `taskmgr.exe`, written
+/// as Windows writes its own (the target only in its environment block), and the Control Panel
+/// task of that title and program gives way to it; a task of another program stays.
+#[test]
+fn a_control_panel_row_gives_way_to_the_application_its_shortcut_starts() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let link = dir.path().join("Task Manager.lnk");
+    std::fs::write(
+        &link,
+        crate::lnk::tests::environment_shortcut(r"%windir%\system32\taskmgr.exe"),
+    )
+    .expect("the shortcut written");
+    let link = link.to_string_lossy().to_string();
+    let app = crate::registry::app_record("Task Manager", &link, Some(link.clone()), "Application");
+    let task = |id: &str, program: &str| crate::settings_rows::SettingsRow {
+        id: id.into(),
+        source: "Control Panel".into(),
+        title: "Task Manager".into(),
+        area: "System".into(),
+        tuning: "".into(),
+        open: crate::settings_rows::OpenCommand::Program {
+            program: program.into(),
+            parameters: "/6".into(),
+        },
+        scopes: vec!["control-panel".into()],
+        formerly: Vec::new(),
+        icon: None,
+    };
+    let settings = crate::settings_rows::records(
+        crate::settings_rows::SettingsList {
+            rows: vec![
+                task("setting:task:{TASKMGR}", r"C:\WINDOWS\system32\taskmgr.exe"),
+                task("setting:task:{OTHER}", r"C:\WINDOWS\system32\other.exe"),
+            ],
+            ..Default::default()
+        },
+        &Default::default(),
+    );
+    let index = crate::index_with_settings(vec![app], settings);
+    let ids: Vec<&str> = index.iter().map(|one| one.id.as_str()).collect();
+    assert!(
+        !ids.contains(&"setting:task:{TASKMGR}"),
+        "the Task Manager task stands beside the Task Manager shortcut: {ids:?}"
+    );
+    assert!(ids.contains(&"setting:task:{OTHER}"), "{ids:?}");
+}
+
 /// S1: Windows' keywords find settings rows below every row a name finds: for `wifi`, every
 /// row found by its title comes before the first found only by its tuning; `disk management`
 /// still finds Disk Management, through today's name the partitions task carries.

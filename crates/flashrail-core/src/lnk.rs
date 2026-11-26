@@ -180,9 +180,68 @@ pub fn parse(bytes: &[u8]) -> Option<String> {
     (!found.is_empty()).then_some(found)
 }
 
+/// `EnvironmentVariableDataBlock`: its size and signature, then the target 260 bytes single-byte
+/// and 520 bytes UTF-16.
+const ENVIRONMENT_BLOCK_SIZE: u32 = 0x314;
+const ENVIRONMENT_BLOCK_SIGNATURE: u32 = 0xA000_0001;
+
+/// The target a shortcut writes with environment variables (`%windir%\system32\taskmgr.exe`),
+/// unexpanded, from its `EnvironmentVariableDataBlock`. Windows' own Start menu shortcuts, Task
+/// Manager's among them, record their target only there, with no `LinkInfo` for [`target_of`].
+pub fn environment_target_of(path: &std::path::Path) -> Option<String> {
+    let bytes = std::fs::read(path).ok()?;
+    environment_target(&bytes)
+}
+
+/// [`environment_target_of`] on bytes: the block is found by its size and signature among the
+/// extra data blocks at the end of the file.
+pub fn environment_target(bytes: &[u8]) -> Option<String> {
+    let block = (HEADER_SIZE..bytes.len().saturating_sub(8)).find(|&at| {
+        u32_at(bytes, at) == Some(ENVIRONMENT_BLOCK_SIZE)
+            && u32_at(bytes, at + 4) == Some(ENVIRONMENT_BLOCK_SIGNATURE)
+    })?;
+    let inside = bytes.get(..block + ENVIRONMENT_BLOCK_SIZE as usize)?;
+    let found = wide_at(inside, block + 8 + 260)
+        .or_else(|| ansi_at(&inside[..block + 8 + 260], block + 8))?;
+    (!found.is_empty()).then_some(found)
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// A shortcut that names its target only in an `EnvironmentVariableDataBlock`, as Windows'
+    /// own Start menu shortcuts do: the header, the block and the terminal block.
+    pub(crate) fn environment_shortcut(target: &str) -> Vec<u8> {
+        const HAS_EXP_STRING: u32 = 1 << 9;
+        let mut bytes = vec![0u8; HEADER_SIZE];
+        bytes[..4].copy_from_slice(&(HEADER_SIZE as u32).to_le_bytes());
+        bytes[LINK_FLAGS_OFFSET..LINK_FLAGS_OFFSET + 4]
+            .copy_from_slice(&(HAS_EXP_STRING | IS_UNICODE).to_le_bytes());
+        let mut block = vec![0u8; ENVIRONMENT_BLOCK_SIZE as usize];
+        block[..4].copy_from_slice(&ENVIRONMENT_BLOCK_SIZE.to_le_bytes());
+        block[4..8].copy_from_slice(&ENVIRONMENT_BLOCK_SIGNATURE.to_le_bytes());
+        block[8..8 + target.len()].copy_from_slice(target.as_bytes());
+        for (at, unit) in target.encode_utf16().enumerate() {
+            block[8 + 260 + at * 2..8 + 260 + at * 2 + 2].copy_from_slice(&unit.to_le_bytes());
+        }
+        bytes.extend(block);
+        bytes.extend([0u8; 4]);
+        bytes
+    }
+
+    /// A shortcut with only an environment block has no `LinkInfo` target, and its environment
+    /// target is read whole.
+    #[test]
+    fn a_shortcut_named_by_environment_variables_gives_that_target() {
+        let bytes = environment_shortcut(r"%windir%\system32\taskmgr.exe");
+        assert_eq!(parse(&bytes), None);
+        assert_eq!(
+            environment_target(&bytes).as_deref(),
+            Some(r"%windir%\system32\taskmgr.exe")
+        );
+        assert_eq!(environment_target(&shortcut(r"C:\a.exe", [None; 4], true)), None);
+    }
 
     /// A shortcut file written out field by field: the header, a `LinkInfo` holding `target`
     /// (both the single-byte and the Unicode copy), then the StringData the arguments sit in.

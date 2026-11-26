@@ -534,10 +534,14 @@ def system_path(path):
 
 
 def icon_file(resource):
-    """The file of an icon resource written `file,index`."""
+    """An icon resource written `file,index`, kept as `file,index` with the file in `%SystemRoot%`
+    form: a library such as imageres.dll holds hundreds of icons, and its first is not this one."""
     if not resource:
         return None
-    return system_path(resource.split(",")[0].strip().strip('"'))
+    file, _, index = resource.partition(",")
+    file = system_path(file.strip().strip('"'))
+    index = index.strip()
+    return f"{file},{index}" if re.fullmatch(r"-?\d+", index) else file
 
 
 def in32(name):

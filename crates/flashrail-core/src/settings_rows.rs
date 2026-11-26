@@ -78,7 +78,8 @@ pub struct SettingsRow {
     /// Ids the row held before, in the list's order: the first with the person's state on it
     /// is the row's id for this build.
     pub formerly: Vec<Box<str>>,
-    /// An absolute file to draw its icon from, or none.
+    /// An absolute file to draw its icon from, `file,index` for one icon of several in it, or
+    /// none.
     pub icon: Option<Box<str>>,
 }
 

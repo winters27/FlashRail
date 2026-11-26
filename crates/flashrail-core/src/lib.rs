@@ -541,7 +541,8 @@ pub(crate) fn scan_everything(
 /// The scan's rows with the settings rows after them, one per id. A settings row never
 /// deletes an application of its title; a Control Panel row whose title and program are an
 /// application's gives way to that application (SECTION-CS2 3.1, m8: the task "Task Manager"
-/// beside the Task Manager app).
+/// beside the Task Manager app). An application found by its shortcut is compared by the
+/// shortcut's target, read only for the few applications titled like such a row.
 pub fn index_with_settings(
     mut out: Vec<CommandRecord>,
     settings: Vec<CommandRecord>,
@@ -553,23 +554,43 @@ pub fn index_with_settings(
             .unwrap_or_default()
             .to_ascii_lowercase()
     };
+    // A Control Panel row's program, the only kind of row that gives way.
+    let program_of = |setting: &CommandRecord| {
+        if setting.extension_title != "Control Panel" {
+            return None;
+        }
+        match settings_rows::OpenCommand::parse(&setting.entrypoint) {
+            Some(settings_rows::OpenCommand::Program { program, .. }) => Some(file(&program)),
+            _ => None,
+        }
+    };
+    let titled: std::collections::HashSet<String> = settings
+        .iter()
+        .filter(|setting| program_of(setting).is_some())
+        .map(|setting| fold(&setting.title))
+        .collect();
     let apps: std::collections::HashSet<(String, String)> = out
         .iter()
         .filter(|c| c.mode == "app")
         .flat_map(|c| {
             let title = fold(&c.title);
-            [Some(file(&c.entrypoint)), c.icon.as_deref().map(file)]
+            let target = (titled.contains(&title)
+                && c.entrypoint.to_ascii_lowercase().ends_with(".lnk"))
+            .then(|| {
+                let link = std::path::Path::new(&c.entrypoint);
+                lnk::target_of(link).or_else(|| lnk::environment_target_of(link))
+            })
+            .flatten()
+            .map(|target| file(&target));
+            [Some(file(&c.entrypoint)), c.icon.as_deref().map(file), target]
                 .into_iter()
                 .flatten()
                 .map(move |f| (title.clone(), f))
         })
         .collect();
-    out.extend(settings.into_iter().filter(|setting| {
-        let program = match settings_rows::OpenCommand::parse(&setting.entrypoint) {
-            Some(settings_rows::OpenCommand::Program { program, .. }) => file(&program),
-            _ => return true,
-        };
-        setting.extension_title != "Control Panel" || !apps.contains(&(fold(&setting.title), program))
+    out.extend(settings.into_iter().filter(|setting| match program_of(setting) {
+        Some(program) => !apps.contains(&(fold(&setting.title), program)),
+        None => true,
     }));
     registry::one_per_id(out)
 }

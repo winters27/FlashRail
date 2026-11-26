@@ -285,7 +285,12 @@ pub fn rows_of(list: List, checks: &dyn Checks) -> SettingsList {
             .entry(file.to_string())
             .or_insert_with(|| {
                 let path = expand(file);
-                if checks.file(&path) {
+                // `file,index` names one icon of a library: the file is what is checked.
+                let on_disk = match path.rsplit_once(',') {
+                    Some((file, index)) if index.trim().parse::<i32>().is_ok() => file,
+                    _ => path.as_str(),
+                };
+                if checks.file(on_disk) {
                     return Some(path.into_boxed_str());
                 }
                 let app = expand(SETTINGS_APP);
@@ -812,6 +817,33 @@ mod tests {
         let marks: std::collections::HashSet<&str> =
             list.rows.iter().map(|r| r.icon.as_str()).collect();
         assert!(marks.len() >= 20, "{} marks", marks.len());
+        // A library of icons names the one it means: its first is a blank square.
+        for row in &list.rows {
+            let mark = row.icon.to_lowercase();
+            assert!(
+                !(mark.ends_with("imageres.dll") || mark.ends_with("shell32.dll")),
+                "{} wears {}'s first icon",
+                row.title,
+                row.icon
+            );
+        }
+        // `file,index` is checked by its file and kept whole.
+        let here = Table {
+            no: vec![",-149".into()],
+            ..all_hold()
+        };
+        let system = rows(&here)
+            .into_iter()
+            .find(|r| &*r.title == "Task Manager" && &*r.source == "Control Panel")
+            .expect("the Task Manager task");
+        assert!(
+            system
+                .icon
+                .as_deref()
+                .is_some_and(|icon| icon.to_lowercase().ends_with("imageres.dll,-149")),
+            "{:?}",
+            system.icon
+        );
         if !crate::system::is_windows_client() {
             eprintln!("NOT RUN: a Windows Server has a different set of applets");
             return;
