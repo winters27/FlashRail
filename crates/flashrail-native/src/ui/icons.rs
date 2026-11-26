@@ -421,6 +421,56 @@ mod tests {
         assert_eq!(decoded_png(&png[..20]), 0, "a header cut short");
     }
 
+    /// What the pictures of a first draw of 30 rows cost on the UI thread (CHECK-DELTA-DIFF-CS2
+    /// m6): thirty System32 programs' icons as the brain extracts them, each made at the slot's
+    /// size in device pixels at 100 % (26) and 150 % (39), five times over. Prints each time;
+    /// run on the release profile with `--ignored --nocapture`.
+    #[test]
+    #[ignore = "times real icons: --release --ignored --nocapture"]
+    fn the_pictures_of_a_first_draw_are_timed() {
+        let brain = flashrail_core::icons::Icons::new(None);
+        let system = flashrail_core::icons::expand_env(r"%SystemRoot%\System32");
+        let mut programs: Vec<std::path::PathBuf> = std::fs::read_dir(&system)
+            .expect("System32")
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.extension()
+                    .is_some_and(|x| x.eq_ignore_ascii_case("exe"))
+            })
+            .collect();
+        programs.sort();
+        let mut pngs = Vec::new();
+        for path in programs {
+            if pngs.len() == 30 {
+                break;
+            }
+            let path = path.to_string_lossy().to_string();
+            let png = brain
+                .data_uri(&path)
+                .and_then(|uri| flashrail_core::launcher::marks::png_of(&uri));
+            if let Some(png) = png {
+                pngs.push((path, png));
+            }
+        }
+        assert_eq!(pngs.len(), 30, "thirty icons");
+        for (scale, pixels) in [("100 %", 26), ("150 %", 39)] {
+            let mut times = Vec::new();
+            for _ in 0..5 {
+                let mut icons = Icons::default();
+                for (path, png) in &pngs {
+                    icons.answered(path.clone(), Ok(Some(png.clone())));
+                }
+                let started = std::time::Instant::now();
+                for (path, _) in &pngs {
+                    let _ = icons.at(path, pixels);
+                }
+                times.push(started.elapsed().as_secs_f64() * 1000.0);
+            }
+            println!("m6: 30 rows' pictures at {scale} ({pixels} px): {times:.2?} ms");
+        }
+    }
+
     /// Large icons are forgotten by what they hold, not only by how many there are: 100 PNGs of
     /// 1024 by 1024 (4 MiB decoded each) are far under [`KEPT`] and far over [`KEPT_BYTES`].
     #[test]
