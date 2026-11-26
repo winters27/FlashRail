@@ -538,6 +538,7 @@ pub fn record_for(
         .unwrap_or_else(|| manifest.name.clone());
 
     CommandRecord {
+        tuning: Default::default(),
         id: format!("{}:{}", manifest.name, command.name),
         extension: manifest.name.clone(),
         extension_title: extension_title.clone(),

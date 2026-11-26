@@ -73,6 +73,15 @@ pub struct CommandRecord {
     /// memory; an empty `Option<Box<_>>` is a pointer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manifest: Option<Box<Declared>>,
+    /// Words that find the row below every name match, `;`-separated and never shown: a
+    /// settings row's Windows keywords and the names its ids carried before (SECTION-CS2 4.3).
+    /// Empty for every other row.
+    #[serde(default, skip_serializing_if = "no_tuning")]
+    pub tuning: Box<str>,
+}
+
+fn no_tuning(tuning: &Box<str>) -> bool {
+    tuning.is_empty()
 }
 
 /// The parts of a manifest a running command still needs.
@@ -332,6 +341,7 @@ fn app_entry(
     kind: &str,
 ) -> CommandRecord {
     CommandRecord {
+        tuning: Default::default(),
         id: format!("app:{path}"),
         extension: "app".to_string(),
         extension_title: kind.to_string(),
@@ -1214,6 +1224,7 @@ fn system_switch(
     keywords: &[&str],
 ) -> CommandRecord {
     CommandRecord {
+        tuning: Default::default(),
         id: format!("flashrail:{id}"),
         extension: "system".to_string(),
         extension_title: "System".to_string(),
@@ -1308,6 +1319,7 @@ fn builtin_wearing(
     keywords: &[&str],
 ) -> CommandRecord {
     CommandRecord {
+        tuning: Default::default(),
         panel: None,
         icon: Some(icon.to_string()),
         ..builtin(id, "general", title, subtitle, keywords)
@@ -1346,6 +1358,7 @@ fn marked(
     keywords: &[&str],
 ) -> CommandRecord {
     CommandRecord {
+        tuning: Default::default(),
         icon: Some(icon.to_string()),
         // One or the other, never both. `builtin` sets a panel so a row with
         // no picture of its own still wears one, and nothing else reads it: a
@@ -1360,6 +1373,7 @@ fn marked(
 
 fn builtin(id: &str, panel: &str, title: &str, subtitle: &str, keywords: &[&str]) -> CommandRecord {
     CommandRecord {
+        tuning: Default::default(),
         id: builtin_id(id),
         extension: "flashrail".to_string(),
         extension_title: "Flashrail".to_string(),
@@ -1389,6 +1403,7 @@ pub fn destination_record(folder: &str) -> CommandRecord {
     let name = crate::files_ops::name_of(path);
 
     CommandRecord {
+        tuning: Default::default(),
         id: format!("destination:{folder}"),
         extension: "destination".to_string(),
         extension_title: "Folders".to_string(),
@@ -1433,6 +1448,7 @@ pub fn process_record(process: &crate::processes::Process) -> CommandRecord {
     };
 
     CommandRecord {
+        tuning: Default::default(),
         id: format!("process:{}", process.pid),
         extension: "process".to_string(),
         extension_title: "Processes".to_string(),
@@ -1475,6 +1491,7 @@ pub fn control_record(
     program: Option<&str>,
 ) -> CommandRecord {
     CommandRecord {
+        tuning: Default::default(),
         // The window and the provider's own identifier, which together are
         // what the control is. Both stop meaning anything the moment the
         // window closes, which is exactly as long as the row is worth having.
@@ -1502,6 +1519,7 @@ pub fn audio_session_record(session: &crate::app_volume::Session) -> CommandReco
     let percent = (session.volume * 100.0).round() as i32;
 
     CommandRecord {
+        tuning: Default::default(),
         id: format!("audio-session:{}", session.id),
         extension: "audio-session".to_string(),
         extension_title: "App Volume".to_string(),
@@ -1636,6 +1654,7 @@ pub fn script_record(script: &crate::scripts::Script) -> CommandRecord {
     let script_icon = script_mark(script.icon.as_deref(), &script.path);
 
     CommandRecord {
+        tuning: Default::default(),
         id: format!("script:{id}"),
         extension: "scripts".to_string(),
         extension_title: "Script".to_string(),
@@ -1688,6 +1707,7 @@ pub fn quicklink_record(
     tags: &[String],
 ) -> CommandRecord {
     CommandRecord {
+        tuning: Default::default(),
         id: format!("quicklink:{id}"),
         extension: "quicklinks".to_string(),
         extension_title: "Quicklink".to_string(),
@@ -1729,6 +1749,7 @@ pub fn snippet_record(snippet: &crate::snippets::store::Snippet) -> CommandRecor
     let collection = snippet.collection.trim();
 
     CommandRecord {
+        tuning: Default::default(),
         id: format!("snippet:{id}"),
         extension: "snippets".to_string(),
         // The group it is drawn under. A collection is a heading and nothing
@@ -1790,6 +1811,7 @@ pub fn snippet_record(snippet: &crate::snippets::store::Snippet) -> CommandRecor
 /// the words already there.
 pub fn conversation_record(id: &str, title: &str, said: &str) -> CommandRecord {
     CommandRecord {
+        tuning: Default::default(),
         id: format!("flashrail:{id}"),
         extension: "flashrail".to_string(),
         extension_title: "Continue".to_string(),
@@ -1831,6 +1853,7 @@ pub fn now_playing_record(now: &crate::media::NowPlaying) -> RankedCommand {
     RankedCommand {
         class: MatchClass::ExactTitle,
         command: CommandRecord {
+            tuning: Default::default(),
             // Fixed, because there is only ever one. A row keyed on the track
             // would be a new row every time the track changed, and the
             // selection is held by id: the highlight would fall off the row
@@ -1901,6 +1924,7 @@ pub fn extensions_behind_record(count: usize, titles: &[String]) -> RankedComman
     RankedCommand {
         class: MatchClass::ExactTitle,
         command: CommandRecord {
+            tuning: Default::default(),
             id: builtin_id(EXTENSIONS_BEHIND),
             extension: "flashrail".to_string(),
             extension_title: "Extensions".to_string(),
@@ -1956,6 +1980,7 @@ pub fn jumplist_record(one: &crate::jumplists::Recent) -> RankedCommand {
         // same reasoning `now_playing_record` uses.
         class: MatchClass::ExactTitle,
         command: CommandRecord {
+            tuning: Default::default(),
             id: format!("file:{}", one.path),
             extension: "files".to_string(),
             // What the right of the row says. Not the application that opened
@@ -2010,6 +2035,7 @@ pub fn terminal_record(profile: &crate::terminals::Profile) -> RankedCommand {
         // `now_playing_record` uses.
         class: MatchClass::ExactTitle,
         command: CommandRecord {
+            tuning: Default::default(),
             id: format!("terminal:{}", profile.name),
             extension: "terminals".to_string(),
             extension_title: "Terminal".to_string(),
@@ -2046,6 +2072,7 @@ pub fn note_record(note: &crate::notes::Note) -> RankedCommand {
     RankedCommand {
         class: MatchClass::ExactTitle,
         command: CommandRecord {
+            tuning: Default::default(),
             // Prefixed so it cannot collide with anything scanned, which is
             // the same shape `conversation_record` uses. The bare id is what
             // the action acts on.
@@ -2080,6 +2107,7 @@ pub fn new_note_record() -> RankedCommand {
     RankedCommand {
         class: MatchClass::ExactTitle,
         command: CommandRecord {
+            tuning: Default::default(),
             id: "note:new".to_string(),
             extension: "notes".to_string(),
             extension_title: "Notes".to_string(),
@@ -2119,6 +2147,7 @@ pub fn reminder_record(
     RankedCommand {
         class: MatchClass::ExactTitle,
         command: CommandRecord {
+            tuning: Default::default(),
             id: "flashrail:reminder".to_string(),
             extension: "timers".to_string(),
             extension_title: "Reminder".to_string(),
@@ -2146,6 +2175,7 @@ pub fn answer_record(text: &str, input: &str) -> RankedCommand {
         // is always exactly what was asked for.
         class: MatchClass::ExactTitle,
         command: CommandRecord {
+            tuning: Default::default(),
             id: "flashrail:answer".to_string(),
             extension: "flashrail".to_string(),
             extension_title: "Calculator".to_string(),
@@ -2182,6 +2212,7 @@ pub fn past_answer_record(at: usize, past: &crate::sums::Past) -> RankedCommand 
         // `jumplist_record` uses.
         class: MatchClass::ExactTitle,
         command: CommandRecord {
+            tuning: Default::default(),
             id: format!("flashrail:past-answer:{at}"),
             extension: "flashrail".to_string(),
             extension_title: "Calculator".to_string(),
@@ -2213,6 +2244,7 @@ pub fn colour_record(which: &str, text: &str, input: &str, hex: &str) -> RankedC
     RankedCommand {
         class: MatchClass::ExactTitle,
         command: CommandRecord {
+            tuning: Default::default(),
             id: format!("flashrail:colour:{which}"),
             extension: "flashrail".to_string(),
             extension_title: "Colour".to_string(),
@@ -2239,6 +2271,7 @@ pub fn clock_record(reading: &crate::zones::Reading) -> RankedCommand {
     RankedCommand {
         class: MatchClass::ExactTitle,
         command: CommandRecord {
+            tuning: Default::default(),
             id: format!("flashrail:clock:{}", reading.key),
             extension: "flashrail".to_string(),
             extension_title: "Time".to_string(),
@@ -2270,6 +2303,7 @@ pub fn font_record(name: &str) -> RankedCommand {
     RankedCommand {
         class: MatchClass::ExactTitle,
         command: CommandRecord {
+            tuning: Default::default(),
             id: format!("font:{name}"),
             extension: "flashrail".to_string(),
             extension_title: "Fonts".to_string(),
@@ -2296,6 +2330,7 @@ pub fn display_mode_record(mode: &crate::displays::Mode) -> RankedCommand {
     RankedCommand {
         class: MatchClass::ExactTitle,
         command: CommandRecord {
+            tuning: Default::default(),
             id: format!(
                 "display-mode:{}:{}x{}@{}",
                 mode.device, mode.width, mode.height, mode.hz
@@ -2491,6 +2526,15 @@ const FRECENCY_SCHEMA: crate::json_store::Schema = crate::json_store::Schema {
 };
 
 impl Frecency {
+    /// Every id the person's use names: launched at least once, or learned for a query.
+    pub fn ids_in_use(&self) -> impl Iterator<Item = &str> {
+        self.entries
+            .iter()
+            .filter(|(_, (count, _))| *count > 0)
+            .map(|(id, _)| id.as_str())
+            .chain(self.learned.values().flat_map(|ids| ids.keys().map(String::as_str)))
+    }
+
     pub fn load(path: &Path) -> Self {
         crate::json_store::load(path, &FRECENCY_SCHEMA)
     }
@@ -2865,6 +2909,7 @@ mod word_runs {
 
     fn named(title: &str) -> CommandRecord {
         CommandRecord {
+            tuning: Default::default(),
             id: title.to_lowercase(),
             extension: "test".into(),
             extension_title: "Test".into(),
@@ -3705,19 +3750,25 @@ pub(crate) fn root_found(
     }
 
     let snippet = command.mode == "snippet";
+    // A settings row's tuning is read as its keywords are, split as it goes (SECTION-CS2 4.3).
     let by_keyword = command.keywords.iter().enumerate().any(|(at, keyword)| {
         if snippet && at == SNIPPET_BODY {
             root::body_hit(needle, keyword)
         } else {
             root::keyword_hit(needle, keyword)
         }
-    });
+    }) || command
+        .tuning
+        .split(';')
+        .any(|word| !word.is_empty() && root::keyword_hit(needle, word));
     let area = (command.mode == "setting").then_some(command.subtitle.as_str());
     // D267 c: a game is listed for its category typed in full, below every name match.
     let category = command.mode == "app"
         && command.extension_title == "Game"
         && needle.chars.iter().copied().eq("game".chars());
-    if by_keyword || category || root::phrase_hit(needle, &command.title, &command.keywords, area)
+    if by_keyword
+        || category
+        || root::phrase_hit(needle, &command.title, &command.keywords, &command.tuning, area)
     {
         return Some((0, FoundBy::Keyword, 0));
     }
@@ -4137,6 +4188,7 @@ mod on_disk {
 
     fn record(id: &str) -> CommandRecord {
         CommandRecord {
+            tuning: Default::default(),
             id: id.to_string(),
             extension: "test".into(),
             extension_title: "Test".into(),
@@ -4312,6 +4364,7 @@ mod extensions_first {
 
     fn named(id: &str, title: &str, mode: &str, extension_title: &str) -> CommandRecord {
         CommandRecord {
+            tuning: Default::default(),
             id: id.to_string(),
             extension: "test".into(),
             extension_title: extension_title.into(),
@@ -4495,6 +4548,7 @@ mod pinned_rows {
         ]
         .iter()
         .map(|id| CommandRecord {
+            tuning: Default::default(),
             id: (*id).to_string(),
             extension: "test".into(),
             extension_title: "Test".into(),

@@ -5000,25 +5000,23 @@
         "selection::tests::nothing_written_means_nothing_is_restored",
         "session::tests::a_reading_is_a_change_only_when_it_differs_from_the_last",
         "settings_catalog::cache::tests::both_cache_shapes_parse_alike",
+        "settings_catalog::live::tests::a_cache_over_its_bound_is_not_read",
+        "settings_catalog::live::tests::the_merge_keeps_what_the_list_confirmed",
+        "settings_catalog::live::tests::unchanged_stamps_read_nothing",
         "settings_catalog::pairing::tests::a_bad_pe_never_panics_and_falls_back",
         "settings_catalog::pairing::tests::the_pairing_fixture_pairs_as_declared",
         "settings_catalog::pairing::tests::the_pairing_takes_the_nearest_page_within_its_window",
-        "settings_catalog::tests::a_folded_page_answers_to_every_name_it_had",
-        "settings_catalog::tests::a_raw_file_name_in_the_area_field_is_used_as_it_stands",
-        "settings_catalog::tests::acronyms_are_left_alone",
-        "settings_catalog::tests::an_unmapped_section_falls_back_rather_than_guessing",
-        "settings_catalog::tests::every_command_shape_resolves_to_an_icon",
-        "settings_catalog::tests::every_section_with_a_mark_can_still_find_it",
-        "settings_catalog::tests::history_is_todays_catalog",
-        "settings_catalog::tests::no_two_pages_share_an_id",
-        "settings_catalog::tests::pages_that_cannot_open_are_not_offered",
-        "settings_catalog::tests::pascal_case_becomes_words",
-        "settings_catalog::tests::which_mark_a_page_wears::a_control_panel_command_wears_the_applet_it_names",
-        "settings_catalog::tests::which_mark_a_page_wears::a_page_inside_a_section_inherits_it",
-        "settings_catalog::tests::which_mark_a_page_wears::a_page_nobody_filed_still_knows_its_section",
-        "settings_catalog::tests::which_mark_a_page_wears::a_page_with_its_own_mark_keeps_it",
-        "settings_catalog::tests::which_mark_a_page_wears::a_section_with_no_mark_does_not_borrow_one",
-        "settings_catalog::tests::which_mark_a_page_wears::the_catalog_is_not_all_one_picture",
+        "settings_catalog::tests::a_row_shows_only_where_windows_would",
+        "settings_catalog::tests::every_id_ever_shipped_is_accounted_for",
+        "settings_catalog::tests::every_shipped_row_opens_by_an_allowed_form",
+        "settings_catalog::tests::ids_are_distinct_across_rows_formerly_and_retired",
+        "settings_catalog::tests::settings_page_visibility_hides_and_shows_only",
+        "settings_catalog::tests::the_list_holds_windows_names",
+        "settings_catalog::tests::the_live_read_reads_this_pcs_files",
+        "settings_catalog::tests::the_rows_wear_their_marks",
+        "settings_catalog::tests::this_pcs_checks_read_the_same_twice",
+        "settings_catalog::tests::this_pcs_pairing_equals_the_capture",
+        "settings_catalog::tests::windows_parameters_reach_the_shell_whole",
         "settings_index::tests::a_marked_setting_spells_its_mark_the_way_the_launcher_reads_it",
         "settings_index::tests::a_marked_setting_still_deep_links_to_its_panel",
         "settings_index::tests::a_panel_always_carries_the_same_name",
@@ -5029,6 +5027,10 @@
         "settings_index::tests::no_panel_holds_the_same_title_twice",
         "settings_index::tests::records_carry_the_panel_as_their_entrypoint",
         "settings_index::tests::there_is_no_history_panel_any_more",
+        "settings_rows::tests::a_retired_row_shows_only_for_its_user_state",
+        "settings_rows::tests::a_rows_own_id_with_state_wins",
+        "settings_rows::tests::an_entrypoint_reads_back_as_its_command",
+        "settings_rows::tests::no_control_panel_hides_settings_and_control_panel",
         "shell::tests::a_command_that_never_prints_still_hits_its_deadline",
         "shell::tests::a_declared_variable_reaches_the_script_whole",
         "shell::tests::a_failing_command_still_reports_its_code",
@@ -5502,6 +5504,7 @@
         "suite::registry::unknown_commands_score_zero",
         "suite::registry::what_is_remembered_is_bounded_and_drops_the_oldest_first",
         "suite::registry::what_was_learned_for_one_query_stays_there",
+        "suite::registry::windows_keywords_find_rows_below_every_name",
         "suite::registry::windows_settings_are_searchable",
         "suite::root_order::a_category_never_matches_alone",
         "suite::root_order::a_cjk_word_inside_a_title_is_found_with_two_characters",
@@ -6553,6 +6556,13 @@
         "paths::the_shipped_set_is_v048s",
         "paths::the_workspace_root_holds_the_workspace_manifest",
         "persisted_shapes::the_writers_keep_the_v048_shapes",
+        "settings::a_program_row_opens_through_the_shell",
+        "settings::a_row_takes_its_former_id_when_that_id_has_user_state",
+        "settings::an_address_row_opens_by_its_address",
+        "settings::an_application_named_like_a_setting_is_kept",
+        "settings::start_never_holds_a_runtime_worker",
+        "settings::the_shared_settings_shape_names_no_windows_type",
+        "settings::the_switch_off_reads_nothing",
         "shell_map::a_first_run_summons_the_welcome",
         "shell_map::a_history_picture_opens_the_editor_after_the_launcher_goes",
         "shell_map::a_loss_of_focus_is_hidden_by_the_presenter_that_saw_it",
@@ -6702,6 +6712,7 @@
         "a_hide_trims_at_pressure_only_while_memory_is_tight",
         "a_rest_schedules_nothing_after_its_last_trim",
         "a_save_with_nothing_to_write_reads_nothing_back",
+        "a_second_index_build_holds_no_more_than_the_first",
         "a_tight_period_is_trimmed_once",
         "a_trim_comes_off_the_registrys_count",
         "reading_the_saved_index_holds_it_once",
@@ -6710,6 +6721,7 @@
         "the_cycle_gates_tools_hold_in_this_binary",
         "the_file_index_costs_its_names_not_its_paths",
         "the_private_pages_split_by_holder_add_up",
+        "the_settings_rows_fit_their_ceiling",
         "twenty_summons_and_hides_come_back_to_where_they_began"
       ]
     },
@@ -6761,12 +6773,8 @@
         "probe_radios::report_radios",
         "probe_radios::switching_takes_effect_and_can_be_put_back",
         "probe_rich_snippet::both_formats_land_and_the_clipboard_is_put_back",
-        "probe_setting_icons::compare_candidates",
-        "probe_setting_icons::report_generic_pages",
-        "probe_setting_icons::report_section_icons",
-        "probe_setting_icons::sections_do_not_all_look_the_same",
+        "probe_settings_cost::time_the_settings_step",
         "probe_settings_headers::read_the_settings_headers",
-        "probe_settings_history::write_the_id_history_from_todays_catalog",
         "probe_switch_rank::what_ordinary_queries_return",
         "probe_switch_rank::where_the_switches_land",
         "probe_tts::it_says_something_out_loud",
@@ -6774,9 +6782,7 @@
         "probe_walk::measure",
         "probe_walk::ranking_cost"
       ],
-      "run": [
-        "probe_setting_icons::the_bluetooth_switch_is_not_wearing_a_warning_triangle"
-      ]
+      "run": []
     },
     "flashrail-core/test/reads_the_real_files": {
       "ignored": [
@@ -8002,6 +8008,116 @@
       "binary": "flashrail-native/test/views",
       "name": "look::the_hints_pair_each_key_with_its_word_and_the_status_takes_navigates_room",
       "reason": "D287: the footer draws no arrow-key hint, so the case names that instead of the status line taking its room"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "settings_catalog::tests::a_folded_page_answers_to_every_name_it_had",
+      "reason": "C-s2: the catalog loader and its humanize, area and icon cases gave way to the Windows settings list (L1 to L5 cover the marks and names); the history probe seeded history.json once"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "settings_catalog::tests::a_raw_file_name_in_the_area_field_is_used_as_it_stands",
+      "reason": "C-s2: the catalog loader and its humanize, area and icon cases gave way to the Windows settings list (L1 to L5 cover the marks and names); the history probe seeded history.json once"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "settings_catalog::tests::acronyms_are_left_alone",
+      "reason": "C-s2: the catalog loader and its humanize, area and icon cases gave way to the Windows settings list (L1 to L5 cover the marks and names); the history probe seeded history.json once"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "settings_catalog::tests::an_unmapped_section_falls_back_rather_than_guessing",
+      "reason": "C-s2: the catalog loader and its humanize, area and icon cases gave way to the Windows settings list (L1 to L5 cover the marks and names); the history probe seeded history.json once"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "settings_catalog::tests::every_command_shape_resolves_to_an_icon",
+      "reason": "C-s2: the catalog loader and its humanize, area and icon cases gave way to the Windows settings list (L1 to L5 cover the marks and names); the history probe seeded history.json once"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "settings_catalog::tests::every_section_with_a_mark_can_still_find_it",
+      "reason": "C-s2: the catalog loader and its humanize, area and icon cases gave way to the Windows settings list (L1 to L5 cover the marks and names); the history probe seeded history.json once"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "settings_catalog::tests::history_is_todays_catalog",
+      "reason": "C-s2: the catalog loader and its humanize, area and icon cases gave way to the Windows settings list (L1 to L5 cover the marks and names); the history probe seeded history.json once"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "settings_catalog::tests::no_two_pages_share_an_id",
+      "reason": "C-s2: the catalog loader and its humanize, area and icon cases gave way to the Windows settings list (L1 to L5 cover the marks and names); the history probe seeded history.json once"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "settings_catalog::tests::pages_that_cannot_open_are_not_offered",
+      "reason": "C-s2: the catalog loader and its humanize, area and icon cases gave way to the Windows settings list (L1 to L5 cover the marks and names); the history probe seeded history.json once"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "settings_catalog::tests::pascal_case_becomes_words",
+      "reason": "C-s2: the catalog loader and its humanize, area and icon cases gave way to the Windows settings list (L1 to L5 cover the marks and names); the history probe seeded history.json once"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "settings_catalog::tests::which_mark_a_page_wears::a_control_panel_command_wears_the_applet_it_names",
+      "reason": "C-s2: the catalog loader and its humanize, area and icon cases gave way to the Windows settings list (L1 to L5 cover the marks and names); the history probe seeded history.json once"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "settings_catalog::tests::which_mark_a_page_wears::a_page_inside_a_section_inherits_it",
+      "reason": "C-s2: the catalog loader and its humanize, area and icon cases gave way to the Windows settings list (L1 to L5 cover the marks and names); the history probe seeded history.json once"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "settings_catalog::tests::which_mark_a_page_wears::a_page_nobody_filed_still_knows_its_section",
+      "reason": "C-s2: the catalog loader and its humanize, area and icon cases gave way to the Windows settings list (L1 to L5 cover the marks and names); the history probe seeded history.json once"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "settings_catalog::tests::which_mark_a_page_wears::a_page_with_its_own_mark_keeps_it",
+      "reason": "C-s2: the catalog loader and its humanize, area and icon cases gave way to the Windows settings list (L1 to L5 cover the marks and names); the history probe seeded history.json once"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "settings_catalog::tests::which_mark_a_page_wears::a_section_with_no_mark_does_not_borrow_one",
+      "reason": "C-s2: the catalog loader and its humanize, area and icon cases gave way to the Windows settings list (L1 to L5 cover the marks and names); the history probe seeded history.json once"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "settings_catalog::tests::which_mark_a_page_wears::the_catalog_is_not_all_one_picture",
+      "reason": "C-s2: the catalog loader and its humanize, area and icon cases gave way to the Windows settings list (L1 to L5 cover the marks and names); the history probe seeded history.json once"
+    },
+    {
+      "binary": "flashrail-core/test/probes",
+      "name": "probe_setting_icons::the_bluetooth_switch_is_not_wearing_a_warning_triangle",
+      "reason": "C-s2: the catalog loader and its humanize, area and icon cases gave way to the Windows settings list (L1 to L5 cover the marks and names); the history probe seeded history.json once"
+    },
+    {
+      "binary": "flashrail-core/test/probes",
+      "name": "probe_setting_icons::compare_candidates",
+      "reason": "C-s2: the catalog loader and its humanize, area and icon cases gave way to the Windows settings list (L1 to L5 cover the marks and names); the history probe seeded history.json once"
+    },
+    {
+      "binary": "flashrail-core/test/probes",
+      "name": "probe_setting_icons::report_generic_pages",
+      "reason": "C-s2: the catalog loader and its humanize, area and icon cases gave way to the Windows settings list (L1 to L5 cover the marks and names); the history probe seeded history.json once"
+    },
+    {
+      "binary": "flashrail-core/test/probes",
+      "name": "probe_setting_icons::report_section_icons",
+      "reason": "C-s2: the catalog loader and its humanize, area and icon cases gave way to the Windows settings list (L1 to L5 cover the marks and names); the history probe seeded history.json once"
+    },
+    {
+      "binary": "flashrail-core/test/probes",
+      "name": "probe_setting_icons::sections_do_not_all_look_the_same",
+      "reason": "C-s2: the catalog loader and its humanize, area and icon cases gave way to the Windows settings list (L1 to L5 cover the marks and names); the history probe seeded history.json once"
+    },
+    {
+      "binary": "flashrail-core/test/probes",
+      "name": "probe_settings_history::write_the_id_history_from_todays_catalog",
+      "reason": "C-s2: the catalog loader and its humanize, area and icon cases gave way to the Windows settings list (L1 to L5 cover the marks and names); the history probe seeded history.json once"
     }
   ]
 }

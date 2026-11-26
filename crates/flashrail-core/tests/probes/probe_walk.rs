@@ -109,6 +109,7 @@ fn ranking_cost() {
             let path = e.path().to_string_lossy().to_string();
             let name = e.file_name().to_string_lossy().to_string();
             CommandRecord {
+                tuning: Default::default(),
                 id: path.clone(),
                 extension: "file".into(),
                 extension_title: "Files".into(),

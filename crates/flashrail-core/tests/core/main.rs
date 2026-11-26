@@ -14,6 +14,7 @@ mod paths;
 #[path = "../probes/persisted_shapes.rs"]
 mod persisted_shapes_capture;
 mod persisted_shapes;
+mod settings;
 mod shell_map;
 mod support;
 mod threads;

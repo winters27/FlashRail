@@ -494,7 +494,7 @@ impl Action for OpenSystemSetting {
     }
 
     async fn run(&self, ctx: &ActionCtx, object: &Object) -> Result<Outcome, String> {
-        crate::settings_catalog::launch(ctx.core, &object.target)?;
+        crate::settings_rows::open(ctx.core, &object.target).await?;
         Ok(Outcome::done(format!("Opened {}", object.title)))
     }
 }

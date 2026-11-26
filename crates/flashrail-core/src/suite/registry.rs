@@ -43,6 +43,7 @@ fn snippet(name: &str, keyword: &str, content: &str) -> crate::snippets::store::
 
 fn command(id: &str, title: &str, extension_title: &str) -> CommandRecord {
     CommandRecord {
+        tuning: Default::default(),
         id: id.to_string(),
         extension: id.split(':').next().unwrap_or(id).to_string(),
         extension_title: extension_title.to_string(),
@@ -445,10 +446,10 @@ fn entries_are_categorised_by_where_they_resolve() {
 
 #[test]
 fn windows_settings_are_searchable() {
-    let settings = crate::settings_catalog::load();
+    let settings = crate::settings_catalog::records_here();
     assert!(
-        settings.len() > 250,
-        "the embedded settings catalog looks wrong: {} entries",
+        settings.len() > 1000,
+        "the embedded settings list looks wrong: {} entries",
         settings.len()
     );
 
@@ -481,6 +482,39 @@ fn windows_settings_are_searchable() {
         .map(|s| s.extension_title.as_str())
         .collect();
     eprintln!("{} settings across kinds {:?}", settings.len(), kinds);
+}
+
+/// S1: Windows' keywords find settings rows below every row a name finds: for `wifi`, every
+/// row found by its title comes before the first found only by its tuning; `disk management`
+/// still finds Disk Management, through today's name the partitions task carries.
+#[test]
+fn windows_keywords_find_rows_below_every_name() {
+    let settings = crate::settings_catalog::records_here();
+    let frecency = Frecency::default();
+    let found = search(&settings, "wifi", &frecency, NOW, 400);
+    let by_tuning = |r: &registry::RankedCommand| {
+        crate::root_match::root_points(
+            &crate::root_match::Needle::new("wifi"),
+            &r.command.title,
+            &mut Default::default(),
+        )
+        .is_none()
+            && !r.command.tuning.is_empty()
+    };
+    let first_tuned = found.iter().position(by_tuning).expect("a row found by its tuning alone");
+    assert!(
+        found[first_tuned..].iter().all(by_tuning),
+        "a title row after a tuning row: {:?}",
+        found.iter().map(|r| &r.command.title).collect::<Vec<_>>()
+    );
+    assert!(first_tuned > 0, "no row found by its title");
+    let disk = search(&settings, "disk management", &frecency, NOW, 50);
+    assert!(
+        disk.iter()
+            .any(|r| r.command.title == "Create and format hard disk partitions"),
+        "disk management: {:?}",
+        disk.iter().map(|r| &r.command.title).collect::<Vec<_>>()
+    );
 }
 
 #[test]

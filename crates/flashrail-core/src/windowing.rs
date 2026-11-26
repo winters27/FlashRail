@@ -1168,6 +1168,7 @@ pub fn records_of(windows: Vec<Window>) -> Vec<crate::registry::CommandRecord> {
             };
 
             crate::registry::CommandRecord {
+                tuning: Default::default(),
                 id: format!("window:{}", window.id),
                 extension: "window".to_string(),
                 extension_title: window.app.clone(),

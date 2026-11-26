@@ -135,6 +135,9 @@ pub struct RealPlatform {
     /// The tray mark last set, so a broadcast that changes neither the taskbar's theme nor its
     /// scale changes nothing.
     tray_drawn: Mutex<Option<TrayRequest>>,
+    /// This run's read of Windows' own Settings pages: the stamps and the difference from the
+    /// built-in list, behind its one lock (SECTION-CS2 6.3).
+    settings_live: crate::settings_catalog::live::Live,
 }
 
 impl RealPlatform {
@@ -171,6 +174,7 @@ impl RealPlatform {
             hotkeys: OnMain::new(RefCell::new(Hotkeys::default())),
             tray: OnMain::new(RefCell::new(None)),
             tray_drawn: Mutex::new(None),
+            settings_live: crate::settings_catalog::live::Live::default(),
         })
     }
 
@@ -391,6 +395,22 @@ impl Platform for RealPlatform {
 
     fn open(&self, target: &str, with: Option<&str>) -> Result<(), PlatformError> {
         crate::opener::open(target, with)
+    }
+
+    fn settings_list(&self) -> crate::settings_rows::SettingsList {
+        crate::settings_catalog::settings_list(&self.settings_live)
+    }
+
+    fn settings_schemes(&self) -> &'static [&'static str] {
+        crate::settings_catalog::SCHEMES
+    }
+
+    fn settings_url_ok(&self, url: &str) -> bool {
+        crate::settings_catalog::url_ok(url)
+    }
+
+    fn start(&self, program: &str, parameters: &str) -> Result<(), PlatformError> {
+        crate::opener::start(program, parameters)
     }
 
     fn open_with_args(

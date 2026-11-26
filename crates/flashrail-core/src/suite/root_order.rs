@@ -12,6 +12,7 @@ const NOW: i64 = 1_756_000_000;
 
 fn row(id: &str, title: &str, mode: &str, category: &str) -> CommandRecord {
     CommandRecord {
+        tuning: Default::default(),
         id: id.to_string(),
         extension: id.split(':').next().unwrap_or(id).to_string(),
         extension_title: category.to_string(),

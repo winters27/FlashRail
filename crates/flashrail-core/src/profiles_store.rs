@@ -66,6 +66,7 @@ pub fn records(file: &Path) -> Vec<crate::registry::CommandRecord> {
             let count = profile.windows.len();
 
             crate::registry::CommandRecord {
+                tuning: Default::default(),
                 id: format!("workspace:{}", profile.name),
                 extension: "workspace".to_string(),
                 extension_title: "Workspaces".to_string(),

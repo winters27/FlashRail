@@ -1653,6 +1653,7 @@ mod contributed {
     /// A record shaped the way an installed extension's is.
     fn command(extension: &str, name: &str, acts_on: &[&str]) -> CommandRecord {
         CommandRecord {
+            tuning: Default::default(),
             id: format!("{extension}:{name}"),
             extension: extension.to_string(),
             extension_title: extension.to_string(),
@@ -1752,6 +1753,7 @@ fn declaring(
     on: &[&str],
 ) -> flashrail_core::registry::CommandRecord {
     flashrail_core::registry::CommandRecord {
+        tuning: Default::default(),
         id: format!("{extension}:{command}"),
         extension: extension.to_string(),
         extension_title: extension.to_string(),

@@ -189,6 +189,30 @@ pub trait Platform: Send + Sync {
     fn start_console(&self, spec: &crate::helper::Spec, elevated: bool)
         -> Result<(), PlatformError>;
 
+    /// The operating system's own settings rows (SECTION-CS2 8): its pages, the rows it retired
+    /// and its policy. Called at an index build, off the UI thread, never at rest. None by
+    /// default.
+    fn settings_list(&self) -> crate::settings_rows::SettingsList {
+        crate::settings_rows::SettingsList::default()
+    }
+
+    /// The address schemes a settings row of this platform opens.
+    fn settings_schemes(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// Whether `url` has the shape this platform's settings addresses take.
+    fn settings_url_ok(&self, _url: &str) -> bool {
+        false
+    }
+
+    /// Starts `program` with `parameters` passed whole, through the system's shell so a program
+    /// that asks for administrator rights gets the system's prompt. It may wait while that prompt
+    /// is up: call it off the runtime's workers.
+    fn start(&self, program: &str, _parameters: &str) -> Result<(), PlatformError> {
+        Err(PlatformError(format!("there is no shell to start {program} with")))
+    }
+
     /// The rectangle every screen together covers, as left, top, width and
     /// height in the screen's own pixels. It can start at a negative x and y.
     fn virtual_screen(&self) -> (i32, i32, i32, i32);
@@ -385,6 +409,8 @@ pub enum PlatformCall {
     Paste,
     /// Something was opened, with the program named or the shell's choice.
     Open { target: String, with: Option<String> },
+    /// A program was started through the shell, its parameters whole.
+    Start { program: String, parameters: String },
     /// An address was opened with a program and arguments before it.
     OpenWithArgs {
         target: String,
@@ -498,6 +524,23 @@ pub struct FakePlatform {
     /// What `open_windows` answers: none unless a case says, so no case reads the desktop of
     /// the machine it runs on.
     windows: Mutex<Vec<crate::windowing::Window>>,
+    /// What `settings_list` answers: none unless a case says; a panic once refused.
+    settings: Mutex<crate::settings_rows::SettingsList>,
+    settings_refused: std::sync::atomic::AtomicBool,
+    settings_schemes: Mutex<&'static [&'static str]>,
+    /// Where `start` waits, while a case holds it.
+    starting: std::sync::Arc<(Mutex<bool>, std::sync::Condvar)>,
+}
+
+/// A hold on [`FakePlatform`]'s `start`: every start waits until this is dropped.
+pub struct StartHold(std::sync::Arc<(Mutex<bool>, std::sync::Condvar)>);
+
+impl Drop for StartHold {
+    fn drop(&mut self) {
+        let (held, wake) = &*self.0;
+        *held.lock().unwrap_or_else(|p| p.into_inner()) = false;
+        wake.notify_all();
+    }
 }
 
 impl Default for FakePlatform {
@@ -523,6 +566,10 @@ impl Default for FakePlatform {
             quiet: std::sync::atomic::AtomicBool::new(false),
             browsers: Mutex::new(Vec::new()),
             windows: Mutex::new(Vec::new()),
+            settings: Mutex::new(crate::settings_rows::SettingsList::default()),
+            settings_refused: std::sync::atomic::AtomicBool::new(false),
+            settings_schemes: Mutex::new(&[]),
+            starting: std::sync::Arc::new((Mutex::new(false), std::sync::Condvar::new())),
         }
     }
 }
@@ -530,6 +577,28 @@ impl Default for FakePlatform {
 impl FakePlatform {
     pub fn new() -> FakePlatform {
         FakePlatform::default()
+    }
+
+    /// What `settings_list` answers from now on.
+    pub fn set_settings_list(&self, list: crate::settings_rows::SettingsList) {
+        *self.settings.lock().unwrap_or_else(|p| p.into_inner()) = list;
+    }
+
+    /// `settings_list` panics from now on: for a case proving it is never asked.
+    pub fn refuse_settings_list(&self) {
+        self.settings_refused
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// The schemes `settings_schemes` answers; `settings_url_ok` is the Windows shape check.
+    pub fn set_settings_schemes(&self, schemes: &'static [&'static str]) {
+        *self.settings_schemes.lock().unwrap_or_else(|p| p.into_inner()) = schemes;
+    }
+
+    /// Every `start` waits until the hold is dropped.
+    pub fn hold_start(&self) -> StartHold {
+        *self.starting.0.lock().unwrap_or_else(|p| p.into_inner()) = true;
+        StartHold(self.starting.clone())
     }
 
     pub fn calls(&self) -> Vec<PlatformCall> {
@@ -911,6 +980,41 @@ impl Platform for FakePlatform {
         self.record(PlatformCall::Open {
             target: target.to_string(),
             with: with.map(str::to_string),
+        });
+        Ok(())
+    }
+
+    fn settings_list(&self) -> crate::settings_rows::SettingsList {
+        assert!(
+            !self
+                .settings_refused
+                .load(std::sync::atomic::Ordering::SeqCst),
+            "the settings list was asked for"
+        );
+        self.settings
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    fn settings_schemes(&self) -> &'static [&'static str] {
+        *self.settings_schemes.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn settings_url_ok(&self, url: &str) -> bool {
+        crate::settings_catalog::url_ok(url)
+    }
+
+    fn start(&self, program: &str, parameters: &str) -> Result<(), PlatformError> {
+        let (held, wake) = &*self.starting;
+        let mut waiting = held.lock().unwrap_or_else(|p| p.into_inner());
+        while *waiting {
+            waiting = wake.wait(waiting).unwrap_or_else(|p| p.into_inner());
+        }
+        drop(waiting);
+        self.record(PlatformCall::Start {
+            program: program.to_string(),
+            parameters: parameters.to_string(),
         });
         Ok(())
     }

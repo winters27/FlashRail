@@ -9,6 +9,7 @@ use crate::registry::{self, CommandRecord, MatchClass};
 
 fn record(title: &str, keywords: &[&str]) -> CommandRecord {
     CommandRecord {
+        tuning: Default::default(),
         id: title.to_lowercase(),
         extension: "snippets".into(),
         extension_title: "Snippet".into(),

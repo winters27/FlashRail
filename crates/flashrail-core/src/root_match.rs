@@ -466,7 +466,13 @@ fn words(text: &str) -> impl Iterator<Item = impl Iterator<Item = char> + Clone 
 /// A phrase across fields: two words or more, each of [`KEYWORD_FROM`] letters or more, each
 /// landing at the start of a word of the title, as a whole word of a keyword, or as a whole word
 /// of `area` (a Windows settings page's, which is its subtitle).
-pub fn phrase_hit(needle: &Needle, title: &str, keywords: &[String], area: Option<&str>) -> bool {
+pub fn phrase_hit(
+    needle: &Needle,
+    title: &str,
+    keywords: &[String],
+    tuning: &str,
+    area: Option<&str>,
+) -> bool {
     // One word is no phrase: answered before anything is built, since this is asked of every
     // row no title or keyword found (CS1 m4).
     if !needle.chars.contains(&' ') {
@@ -482,6 +488,9 @@ pub fn phrase_hit(needle: &Needle, title: &str, keywords: &[String], area: Optio
     asked.iter().all(|word| {
         words(title).any(|mut letters| word.chars().all(|c| letters.next() == Some(c)))
             || keywords.iter().any(|keyword| whole_word_of(keyword, word))
+            || tuning
+                .split(';')
+                .any(|keyword| whole_word_of(keyword, word))
             || area.is_some_and(|area| whole_word_of(area, word))
     })
 }

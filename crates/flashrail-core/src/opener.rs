@@ -64,6 +64,23 @@ pub fn with_program_args(
     })
 }
 
+/// What the shell is asked to run for a program row: the program and Windows' parameter text,
+/// passed whole (never split and quoted again), with the default verb.
+pub fn start_request(program: &str, parameters: &str) -> ShellStart {
+    ShellStart {
+        file: program.to_string(),
+        parameters: parameters.to_string(),
+        verb: None,
+    }
+}
+
+/// Starts `program` with `parameters` through the shell (`ShellExecuteExW`), so a program that
+/// asks for administrator rights gets Windows' prompt. **Blocks** while that prompt is up
+/// (`SEE_MASK_NOASYNC`): call it on the blocking pool, never on a runtime worker.
+pub fn start(program: &str, parameters: &str) -> Result<(), PlatformError> {
+    shell_start(&start_request(program, parameters))
+}
+
 /// Opens `target` with `program`, `args` before it on its command line.
 pub fn open_with_args(target: &str, program: &str, args: &[String]) -> Result<(), PlatformError> {
     shell_start(&with_program_args(target, program, args)?)

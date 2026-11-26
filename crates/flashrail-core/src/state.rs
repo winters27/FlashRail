@@ -1915,6 +1915,7 @@ mod tests {
 
     fn row(id: &str, mode: &str) -> CommandRecord {
         CommandRecord {
+            tuning: Default::default(),
             id: id.to_string(),
             extension: "x".into(),
             extension_title: "X".into(),

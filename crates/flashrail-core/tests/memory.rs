@@ -854,3 +854,70 @@ fn a_save_with_nothing_to_write_reads_nothing_back() {
         );
     }
 }
+
+/// A PC where every row's checks hold: the list at its largest.
+struct EveryCheckHolds;
+
+impl flashrail_core::settings_catalog::Checks for EveryCheckHolds {
+    fn key(&self, _: &str, _: u32) -> bool {
+        true
+    }
+    fn value(&self, _: &str, _: &str, _: u32) -> Option<String> {
+        Some("1".into())
+    }
+    fn edition(&self) -> String {
+        "Professional".into()
+    }
+    fn is(&self, _: &str) -> bool {
+        true
+    }
+    fn file(&self, _: &str) -> bool {
+        true
+    }
+    fn policy(&self) -> flashrail_core::settings_catalog::RawPolicy {
+        Default::default()
+    }
+}
+
+/// The index's records of the whole embedded list, every check holding.
+fn settings_records() -> Vec<flashrail_core::registry::CommandRecord> {
+    let list = flashrail_core::settings_catalog::rows_of(
+        flashrail_core::settings_catalog::embedded(),
+        &EveryCheckHolds,
+    );
+    flashrail_core::settings_rows::records(list, &Default::default())
+}
+
+/// M1: the settings rows the index holds fit their ceiling, measured on the real list
+/// (SECTION-CS2 9).
+#[test]
+fn the_settings_rows_fit_their_ceiling() {
+    let _one = one_at_a_time();
+    drop(settings_records());
+    let before = live();
+    let held = settings_records();
+    let bytes = live().saturating_sub(before);
+    println!("settings rows: {} records hold {bytes} bytes", held.len());
+    assert!(
+        bytes <= flashrail_core::settings_rows::SETTINGS_ROWS_CEILING,
+        "{} settings records hold {bytes} bytes, over {}",
+        held.len(),
+        flashrail_core::settings_rows::SETTINGS_ROWS_CEILING
+    );
+}
+
+/// M2: a second index build's settings rows hold no more than the first's once the first are
+/// let go: nothing of a build is kept by the next.
+#[test]
+fn a_second_index_build_holds_no_more_than_the_first() {
+    let _one = one_at_a_time();
+    drop(settings_records());
+    let before = live();
+    let first = settings_records();
+    let one = live().saturating_sub(before);
+    drop(first);
+    let second = settings_records();
+    let two = live().saturating_sub(before);
+    assert!(two <= one, "the second build holds {two} bytes, the first {one}");
+    drop(second);
+}

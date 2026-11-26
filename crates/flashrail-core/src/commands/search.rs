@@ -3113,6 +3113,7 @@ mod tests {
             score: 0,
             matched: Vec::new(),
             command: CommandRecord {
+                tuning: Default::default(),
                 id: id.to_string(),
                 extension: "test".into(),
                 extension_title: "Test".into(),

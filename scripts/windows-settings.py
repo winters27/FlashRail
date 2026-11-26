@@ -962,6 +962,10 @@ def build(capture, decisions, history, previous, proposals=None, pending=None):
                     leave("a program outside %SystemRoot%", task["id"])
                     continue
                 when.append({"file": opened["program"]})
+                # A console's file too: `gpedit.msc` is missing on Home (D266).
+                for token in opened["parameters"].split():
+                    if token.lower().endswith(".msc") and token.startswith("%"):
+                        when.append({"file": system_path(token)})
         more, failed = resolve_conditions(task["conditions"], handlings)
         if more is None:
             leave(f"condition {failed}", task["id"])

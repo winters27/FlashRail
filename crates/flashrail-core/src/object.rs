@@ -747,6 +747,7 @@ mod tests {
         // Two modes share a kind, so an action that genuinely has to tell them
         // apart still can. Dropping it would make no-view commands unloadable.
         let record = CommandRecord {
+            tuning: Default::default(),
             id: "ext:cmd".into(),
             extension: "ext".into(),
             extension_title: "Ext".into(),

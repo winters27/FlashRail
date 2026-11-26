@@ -159,6 +159,11 @@ pub fn scheme_of(target: &str) -> Option<String> {
     Some(scheme.to_ascii_lowercase())
 }
 
+/// Whether `scheme` (lower case) is one [`url`] opens.
+pub fn is_openable(scheme: &str) -> bool {
+    OPENABLE.contains(&scheme)
+}
+
 /**
 The address, if Flashrail may open it.
 

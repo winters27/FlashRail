@@ -1090,6 +1090,7 @@ pub fn records() -> Vec<CommandRecord> {
     SETTINGS
         .iter()
         .map(|setting| CommandRecord {
+            tuning: Default::default(),
             id: format!("flashrail-setting:{}:{}", setting.panel, setting.title),
             extension: "flashrail".to_string(),
             extension_title: setting.panel_name.to_string(),

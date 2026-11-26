@@ -262,7 +262,7 @@ fn report_category_distribution() {
 #[cfg(windows)]
 fn report_icon_coverage() {
     let all = flashrail_core::apps::scan_all(&alone);
-    let settings = flashrail_core::settings_catalog::load();
+    let settings = flashrail_core::settings_catalog::records_here();
 
     // One cache for this probe. It used to reach for a process-wide one, which
     // is what rule 2 refuses and which meant no test could have its own.

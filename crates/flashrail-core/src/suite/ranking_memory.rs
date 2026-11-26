@@ -14,6 +14,7 @@ const DAY: i64 = 60 * 60 * 24;
 
 fn command(id: &str, title: &str) -> CommandRecord {
     CommandRecord {
+        tuning: Default::default(),
         id: id.to_string(),
         extension: "app".into(),
         extension_title: "Application".into(),

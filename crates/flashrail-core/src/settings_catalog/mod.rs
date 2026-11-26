@@ -1,22 +1,22 @@
-//! Windows settings pages, as launchable entries.
+//! Windows' own settings rows: Settings pages, Windows Security pages, and Control Panel's
+//! applets, tasks and consoles, as the platform's settings list (SECTION-CS2 6, 8).
 //!
-//! Windows exposes several hundred settings pages behind `ms-settings:` URIs,
-//! plus the older Control Panel applets and management consoles. None of them
-//! are files, so no amount of scanning finds them; they only exist as a
-//! catalog.
-//!
-//! The catalog is Microsoft's own, taken from PowerToys Run's Windows Settings
-//! plugin (`WindowsSettings.json`, MIT licensed, Copyright (c) Microsoft
-//! Corporation). It is embedded rather than read at runtime so the binary has
-//! no data file to lose.
+//! The list is built at development time from this PC's Windows by
+//! `scripts/windows-settings.py` and embedded here (`resources/windows-settings/list.json`). At an
+//! index build it is parsed once; this PC's own Settings pages are laid over it when Windows'
+//! files moved (`live`); each row whose `when` does not hold here is dropped (its hardware, its
+//! edition, its program, Windows' own condition for it), each check made once per build; and the
+//! policy Windows' administrators set is read. Nothing runs at rest.
 
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap};
 
 use serde::Deserialize;
 
-use crate::registry::CommandRecord;
+use crate::settings_rows::{OpenCommand, SettingsList, SettingsPolicy, SettingsRow};
 
 pub mod cache;
+pub mod live;
 pub mod pairing;
 
 /// Why a read of Windows' own files was not used: the file is not the one known. Any refusal
@@ -36,766 +36,1069 @@ impl std::fmt::Display for Refused {
     }
 }
 
-/// The catalog, embedded at build time.
-const CATALOG: &str = include_str!(concat!(env!("FLASHRAIL_WORKSPACE_ROOT"), "/resources/WindowsSettings.json"));
+/// The list, embedded at build time.
+const LIST: &str = include_str!(concat!(
+    env!("FLASHRAIL_WORKSPACE_ROOT"),
+    "/resources/windows-settings/list.json"
+));
 
-#[derive(Deserialize)]
-struct Catalog {
-    #[serde(rename = "Settings")]
-    settings: Vec<Entry>,
+/// The Settings app, whose icon a row wears when its own file is missing.
+pub const SETTINGS_APP: &str = r"%SystemRoot%\ImmersiveControlPanel\SystemSettings.exe";
+
+/// The address schemes a Windows settings row opens.
+pub const SCHEMES: &[&str] = &["ms-settings", "windowsdefender", "ms-availablenetworks"];
+
+/// Whether `url` has the shape a Windows settings address takes (2.6 rule 1): `ms-settings:` and
+/// letters, digits, `_` and `-`; `windowsdefender:` alone or with `//` and letters; exactly
+/// `ms-availablenetworks:`.
+pub fn url_ok(url: &str) -> bool {
+    if let Some(rest) = url.strip_prefix("ms-settings:") {
+        return rest
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    }
+    if let Some(rest) = url.strip_prefix("windowsdefender:") {
+        return rest.is_empty()
+            || rest
+                .strip_prefix("//")
+                .is_some_and(|r| !r.is_empty() && r.bytes().all(|b| b.is_ascii_alphabetic()));
+    }
+    url == "ms-availablenetworks:"
 }
 
-#[derive(Deserialize)]
-struct Entry {
-    #[serde(rename = "Name")]
-    name: String,
-    #[serde(rename = "Type")]
-    kind: String,
-    #[serde(rename = "Command")]
-    command: String,
-    #[serde(rename = "Areas", default)]
-    areas: Vec<String>,
-    #[serde(rename = "AltNames", default)]
-    alt_names: Vec<String>,
-    /// Microsoft's own caveat about the row, where it has one.
-    #[serde(rename = "Note", default)]
-    note: Option<String>,
+/// An address alias that does something rather than show a page (2.6 rule 2).
+pub fn is_action(alias: &str) -> bool {
+    let alias = alias.to_ascii_lowercase();
+    alias.contains("-launch")
+        || alias.contains("prompt")
+        || [
+            "-action",
+            "-direct",
+            "-optin",
+            "-provisioning",
+            "-addphone",
+            "-repairtoken",
+        ]
+        .iter()
+        .any(|end| alias.ends_with(end))
 }
 
-/// The catalog's rows, one per page that can actually be opened.
-///
-/// Two things stop the raw catalog being a usable list of results.
-///
-/// Three rows carry `NoteNoMscFileExist`, Microsoft's note that the console
-/// file is not present. Their command is a bare `mmc.exe`, so choosing
-/// "IP Security Monitor" opens an empty management console. A row that does
-/// not do what its title says is worse than no row.
-///
-/// The rest name the same page more than once. "Shared Experiences", "Nearby
-/// Share Settings" and "Share Across Devices" are all
-/// `ms-settings:crossdevice`; three rows for one destination is three times
-/// the list and no more reach. They fold into one row that still answers to
-/// every name, which is shorter to read and no harder to find.
-///
-/// Folding them also makes the id unique, and that part is not cosmetic. The
-/// id is what an alias, a hotkey, a hidden entry and a frecency score are all
-/// keyed on, so four pages sharing one id means using any one of them promotes
-/// all four, and hiding one hides four.
-fn one_per_page(rows: Vec<Entry>) -> Vec<Entry> {
-    let mut out: Vec<Entry> = Vec::with_capacity(rows.len());
-    let mut at: HashMap<String, usize> = HashMap::new();
+/// The list as the generator writes it.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct List {
+    #[serde(default)]
+    pub groups: BTreeMap<String, String>,
+    #[serde(default)]
+    pub pages: BTreeMap<String, Page>,
+    pub rows: Vec<Row>,
+    #[serde(default)]
+    pub retired: Vec<Row>,
+}
 
-    for row in rows {
-        if row.note.as_deref() == Some("NoteNoMscFileExist") {
-            continue;
+/// A Settings page the list confirmed: its address, group, hardware kind, icon and aliases.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct Page {
+    pub address: String,
+    pub group: String,
+    pub needs: String,
+    pub icon: String,
+    pub aliases: Vec<String>,
+}
+
+/// One row of the list.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct Row {
+    pub id: String,
+    pub key: String,
+    pub source: String,
+    pub title: String,
+    pub area: String,
+    pub open: Open,
+    pub scopes: Vec<String>,
+    #[serde(default)]
+    pub tuning: String,
+    /// Today's names of the ids the row holds (M6): matched as its tuning is.
+    #[serde(default)]
+    pub kept: String,
+    #[serde(default)]
+    pub formerly: Vec<String>,
+    #[serde(default)]
+    pub when: Vec<When>,
+    #[serde(default)]
+    pub icon: String,
+    #[serde(default)]
+    pub page: Option<String>,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// How a row opens, as the list writes it.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum Open {
+    Url { url: String },
+    Program { program: String, parameters: String },
+}
+
+impl Default for Open {
+    fn default() -> Self {
+        Open::Url { url: String::new() }
+    }
+}
+
+/// One check a row needs to hold on this PC: a registry key or value, the edition, a kind of
+/// hardware or a file; `not` turns it round.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct When {
+    #[serde(default)]
+    pub key: Option<String>,
+    #[serde(default)]
+    pub value: Option<String>,
+    #[serde(default)]
+    pub equals: Option<String>,
+    #[serde(default)]
+    pub view: Option<u32>,
+    #[serde(default)]
+    pub edition: Option<String>,
+    #[serde(default)]
+    pub is: Option<String>,
+    #[serde(default)]
+    pub file: Option<String>,
+    #[serde(default)]
+    pub not: bool,
+}
+
+/// The embedded list.
+pub fn embedded() -> List {
+    serde_json::from_str(LIST).unwrap_or_else(|err| {
+        crate::say!("the Windows settings list could not be parsed: {err}");
+        List::default()
+    })
+}
+
+/// What `when` asks of this PC, each answer the machine's (6.2).
+pub trait Checks {
+    /// Whether the registry key `path` (a full `HKEY_...` path) exists, in the `view` (32 or
+    /// 64-bit) Windows' condition names.
+    fn key(&self, path: &str, view: u32) -> bool;
+    /// The registry value `name` under `path`, as text.
+    fn value(&self, path: &str, name: &str, view: u32) -> Option<String>;
+    /// `EditionID`.
+    fn edition(&self) -> String;
+    /// Whether this PC is a `kind`: `mobile`, `pen`, `touch`, `digitizer`, `battery`,
+    /// `touchpad` or `domain`.
+    fn is(&self, kind: &str) -> bool;
+    /// Whether the file at the expanded `path` exists.
+    fn file(&self, path: &str) -> bool;
+    /// The policy values (6.1).
+    fn policy(&self) -> RawPolicy;
+}
+
+/// The two policies Windows' administrators set that hide settings (6.1).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RawPolicy {
+    /// `NoControlPanel` nonzero in either hive.
+    pub no_control_panel: bool,
+    /// `SettingsPageVisibility`, HKLM's when present else HKCU's.
+    pub page_visibility: Option<String>,
+}
+
+/// Whether `when` holds, by `checks`.
+pub fn holds(when: &When, checks: &dyn Checks) -> bool {
+    let view = when.view.unwrap_or(64);
+    let yes = if let Some(file) = &when.file {
+        checks.file(&expand(file))
+    } else if let Some(kind) = &when.is {
+        checks.is(kind)
+    } else if let Some(edition) = &when.edition {
+        edition_is(edition, &checks.edition())
+    } else if let Some(key) = &when.key {
+        match (&when.value, &when.equals) {
+            (None, _) => checks.key(key, view),
+            (Some(name), None) => checks.value(key, name, view).is_some(),
+            (Some(name), Some(want)) => checks
+                .value(key, name, view)
+                .is_some_and(|have| have.eq_ignore_ascii_case(want)),
         }
+    } else {
+        true
+    };
+    yes != when.not
+}
 
-        match at.get(&row.command) {
-            // The first row names the page. Later ones only add ways to reach it.
-            Some(&i) => {
-                let held = &mut out[i];
-                if held.name != row.name && !held.alt_names.contains(&row.name) {
-                    held.alt_names.push(row.name);
+/// Whether `EditionID` `have` is the edition `want` names: `home` any Home (`Core`...),
+/// `starter` Starter.
+fn edition_is(want: &str, have: &str) -> bool {
+    match want {
+        "home" => have.to_ascii_lowercase().starts_with("core"),
+        other => have.eq_ignore_ascii_case(other),
+    }
+}
+
+/// The neutral policy the raw values become (6.1).
+pub fn policy_of(raw: &RawPolicy) -> SettingsPolicy {
+    let mut policy = SettingsPolicy::default();
+    if raw.no_control_panel {
+        policy.hide = vec!["settings".into(), "control-panel".into()];
+    }
+    if let Some(value) = raw.page_visibility.as_deref() {
+        let value = value.trim().to_ascii_lowercase();
+        let pages = |rest: &str| -> Vec<Box<str>> {
+            rest.split(';')
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+                .map(|p| format!("page:{p}").into_boxed_str())
+                .collect()
+        };
+        if let Some(rest) = value.strip_prefix("hide:") {
+            policy.hide.extend(pages(rest));
+        } else if let Some(rest) = value.strip_prefix("showonly:") {
+            let mut kept = pages(rest);
+            kept.push("home".into());
+            policy.only = Some(("settings".into(), kept));
+        }
+    }
+    policy
+}
+
+/// `%SystemRoot%` and `%windir%` in `text`, expanded.
+pub fn expand(text: &str) -> String {
+    crate::icons::expand_env(text)
+}
+
+/// The kind label a row of `source` wears.
+fn label(source: &str) -> &'static str {
+    if source == "settings" {
+        "Windows Settings"
+    } else {
+        "Control Panel"
+    }
+}
+
+/// The settings list `list` gives on a PC that answers `checks`: rows whose `when` holds, each
+/// icon file checked once (a missing one wears the Settings app's), the retired rows, the policy.
+pub fn rows_of(list: List, checks: &dyn Checks) -> SettingsList {
+    let icons: RefCell<HashMap<String, Option<Box<str>>>> = RefCell::new(HashMap::new());
+    let icon = |file: &str| -> Option<Box<str>> {
+        let mut icons = icons.borrow_mut();
+        icons
+            .entry(file.to_string())
+            .or_insert_with(|| {
+                let path = expand(file);
+                if checks.file(&path) {
+                    return Some(path.into_boxed_str());
                 }
-            }
-            None => {
-                at.insert(row.command.clone(), out.len());
-                out.push(row);
-            }
-        }
-    }
-
-    out
-}
-
-/// Splits a PascalCase identifier into words.
-///
-/// The catalog stores localisation keys, not display text: "VideoPlayback",
-/// "PermissionsAndHistory". PowerToys resolves those against resource files
-/// per language. Splitting on case boundaries gets readable English without
-/// carrying a translation table, and leaves runs of capitals alone so "VPN"
-/// and "USB" survive intact.
-fn humanize(key: &str) -> String {
-    let chars: Vec<char> = key.chars().collect();
-    let mut out = String::with_capacity(key.len() + 8);
-
-    for (i, &c) in chars.iter().enumerate() {
-        let starts_word = i > 0
-            && c.is_uppercase()
-            && (chars[i - 1].is_lowercase()
-                || chars[i - 1].is_ascii_digit()
-                // The end of an acronym: the "S" in "USBSettings".
-                || chars.get(i + 1).is_some_and(|n| n.is_lowercase()));
-
-        if starts_word {
-            out.push(' ');
-        }
-        out.push(c);
-    }
-
-    // Windows writes it "Wi-Fi", and that is what is typed and read (CS1 M2).
-    out.replace("Wi Fi", "Wi-Fi")
-}
-
-/// A file whose icon represents this command.
-///
-/// None of these commands is itself a file, so the icon has to come from
-/// whatever program services them. That gives settings pages the Settings app
-/// icon, consoles the MMC icon, and each Control Panel applet its own, which
-/// is exactly what Explorer shows for the same items.
-fn icon_source(command: &str) -> Option<String> {
-    let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
-    let system32 = format!(r"{system_root}\System32");
-
-    let exists = |path: String| std::path::Path::new(&path).is_file().then_some(path);
-
-    if command.starts_with("ms-settings:") {
-        // The modern Settings app, which is what every ms-settings URI opens.
-        return exists(format!(
-            r"{system_root}\ImmersiveControlPanel\SystemSettings.exe"
-        ))
-        .or_else(|| exists(format!(r"{system32}\control.exe")));
-    }
-
-    // A `.cpl` is a DLL and carries its own icon, which is nicer than a
-    // generic one: appwiz.cpl shows the Programs and Features icon.
-    if let Some(applet) = command.split_whitespace().find(|t| t.ends_with(".cpl")) {
-        if let Some(found) = exists(format!(r"{system32}\{applet}")) {
-            return Some(found);
-        }
-    }
-
-    // A `.msc` is XML, not a PE file, so it has no icon of its own. The
-    // console that opens it does.
-    if command.contains(".msc") {
-        return exists(format!(r"{system32}\mmc.exe"));
-    }
-
-    // Everything else names its own program. Most are written without the
-    // extension, e.g. "control /name Microsoft.ActionCenter", so `.exe` has to
-    // be tried as well: looking only for a file literally called "control"
-    // finds nothing and leaves a third of the catalog with no icon.
-    let program = command.split_whitespace().next()?;
-    exists(format!(r"{system32}\{program}"))
-        .or_else(|| exists(format!(r"{system32}\{program}.exe")))
-        .or_else(|| exists(program.to_string()))
-        .or_else(|| exists(format!("{program}.exe")))
-}
-
-/// The icon for the section a settings page sits in.
-///
-/// Windows draws every section of its own Settings app with a mark of its own:
-/// a clock for Time and Language, a speaker for Sound, a globe for Network. A
-/// list where all three hundred pages wear the same Settings icon throws that
-/// away, and the icon is most of how somebody finds the right row at a glance.
-///
-/// Those marks live inside the Settings app's own resources and are not
-/// something a program can ask for. What is available is the Control Panel
-/// applet behind each section, which is where Windows drew the same idea
-/// before, and which every one of these pages still resolves to underneath.
-/// A clock is a clock.
-///
-/// Each of these was extracted and looked at rather than taken from a list, and
-/// the ones with nothing convincing behind them are deliberately absent: a
-/// wrong icon is worse than the section's parent program, which is at least
-/// honest about being generic.
-/// A page's own mark, where Windows has one for that exact page.
-///
-/// The most specific answer wins, so this is asked before the section is. A
-/// page that Windows itself draws with a monitor, a speaker or a clock should
-/// wear that rather than the section it happens to sit under: Sound is filed
-/// under System, and a speaker says more about it than a computer does.
-///
-/// Only pages with a real applet of their own are here. A page with nothing
-/// specific behind it falls through to its section, which is the point: a
-/// setting inside a page inherits the page it is inside.
-fn page_icon(command: &str) -> Option<String> {
-    let page = command.strip_prefix("ms-settings:")?;
-
-    let file = match page {
-        "display" | "display-advanced" | "display-advancedgraphics" | "screenrotation" => {
-            "desk.cpl"
-        }
-        "sound" | "sound-devices" | "apps-volume" => "mmsys.cpl",
-        "mousetouchpad" | "mouse" | "devices-touchpad" => "main.cpl",
-        "printers" | "printers-scanners" => "printui.dll",
-        "dateandtime" => "timedate.cpl",
-        "regionformatting" | "regionlanguage" | "regionlanguage-languageoptions" => "intl.cpl",
-        "powersleep" | "batterysaver" | "batterysaver-settings" | "batterysaver-usagedetails" => {
-            "powercfg.cpl"
-        }
-        "recovery" => "rstrui.exe",
-        "storagesense" | "storagepolicies" => "cleanmgr.exe",
-        "optionalfeatures" => "OptionalFeatures.exe",
-        "appsfeatures" | "appsfeatures-app" | "defaultapps" => "appwiz.cpl",
-        "windowsdefender" => "SecurityHealthSystray.exe",
-        "about" => "sysdm.cpl",
-        "easeofaccess-magnifier" => "Magnify.exe",
-        "easeofaccess-narrator" => "Narrator.exe",
-        "easeofaccess-keyboard" => "osk.exe",
-        "cortana-windowssearch" | "search" | "search-permissions" => "SearchIndexer.exe",
-        _ => return None,
+                let app = expand(SETTINGS_APP);
+                checks.file(&app).then(|| app.into_boxed_str())
+            })
+            .clone()
     };
-
-    in_system32(file)
-}
-
-/// The section a page belongs to, read from the address that opens it.
-///
-/// The catalog files most pages under an area, and where it does that is the
-/// better answer. It does not always: thirty entries carry no area at all, and
-/// a few carry one for a section that no longer has a mark of its own. Those
-/// pages were the ones still wearing the plain Settings icon, and several of
-/// them are sub-pages of a section that does have one, which is the case this
-/// is for. `privacy-holographic-environment` is a Privacy page whichever
-/// headset it is about.
-///
-/// `ms-settings:` addresses are named after the section they sit in, and every
-/// sub-page of a section begins with the same word: `privacy-webcam`,
-/// `privacy-microphone`, `privacy-location`. So the first word of the address
-/// says which section a page belongs to, and a page nobody has filed still
-/// knows where it lives.
-fn command_icon(command: &str) -> Option<String> {
-    // A Control Panel command usually names its applet outright, and the
-    // applet is a better icon than the program that launches it:
-    // `control desk.cpl,,@screensaver` is a display page and should look like
-    // one rather than like the Control Panel itself.
-    if let Some(applet) = command
-        .split(|c: char| c.is_whitespace() || c == ',')
-        .find(|part| part.to_lowercase().ends_with(".cpl"))
-    {
-        if let Some(found) = in_system32(applet) {
-            return Some(found);
+    let shaped = |row: Row| -> SettingsRow {
+        let tuning: Vec<&str> = [row.tuning.as_str(), row.kept.as_str()]
+            .into_iter()
+            .filter(|t| !t.is_empty())
+            .collect();
+        SettingsRow {
+            id: row.id.into(),
+            source: label(&row.source).into(),
+            title: row.title.into(),
+            area: row.area.into(),
+            tuning: tuning.join(";").into(),
+            open: match row.open {
+                Open::Url { url } => OpenCommand::Url(url.into()),
+                Open::Program {
+                    program,
+                    parameters,
+                } => OpenCommand::Program {
+                    program: expand(&program).into(),
+                    parameters: expand(&parameters).into(),
+                },
+            },
+            scopes: row.scopes.into_iter().map(Into::into).collect(),
+            formerly: row.formerly.into_iter().map(Into::into).collect(),
+            icon: if row.icon.is_empty() {
+                None
+            } else {
+                icon(&row.icon)
+            },
         }
-    }
-
-    let page = command.strip_prefix("ms-settings:")?;
-    // The section is the first word. Everything after the first dash is which
-    // page of that section it is.
-    let section = page.split('-').next()?;
-
-    let file = match section {
-        "privacy" => "SecurityHealthSystray.exe",
-
-        "personalization" | "colors" | "themes" | "lockscreen" | "fonts" | "backgrounds"
-        | "taskbar" | "startmenu" => "themecpl.dll",
-
-        "display" | "sound" | "notifications" | "powersleep" | "batterysaver" | "battery"
-        | "storagesense" | "multitasking" | "project" | "remotedesktop" | "about"
-        | "nightlight" | "clipboard" | "quiethours" | "focusassist" | "tabletmode"
-        | "screenrotation" | "deviceencryption" | "crossdevice" => "sysdm.cpl",
-
-        "network" | "proxy" | "wifi" | "mobilehotspot" | "vpn" | "ethernet" | "dialup"
-        | "datausage" | "airplanemode" | "nfctransactions" | "cellular" | "netswitcher" => {
-            "ncpa.cpl"
-        }
-
-        "bluetooth" | "devices" | "printers" | "mousetouchpad" | "typing" | "pen" | "autoplay"
-        | "usb" | "mobile" | "wheel" | "camera" => "hdwwiz.cpl",
-
-        "apps" | "appsfeatures" | "defaultapps" | "optionalfeatures" | "appsforwebsites"
-        | "maps" | "startupapps" | "videoplayback" | "appvolume" => "appwiz.cpl",
-
-        "emailandaccounts" | "otherusers" | "signinoptions" | "sync" | "workplace" | "yourinfo"
-        | "assignedaccess" | "family" => "netplwiz.exe",
-
-        "dateandtime" | "regionlanguage" | "regionformatting" | "keyboard" | "speech"
-        | "language" | "region" | "typingsettings" => "timedate.cpl",
-
-        "gaming" | "gamebar" | "gamedvr" | "gamemode" | "broadcasting" | "trueplay"
-        | "quietmomentsgame" => "joy.cpl",
-
-        "easeofaccess" => "Magnify.exe",
-
-        "windowsupdate"
-        | "windowsdefender"
-        | "backup"
-        | "recovery"
-        | "troubleshoot"
-        | "activation"
-        | "findmydevice"
-        | "developers"
-        | "windowsinsider"
-        | "delivery"
-        | "storagerecommendations" => "wscui.cpl",
-
-        // Cortana and Windows Search are one section, and the indexer is the
-        // only program on the machine wearing that section's mark.
-        "cortana" | "search" => "SearchIndexer.exe",
-
-        // Mixed reality, Surface Hub and the odds and ends have nothing
-        // convincing behind them. They keep the plain Settings icon, which is
-        // at least honest about being generic.
-        _ => return None,
     };
-
-    in_system32(file)
-}
-
-/// A system file, when this machine has it.
-fn in_system32(file: &str) -> Option<String> {
-    let path = format!(
-        r"{}\System32\{file}",
-        std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string())
-    );
-
-    std::path::Path::new(&path).exists().then_some(path)
-}
-
-/// The sections that have a mark of their own.
-///
-/// Listed so a test can check every one of them still resolves. `access.cpl`
-/// was the natural choice for Ease of Access and Windows 11 does not ship it,
-/// which nothing would have noticed: a missing file falls back to the page's
-/// own program and simply looks like the feature was never built.
-#[cfg(test)]
-const MAPPED_AREAS: &[&str] = &[
-    "AreaTimeAndLanguage",
-    "AreaClockAndRegion",
-    "AreaNetworkAndInternet",
-    "AreaHardwareAndSound",
-    "AreaEaseOfAccess",
-    "AreaAppearanceAndPersonalization",
-    "AreaPersonalization",
-    "AreaAccounts",
-    "AreaUserAccounts",
-    "AreaApps",
-    "AreaPrograms",
-    "AreaSystem",
-    "AreaSystemPropertiesAdvanced",
-    "AreaDevices",
-    "AreaBluetoothAndDevices11",
-    "AreaSystemAndSecurity",
-    "AreaSecurityAndMaintenance",
-    "AreaUpdateAndSecurity",
-    "AreaPrivacy",
-    "AreaGaming",
-];
-
-fn area_icon(area: &str) -> Option<String> {
-    let file = match area {
-        "AreaTimeAndLanguage" | "AreaClockAndRegion" => "timedate.cpl",
-        "AreaNetworkAndInternet" => "ncpa.cpl",
-        "AreaHardwareAndSound" => "mmsys.cpl",
-        "AreaAppearanceAndPersonalization" | "AreaPersonalization" => "themecpl.dll",
-        "AreaAccounts" | "AreaUserAccounts" => "netplwiz.exe",
-        "AreaApps" | "AreaPrograms" => "appwiz.cpl",
-        "AreaSystem" | "AreaSystemPropertiesAdvanced" => "sysdm.cpl",
-        // Not `bthprops.cpl`, which is the obvious choice and draws almost
-        // nothing: 870 bytes against five thousand for this one. Every icon
-        // here was extracted and measured, and a source that comes back that
-        // small is an empty picture rather than a small one.
-        "AreaDevices" | "AreaBluetoothAndDevices11" => "hdwwiz.cpl",
-        "AreaSystemAndSecurity" | "AreaSecurityAndMaintenance" | "AreaUpdateAndSecurity" => {
-            "wscui.cpl"
-        }
-        // Kept apart from security on purpose. They are neighbouring ideas and
-        // seventy pages under one mark is most of the catalog looking alike.
-        "AreaPrivacy" => "SecurityHealthSystray.exe",
-        // A magnifier, which is the mark accessibility is drawn with
-        // everywhere. `access.cpl` would be the natural answer and Windows 11
-        // does not ship it at all.
-        "AreaEaseOfAccess" => "Magnify.exe",
-        // Game controllers. There is no Settings-era gaming icon to be had:
-        // both game bar programs draw an empty picture.
-        "AreaGaming" => "joy.cpl",
-        // The catalog carries a couple of raw file names in this field rather
-        // than an area, and they are already the answer.
-        other if other.ends_with(".cpl") => other,
-        _ => return None,
-    };
-
-    in_system32(file)
-}
-
-/// Every settings page, as registry entries.
-pub fn load() -> Vec<CommandRecord> {
-    let Ok(catalog) = serde_json::from_str::<Catalog>(CATALOG.trim_start_matches('\u{feff}'))
-    else {
-        eprintln!("[flashrail] the Windows settings catalog could not be parsed");
-        return Vec::new();
-    };
-
-    one_per_page(catalog.settings)
+    let rows = list
+        .rows
         .into_iter()
-        .map(|entry| {
-            let title = humanize(&entry.name);
-
-            // "AreaNetworkAndInternet" is the section the page sits under.
-            let area = entry
-                .areas
-                .first()
-                .map(|a| humanize(a.trim_start_matches("Area")))
-                .unwrap_or_default();
-
-            // Named the way Windows names them, because that is what tells
-            // one of these apart from one of Flashrail's own settings. "Setting" on
-            // its own says which program it belongs to only if you already
-            // know.
-            let kind = match entry.kind.as_str() {
-                "AppControlPanel" => "Control Panel",
-                // What Windows now calls the folder these live in.
-                "AppMMC" => "Windows Tools",
-                _ => "Windows Settings",
-            };
-
-            // Searchable by whatever aliases the catalog knows. The section is the subtitle and
-            // never a keyword (CS1 M2): the root list reads it only inside a phrase, so
-            // "network proxy" finds the proxy page and "net" alone does not list a section.
-            let keywords: Vec<String> = entry.alt_names.iter().map(|a| humanize(a)).collect();
-
-            // The section it lives in, then the program that opens it. A page
-            // wearing its section's mark says where it came from, which is how
-            // somebody picks the right row out of three hundred.
-            // The section it is filed under, then the section its address
-            // says it belongs to, then the program that opens it. A page
-            // wearing its section's mark says where it came from, which is how
-            // somebody picks the right row out of three hundred, and a
-            // sub-page of a section is still that section.
-            /*
-             * Most specific first.
-             *
-             * A page Windows draws with a mark of its own wears that mark. A
-             * page with nothing of its own belongs to a section, and wears the
-             * section's: a setting inside a page is still that page.
-             *
-             * The section is known two ways. The catalog files most pages under
-             * an area, which is the better answer where it has one. Where it
-             * has none, the address says it anyway, because every sub-page of a
-             * section begins with the section's name.
-             *
-             * Only then the program that opens it, which says nothing about
-             * what the page is but is at least honest about that.
-             */
-            let icon = page_icon(&entry.command)
-                .or_else(|| entry.areas.first().and_then(|area| area_icon(area)))
-                .or_else(|| command_icon(&entry.command))
-                .or_else(|| icon_source(&entry.command));
-
-            CommandRecord {
-                id: format!("setting:{}", entry.command),
-                extension: "setting".to_string(),
-                extension_title: kind.to_string(),
-                command: entry.command.clone(),
-                title,
-                subtitle: area,
-                description: String::new(),
-                mode: "setting".to_string(),
-                entrypoint: entry.command,
-                keywords,
-                icon,
-                // A Windows settings page, which draws the shell's own icon.
-                toggle: None,
-                panel: None,
-                // Only extension commands carry any.
-                preferences: serde_json::Value::Null,
-                manifest: None,
-            }
-        })
-        .collect()
+        .filter(|row| row.when.iter().all(|w| holds(w, checks)))
+        .map(shaped)
+        .collect();
+    let retired = list.retired.into_iter().map(shaped).collect();
+    SettingsList {
+        rows,
+        retired,
+        policy: policy_of(&checks.policy()),
+    }
 }
 
-/// Runs a settings entry.
-///
-/// Three shapes live in one catalog: an `ms-settings:` URI the shell opens, a
-/// `control.exe` invocation with arguments, and a bare management console.
-/// Only the first is a URL, so the others are spawned as processes.
-pub fn launch(core: &crate::core::Core, command: &str) -> Result<(), String> {
-    if command.starts_with("ms-settings:") {
-        // The catalogue is Flashrail's own, so this is uniformity rather than
-        // suspicion: one guard in front of every opener call is a rule the
-        // next person can follow, and an exception is a hole with a reason
-        // attached.
-        let command = crate::reach::url(command)?;
-        return core.platform.open(&command, None).map_err(|e| e.to_string());
+/// This PC's settings list: the embedded list with this PC's Settings pages laid over it when
+/// Windows' files moved (`live`), checked by this PC.
+#[cfg(windows)]
+pub fn settings_list(live: &live::Live) -> SettingsList {
+    let mut list = embedded();
+    if let Some(difference) = live.difference(&list, &live::RealFiles, &live::Paths::real()) {
+        difference.apply(&mut list);
+    }
+    rows_of(list, &RealChecks::default())
+}
+
+/// This PC's settings rows as the index holds them, for a person with no state on any: what the
+/// cases and probes that search the real list read.
+#[cfg(windows)]
+pub fn records_here() -> Vec<crate::registry::CommandRecord> {
+    crate::settings_rows::records(settings_list(&live::Live::default()), &Default::default())
+}
+
+/// The machine's answers, each asked once for the index build it is made for.
+#[cfg(windows)]
+#[derive(Default)]
+pub struct RealChecks {
+    asked: RefCell<HashMap<String, bool>>,
+    values: RefCell<HashMap<String, Option<String>>>,
+}
+
+#[cfg(windows)]
+impl RealChecks {
+    fn once(&self, key: String, ask: impl FnOnce() -> bool) -> bool {
+        if let Some(answer) = self.asked.borrow().get(&key) {
+            return *answer;
+        }
+        let answer = ask();
+        self.asked.borrow_mut().insert(key, answer);
+        answer
+    }
+}
+
+#[cfg(windows)]
+fn hive_of(path: &str) -> Option<(windows::Win32::System::Registry::HKEY, &str)> {
+    use windows::Win32::System::Registry::{
+        HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, HKEY_USERS,
+    };
+    let (hive, rest) = path.split_once('\\')?;
+    let hive = match hive.to_ascii_uppercase().as_str() {
+        "HKEY_LOCAL_MACHINE" | "HKLM" => HKEY_LOCAL_MACHINE,
+        "HKEY_CURRENT_USER" | "HKCU" => HKEY_CURRENT_USER,
+        "HKEY_CLASSES_ROOT" | "HKCR" => HKEY_CLASSES_ROOT,
+        "HKEY_USERS" | "HKU" => HKEY_USERS,
+        _ => return None,
+    };
+    Some((hive, rest))
+}
+
+#[cfg(windows)]
+fn view_flag(view: u32) -> windows::Win32::System::Registry::REG_SAM_FLAGS {
+    use windows::Win32::System::Registry::{KEY_WOW64_32KEY, KEY_WOW64_64KEY};
+    if view == 32 {
+        KEY_WOW64_32KEY
+    } else {
+        KEY_WOW64_64KEY
+    }
+}
+
+#[cfg(windows)]
+fn registry_text(path: &str, name: &str, view: u32) -> Option<String> {
+    use windows::core::HSTRING;
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, KEY_QUERY_VALUE, REG_DWORD,
+        REG_EXPAND_SZ, REG_SZ, REG_VALUE_TYPE,
+    };
+    let (hive, sub) = hive_of(path)?;
+    let mut key = HKEY::default();
+    // SAFETY: a wide path alive for the call and a local handle the call fills.
+    let opened = unsafe {
+        RegOpenKeyExW(
+            hive,
+            &HSTRING::from(sub),
+            Some(0),
+            KEY_QUERY_VALUE | view_flag(view),
+            &mut key,
+        )
+    };
+    if opened.is_err() {
+        return None;
+    }
+    let mut kind = REG_VALUE_TYPE::default();
+    let mut buffer = vec![0u8; 1024];
+    let mut size = buffer.len() as u32;
+    // SAFETY: an open key, a wide name alive for the call, a buffer of the size stated.
+    let read = unsafe {
+        RegQueryValueExW(
+            key,
+            &HSTRING::from(name),
+            None,
+            Some(&mut kind),
+            Some(buffer.as_mut_ptr()),
+            Some(&mut size),
+        )
+    };
+    // SAFETY: the key opened above, closed once.
+    let _ = unsafe { RegCloseKey(key) };
+    if read.is_err() {
+        return None;
+    }
+    buffer.truncate(size as usize);
+    if kind == REG_DWORD && buffer.len() >= 4 {
+        return Some(u32::from_le_bytes([buffer[0], buffer[1], buffer[2], buffer[3]]).to_string());
+    }
+    if kind == REG_SZ || kind == REG_EXPAND_SZ {
+        let wide: Vec<u16> = buffer
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .take_while(|u| *u != 0)
+            .collect();
+        return Some(String::from_utf16_lossy(&wide));
+    }
+    Some(String::new())
+}
+
+#[cfg(windows)]
+fn registry_key(path: &str, view: u32) -> bool {
+    use windows::core::HSTRING;
+    use windows::Win32::System::Registry::{RegCloseKey, RegOpenKeyExW, HKEY, KEY_READ};
+    let Some((hive, sub)) = hive_of(path) else {
+        return false;
+    };
+    let mut key = HKEY::default();
+    // SAFETY: a wide path alive for the call and a local handle the call fills.
+    let opened = unsafe {
+        RegOpenKeyExW(
+            hive,
+            &HSTRING::from(sub),
+            Some(0),
+            KEY_READ | view_flag(view),
+            &mut key,
+        )
+    };
+    if opened.is_err() {
+        return false;
+    }
+    // SAFETY: the key opened above, closed once.
+    let _ = unsafe { RegCloseKey(key) };
+    true
+}
+
+#[cfg(windows)]
+impl Checks for RealChecks {
+    fn key(&self, path: &str, view: u32) -> bool {
+        self.once(format!("key {view} {path}"), || registry_key(path, view))
     }
 
-    let mut parts = command.split_whitespace();
-    let program = parts.next().ok_or_else(|| "empty command".to_string())?;
-    let args: Vec<&str> = parts.collect();
+    fn value(&self, path: &str, name: &str, view: u32) -> Option<String> {
+        let at = format!("{view} {path} {name}");
+        if let Some(held) = self.values.borrow().get(&at) {
+            return held.clone();
+        }
+        let value = registry_text(path, name, view);
+        self.values.borrow_mut().insert(at, value.clone());
+        value
+    }
 
-    crate::helper::spawn_person(crate::helper::Spec::person(program).args(args))
-        .map(|_| ())
-        .map_err(|e| format!("could not run {command}: {e}"))
+    fn edition(&self) -> String {
+        self.value(
+            r"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion",
+            "EditionID",
+            64,
+        )
+        .unwrap_or_default()
+    }
+
+    fn is(&self, kind: &str) -> bool {
+        self.once(format!("is {kind}"), || machine_is(kind))
+    }
+
+    fn file(&self, path: &str) -> bool {
+        self.once(format!("file {path}"), || {
+            use windows::core::HSTRING;
+            use windows::Win32::Storage::FileSystem::{
+                GetFileAttributesW, INVALID_FILE_ATTRIBUTES,
+            };
+            // SAFETY: a wide path alive for the call.
+            let attributes = unsafe { GetFileAttributesW(&HSTRING::from(path)) };
+            attributes != INVALID_FILE_ATTRIBUTES
+        })
+    }
+
+    fn policy(&self) -> RawPolicy {
+        let explorer = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer";
+        let in_hive = |hive: &str, name: &str| self.value(&format!(r"{hive}\{explorer}"), name, 64);
+        let no_control_panel = ["HKEY_LOCAL_MACHINE", "HKEY_CURRENT_USER"]
+            .iter()
+            .any(|hive| in_hive(hive, "NoControlPanel").is_some_and(|v| v != "0" && !v.is_empty()));
+        let page_visibility = in_hive("HKEY_LOCAL_MACHINE", "SettingsPageVisibility")
+            .or_else(|| in_hive("HKEY_CURRENT_USER", "SettingsPageVisibility"));
+        RawPolicy {
+            no_control_panel,
+            page_visibility,
+        }
+    }
+}
+
+/// One machine check of 6.2.
+#[cfg(windows)]
+fn machine_is(kind: &str) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_DIGITIZER};
+    // SAFETY: takes an index and returns a number.
+    let digitizer = || unsafe { GetSystemMetrics(SM_DIGITIZER) } as u32;
+    match kind {
+        "mobile" => {
+            use windows::Win32::System::Power::{
+                PlatformRoleMobile, PlatformRoleSlate, PowerDeterminePlatformRoleEx,
+                POWER_PLATFORM_ROLE_V2,
+            };
+            // SAFETY: takes a version and returns a role.
+            let role = unsafe { PowerDeterminePlatformRoleEx(POWER_PLATFORM_ROLE_V2) };
+            role == PlatformRoleMobile || role == PlatformRoleSlate
+        }
+        // NID_INTEGRATED_PEN, NID_EXTERNAL_PEN.
+        "pen" => digitizer() & 0x0C != 0,
+        // NID_INTEGRATED_TOUCH, NID_EXTERNAL_TOUCH.
+        "touch" => digitizer() & 0x03 != 0,
+        "digitizer" => digitizer() & 0x0F != 0,
+        "battery" => {
+            use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+            let mut status = SYSTEM_POWER_STATUS::default();
+            // SAFETY: a local the call fills.
+            if unsafe { GetSystemPowerStatus(&mut status) }.is_err() {
+                return true;
+            }
+            status.BatteryFlag != 128 && status.BatteryFlag != 255
+        }
+        "touchpad" => touchpad_present(),
+        "domain" => {
+            use windows::core::PWSTR;
+            use windows::Win32::System::SystemInformation::{
+                ComputerNameDnsDomain, GetComputerNameExW,
+            };
+            let mut buffer = [0u16; 256];
+            let mut size = buffer.len() as u32;
+            // SAFETY: a buffer of the size stated, filled by the call.
+            let ok = unsafe {
+                GetComputerNameExW(
+                    ComputerNameDnsDomain,
+                    Some(PWSTR(buffer.as_mut_ptr())),
+                    &mut size,
+                )
+            };
+            ok.is_ok() && size > 0
+        }
+        _ => true,
+    }
+}
+
+/// Whether a touchpad is present: `SPI_GETTOUCHPADPARAMETERS`' `touchpadPresent`; a Windows that
+/// refuses the call counts as having one, so the rows show.
+#[cfg(windows)]
+fn touchpad_present() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SystemParametersInfoW, SYSTEM_PARAMETERS_INFO_ACTION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    };
+    // TOUCHPAD_PARAMETERS (version 1), eleven 32-bit fields: versionNumber, maxSupportedContacts,
+    // legacyTouchpadFeatures, two words of bit fields (the first's lowest bit touchpadPresent),
+    // then six more; the call takes exactly its size.
+    let mut parameters = [0u32; 11];
+    parameters[0] = 1;
+    // SAFETY: a buffer of TOUCHPAD_PARAMETERS' size, which is passed.
+    let ok = unsafe {
+        SystemParametersInfoW(
+            SYSTEM_PARAMETERS_INFO_ACTION(0x00AE),
+            std::mem::size_of_val(&parameters) as u32,
+            Some(parameters.as_mut_ptr().cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    };
+    if ok.is_err() {
+        return true;
+    }
+    parameters[3] & 1 != 0
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{area_icon, command_icon, humanize, icon_source, load, page_icon, MAPPED_AREAS};
-    use std::collections::HashMap;
+    use super::*;
+    use crate::settings_rows::{OpenCommand, SettingsRow};
 
-    /// What a page wears, in order of how specific it is.
-    mod which_mark_a_page_wears {
-        use super::*;
+    /// A PC that answers every check from a table; anything not in it holds.
+    #[derive(Default)]
+    struct Table {
+        no: Vec<String>,
+        values: HashMap<String, String>,
+        edition: String,
+        policy: RawPolicy,
+    }
 
-        fn ends_with(icon: Option<String>, file: &str) -> bool {
-            icon.map(|i| i.to_lowercase().ends_with(&file.to_lowercase()))
-                .unwrap_or(false)
+    impl Checks for Table {
+        fn key(&self, path: &str, _view: u32) -> bool {
+            !self.no.iter().any(|n| path.contains(n.as_str()))
         }
-
-        fn icon_of(command: &str) -> Option<String> {
-            load()
-                .into_iter()
-                .find(|record| record.entrypoint == command)
-                .and_then(|record| record.icon)
+        fn value(&self, path: &str, name: &str, _view: u32) -> Option<String> {
+            self.values.get(&format!("{path}|{name}")).cloned()
         }
-
-        /// A page with a mark of its own wears it, over its section's.
-        ///
-        /// Sound is filed under System. A speaker says more about that page
-        /// than a computer does, so the more specific answer wins.
-        #[test]
-        fn a_page_with_its_own_mark_keeps_it() {
-            assert!(
-                ends_with(icon_of("ms-settings:sound"), "mmsys.cpl"),
-                "Sound wore its section's mark instead of its own: {:?}",
-                icon_of("ms-settings:sound"),
-            );
-
-            assert!(
-                ends_with(icon_of("ms-settings:display"), "desk.cpl"),
-                "Display wore its section's mark instead of its own: {:?}",
-                icon_of("ms-settings:display"),
-            );
+        fn edition(&self) -> String {
+            self.edition.clone()
         }
-
-        /// A page inside a section wears the section's mark.
-        #[test]
-        fn a_page_inside_a_section_inherits_it() {
-            let webcam = icon_of("ms-settings:privacy-webcam");
-            let microphone = icon_of("ms-settings:privacy-microphone");
-
-            assert!(
-                webcam.is_some(),
-                "the webcam privacy page has no mark at all"
-            );
-            assert_eq!(
-                webcam, microphone,
-                "two pages of the same section were drawn differently",
-            );
+        fn is(&self, kind: &str) -> bool {
+            !self.no.iter().any(|n| n == kind)
         }
-
-        /// Even when the catalog files it somewhere with no mark of its own.
-        ///
-        /// `privacy-holographic-environment` is filed under mixed reality,
-        /// which has nothing behind it, and it is a Privacy page whichever
-        /// headset it is about. It used to be one of the plain ones.
-        #[test]
-        fn a_page_nobody_filed_still_knows_its_section() {
-            assert_eq!(
-                icon_of("ms-settings:privacy-holographic-environment"),
-                icon_of("ms-settings:privacy-webcam"),
-                "an unfiled privacy page did not land with the other privacy pages",
-            );
+        fn file(&self, path: &str) -> bool {
+            !self
+                .no
+                .iter()
+                .any(|n| path.to_lowercase().ends_with(&n.to_lowercase()))
         }
-
-        /// A Control Panel command names its applet, which is its own mark.
-        #[test]
-        fn a_control_panel_command_wears_the_applet_it_names() {
-            assert!(
-                ends_with(command_icon("control desk.cpl,,@screensaver"), "desk.cpl"),
-                "the screen saver page did not wear the display applet",
-            );
-        }
-
-        /// A section with nothing convincing behind it keeps the plain mark
-        /// rather than borrowing one that would say the wrong thing.
-        #[test]
-        fn a_section_with_no_mark_does_not_borrow_one() {
-            assert_eq!(page_icon("ms-settings:surfacehub-welcome"), None);
-            assert_eq!(command_icon("ms-settings:surfacehub-welcome"), None);
-        }
-
-        /// The whole point: most of the catalog should not look alike.
-        #[test]
-        fn the_catalog_is_not_all_one_picture() {
-            let marks: std::collections::HashSet<String> = load()
-                .into_iter()
-                .filter_map(|record| record.icon)
-                .collect();
-
-            assert!(
-                marks.len() >= 20,
-                "three hundred pages are drawn with only {} mark(s)",
-                marks.len(),
-            );
+        fn policy(&self) -> RawPolicy {
+            self.policy.clone()
         }
     }
 
-    /// Every section that claims a mark of its own must still have one.
-    ///
-    /// A source that is not on this machine falls back silently to the page's
-    /// own program, so the section simply looks like it was never given an
-    /// icon. That is exactly what `access.cpl` did: it is the obvious answer
-    /// for Ease of Access and Windows 11 removed it.
-    ///
-    /// The question is about a Windows client, and only a Windows client can
-    /// answer it. A server ships a different set of applets, `wscui.cpl` among
-    /// the missing, so running this there reports a catalog fault that does not
-    /// exist on any machine Flashrail is for.
-    #[test]
-    fn every_section_with_a_mark_can_still_find_it() {
-        if !crate::system::is_windows_client() {
-            eprintln!("skipped: a Windows Server has a different set of applets");
-            return;
-        }
-
-        for area in MAPPED_AREAS {
-            assert!(
-                area_icon(area).is_some(),
-                "{area} names an icon source this machine does not have",
-            );
+    fn all_hold() -> Table {
+        Table {
+            edition: "Professional".into(),
+            ..Table::default()
         }
     }
 
-    /// A section nothing convincing was found for keeps the page's own program.
-    #[test]
-    fn an_unmapped_section_falls_back_rather_than_guessing() {
-        assert_eq!(area_icon("AreaCortana"), None);
-        assert_eq!(area_icon("AreaSomethingFromTheFuture"), None);
+    fn rows(checks: &dyn Checks) -> Vec<SettingsRow> {
+        rows_of(embedded(), checks).rows
     }
 
-    /// The catalog carries a couple of raw file names where an area should be.
-    #[test]
-    fn a_raw_file_name_in_the_area_field_is_used_as_it_stands() {
-        let found = area_icon("bthprops.cpl").expect("the file is there");
-
-        assert!(found.ends_with("bthprops.cpl"), "{found}");
+    fn titled<'a>(rows: &'a [SettingsRow], title: &str) -> Option<&'a SettingsRow> {
+        rows.iter().find(|r| &*r.title == title)
     }
 
-    /// The failure this guards against blanks the entire result list.
-    ///
-    /// The frontend draws results with a keyed loop, and a repeated key is a
-    /// hard error there rather than a duplicated row: nothing renders at all.
-    /// Four settings shared the id `setting:mmc.exe`, so the launcher opened on
-    /// an empty list until this was found.
-    ///
-    /// The id also carries meaning of its own. Aliases, hotkeys, hidden entries
-    /// and frecency scores are all keyed on it, so two rows sharing one id
-    /// silently share all four.
+    /// L1: every shipped row opens by an allowed form, read back with the product's own parser;
+    /// addresses of another scheme or shape are refused. That a program exists here is not
+    /// asserted.
     #[test]
-    fn no_two_pages_share_an_id() {
-        let mut seen: HashMap<String, String> = HashMap::new();
+    fn every_shipped_row_opens_by_an_allowed_form() {
+        let list = rows_of(embedded(), &all_hold());
+        assert!(list.rows.len() > 1000, "{} rows", list.rows.len());
+        for row in list.rows.iter().chain(list.retired.iter()) {
+            match OpenCommand::parse(&row.open.entrypoint()) {
+                Some(OpenCommand::Url(url)) => {
+                    assert!(url_ok(&url), "{}: {url}", row.id);
+                    let scheme = crate::reach::scheme_of(&url).expect("a scheme");
+                    assert!(SCHEMES.contains(&scheme.as_str()), "{}: {url}", row.id);
+                }
+                Some(OpenCommand::Program {
+                    program,
+                    parameters,
+                }) => {
+                    assert!(
+                        program.contains(":\\") && program.to_lowercase().ends_with(".exe"),
+                        "{}: {program}",
+                        row.id
+                    );
+                    assert!(
+                        !parameters.contains('"') && !parameters.contains('\t'),
+                        "{}",
+                        row.id
+                    );
+                }
+                None => panic!("{} does not parse: {}", row.id, row.open.entrypoint()),
+            }
+        }
+        for refused in [
+            "javascript:alert(1)",
+            "windowsdefender://a;b",
+            "ms-settings:a b",
+        ] {
+            assert!(!url_ok(refused), "{refused} passed");
+        }
+    }
 
-        for row in load() {
-            if let Some(first) = seen.insert(row.id.clone(), row.title.clone()) {
-                panic!("{} is the id of both {first:?} and {:?}", row.id, row.title);
+    /// L2: no id twice across rows, their former ids and the retired rows.
+    #[test]
+    fn ids_are_distinct_across_rows_formerly_and_retired() {
+        let list = embedded();
+        let mut seen = std::collections::HashSet::new();
+        for row in list.rows.iter().chain(list.retired.iter()) {
+            for id in std::iter::once(&row.id).chain(row.formerly.iter()) {
+                assert!(seen.insert(id.clone()), "{id} twice");
             }
         }
     }
 
-    /// Microsoft ships three rows whose console file does not exist.
-    ///
-    /// Their command is a bare `mmc.exe`, so they open an empty management
-    /// console rather than the thing they are named after.
+    /// L3: every id the list ever shipped is a row's id, a former id or retired.
     #[test]
-    fn pages_that_cannot_open_are_not_offered() {
-        let rows = load();
-
-        assert!(
-            !rows
-                .iter()
-                .any(|r| r.entrypoint == "mmc.exe" && r.title.starts_with("Ip Security")),
-            "a page with no console file is still being offered",
-        );
-    }
-
-    /// Folding rows must not cost the names they were found by.
-    ///
-    /// The cases here are ones the catalog does not already cover: the second
-    /// row's name is not among the first row's alternates, so the only way it
-    /// still finds the page is if folding carried it across.
-    #[test]
-    fn a_folded_page_answers_to_every_name_it_had() {
-        let rows = load();
-
-        for (command, name) in [
-            ("ms-settings:bluetooth", "Devices"),
-            (
-                "ms-settings:windowsupdate",
-                "Windows Update Check For Updates",
-            ),
-        ] {
-            let page = rows
-                .iter()
-                .find(|r| r.entrypoint == command)
-                .unwrap_or_else(|| panic!("{command} is missing entirely"));
-
-            assert!(
-                page.keywords.iter().any(|k| k == name),
-                "{name:?} no longer finds {command}, keywords: {:?}",
-                page.keywords,
-            );
-        }
-    }
-
-    #[test]
-    fn pascal_case_becomes_words() {
-        assert_eq!(humanize("VideoPlayback"), "Video Playback");
-        assert_eq!(humanize("PermissionsAndHistory"), "Permissions And History");
-        assert_eq!(
-            humanize("AreaNetworkAndInternet"),
-            "Area Network And Internet"
-        );
-    }
-
-    #[test]
-    #[cfg(windows)]
-    fn every_command_shape_resolves_to_an_icon() {
-        // The four shapes in the catalog, each of which needs a different
-        // file to borrow an icon from.
-        for command in [
-            "ms-settings:bluetooth",
-            "control appwiz.cpl",
-            "compmgmt.msc",
-            "control.exe",
-        ] {
-            let found = icon_source(command);
-            assert!(found.is_some(), "no icon source for {command:?}");
-            assert!(
-                std::path::Path::new(&found.unwrap()).is_file(),
-                "the icon source for {command:?} does not exist"
-            );
-        }
-    }
-
-    /// `resources/windows-settings/history.json` holds exactly the ids, titles, areas, commands
-    /// and alternate names this catalog ships (SECTION-CS2 2.3, H1): the generator's id history
-    /// starts from the product's own rows.
-    #[test]
-    fn history_is_todays_catalog() {
+    fn every_id_ever_shipped_is_accounted_for() {
+        let list = embedded();
+        let held: std::collections::HashSet<&String> = list
+            .rows
+            .iter()
+            .chain(list.retired.iter())
+            .flat_map(|r| std::iter::once(&r.id).chain(r.formerly.iter()))
+            .collect();
         let text = std::fs::read_to_string(concat!(
             env!("FLASHRAIL_WORKSPACE_ROOT"),
             "/resources/windows-settings/history.json"
         ))
         .expect("history.json");
-        let history: serde_json::Value = serde_json::from_str(&text).expect("history.json parses");
-        let ids = history["ids"].as_object().expect("an id map");
-        let rows = load();
-        assert_eq!(ids.len(), rows.len(), "the history and today's catalog differ in size");
-        assert_eq!(rows.len(), 298, "today's catalog");
-        for row in &rows {
-            let held = ids
-                .get(&row.id)
-                .unwrap_or_else(|| panic!("{} is not in the history", row.id));
-            assert_eq!(held["title"], row.title.as_str(), "{}", row.id);
-            assert_eq!(held["area"], row.subtitle.as_str(), "{}", row.id);
-            assert_eq!(held["command"], row.entrypoint.as_str(), "{}", row.id);
-            assert_eq!(held["kind"], row.extension_title.as_str(), "{}", row.id);
-            assert_eq!(
-                held["altNames"],
-                serde_json::json!(row.keywords),
-                "{}",
-                row.id
+        let history: serde_json::Value = serde_json::from_str(&text).expect("parses");
+        let ids = history["ids"].as_object().expect("ids");
+        assert!(ids.len() >= 298, "{} ids", ids.len());
+        for id in ids.keys() {
+            assert!(held.contains(id), "{id} left with no row");
+        }
+    }
+
+    /// L4: the list holds Windows' own names, areas and opens, and today's names still find the
+    /// rows that took their ids.
+    #[test]
+    fn the_list_holds_windows_names() {
+        let all = rows(&all_hold());
+        let night = titled(&all, "Night light").expect("Night light");
+        assert_eq!(&*night.area, "System");
+        assert_eq!(
+            night.open,
+            OpenCommand::Url("ms-settings:nightlight".into())
+        );
+        assert_eq!(
+            &*titled(&all, "Filter keys").expect("Filter keys").area,
+            "Accessibility"
+        );
+        let lid = titled(&all, "Change what closing the lid does").expect("the lid task");
+        assert_eq!(&*lid.area, "Power Options");
+        assert_eq!(&*lid.source, "Control Panel");
+        assert_eq!(
+            &*titled(&all, "Windows Defender Firewall")
+                .expect("the firewall")
+                .source,
+            "Control Panel"
+        );
+        assert_eq!(
+            &*titled(&all, "Account protection")
+                .expect("account protection")
+                .area,
+            "Windows Security"
+        );
+        let shared = titled(&all, "Shared Folders").expect("Shared Folders");
+        assert!(
+            matches!(&shared.open, OpenCommand::Program { parameters, .. } if parameters.ends_with("fsmgmt.msc"))
+        );
+        assert!(
+            all.iter()
+                .any(|r| r.tuning.split(';').any(|w| w == "Nearby Share Settings")),
+            "today's \"Nearby Share Settings\" finds no row"
+        );
+        assert!(!all.iter().any(|r| r.title.starts_with('@')));
+        assert!(!all
+            .iter()
+            .any(|r| r.title.to_lowercase().starts_with("ip security")));
+    }
+
+    /// L5: the rows wear their marks: Sound's page its applet, Display's its, the webcam and the
+    /// microphone privacy pages one mark, twenty marks at least; and on a Windows client every
+    /// mark the list names is there.
+    #[test]
+    fn the_rows_wear_their_marks() {
+        let list = embedded();
+        let icon = |page: &str| list.pages[page].icon.to_lowercase();
+        assert!(
+            icon("SettingsPageAudio").ends_with("mmsys.cpl"),
+            "{}",
+            icon("SettingsPageAudio")
+        );
+        assert!(icon("SettingsPagePCSystemDisplay").ends_with("desk.cpl"));
+        assert_eq!(
+            icon("SettingsPagePrivacyWebcam"),
+            icon("SettingsPagePrivacyMicrophone")
+        );
+        let marks: std::collections::HashSet<&str> =
+            list.rows.iter().map(|r| r.icon.as_str()).collect();
+        assert!(marks.len() >= 20, "{} marks", marks.len());
+        if !crate::system::is_windows_client() {
+            eprintln!("NOT RUN: a Windows Server has a different set of applets");
+            return;
+        }
+        let pages: std::collections::HashSet<&str> =
+            list.pages.values().map(|p| p.icon.as_str()).collect();
+        for mark in pages {
+            assert!(
+                std::path::Path::new(&expand(mark)).is_file(),
+                "{mark} is not here"
             );
         }
     }
 
+    /// C1: a row shows only where Windows would show it: the lid task on a mobile PC; Edit group
+    /// policy off Home and with its console; an IME task with its layout; Tablet PC Settings
+    /// with a digitizer; the touchpad page with a touchpad.
     #[test]
-    fn acronyms_are_left_alone() {
-        // A run of capitals is one word; only the last capital before a
-        // lowercase letter starts the next one.
-        assert_eq!(humanize("VPN"), "VPN");
-        assert_eq!(humanize("USBSettings"), "USB Settings");
+    fn a_row_shows_only_where_windows_would() {
+        let with = |no: &[&str], edition: &str, values: &[(&str, &str)]| {
+            let table = Table {
+                no: no.iter().map(|s| s.to_string()).collect(),
+                edition: edition.into(),
+                values: values
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect(),
+                ..Table::default()
+            };
+            rows(&table)
+        };
+        let lid = "Change what closing the lid does";
+        assert!(
+            titled(&with(&["mobile"], "Professional", &[]), lid).is_none(),
+            "the lid off a laptop"
+        );
+        assert!(
+            titled(&with(&[], "Professional", &[]), lid).is_some(),
+            "no lid on a laptop"
+        );
+        let policy = "Edit group policy";
+        assert!(
+            titled(&with(&[], "Core", &[]), policy).is_none(),
+            "group policy on Home"
+        );
+        assert!(
+            titled(&with(&["gpedit.msc"], "Professional", &[]), policy).is_none(),
+            "no console"
+        );
+        assert!(
+            titled(&with(&[], "Professional", &[]), policy).is_some(),
+            "group policy on Pro"
+        );
+        assert!(titled(
+            &with(&["digitizer"], "Professional", &[]),
+            "Tablet PC Settings"
+        )
+        .is_none());
+        assert!(titled(&with(&[], "Professional", &[]), "Tablet PC Settings").is_some());
+        let touchpad = |all: &[SettingsRow]| {
+            all.iter()
+                .any(|r| r.open == OpenCommand::Url("ms-settings:devices-touchpad".into()))
+        };
+        assert!(
+            !touchpad(&with(&["touchpad"], "Professional", &[])),
+            "a touchpad page with none"
+        );
+        assert!(touchpad(&with(&[], "Professional", &[])));
+        // An IME task needs its layout's value under the user's profile.
+        let ime = embedded()
+            .rows
+            .into_iter()
+            .find(|r| {
+                r.when
+                    .iter()
+                    .any(|w| w.key.as_deref().is_some_and(|k| k.contains("User Profile")))
+            })
+            .expect("an IME task");
+        let check = ime
+            .when
+            .iter()
+            .find(|w| w.value.is_some())
+            .expect("its value check");
+        let at = format!(
+            "{}|{}",
+            check.key.as_deref().unwrap_or_default(),
+            check.value.as_deref().unwrap_or_default()
+        );
+        assert!(
+            titled(&with(&[], "Professional", &[]), &ime.title).is_none(),
+            "an IME task with no IME"
+        );
+        assert!(titled(&with(&[], "Professional", &[(&at, "1")]), &ime.title).is_some());
+    }
+
+    /// P2: `SettingsPageVisibility` hides pages by any of their names (a page hidden as Display
+    /// hides Night light, on the same page), or shows only some; a value with neither prefix
+    /// hides nothing; Settings home stays.
+    #[test]
+    fn settings_page_visibility_hides_and_shows_only() {
+        let all = rows(&all_hold());
+        let night = titled(&all, "Night light").expect("Night light");
+        let hide = policy_of(&RawPolicy {
+            page_visibility: Some(" HIDE:Display;bluetooth ".into()),
+            ..RawPolicy::default()
+        });
+        assert!(
+            !hide.allows(&night.scopes),
+            "Night light shows with Display hidden"
+        );
+        let home = all
+            .iter()
+            .find(|r| r.scopes.iter().any(|s| &**s == "home"))
+            .expect("home");
+        assert!(hide.allows(&home.scopes));
+        let only = policy_of(&RawPolicy {
+            page_visibility: Some("ShowOnly:windowsupdate".into()),
+            ..RawPolicy::default()
+        });
+        assert!(!only.allows(&night.scopes));
+        assert!(
+            only.allows(&home.scopes),
+            "Settings home hidden by show-only"
+        );
+        let update = all
+            .iter()
+            .find(|r| r.scopes.iter().any(|s| &**s == "page:windowsupdate"))
+            .expect("a Windows Update row");
+        assert!(only.allows(&update.scopes));
+        let neither = policy_of(&RawPolicy {
+            page_visibility: Some("display".into()),
+            ..RawPolicy::default()
+        });
+        assert!(
+            neither.allows(&night.scopes),
+            "a value with no prefix hid a page"
+        );
+        let lid = titled(&all, "Change what closing the lid does").expect("lid");
+        assert!(only.allows(&lid.scopes), "show-only reached Control Panel");
+    }
+
+    /// O3: Windows' parameter text reaches the shell whole: for every program row, the request
+    /// `opener::start_request` makes carries the row's program and its parameters byte for byte
+    /// (`cscui.dll ,2` among them), never split and quoted again.
+    #[test]
+    fn windows_parameters_reach_the_shell_whole() {
+        let mut programs = 0;
+        let mut spaced = false;
+        for row in rows(&all_hold()) {
+            if let OpenCommand::Program {
+                program,
+                parameters,
+            } = &row.open
+            {
+                let request = crate::opener::start_request(program, parameters);
+                assert_eq!(request.file, **program, "{}", row.id);
+                assert_eq!(request.parameters, **parameters, "{}", row.id);
+                assert_eq!(request.verb, None);
+                programs += 1;
+                spaced |= parameters.ends_with("cscui.dll ,2");
+            }
+        }
+        assert!(programs > 200, "{programs} program rows");
+        assert!(spaced, "no row passes `cscui.dll ,2`");
+    }
+
+    /// C2: this PC's checks, read twice alike (the real half of the seam): a desktop with no pen,
+    /// Windows Pro with its group policy console.
+    #[test]
+    #[cfg(windows)]
+    fn this_pcs_checks_read_the_same_twice() {
+        let ask = || {
+            let real = RealChecks::default();
+            (
+                real.is("mobile"),
+                real.is("pen"),
+                real.edition(),
+                real.file(&expand(r"%SystemRoot%\System32\gpedit.msc")),
+                real.policy(),
+            )
+        };
+        let first = ask();
+        println!("this PC: {first:?}");
+        assert_eq!(first, ask());
+        assert!(
+            !first.0 && !first.1,
+            "this desktop reads as mobile or with a pen"
+        );
+        assert_eq!(first.2, "Professional");
+        assert!(first.3, "no gpedit.msc");
+    }
+
+    /// R5: this PC's `SystemSettings.dll`, paired here, gives the capture's table exactly (151
+    /// pages, 225 addresses, 271 strings). NOT RUN when the DLL is not the captured one.
+    #[test]
+    #[cfg(windows)]
+    fn this_pcs_pairing_equals_the_capture() {
+        use sha2::Digest;
+        let capture: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(concat!(
+                env!("FLASHRAIL_WORKSPACE_ROOT"),
+                "/resources/windows-settings/capture.json"
+            ))
+            .expect("capture.json"),
+        )
+        .expect("parses");
+        let dll = live::Paths::real().dll;
+        let bytes = std::fs::read(&dll).expect("SystemSettings.dll");
+        let hash = format!("{:x}", sha2::Sha256::digest(&bytes));
+        if capture["sources"]["dll"]["sha256"] != hash.as_str() {
+            println!("NOT RUN: this PC's SystemSettings.dll is not the captured one");
+            return;
+        }
+        let table = pairing::pair_pages(&bytes).expect("pairs");
+        let pages: BTreeMap<String, Vec<String>> = table
+            .pages
+            .iter()
+            .map(|(p, a)| (p.to_string(), a.iter().map(|x| x.to_string()).collect()))
+            .collect();
+        assert_eq!(serde_json::json!(pages), capture["pairing"]);
+        let strings: Vec<&str> = table.strings.iter().map(|s| &**s).collect();
+        assert_eq!(serde_json::json!(strings), capture["addresses"]);
+        assert_eq!((pages.len(), strings.len()), (151, 271));
+        assert_eq!(
+            pages
+                .values()
+                .flatten()
+                .collect::<std::collections::HashSet<_>>()
+                .len(),
+            225
+        );
+    }
+
+    /// R8: on this PC the live read uses Windows' files (it does not fall back), and where those
+    /// files are the captured ones it finds no built-in row missing and no name changed. The
+    /// module list half is the source check in `tests/core/settings.rs`.
+    #[test]
+    #[cfg(windows)]
+    fn the_live_read_reads_this_pcs_files() {
+        let list = embedded();
+        let live = live::Live::default();
+        let difference = live
+            .difference(&list, &live::RealFiles, &live::Paths::real())
+            .expect("the live read fell back on this PC");
+        use sha2::Digest;
+        let capture: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(concat!(
+                env!("FLASHRAIL_WORKSPACE_ROOT"),
+                "/resources/windows-settings/capture.json"
+            ))
+            .expect("capture.json"),
+        )
+        .expect("parses");
+        let same = |path: &std::path::Path, want: &serde_json::Value| {
+            std::fs::read(path)
+                .map(|b| {
+                    format!("{:x}", sha2::Sha256::digest(&b)) == want.as_str().unwrap_or_default()
+                })
+                .unwrap_or(false)
+        };
+        let cache = capture["sources"]["cache"]["path"]
+            .as_str()
+            .unwrap_or_default();
+        if !same(
+            std::path::Path::new(cache),
+            &capture["sources"]["cache"]["sha256"],
+        ) || !same(
+            &live::Paths::real().dll,
+            &capture["sources"]["dll"]["sha256"],
+        ) {
+            println!("NOT RUN: this PC's cache or DLL is not the captured one");
+            return;
+        }
+        assert!(
+            difference.lacking.is_empty(),
+            "rows this PC lacks: {:?}",
+            difference.lacking
+        );
+        assert!(
+            difference.renamed.is_empty(),
+            "names changed: {:?}",
+            difference.renamed
+        );
+        assert!(
+            difference.held_bytes() < 64 * 1024,
+            "the remembered difference holds {} bytes",
+            difference.held_bytes()
+        );
     }
 }

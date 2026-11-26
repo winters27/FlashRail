@@ -96,6 +96,7 @@ pub mod selection;
 pub mod session;
 pub mod settings_catalog;
 pub mod settings_index;
+pub mod settings_rows;
 pub mod shell;
 pub mod sleep;
 pub mod snippets;
@@ -173,11 +174,18 @@ pub fn load_registry(core: &'static core::Core) {
     let workspaces = profiles_store::path(core);
 
     core.threads.handle().spawn(async move {
-        let (sources, aliases) = {
+        let (sources, aliases, stated) = {
             let prefs = core.prefs.inner.lock().await;
             (
                 prefs.sources.clone(),
                 registry::Aliases::new(&prefs.aliases),
+                // What the settings rows' ids carry over to (SECTION-CS2 5.4).
+                (
+                    prefs.aliases.clone(),
+                    prefs.bindings.clone(),
+                    prefs.sources.hidden.clone(),
+                    prefs.sources.pinned.clone(),
+                ),
             )
         };
 
@@ -249,9 +257,11 @@ pub fn load_registry(core: &'static core::Core) {
         // The scan then rebuilds the index from scratch and replaces it
         // wholesale. Merging into the cache instead would mean an uninstalled
         // application never disappeared.
+        let ranking = state.ranking.load_full();
         let fresh = tokio::task::spawn_blocking(move || {
             let start = |spec: &helper::Spec, tree: Option<&job::Job>| core.spawn_helper(spec, tree);
-            scan_everything(&start, &sources, &index_paths, &workspaces)
+            let settings = settings_records(core, &sources, &stated, &ranking.frecency);
+            scan_everything(&start, &sources, &index_paths, &workspaces, settings)
         })
         .await
         .unwrap_or_default();
@@ -294,6 +304,38 @@ pub fn load_registry(core: &'static core::Core) {
     });
 }
 
+/// The person's state the settings rows' ids carry over to: aliases, bindings, hidden and
+/// pinned ids, read with the sources they came with.
+type Stated = (
+    Vec<registry::Alias>,
+    Vec<bindings::Binding>,
+    Vec<String>,
+    Vec<String>,
+);
+
+/// The settings rows of this index build: none with the switch off, when the platform is not
+/// even asked (SECTION-CS2 5.7); else the platform's list, each row under the id the person's
+/// state names.
+fn settings_records(
+    core: &'static core::Core,
+    sources: &preferences::Sources,
+    stated: &Stated,
+    frecency: &Frecency,
+) -> Vec<CommandRecord> {
+    if !sources.windows_settings {
+        return Vec::new();
+    }
+    let started = std::time::Instant::now();
+    let ids = settings_rows::state_ids(&stated.0, &stated.1, &stated.2, &stated.3, frecency);
+    let records = settings_rows::records(core.platform.settings_list(), &ids);
+    crate::detail!(
+        "settings: {} rows in {:.1} ms",
+        records.len(),
+        started.elapsed().as_secs_f64() * 1000.0
+    );
+    records
+}
+
 /// Builds the whole index: extensions, settings, applications, executables.
 ///
 /// The double-tap gesture as the hook wants it, or nothing when it is off.
@@ -318,6 +360,7 @@ pub(crate) fn scan_everything(
     sources: &preferences::Sources,
     index_paths: &[PathBuf],
     workspaces: &PathBuf,
+    settings: Vec<CommandRecord>,
 ) -> Vec<registry::CommandRecord> {
     // Flashrail's own commands are never optional; they are how the launcher is
     // configured and repaired.
@@ -479,12 +522,6 @@ pub(crate) fn scan_everything(
         }
     }
 
-    // Settings pages are not files, so no scan finds them. After the applications, and
-    // never judged against their names (see `taken` above).
-    if sources.windows_settings {
-        out.extend(settings_catalog::load());
-    }
-
     println!(
         "[flashrail] {} shortcuts, {} packaged, {} from WinGet, {} on PATH, {} in named folders, \
          {} games",
@@ -496,6 +533,44 @@ pub(crate) fn scan_everything(
         games.len()
     );
 
+    // Settings pages are not files, so no scan finds them. After the applications, and never
+    // judged against their names (see `taken` above).
+    index_with_settings(out, settings)
+}
+
+/// The scan's rows with the settings rows after them, one per id. A settings row never
+/// deletes an application of its title; a Control Panel row whose title and program are an
+/// application's gives way to that application (SECTION-CS2 3.1, m8: the task "Task Manager"
+/// beside the Task Manager app).
+pub fn index_with_settings(
+    mut out: Vec<CommandRecord>,
+    settings: Vec<CommandRecord>,
+) -> Vec<CommandRecord> {
+    use settings_catalog::live::fold;
+    let file = |path: &str| {
+        path.rsplit(['\\', '/'])
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+    };
+    let apps: std::collections::HashSet<(String, String)> = out
+        .iter()
+        .filter(|c| c.mode == "app")
+        .flat_map(|c| {
+            let title = fold(&c.title);
+            [Some(file(&c.entrypoint)), c.icon.as_deref().map(file)]
+                .into_iter()
+                .flatten()
+                .map(move |f| (title.clone(), f))
+        })
+        .collect();
+    out.extend(settings.into_iter().filter(|setting| {
+        let program = match settings_rows::OpenCommand::parse(&setting.entrypoint) {
+            Some(settings_rows::OpenCommand::Program { program, .. }) => file(&program),
+            _ => return true,
+        };
+        setting.extension_title != "Control Panel" || !apps.contains(&(fold(&setting.title), program))
+    }));
     registry::one_per_id(out)
 }
 
@@ -821,13 +896,26 @@ pub fn reload_index(core: &'static core::Core) {
         loop {
             // Read per pass rather than once, because the pass exists to pick
             // up whatever changed while the previous one was running.
-            let sources = prefs.lock().await.sources.clone();
+            let (sources, stated) = {
+                let held = prefs.lock().await;
+                (
+                    held.sources.clone(),
+                    (
+                        held.aliases.clone(),
+                        held.bindings.clone(),
+                        held.sources.hidden.clone(),
+                        held.sources.pinned.clone(),
+                    ),
+                )
+            };
             let (paths, places) = (index_paths.clone(), workspaces.clone());
+            let ranking = state.ranking.load_full();
 
             let fresh = tokio::task::spawn_blocking(move || {
                 let start =
                     |spec: &helper::Spec, tree: Option<&job::Job>| core.spawn_helper(spec, tree);
-                scan_everything(&start, &sources, &paths, &places)
+                let settings = settings_records(core, &sources, &stated, &ranking.frecency);
+                scan_everything(&start, &sources, &paths, &places, settings)
             })
             .await
             .unwrap_or_default();
@@ -1116,11 +1204,19 @@ mod tests {
     use super::{FirstRun, HotkeyConflicts};
 
     /// A Windows setting never deletes an application of the same title: both are in the index.
-    /// Seven titles the shipped catalog holds, each as a program in a folder somebody named.
+    /// Seven titles the shipped list holds (SECTION-CS2 5.8), each as a program in a folder
+    /// somebody named.
     #[test]
+    #[cfg(windows)]
     fn an_application_named_like_a_setting_is_kept() {
         const TITLES: [&str; 7] = [
-            "Display", "Sound", "Camera", "Keyboard", "Taskbar", "About", "Region",
+            "Task Manager",
+            "Windows Tools",
+            "Control Panel",
+            "On-screen keyboard",
+            "Live captions",
+            "Voice access",
+            "Windows Security",
         ];
         let folder = tempfile::tempdir().expect("a folder");
         for title in TITLES {
@@ -1150,6 +1246,7 @@ mod tests {
             &sources,
             &[],
             &folder.path().join("no arrangements"),
+            crate::settings_catalog::records_here(),
         );
 
         for title in TITLES {

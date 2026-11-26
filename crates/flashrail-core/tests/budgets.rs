@@ -15,6 +15,7 @@ const NOW: i64 = 1_756_000_000;
 
 fn command(id: &str, title: &str) -> CommandRecord {
     CommandRecord {
+        tuning: Default::default(),
         id: id.to_string(),
         extension: "app".into(),
         extension_title: "Application".into(),

@@ -1096,6 +1096,7 @@ mod tests {
 
     fn entry(id: &str, title: &str, mode: &str) -> CommandRecord {
         CommandRecord {
+            tuning: Default::default(),
             id: id.into(),
             extension: "app".into(),
             extension_title: "App".into(),

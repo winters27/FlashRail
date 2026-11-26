@@ -177,6 +177,7 @@ pub fn records(tone: Tone) -> Vec<CommandRecord> {
             let shortcode = emoji.shortcode().unwrap_or_default();
 
             CommandRecord {
+                tuning: Default::default(),
                 // The base character, not the toned one. Ids are compared
                 // for aliases, hotkeys and hiding, and changing the tone must
                 // not silently orphan every one of them.
