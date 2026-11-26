@@ -102,8 +102,13 @@ the 20 ms budget.
 **The Windows settings rows** (SECTION-CS2 9). Their records may hold at most
 `SETTINGS_ROWS_CEILING`, 991,232 bytes (`settings_rows.rs`): the embedded list
 with every check holding made 1,162 records of 898,266 bytes on 2026-11-26, plus
-10 %, rounded up to 4 KiB; `tests/memory.rs` M1 holds the records to it and M3
-holds the live read's remembered difference under 64 KiB. The settings step of
+10 %, rounded up to 4 KiB (1,165 records of 900,728 bytes since C-s2b);
+`tests/memory.rs` M1 holds the records to it and M3 holds the live read's
+remembered difference under 64 KiB. Reading the list and the search cache is
+counted in allocations, each a block the heap keeps after it is freed: 7,079 for
+the list's 1,259 rows (21,099 when every text was copied) and 7,009 for a
+1,000-entry cache (28,018 through a tree of every value), held to 7 a row and 8
+an entry by `the_settings_reads_allocate_for_what_they_keep`. The settings step of
 an index build (the list, this PC's checks, the records; 1,093 rows here) was
 timed by `tests/probes/probe_settings_cost.rs` on the release profile, five
 processes of five builds each: a build that reads Windows' settings search cache
@@ -113,7 +118,8 @@ and shell32's pages (a run's first, or one after Windows rewrote them) at worst
 where they began once its records are dropped (the allocator keeps what it
 freed). The release pair at rest, `measure-native.ps1 -Hidden -Readout`, three
 runs each: 21.8 to 23.8 MB private working set before the rows (5ef1465), 25.7
-to 26.3 MB after, the Rust heap 4.6 MB then and 5.8 MB now.
+to 26.3 MB after, the Rust heap 4.6 MB then and 5.8 MB now; 25.1 to 25.9 MB
+since C-s2b's reads (b12034d), the Rust heap still 5.8 MB.
 
 ### The one behavioural gate, and why it is the strongest one here
 

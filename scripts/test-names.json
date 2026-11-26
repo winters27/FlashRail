@@ -5001,17 +5001,21 @@
         "selection::tests::nothing_written_means_nothing_is_restored",
         "session::tests::a_reading_is_a_change_only_when_it_differs_from_the_last",
         "settings_catalog::cache::tests::both_cache_shapes_parse_alike",
+        "settings_catalog::cache::tests::values_of_other_shapes_are_read_past",
         "settings_catalog::live::tests::a_cache_over_its_bound_is_not_read",
+        "settings_catalog::live::tests::a_file_is_read_into_a_buffer_of_its_stamps_size",
         "settings_catalog::live::tests::the_merge_keeps_what_the_list_confirmed",
         "settings_catalog::live::tests::unchanged_stamps_read_nothing",
         "settings_catalog::pairing::tests::a_bad_pe_never_panics_and_falls_back",
         "settings_catalog::pairing::tests::the_pairing_fixture_pairs_as_declared",
         "settings_catalog::pairing::tests::the_pairing_takes_the_nearest_page_within_its_window",
         "settings_catalog::tests::a_row_shows_only_where_windows_would",
+        "settings_catalog::tests::a_value_longer_than_the_first_buffer_is_read_whole",
         "settings_catalog::tests::every_id_ever_shipped_is_accounted_for",
         "settings_catalog::tests::every_shipped_row_opens_by_an_allowed_form",
         "settings_catalog::tests::ids_are_distinct_across_rows_formerly_and_retired",
         "settings_catalog::tests::settings_page_visibility_hides_and_shows_only",
+        "settings_catalog::tests::the_embedded_lists_texts_are_borrowed",
         "settings_catalog::tests::the_list_holds_windows_names",
         "settings_catalog::tests::the_live_read_reads_this_pcs_files",
         "settings_catalog::tests::the_rows_wear_their_marks",
@@ -6723,6 +6727,7 @@
         "the_cycle_gates_tools_hold_in_this_binary",
         "the_file_index_costs_its_names_not_its_paths",
         "the_private_pages_split_by_holder_add_up",
+        "the_settings_reads_allocate_for_what_they_keep",
         "the_settings_rows_fit_their_ceiling",
         "twenty_summons_and_hides_come_back_to_where_they_began"
       ]
@@ -6922,7 +6927,9 @@
       ]
     },
     "flashrail-native/lib/flashrail_native": {
-      "ignored": [],
+      "ignored": [
+        "ui::icons::tests::the_pictures_of_a_first_draw_are_timed"
+      ],
       "run": [
         "app_claim::tests::a_second_claim_from_another_thread_is_refused_while_the_first_holds",
         "app_claim::tests::app_pid_is_written_whole_with_no_temporary_left",
