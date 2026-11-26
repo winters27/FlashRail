@@ -454,6 +454,10 @@ pub fn phrase_hit(needle: &Needle, title: &str, keywords: &[String], area: Optio
 
 /// A character for A to Z: a Latin letter's accent dropped, then lowercased.
 fn fold(c: char) -> char {
+    // Most titles are ASCII, and this runs for every character the sort compares.
+    if c.is_ascii() {
+        return c.to_ascii_lowercase();
+    }
     let base = match c as u32 {
         0xC0..=0xC5 => 'A',
         0xC7 => 'C',

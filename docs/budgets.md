@@ -81,6 +81,14 @@ index of the same size answers in a fraction of it. The budget is there to
 catch a change in *kind*, where something that ran in microseconds starts
 running in milliseconds because it grew a clone per candidate.
 
+The root list's search is `registry::search_root` (SECTION-CS-SORT): points per
+typed letter, scored on one set of buffers a search. Measured 2026-11-25 on the
+release build, `tests/budgets.rs` `measured`, warmed, best of five, wall clock,
+5,000 entries: `f` 1.4 ms, `se` 5.5 ms, `pow` 4.1 ms, `visual` 9.2 ms,
+`visual studio` 8.5 ms, `zzqx` 2.4 ms, the empty query 7.3 ms (`v` 10.3 ms, the
+worst first keystroke on this corpus). At 1,500 entries `visual` is 3.5 ms. The
+empty query's A to Z took 33.7 ms at 5,000 before its ASCII fast path.
+
 ### The one behavioural gate, and why it is the strongest one here
 
 **Network at rest has to be zero.** Unlike every other row, that is a claim
