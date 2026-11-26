@@ -1,0 +1,2447 @@
+{
+  "version": 1,
+  "ids": {
+    "setting:%windir%/system32/odbcad32.exe": {
+      "title": "Odbc Data Source Administrator64 Bit",
+      "area": "System And Security",
+      "command": "%windir%/system32/odbcad32.exe",
+      "kind": "Control Panel",
+      "altNames": []
+    },
+    "setting:%windir%/syswow64/odbcad32.exe": {
+      "title": "Odbc Data Source Administrator32 Bit",
+      "area": "System And Security",
+      "command": "%windir%/syswow64/odbcad32.exe",
+      "kind": "Control Panel",
+      "altNames": [
+        "odbccp32.cpl"
+      ]
+    },
+    "setting:SystemPropertiesAdvanced.exe": {
+      "title": "Edit System Environment Variables",
+      "area": "System And Security",
+      "command": "SystemPropertiesAdvanced.exe",
+      "kind": "Control Panel",
+      "altNames": [
+        "Edit Environment Variables",
+        "System Variables",
+        "Env Vars",
+        "System Env Vars",
+        "sysdm.cpl"
+      ]
+    },
+    "setting:UserAccountControlSettings.exe": {
+      "title": "Change UAC Settings",
+      "area": "System And Security",
+      "command": "UserAccountControlSettings.exe",
+      "kind": "Control Panel",
+      "altNames": [
+        "User Account Control Settings.exe",
+        "User Accounts",
+        "UAC"
+      ]
+    },
+    "setting:azman.msc": {
+      "title": "Authorization Manager",
+      "area": "",
+      "command": "azman.msc",
+      "kind": "Windows Tools",
+      "altNames": [
+        "MMC_mmcexe",
+        "MMC_azman"
+      ]
+    },
+    "setting:certlm.msc": {
+      "title": "Certificates Local Computer",
+      "area": "",
+      "command": "certlm.msc",
+      "kind": "Windows Tools",
+      "altNames": [
+        "MMC_mmcexe",
+        "MMC_certlm"
+      ]
+    },
+    "setting:certmgr.msc": {
+      "title": "Certificates Current User",
+      "area": "",
+      "command": "certmgr.msc",
+      "kind": "Windows Tools",
+      "altNames": [
+        "MMC_mmcexe",
+        "MMC_certmgr"
+      ]
+    },
+    "setting:comexp.msc": {
+      "title": "Component Services",
+      "area": "",
+      "command": "comexp.msc",
+      "kind": "Windows Tools",
+      "altNames": [
+        "MMC_mmcexe",
+        "MMC_comexp",
+        "Com Objects"
+      ]
+    },
+    "setting:compmgmt.msc": {
+      "title": "Computer Management",
+      "area": "",
+      "command": "compmgmt.msc",
+      "kind": "Windows Tools",
+      "altNames": [
+        "MMC_mmcexe",
+        "MMC_compmgmt",
+        "System Tools",
+        "Task Scheduler",
+        "Event Viewer",
+        "Shared Folders",
+        "Network Sessions",
+        "SMB",
+        "Local Users And Groups",
+        "Performance Monitor",
+        "Device Manager",
+        "Pnp Device",
+        "Storage",
+        "Disk Management",
+        "Create And Format Hard Disk Partitions",
+        "GPT",
+        "MBR",
+        "Services Snap In",
+        "Wmi Control",
+        "Windows Management Instrumentation"
+      ]
+    },
+    "setting:control /bthprops.cpl": {
+      "title": "Bluetooth Devices",
+      "area": "Hardware And Sound",
+      "command": "control /bthprops.cpl",
+      "kind": "Control Panel",
+      "altNames": []
+    },
+    "setting:control /name Microsoft.ActionCenter": {
+      "title": "Action Center",
+      "area": "System And Security",
+      "command": "control /name Microsoft.ActionCenter",
+      "kind": "Control Panel",
+      "altNames": [
+        "wscui.cpl"
+      ]
+    },
+    "setting:control /name Microsoft.AddHardware": {
+      "title": "Add Hardware",
+      "area": "Hardware And Sound",
+      "command": "control /name Microsoft.AddHardware",
+      "kind": "Control Panel",
+      "altNames": []
+    },
+    "setting:control /name Microsoft.AdministrativeTools": {
+      "title": "Administrative Tools",
+      "area": "System And Security",
+      "command": "control /name Microsoft.AdministrativeTools",
+      "kind": "Control Panel",
+      "altNames": []
+    },
+    "setting:control /name Microsoft.AutoPlay": {
+      "title": "Auto Play",
+      "area": "Programs",
+      "command": "control /name Microsoft.AutoPlay",
+      "kind": "Control Panel",
+      "altNames": []
+    },
+    "setting:control /name Microsoft.BackupAndRestore": {
+      "title": "Backup And Restore",
+      "area": "System And Security",
+      "command": "control /name Microsoft.BackupAndRestore",
+      "kind": "Control Panel",
+      "altNames": []
+    },
+    "setting:control /name Microsoft.BiometricDevices": {
+      "title": "Biometric Devices",
+      "area": "Hardware And Sound",
+      "command": "control /name Microsoft.BiometricDevices",
+      "kind": "Control Panel",
+      "altNames": []
+    },
+    "setting:control /name Microsoft.BitLockerDriveEncryption": {
+      "title": "Bit Locker Drive Encryption",
+      "area": "System And Security",
+      "command": "control /name Microsoft.BitLockerDriveEncryption",
+      "kind": "Control Panel",
+      "altNames": []
+    },
+    "setting:control /name Microsoft.CardSpace": {
+      "title": "Windows Card Space",
+      "area": "Hardware And Sound",
+      "command": "control /name Microsoft.CardSpace",
+      "kind": "Control Panel",
+      "altNames": []
+    },
+    "setting:control /name Microsoft.ColorManagement": {
+      "title": "Color Management",
+      "area": "Appearance And Personalization",
+      "command": "control /name Microsoft.ColorManagement",
+      "kind": "Control Panel",
+      "altNames": []
+    },
+    "setting:control /name Microsoft.CredentialManager": {
+      "title": "Credential Manager",
+      "area": "User Accounts",
+      "command": "control /name Microsoft.CredentialManager",
+      "kind": "Control Panel",
+      "altNames": [
+        "Password"
+      ]
+    },
+    "setting:control /name Microsoft.DateAndTime": {
+      "title": "Date And Time",
+      "area": "Clock And Region",
+      "command": "control /name Microsoft.DateAndTime",
+      "kind": "Control Panel",
+      "altNames": [
+        "timedate.cpl"
+      ]
+    },
+    "setting:control /name Microsoft.DefaultLocation": {
+      "title": "Default Location",
+      "area": "Clock And Region",
+      "command": "control /name Microsoft.DefaultLocation",
+      "kind": "Control Panel",
+      "altNames": []
+    },
+    "setting:control /name Microsoft.DefaultPrograms": {
+      "title": "Default Programs",
+      "area": "Programs",
+      "command": "control /name Microsoft.DefaultPrograms",
+      "kind": "Control Panel",
+      "altNames": []
+    },
+    "setting:control /name Microsoft.DeviceManager": {
+      "title": "Device Manager",
+      "area": "Hardware And Sound",
+      "command": "control /name Microsoft.DeviceManager",
+      "kind": "Control Panel",
+      "altNames": [
+        "hdwwiz.cpl"
+      ]
+    },
+    "setting:control /name Microsoft.DevicesAndPrinters": {
+      "title": "Devices And Printers",
+      "area": "Hardware And Sound",
+      "command": "control /name Microsoft.DevicesAndPrinters",
+      "kind": "Control Panel",
+      "altNames": []
+    },
+    "setting:control /name Microsoft.EaseOfAccessCenter": {
+      "title": "Ease Of Access Center",
+      "area": "Ease Of Access",
+      "command": "control /name Microsoft.EaseOfAccessCenter",
+      "kind": "Control Panel",
+      "altNames": []
+    },
+    "setting:control /name Microsoft.FolderOptions": {
+      "title": "Folder Options",
+      "area": "Appearance And Personalization",
+      "command": "control /name Microsoft.FolderOptions",
+      "kind": "Control Panel",
+      "altNames": []
+    },
+    "setting:control /name Microsoft.Fonts": {
+      "title": "Fonts",
+      "area": "Appearance And Personalization",
+      "command": "control /name Microsoft.Fonts",
+      "kind": "Control Panel",
+      "altNames": []
+    },
+    "setting:control /name Microsoft.GameControllers": {
+      "title": "Game Controllers",
+      "area": "Hardware And Sound",
+      "command": "control /name Microsoft.GameControllers",
+      "kind": "Control Panel",
+      "altNames": []
+    },
+    "setting:control /name Microsoft.GetPrograms": {
+      "title": "Get Programs",
+      "area": "Programs",
+      "command": "control /name Microsoft.GetPrograms",
+      "kind": "Control Panel",
+      "altNames": []
+    },
+    "setting:control /name Microsoft.GettingStarted": {
+      "title": "Getting Started",
+      "area": "",
+      "command": "control /name Microsoft.GettingStarted",
+      "kind": "Control Panel",
+      "altNames": []
+    },
+    "setting:control /name Microsoft.HomeGroup": {
+      "title": "Home Group",
+      "area": "Network And Internet",
+      "command": "control /name Microsoft.HomeGroup",
+      "kind": "Control Panel",
+      "altNames": []
+    },
+    "setting:control /name Microsoft.IndexingOptions": {
+      "title": "Indexing Options",
+      "area": "System And Security",
+      "command": "control /name Microsoft.IndexingOptions",
+      "kind": "Control Panel",
+      "altNames": []
+    },
+    "setting:control /name Microsoft.Infrared": {
+      "title": "Infrared",
+      "area": "Hardware And Sound",
+      "command": "control /name Microsoft.Infrared",
+      "kind": "Control Panel",
+      "altNames": [
+        "irprops.cpl"
+      ]
+    },
+    "setting:control /name Microsoft.InternetOptions": {
+      "title": "Internet Options",
+      "area": "Network And Internet",
+      "command": "control /name Microsoft.InternetOptions",
+      "kind": "Control Panel",
+      "altNames": [
+        "inetcpl.cpl"
+      ]
+    },
+    "setting:control /name Microsoft.MobilityCenter": {
+      "title": "Windows Mobility Center",
+      "area": "Network And Internet",
+      "command": "control /name Microsoft.MobilityCenter",
+      "kind": "Control Panel",
+      "altNames": []
+    },
+    "setting:control /name Microsoft.Mouse": {
+      "title": "Mouse",
+      "area": "Hardware And Sound",
+      "command": "control /name Microsoft.Mouse",
+      "kind": "Control Panel",
+      "altNames": []
+    },
+    "setting:control /name Microsoft.NetworkAndSharingCenter": {
+      "title": "Network And Sharing Center",
+      "area": "Network And Internet",
+      "command": "control /name Microsoft.NetworkAndSharingCenter",
+      "kind": "Control Panel",
+      "altNames": []
+    },
+    "setting:control /name Microsoft.OfflineFiles": {
+      "title": "Offline Files",
+      "area": "Network And Internet",
+      "command": "control /name Microsoft.OfflineFiles",
+      "kind": "Control Panel",
+      "altNames": []
+    },
+    "setting:control /name Microsoft.ParentalControls": {
+      "title": "Parental Controls",
+      "area": "User Accounts",
+      "command": "control /name Microsoft.ParentalControls",
+      "kind": "Control Panel",
+      "altNames": []
+    },
+    "setting:control /name Microsoft.PenAndInputDevices": {
+      "title": "Pen And Input Devices",
+      "area": "Hardware And Sound",
+      "command": "control /name Microsoft.PenAndInputDevices",
+      "kind": "Control Panel",
+      "altNames": []
+    },
+    "setting:control /name Microsoft.PenAndTouch": {
+      "title": "Pen And Touch",
+      "area": "Hardware And Sound",
+      "command": "control /name Microsoft.PenAndTouch",
+      "kind": "Control Panel",
+      "altNames": []
+    },
+    "setting:control /name Microsoft.PeopleNearMe": {
+      "title": "People Near Me",
+      "area": "User Accounts",
+      "command": "control /name Microsoft.PeopleNearMe",
+      "kind": "Control Panel",
+      "altNames": []
+    },
+    "setting:control /name Microsoft.PerformanceInformationAndTools": {
+      "title": "Performance Information And Tools",
+      "area": "System And Security",
+      "command": "control /name Microsoft.PerformanceInformationAndTools",
+      "kind": "Control Panel",
+      "altNames": []
+    },
+    "setting:control /name Microsoft.PhoneAndModem": {
+      "title": "Phone And Modem",
+      "area": "Network And Internet",
+      "command": "control /name Microsoft.PhoneAndModem",
+      "kind": "Control Panel",
+      "altNames": [
+        "modem.cpl",
+        "telephon.cpl"
+      ]
+    },
+    "setting:control /name Microsoft.PhoneAndModemOptions": {
+      "title": "Phone And Modem Options",
+      "area": "Network And Internet",
+      "command": "control /name Microsoft.PhoneAndModemOptions",
+      "kind": "Control Panel",
+      "altNames": [
+        "modem.cpl",
+        "telephon.cpl"
+      ]
+    },
+    "setting:control /name Microsoft.PowerOptions": {
+      "title": "Power Options",
+      "area": "System And Security",
+      "command": "control /name Microsoft.PowerOptions",
+      "kind": "Control Panel",
+      "altNames": [
+        "powercfg.cpl"
+      ]
+    },
+    "setting:control /name Microsoft.Printers": {
+      "title": "Printers",
+      "area": "Hardware And Sound",
+      "command": "control /name Microsoft.Printers",
+      "kind": "Control Panel",
+      "altNames": []
+    },
+    "setting:control /name Microsoft.ProblemReportsAndSolutions": {
+      "title": "Problem Reports And Solutions",
+      "area": "System And Security",
+      "command": "control /name Microsoft.ProblemReportsAndSolutions",
+      "kind": "Control Panel",
+      "altNames": []
+    },
+    "setting:control /name Microsoft.ProgramsAndFeatures": {
+      "title": "Programs And Features",
+      "area": "Programs",
+      "command": "control /name Microsoft.ProgramsAndFeatures",
+      "kind": "Control Panel",
+      "altNames": []
+    },
+    "setting:control /name Microsoft.Recovery": {
+      "title": "Recovery",
+      "area": "System And Security",
+      "command": "control /name Microsoft.Recovery",
+      "kind": "Control Panel",
+      "altNames": []
+    },
+    "setting:control /name Microsoft.RegionAndLanguage": {
+      "title": "Region And Language",
+      "area": "Clock And Region",
+      "command": "control /name Microsoft.RegionAndLanguage",
+      "kind": "Control Panel",
+      "altNames": []
+    },
+    "setting:control /name Microsoft.RemoteAppAndDesktopConnections": {
+      "title": "Remote App And Desktop Connections",
+      "area": "Network And Internet",
+      "command": "control /name Microsoft.RemoteAppAndDesktopConnections",
+      "kind": "Control Panel",
+      "altNames": []
+    },
+    "setting:control /name Microsoft.ScannersAndCameras": {
+      "title": "Scanners And Cameras",
+      "area": "Hardware And Sound",
+      "command": "control /name Microsoft.ScannersAndCameras",
+      "kind": "Control Panel",
+      "altNames": [
+        "sticpl.cpl"
+      ]
+    },
+    "setting:control /name Microsoft.SecurityCenter": {
+      "title": "Security Center",
+      "area": "System And Security",
+      "command": "control /name Microsoft.SecurityCenter",
+      "kind": "Control Panel",
+      "altNames": []
+    },
+    "setting:control /name Microsoft.Sound": {
+      "title": "Sound",
+      "area": "Hardware And Sound",
+      "command": "control /name Microsoft.Sound",
+      "kind": "Control Panel",
+      "altNames": []
+    },
+    "setting:control /name Microsoft.SpeechRecognition": {
+      "title": "Speech Recognition",
+      "area": "Ease Of Access",
+      "command": "control /name Microsoft.SpeechRecognition",
+      "kind": "Control Panel",
+      "altNames": []
+    },
+    "setting:control /name Microsoft.SyncCenter": {
+      "title": "Sync Center",
+      "area": "System And Security",
+      "command": "control /name Microsoft.SyncCenter",
+      "kind": "Control Panel",
+      "altNames": []
+    },
+    "setting:control /name Microsoft.TabletPCSettings": {
+      "title": "Tablet Pc Settings",
+      "area": "System And Security",
+      "command": "control /name Microsoft.TabletPCSettings",
+      "kind": "Control Panel",
+      "altNames": [
+        "Tablet PC.cpl"
+      ]
+    },
+    "setting:control /name Microsoft.TextToSpeech": {
+      "title": "Text To Speech",
+      "area": "Ease Of Access",
+      "command": "control /name Microsoft.TextToSpeech",
+      "kind": "Control Panel",
+      "altNames": []
+    },
+    "setting:control /name Microsoft.UserAccounts": {
+      "title": "User Accounts",
+      "area": "User Accounts",
+      "command": "control /name Microsoft.UserAccounts",
+      "kind": "Control Panel",
+      "altNames": []
+    },
+    "setting:control /name Microsoft.WelcomeCenter": {
+      "title": "Welcome Center",
+      "area": "System And Security",
+      "command": "control /name Microsoft.WelcomeCenter",
+      "kind": "Control Panel",
+      "altNames": []
+    },
+    "setting:control /name Microsoft.WindowsAnytimeUpgrade": {
+      "title": "Windows Anytime Upgrade",
+      "area": "System And Security",
+      "command": "control /name Microsoft.WindowsAnytimeUpgrade",
+      "kind": "Control Panel",
+      "altNames": []
+    },
+    "setting:control /name Microsoft.WindowsDefender": {
+      "title": "Windows Defender",
+      "area": "System And Security",
+      "command": "control /name Microsoft.WindowsDefender",
+      "kind": "Control Panel",
+      "altNames": []
+    },
+    "setting:control /name Microsoft.WindowsFirewall": {
+      "title": "Windows Firewall",
+      "area": "System And Security",
+      "command": "control /name Microsoft.WindowsFirewall",
+      "kind": "Control Panel",
+      "altNames": []
+    },
+    "setting:control Desk.cpl": {
+      "title": "Display Properties",
+      "area": "Hardware And Sound",
+      "command": "control Desk.cpl",
+      "kind": "Control Panel",
+      "altNames": [
+        "desk.cpl"
+      ]
+    },
+    "setting:control FindFast.cpl": {
+      "title": "Find Fast",
+      "area": "System And Security",
+      "command": "control FindFast.cpl",
+      "kind": "Control Panel",
+      "altNames": [
+        "findfast.cpl"
+      ]
+    },
+    "setting:control Intl.cpl": {
+      "title": "Regional Settings Properties",
+      "area": "Ease Of Access",
+      "command": "control Intl.cpl",
+      "kind": "Control Panel",
+      "altNames": [
+        "intl.cpl"
+      ]
+    },
+    "setting:control Joy.cpl": {
+      "title": "Joystick Properties",
+      "area": "Hardware And Sound",
+      "command": "control Joy.cpl",
+      "kind": "Control Panel",
+      "altNames": [
+        "joy.cpl"
+      ]
+    },
+    "setting:control Main.cpl": {
+      "title": "Mouse Fonts Keyboard And Printers Properties",
+      "area": "Hardware And Sound",
+      "command": "control Main.cpl",
+      "kind": "Control Panel",
+      "altNames": [
+        "main.cpl"
+      ]
+    },
+    "setting:control Mmsys.cpl": {
+      "title": "Multimedia Properties",
+      "area": "Hardware And Sound",
+      "command": "control Mmsys.cpl",
+      "kind": "Control Panel",
+      "altNames": [
+        "mmsys.cpl"
+      ]
+    },
+    "setting:control Netcpl.cpl": {
+      "title": "Network Properties",
+      "area": "Network And Internet",
+      "command": "control Netcpl.cpl",
+      "kind": "Control Panel",
+      "altNames": [
+        "netcpl.cpl"
+      ]
+    },
+    "setting:control Password.cpl": {
+      "title": "Password Properties",
+      "area": "User Accounts",
+      "command": "control Password.cpl",
+      "kind": "Control Panel",
+      "altNames": [
+        "password.cpl"
+      ]
+    },
+    "setting:control Sysdm.cpl": {
+      "title": "System Properties And Add New Hardware Wizard",
+      "area": "Hardware And Sound",
+      "command": "control Sysdm.cpl",
+      "kind": "Control Panel",
+      "altNames": [
+        "sysdm.cpl"
+      ]
+    },
+    "setting:control Themes.cpl": {
+      "title": "Desktop Themes",
+      "area": "Appearance And Personalization",
+      "command": "control Themes.cpl",
+      "kind": "Control Panel",
+      "altNames": [
+        "themes.cpl"
+      ]
+    },
+    "setting:control Wgpocpl.cpl": {
+      "title": "Microsoft Mail Post Office",
+      "area": "Programs",
+      "command": "control Wgpocpl.cpl",
+      "kind": "Control Panel",
+      "altNames": [
+        "wgpocpl.cpl"
+      ]
+    },
+    "setting:control access.cpl": {
+      "title": "Accessibility Options",
+      "area": "Ease Of Access",
+      "command": "control access.cpl",
+      "kind": "Control Panel",
+      "altNames": [
+        "access.cpl"
+      ]
+    },
+    "setting:control appwiz.cpl": {
+      "title": "Add Remove Programs",
+      "area": "Hardware And Sound",
+      "command": "control appwiz.cpl",
+      "kind": "Control Panel",
+      "altNames": [
+        "appwiz.cpl",
+        "Uninstall Programs",
+        "Change Programs",
+        "Repair Programs"
+      ]
+    },
+    "setting:control desk.cpl,,@screensaver": {
+      "title": "Change Screen Saver",
+      "area": "",
+      "command": "control desk.cpl,,@screensaver",
+      "kind": "Control Panel",
+      "altNames": [
+        "Turn Screen Saver On Off",
+        "Timeout",
+        "desk.cpl"
+      ]
+    },
+    "setting:control mlcfg32.cpl": {
+      "title": "Mail Microsoft Exchange Or Windows Messaging",
+      "area": "Network And Internet",
+      "command": "control mlcfg32.cpl",
+      "kind": "Control Panel",
+      "altNames": [
+        "mlcfg32.cpl"
+      ]
+    },
+    "setting:control netconnections": {
+      "title": "Network Connection",
+      "area": "Network And Internet",
+      "command": "control netconnections",
+      "kind": "Control Panel",
+      "altNames": [
+        "ncpa.cpl"
+      ]
+    },
+    "setting:control netsetup.cpl": {
+      "title": "Network Setup Wizard",
+      "area": "Network And Internet",
+      "command": "control netsetup.cpl",
+      "kind": "Control Panel",
+      "altNames": [
+        "netsetup.cpl"
+      ]
+    },
+    "setting:control nwc.cpl": {
+      "title": "Client Service For Net Ware",
+      "area": "Programs",
+      "command": "control nwc.cpl",
+      "kind": "Control Panel",
+      "altNames": [
+        "nwc.cpl"
+      ]
+    },
+    "setting:control schedtasks": {
+      "title": "Scheduled Tasks",
+      "area": "System And Security",
+      "command": "control schedtasks",
+      "kind": "Control Panel",
+      "altNames": [
+        "schedtasks"
+      ]
+    },
+    "setting:control sysdm.cpl": {
+      "title": "System",
+      "area": "System And Security",
+      "command": "control sysdm.cpl",
+      "kind": "Control Panel",
+      "altNames": [
+        "sysdm.cpl"
+      ]
+    },
+    "setting:control.exe": {
+      "title": "Open Control Panel",
+      "area": "",
+      "command": "control.exe",
+      "kind": "Control Panel",
+      "altNames": []
+    },
+    "setting:devmgmt.msc": {
+      "title": "Device Manager",
+      "area": "",
+      "command": "devmgmt.msc",
+      "kind": "Windows Tools",
+      "altNames": [
+        "MMC_mmcexe",
+        "MMC_devmgmt",
+        "Pnp Device"
+      ]
+    },
+    "setting:diskmgmt.msc": {
+      "title": "Disk Management",
+      "area": "",
+      "command": "diskmgmt.msc",
+      "kind": "Windows Tools",
+      "altNames": [
+        "MMC_mmcexe",
+        "MMC_diskmgmt",
+        "Storage",
+        "Create And Format Hard Disk Partitions",
+        "GPT",
+        "MBR"
+      ]
+    },
+    "setting:eventvwr.msc": {
+      "title": "Event Viewer",
+      "area": "",
+      "command": "eventvwr.msc",
+      "kind": "Windows Tools",
+      "altNames": [
+        "MMC_mmcexe",
+        "MMC_eventvwr"
+      ]
+    },
+    "setting:explorer.exe shell:::{A8A91A66-3A7D-4424-8D24-04E180695C7A}": {
+      "title": "Devices And Printers",
+      "area": "Hardware And Sound",
+      "command": "explorer.exe shell:::{A8A91A66-3A7D-4424-8D24-04E180695C7A}",
+      "kind": "Control Panel",
+      "altNames": []
+    },
+    "setting:fsmgmt.msc": {
+      "title": "Shared Folders",
+      "area": "",
+      "command": "fsmgmt.msc",
+      "kind": "Windows Tools",
+      "altNames": [
+        "MMC_mmcexe",
+        "MMC_fsmgmt",
+        "Network Sessions"
+      ]
+    },
+    "setting:gpedit.msc": {
+      "title": "Local Group Policy",
+      "area": "",
+      "command": "gpedit.msc",
+      "kind": "Windows Tools",
+      "altNames": [
+        "MMC_mmcexe",
+        "MMC_gpedit",
+        "Group Policy"
+      ]
+    },
+    "setting:lusrmgr.msc": {
+      "title": "Local Users And Groups",
+      "area": "",
+      "command": "lusrmgr.msc",
+      "kind": "Windows Tools",
+      "altNames": [
+        "MMC_mmcexe",
+        "MMC_lusrmgr"
+      ]
+    },
+    "setting:mmc.exe": {
+      "title": "App MMC",
+      "area": "",
+      "command": "mmc.exe",
+      "kind": "Windows Tools",
+      "altNames": [
+        "MMC_mmcexe"
+      ]
+    },
+    "setting:ms-settings-connectabledevices:devicediscovery": {
+      "title": "Connect Wireless Display",
+      "area": "System",
+      "command": "ms-settings-connectabledevices:devicediscovery",
+      "kind": "Windows Settings",
+      "altNames": [
+        "Connect Panel",
+        "Connectable Devices",
+        "Connect Wireless Audio",
+        "Device Discovery"
+      ]
+    },
+    "setting:ms-settings:": {
+      "title": "Open Settings App",
+      "area": "",
+      "command": "ms-settings:",
+      "kind": "Windows Settings",
+      "altNames": [
+        "Settings App",
+        "App Settings App"
+      ]
+    },
+    "setting:ms-settings:about": {
+      "title": "About",
+      "area": "System",
+      "command": "ms-settings:about",
+      "kind": "Windows Settings",
+      "altNames": [
+        "Ram",
+        "Processor",
+        "Os",
+        "Id",
+        "Edition",
+        "Version"
+      ]
+    },
+    "setting:ms-settings:activation": {
+      "title": "Activation",
+      "area": "Update And Security",
+      "command": "ms-settings:activation",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:apps-volume": {
+      "title": "App Volume And Device Preferences",
+      "area": "System",
+      "command": "ms-settings:apps-volume",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:appsfeatures": {
+      "title": "Apps And Features",
+      "area": "Apps",
+      "command": "ms-settings:appsfeatures",
+      "kind": "Windows Settings",
+      "altNames": [
+        "Uninstall Programs",
+        "Remove Programs",
+        "Change Programs",
+        "Repair Programs"
+      ]
+    },
+    "setting:ms-settings:appsfeatures-app": {
+      "title": "App Features",
+      "area": "Apps",
+      "command": "ms-settings:appsfeatures-app",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:appsforwebsites": {
+      "title": "Apps For Websites",
+      "area": "Apps",
+      "command": "ms-settings:appsforwebsites",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:assignedaccess": {
+      "title": "Set Up Kiosk",
+      "area": "Accounts",
+      "command": "ms-settings:assignedaccess",
+      "kind": "Windows Settings",
+      "altNames": [
+        "Assigned Access"
+      ]
+    },
+    "setting:ms-settings:autoplay": {
+      "title": "Auto Play",
+      "area": "Devices",
+      "command": "ms-settings:autoplay",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:backup": {
+      "title": "Backup",
+      "area": "Update And Security",
+      "command": "ms-settings:backup",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:batterysaver": {
+      "title": "Battery Saver",
+      "area": "System",
+      "command": "ms-settings:batterysaver",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:batterysaver-settings": {
+      "title": "Battery Saver Settings",
+      "area": "System",
+      "command": "ms-settings:batterysaver-settings",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:batterysaver-usagedetails": {
+      "title": "Battery Use",
+      "area": "System",
+      "command": "ms-settings:batterysaver-usagedetails",
+      "kind": "Windows Settings",
+      "altNames": [
+        "Battery Saver Usage Details"
+      ]
+    },
+    "setting:ms-settings:bluetooth": {
+      "title": "Bluetooth And Devices10",
+      "area": "Devices",
+      "command": "ms-settings:bluetooth",
+      "kind": "Windows Settings",
+      "altNames": [
+        "Devices"
+      ]
+    },
+    "setting:ms-settings:camera": {
+      "title": "Default Camera",
+      "area": "Devices",
+      "command": "ms-settings:camera",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:clipboard": {
+      "title": "Clipboard",
+      "area": "System",
+      "command": "ms-settings:clipboard",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:colors": {
+      "title": "Colors",
+      "area": "Personalization",
+      "command": "ms-settings:colors",
+      "kind": "Windows Settings",
+      "altNames": [
+        "Dark Mode",
+        "Light Mode",
+        "Dark Color",
+        "Light Color",
+        "App Color",
+        "Taskbar Color",
+        "Window Border"
+      ]
+    },
+    "setting:ms-settings:connecteddevices": {
+      "title": "Connected Devices",
+      "area": "Devices",
+      "command": "ms-settings:connecteddevices",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:cortana": {
+      "title": "Cortana",
+      "area": "Cortana",
+      "command": "ms-settings:cortana",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:cortana-language": {
+      "title": "Cortana Language",
+      "area": "Cortana",
+      "command": "ms-settings:cortana-language",
+      "kind": "Windows Settings",
+      "altNames": [
+        "Talk"
+      ]
+    },
+    "setting:ms-settings:cortana-moredetails": {
+      "title": "More Details",
+      "area": "Cortana",
+      "command": "ms-settings:cortana-moredetails",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:cortana-notifications": {
+      "title": "Notifications",
+      "area": "Cortana",
+      "command": "ms-settings:cortana-notifications",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:cortana-permissions": {
+      "title": "Permissions And History",
+      "area": "Cortana",
+      "command": "ms-settings:cortana-permissions",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:cortana-talktocortana": {
+      "title": "Talk To Cortana",
+      "area": "Cortana",
+      "command": "ms-settings:cortana-talktocortana",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:cortana-windowssearch": {
+      "title": "Windows Search",
+      "area": "Cortana",
+      "command": "ms-settings:cortana-windowssearch",
+      "kind": "Windows Settings",
+      "altNames": [
+        "Windows Search Settings"
+      ]
+    },
+    "setting:ms-settings:crossdevice": {
+      "title": "Shared Experiences",
+      "area": "System",
+      "command": "ms-settings:crossdevice",
+      "kind": "Windows Settings",
+      "altNames": [
+        "Crossdevice",
+        "Nearby Share Settings",
+        "Share Across Devices"
+      ]
+    },
+    "setting:ms-settings:datausage": {
+      "title": "Data Usage",
+      "area": "Network And Internet",
+      "command": "ms-settings:datausage",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:dateandtime": {
+      "title": "Date And Time",
+      "area": "Time And Language",
+      "command": "ms-settings:dateandtime",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:defaultapps": {
+      "title": "Default Apps",
+      "area": "Apps",
+      "command": "ms-settings:defaultapps",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:delivery-optimization": {
+      "title": "Delivery Optimization",
+      "area": "Update And Security",
+      "command": "ms-settings:delivery-optimization",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:developers": {
+      "title": "For Developers",
+      "area": "Update And Security",
+      "command": "ms-settings:developers",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:deviceencryption": {
+      "title": "Encryption",
+      "area": "System",
+      "command": "ms-settings:deviceencryption",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:devices": {
+      "title": "Area Bluetooth And Devices11",
+      "area": "",
+      "command": "ms-settings:devices",
+      "kind": "Windows Settings",
+      "altNames": [
+        "Devices",
+        "Bluetooth Devices",
+        "Printers And Scanners",
+        "Phone Link",
+        "Camera",
+        "Mouse",
+        "Touchpad",
+        "Pen And Windows Ink",
+        "Auto Play",
+        "Usb"
+      ]
+    },
+    "setting:ms-settings:devices-touchpad": {
+      "title": "Touchpad",
+      "area": "Devices",
+      "command": "ms-settings:devices-touchpad",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:display": {
+      "title": "Display",
+      "area": "System",
+      "command": "ms-settings:display",
+      "kind": "Windows Settings",
+      "altNames": [
+        "Night Light",
+        "Blue Light",
+        "Warmer Color",
+        "Red Eye"
+      ]
+    },
+    "setting:ms-settings:display-advanced": {
+      "title": "Advanced Display Settings",
+      "area": "System",
+      "command": "ms-settings:display-advanced",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:display-advancedgraphics": {
+      "title": "Graphics Settings",
+      "area": "System",
+      "command": "ms-settings:display-advancedgraphics",
+      "kind": "Windows Settings",
+      "altNames": [
+        "Advanced Graphics"
+      ]
+    },
+    "setting:ms-settings:easeofaccess-audio": {
+      "title": "Audio",
+      "area": "Ease Of Access",
+      "command": "ms-settings:easeofaccess-audio",
+      "kind": "Windows Settings",
+      "altNames": [
+        "Mono",
+        "Volume",
+        "Audio Alerts"
+      ]
+    },
+    "setting:ms-settings:easeofaccess-closedcaptioning": {
+      "title": "Closed Captions",
+      "area": "Ease Of Access",
+      "command": "ms-settings:easeofaccess-closedcaptioning",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:easeofaccess-colorfilter": {
+      "title": "Color Filters",
+      "area": "Ease Of Access",
+      "command": "ms-settings:easeofaccess-colorfilter",
+      "kind": "Windows Settings",
+      "altNames": [
+        "Inverted Colors",
+        "Grayscale",
+        "Red Green",
+        "Blue Yellow",
+        "Green Week",
+        "Red Week",
+        "deuteranopia",
+        "protanopia",
+        "tritanopia"
+      ]
+    },
+    "setting:ms-settings:easeofaccess-display": {
+      "title": "Display",
+      "area": "Ease Of Access",
+      "command": "ms-settings:easeofaccess-display",
+      "kind": "Windows Settings",
+      "altNames": [
+        "Transparency",
+        "Animations",
+        "Scroll Bars",
+        "Size"
+      ]
+    },
+    "setting:ms-settings:easeofaccess-eyecontrol": {
+      "title": "Eye Control",
+      "area": "Ease Of Access",
+      "command": "ms-settings:easeofaccess-eyecontrol",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:easeofaccess-highcontrast": {
+      "title": "High Contrast",
+      "area": "Ease Of Access",
+      "command": "ms-settings:easeofaccess-highcontrast",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:easeofaccess-keyboard": {
+      "title": "Keyboard",
+      "area": "Ease Of Access",
+      "command": "ms-settings:easeofaccess-keyboard",
+      "kind": "Windows Settings",
+      "altNames": [
+        "Print Screen",
+        "Shortcuts",
+        "On Screen",
+        "Keys",
+        "Scroll Lock",
+        "Caps Lock",
+        "Num Lock"
+      ]
+    },
+    "setting:ms-settings:easeofaccess-magnifier": {
+      "title": "Magnifier",
+      "area": "Ease Of Access",
+      "command": "ms-settings:easeofaccess-magnifier",
+      "kind": "Windows Settings",
+      "altNames": [
+        "Zoom"
+      ]
+    },
+    "setting:ms-settings:easeofaccess-mouse": {
+      "title": "Mouse",
+      "area": "Ease Of Access",
+      "command": "ms-settings:easeofaccess-mouse",
+      "kind": "Windows Settings",
+      "altNames": [
+        "Keypad",
+        "Touch"
+      ]
+    },
+    "setting:ms-settings:easeofaccess-mousepointer": {
+      "title": "Mouse Pointer",
+      "area": "Ease Of Access",
+      "command": "ms-settings:easeofaccess-mousepointer",
+      "kind": "Windows Settings",
+      "altNames": [
+        "Touch Feedback"
+      ]
+    },
+    "setting:ms-settings:easeofaccess-narrator": {
+      "title": "Narrator",
+      "area": "Ease Of Access",
+      "command": "ms-settings:easeofaccess-narrator",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:easeofaccess-otheroptions": {
+      "title": "Other Options",
+      "area": "Ease Of Access",
+      "command": "ms-settings:easeofaccess-otheroptions",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:easeofaccess-speechrecognition": {
+      "title": "Speech",
+      "area": "Ease Of Access",
+      "command": "ms-settings:easeofaccess-speechrecognition",
+      "kind": "Windows Settings",
+      "altNames": [
+        "Recognition",
+        "Talk"
+      ]
+    },
+    "setting:ms-settings:emailandaccounts": {
+      "title": "Email And App Accounts",
+      "area": "Accounts",
+      "command": "ms-settings:emailandaccounts",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:extras": {
+      "title": "Extras",
+      "area": "Extras",
+      "command": "ms-settings:extras",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:findmydevice": {
+      "title": "Find My Device",
+      "area": "Update And Security",
+      "command": "ms-settings:findmydevice",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:fonts": {
+      "title": "Fonts",
+      "area": "Ease Of Access",
+      "command": "ms-settings:fonts",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:gaming-broadcasting": {
+      "title": "Broadcasting",
+      "area": "Gaming",
+      "command": "ms-settings:gaming-broadcasting",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:gaming-gamebar": {
+      "title": "Game Bar",
+      "area": "Gaming",
+      "command": "ms-settings:gaming-gamebar",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:gaming-gamedvr": {
+      "title": "Game Dvr",
+      "area": "Gaming",
+      "command": "ms-settings:gaming-gamedvr",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:gaming-gamemode": {
+      "title": "Game Mode",
+      "area": "Gaming",
+      "command": "ms-settings:gaming-gamemode",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:gaming-trueplay": {
+      "title": "True Play",
+      "area": "Gaming",
+      "command": "ms-settings:gaming-trueplay",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:gaming-xboxnetworking": {
+      "title": "Xbox Networking",
+      "area": "Gaming",
+      "command": "ms-settings:gaming-xboxnetworking",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:holographic-audio": {
+      "title": "Audio And Speech",
+      "area": "Mixed Reality",
+      "command": "ms-settings:holographic-audio",
+      "kind": "Windows Settings",
+      "altNames": [
+        "Holographic Audio"
+      ]
+    },
+    "setting:ms-settings:holographic-headset": {
+      "title": "Headset Display",
+      "area": "Mixed Reality",
+      "command": "ms-settings:holographic-headset",
+      "kind": "Windows Settings",
+      "altNames": [
+        "Holographic Headset"
+      ]
+    },
+    "setting:ms-settings:holographic-management": {
+      "title": "Uninstall",
+      "area": "Mixed Reality",
+      "command": "ms-settings:holographic-management",
+      "kind": "Windows Settings",
+      "altNames": [
+        "Holographic Management"
+      ]
+    },
+    "setting:ms-settings:keyboard": {
+      "title": "Keyboard",
+      "area": "Time And Language",
+      "command": "ms-settings:keyboard",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:lockscreen": {
+      "title": "Lock Screen",
+      "area": "Personalization",
+      "command": "ms-settings:lockscreen",
+      "kind": "Windows Settings",
+      "altNames": [
+        "Image",
+        "Picture",
+        "Screen Saver"
+      ]
+    },
+    "setting:ms-settings:maps": {
+      "title": "Offline Maps",
+      "area": "Apps",
+      "command": "ms-settings:maps",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:maps-downloadmaps": {
+      "title": "Offline Maps Download Maps",
+      "area": "Apps",
+      "command": "ms-settings:maps-downloadmaps",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:messaging": {
+      "title": "Messaging",
+      "area": "System",
+      "command": "ms-settings:messaging",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:mobile-devices": {
+      "title": "Phone",
+      "area": "Phone",
+      "command": "ms-settings:mobile-devices",
+      "kind": "Windows Settings",
+      "altNames": [
+        "Mobile Devices"
+      ]
+    },
+    "setting:ms-settings:mobile-devices-addphone": {
+      "title": "Add Your Phone",
+      "area": "Phone",
+      "command": "ms-settings:mobile-devices-addphone",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:mobile-devices-addphone-direct": {
+      "title": "Direct Open Your Phone",
+      "area": "Phone",
+      "command": "ms-settings:mobile-devices-addphone-direct",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:mousetouchpad": {
+      "title": "Mouse And Touchpad",
+      "area": "Devices",
+      "command": "ms-settings:mousetouchpad",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:multitasking": {
+      "title": "Multitasking",
+      "area": "System",
+      "command": "ms-settings:multitasking",
+      "kind": "Windows Settings",
+      "altNames": [
+        "Timeline",
+        "Tab",
+        "Alt And Tab",
+        "Virtual Desktops"
+      ]
+    },
+    "setting:ms-settings:network": {
+      "title": "Network",
+      "area": "Network And Internet",
+      "command": "ms-settings:network",
+      "kind": "Windows Settings",
+      "altNames": [
+        "DNS",
+        "Sdns",
+        "Secure DNS",
+        "Gateway",
+        "Dhcp",
+        "Ip"
+      ]
+    },
+    "setting:ms-settings:network-airplanemode": {
+      "title": "Airplane Mode",
+      "area": "Network And Internet",
+      "command": "ms-settings:network-airplanemode",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:network-cellular": {
+      "title": "Cellular And Sim",
+      "area": "Network And Internet",
+      "command": "ms-settings:network-cellular",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:network-dialup": {
+      "title": "Dial Up",
+      "area": "Network And Internet",
+      "command": "ms-settings:network-dialup",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:network-directaccess": {
+      "title": "Direct Access",
+      "area": "Network And Internet",
+      "command": "ms-settings:network-directaccess",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:network-ethernet": {
+      "title": "Ethernet",
+      "area": "Network And Internet",
+      "command": "ms-settings:network-ethernet",
+      "kind": "Windows Settings",
+      "altNames": [
+        "DNS",
+        "Sdns",
+        "Secure DNS",
+        "Gateway",
+        "Dhcp",
+        "Ip"
+      ]
+    },
+    "setting:ms-settings:network-mobilehotspot": {
+      "title": "Mobile Hotspot",
+      "area": "Network And Internet",
+      "command": "ms-settings:network-mobilehotspot",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:network-proxy": {
+      "title": "Proxy",
+      "area": "Network And Internet",
+      "command": "ms-settings:network-proxy",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:network-status": {
+      "title": "Network Status",
+      "area": "Network And Internet",
+      "command": "ms-settings:network-status",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:network-vpn": {
+      "title": "Vpn",
+      "area": "Network And Internet",
+      "command": "ms-settings:network-vpn",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:network-wifi": {
+      "title": "Wi-Fi",
+      "area": "Network And Internet",
+      "command": "ms-settings:network-wifi",
+      "kind": "Windows Settings",
+      "altNames": [
+        "Wireless",
+        "Metered Connection",
+        "Short Name Wi-Fi"
+      ]
+    },
+    "setting:ms-settings:network-wificalling": {
+      "title": "Wi-Fi Calling",
+      "area": "Network And Internet",
+      "command": "ms-settings:network-wificalling",
+      "kind": "Windows Settings",
+      "altNames": [
+        "Short Name Wi-Fi"
+      ]
+    },
+    "setting:ms-settings:network-wifisettings": {
+      "title": "Manage Known Networks",
+      "area": "Network And Internet",
+      "command": "ms-settings:network-wifisettings",
+      "kind": "Windows Settings",
+      "altNames": [
+        "Wi-Fi Settings",
+        "Short Name Wi-Fi"
+      ]
+    },
+    "setting:ms-settings:nfctransactions": {
+      "title": "NFC",
+      "area": "Network And Internet",
+      "command": "ms-settings:nfctransactions",
+      "kind": "Windows Settings",
+      "altNames": [
+        "NFC Transactions"
+      ]
+    },
+    "setting:ms-settings:nightlight": {
+      "title": "Night Light Settings",
+      "area": "System",
+      "command": "ms-settings:nightlight",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:notifications": {
+      "title": "Notifications And Actions",
+      "area": "System",
+      "command": "ms-settings:notifications",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:optionalfeatures": {
+      "title": "Manage Optional Features",
+      "area": "Apps",
+      "command": "ms-settings:optionalfeatures",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:otherusers": {
+      "title": "Family And Other People",
+      "area": "Accounts",
+      "command": "ms-settings:otherusers",
+      "kind": "Windows Settings",
+      "altNames": [
+        "Other Users"
+      ]
+    },
+    "setting:ms-settings:pen": {
+      "title": "Pen And Windows Ink",
+      "area": "Devices",
+      "command": "ms-settings:pen",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:personalization": {
+      "title": "Personalization Category",
+      "area": "",
+      "command": "ms-settings:personalization",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:personalization-background": {
+      "title": "Background",
+      "area": "Personalization",
+      "command": "ms-settings:personalization-background",
+      "kind": "Windows Settings",
+      "altNames": [
+        "Wallpaper",
+        "Picture",
+        "Image"
+      ]
+    },
+    "setting:ms-settings:personalization-glance": {
+      "title": "Glance",
+      "area": "Personalization",
+      "command": "ms-settings:personalization-glance",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:personalization-navbar": {
+      "title": "Navigation Bar",
+      "area": "Personalization",
+      "command": "ms-settings:personalization-navbar",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:personalization-start": {
+      "title": "Start",
+      "area": "Personalization",
+      "command": "ms-settings:personalization-start",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:personalization-start-places": {
+      "title": "Choose Which Folders Appear On Start",
+      "area": "Personalization",
+      "command": "ms-settings:personalization-start-places",
+      "kind": "Windows Settings",
+      "altNames": [
+        "Start Places"
+      ]
+    },
+    "setting:ms-settings:phone": {
+      "title": "Phone",
+      "area": "System",
+      "command": "ms-settings:phone",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:phone-defaultapps": {
+      "title": "Phone Default Apps",
+      "area": "System",
+      "command": "ms-settings:phone-defaultapps",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:powersleep": {
+      "title": "Power And Sleep",
+      "area": "System",
+      "command": "ms-settings:powersleep",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:printers": {
+      "title": "Printers And Scanners",
+      "area": "Devices",
+      "command": "ms-settings:printers",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:privacy-accessoryapps": {
+      "title": "Accessory Apps",
+      "area": "Privacy",
+      "command": "ms-settings:privacy-accessoryapps",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:privacy-accountinfo": {
+      "title": "Account Info",
+      "area": "Privacy",
+      "command": "ms-settings:privacy-accountinfo",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:privacy-activityhistory": {
+      "title": "Activity History",
+      "area": "Privacy",
+      "command": "ms-settings:privacy-activityhistory",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:privacy-advertisingid": {
+      "title": "Advertising Id",
+      "area": "Privacy",
+      "command": "ms-settings:privacy-advertisingid",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:privacy-appdiagnostics": {
+      "title": "App Diagnostics",
+      "area": "Privacy",
+      "command": "ms-settings:privacy-appdiagnostics",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:privacy-automaticfiledownloads": {
+      "title": "Automatic File Downloads",
+      "area": "Privacy",
+      "command": "ms-settings:privacy-automaticfiledownloads",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:privacy-backgroundapps": {
+      "title": "Background Apps",
+      "area": "Privacy",
+      "command": "ms-settings:privacy-backgroundapps",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:privacy-broadfilesystemaccess": {
+      "title": "File System",
+      "area": "Privacy",
+      "command": "ms-settings:privacy-broadfilesystemaccess",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:privacy-calendar": {
+      "title": "Calendar",
+      "area": "Privacy",
+      "command": "ms-settings:privacy-calendar",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:privacy-callhistory": {
+      "title": "Call History",
+      "area": "Privacy",
+      "command": "ms-settings:privacy-callhistory",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:privacy-contacts": {
+      "title": "Contacts",
+      "area": "Privacy",
+      "command": "ms-settings:privacy-contacts",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:privacy-customdevices": {
+      "title": "Other Devices",
+      "area": "Privacy",
+      "command": "ms-settings:privacy-customdevices",
+      "kind": "Windows Settings",
+      "altNames": [
+        "Custom Devices"
+      ]
+    },
+    "setting:ms-settings:privacy-documents": {
+      "title": "Documents",
+      "area": "Privacy",
+      "command": "ms-settings:privacy-documents",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:privacy-email": {
+      "title": "Email",
+      "area": "Privacy",
+      "command": "ms-settings:privacy-email",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:privacy-eyetracker": {
+      "title": "Eye Tracker",
+      "area": "Privacy",
+      "command": "ms-settings:privacy-eyetracker",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:privacy-feedback": {
+      "title": "Feedback And Diagnostics",
+      "area": "Privacy",
+      "command": "ms-settings:privacy-feedback",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:privacy-general": {
+      "title": "General",
+      "area": "Privacy",
+      "command": "ms-settings:privacy-general",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:privacy-holographic-environment": {
+      "title": "Environment",
+      "area": "Mixed Reality",
+      "command": "ms-settings:privacy-holographic-environment",
+      "kind": "Windows Settings",
+      "altNames": [
+        "Holographic Environment"
+      ]
+    },
+    "setting:ms-settings:privacy-location": {
+      "title": "Location",
+      "area": "Privacy",
+      "command": "ms-settings:privacy-location",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:privacy-messaging": {
+      "title": "Messaging",
+      "area": "Privacy",
+      "command": "ms-settings:privacy-messaging",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:privacy-microphone": {
+      "title": "Microphone",
+      "area": "Privacy",
+      "command": "ms-settings:privacy-microphone",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:privacy-motion": {
+      "title": "Motion",
+      "area": "Privacy",
+      "command": "ms-settings:privacy-motion",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:privacy-notifications": {
+      "title": "Notifications",
+      "area": "Privacy",
+      "command": "ms-settings:privacy-notifications",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:privacy-phonecalls": {
+      "title": "Phone Calls",
+      "area": "Privacy",
+      "command": "ms-settings:privacy-phonecalls",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:privacy-pictures": {
+      "title": "Pictures",
+      "area": "Privacy",
+      "command": "ms-settings:privacy-pictures",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:privacy-radios": {
+      "title": "Radios",
+      "area": "Privacy",
+      "command": "ms-settings:privacy-radios",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:privacy-speech": {
+      "title": "Speech",
+      "area": "Privacy",
+      "command": "ms-settings:privacy-speech",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:privacy-speechtyping": {
+      "title": "Inking And Typing",
+      "area": "Privacy",
+      "command": "ms-settings:privacy-speechtyping",
+      "kind": "Windows Settings",
+      "altNames": [
+        "Speech Typing"
+      ]
+    },
+    "setting:ms-settings:privacy-tasks": {
+      "title": "Tasks",
+      "area": "Privacy",
+      "command": "ms-settings:privacy-tasks",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:privacy-videos": {
+      "title": "Videos",
+      "area": "Privacy",
+      "command": "ms-settings:privacy-videos",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:privacy-voiceactivation": {
+      "title": "Voice Activation",
+      "area": "Privacy",
+      "command": "ms-settings:privacy-voiceactivation",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:privacy-webcam": {
+      "title": "Camera",
+      "area": "Privacy",
+      "command": "ms-settings:privacy-webcam",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:project": {
+      "title": "Projecting To This Pc",
+      "area": "System",
+      "command": "ms-settings:project",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:provisioning": {
+      "title": "Provisioning",
+      "area": "User Accounts",
+      "command": "ms-settings:provisioning",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:proximity": {
+      "title": "Proximity",
+      "area": "Network And Internet",
+      "command": "ms-settings:proximity",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:quiethours": {
+      "title": "Focus Assist Quiet Hours",
+      "area": "System",
+      "command": "ms-settings:quiethours",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:quietmomentsgame": {
+      "title": "Playing Game Full Screen",
+      "area": "Gaming",
+      "command": "ms-settings:quietmomentsgame",
+      "kind": "Windows Settings",
+      "altNames": [
+        "Quiet Moments Game"
+      ]
+    },
+    "setting:ms-settings:quietmomentshome": {
+      "title": "Focus Assist Quiet Moments",
+      "area": "System",
+      "command": "ms-settings:quietmomentshome",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:quietmomentspresentation": {
+      "title": "Duplicating My Display",
+      "area": "System",
+      "command": "ms-settings:quietmomentspresentation",
+      "kind": "Windows Settings",
+      "altNames": [
+        "Presentation"
+      ]
+    },
+    "setting:ms-settings:quietmomentsscheduled": {
+      "title": "During These Hours",
+      "area": "System",
+      "command": "ms-settings:quietmomentsscheduled",
+      "kind": "Windows Settings",
+      "altNames": [
+        "Scheduled"
+      ]
+    },
+    "setting:ms-settings:recovery": {
+      "title": "Recovery",
+      "area": "Update And Security",
+      "command": "ms-settings:recovery",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:regionformatting": {
+      "title": "Region",
+      "area": "Time And Language",
+      "command": "ms-settings:regionformatting",
+      "kind": "Windows Settings",
+      "altNames": [
+        "Region Formatting"
+      ]
+    },
+    "setting:ms-settings:regionlanguage": {
+      "title": "Regional Language",
+      "area": "Time And Language",
+      "command": "ms-settings:regionlanguage",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:regionlanguage-bpmfime": {
+      "title": "Bopomofo Ime",
+      "area": "Time And Language",
+      "command": "ms-settings:regionlanguage-bpmfime",
+      "kind": "Windows Settings",
+      "altNames": [
+        "bpmf"
+      ]
+    },
+    "setting:ms-settings:regionlanguage-cangjieime": {
+      "title": "Cangjie Ime",
+      "area": "Time And Language",
+      "command": "ms-settings:regionlanguage-cangjieime",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:regionlanguage-chsime-pinyin": {
+      "title": "Pinyin Ime Settings",
+      "area": "Time And Language",
+      "command": "ms-settings:regionlanguage-chsime-pinyin",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:regionlanguage-chsime-pinyin-domainlexicon": {
+      "title": "Pinyin Ime Settings Domain Lexicon",
+      "area": "Time And Language",
+      "command": "ms-settings:regionlanguage-chsime-pinyin-domainlexicon",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:regionlanguage-chsime-pinyin-keyconfig": {
+      "title": "Pinyin Ime Settings Key Configuration",
+      "area": "Time And Language",
+      "command": "ms-settings:regionlanguage-chsime-pinyin-keyconfig",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:regionlanguage-chsime-pinyin-udp": {
+      "title": "Pinyin Ime Settings Udp",
+      "area": "Time And Language",
+      "command": "ms-settings:regionlanguage-chsime-pinyin-udp",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:regionlanguage-chsime-wubi": {
+      "title": "Wubi Ime Settings",
+      "area": "Time And Language",
+      "command": "ms-settings:regionlanguage-chsime-wubi",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:regionlanguage-chsime-wubi-udp": {
+      "title": "Wubi Ime Settings Udp",
+      "area": "Time And Language",
+      "command": "ms-settings:regionlanguage-chsime-wubi-udp",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:regionlanguage-jpnime": {
+      "title": "Japan Ime Settings",
+      "area": "Time And Language",
+      "command": "ms-settings:regionlanguage-jpnime",
+      "kind": "Windows Settings",
+      "altNames": [
+        "jpnime"
+      ]
+    },
+    "setting:ms-settings:regionlanguage-quickime": {
+      "title": "Quickime",
+      "area": "Time And Language",
+      "command": "ms-settings:regionlanguage-quickime",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:remotedesktop": {
+      "title": "Remote Desktop",
+      "area": "System",
+      "command": "ms-settings:remotedesktop",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:savelocations": {
+      "title": "Default Save Locations",
+      "area": "System",
+      "command": "ms-settings:savelocations",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:screenrotation": {
+      "title": "Screen Rotation",
+      "area": "System",
+      "command": "ms-settings:screenrotation",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:signinoptions": {
+      "title": "Sign In Options",
+      "area": "Accounts",
+      "command": "ms-settings:signinoptions",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:signinoptions-dynamiclock": {
+      "title": "Sign In Options Dynamic Lock",
+      "area": "Accounts",
+      "command": "ms-settings:signinoptions-dynamiclock",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:signinoptions-launchfaceenrollment": {
+      "title": "Windows Hello Setup Face",
+      "area": "Accounts",
+      "command": "ms-settings:signinoptions-launchfaceenrollment",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:signinoptions-launchfingerprintenrollment": {
+      "title": "Windows Hello Setup Fingerprint",
+      "area": "Accounts",
+      "command": "ms-settings:signinoptions-launchfingerprintenrollment",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:sound": {
+      "title": "Sound",
+      "area": "System",
+      "command": "ms-settings:sound",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:speech": {
+      "title": "Speech",
+      "area": "Time And Language",
+      "command": "ms-settings:speech",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:startupapps": {
+      "title": "Startup Apps",
+      "area": "Apps",
+      "command": "ms-settings:startupapps",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:storagepolicies": {
+      "title": "Storage Policies",
+      "area": "System",
+      "command": "ms-settings:storagepolicies",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:storagesense": {
+      "title": "Storage Sense",
+      "area": "System",
+      "command": "ms-settings:storagesense",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:surfacehub-accounts": {
+      "title": "Accounts",
+      "area": "Surface Hub",
+      "command": "ms-settings:surfacehub-accounts",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:surfacehub-calling": {
+      "title": "Team Conferencing",
+      "area": "Surface Hub",
+      "command": "ms-settings:surfacehub-calling",
+      "kind": "Windows Settings",
+      "altNames": [
+        "calling"
+      ]
+    },
+    "setting:ms-settings:surfacehub-devicemanagenent": {
+      "title": "Team Device Management",
+      "area": "Surface Hub",
+      "command": "ms-settings:surfacehub-devicemanagenent",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:surfacehub-sessioncleanup": {
+      "title": "Session Cleanup",
+      "area": "Surface Hub",
+      "command": "ms-settings:surfacehub-sessioncleanup",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:surfacehub-welcome": {
+      "title": "Welcome Screen",
+      "area": "Surface Hub",
+      "command": "ms-settings:surfacehub-welcome",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:sync": {
+      "title": "Sync Your Settings",
+      "area": "Accounts",
+      "command": "ms-settings:sync",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:tabletmode": {
+      "title": "Tablet Mode",
+      "area": "System",
+      "command": "ms-settings:tabletmode",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:taskbar": {
+      "title": "Taskbar",
+      "area": "Personalization",
+      "command": "ms-settings:taskbar",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:themes": {
+      "title": "Themes",
+      "area": "Personalization",
+      "command": "ms-settings:themes",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:troubleshoot": {
+      "title": "Troubleshoot",
+      "area": "Update And Security",
+      "command": "ms-settings:troubleshoot",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:typing": {
+      "title": "Typing",
+      "area": "Devices",
+      "command": "ms-settings:typing",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:usb": {
+      "title": "Usb",
+      "area": "Devices",
+      "command": "ms-settings:usb",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:videoplayback": {
+      "title": "Video Playback",
+      "area": "Apps",
+      "command": "ms-settings:videoplayback",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:wheel": {
+      "title": "Wheel",
+      "area": "Devices",
+      "command": "ms-settings:wheel",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:windowsanywhere": {
+      "title": "Windows Anywhere",
+      "area": "User Accounts",
+      "command": "ms-settings:windowsanywhere",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:windowsdefender": {
+      "title": "Windows Security",
+      "area": "Update And Security",
+      "command": "ms-settings:windowsdefender",
+      "kind": "Windows Settings",
+      "altNames": [
+        "Windows Defender",
+        "Firewall",
+        "Virus",
+        "Core Isolation",
+        "Security Processor",
+        "Isolated Browsing",
+        "Exploit Protection"
+      ]
+    },
+    "setting:ms-settings:windowsinsider": {
+      "title": "Windows Insider Program",
+      "area": "Update And Security",
+      "command": "ms-settings:windowsinsider",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:windowsupdate": {
+      "title": "Windows Update",
+      "area": "Update And Security",
+      "command": "ms-settings:windowsupdate",
+      "kind": "Windows Settings",
+      "altNames": [
+        "Windows Update Check For Updates"
+      ]
+    },
+    "setting:ms-settings:windowsupdate-action": {
+      "title": "Windows Update Check For Updates",
+      "area": "Update And Security",
+      "command": "ms-settings:windowsupdate-action",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:windowsupdate-history": {
+      "title": "Windows Update View Update History",
+      "area": "Update And Security",
+      "command": "ms-settings:windowsupdate-history",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:windowsupdate-optionalupdates": {
+      "title": "Windows Update View Optional Updates",
+      "area": "Update And Security",
+      "command": "ms-settings:windowsupdate-optionalupdates",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:windowsupdate-options": {
+      "title": "Windows Update Advanced Options",
+      "area": "Update And Security",
+      "command": "ms-settings:windowsupdate-options",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:windowsupdate-restartoptions": {
+      "title": "Windows Update Restart Options",
+      "area": "Update And Security",
+      "command": "ms-settings:windowsupdate-restartoptions",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:workplace": {
+      "title": "Access Work Or School",
+      "area": "Accounts",
+      "command": "ms-settings:workplace",
+      "kind": "Windows Settings",
+      "altNames": [
+        "Workplace"
+      ]
+    },
+    "setting:ms-settings:workplace-provisioning": {
+      "title": "Workplace Provisioning",
+      "area": "User Accounts",
+      "command": "ms-settings:workplace-provisioning",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:ms-settings:yourinfo": {
+      "title": "Your Info",
+      "area": "Accounts",
+      "command": "ms-settings:yourinfo",
+      "kind": "Windows Settings",
+      "altNames": []
+    },
+    "setting:perfmon.msc": {
+      "title": "Performance Monitor",
+      "area": "",
+      "command": "perfmon.msc",
+      "kind": "Windows Tools",
+      "altNames": [
+        "MMC_mmcexe",
+        "MMC_perfmon"
+      ]
+    },
+    "setting:printmanagement.msc": {
+      "title": "Print Management",
+      "area": "",
+      "command": "printmanagement.msc",
+      "kind": "Windows Tools",
+      "altNames": [
+        "MMC_mmcexe",
+        "MMC_printmanagement",
+        "Printer Spooler"
+      ]
+    },
+    "setting:rsop.msc": {
+      "title": "Resultant Set Of Policy",
+      "area": "",
+      "command": "rsop.msc",
+      "kind": "Windows Tools",
+      "altNames": [
+        "MMC_mmcexe",
+        "MMC_rsop"
+      ]
+    },
+    "setting:rundll32.exe sysdm.cpl,EditEnvironmentVariables": {
+      "title": "Edit User Environment Variables",
+      "area": "System And Security",
+      "command": "rundll32.exe sysdm.cpl,EditEnvironmentVariables",
+      "kind": "Control Panel",
+      "altNames": [
+        "User Environment Variables",
+        "User Variables",
+        "Env Vars",
+        "User Env Vars",
+        "sysdm.cpl"
+      ]
+    },
+    "setting:secpol.msc": {
+      "title": "Security Configuration And Analysis",
+      "area": "",
+      "command": "secpol.msc",
+      "kind": "Windows Tools",
+      "altNames": [
+        "MMC_mmcexe",
+        "MMC_secpol"
+      ]
+    },
+    "setting:services.msc": {
+      "title": "Services Snap In",
+      "area": "",
+      "command": "services.msc",
+      "kind": "Windows Tools",
+      "altNames": [
+        "MMC_mmcexe",
+        "MMC_services"
+      ]
+    },
+    "setting:taskschd.msc": {
+      "title": "Task Scheduler",
+      "area": "",
+      "command": "taskschd.msc",
+      "kind": "Windows Tools",
+      "altNames": [
+        "MMC_mmcexe",
+        "MMC_taskschd"
+      ]
+    },
+    "setting:tpm.msc": {
+      "title": "Tpm Management",
+      "area": "",
+      "command": "tpm.msc",
+      "kind": "Windows Tools",
+      "altNames": [
+        "MMC_mmcexe",
+        "MMC_tpm"
+      ]
+    },
+    "setting:wf.msc": {
+      "title": "Defender Firewall Advanced Security",
+      "area": "",
+      "command": "wf.msc",
+      "kind": "Windows Tools",
+      "altNames": [
+        "MMC_mmcexe",
+        "MMC_wf"
+      ]
+    },
+    "setting:wmimgmt.msc": {
+      "title": "Wmi Control",
+      "area": "",
+      "command": "wmimgmt.msc",
+      "kind": "Windows Tools",
+      "altNames": [
+        "MMC_mmcexe",
+        "MMC_wmimgmt",
+        "Windows Management Instrumentation"
+      ]
+    }
+  }
+}

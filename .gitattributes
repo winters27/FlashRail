@@ -27,3 +27,10 @@ resources/public_suffix_list.dat -text
 # byte for byte. Kept exactly as written, so a CRLF checkout cannot change
 # what is compared.
 crates/flashrail-core/tests/fixtures/persisted_shapes/** -text
+
+# The Windows settings list and its inputs. `npm run verify:windows-settings` rebuilds the list
+# from the committed inputs and fails on any byte that differs. The generator writes LF, and
+# this machine checks out CRLF by default, so without these lines that check would go red on a
+# fresh Windows clone for a reason nobody could act on. The pairing fixture is an image's bytes.
+resources/windows-settings/*.json text eol=lf
+resources/windows-settings/*.bin -text

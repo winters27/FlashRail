@@ -16,6 +16,26 @@ use serde::Deserialize;
 
 use crate::registry::CommandRecord;
 
+pub mod cache;
+pub mod pairing;
+
+/// Why a read of Windows' own files was not used: the file is not the one known. Any refusal
+/// leaves the built-in rows in place.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refused(pub String);
+
+impl Refused {
+    pub fn new(why: &str) -> Refused {
+        Refused(why.to_string())
+    }
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 /// The catalog, embedded at build time.
 const CATALOG: &str = include_str!(concat!(env!("FLASHRAIL_WORKSPACE_ROOT"), "/resources/WindowsSettings.json"));
 
@@ -735,6 +755,38 @@ mod tests {
             assert!(
                 std::path::Path::new(&found.unwrap()).is_file(),
                 "the icon source for {command:?} does not exist"
+            );
+        }
+    }
+
+    /// `resources/windows-settings/history.json` holds exactly the ids, titles, areas, commands
+    /// and alternate names this catalog ships (SECTION-CS2 2.3, H1): the generator's id history
+    /// starts from the product's own rows.
+    #[test]
+    fn history_is_todays_catalog() {
+        let text = std::fs::read_to_string(concat!(
+            env!("FLASHRAIL_WORKSPACE_ROOT"),
+            "/resources/windows-settings/history.json"
+        ))
+        .expect("history.json");
+        let history: serde_json::Value = serde_json::from_str(&text).expect("history.json parses");
+        let ids = history["ids"].as_object().expect("an id map");
+        let rows = load();
+        assert_eq!(ids.len(), rows.len(), "the history and today's catalog differ in size");
+        assert_eq!(rows.len(), 298, "today's catalog");
+        for row in &rows {
+            let held = ids
+                .get(&row.id)
+                .unwrap_or_else(|| panic!("{} is not in the history", row.id));
+            assert_eq!(held["title"], row.title.as_str(), "{}", row.id);
+            assert_eq!(held["area"], row.subtitle.as_str(), "{}", row.id);
+            assert_eq!(held["command"], row.entrypoint.as_str(), "{}", row.id);
+            assert_eq!(held["kind"], row.extension_title.as_str(), "{}", row.id);
+            assert_eq!(
+                held["altNames"],
+                serde_json::json!(row.keywords),
+                "{}",
+                row.id
             );
         }
     }
