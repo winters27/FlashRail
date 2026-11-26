@@ -111,11 +111,25 @@ fn the_shared_settings_shape_names_no_windows_type() {
 }
 
 /// U1: a row takes the first of its former ids that holds the person's state, through a fresh
-/// core's first index build and through `reload_index`: the alias, the binding, the pin and the
-/// frecency all find it.
+/// core's first index build and through `reload_index`, for each store on its own (every arm of
+/// `state_ids`): an alias, a binding, a pin, a hidden row and frecency.
 #[test]
 fn a_row_takes_its_former_id_when_that_id_has_user_state() {
+    for store in ["alias", "binding", "pin", "hidden", "frecency"] {
+        takes_its_former_id(store);
+    }
+}
+
+/// U1 for one store: only `store` names `setting:old`.
+fn takes_its_former_id(store: &str) {
     let temp = crate::support::data_dir();
+    if store == "frecency" {
+        let mut frecency = flashrail_core::registry::Frecency::default();
+        frecency.record("setting:old", 1_700_000_000);
+        frecency
+            .save(&flashrail_core::registry::frecency_path(temp.path()))
+            .expect("the ranking history is saved");
+    }
     let built = core_in(temp.path());
     let core = built.core;
     let mut kept = row(
@@ -134,11 +148,24 @@ fn a_row_takes_its_former_id_when_that_id_has_user_state() {
     quiet_sources(core, true);
     core.threads.handle().block_on(async {
         let mut prefs = core.prefs.inner.lock().await;
-        prefs.aliases.push(flashrail_core::registry::Alias {
-            alias: "adv".into(),
-            command: "setting:old".into(),
-        });
-        prefs.sources.pinned.push("setting:old".into());
+        match store {
+            "alias" => prefs.aliases.push(flashrail_core::registry::Alias {
+                alias: "adv".into(),
+                command: "setting:old".into(),
+            }),
+            "binding" => prefs.bindings.push(flashrail_core::bindings::Binding {
+                accelerator: "Ctrl+Alt+F9".into(),
+                action: flashrail_core::bindings::PRIMARY.to_string(),
+                source: flashrail_core::bindings::Source::Command {
+                    id: "setting:old".into(),
+                },
+                replace: false,
+                argument: None,
+            }),
+            "pin" => prefs.sources.pinned.push("setting:old".into()),
+            "hidden" => prefs.sources.hidden.push("setting:old".into()),
+            _ => {}
+        }
     });
     for route in ["the first build", "reload_index"] {
         if route == "the first build" {
@@ -162,16 +189,18 @@ fn a_row_takes_its_former_id_when_that_id_has_user_state() {
             .commands
             .iter()
             .find(|one| one.title == "View advanced system settings")
-            .unwrap_or_else(|| panic!("{route}: the row is missing"));
+            .unwrap_or_else(|| panic!("{store}, {route}: the row is missing"));
         assert_eq!(
             found.id, "setting:old",
-            "{route}: the row did not take its former id"
+            "{store}, {route}: the row did not take its former id"
         );
-        assert_eq!(
-            index.aliases.for_command("setting:old"),
-            Some("adv"),
-            "{route}: the alias does not find the row"
-        );
+        if store == "alias" {
+            assert_eq!(
+                index.aliases.for_command("setting:old"),
+                Some("adv"),
+                "{route}: the alias does not find the row"
+            );
+        }
     }
 }
 
