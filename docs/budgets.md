@@ -84,10 +84,20 @@ running in milliseconds because it grew a clone per candidate.
 The root list's search is `registry::search_root` (SECTION-CS-SORT): points per
 typed letter, scored on one set of buffers a search. Measured 2026-11-25 on the
 release build, `tests/budgets.rs` `measured`, warmed, best of five, wall clock,
-5,000 entries: `f` 1.4 ms, `se` 5.5 ms, `pow` 4.1 ms, `visual` 9.2 ms,
-`visual studio` 8.5 ms, `zzqx` 2.4 ms, the empty query 7.3 ms (`v` 10.3 ms, the
-worst first keystroke on this corpus). At 1,500 entries `visual` is 3.5 ms. The
-empty query's A to Z took 33.7 ms at 5,000 before its ASCII fast path.
+5,000 entries of the sixteen-word corpus: `f` 0.7 ms, `se` 3.9 ms, `pow` 1.6 ms,
+`visual` 6.0 ms, `visual studio` 4.8 ms, `zzqx` 1.8 ms, the empty query 4.7 ms
+(`v` 5.3 ms, the worst first keystroke on this corpus). At 1,500 entries
+`visual` is 1.8 ms. The empty query's A to Z took 33.7 ms at 5,000 before its
+ASCII fast path; a one-word query now skips the phrase test before building
+anything.
+
+SECTION-CS-SORT 2.11's root corpus (`corpus_root(5_000)`: 950 Windows settings
+with this PC's titles, keywords and areas from `tests/fixtures/root_order.json`,
+30 snippets with 300-character bodies, 100 extension commands, 1,000 PATH tools,
+the rest applications with this PC's names) is timed by the per-keystroke budget
+and by `measured`. The same run: `f` 3.8 ms, `se` 7.3 ms, `pow` 3.0 ms,
+`visual studio` 5.1 ms, `zzqx` 2.6 ms, the empty query 4.3 ms, every one under
+the 20 ms budget.
 
 ### The one behavioural gate, and why it is the strongest one here
 

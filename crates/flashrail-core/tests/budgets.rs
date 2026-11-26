@@ -67,6 +67,74 @@ fn corpus(n: usize) -> Vec<CommandRecord> {
         .collect()
 }
 
+/// SECTION-CS-SORT 2.11's root corpus of `n` rows: 950 Windows settings with this PC's titles,
+/// keywords and areas (`tests/fixtures/root_order.json`), 30 snippets with 300-character
+/// bodies, 100 extension commands, 1,000 PATH tools, and applications with this PC's names for
+/// the rest. Ids are unique; titles repeat as they would across sources.
+fn corpus_root(n: usize) -> Vec<CommandRecord> {
+    #[derive(serde::Deserialize)]
+    struct Captured {
+        corpus: Vec<(String, String, String, String, Vec<String>, String)>,
+    }
+    let captured: Captured =
+        serde_json::from_str(include_str!("fixtures/root_order.json")).expect("the fixture");
+    let of = |mode: &str| -> Vec<&(String, String, String, String, Vec<String>, String)> {
+        captured.corpus.iter().filter(|row| row.2 == mode).collect()
+    };
+    let (settings, apps) = (of("setting"), of("app"));
+    let views: Vec<_> = captured
+        .corpus
+        .iter()
+        .filter(|row| row.2 == "view" || row.2 == "no-view")
+        .collect();
+    let body: String = "Thanks for getting in touch. I am away from my desk until Monday and will \
+                        answer every message then; for anything that cannot wait, call the front \
+                        desk. "
+        .repeat(3)
+        .chars()
+        .take(300)
+        .collect();
+
+    let mut rows = Vec::with_capacity(n);
+    for (at, (title, _, mode, category, keywords, area)) in settings.iter().take(950).enumerate() {
+        let mut row = command(&format!("setting:{at}"), title);
+        row.mode = mode.clone();
+        row.extension_title = category.clone();
+        row.keywords = keywords.clone();
+        row.subtitle = area.clone();
+        rows.push(row);
+    }
+    for at in 0..30 {
+        let mut row = command(&format!("snippet:{at}"), &format!("Reply {at}"));
+        row.mode = "snippet".into();
+        row.extension_title = "Snippets".into();
+        row.keywords = vec![format!(";r{at}"), body.clone()];
+        rows.push(row);
+    }
+    for at in 0..100 {
+        let (title, _, mode, category, keywords, _) = views[at % views.len()];
+        let mut row = command(&format!("ext:{at}"), title);
+        row.mode = mode.clone();
+        row.extension_title = category.clone();
+        row.keywords = keywords.clone();
+        rows.push(row);
+    }
+    for at in 0..1_000 {
+        let name = apps[at % apps.len()].0.to_lowercase().replace(' ', "-");
+        let mut row = command(&format!("exe:{at}"), &format!("{name}{at}.exe"));
+        row.mode = "exe".into();
+        row.extension_title = "Command Line".into();
+        rows.push(row);
+    }
+    let mut at = 0;
+    while rows.len() < n {
+        rows.push(command(&format!("app:{at}"), &apps[at % apps.len()].0));
+        at += 1;
+    }
+    rows.truncate(n);
+    rows
+}
+
 /// How long `work` kept this thread on a processor, in microseconds.
 ///
 /// The thread's own time rather than the clock, for a budget of the work: what a loaded
@@ -212,6 +280,21 @@ fn ranking_a_whole_index_stays_within_one_keystroke() {
             per_keystroke_us()
         );
     }
+
+    // SECTION-CS-SORT 2.11's root corpus at 5,000 rows, its queries.
+    let root = corpus_root(5_000);
+    for query in ["f", "se", "pow", "visual studio", "zzqx"] {
+        let took = rank_on_processor(&root, query);
+        println!(
+            "  root {query:>14?} -> {took:>6} us  (budget {})",
+            per_keystroke_us()
+        );
+        assert!(
+            took < per_keystroke_us(),
+            "{query:?} over the root corpus took {took} us against a budget of {}",
+            per_keystroke_us()
+        );
+    }
 }
 
 #[test]
@@ -281,6 +364,14 @@ fn measured() {
 
             println!("  {size:>5} entries, {query:>8?} -> {best:>5} us");
         }
+    }
+
+    // SECTION-CS-SORT 2.11's root corpus.
+    let root = corpus_root(5_000);
+    for query in ["f", "se", "pow", "visual studio", "zzqx", ""] {
+        rank(&root, query);
+        let best = (0..5).map(|_| rank(&root, query)).min().unwrap_or(0);
+        println!("  root corpus, 5000 rows, {query:>15?} -> {best:>5} us");
     }
 }
 
