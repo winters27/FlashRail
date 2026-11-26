@@ -265,6 +265,13 @@ impl Theme {
     pub fn ring(self) -> Option<u32> {
         matches!(self, Theme::Spectral).then_some(0x0031_2d2d)
     }
+
+    /// Whether this theme's window is marked dark for the compositor whatever Windows' app
+    /// mode is (`summon::dark_sheet`): Spectral's smoked glass is measured over acrylic's dark
+    /// sheet alone. The other themes follow the app mode.
+    pub fn dark_sheet(self) -> bool {
+        matches!(self, Theme::Spectral)
+    }
 }
 
 /// The opacity of Spectral's tint on the compositor's sheet, out of 255: none, since the page

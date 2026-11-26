@@ -129,6 +129,9 @@ fn apply_material(
             dwm_ring(hwnd, ring);
         }
 
+        // Before the material: acrylic lays a light sheet on a window not marked dark.
+        dark_sheet(hwnd, theme);
+
         // The canvas colour belongs to the theme, and the sheet is the only
         // part of it the page cannot paint. See `Theme::tint`.
         let (r, g, b) = theme.tint();
@@ -280,6 +283,66 @@ fn dwm_ring(hwnd: isize, ring: u32) {
     if let Err(err) = result {
         crate::say!("could not colour the window's ring: {err}");
     }
+}
+
+/// Marks the window dark for DWM (`DWMWA_USE_IMMERSIVE_DARK_MODE`) when its theme lays its
+/// glass over a dark acrylic sheet whatever Windows' app mode is (`Theme::dark_sheet`), and
+/// otherwise as Windows' app mode is, as GPUI marks it. Acrylic follows the flag: a window not
+/// marked dark gets a light sheet, which washes Spectral's smoked glass out again in Windows'
+/// light mode. GPUI sets the flag from the app mode when the window is made and again when
+/// that mode changes (`ImmersiveColorSet`), after its observers run, so the presenter calls this
+/// again once GPUI is done. Answers what the window is marked as.
+pub fn dark_sheet(hwnd: isize, theme: crate::preferences::Theme) -> bool {
+    let dark = theme.dark_sheet() || !apps_use_light_theme();
+    #[cfg(windows)]
+    {
+        use windows::core::BOOL;
+        use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
+        let value: BOOL = dark.into();
+        // SAFETY: the attribute's value is a BOOL, four bytes, that outlives the call.
+        let result = unsafe {
+            DwmSetWindowAttribute(
+                HWND(hwnd as *mut core::ffi::c_void),
+                DWMWA_USE_IMMERSIVE_DARK_MODE,
+                &value as *const _ as *const core::ffi::c_void,
+                std::mem::size_of_val(&value) as u32,
+            )
+        };
+        if let Err(err) = result {
+            crate::say!("could not mark the window's sheet dark: {err}");
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = hwnd;
+    dark
+}
+
+/// Whether Windows' app mode is light (`AppsUseLightTheme`, 1 or missing), as GPUI reads it
+/// through the system's foreground colour.
+fn apps_use_light_theme() -> bool {
+    #[cfg(windows)]
+    {
+        use windows::core::w;
+        use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+        let mut light = 1u32;
+        let mut size = std::mem::size_of::<u32>() as u32;
+        // SAFETY: reads a DWORD into a local of that size; a missing value leaves it light, as
+        // Windows treats a missing value.
+        let _ = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"),
+                w!("AppsUseLightTheme"),
+                RRF_RT_REG_DWORD,
+                None,
+                Some(&mut light as *mut u32 as *mut core::ffi::c_void),
+                Some(&mut size),
+            )
+        };
+        light != 0
+    }
+    #[cfg(not(windows))]
+    true
 }
 
 /// Whether a window is worth handing focus back to on dismissal.
@@ -1149,7 +1212,9 @@ mod tests {
     }
 
     /// The plain blur is given only where Windows draws it: "Transparency effects" on and a
-    /// local session; otherwise the page draws its surface solid.
+    /// local session; otherwise the page draws its surface solid. Only `Backdrop::Blur` asks
+    /// this, which Spectral never takes (`Theme::material`): acrylic decides it for itself and
+    /// falls back to its own solid colour, so this guards the other themes' blur alone.
     #[test]
     fn the_blur_shows_only_with_transparency_on_in_a_local_session() {
         assert!(super::glass_shows(true, false));

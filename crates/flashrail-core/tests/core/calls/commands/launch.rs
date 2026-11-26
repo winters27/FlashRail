@@ -208,6 +208,39 @@ fn actions_for() {
     );
 }
 
+/// The footer's words for a row whose Enter runs its kind's bound action name that action: for
+/// every such mode, the words start with the title of the action bound to Enter for it
+/// (CHECK-DELTA-DIFF-CE M2).
+#[test]
+fn the_footer_names_the_action_bound_to_enter_for_each_kind() {
+    use flashrail_core::launcher::footer::kind_primary_words;
+    use flashrail_core::launcher::rows::{enter, Enter, Row};
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let core = built.core;
+    let runtime = core.threads.handle();
+    for mode in ["note", "reminder", "font", "display-mode"] {
+        let row = Row {
+            id: format!("{mode}:x"),
+            mode: mode.to_string(),
+            ..Row::default()
+        };
+        assert_eq!(enter(&row), Enter::KindPrimary, "{mode}");
+        let primary = runtime
+            .block_on(launch::actions_for(core, mode.into(), None))
+            .expect("described")
+            .into_iter()
+            .find(|one| one.primary)
+            .unwrap_or_else(|| panic!("nothing is bound to Enter for {mode}"));
+        let words = kind_primary_words(mode).unwrap_or_else(|| panic!("no words for {mode}"));
+        assert!(
+            words.starts_with(&primary.title),
+            "{mode}: the footer says {words:?}, Enter runs {:?}",
+            primary.title
+        );
+    }
+}
+
 /// An action runs on the object the window sent; its undo puts the clipboard back.
 #[test]
 fn run_action() {

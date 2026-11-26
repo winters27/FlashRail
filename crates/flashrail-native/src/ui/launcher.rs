@@ -2618,6 +2618,11 @@ impl LauncherView {
         cx.notify();
     }
 
+    /// The theme the window is drawn in now.
+    pub fn theme(&self) -> flashrail_core::preferences::Theme {
+        self.look.theme
+    }
+
     /// The face the launcher's words take now.
     pub fn face(&self) -> &crate::ui::theme::Typeface {
         &self.face
@@ -3539,6 +3544,15 @@ impl LauncherView {
             self.open_panel(cx);
         }
         cx.notify();
+    }
+
+    /// The action panel's highlighted entry, as an index into the row's actions, while the panel
+    /// is open and shows one.
+    fn panel_highlighted(&self) -> Option<usize> {
+        let open = self.panel.as_ref()?;
+        panel::shown(&self.actions, &open.filter)
+            .get(open.selected)
+            .copied()
     }
 
     /// Runs the panel's entry at `at` on the selected row, and closes the panel.
@@ -6329,16 +6343,23 @@ impl LauncherView {
         // Beside the menu button only the status line or the update chip: the arrow keys need
         // no hint (D287).
         let left = status.or(pill.flatten());
-        let emoji = flashrail_core::emoji::Primary::default();
-        let words = footer::enter_words(self.rows.get(self.selected), emoji)
-            .filter(|_| self.search_failed.is_none() && self.not_drawn.is_none());
+        // With the action panel open, Enter runs its highlighted entry, which is what the footer
+        // names; else what Enter does on the selected row, an emoji as its preference says.
+        let words = match self.panel_highlighted() {
+            Some(at) => Some(std::borrow::Cow::Owned(self.actions[at].title.clone())),
+            None => footer::enter_words(self.rows.get(self.selected), self.keys.emoji),
+        }
+        .filter(|_| self.search_failed.is_none() && self.not_drawn.is_none());
         let enter = words.map(|words| {
             self.hint_element(
                 "footer-open",
                 vec![footer::legend("Enter")],
                 SharedString::from(words.into_owned()),
                 (colours.text, FontWeight::MEDIUM),
-                Some(|view, cx| view.open_selected(cx)),
+                Some(|view, cx| match view.panel_highlighted() {
+                    Some(at) => view.run_entry(at, cx),
+                    None => view.open_selected(cx),
+                }),
                 cx,
             )
         });

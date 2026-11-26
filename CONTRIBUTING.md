@@ -153,8 +153,9 @@ action, not the place to implement one.
 
 `src/lib/theme/theme.css` owns every size and colour. A literal pixel
 font size or an inline accent colour in a component fails
-`npm run verify:source`. The accent is for selection, matches, focus and
-affirmative state, and nothing else.
+`npm run verify:source`. In the themes that have an accent it is for
+selection, matches, focus and affirmative state, and nothing else; Spectral,
+the default, has none.
 
 `verify:source` checks a number of other things that no test can reach.
 When it complains, it is usually right, and its message says what to do.

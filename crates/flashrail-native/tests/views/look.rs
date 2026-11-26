@@ -566,6 +566,48 @@ fn the_hints_pair_each_key_with_its_word_and_no_arrow_hint_is_drawn(cx: &mut Tes
     assert!(status.origin.x > menu.origin.x, "the status line is not after the menu button");
 }
 
+/// With the action panel open the footer names its highlighted entry, which Enter runs; with it
+/// closed an emoji's Enter words follow the person's preference (CHECK-DELTA-DIFF-CE m1, m2).
+#[gpui::test]
+fn the_footer_names_the_panels_entry_and_follows_the_emoji_preference(cx: &mut TestAppContext) {
+    use flashrail_core::action::ActionInfo;
+    let action = |id: &str, title: &str, primary| ActionInfo {
+        id: id.to_string(),
+        title: title.to_string(),
+        icon: "Gear",
+        primary,
+        shortcut: None,
+        destructive: false,
+    };
+    let brain = std::sync::Arc::new(flashrail_native::ui::brain::FakeBrain::new());
+    brain.set_rows(vec![crate::row("emoji", "Fire", "", "Emoji")]);
+    brain.set_emoji(flashrail_core::emoji::Primary::Copy);
+    brain.set_actions(
+        vec![
+            action("flashrail.emoji.paste", "Paste Emoji", true),
+            action("flashrail.emoji.copy", "Copy Emoji", false),
+        ],
+        (String::new(), None),
+    );
+    let mut launcher = crate::open_over(cx, brain);
+    spectral(&mut launcher, flashrail_core::preferences::Effects::Full);
+    let enter = |launcher: &mut Launcher| {
+        launcher.view.read_with(launcher.cx, |view, _| {
+            view.hints_drawn()
+                .iter()
+                .find(|(at, _)| *at == "footer-open")
+                .map(|(_, words)| words.clone())
+        })
+    };
+    assert_eq!(enter(&mut launcher).as_deref(), Some("Copy"), "the emoji preference");
+    launcher.pressed("ctrl-k");
+    assert_eq!(enter(&mut launcher).as_deref(), Some("Paste Emoji"), "the panel's first entry");
+    launcher.pressed("down");
+    assert_eq!(enter(&mut launcher).as_deref(), Some("Copy Emoji"), "the panel's highlighted entry");
+    launcher.pressed("escape");
+    assert_eq!(enter(&mut launcher).as_deref(), Some("Copy"), "the row's again once it closes");
+}
+
 /// A list long enough to scroll, in Spectral with its effects on.
 fn a_long_spectral_list(cx: &mut TestAppContext) -> Launcher<'_> {
     let rows = (0..60)

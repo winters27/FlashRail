@@ -160,3 +160,60 @@ fn blurred() {
         "a blur is hidden by the presenter that saw it, so only the dismissal was sent"
     );
 }
+
+/// What DWM holds as a window's dark-mode mark.
+#[cfg(windows)]
+fn marked_dark(hwnd: isize) -> bool {
+    use windows::core::BOOL;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
+    let mut value = BOOL(0);
+    // SAFETY: the attribute's value is a BOOL, read into a local of that size.
+    unsafe {
+        DwmGetWindowAttribute(
+            HWND(hwnd as *mut core::ffi::c_void),
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            &mut value as *mut _ as *mut core::ffi::c_void,
+            std::mem::size_of::<BOOL>() as u32,
+        )
+        .expect("the dark-mode mark reads");
+    }
+    value.as_bool()
+}
+
+/// Spectral's window is marked dark for the compositor whatever Windows' app mode is, so its
+/// acrylic is the dark sheet its glass was measured over (CHECK-DELTA-DIFF-CE M1); marked
+/// light again by GPUI (a change of app mode), applying the backdrop or `dark_sheet` puts the
+/// mark back. Frost follows the app mode.
+#[cfg(windows)]
+#[test]
+fn spectral_marks_its_window_dark_whatever_the_app_mode() {
+    use flashrail_core::preferences::{Backdrop, Theme};
+    use windows::core::BOOL;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
+    let window = crate::support::OwnWindow::open(200, 100);
+    let light = |hwnd: isize| {
+        let value = BOOL(0);
+        // SAFETY: as `marked_dark`, writing.
+        unsafe {
+            DwmSetWindowAttribute(
+                HWND(hwnd as *mut core::ffi::c_void),
+                DWMWA_USE_IMMERSIVE_DARK_MODE,
+                &value as *const _ as *const core::ffi::c_void,
+                std::mem::size_of::<BOOL>() as u32,
+            )
+            .expect("marked light");
+        }
+    };
+    light(window.hwnd);
+    assert!(!marked_dark(window.hwnd), "the mark did not take");
+    flashrail_core::summon::apply_backdrop(window.hwnd, Backdrop::Acrylic, 0, Theme::Spectral);
+    assert!(marked_dark(window.hwnd), "Spectral's acrylic is laid on a window marked light");
+    light(window.hwnd);
+    assert!(flashrail_core::summon::dark_sheet(window.hwnd, Theme::Spectral));
+    assert!(marked_dark(window.hwnd), "the mark is not put back after an app-mode change");
+    // Frost is marked as the app mode is.
+    let frost = flashrail_core::summon::dark_sheet(window.hwnd, Theme::FrostLight);
+    assert_eq!(marked_dark(window.hwnd), frost, "Frost's mark is not the one answered");
+}

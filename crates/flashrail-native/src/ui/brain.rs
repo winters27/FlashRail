@@ -45,6 +45,8 @@ pub struct KeyPrefs {
     /// A summon leaves the field's text as it was, caret at its end, rather than selecting it
     /// (`hotkey.selectQueryOnSummon` off; on, the default, selects it).
     pub keep_query_unselected: bool,
+    /// What Enter does to an emoji (`emoji.primary`), which the footer names.
+    pub emoji: flashrail_core::emoji::Primary,
 }
 
 /// The launcher's calls into the brain. Every method is called on the UI thread.
@@ -545,12 +547,13 @@ impl Brain for CoreBrain {
     fn keys(&self) -> Answer<KeyPrefs> {
         let core = self.0;
         let work = core.run(async move {
-            let (numeric, page, keep_query_unselected) = {
+            let (numeric, page, keep_query_unselected, emoji) = {
                 let prefs = core.prefs.inner.lock().await;
                 (
                     prefs.navigation.numeric,
                     prefs.appearance.visible_rows as usize,
                     !prefs.hotkey.select_query_on_summon,
+                    prefs.emoji.primary,
                 )
             };
             KeyPrefs {
@@ -563,6 +566,7 @@ impl Brain for CoreBrain {
                 numeric,
                 page,
                 keep_query_unselected,
+                emoji,
             }
         });
         Box::pin(async move { work.await.ok().flatten().unwrap_or_default() })
@@ -912,6 +916,7 @@ pub struct FakeBrain {
     previews: Mutex<std::collections::HashMap<String, Result<Option<Seen>, String>>>,
     favorites: Mutex<Vec<Row>>,
     numeric: Mutex<bool>,
+    emoji: Mutex<flashrail_core::emoji::Primary>,
 }
 
 impl Default for FakeBrain {
@@ -946,6 +951,7 @@ impl Default for FakeBrain {
             previews: Mutex::new(std::collections::HashMap::new()),
             favorites: Mutex::new(Vec::new()),
             numeric: Mutex::new(false),
+            emoji: Mutex::new(flashrail_core::emoji::Primary::default()),
         }
     }
 }
@@ -954,6 +960,11 @@ impl FakeBrain {
     /// Whether Ctrl and a digit pick a row, as the keys the next read answers from.
     pub fn set_numeric(&self, on: bool) {
         *self.numeric.lock().unwrap_or_else(|p| p.into_inner()) = on;
+    }
+
+    /// What Enter does to an emoji, as the keys the next read answers from.
+    pub fn set_emoji(&self, primary: flashrail_core::emoji::Primary) {
+        *self.emoji.lock().unwrap_or_else(|p| p.into_inner()) = primary;
     }
 
     /// Dismisses on blur, summons on the primary screen, default appearance, no rows.
@@ -1436,6 +1447,7 @@ impl Brain for FakeBrain {
         Box::pin(std::future::ready(KeyPrefs {
             navigation,
             numeric: *self.numeric.lock().unwrap_or_else(|p| p.into_inner()),
+            emoji: *self.emoji.lock().unwrap_or_else(|p| p.into_inner()),
             page: Appearance::default().visible_rows as usize,
             ..KeyPrefs::default()
         }))

@@ -85,27 +85,33 @@ the command that produced it.
 
 ## Design system
 
-`src/lib/theme/theme.css` owns every size and colour; the native launcher
-mirrors them in `crates/flashrail-native/src/ui/theme.rs`, held to the
-stylesheet by `theme_parity.rs`. Literal pixel font sizes and inline accent
-colours fail `npm run verify:source`.
+`src/lib/theme/theme.css` owns every size and colour both surfaces share;
+the native launcher mirrors them in `crates/flashrail-native/src/ui/theme.rs`
+and its material in `ui/material.rs`, held to the stylesheet by
+`theme_parity.rs`. Sizes of drawings only the native launcher makes (the
+engine badge, the menu glyph, the Quick AI sparkle, a keycap's metrics) live
+beside what draws them in `ui/launcher.rs`. Literal pixel font sizes and
+inline accent colours fail `npm run verify:source`.
 
 The look is Brandon's Spectral Monochrome (`DESIGN-DIRECTION-SPECTRAL.md`,
-D273), the default theme: monochrome by foundation, spectral by
-interaction. Near-black opaque surfaces in neutral steps, opaque inks with
-one meaning each, and no accent: selection is a neutral slab, matches are
-white at a heavier weight, focus is a light ring. Colour appears only as
-light, as 1px lit edges splitting into faint spectral traces, plus native
-icons and semantic reds. Grain is one pre-made tile, never per frame.
-Nothing draws or animates at rest, and the launcher stays complete with
-every effect off ("Reduce effects", Windows' reduced motion). Today's seven
+D273, refined by brief 2, D282 to D287), the default theme: monochrome by
+foundation, spectral by interaction. The window is smoked glass laid over
+Windows' acrylic, marked dark for the compositor, with a solid surface as
+its fallback; opaque inks with one meaning each and no accent: selection
+is one flat slab, matches are white at a heavier weight. Light is a soft
+spill falling from the top bevel's head, a much weaker reflection along the
+bottom bevel, and 1px lit runs along both bevels splitting into a faint
+spectral fringe at their brightest part. Grain lies only inside that
+light, worked out once per window size and scale, never animated. Nothing
+draws or animates at rest, and the launcher stays complete with every
+effect off ("Reduce effects", Windows' reduced motion). Today's seven
 themes stay selectable and keep their accent for selection, matches, focus
 and affirmative state.
 
-Restraint is the house style: no glow, bloom or blur (light is 1px lines),
-1px separators, no bordered chip buttons, no toast spam, and do not surface
-internal machinery as UI. Keys are spelled out as Windows prints them in
-quiet keycaps; no macOS symbols.
+Restraint is the house style: no glow, bloom or blur beyond that one light
+and the compositor's own acrylic, 1px separators, no bordered chip
+buttons, no toast spam, and do not surface internal machinery as UI. Keys
+are spelled out as Windows prints them in quiet keycaps; no macOS symbols.
 
 ## Writing a commit message
 

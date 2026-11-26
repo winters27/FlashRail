@@ -108,16 +108,32 @@ pub fn open_word(row: Option<&crate::launcher::rows::Row>) -> Option<&'static st
     Some(row.verb.unwrap_or("Open"))
 }
 
+/// The words for what Enter's kind-bound action does to a row of `mode`
+/// ([`crate::launcher::rows::Enter::KindPrimary`]): the title of the action bound to Enter for
+/// that kind, and its object.
+pub fn kind_primary_words(mode: &str) -> Option<&'static str> {
+    Some(match mode {
+        "note" => "Open Note",
+        "reminder" => "Set Reminder",
+        "font" => "Copy Font Name",
+        "display-mode" => "Use This Mode",
+        _ => return None,
+    })
+}
+
 /// What the footer says Enter does on the selected `row` (SECTION-CE rev. 4, D279): a remembered
-/// page's "Open Page", else the row's own verb ("Switch to Tab", "Open in Browser"), else the
-/// action by its kind ("Open Application", "Open Setting", "Open Control Panel Item", "Run
-/// Command", "Search Google", "Ask Quick AI", "Copy", "Paste"); "Open" for any other kind.
+/// page's "Open Page", else the row's own verb ("Switch to Tab", "Open in Browser"), else what
+/// [`crate::launcher::rows::enter`] says Enter does with it ("Update Extensions", "Paste
+/// Snippet", "Play or Pause", "Copy", "Paste", "Search Google", "Ask Quick AI", the kind-bound
+/// action's title), and for a launch or a file the action by its kind ("Open Application", "Open
+/// Setting", "Open Control Panel Item", "Run Command", "Open File"); "Open" for any other kind.
 /// None with no row, and on the notice that the files are being read, where Enter has nothing
 /// to do. `emoji` is what Enter does to an emoji, as its preference says.
 pub fn enter_words(
     row: Option<&crate::launcher::rows::Row>,
     emoji: crate::emoji::Primary,
 ) -> Option<std::borrow::Cow<'static, str>> {
+    use crate::launcher::rows::Enter;
     use std::borrow::Cow;
     let row = row?;
     // A page a browser remembers (history or a bookmark) opens as a page, in its browser.
@@ -127,22 +143,50 @@ pub fn enter_words(
     if let Some(verb) = row.verb {
         return Some(Cow::Borrowed(verb));
     }
-    if row.mode == "file-setup" {
-        return None;
+    // What Enter does first; the kind only names a launch or a file.
+    let done = match crate::launcher::rows::enter(row) {
+        Enter::SetUpFileSearch => return None,
+        Enter::Emoji => match emoji {
+            crate::emoji::Primary::Paste => "Paste",
+            crate::emoji::Primary::Copy => "Copy",
+        },
+        Enter::ApplyUpdates => "Update Extensions",
+        Enter::Snippet => "Paste Snippet",
+        Enter::Ask => "Ask Quick AI",
+        Enter::KindPrimary => kind_primary_words(&row.mode).unwrap_or("Open"),
+        // One of Flashrail's own settings opens at its panel; the command that opens the whole
+        // window is a command.
+        Enter::View(_) if row.mode == "flashrail-setting" => "Open Setting",
+        Enter::View("the conversation") => "Open Conversation",
+        Enter::View(_) => "Open Command",
+        Enter::Capture(_) => "Run Command",
+        Enter::Action { action, .. } => match action {
+            "flashrail.copyAnswer" => "Copy",
+            "flashrail.media.playPause" => "Play or Pause",
+            "flashrail.terminal.open" => "Open Terminal",
+            "flashrail.window.focus" => "Switch to Window",
+            "flashrail.browser.tab.focus" => "Switch to Tab",
+            "flashrail.searchWeb" => {
+                // A web search's title is its engine's name and "Search".
+                return Some(match row.title.strip_suffix(" Search") {
+                    Some(engine) if !engine.is_empty() => Cow::Owned(format!("Search {engine}")),
+                    _ => Cow::Borrowed("Search"),
+                });
+            }
+            "flashrail.openUrl" => match row.kind.as_str() {
+                "Bookmark" => "Open Bookmark",
+                _ => "Open Website",
+            },
+            _ => "Run Command",
+        },
+        Enter::OpenFile | Enter::Launch => "",
+    };
+    if !done.is_empty() {
+        return Some(Cow::Borrowed(done));
     }
     // A console tool opens in a terminal of its own, which is the word for it.
     if row.mode == "cli" {
         return Some(Cow::Borrowed("Run in Terminal"));
-    }
-    if crate::launcher::elsewhere::is_fallback(row) {
-        if row.id == format!("{}quickAi", crate::websearch::ROW_PREFIX) {
-            return Some(Cow::Borrowed("Ask Quick AI"));
-        }
-        // A web search's title is its engine's name and "Search".
-        return Some(match row.title.strip_suffix(" Search") {
-            Some(engine) if !engine.is_empty() => Cow::Owned(format!("Search {engine}")),
-            _ => Cow::Borrowed("Search"),
-        });
     }
     let has_view = matches!(row.mode.as_str(), "view")
         || (row.mode == "builtin" && crate::launcher::rows::view_of_id(&row.id).is_some());
@@ -669,7 +713,7 @@ mod tests {
             (row("clipboard:1", "clipboard", "Picture", "Screenshot"), "Paste"),
             (row("window:1", "window", "Window", "Notes"), "Switch to Window"),
             (row("browser-tab:1", "browser-tab", "Tab", "Inbox"), "Switch to Tab"),
-            (row("note:x", "note", "Note", "Groceries"), "Open"),
+            (row("note:x", "note", "Note", "Groceries"), "Open Note"),
             (row("cli:x", "cli", "Application", "ffmpeg"), "Run in Terminal"),
         ] {
             assert_eq!(words(&one), said, "{} ({})", one.title, one.kind);
@@ -693,6 +737,65 @@ mod tests {
             enter_words(Some(&row("flashrail:file-search", "file-setup", "File", "x")), Primary::Paste),
             None
         );
+    }
+
+    /// The Enter words follow what Enter does (`rows::enter`), not a second table by kind: every
+    /// mode whose Enter is not a launch or a file says what it does, never the bare "Open", the
+    /// update row updates, a snippet pastes, media plays or pauses, and each kind-bound action is
+    /// named (CHECK-DELTA-DIFF-CE M2).
+    #[test]
+    fn enter_words_follow_what_enter_does_for_every_mode() {
+        use crate::emoji::Primary;
+        use crate::launcher::rows::{enter, Enter, Row};
+        let row = |id: &str, mode: &str, kind: &str| Row {
+            id: id.into(),
+            mode: mode.into(),
+            kind: kind.into(),
+            title: "Something".into(),
+            ..Row::default()
+        };
+        let named = [
+            (row("x:1", "extensions-behind", "Command"), "Update Extensions"),
+            (row("x:2", "snippet", "Snippet"), "Paste Snippet"),
+            (row("x:3", "media", "Media"), "Play or Pause"),
+            (row("x:4", "note", "Note"), "Open Note"),
+            (row("x:5", "reminder", "Reminder"), "Set Reminder"),
+            (row("x:6", "font", "Font"), "Copy Font Name"),
+            (row("x:7", "display-mode", "Display Mode"), "Use This Mode"),
+            (row("x:8", "terminal-profile", "Terminal"), "Open Terminal"),
+            (row("x:9", "conversation", "Conversation"), "Open Conversation"),
+            (row("x:10", "script", "Script"), "Open Command"),
+            (row("x:11", "quicklink-arg", "Quicklink"), "Open Command"),
+            (row("flashrail:capture-area", "builtin", "Command"), "Run Command"),
+            (row("flashrail:settings", "builtin", "Command"), "Open Command"),
+            (row("x:12", "flashrail-setting", "Flashrail Setting"), "Open Setting"),
+        ];
+        for (one, said) in &named {
+            assert_eq!(
+                enter_words(Some(one), Primary::Paste).as_deref(),
+                Some(*said),
+                "{}",
+                one.mode
+            );
+        }
+        let modes = [
+            "emoji", "answer", "media", "note", "reminder", "font", "display-mode",
+            "extensions-behind", "flashrail-setting", "conversation", "script", "script-arg",
+            "snippet", "quicklink-arg", "file", "terminal-profile", "websearch", "url", "window",
+            "browser-tab", "app", "builtin", "view", "no-view", "setting", "clipboard",
+        ];
+        for mode in modes {
+            let one = row(&format!("{mode}:x"), mode, "Whatever");
+            let does = enter(&one);
+            if matches!(does, Enter::Launch | Enter::OpenFile) {
+                continue;
+            }
+            let words = enter_words(Some(&one), Primary::Paste);
+            assert!(
+                words.as_deref().is_some_and(|w| w != "Open"),
+                "{mode} ({does:?}) reads {words:?}"
+            );
+        }
     }
 
     #[test]

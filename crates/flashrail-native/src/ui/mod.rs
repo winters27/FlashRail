@@ -230,6 +230,21 @@ pub fn open_launcher(
             view.set_colours(theme::colours_shown(&look, false), cx)
         });
     }
+    // GPUI marks the window dark or light from Windows' app mode again when that mode changes
+    // (`ImmersiveColorSet`), after its observers run: the theme's own mark goes back on in a task
+    // of its own, which runs once that message is handled.
+    let observed = view.clone();
+    let _ = window.update(cx, |_, window, _| {
+        window
+            .observe_window_appearance(move |_, cx| {
+                let theme = observed.read(cx).theme();
+                cx.spawn(async move |_: &mut gpui_kit::AsyncApp| {
+                    flashrail_core::summon::dark_sheet(mine, theme);
+                })
+                .detach();
+            })
+            .detach();
+    });
     flashrail_core::system_menu::decline_alt_space(hwnd);
     if let Some(core) = core {
         flashrail_core::session::watch(core, hwnd);
