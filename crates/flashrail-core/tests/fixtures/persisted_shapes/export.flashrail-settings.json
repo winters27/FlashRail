@@ -97,7 +97,7 @@
     },
     "appearance": {
       "backdrop": "acrylic",
-      "theme": "frost",
+      "theme": "spectral",
       "chromaStrength": 1.0,
       "font": "satoshi",
       "glassStrength": 1.0,
@@ -106,7 +106,8 @@
       "windowWidth": 750,
       "summonOn": "cursor",
       "windowMode": "expanded",
-      "compactFavorites": false
+      "compactFavorites": false,
+      "effects": "full"
     },
     "sources": {
       "shortcuts": true,
