@@ -5278,8 +5278,62 @@ if (tracked.status !== 0) {
  * carries it literally. A row whose title is computed says which titles it
  * stands for in a comment: `<!-- indexed as "Clock", "Weather" -->`, so the
  * exemption is beside the row and reads as a claim rather than a loophole.
+ *
+ * The page read is the frozen Sill v0.4.8 one, which stays as it shipped. A
+ * setting Flashrail added after it is never drawn there: its title goes in
+ * `FLASHRAIL_ONLY_SETTINGS`, the titles Flashrail's native Settings view draws
+ * (CS1 m5). That list holds only titles the index has and Sill's page does not
+ * draw, so it cannot outlive a setting or excuse one Sill draws.
  */
 {
+  const FLASHRAIL_ONLY_SETTINGS = ["WinGet command-line tools"];
+
+  // Each indexed title neither drawn nor listed, and each listed title the index lacks or the
+  // page draws, as `{ title, at, why }`.
+  const settingsIndexProblems = (entries, drawn, flashrailOnly) => {
+    const problems = [];
+    for (const entry of entries) {
+      if (drawn.has(asV048(entry.title)) || flashrailOnly.includes(entry.title)) continue;
+      problems.push({
+        title: entry.title,
+        at: entry.at,
+        why:
+          `"${entry.title}" is indexed for ${entry.panel} and nothing draws a row or section with ` +
+          "that title, so a search result lands somewhere the words are absent (a Flashrail-only " +
+          "setting goes in FLASHRAIL_ONLY_SETTINGS, never on the frozen Sill page)",
+      });
+    }
+    for (const title of flashrailOnly) {
+      if (!entries.some((entry) => entry.title === title)) {
+        problems.push({ title, at: null, why: `FLASHRAIL_ONLY_SETTINGS names "${title}", which the index does not hold` });
+      } else if (drawn.has(asV048(title))) {
+        problems.push({ title, at: null, why: `FLASHRAIL_ONLY_SETTINGS names "${title}", which the Sill page draws` });
+      }
+    }
+    return problems;
+  };
+
+  {
+    const entries = [
+      { panel: "sources", title: "Drawn", at: 0 },
+      { panel: "sources", title: "Listed", at: 1 },
+      { panel: "sources", title: "Neither", at: 2 },
+    ];
+    const got = (drawn, only) =>
+      settingsIndexProblems(entries, new Set(drawn), only)
+        .map((one) => one.title)
+        .join(", ");
+    if (got(["Drawn"], ["Listed"]) !== "Neither") {
+      fail("scripts/verify-source.mjs", null, "the settings-index rule no longer sees a title nothing draws or lists (self-test)");
+    }
+    if (got(["Drawn", "Neither"], ["Listed", "Gone"]) !== "Gone") {
+      fail("scripts/verify-source.mjs", null, "the settings-index rule keeps a Flashrail-only title the index lost (self-test)");
+    }
+    if (got(["Drawn", "Neither", "Listed"], ["Listed"]) !== "Listed") {
+      fail("scripts/verify-source.mjs", null, "the settings-index rule lets the list excuse a title Sill draws (self-test)");
+    }
+  }
+
   const INDEX = pin("crates/flashrail-core/src/settings_index.rs");
   const index = readFileSync(INDEX, "utf8");
   const entries = [...index.matchAll(/\b[sm]\(\s*"([a-z]+)",\s*"[^"]+",\s*"([^"]+)",/g)].map((m) => ({
@@ -5307,14 +5361,8 @@ if (tracked.status !== 0) {
     fail(SETTINGS_PAGE, null, "fewer than fifty row titles were read, so this is parsing rather than checking");
   }
 
-  for (const entry of entries) {
-    if (drawn.has(asV048(entry.title))) continue;
-    fail(
-      INDEX,
-      lineOf(index, entry.at),
-      `"${entry.title}" is indexed for ${entry.panel} and nothing draws a row or section with ` +
-        "that title, so a search result lands somewhere the words are absent",
-    );
+  for (const problem of settingsIndexProblems(entries, drawn, FLASHRAIL_ONLY_SETTINGS)) {
+    fail(INDEX, problem.at === null ? null : lineOf(index, problem.at), problem.why);
   }
 }
 
