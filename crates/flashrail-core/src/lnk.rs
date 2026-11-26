@@ -62,6 +62,80 @@ pub fn target_of(path: &std::path::Path) -> Option<String> {
     parse(&bytes)
 }
 
+const HAS_NAME: u32 = 1 << 2;
+const HAS_RELATIVE_PATH: u32 = 1 << 3;
+const HAS_WORKING_DIR: u32 = 1 << 4;
+const HAS_ARGUMENTS: u32 = 1 << 5;
+const IS_UNICODE: u32 = 1 << 7;
+
+/// What a shortcut launches: the file it points at and what it passes that file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Link {
+    pub target: String,
+    /// The command line arguments as written; empty when the shortcut records none. `None`
+    /// when the file ends inside the strings that hold them: they are not known, which is
+    /// not the same as there being none.
+    pub arguments: Option<String>,
+}
+
+/// The target and the arguments of the shortcut at `path`, if it records a target.
+pub fn link_at(path: &std::path::Path) -> Option<Link> {
+    let bytes = std::fs::read(path).ok()?;
+    link_of(&bytes)
+}
+
+/// [`parse`] and the arguments after it, on bytes.
+///
+/// Two shortcuts to one program with different arguments are two things to launch ("Developer
+/// PowerShell" and "Developer Command Prompt" both run one `cmd.exe`), and the target alone
+/// cannot tell them apart.
+pub fn link_of(bytes: &[u8]) -> Option<Link> {
+    let target = parse(bytes)?;
+    Some(Link {
+        target,
+        arguments: arguments_of(bytes),
+    })
+}
+
+/// The `COMMAND_LINE_ARGUMENTS` string of the StringData that follows `LinkInfo`: after the
+/// name, the relative path and the working directory, whichever the flags say are there. Each
+/// is a 16-bit count and then that many characters, UTF-16 when the shortcut says it is
+/// Unicode and single-byte otherwise, with no terminator.
+fn arguments_of(bytes: &[u8]) -> Option<String> {
+    let flags = u32_at(bytes, LINK_FLAGS_OFFSET)?;
+    let mut cursor = HEADER_SIZE;
+    if flags & HAS_LINK_TARGET_ID_LIST != 0 {
+        let size = u16_at(bytes, cursor)? as usize;
+        cursor = cursor.checked_add(2)?.checked_add(size)?;
+    }
+    // `parse` found a target, which only a shortcut with `LinkInfo` has.
+    let info_size = u32_at(bytes, cursor)? as usize;
+    cursor = cursor.checked_add(info_size)?;
+
+    let width = if flags & IS_UNICODE != 0 { 2 } else { 1 };
+    for skipped in [HAS_NAME, HAS_RELATIVE_PATH, HAS_WORKING_DIR] {
+        if flags & skipped != 0 {
+            let count = u16_at(bytes, cursor)? as usize;
+            cursor = cursor.checked_add(2)?.checked_add(count.checked_mul(width)?)?;
+        }
+    }
+    if flags & HAS_ARGUMENTS == 0 {
+        return Some(String::new());
+    }
+    let count = u16_at(bytes, cursor)? as usize;
+    cursor = cursor.checked_add(2)?;
+    let text = bytes.get(cursor..cursor.checked_add(count.checked_mul(width)?)?)?;
+    Some(if width == 2 {
+        let units: Vec<u16> = text
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        String::from_utf16_lossy(&units)
+    } else {
+        String::from_utf8_lossy(text).into_owned()
+    })
+}
+
 /// Split out from the file read so it can be tested on bytes directly.
 pub fn parse(bytes: &[u8]) -> Option<String> {
     if bytes.len() < HEADER_SIZE || u32_at(bytes, 0)? != HEADER_SIZE as u32 {
@@ -104,4 +178,134 @@ pub fn parse(bytes: &[u8]) -> Option<String> {
 
     let found = ansi_at(bytes, info + offset as usize)?;
     (!found.is_empty()).then_some(found)
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    /// A shortcut file written out field by field: the header, a `LinkInfo` holding `target`
+    /// (both the single-byte and the Unicode copy), then the StringData the arguments sit in.
+    pub(crate) fn shortcut(target: &str, strings: [Option<&str>; 4], unicode: bool) -> Vec<u8> {
+        let [name, relative, working, arguments] = strings;
+        let mut flags = HAS_LINK_INFO;
+        for (set, flag) in [
+            (name.is_some(), HAS_NAME),
+            (relative.is_some(), HAS_RELATIVE_PATH),
+            (working.is_some(), HAS_WORKING_DIR),
+            (arguments.is_some(), HAS_ARGUMENTS),
+            (unicode, IS_UNICODE),
+        ] {
+            if set {
+                flags |= flag;
+            }
+        }
+        let mut out = vec![0u8; HEADER_SIZE];
+        out[..4].copy_from_slice(&(HEADER_SIZE as u32).to_le_bytes());
+        out[LINK_FLAGS_OFFSET..LINK_FLAGS_OFFSET + 4].copy_from_slice(&flags.to_le_bytes());
+
+        let ansi_at = 0x24u32;
+        let wide: Vec<u8> = target
+            .encode_utf16()
+            .chain([0])
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let wide_at = ansi_at + target.len() as u32 + 1;
+        let size = wide_at + wide.len() as u32;
+        let mut info = vec![0u8; 0x24];
+        info[..4].copy_from_slice(&size.to_le_bytes());
+        info[4..8].copy_from_slice(&0x24u32.to_le_bytes());
+        info[8..12].copy_from_slice(&1u32.to_le_bytes());
+        info[0x10..0x14].copy_from_slice(&ansi_at.to_le_bytes());
+        info[0x1C..0x20].copy_from_slice(&wide_at.to_le_bytes());
+        info.extend_from_slice(target.as_bytes());
+        info.push(0);
+        info.extend_from_slice(&wide);
+        out.extend_from_slice(&info);
+
+        for text in [name, relative, working, arguments].into_iter().flatten() {
+            if unicode {
+                let units: Vec<u16> = text.encode_utf16().collect();
+                out.extend_from_slice(&(units.len() as u16).to_le_bytes());
+                out.extend(units.into_iter().flat_map(u16::to_le_bytes));
+            } else {
+                out.extend_from_slice(&(text.len() as u16).to_le_bytes());
+                out.extend_from_slice(text.as_bytes());
+            }
+        }
+        out
+    }
+
+    const CMD: &str = r"C:\Windows\System32\cmd.exe";
+    const ARGUMENTS: &str = r#"/k "C:\Program Files\Microsoft Visual Studio\vcvars64.bat""#;
+
+    /// The arguments follow the name, the relative path and the working directory, whichever of
+    /// them the flags say are there, and are read with the character width the shortcut says.
+    #[test]
+    fn the_arguments_come_after_the_strings_the_flags_name() {
+        for unicode in [true, false] {
+            let bytes = shortcut(
+                CMD,
+                [
+                    Some("Developer Command Prompt"),
+                    Some(r"..\..\System32\cmd.exe"),
+                    Some(r"C:\Users\x"),
+                    Some(ARGUMENTS),
+                ],
+                unicode,
+            );
+            assert_eq!(
+                link_of(&bytes),
+                Some(Link {
+                    target: CMD.to_string(),
+                    arguments: Some(ARGUMENTS.to_string())
+                }),
+                "unicode {unicode}"
+            );
+            assert_eq!(parse(&bytes).as_deref(), Some(CMD), "parse still reads the target");
+        }
+        // Only the arguments present: nothing in front of them to step over.
+        let bare = shortcut(CMD, [None, None, None, Some("/c ver")], true);
+        assert_eq!(link_of(&bare).and_then(|l| l.arguments).as_deref(), Some("/c ver"));
+    }
+
+    /// A shortcut that records no arguments passes none, which is known, and is not the same as
+    /// not being able to read them.
+    #[test]
+    fn a_shortcut_with_no_arguments_has_empty_ones() {
+        let bytes = shortcut(CMD, [Some("Command Prompt"), None, Some(r"C:\Users\x"), None], true);
+        assert_eq!(
+            link_of(&bytes),
+            Some(Link {
+                target: CMD.to_string(),
+                arguments: Some(String::new())
+            })
+        );
+    }
+
+    /// A file that ends inside the strings keeps its target and does not know its arguments.
+    #[test]
+    fn a_truncated_shortcut_keeps_its_target_and_not_its_arguments() {
+        let bytes = shortcut(CMD, [None, None, Some(r"C:\Users\x"), Some(ARGUMENTS)], true);
+        for cut in [bytes.len() - 1, bytes.len() - 2 * ARGUMENTS.len(), bytes.len() - 2 * ARGUMENTS.len() - 11] {
+            assert_eq!(
+                link_of(&bytes[..cut]),
+                Some(Link {
+                    target: CMD.to_string(),
+                    arguments: None
+                }),
+                "cut at {cut} of {}",
+                bytes.len()
+            );
+        }
+    }
+
+    /// Without `LinkInfo` there is no target to launch, and so no link.
+    #[test]
+    fn a_shortcut_with_no_link_info_has_no_link() {
+        let mut bytes = shortcut(CMD, [None, None, None, Some("/c ver")], true);
+        bytes[LINK_FLAGS_OFFSET] &= !(HAS_LINK_INFO as u8);
+        assert_eq!(link_of(&bytes), None);
+        assert_eq!(parse(&bytes), None);
+    }
 }

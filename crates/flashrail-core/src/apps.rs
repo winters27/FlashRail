@@ -654,6 +654,113 @@ pub fn target_key(record: &AppRecord) -> Option<String> {
     Some(resolved.to_ascii_lowercase())
 }
 
+/// What launching an entry runs: its target and what the target is given, as one key, when
+/// both are knowable.
+///
+/// [`target_key`] alone merges two shortcuts that run one program differently ("Developer
+/// PowerShell" and "Developer Command Prompt" are both `cmd.exe`). The key adds the shortcut's
+/// arguments, **with their case kept** (an argument can be case-sensitive) and whitespace
+/// runs collapsed only outside quotes (a quoted path keeps its spaces). The target is
+/// lowercased, as paths are case-insensitive.
+///
+/// An entry that is not a shortcut has no arguments, so it keys with empty ones: the Start Menu's
+/// "Google Chrome" (a shortcut with none) and App Paths' "chrome" stay one row. `None` when the
+/// target is unknowable ([`target_key`]) or a shortcut's arguments could not be read.
+pub fn launch_key(record: &AppRecord) -> Option<String> {
+    let target = target_key(record)?;
+    let arguments = if record.path.to_ascii_lowercase().ends_with(".lnk") {
+        let link = crate::lnk::link_at(Path::new(&record.path))?;
+        collapse_blanks(&link.arguments?)
+    } else {
+        String::new()
+    };
+    // `|` cannot be in a Windows path, so the two halves cannot run into each other.
+    Some(format!("{target}|{arguments}"))
+}
+
+/// `text` with each run of whitespace outside double quotes made one space, and the ends cut.
+fn collapse_blanks(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let (mut quoted, mut pending) = (false, false);
+    for c in text.chars() {
+        if c == '"' {
+            quoted = !quoted;
+        }
+        if !quoted && c.is_whitespace() {
+            pending = !out.is_empty();
+            continue;
+        }
+        if pending {
+            out.push(' ');
+            pending = false;
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Whether an entry is a shortcut file, which is where arguments come from.
+fn is_shortcut(record: &AppRecord) -> bool {
+    record.path.to_ascii_lowercase().ends_with(".lnk")
+}
+
+/// What two entries of one name say about each other's arguments: `true` when both are
+/// shortcuts to one target that are given different, known arguments, which makes them two
+/// things to launch under one name ("Python 3.13" with `-i`, "Python 3.13" without).
+pub fn differ_only_in_arguments(a: &AppRecord, b: &AppRecord) -> bool {
+    if !is_shortcut(a) || !is_shortcut(b) || target_key(a) != target_key(b) {
+        return false;
+    }
+    matches!((launch_key(a), launch_key(b)), (Some(x), Some(y)) if x != y)
+}
+
+/// The names and the launches already in the index, which each later source is judged against:
+/// an entry is kept unless its name is taken or something that launches the same way is.
+pub struct Taken {
+    names: std::collections::HashMap<String, Vec<AppRecord>>,
+    keys: std::collections::HashSet<String>,
+}
+
+impl Taken {
+    /// Starts with `titles` taken: rows already in the index, which no entry may share a name
+    /// with and which hold no launch of their own.
+    pub fn seeded(titles: impl IntoIterator<Item = String>) -> Taken {
+        Taken {
+            names: titles
+                .into_iter()
+                .map(|title| (title.to_lowercase(), Vec::new()))
+                .collect(),
+            keys: std::collections::HashSet::new(),
+        }
+    }
+
+    /// Whether `record` joins the index, and takes its name and its launch when it does.
+    ///
+    /// A name already taken drops it, except where the entries of that name are all shortcuts to
+    /// one target given different, known arguments ([`differ_only_in_arguments`]). A launch
+    /// ([`launch_key`]) already taken drops it whatever it is called: the Start Menu says
+    /// "Google Chrome" and App Paths says "chrome", and both run one binary. A dropped repeat
+    /// still holds its name.
+    pub fn keep(&mut self, record: &AppRecord) -> bool {
+        let name = record.name.to_lowercase();
+        if let Some(earlier) = self.names.get(&name) {
+            // A seeded title has no entry to differ from, so it is always a collision.
+            let both_are_shortcuts_of_one_program = !earlier.is_empty()
+                && earlier
+                    .iter()
+                    .all(|one| differ_only_in_arguments(one, record));
+            if !both_are_shortcuts_of_one_program {
+                return false;
+            }
+        }
+        self.names.entry(name).or_default().push(record.clone());
+        match launch_key(record) {
+            Some(key) => self.keys.insert(key),
+            None => true,
+        }
+    }
+}
+
 /// Executables reachable on `%PATH%`.
 ///
 /// The source that separates a short list from an extensive one. Every CLI
@@ -738,6 +845,10 @@ pub fn scan_path_executables() -> Vec<AppRecord> {
 /// because the 32-bit and 64-bit consoles are separate tools, and collapsing
 /// on name would silently lose one. When neither has a resolvable target the
 /// name is all there is, so it is used on its own.
+///
+/// **Two shortcuts of one name to one target are two entries when they pass different
+/// arguments** ([`differ_only_in_arguments`]); anything else of one name and one target is a
+/// repeat, and so is a shortcut whose arguments could not be read.
 fn dedupe(found: &mut Vec<AppRecord>) {
     found.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     found.dedup_by(|a, b| {
@@ -745,7 +856,7 @@ fn dedupe(found: &mut Vec<AppRecord>) {
             return false;
         }
         match (target_key(a), target_key(b)) {
-            (Some(x), Some(y)) => x == y,
+            (Some(x), Some(y)) => x == y && !differ_only_in_arguments(a, b),
             _ => true,
         }
     });
@@ -1259,5 +1370,154 @@ mod discovering {
     fn no_folders_means_no_work() {
         assert!(scan_folders(&[]).is_empty());
         assert!(scan_folders(&["   ".to_string()]).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod launches {
+    use super::*;
+    use crate::lnk::tests::shortcut;
+
+    const CMD: &str = r"C:\Windows\System32\cmd.exe";
+
+    /// A folder of shortcut files to `target`, each written with its arguments; the records for
+    /// them, in the order given.
+    fn shortcuts(
+        dir: &tempfile::TempDir,
+        target: &str,
+        made: &[(&str, &str, Option<&str>)],
+    ) -> Vec<AppRecord> {
+        made.iter()
+            .map(|(name, file, arguments)| {
+                let path = dir.path().join(file);
+                std::fs::write(&path, shortcut(target, [None, None, None, *arguments], true))
+                    .expect("a shortcut");
+                record(name, &path.to_string_lossy())
+            })
+            .collect()
+    }
+
+    fn record(name: &str, path: &str) -> AppRecord {
+        AppRecord {
+            name: name.to_string(),
+            path: path.to_string(),
+            icon_source: Some(path.to_string()),
+        }
+    }
+
+    /// Whitespace runs are one space outside quotes and kept inside them; the case of an argument
+    /// is never touched.
+    #[test]
+    fn blanks_collapse_outside_quotes_only() {
+        assert_eq!(
+            collapse_blanks("  /k   \"C:\\Program  Files\\x.bat\"   /D  Foo "),
+            "/k \"C:\\Program  Files\\x.bat\" /D Foo"
+        );
+        assert_eq!(collapse_blanks(""), "");
+        assert_eq!(collapse_blanks("   "), "");
+    }
+
+    /// The key is the target in lower case and the arguments as written, whitespace aside. A
+    /// shortcut with none and the program itself (what App Paths lists) key alike, so the Start
+    /// Menu's "Google Chrome" and App Paths' "chrome" are one row.
+    #[test]
+    fn a_launch_is_the_target_and_its_arguments() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let made = shortcuts(
+            &dir,
+            CMD,
+            &[
+                ("A", "a.lnk", Some("/k  dev")),
+                ("B", "b.lnk", Some("/k dev")),
+                ("C", "c.lnk", Some("/k DEV")),
+                ("D", "d.lnk", None),
+            ],
+        );
+        let key = |at: usize| launch_key(&made[at]);
+        assert_eq!(key(0).as_deref(), Some(r"c:\windows\system32\cmd.exe|/k dev"));
+        assert_eq!(key(0), key(1), "whitespace is not a difference");
+        assert_ne!(key(0), key(2), "the case of an argument is one");
+        assert_eq!(key(3).as_deref(), Some(r"c:\windows\system32\cmd.exe|"));
+        assert_eq!(
+            launch_key(&record("cmd", r"C:\Windows\System32\CMD.EXE")),
+            key(3),
+            "a program with no shortcut keys with no arguments"
+        );
+
+        // A shortcut cut inside its strings has no key, and one with no target has none.
+        let whole = shortcut(CMD, [None, None, None, Some("/k dev")], true);
+        let cut = dir.path().join("cut.lnk");
+        std::fs::write(&cut, &whole[..whole.len() - 1]).expect("a cut shortcut");
+        assert_eq!(launch_key(&record("Cut", &cut.to_string_lossy())), None);
+        assert_eq!(
+            launch_key(&record("Store", &format!("{APPS_FOLDER}Some.App!App"))),
+            None
+        );
+    }
+
+    /// Two shortcuts of one name to one program stay two entries when their arguments differ,
+    /// and are one when they do not or when one is not a shortcut.
+    #[test]
+    fn same_name_same_program_differs_only_by_arguments() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let mut found = shortcuts(
+            &dir,
+            CMD,
+            &[
+                ("Prompt", "a.lnk", Some("/k one")),
+                ("Prompt", "b.lnk", Some("/k two")),
+                ("Twin", "c.lnk", Some("/k one")),
+                ("Twin", "d.lnk", Some("/k  one")),
+                ("Plain", "e.lnk", None),
+            ],
+        );
+        found.push(record("Plain", CMD));
+        found.push(record("Other", r"C:\Tools\other.exe"));
+        found.push(record("Other", r"C:\More\other.exe"));
+        dedupe(&mut found);
+        let names: Vec<(&str, usize)> = ["Other", "Plain", "Prompt", "Twin"]
+            .iter()
+            .map(|name| (*name, found.iter().filter(|one| one.name == *name).count()))
+            .collect();
+        assert_eq!(
+            names,
+            [("Other", 2), ("Plain", 1), ("Prompt", 2), ("Twin", 1)],
+            "{found:?}"
+        );
+    }
+
+    /// What joins the index: a taken name, or a launch already there, drops an entry; shortcuts of
+    /// one name and one program with different known arguments are the exception.
+    #[test]
+    fn a_name_and_a_launch_are_taken_once_unless_arguments_differ() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let made = shortcuts(
+            &dir,
+            CMD,
+            &[
+                ("Prompt", "a.lnk", Some("/k one")),
+                ("Prompt", "b.lnk", Some("/k two")),
+                ("Prompt", "c.lnk", Some("/k one")),
+                ("Browser", "d.lnk", None),
+            ],
+        );
+        let mut taken = Taken::seeded(["Builtin Title".to_string()]);
+        assert!(taken.keep(&made[0]));
+        assert!(taken.keep(&made[1]), "different arguments, one name");
+        assert!(!taken.keep(&made[2]), "the first one again");
+        assert!(!taken.keep(&record("builtin title", r"C:\x\y.exe")), "a seeded name");
+        assert!(taken.keep(&made[3]));
+        assert!(
+            !taken.keep(&record("cmd", CMD)),
+            "App Paths' name for what the Start Menu already lists"
+        );
+
+        // A shortcut whose arguments cannot be read does not get the exception.
+        let whole = shortcut(CMD, [None, None, None, Some("/k three")], true);
+        let cut = dir.path().join("cut.lnk");
+        std::fs::write(&cut, &whole[..whole.len() - 1]).expect("a cut shortcut");
+        assert!(!taken.keep(&record("Prompt", &cut.to_string_lossy())));
+        // A program that is not a shortcut never does.
+        assert!(!taken.keep(&record("Prompt", r"C:\Elsewhere\prompt.exe")));
     }
 }

@@ -375,27 +375,12 @@ pub(crate) fn scan_everything(
         Vec::new()
     };
 
-    let mut names: std::collections::HashSet<String> =
-        out.iter().map(|c| c.title.to_lowercase()).collect();
-    let mut targets: std::collections::HashSet<String> = std::collections::HashSet::new();
-
-    let keep = |record: &apps::AppRecord,
-                names: &mut std::collections::HashSet<String>,
-                targets: &mut std::collections::HashSet<String>| {
-        if !names.insert(record.name.to_lowercase()) {
-            return false;
-        }
-        // Matched on the executable as well as the name: the Start Menu says
-        // "Google Chrome" and App Paths says "chrome", and both run the same
-        // binary. Only a target comparison collapses that.
-        match apps::target_key(record) {
-            Some(target) => targets.insert(target),
-            None => true,
-        }
-    };
+    // Matched on the launch as well as the name ([`apps::Taken::keep`]): the Start Menu says
+    // "Google Chrome" and App Paths says "chrome", and both run the same binary.
+    let mut taken = apps::Taken::seeded(out.iter().map(|c| c.title.clone()));
 
     for app in &shortcuts {
-        if keep(app, &mut names, &mut targets) {
+        if taken.keep(app) {
             out.push(registry::app_record(
                 &app.name,
                 &app.path,
@@ -409,7 +394,7 @@ pub(crate) fn scan_everything(
     // in it, and a name collision should not hand the row to a guess made from
     // an uninstall entry.
     for app in &mine {
-        if keep(app, &mut names, &mut targets) {
+        if taken.keep(app) {
             out.push(registry::app_record(
                 &app.name,
                 &app.path,
@@ -420,7 +405,7 @@ pub(crate) fn scan_everything(
     }
 
     for app in &games {
-        if keep(app, &mut names, &mut targets) {
+        if taken.keep(app) {
             out.push(registry::app_record(
                 &app.name,
                 &app.path,
@@ -431,7 +416,7 @@ pub(crate) fn scan_everything(
     }
 
     for app in &packaged {
-        if keep(app, &mut names, &mut targets) {
+        if taken.keep(app) {
             out.push(registry::app_record(
                 &app.name,
                 &app.path,
@@ -442,7 +427,7 @@ pub(crate) fn scan_everything(
     }
 
     for app in &on_path {
-        if keep(app, &mut names, &mut targets) {
+        if taken.keep(app) {
             /*
              * A program on PATH is a command-line program, wherever it lives.
              *
@@ -1098,6 +1083,7 @@ pub fn capture_over(core: &'static core::Core) {
 #[cfg(test)]
 mod tests {
     use super::{FirstRun, HotkeyConflicts};
+
 
     /**
     The welcome is not answered before the summon key has been asked for.
