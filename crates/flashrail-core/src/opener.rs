@@ -99,7 +99,40 @@ pub fn console_spec(path: &str) -> Result<crate::helper::Spec, String> {
         .stdin(Io::Console)
         .stdout(Io::Console)
         .stderr(Io::Console);
+    // The prompt the tool leaves behind starts where a terminal would, not in Flashrail's own
+    // working folder.
+    if let Some(home) = profile_folder() {
+        spec.current_dir(home);
+    }
     Ok(spec)
+}
+
+/// The person's profile folder: `FOLDERID_Profile`, else `USERPROFILE`; `None` when neither
+/// names a folder that exists.
+pub fn profile_folder() -> Option<std::path::PathBuf> {
+    known_profile()
+        .or_else(|| std::env::var_os("USERPROFILE").map(std::path::PathBuf::from))
+        .filter(|path| path.is_dir())
+}
+
+#[cfg(windows)]
+fn known_profile() -> Option<std::path::PathBuf> {
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{FOLDERID_Profile, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
+
+    // SAFETY: a known folder id and no token; the returned string is the caller's to free,
+    // which happens once it is copied.
+    let path = unsafe { SHGetKnownFolderPath(&FOLDERID_Profile, KF_FLAG_DEFAULT, None) }.ok()?;
+    // SAFETY: `path` is the NUL-terminated wide string the call returned.
+    let text = unsafe { path.to_string() };
+    // SAFETY: allocated by the shell with the COM allocator, freed once.
+    unsafe { CoTaskMemFree(Some(path.0.cast())) };
+    text.ok().map(std::path::PathBuf::from)
+}
+
+#[cfg(not(windows))]
+fn known_profile() -> Option<std::path::PathBuf> {
+    None
 }
 
 /// Starts a spec [`console_spec`] made: through `CreateProcessW` in a console of its own, or,
@@ -301,6 +334,14 @@ mod tests {
         assert!(spec.arguments().is_empty(), "nothing is quoted for cmd.exe but the one line");
         assert_eq!(spec.flags(), CREATE_NEW_CONSOLE);
         assert_eq!(spec.streams(), [Io::Console; 3]);
+        // CS1 m2: the prompt starts in the profile folder, not Flashrail's working folder.
+        let home = profile_folder().expect("a profile folder");
+        assert_eq!(spec.dir(), Some(home.as_path()), "the console starts in the profile folder");
+        assert_ne!(
+            Some(home.as_path()),
+            std::env::current_dir().ok().as_deref(),
+            "the test's own working folder is not the profile folder"
+        );
     }
 
     /// A quote ends the quoting early and `%` is expanded inside it: neither can be written into
