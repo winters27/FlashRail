@@ -3124,11 +3124,14 @@ fn classify_text(needle: &[char], command: &CommandRecord) -> Option<(MatchClass
         return Some((MatchClass::KeywordExact, Vec::new()));
     }
 
+    // A setting's area is its subtitle and not a keyword (CS1 M2), and read as one more field
+    // here (CS1 m6): the AI's tool finds "privacy" pages by their area.
     if matches_another_field(needle, &command.extension_title)
         || command
             .keywords
             .iter()
             .any(|keyword| matches_another_field(needle, keyword))
+        || (command.mode == "setting" && matches_another_field(needle, &command.subtitle))
     {
         return Some((MatchClass::Elsewhere, Vec::new()));
     }
@@ -3629,6 +3632,21 @@ pub fn root_kind(mode: &str) -> u8 {
     }
 }
 
+/// What an application's usage is worth in the root list (D277, SECTION-CS-SORT 8): the points
+/// of the first step whose usage weight ([`Frecency::score`]) it reaches. A daily habit used this
+/// week weighs 120 or more; one open today, five this week or a habit stopped two weeks ago 60 to
+/// 119; one open this week, weekly use or a habit stopped a month ago less. The weight falls as
+/// the last open ages, so the lift fades with it. The first step's points are the bound.
+const USAGE_LIFT: [(i64, i16); 2] = [(120, 2), (60, 1)];
+
+/// The points [`USAGE_LIFT`] gives a usage weight; 0 below its last step.
+fn usage_lift(weight: i64) -> i16 {
+    USAGE_LIFT
+        .iter()
+        .find(|(at, _)| weight >= *at)
+        .map_or(0, |(_, lift)| *lift)
+}
+
 /// For one title: Windows Settings, then Control Panel, then Windows Tools (2.3 step 9).
 fn settings_rank(category: &str) -> u8 {
     match category {
@@ -3714,11 +3732,18 @@ struct Rooted<'a> {
     command: &'a CommandRecord,
     /// 0 an alias typed in full, 1 a learned pick, 2 everything else.
     stated: u8,
+    /// How often this exact query reached the row (CS1 M1): among learned picks it comes first,
+    /// so picks made for longer queries that start with it never outvote it.
+    exact: u32,
+    /// How often this query and every remembered query it begins reached the row, summed.
     picks: u32,
     points: i16,
     by: FoundBy,
     own: i16,
     weight: i64,
+    /// The points an application's usage adds (D277); a command that takes an application's
+    /// place (D267 b) rises by that application's.
+    lift: i16,
     /// Whose place it takes (D267 b): its own, or the application its extension is about.
     place: usize,
     /// 0 when it takes an application's place, just before it.
@@ -3729,7 +3754,8 @@ struct Rooted<'a> {
 ///
 /// With something typed, every row is scored by how the letters land in its title (or its name),
 /// and the list is one comparison, total: an alias typed in full, then a learned pick (by its
-/// picks for this query and the queries it begins); then points; then found by title, name,
+/// picks for this exact query, then for this query and the queries it begins); then points (an
+/// application's usage lift added, [`USAGE_LIFT`]); then found by title, name,
 /// keyword, typo; then kind; then the title's own points; then usage; then A to Z (accents and
 /// case folded, digits as numbers); then the title as written; then Windows Settings, Control
 /// Panel, Windows Tools; then the id. An extension's commands take the place of the application
@@ -3814,6 +3840,8 @@ pub fn search_root<'a>(
 
     let needle = root::Needle::new(query);
     let learned = frecency.learned_by_prefix(query);
+    let learned_exactly = frecency.learned_for(query);
+    let letters = needle.letters() as i16;
     let mut scratch = root::Scratch::default();
     let mut rows: Vec<Rooted<'a>> = Vec::new();
 
@@ -3841,15 +3869,32 @@ pub fn search_root<'a>(
         else {
             continue;
         };
+        let weight = usage(command);
+        // D277: an application used often counts as a few points more, when its title already
+        // puts it above 2.9's line, and never as much as an exact title (n + 4 and up).
+        let lift = if stated == 2
+            && by == FoundBy::Title
+            && root_kind(&command.mode) == 0
+            && points >= letters
+        {
+            (points + usage_lift(weight)).min(points.max(letters + 3)) - points
+        } else {
+            0
+        };
+        let exact = learned_exactly
+            .and_then(|reached| reached.get(&command.id))
+            .map_or(0, |(count, _)| *count);
         let place = rows.len();
         rows.push(Rooted {
             command,
             stated,
+            exact,
             picks,
             points,
             by,
             own,
-            weight: usage(command),
+            weight,
+            lift,
             place,
             lead: 1,
         });
@@ -3881,6 +3926,16 @@ pub fn search_root<'a>(
             }
         }
     }
+    // D277's lift, after D267 b has matched points: a command that takes an application's place
+    // rises with it.
+    for at in 0..rows.len() {
+        let lift = rows[rows[at].place].lift;
+        let row = &mut rows[at];
+        row.points += lift;
+        if row.place == at {
+            row.own += lift;
+        }
+    }
 
     let place_order = |a: &Rooted<'_>, b: &Rooted<'_>| {
         a.by.cmp(&b.by)
@@ -3902,7 +3957,7 @@ pub fn search_root<'a>(
             .cmp(&b.stated)
             .then_with(|| {
                 if a.stated == 1 && b.stated == 1 {
-                    b.picks.cmp(&a.picks)
+                    b.exact.cmp(&a.exact).then_with(|| b.picks.cmp(&a.picks))
                 } else {
                     Ordering::Equal
                 }
@@ -3916,7 +3971,6 @@ pub fn search_root<'a>(
     });
     rows.truncate(limit);
 
-    let letters = needle.letters() as i16;
     rows.into_iter()
         .map(|row| {
             let class = match (row.stated, row.by) {

@@ -304,11 +304,13 @@ pub fn as_whole_title(needle: &Needle, text: &str, scratch: &mut Scratch) -> Opt
     best
 }
 
-/// The characters of `text` to underline: the best-scoring unbroken run that lists it, else a
-/// listing reading found from the end, preferring a letter that follows the one after it.
+/// The characters of `text` to underline: those of the best-scoring reading that lists it (CS1
+/// m1), so the letters marked are the ones the row was scored by. An unbroken run that lists it
+/// wins a tie. Both readings of a title with joining marks are asked, the better one kept.
 /// Asked for the rows returned only, after the cut, so it may allocate.
 pub fn highlight(needle: &Needle, text: &str) -> Vec<usize> {
     let mut scratch = Scratch::default();
+    let mut best: Option<(i16, Vec<usize>)> = None;
     for joined in [false, true] {
         let typed = if joined {
             &needle.joined
@@ -320,36 +322,56 @@ pub fn highlight(needle: &Needle, text: &str) -> Vec<usize> {
         }
         scratch.read(text, joined);
         if let Some(found) = reading(&scratch, typed, needle.letters) {
-            return found;
+            if best.as_ref().is_none_or(|(points, _)| found.0 > *points) {
+                best = Some(found);
+            }
         }
     }
-    Vec::new()
+    best.map(|(_, places)| places).unwrap_or_default()
 }
 
-fn reading(s: &Scratch, needle: &[char], letters: usize) -> Option<Vec<usize>> {
+/// The best-scoring reading of `needle` that lists the laid-out text: its points and the
+/// characters it lands on. An unbroken run (with its whole-word bonus) against the best
+/// scattered reading, each place keeping the earlier place that gave it its best sum, followed
+/// back from the best last place.
+fn reading(s: &Scratch, needle: &[char], letters: usize) -> Option<(i16, Vec<usize>)> {
     let (n, m) = (needle.len(), s.kept.len());
     if n == 0 || n > m {
         return None;
     }
-    let letters_of = |at: usize| -> Vec<usize> {
-        (0..n)
-            .filter(|d| needle[*d] != ' ')
-            .map(|d| s.kept[at + d])
+    let letters_of = |places: &[usize]| -> Vec<usize> {
+        places
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| needle[*i] != ' ')
+            .map(|(_, j)| s.kept[*j])
             .collect()
     };
+    let own = |i: usize, j: usize| if needle[i] == ' ' { 0 } else { s.base[j] };
+
     let run = (0..=m - n)
         .filter(|at| s.lower[*at..*at + n] == *needle && (s.starts[*at] || n >= MID_WORD_FROM))
-        .max_by_key(|at| {
-            let whole = s.whole_word_at(needle, letters, *at);
-            (s.starts[*at], whole, std::cmp::Reverse(*at))
-        });
-    if let Some(at) = run {
-        return Some(letters_of(at));
-    }
-    // Which places each typed character may sit at with a listing reading ending there.
-    let mut ok = vec![vec![false; m]; n];
+        .map(|at| {
+            let mut points: i16 =
+                (0..n).map(|d| own(d, at + d)).sum::<i16>() + (n as i16 - 1) * FOLLOWS;
+            if s.whole_word_at(needle, letters, at) {
+                points += WHOLE_WORD;
+                if at == 0 && n == m {
+                    points += WHOLE_TITLE;
+                }
+            }
+            (points, std::cmp::Reverse(at))
+        })
+        .max();
+
+    // The best sum of a listing reading of the first `i + 1` typed characters ending at each
+    // place, and the place before it on that reading.
+    let mut sum = vec![vec![NONE; m]; n];
+    let mut from = vec![vec![usize::MAX; m]; n];
     for j in 0..m {
-        ok[0][j] = s.lower[j] == needle[0] && s.starts[j];
+        if s.lower[j] == needle[0] && s.starts[j] {
+            sum[0][j] = own(0, j);
+        }
     }
     for i in 1..n {
         for j in i..m {
@@ -361,33 +383,40 @@ fn reading(s: &Scratch, needle: &[char], letters: usize) -> Option<Vec<usize>> {
             } else {
                 j.saturating_sub(1 + MAX_GAP)
             };
-            ok[i][j] = ok[i - 1][lo..j].iter().any(|ok| *ok);
+            for k in lo..j {
+                if sum[i - 1][k] == NONE {
+                    continue;
+                }
+                let follows = if k + 1 == j { FOLLOWS } else { 0 };
+                let total = sum[i - 1][k] + follows + own(i, j);
+                if total > sum[i][j] {
+                    sum[i][j] = total;
+                    from[i][j] = k;
+                }
+            }
         }
     }
-    let mut at = (0..m).rev().find(|j| ok[n - 1][*j])?;
-    let mut places = vec![at];
-    for i in (0..n - 1).rev() {
-        let lo = if s.starts[at] || needle[i + 1] == ' ' {
-            0
-        } else {
-            at.saturating_sub(1 + MAX_GAP)
-        };
-        at = if at > 0 && ok[i][at - 1] {
-            at - 1
-        } else {
-            (lo..at).rev().find(|j| ok[i][*j])?
-        };
-        places.push(at);
+    let scattered = (0..m)
+        .filter(|j| sum[n - 1][*j] > NONE)
+        .max_by_key(|j| (sum[n - 1][*j], std::cmp::Reverse(*j)));
+
+    match (run, scattered) {
+        (Some((points, std::cmp::Reverse(at))), scattered)
+            if scattered.is_none_or(|end| points >= sum[n - 1][end]) =>
+        {
+            Some((points, letters_of(&(at..at + n).collect::<Vec<_>>())))
+        }
+        (_, Some(end)) => {
+            let mut places = vec![end];
+            for i in (1..n).rev() {
+                let before = from[i][*places.last()?];
+                places.push(before);
+            }
+            places.reverse();
+            Some((sum[n - 1][end], letters_of(&places)))
+        }
+        _ => None,
     }
-    places.reverse();
-    Some(
-        places
-            .into_iter()
-            .enumerate()
-            .filter(|(i, _)| needle[*i] != ' ')
-            .map(|(_, j)| s.kept[j])
-            .collect(),
-    )
 }
 
 /// Whether `keyword` lists a row: it is the query, or (from [`KEYWORD_FROM`] characters) it
@@ -438,6 +467,11 @@ fn words(text: &str) -> impl Iterator<Item = impl Iterator<Item = char> + Clone 
 /// landing at the start of a word of the title, as a whole word of a keyword, or as a whole word
 /// of `area` (a Windows settings page's, which is its subtitle).
 pub fn phrase_hit(needle: &Needle, title: &str, keywords: &[String], area: Option<&str>) -> bool {
+    // One word is no phrase: answered before anything is built, since this is asked of every
+    // row no title or keyword found (CS1 m4).
+    if !needle.chars.contains(&' ') {
+        return false;
+    }
     let typed: String = needle.chars.iter().collect();
     let asked: Vec<&str> = typed.split_whitespace().collect();
     if asked.len() < 2 || asked.iter().any(|word| word.chars().count() < KEYWORD_FROM) {
@@ -610,5 +644,14 @@ mod tests {
         );
         assert_eq!(highlight(&Needle::new("vh"), "View History"), vec![0, 5]);
         assert_eq!(highlight(&Needle::new("pad"), "Notepad"), vec![4, 5, 6]);
+    }
+
+    /// CS1 m1: the letters marked are the reading the row was scored by. "Windows" and
+    /// "Firewall" give `wifi` 5 points; "write" and "file" give it 3, and are the last reading.
+    #[test]
+    fn a_highlight_marks_the_reading_that_scored() {
+        let title = "Windows Firewall rules write file";
+        assert_eq!(points("wifi", title), Some(5));
+        assert_eq!(highlight(&Needle::new("wifi"), title), vec![0, 1, 8, 9]);
     }
 }

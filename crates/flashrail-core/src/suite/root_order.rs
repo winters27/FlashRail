@@ -949,6 +949,318 @@ fn a_pick_learned_before_c_s_still_leads() {
     assert_eq!(found[0].class, registry::MatchClass::Learned);
 }
 
+/// CS1 M1: Calculator picked 5 times for `c`, Chrome 12 times for `chrome`. On `c` the habit of
+/// `c` itself leads; on `ch`, which only `chrome` begins, Chrome does.
+#[test]
+fn an_exact_habit_leads_the_picks_of_longer_queries() {
+    let rows = vec![app("Chrome"), app("Calculator")];
+    let mut frecency = Frecency::default();
+    for _ in 0..5 {
+        frecency.record_query("c", "app:Calculator", NOW);
+    }
+    for _ in 0..12 {
+        frecency.record_query("chrome", "app:Chrome", NOW);
+    }
+    let found = |query: &str| -> Vec<(String, registry::MatchClass)> {
+        ranked(
+            &rows,
+            query,
+            &frecency,
+            &Aliases::default(),
+            Excluded::none(),
+            &[],
+        )
+        .into_iter()
+        .map(|hit| (hit.command.title, hit.class))
+        .collect()
+    };
+    assert_eq!(
+        found("c"),
+        [
+            ("Calculator".to_string(), registry::MatchClass::Learned),
+            ("Chrome".to_string(), registry::MatchClass::Learned)
+        ],
+        "the picks of a longer query outvoted the query's own habit"
+    );
+    assert_eq!(found("ch")[0].0, "Chrome");
+}
+
+// ------------------------------------------------------------------ usage lifts applications (D277)
+
+const HOUR: i64 = 60 * 60;
+const DAY: i64 = 24 * HOUR;
+
+/// `times` opens of each of `ids`, the last `ago` seconds before `NOW`.
+fn opened(ids: &[&str], times: u32, ago: i64) -> Frecency {
+    let mut frecency = Frecency::default();
+    for id in ids {
+        for _ in 0..times {
+            frecency.record(id, NOW - ago);
+        }
+    }
+    frecency
+}
+
+/// A few weeks of daily use: 21 opens, the last earlier today.
+fn daily(ids: &[&str]) -> Frecency {
+    opened(ids, 21, 5 * HOUR)
+}
+
+fn root_with(rows: &[CommandRecord], query: &str, frecency: &Frecency) -> Vec<String> {
+    ranked(
+        rows,
+        query,
+        frecency,
+        &Aliases::default(),
+        Excluded::none(),
+        &[],
+    )
+    .into_iter()
+    .map(|hit| hit.command.title)
+    .collect()
+}
+
+fn flashrail_setting(title: &str) -> CommandRecord {
+    row(
+        &format!("flashrail-setting:{title}"),
+        title,
+        "flashrail-setting",
+        "Flashrail",
+    )
+}
+
+/// The rows `ex` lists first on C-s1's own rows (SECTION-CS-SORT 8), shuffled.
+fn ex_rows() -> Vec<CommandRecord> {
+    shuffled(
+        vec![
+            app("File Explorer"),
+            command("Extension Store"),
+            command("Extract Text from Image"),
+            setting("Extras", "Windows Settings", "Apps"),
+            flashrail_setting("Executables on PATH"),
+            flashrail_setting("Expand keywords as I type"),
+            flashrail_setting("Export diagnostics"),
+            flashrail_setting("Export settings"),
+            flashrail_setting("Extra keys"),
+            command("Install Extension"),
+            setting("Shared Experiences", "Windows Settings", "System"),
+        ],
+        7,
+    )
+}
+
+const EX_UNUSED: [&str; 11] = [
+    "Extension Store",
+    "Extract Text from Image",
+    "Extras",
+    "Executables on PATH",
+    "Expand keywords as I type",
+    "Export diagnostics",
+    "Export settings",
+    "Extra keys",
+    "File Explorer",
+    "Install Extension",
+    "Shared Experiences",
+];
+
+/// Brandon's "Apps you use rise" (D277): with no usage `ex`, `set` and `ed` put File Explorer
+/// 9th, the Settings app 5th and Edge 8th, where their points put them; after a few weeks of
+/// daily use each is first. One open today lifts by one point, so Settings is second behind the
+/// page whose first word is the query.
+#[test]
+fn an_application_used_daily_leads_ex_set_and_ed() {
+    let ex = ex_rows();
+    assert_eq!(root(&ex, "ex"), titles(&EX_UNUSED));
+    let mut used = titles(&EX_UNUSED);
+    let explorer = used.remove(8);
+    used.insert(0, explorer);
+    assert_eq!(
+        root_with(&ex, "ex", &daily(&["app:File Explorer"])),
+        used,
+        "ex: File Explorer used daily"
+    );
+
+    let set = shuffled(
+        vec![
+            setting("Set Up Kiosk", "Windows Settings", "Accounts"),
+            app("SageThumbs 32-bit Options"),
+            app("SageThumbs 64-bit Options"),
+            app("SageThumbs Online"),
+            app("Settings"),
+            app("Setup - Back up"),
+        ],
+        11,
+    );
+    assert_eq!(
+        root(&set, "set"),
+        titles(&[
+            "Set Up Kiosk",
+            "SageThumbs 32-bit Options",
+            "SageThumbs 64-bit Options",
+            "SageThumbs Online",
+            "Settings",
+            "Setup - Back up"
+        ])
+    );
+    assert_eq!(
+        root_with(&set, "set", &opened(&["app:Settings"], 1, 5 * HOUR))[..2],
+        titles(&["Set Up Kiosk", "Settings"]),
+        "set: Settings opened once today"
+    );
+    assert_eq!(
+        root_with(&set, "set", &daily(&["app:Settings"]))[..2],
+        titles(&["Settings", "Set Up Kiosk"]),
+        "set: Settings used daily"
+    );
+
+    let ed = shuffled(
+        vec![
+            app("Equalizer APO Device Selector"),
+            setting("Edit System Environment Variables", "Control Panel", ""),
+            setting("Edit User Environment Variables", "Control Panel", ""),
+            flashrail_setting("Export diagnostics"),
+            app("AppleDevices"),
+            app("claude-make-data-folder"),
+            app("Equalizer APO Configuration Editor"),
+            app("Microsoft Edge"),
+            app("Registry Editor"),
+        ],
+        13,
+    );
+    let unused = root(&ed, "ed");
+    assert_eq!(
+        unused.iter().position(|title| title == "Microsoft Edge"),
+        Some(7),
+        "ed: {unused:?}"
+    );
+    assert_eq!(
+        root_with(&ed, "ed", &daily(&["app:Microsoft Edge"]))[0],
+        "Microsoft Edge",
+        "ed: Edge used daily"
+    );
+}
+
+/// The lift falls as the last open ages: a daily habit stopped two months ago and one open this
+/// week lift nothing; a habit stopped two weeks ago and one open today lift one point.
+#[test]
+fn the_lift_fades_with_the_last_open() {
+    let ex = ex_rows();
+    let place = |frecency: &Frecency| {
+        root_with(&ex, "ex", frecency)
+            .iter()
+            .position(|title| title == "File Explorer")
+    };
+    let explorer = ["app:File Explorer"];
+    assert_eq!(
+        place(&opened(&explorer, 21, 60 * DAY)),
+        Some(8),
+        "stopped two months ago"
+    );
+    assert_eq!(
+        place(&opened(&explorer, 1, 3 * DAY)),
+        Some(8),
+        "once this week"
+    );
+    assert_eq!(
+        place(&opened(&explorer, 21, 14 * DAY)),
+        Some(0),
+        "stopped two weeks ago"
+    );
+    assert_eq!(
+        place(&opened(&explorer, 1, 5 * HOUR)),
+        Some(0),
+        "once today"
+    );
+}
+
+/// Only applications rise: a setting and a command used every day keep the places their points
+/// give them.
+#[test]
+fn usage_lifts_applications_only() {
+    let ex = ex_rows();
+    let used = daily(&[
+        "setting:Windows Settings:Shared Experiences",
+        "flashrail:Install Extension",
+    ]);
+    assert_eq!(root_with(&ex, "ex", &used), titles(&EX_UNUSED));
+}
+
+/// An application under 2.9's line (its letters inside a word) does not rise: `de` inside
+/// "Claude" stays below a page that starts with it, however often Claude is opened.
+#[test]
+fn usage_lifts_no_row_under_the_line() {
+    let rows = vec![
+        app("Claude"),
+        setting(
+            "Delivery Optimization",
+            "Windows Settings",
+            "Windows Update",
+        ),
+    ];
+    assert_eq!(
+        root_with(&rows, "de", &daily(&["app:Claude"])),
+        titles(&["Delivery Optimization", "Claude"])
+    );
+}
+
+/// Usage never lifts an application to an exact title, nor above an alias or a learned pick:
+/// "Fusion Display" holds `display` as a later whole word (9 points); two more would tie the
+/// exact "Display" (11) and its kind would put it first.
+#[test]
+fn usage_never_lifts_an_application_above_an_exact_title_an_alias_or_a_learned_pick() {
+    let rows = shuffled(
+        vec![
+            setting("Display", "Windows Settings", "System"),
+            app("Fusion Display"),
+            command("Screen Tools"),
+            with_keywords(command("Monitor Tools"), &["display"]),
+        ],
+        3,
+    );
+    let aliases = Aliases::new(&[Alias {
+        alias: "display".into(),
+        command: "flashrail:Screen Tools".into(),
+    }]);
+    let mut frecency = daily(&["app:Fusion Display"]);
+    for _ in 0..2 {
+        frecency.record_query("display", "flashrail:Monitor Tools", NOW);
+    }
+    let found: Vec<String> = ranked(&rows, "display", &frecency, &aliases, Excluded::none(), &[])
+        .into_iter()
+        .map(|hit| hit.command.title)
+        .collect();
+    assert_eq!(
+        found,
+        titles(&["Screen Tools", "Monitor Tools", "Display", "Fusion Display"]),
+        "an application used daily rose to an exact title"
+    );
+}
+
+/// D267 b with D277: an extension's commands that take an application's place rise with it.
+/// LocalSend starts with `local` (6 points), used daily it counts 8, the policy's whole first
+/// word; its commands still lead it, and usage puts the three above the policy.
+#[test]
+fn an_extensions_commands_rise_with_the_program_they_are_about() {
+    let rows = shuffled(
+        vec![
+            app("LocalSend"),
+            row("ext:receive", "Receive", "view", "LocalSend"),
+            row("ext:send", "Send Files", "view", "LocalSend"),
+            app("Local Security Policy"),
+        ],
+        5,
+    );
+    assert_eq!(
+        root_with(&rows, "local", &daily(&["app:LocalSend"])),
+        titles(&[
+            "Receive",
+            "Send Files",
+            "LocalSend",
+            "Local Security Policy"
+        ])
+    );
+}
+
 #[test]
 fn path_tools_follow_every_kind_in_their_level() {
     let rows = vec![
@@ -997,6 +1309,29 @@ fn ta_still_reaches_tada_outside_the_root() {
     assert!(
         root(&rows, "ada").is_empty(),
         "the root reads a keyword from its start"
+    );
+}
+
+/// CS1 m6: a setting's area is its subtitle, not a keyword, and the other callers still find
+/// the page by it (the AI's tool asks for "privacy"); the root lists no row by its area alone.
+#[test]
+fn another_caller_finds_a_setting_by_its_area() {
+    let rows = vec![
+        setting("Camera", "Windows Settings", "Privacy & Security"),
+        app("Camera"),
+    ];
+    let elsewhere: Vec<String> = registry::search(&rows, "privacy", &Frecency::default(), NOW, 20)
+        .into_iter()
+        .map(|hit| hit.command.id)
+        .collect();
+    assert_eq!(
+        elsewhere,
+        ["setting:Windows Settings:Camera"],
+        "search_excluding found the page by its area"
+    );
+    assert!(
+        root(&rows, "privacy").is_empty(),
+        "the root lists an area alone"
     );
 }
 
