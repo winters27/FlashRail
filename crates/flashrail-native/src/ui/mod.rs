@@ -239,7 +239,10 @@ pub fn open_launcher(
             .observe_window_appearance(move |_, cx| {
                 let theme = observed.read(cx).theme();
                 cx.spawn(async move |_: &mut gpui_kit::AsyncApp| {
-                    flashrail_core::summon::dark_sheet(mine, theme);
+                    guard::polled("the window's dark mark", async move {
+                        flashrail_core::summon::dark_sheet(mine, theme);
+                    })
+                    .await
                 })
                 .detach();
             })
