@@ -337,6 +337,33 @@ foreach ($hive in $uninstall) {
 $out | ConvertTo-Json -Compress
 "#;
 
+/// What the apps query writes first: its output as UTF-8 with no byte-order mark. Windows
+/// PowerShell otherwise writes a pipe in the OEM code page, which turns an application's
+/// non-ASCII name into question marks that no decode can take back.
+#[cfg(windows)]
+const APPS_QUERY_PRELUDE: &str = "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)";
+
+/// The PowerShell the apps query runs as, with `script` as its command.
+#[cfg(windows)]
+fn apps_query_spec(script: &str) -> crate::helper::Spec {
+    use crate::helper::{Io, Spec, CREATE_NO_WINDOW};
+
+    let mut query = Spec::new("powershell.exe");
+    query
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .stdout(Io::Piped)
+        // This runs while the index is built, which is while Flashrail is starting.
+        // Without it, starting Flashrail flashes a console window.
+        .creation_flags(CREATE_NO_WINDOW);
+    query
+}
+
+/// The apps query's output as text: UTF-8, as the prelude asks PowerShell to write it.
+#[cfg(windows)]
+fn query_text(stdout: &[u8]) -> std::borrow::Cow<'_, str> {
+    String::from_utf8_lossy(stdout)
+}
+
 /// How long the registry and Start apps query is given before it is ended
 /// and the scan goes on without what it would have found.
 pub const QUERY_PATIENCE: std::time::Duration = std::time::Duration::from_secs(60);
@@ -356,15 +383,7 @@ pub fn scan_apps_folder_within(
     start: crate::bounded::Start<'_>,
     patience: std::time::Duration,
 ) -> Vec<AppRecord> {
-    use crate::helper::{Io, Spec, CREATE_NO_WINDOW};
-
-    let mut query = Spec::new("powershell.exe");
-    query
-        .args(["-NoProfile", "-NonInteractive", "-Command", APPS_QUERY])
-        .stdout(Io::Piped)
-        // This runs while the index is built, which is while Flashrail is starting.
-        // Without it, starting Flashrail flashes a console window.
-        .creation_flags(CREATE_NO_WINDOW);
+    let query = apps_query_spec(&format!("{APPS_QUERY_PRELUDE}\n{APPS_QUERY}"));
 
     let output = start(&query, None)
         .map_err(std::io::Error::from)
@@ -387,7 +406,7 @@ pub fn scan_apps_folder_within(
         install: String,
     }
 
-    let text = String::from_utf8_lossy(&output.stdout);
+    let text = query_text(&output.stdout);
     let Ok(entries) = serde_json::from_str::<Vec<Entry>>(&text) else {
         return Vec::new();
     };
@@ -1942,5 +1961,32 @@ mod winget {
             paths.iter().any(|path| path.to_lowercase().contains("\\system32")),
             "no Path was read: {paths:?}"
         );
+    }
+}
+
+#[cfg(all(test, windows))]
+mod apps_query {
+    use super::{apps_query_spec, query_text, APPS_QUERY_PRELUDE};
+
+    /// A name outside ASCII comes back from the apps query whole: the prelude has PowerShell
+    /// write UTF-8 through the query's own `Spec`, and the query's decode reads it. NOT RUN
+    /// where the OEM code page is already UTF-8, which would pass without the prelude.
+    #[test]
+    fn the_apps_query_round_trips_non_ascii() {
+        // SAFETY: takes nothing and returns a number.
+        if unsafe { windows::Win32::Globalization::GetOEMCP() } == 65001 {
+            println!("NOT RUN: the OEM code page is already UTF-8 here");
+            return;
+        }
+        let spec = apps_query_spec(&format!(
+            "{APPS_QUERY_PRELUDE}\n'Syst\u{e8}me \u{65e5}\u{672c}' | ConvertTo-Json"
+        ));
+        let output = crate::helper::spawn_helper(None, None, &spec)
+            .expect("PowerShell starts")
+            .wait_with_output(std::time::Duration::from_secs(60))
+            .expect("PowerShell answers");
+        let said: String =
+            serde_json::from_str(query_text(&output.stdout).trim()).expect("one JSON string");
+        assert_eq!(said, "Syst\u{e8}me \u{65e5}\u{672c}");
     }
 }

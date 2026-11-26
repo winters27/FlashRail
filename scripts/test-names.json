@@ -3264,6 +3264,7 @@
         "app_volume::tests::an_empty_declaration_falls_back_to_the_program",
         "app_volume::tests::casing_past_the_first_letter_is_left_alone",
         "app_volume::tests::nothing_at_all_still_gives_a_row_a_name",
+        "apps::apps_query::the_apps_query_round_trips_non_ascii",
         "apps::discovering::a_folder_of_your_own_is_walked_like_the_start_menu",
         "apps::discovering::a_folder_written_with_an_environment_variable_is_expanded",
         "apps::discovering::no_folders_means_no_work",
