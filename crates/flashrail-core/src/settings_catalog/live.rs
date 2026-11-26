@@ -16,7 +16,7 @@ use std::sync::Mutex;
 
 use super::cache::{self, Entry};
 use super::pairing::{self, PageTable};
-use super::{is_action, List, Open, Refused, Row, When, SETTINGS_APP};
+use super::{is_action, List, Open, Refused, Row, Text, When, SETTINGS_APP};
 
 /// The most of a search cache read: a larger file is not the one known.
 pub const CACHE_MOST: u64 = 16 * 1024 * 1024;
@@ -42,8 +42,9 @@ pub enum Unread {
 /// The two file calls the live read makes.
 pub trait Files: Send + Sync {
     fn stamp(&self, path: &Path) -> Option<Stamp>;
-    /// At most `most` bytes of the file; `Unread::Over` when it holds more.
-    fn read(&self, path: &Path, most: u64) -> Result<Vec<u8>, Unread>;
+    /// At most `most` bytes of the file, into a buffer of the `size` its stamp read;
+    /// `Unread::Over` when it holds more.
+    fn read(&self, path: &Path, most: u64, size: u64) -> Result<Vec<u8>, Unread>;
 }
 
 /// The disk, through `std::fs` (a stamp is `GetFileAttributesExW` underneath).
@@ -64,10 +65,12 @@ impl Files for RealFiles {
         })
     }
 
-    fn read(&self, path: &Path, most: u64) -> Result<Vec<u8>, Unread> {
+    fn read(&self, path: &Path, most: u64, size: u64) -> Result<Vec<u8>, Unread> {
         use std::io::Read;
         let file = std::fs::File::open(path).map_err(|e| Unread::Failed(e.to_string()))?;
-        let mut bytes = Vec::new();
+        // The stamp's size, and one byte to find the end by: a buffer grown as it fills doubles
+        // past the file (a 5.6 MB DLL into 8 MB), and the heap keeps what it grew through.
+        let mut bytes = Vec::with_capacity(size.min(most) as usize + 1);
         file.take(most + 1)
             .read_to_end(&mut bytes)
             .map_err(|e| Unread::Failed(e.to_string()))?;
@@ -116,22 +119,26 @@ pub struct Difference {
     pub renamed: BTreeMap<String, (String, String)>,
     /// A built-in row's new address, where its own left this PC's DLL.
     pub moved: BTreeMap<String, String>,
-    /// The rows of entries the list does not know.
-    pub added: Vec<Row>,
+    /// The rows of entries the list does not know, their texts their own.
+    pub added: Vec<Row<'static>>,
 }
 
 impl Difference {
     /// The heap the difference holds, about: what case M3 bounds.
     pub fn held_bytes(&self) -> usize {
         let text = |s: &String| s.capacity();
-        let row = |r: &Row| {
-            text(&r.id)
-                + text(&r.key)
-                + text(&r.title)
-                + text(&r.area)
-                + text(&r.tuning)
-                + text(&r.icon)
-                + r.scopes.iter().map(text).sum::<usize>()
+        let held = |s: &Text<'_>| match s {
+            Text::Owned(s) => s.capacity(),
+            Text::Borrowed(_) => 0,
+        };
+        let row = |r: &Row<'_>| {
+            held(&r.id)
+                + held(&r.key)
+                + held(&r.title)
+                + held(&r.area)
+                + held(&r.tuning)
+                + held(&r.icon)
+                + r.scopes.iter().map(held).sum::<usize>()
                 + std::mem::size_of::<Row>()
         };
         self.lacking.iter().map(text).sum::<usize>()
@@ -152,23 +159,23 @@ impl Difference {
     /// The list with this difference laid over it: rows this PC lacks move to the retired rows
     /// (produced only for the person's state on them), renamed and moved rows take this PC's
     /// name, keywords and address, and the added rows join.
-    pub fn apply(&self, list: &mut List) {
+    pub fn apply(&self, list: &mut List<'static>) {
         let rows = std::mem::take(&mut list.rows);
         for mut row in rows {
-            if self.superseded.contains(&row.key) {
+            if self.superseded.contains(&*row.key) {
                 continue;
             }
-            if self.lacking.contains(&row.key) {
+            if self.lacking.contains(&*row.key) {
                 list.retired.push(row);
                 continue;
             }
-            if let Some((name, words)) = self.renamed.get(&row.key) {
-                row.title = name.clone();
-                row.tuning = words.clone();
+            if let Some((name, words)) = self.renamed.get(&*row.key) {
+                row.title = name.clone().into();
+                row.tuning = words.clone().into();
             }
-            if let Some(address) = self.moved.get(&row.key) {
+            if let Some(address) = self.moved.get(&*row.key) {
                 row.open = Open::Url {
-                    url: address.clone(),
+                    url: address.clone().into(),
                 };
             }
             list.rows.push(row);
@@ -233,7 +240,7 @@ pub fn unique_address(table: &PageTable, page: &str) -> Option<String> {
     left.next().is_none().then(|| format!("ms-settings:{one}"))
 }
 
-fn url_of(row: &Row) -> Option<&str> {
+fn url_of<'r>(row: &'r Row<'_>) -> Option<&'r str> {
     match &row.open {
         Open::Url { url } => Some(url),
         Open::Program { .. } => None,
@@ -241,26 +248,31 @@ fn url_of(row: &Row) -> Option<&str> {
 }
 
 /// Whether the live read governs `row`: a Settings entry's row, or a kept row or Settings home.
-fn is_entry(row: &Row) -> bool {
+fn is_entry(row: &Row<'_>) -> bool {
     row.page.is_some() && row.source == "settings" && !row.key.starts_with("kept:")
 }
 
-fn is_kept(row: &Row) -> bool {
+fn is_kept(row: &Row<'_>) -> bool {
     row.key.starts_with("kept:") || row.key == "home"
 }
 
+/// A text the difference keeps beyond the list it was read against: its own copy.
+fn own(text: &Text<'_>) -> Text<'static> {
+    Text::Owned(text.to_string())
+}
+
 /// This PC's difference from `list`, from its cache's `entries` and its DLL's `table`.
-pub fn merge(list: &List, entries: &[Entry], table: &PageTable) -> Difference {
+pub fn merge(list: &List<'_>, entries: &[Entry], table: &PageTable) -> Difference {
     let mut diff = Difference::default();
     let known: HashMap<&str, &Row> = list
         .rows
         .iter()
         .filter(|r| is_entry(r))
-        .map(|r| (r.key.as_str(), r))
+        .map(|r| (&*r.key, r))
         .collect();
     let has_address = |url: &str| url == "ms-settings:" || table.strings.contains(url);
     let mut seen: HashSet<&str> = HashSet::new();
-    let mut fresh: Vec<Row> = Vec::new();
+    let mut fresh: Vec<Row<'static>> = Vec::new();
     for entry in entries {
         let words = keywords(&entry.keywords);
         if let Some(row) = known.get(&*entry.id) {
@@ -271,24 +283,24 @@ pub fn merge(list: &List, entries: &[Entry], table: &PageTable) -> Difference {
                 .split(';')
                 .filter(|w| !w.is_empty() && !held.contains(&w.to_lowercase()))
                 .collect();
-            if row.title != *entry.name || !more.is_empty() {
-                let tuning = std::iter::once(row.tuning.as_str())
+            if *row.title != *entry.name || !more.is_empty() {
+                let tuning = std::iter::once(&*row.tuning)
                     .chain(more)
                     .filter(|w| !w.is_empty())
                     .collect::<Vec<_>>()
                     .join(";");
                 diff.renamed
-                    .insert(row.key.clone(), (entry.name.to_string(), tuning));
+                    .insert(row.key.to_string(), (entry.name.to_string(), tuning));
             }
             // A known row whose address left this PC's DLL takes its page's one address, or goes.
             if let Some(url) = url_of(row) {
                 if !has_address(url) {
                     match row.page.as_deref().and_then(|p| unique_address(table, p)) {
                         Some(address) => {
-                            diff.moved.insert(row.key.clone(), address);
+                            diff.moved.insert(row.key.to_string(), address);
                         }
                         None => {
-                            diff.lacking.insert(row.key.clone());
+                            diff.lacking.insert(row.key.to_string());
                         }
                     }
                 }
@@ -305,11 +317,11 @@ pub fn merge(list: &List, entries: &[Entry], table: &PageTable) -> Difference {
         let (page, address, area, icon, needs, aliases) = match decided {
             Some((p, page)) => (
                 p.to_string(),
-                page.address.clone(),
-                list.groups.get(&page.group).cloned().unwrap_or_default(),
-                page.icon.clone(),
-                page.needs.clone(),
-                page.aliases.clone(),
+                page.address.to_string(),
+                list.groups.get(&*page.group).cloned().unwrap_or_default(),
+                page.icon.to_string(),
+                page.needs.to_string(),
+                page.aliases.iter().map(|a| a.to_string()).collect(),
             ),
             None => {
                 let Some((p, address)) = entry
@@ -320,7 +332,8 @@ pub fn merge(list: &List, entries: &[Entry], table: &PageTable) -> Difference {
                 else {
                     continue;
                 };
-                let aliases = table.pages[&**p].iter().map(|a| a.to_string()).collect();
+                let aliases: Vec<String> =
+                    table.pages[&**p].iter().map(|a| a.to_string()).collect();
                 (
                     p.to_string(),
                     address,
@@ -331,20 +344,22 @@ pub fn merge(list: &List, entries: &[Entry], table: &PageTable) -> Difference {
                 )
             }
         };
-        let mut scopes = vec!["settings".to_string()];
+        let mut scopes: Vec<Text<'static>> = vec!["settings".into()];
         let mut pages: Vec<String> = aliases.iter().map(|a| format!("page:{a}")).collect();
         pages.sort();
-        scopes.extend(pages);
+        scopes.extend(pages.into_iter().map(Text::Owned));
         fresh.push(Row {
-            id: format!("setting:entry:{}", entry.id),
-            key: entry.id.to_string(),
-            source: "settings".to_string(),
-            title: entry.name.to_string(),
-            area,
-            open: Open::Url { url: address },
+            id: format!("setting:entry:{}", entry.id).into(),
+            key: entry.id.to_string().into(),
+            source: "settings".into(),
+            title: entry.name.to_string().into(),
+            area: area.into(),
+            open: Open::Url {
+                url: address.into(),
+            },
             scopes,
-            tuning: words,
-            kept: String::new(),
+            tuning: words.into(),
+            kept: Text::default(),
             formerly: Vec::new(),
             when: if needs == "none" {
                 Vec::new()
@@ -354,17 +369,17 @@ pub fn merge(list: &List, entries: &[Entry], table: &PageTable) -> Difference {
                     ..When::default()
                 }]
             },
-            icon,
-            page: Some(page),
+            icon: icon.into(),
+            page: Some(page.into()),
             reason: None,
         });
     }
     for row in list.rows.iter() {
-        if is_entry(row) && !seen.contains(row.key.as_str()) {
-            diff.lacking.insert(row.key.clone());
+        if is_entry(row) && !seen.contains(&*row.key) {
+            diff.lacking.insert(row.key.to_string());
         }
         if is_kept(row) && url_of(row).is_some_and(|url| !has_address(url)) {
-            diff.lacking.insert(row.key.clone());
+            diff.lacking.insert(row.key.to_string());
         }
     }
     // A renamed Windows id (m1): a new entry with the folded title and address of a built-in
@@ -373,12 +388,13 @@ pub fn merge(list: &List, entries: &[Entry], table: &PageTable) -> Difference {
         .rows
         .iter()
         .chain(list.retired.iter())
-        .flat_map(|r| std::iter::once(r.id.clone()).chain(r.formerly.iter().cloned()))
+        .flat_map(|r| std::iter::once(&r.id).chain(r.formerly.iter()))
+        .map(|id| id.to_string())
         .collect();
     let shown: HashSet<(String, String)> = list
         .rows
         .iter()
-        .filter(|r| !diff.lacking.contains(&r.key))
+        .filter(|r| !diff.lacking.contains(&*r.key))
         .filter_map(|r| url_of(r).map(|u| (fold(&r.title), u.to_string())))
         .collect();
     let mut added_same: HashSet<(String, String)> = HashSet::new();
@@ -388,18 +404,18 @@ pub fn merge(list: &List, entries: &[Entry], table: &PageTable) -> Difference {
             url_of(&row).unwrap_or_default().to_string(),
         );
         let lost = list.rows.iter().find(|r| {
-            diff.lacking.contains(&r.key)
-                && !diff.superseded.contains(&r.key)
+            diff.lacking.contains(&*r.key)
+                && !diff.superseded.contains(&*r.key)
                 && is_entry(r)
                 && (fold(&r.title), url_of(r).unwrap_or_default().to_string()) == same
         });
         if let Some(lost) = lost {
-            diff.superseded.insert(lost.key.clone());
-            diff.lacking.remove(&lost.key);
-            row.id = lost.id.clone();
-            row.formerly = lost.formerly.clone();
-            row.kept = lost.kept.clone();
-        } else if taken.contains(&row.id) {
+            diff.superseded.insert(lost.key.to_string());
+            diff.lacking.remove(&*lost.key);
+            row.id = own(&lost.id);
+            row.formerly = lost.formerly.iter().map(own).collect();
+            row.kept = own(&lost.kept);
+        } else if taken.contains(&*row.id) {
             crate::detail!(
                 "settings: {} is held already; the entry is left out",
                 row.id
@@ -410,7 +426,7 @@ pub fn merge(list: &List, entries: &[Entry], table: &PageTable) -> Difference {
         if shown.contains(&same) || !added_same.insert(same) {
             continue;
         }
-        taken.insert(row.id.clone());
+        taken.insert(row.id.to_string());
         diff.added.push(row);
     }
     diff
@@ -431,7 +447,12 @@ struct Held {
 impl Live {
     /// This PC's difference from `list`, read when the stamps moved since the last read, else
     /// the one remembered; `None` when the read failed, and the built-in rows stand.
-    pub fn difference(&self, list: &List, files: &dyn Files, paths: &Paths) -> Option<Difference> {
+    pub fn difference(
+        &self,
+        list: &List<'_>,
+        files: &dyn Files,
+        paths: &Paths,
+    ) -> Option<Difference> {
         let mut held = self.held.lock().unwrap_or_else(|p| p.into_inner());
         let stamps: Vec<Option<Stamp>> = paths
             .caches
@@ -484,32 +505,31 @@ fn fallback(why: &str) {
 }
 
 fn read(
-    list: &List,
+    list: &List<'_>,
     files: &dyn Files,
     paths: &Paths,
     stamps: &[Option<Stamp>],
 ) -> Result<Difference, Unread> {
     // The newer of the two caches; one missing, the other.
-    let cache = paths
+    let (cache, cache_stamp) = paths
         .caches
         .iter()
         .zip(stamps)
         .filter_map(|(path, stamp)| stamp.map(|s| (path, s)))
         .max_by_key(|(_, s)| s.written)
-        .map(|(path, _)| path)
         .ok_or_else(|| Unread::Failed(format!("{REFUSED}no settings cache")))?;
-    stamps
+    let dll_stamp = stamps
         .last()
         .copied()
         .flatten()
         .ok_or_else(|| Unread::Failed(format!("{REFUSED}no SystemSettings.dll")))?;
-    let cache_bytes = files.read(cache, CACHE_MOST)?;
+    let cache_bytes = files.read(cache, CACHE_MOST, cache_stamp.size)?;
     let refused = |why: Refused| Unread::Failed(format!("{REFUSED}{why}"));
     let entries = std::panic::catch_unwind(|| cache::parse_cache(&cache_bytes))
         .map_err(|_| Unread::Failed(format!("{REFUSED}the cache's parse panicked")))?
         .map_err(refused)?;
     drop(cache_bytes);
-    let dll = files.read(&paths.dll, DLL_MOST)?;
+    let dll = files.read(&paths.dll, DLL_MOST, dll_stamp.size)?;
     let table = std::panic::catch_unwind(|| pairing::pair_pages(&dll))
         .map_err(|_| Unread::Failed(format!("{REFUSED}the pairing panicked")))?
         .map_err(refused)?;
@@ -523,32 +543,34 @@ mod tests {
     use crate::settings_catalog::Page;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    fn page(address: &str, aliases: &[&str], needs: &str) -> Page {
+    fn page(address: &str, aliases: &[&str], needs: &str) -> Page<'static> {
         Page {
-            address: address.into(),
+            address: address.to_string().into(),
             group: "SettingsPageGroupPCSystem".into(),
-            needs: needs.into(),
+            needs: needs.to_string().into(),
             icon: r"%SystemRoot%\System32\desk.cpl".into(),
-            aliases: aliases.iter().map(|a| a.to_string()).collect(),
+            aliases: aliases.iter().map(|a| a.to_string().into()).collect(),
         }
     }
 
-    fn row(key: &str, title: &str, url: &str, page: &str) -> Row {
+    fn row(key: &str, title: &str, url: &str, page: &str) -> Row<'static> {
         Row {
-            id: format!("setting:entry:{key}"),
-            key: key.into(),
+            id: format!("setting:entry:{key}").into(),
+            key: key.to_string().into(),
             source: "settings".into(),
-            title: title.into(),
+            title: title.to_string().into(),
             area: "System".into(),
-            open: Open::Url { url: url.into() },
+            open: Open::Url {
+                url: url.to_string().into(),
+            },
             scopes: vec!["settings".into()],
             icon: r"%SystemRoot%\System32\desk.cpl".into(),
-            page: Some(page.into()),
+            page: Some(page.to_string().into()),
             ..Row::default()
         }
     }
 
-    fn list() -> List {
+    fn list() -> List<'static> {
         let mut list = List::default();
         list.groups
             .insert("SettingsPageGroupPCSystem".into(), "System".into());
@@ -681,7 +703,7 @@ mod tests {
         assert_eq!(new.icon, SETTINGS_APP);
         assert_eq!(new.area, "");
         assert!(
-            new.scopes.contains(&"page:newpage".to_string()),
+            new.scopes.iter().any(|s| &**s == "page:newpage"),
             "{:?}",
             new.scopes
         );
@@ -739,7 +761,7 @@ mod tests {
         fn stamp(&self, path: &Path) -> Option<Stamp> {
             self.files.lock().unwrap().get(path).map(|(s, _)| *s)
         }
-        fn read(&self, path: &Path, most: u64) -> Result<Vec<u8>, Unread> {
+        fn read(&self, path: &Path, most: u64, _size: u64) -> Result<Vec<u8>, Unread> {
             self.reads.fetch_add(1, Ordering::SeqCst);
             if self.busy.load(Ordering::SeqCst) {
                 return Err(Unread::Failed("the file is in use".into()));
@@ -872,6 +894,32 @@ mod tests {
             failing.reads.load(Ordering::SeqCst),
             2,
             "a failed read was not tried again"
+        );
+    }
+
+    /// m5: a file is read into a buffer of the size its stamp gave, not one grown as it fills
+    /// (which doubles past the file); a file grown since its stamp is still read whole.
+    #[test]
+    fn a_file_is_read_into_a_buffer_of_its_stamps_size() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let path = folder.path().join("cache.txt");
+        let bytes: Vec<u8> = (0..300_000u32).map(|n| (n % 251) as u8).collect();
+        std::fs::write(&path, &bytes).expect("written");
+        let stamp = RealFiles.stamp(&path).expect("a stamp");
+        let read = RealFiles.read(&path, CACHE_MOST, stamp.size).expect("read");
+        assert!(read == bytes, "the file read is not the file");
+        assert!(
+            read.capacity() <= bytes.len() + 1,
+            "a {}-byte file read into {} bytes",
+            bytes.len(),
+            read.capacity()
+        );
+        let grown = RealFiles.read(&path, CACHE_MOST, 1000).expect("read");
+        assert_eq!(grown.len(), bytes.len(), "a file grown since its stamp");
+        assert_eq!(
+            RealFiles.read(&path, 1000, stamp.size),
+            Err(Unread::Over),
+            "a file over its bound"
         );
     }
 }

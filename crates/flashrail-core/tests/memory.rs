@@ -921,3 +921,46 @@ fn a_second_index_build_holds_no_more_than_the_first() {
     assert!(two <= one, "the second build holds {two} bytes, the first {one}");
     drop(second);
 }
+
+/// m5 (CHECK-DELTA-DIFF-CS2): reading the embedded settings list and a search cache allocates
+/// for what each keeps, not for every value they hold: the list's texts are borrowed from the
+/// embedded bytes, and a cache's values the reader does not keep are read past with no tree.
+/// Every allocation of an index build's settings step is a block the heap keeps after it is
+/// freed.
+#[test]
+fn the_settings_reads_allocate_for_what_they_keep() {
+    let _one = one_at_a_time();
+    let made = || resources::live().expect("counted").made;
+    let before = made();
+    let list = flashrail_core::settings_catalog::embedded();
+    let list_made = made() - before;
+    let rows = list.rows.len() + list.retired.len();
+    drop(list);
+    // A cache shaped like the newer one on this PC: each entry with the fields Windows writes.
+    let entries: Vec<String> = (0..1000)
+        .map(|k| {
+            format!(
+                r#"{{"System.ParsingName":"AAA_Entry{k}","System.Setting.FontFamily":"Settings Fluent Icons","System.Setting.Glyph":"","SettingPaths":[{{"System.Setting.PageID":"SettingsPage{k}","System.Setting.GroupID":"SettingsGroup{k}"}}],"System.Comment":"Entry {k}","System.HighKeywords":"one;two;three"}}"#
+            )
+        })
+        .collect();
+    let cache = format!("[{}]", entries.join(",")).into_bytes();
+    let before = made();
+    let read = flashrail_core::settings_catalog::cache::entries(&cache).expect("the cache parses");
+    let cache_made = made() - before;
+    println!(
+        "settings reads: the list {list_made} allocations for {rows} rows, a cache {cache_made} for {} entries",
+        read.len()
+    );
+    // Measured 2026-11-26: the list 7,079 for 1,259 rows (21,099 with every text copied), the
+    // cache 7,009 for 1,000 entries (28,018 through a tree of every value).
+    assert!(
+        list_made <= rows * 7,
+        "the list's read made {list_made} allocations for {rows} rows"
+    );
+    assert!(
+        cache_made <= read.len() * 8,
+        "a cache's read made {cache_made} allocations for {} entries",
+        read.len()
+    );
+}

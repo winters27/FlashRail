@@ -8,6 +8,7 @@
 //! edition, its program, Windows' own condition for it), each check made once per build; and the
 //! policy Windows' administrators set is read. Nothing runs at rest.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -83,16 +84,43 @@ pub fn is_action(alias: &str) -> bool {
         .any(|end| alias.ends_with(end))
 }
 
-/// The list as the generator writes it.
+/// A text of the list: borrowed from the embedded list where it holds no escape, owned where
+/// it does (a path's backslashes) or where the live read made it. A field that borrows names
+/// `Cow<'a, str>` itself: serde borrows only a field whose type it reads as `Cow`, and an alias
+/// is read as a type of its own, copied.
+pub type Text<'a> = Cow<'a, str>;
+
+/// A list of texts, each borrowed where it can be: serde borrows a `Cow` field, never the
+/// `Cow`s inside a `Vec`, so each element is read through a newtype that borrows its own.
+fn texts<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<Text<'de>>, D::Error> {
+    #[derive(Deserialize)]
+    struct One<'a>(#[serde(borrow)] Cow<'a, str>);
+    let all = Vec::<One<'de>>::deserialize(deserializer)?;
+    Ok(all.into_iter().map(|one| one.0).collect())
+}
+
+/// A text that may be absent, borrowed where it can be (as [`texts`]).
+fn maybe_text<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Text<'de>>, D::Error> {
+    #[derive(Deserialize)]
+    struct One<'a>(#[serde(borrow)] Cow<'a, str>);
+    Ok(Option::<One<'de>>::deserialize(deserializer)?.map(|one| one.0))
+}
+
+/// The list as the generator writes it. It is read at each index build, so its texts are
+/// borrowed from the embedded bytes (CHECK-DELTA-DIFF-CS2 m5): every allocation a read makes is
+/// a block the heap keeps after it is freed.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
-pub struct List {
+pub struct List<'a> {
     #[serde(default)]
     pub groups: BTreeMap<String, String>,
-    #[serde(default)]
-    pub pages: BTreeMap<String, Page>,
-    pub rows: Vec<Row>,
-    #[serde(default)]
-    pub retired: Vec<Row>,
+    #[serde(default, borrow)]
+    pub pages: BTreeMap<String, Page<'a>>,
+    #[serde(borrow)]
+    pub rows: Vec<Row<'a>>,
+    #[serde(default, borrow)]
+    pub retired: Vec<Row<'a>>,
     /// Pages the list's Windows pairs that the build did not take (a header showed Settings'
     /// front page, or nothing confirmed an address): the live reader never adds a row on one.
     #[serde(default)]
@@ -101,52 +129,74 @@ pub struct List {
 
 /// A Settings page the list confirmed: its address, group, hardware kind, icon and aliases.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
-pub struct Page {
-    pub address: String,
-    pub group: String,
-    pub needs: String,
-    pub icon: String,
-    pub aliases: Vec<String>,
+pub struct Page<'a> {
+    #[serde(borrow)]
+    pub address: Cow<'a, str>,
+    #[serde(borrow)]
+    pub group: Cow<'a, str>,
+    #[serde(borrow)]
+    pub needs: Cow<'a, str>,
+    #[serde(borrow)]
+    pub icon: Cow<'a, str>,
+    #[serde(borrow, deserialize_with = "texts")]
+    pub aliases: Vec<Text<'a>>,
 }
 
 /// One row of the list.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
-pub struct Row {
-    pub id: String,
-    pub key: String,
-    pub source: String,
-    pub title: String,
-    pub area: String,
-    pub open: Open,
-    pub scopes: Vec<String>,
-    #[serde(default)]
-    pub tuning: String,
+pub struct Row<'a> {
+    #[serde(borrow)]
+    pub id: Cow<'a, str>,
+    #[serde(borrow)]
+    pub key: Cow<'a, str>,
+    #[serde(borrow)]
+    pub source: Cow<'a, str>,
+    #[serde(borrow)]
+    pub title: Cow<'a, str>,
+    #[serde(borrow)]
+    pub area: Cow<'a, str>,
+    #[serde(borrow)]
+    pub open: Open<'a>,
+    #[serde(borrow, deserialize_with = "texts")]
+    pub scopes: Vec<Text<'a>>,
+    #[serde(default, borrow)]
+    pub tuning: Cow<'a, str>,
     /// Today's names of the ids the row holds (M6): matched as its tuning is.
-    #[serde(default)]
-    pub kept: String,
-    #[serde(default)]
-    pub formerly: Vec<String>,
+    #[serde(default, borrow)]
+    pub kept: Cow<'a, str>,
+    #[serde(default, borrow, deserialize_with = "texts")]
+    pub formerly: Vec<Text<'a>>,
     #[serde(default)]
     pub when: Vec<When>,
-    #[serde(default)]
-    pub icon: String,
-    #[serde(default)]
-    pub page: Option<String>,
-    #[serde(default)]
-    pub reason: Option<String>,
+    #[serde(default, borrow)]
+    pub icon: Cow<'a, str>,
+    #[serde(default, borrow, deserialize_with = "maybe_text")]
+    pub page: Option<Text<'a>>,
+    #[serde(default, borrow, deserialize_with = "maybe_text")]
+    pub reason: Option<Text<'a>>,
 }
 
 /// How a row opens, as the list writes it.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(untagged)]
-pub enum Open {
-    Url { url: String },
-    Program { program: String, parameters: String },
+pub enum Open<'a> {
+    Url {
+        #[serde(borrow)]
+        url: Cow<'a, str>,
+    },
+    Program {
+        #[serde(borrow)]
+        program: Cow<'a, str>,
+        #[serde(borrow)]
+        parameters: Cow<'a, str>,
+    },
 }
 
-impl Default for Open {
+impl Default for Open<'_> {
     fn default() -> Self {
-        Open::Url { url: String::new() }
+        Open::Url {
+            url: Text::default(),
+        }
     }
 }
 
@@ -172,8 +222,8 @@ pub struct When {
     pub not: bool,
 }
 
-/// The embedded list.
-pub fn embedded() -> List {
+/// The embedded list, its texts borrowed from it.
+pub fn embedded() -> List<'static> {
     serde_json::from_str(LIST).unwrap_or_else(|err| {
         crate::say!("the Windows settings list could not be parsed: {err}");
         List::default()
@@ -281,29 +331,29 @@ fn label(source: &str) -> &'static str {
 
 /// The settings list `list` gives on a PC that answers `checks`: rows whose `when` holds, each
 /// icon file checked once (a missing one wears the Settings app's), the retired rows, the policy.
-pub fn rows_of(list: List, checks: &dyn Checks) -> SettingsList {
+pub fn rows_of(list: List<'_>, checks: &dyn Checks) -> SettingsList {
     let icons: RefCell<HashMap<String, Option<Box<str>>>> = RefCell::new(HashMap::new());
     let icon = |file: &str| -> Option<Box<str>> {
-        let mut icons = icons.borrow_mut();
-        icons
-            .entry(file.to_string())
-            .or_insert_with(|| {
-                let path = expand(file);
-                // `file,index` names one icon of a library: the file is what is checked.
-                let on_disk = match path.rsplit_once(',') {
-                    Some((file, index)) if index.trim().parse::<i32>().is_ok() => file,
-                    _ => path.as_str(),
-                };
-                if checks.file(on_disk) {
-                    return Some(path.into_boxed_str());
-                }
-                let app = expand(SETTINGS_APP);
-                checks.file(&app).then(|| app.into_boxed_str())
-            })
-            .clone()
+        if let Some(held) = icons.borrow().get(file) {
+            return held.clone();
+        }
+        let path = expand(file);
+        // `file,index` names one icon of a library: the file is what is checked.
+        let on_disk = match path.rsplit_once(',') {
+            Some((file, index)) if index.trim().parse::<i32>().is_ok() => file,
+            _ => path.as_str(),
+        };
+        let found = if checks.file(on_disk) {
+            Some(path.into_boxed_str())
+        } else {
+            let app = expand(SETTINGS_APP);
+            checks.file(&app).then(|| app.into_boxed_str())
+        };
+        icons.borrow_mut().insert(file.to_string(), found.clone());
+        found
     };
-    let shaped = |row: Row| -> SettingsRow {
-        let tuning: Vec<&str> = [row.tuning.as_str(), row.kept.as_str()]
+    let shaped = |row: Row<'_>| -> SettingsRow {
+        let tuning: Vec<&str> = [&*row.tuning, &*row.kept]
             .into_iter()
             .filter(|t| !t.is_empty())
             .collect();
@@ -779,15 +829,38 @@ mod tests {
         }
     }
 
+    /// m5: the embedded list's texts are borrowed from it, not copied, where they hold no
+    /// escape: every row's id, key, title, area, scopes and former ids.
+    #[test]
+    fn the_embedded_lists_texts_are_borrowed() {
+        let list = embedded();
+        let borrowed = |text: &Text<'_>| matches!(text, Cow::Borrowed(_));
+        let copied: Vec<&str> = list
+            .rows
+            .iter()
+            .chain(list.retired.iter())
+            .filter(|r| {
+                ![&r.id, &r.key, &r.title, &r.area].into_iter().all(borrowed)
+                    || !r.scopes.iter().chain(r.formerly.iter()).all(borrowed)
+            })
+            .map(|r| &*r.title)
+            .collect();
+        assert!(list.rows.len() > 1000, "{} rows", list.rows.len());
+        assert!(
+            copied.is_empty(),
+            "rows whose texts were copied: {copied:?}"
+        );
+    }
+
     /// L3: every id the list ever shipped is a row's id, a former id or retired.
     #[test]
     fn every_id_ever_shipped_is_accounted_for() {
         let list = embedded();
-        let held: std::collections::HashSet<&String> = list
+        let held: std::collections::HashSet<&str> = list
             .rows
             .iter()
             .chain(list.retired.iter())
-            .flat_map(|r| std::iter::once(&r.id).chain(r.formerly.iter()))
+            .flat_map(|r| std::iter::once(&*r.id).chain(r.formerly.iter().map(|f| &**f)))
             .collect();
         let text = std::fs::read_to_string(concat!(
             env!("FLASHRAIL_WORKSPACE_ROOT"),
@@ -798,7 +871,7 @@ mod tests {
         let ids = history["ids"].as_object().expect("ids");
         assert!(ids.len() >= 298, "{} ids", ids.len());
         for id in ids.keys() {
-            assert!(held.contains(id), "{id} left with no row");
+            assert!(held.contains(id.as_str()), "{id} left with no row");
         }
     }
 
@@ -864,8 +937,7 @@ mod tests {
             icon("SettingsPagePrivacyWebcam"),
             icon("SettingsPagePrivacyMicrophone")
         );
-        let marks: std::collections::HashSet<&str> =
-            list.rows.iter().map(|r| r.icon.as_str()).collect();
+        let marks: std::collections::HashSet<&str> = list.rows.iter().map(|r| &*r.icon).collect();
         assert!(marks.len() >= 20, "{} marks", marks.len());
         // A library of icons names the one it means: its first is a blank square.
         for row in &list.rows {
@@ -899,7 +971,7 @@ mod tests {
             return;
         }
         let pages: std::collections::HashSet<&str> =
-            list.pages.values().map(|p| p.icon.as_str()).collect();
+            list.pages.values().map(|p| &*p.icon).collect();
         for mark in pages {
             assert!(
                 std::path::Path::new(&expand(mark)).is_file(),
@@ -1266,7 +1338,7 @@ mod tests {
         let added: Vec<(&str, &str)> = difference
             .added
             .iter()
-            .map(|r| (r.title.as_str(), r.page.as_deref().unwrap_or_default()))
+            .map(|r| (&*r.title, r.page.as_deref().unwrap_or_default()))
             .collect();
         assert!(added.is_empty(), "rows the build refused, added: {added:?}");
         assert!(
