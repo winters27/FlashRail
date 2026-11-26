@@ -5120,9 +5120,9 @@ fn sheet_mean(picture: &crate::shot::Picture, raw: isize) -> ([f64; 3], f64) {
     (mean, 0.2126 * mean[0] + 0.7152 * mean[1] + 0.0722 * mean[2])
 }
 
-/// Brandon's picks (`FLASHRAIL_PICK_DIR`): the root for one letter with each of the three
-/// strengths of the glass and of the light, the other at its default, over a dark and a bright
-/// scene, as `glass-<n>-<dark|bright>` and `light-<n>-<dark|bright>`; then the bare sheet each
+/// Brandon's picks (`FLASHRAIL_PICK_DIR`): the root for one letter as drawn, then with each of
+/// the three strengths of the glass and of the light, the other as drawn, over a dark and a
+/// bright scene, as `final-`, `glass-<n>-` and `light-<n>-<dark|bright>`; then the bare sheet each
 /// compositor material lays with the page clear, over black, white, red and blue, as
 /// `sheet-<material>-<colour>`, with its mean printed: what the washed-out glass came from.
 async fn pick_shots(
@@ -5133,7 +5133,7 @@ async fn pick_shots(
 ) {
     use crate::shot::Scene;
     use flashrail_core::preferences::{Backdrop, Theme};
-    use flashrail_native::ui::material::{material, GLASS, LIGHT, PICK};
+    use flashrail_native::ui::material::{material, GLASS, GLASS_PICK, LIGHT, LIGHT_PICK, MATERIAL};
     use flashrail_native::ui::theme::{row_colours, spectral_colours_of};
     on_view(cx, |_, window, cx| window.blur(cx));
     on_view(cx, |view, window, cx| view.set_query(ROOT_F, window, cx));
@@ -5141,9 +5141,10 @@ async fn pick_shots(
         rows(cx).0.first().is_some_and(|id| id == "app:explorer")
     })
     .await;
-    let strengths = (0..GLASS.len())
-        .map(|at| (format!("glass-{}", at + 1), material(at, PICK)))
-        .chain((0..LIGHT.len()).map(|at| (format!("light-{}", at + 1), material(PICK, at))));
+    // The material as drawn first (`final`), then each strength with the other as drawn.
+    let strengths = std::iter::once(("final".to_string(), MATERIAL))
+        .chain((0..GLASS.len()).map(|at| (format!("glass-{}", at + 1), material(at, LIGHT_PICK))))
+        .chain((0..LIGHT.len()).map(|at| (format!("light-{}", at + 1), material(GLASS_PICK, at))));
     for (name, m) in strengths {
         on_view(cx, |view, _, cx| view.set_colours(spectral_colours_of(true, m), cx));
         for (scene, behind) in [(Scene::Dark, "dark"), (Scene::Bright, "bright")] {

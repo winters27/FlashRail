@@ -125,8 +125,10 @@ pub const LIGHT: [Light; 3] = [
     },
 ];
 
-/// The strength drawn until Brandon picks: the middle of each. A pick is a token change only.
-pub const PICK: usize = 1;
+/// The strengths drawn, as Brandon picked them from the shots (D286): the middle glass and the
+/// brightest, broadest light.
+pub const GLASS_PICK: usize = 1;
+pub const LIGHT_PICK: usize = 2;
 
 /// The material with the glass and the light at the strengths `glass` and `light` (0 to 2).
 pub const fn material(glass: usize, light: usize) -> Material {
@@ -137,7 +139,7 @@ pub const fn material(glass: usize, light: usize) -> Material {
         grain_scale: 1.0,
         grain_intensity: 0.07,
         grain_density: 0.24,
-        spectral_intensity: 0.24,
+        spectral_intensity: 0.32,
         spectral_spread: 56.0,
         bevel_thickness: 1.0,
         selected_opacity: 0.075,
@@ -152,7 +154,7 @@ pub const fn material(glass: usize, light: usize) -> Material {
 }
 
 /// Spectral's material as drawn.
-pub const MATERIAL: Material = material(PICK, PICK);
+pub const MATERIAL: Material = material(GLASS_PICK, LIGHT_PICK);
 
 /// The standard normal's cumulative distribution, by the same rational approximation of `erf`
 /// GPUI's shadow shader uses.
@@ -335,7 +337,7 @@ fn cut(left: f32, right: f32, from: f32, to: f32, width: f32) -> Option<Run> {
 /// The upper bevel's lit run (`share` 1) or the bottom's reflection of it (`share` the
 /// reflection's), in a window `width` across.
 pub fn bevel(m: &Material, width: f32, share: f32) -> Vec<Run> {
-    let spread = m.light.spread * if share < 1.0 { 0.7 } else { 1.0 };
+    let spread = m.light.spread * if share < 1.0 { REFLECTED_SPREAD } else { 1.0 };
     mirrored(
         &BEVEL,
         m.light.position * width,
@@ -350,8 +352,9 @@ pub fn bevel(m: &Material, width: f32, share: f32) -> Vec<Run> {
 /// amber, warm red).
 const FRINGE: [(usize, usize, u32, f32); 2] = [(0, 3, 1, 1.0), (1, 2, 2, 0.6)];
 
-/// The white under the head in the fringe's first row, as a share of the run's peak.
-const CORE_WHITE: f32 = 0.25;
+/// The white under the head in the fringe's first row, as a share of the run's peak: above the
+/// fringe's strongest colour, so white stays the dominant light where it splits.
+const CORE_WHITE: f32 = 0.4;
 
 /// The white head splitting at its brightest part: under the run's white core, a short cyan
 /// run out to the left and an amber one to the right, and under those violet and magenta at a
@@ -400,6 +403,24 @@ pub fn fringe(m: &Material, width: f32, strength: f32) -> Vec<Run> {
     }
     runs
 }
+
+/// The bottom bevel's reflection of the fringe: the same white and colours in the same rows
+/// (counted up from the bottom run), at [`Material::bottom_reflection`] of the top's strength, so
+/// both bevels read as one light.
+pub fn reflected_fringe(m: &Material, width: f32, strength: f32) -> Vec<Run> {
+    // Split where the bottom run's own head is: its spread is the shorter one `bevel` gives it.
+    let lower = Material {
+        light: Light {
+            spread: m.light.spread * REFLECTED_SPREAD,
+            ..m.light
+        },
+        ..*m
+    };
+    fringe(&lower, width, strength * m.bottom_reflection)
+}
+
+/// How long the bottom run is, as a share of the top's.
+const REFLECTED_SPREAD: f32 = 0.7;
 
 #[cfg(test)]
 mod tests {
@@ -536,7 +557,10 @@ mod tests {
             .iter()
             .map(|r| r.from.max(r.to))
             .fold(0.0, f32::max);
-        assert!((strongest - m.spectral_intensity).abs() < 1e-5, "{strongest}");
+        assert!(
+            (strongest - m.spectral_intensity).abs() < 1e-5,
+            "{strongest}"
+        );
         assert!(
             strongest < 0.5 * bevel_peak(m.light.intensity),
             "the colour outshines the white"
@@ -560,5 +584,66 @@ mod tests {
         assert!(fringe(&m, width, 0.0)
             .iter()
             .all(|r| r.from == 0.0 && r.to == 0.0));
+    }
+
+    /// The bottom bevel reflects the same spectral light, much weaker: the same four colours and
+    /// white under its head in the same rows, at the reflection's share of the top's strength,
+    /// split at the bottom run's own head and inside its shorter run (D286).
+    #[test]
+    fn the_bottom_bevel_reflects_the_same_spectral_light_much_weaker() {
+        let m = MATERIAL;
+        let width = 750.0;
+        let top = fringe(&m, width, 1.0);
+        let bottom = reflected_fringe(&m, width, 1.0);
+        let colours = |runs: &[Run]| {
+            let mut c: Vec<usize> = runs.iter().filter_map(|r| r.colour).collect();
+            c.sort();
+            c.dedup();
+            c
+        };
+        assert_eq!(
+            colours(&bottom),
+            colours(&top),
+            "the reflection lost a colour"
+        );
+        assert!(
+            bottom.iter().any(|r| r.colour.is_none() && r.row == 1),
+            "no white at its head"
+        );
+        let strongest = |runs: &[Run]| {
+            runs.iter()
+                .filter(|r| r.colour.is_some())
+                .map(|r| r.from.max(r.to))
+                .fold(0.0, f32::max)
+        };
+        let share = strongest(&bottom) / strongest(&top);
+        assert!(
+            (share - m.bottom_reflection).abs() < 1e-4,
+            "the reflection at {share} of the top"
+        );
+        let run = bevel(&m, width, m.bottom_reflection);
+        let (start, end) = (
+            run.iter().map(|r| r.left).fold(width, f32::min),
+            run.iter().map(|r| r.left + r.width).fold(0.0, f32::max),
+        );
+        for r in &bottom {
+            assert!(
+                r.left >= start - 1e-3 && r.left + r.width <= end + 1e-3,
+                "{r:?} past the run"
+            );
+        }
+    }
+
+    /// Away from the light the glass is the glass: nothing of the upper light reaches the list's
+    /// left side or anywhere a little more than twice its falloff down (D286: the light must
+    /// not raise the surface's brightness).
+    #[test]
+    fn the_glass_away_from_the_light_takes_none_of_it() {
+        let m = MATERIAL;
+        let top = spill(&m, 750.0);
+        for (x, y) in [(40.0, 160.0), (40.0, 400.0), (375.0, 300.0), (720.0, 200.0)] {
+            let lit = light_at(&top, x, y);
+            assert!(lit < 1.0 / 255.0, "the light lays {lit} at ({x}, {y})");
+        }
     }
 }

@@ -4180,7 +4180,7 @@ fn window_light(
     (rise, fringe): (f32, f32),
     grain: Option<&Grained>,
 ) -> (gpui_kit::Div, gpui_kit::Div) {
-    use crate::ui::material::{bevel, fringe as split, reflection, spill};
+    use crate::ui::material::{bevel, fringe as split, reflected_fringe, reflection, spill};
     let m = s.material;
     let white = s.light.opacity(rise);
     let band = |selector: &'static str| {
@@ -4204,7 +4204,7 @@ fn window_light(
         );
     let chin_top = height - CHIN_HEIGHT;
     let share = m.bottom_reflection;
-    let reflected = split(&m, width, fringe * share * 0.5);
+    let reflected = reflected_fringe(&m, width, fringe);
     let bottom = band("window-reflection")
         .children(
             reflection(&m, width, height)
@@ -4215,7 +4215,7 @@ fn window_light(
         .children(
             bevel(&m, width, share)
                 .iter()
-                .chain(reflected.iter().filter(|run| run.row == 1))
+                .chain(reflected.iter())
                 .map(|run| bevel_element(s, run, rise, scale, false, CHIN_HEIGHT))
                 .collect::<Vec<_>>(),
         );

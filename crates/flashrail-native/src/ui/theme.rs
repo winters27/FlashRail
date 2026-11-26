@@ -808,16 +808,15 @@ mod tests {
     /// (`SHEET_OVER_WHITE`, `SHEET_OVER_BLACK`); the upper light adds its white where it falls.
     /// Titles, the secondary words, a
     /// heading and the prompt hold at least 4.5:1 on the glass, each under the most light that
-    /// falls on it, and the secondary words on the selected slab; for every strength of the glass
-    /// with the light drawn and every strength of the light with the glass drawn, so a pick is a
-    /// token change only. With effects reduced, no backdrop, or one Windows does not show, the
-    /// surface is solid.
+    /// falls on it, and the secondary words on the selected slab; for the glass Brandon picked with
+    /// every strength of the light, the drawn light (the brightest) among them. With effects
+    /// reduced, no backdrop, or one Windows does not show, the surface is solid.
     #[test]
     fn spectral_glass_reads_over_a_white_or_a_black_desktop() {
         use crate::ui::launcher::{
             LEAD_BOX, LIST_INSET, ROW_INSET, SEARCH_GAP, SEARCH_HEIGHT, SEARCH_INSET,
         };
-        use crate::ui::material::{light_at, material, spill, GLASS, LIGHT, PICK};
+        use crate::ui::material::{light_at, material, spill, GLASS_PICK, LIGHT};
         let width = 750.0;
         let prompt = SEARCH_INSET + LEAD_BOX + SEARCH_GAP;
         // The most light along a run of `length` from `x` at `y`.
@@ -826,9 +825,7 @@ mod tests {
                 .map(|dx| light_at(glows, x + dx as f32, y))
                 .fold(0.0, f32::max)
         };
-        let picks = (0..GLASS.len())
-            .map(|glass| (glass, PICK))
-            .chain((0..LIGHT.len()).map(|light| (PICK, light)));
+        let picks = (0..LIGHT.len()).map(|light| (GLASS_PICK, light));
         for (glass, light) in picks {
             let m = material(glass, light);
             let c = spectral_colours_of(true, m);
