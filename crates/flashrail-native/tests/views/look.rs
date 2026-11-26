@@ -509,13 +509,12 @@ fn reduced_effects_draw_no_light_grain_or_fringe(cx: &mut TestAppContext) {
     );
 }
 
-/// Spectral's footer is a row of key hints, each a cap and what it does now: Navigate on the
-/// left, then on the right the selected row's Enter words and Actions at the right edge, with no
-/// Escape hint (D279); the status line takes Navigate's room while it shows (SECTION-CE 4.6).
+/// Spectral's footer is a row of key hints, each a cap and what it does now: on the right the
+/// selected row's Enter words and Actions at the right edge, with no Escape hint (D279) and no
+/// arrow-key hint on the left (D287); the status line sits beside the menu button while it shows
+/// (SECTION-CE 4.6).
 #[gpui::test]
-fn the_hints_pair_each_key_with_its_word_and_the_status_takes_navigates_room(
-    cx: &mut TestAppContext,
-) {
+fn the_hints_pair_each_key_with_its_word_and_no_arrow_hint_is_drawn(cx: &mut TestAppContext) {
     use flashrail_core::launcher::enter::{Follow, Opened};
     let brain = std::sync::Arc::new(flashrail_native::ui::brain::FakeBrain::new());
     brain.set_rows(vec![crate::row("app", "Firefox", "", "Application")]);
@@ -537,7 +536,12 @@ fn the_hints_pair_each_key_with_its_word_and_the_status_takes_navigates_room(
             .map(|(_, words)| words.clone())
     };
     let empty = hints(&mut launcher);
-    assert_eq!(words(&empty, "footer-navigate").as_deref(), Some("Navigate"));
+    assert_eq!(words(&empty, "footer-navigate"), None, "an arrow-key hint is drawn");
+    assert!(launcher.cx.debug_bounds("footer-navigate").is_none());
+    // Nothing beside the menu button with no status line or update chip to show.
+    let side = launcher.cx.debug_bounds("footer-side").expect("the footer's left side");
+    let menu = launcher.cx.debug_bounds("flashrail-menu").expect("the menu button");
+    assert!(side.contains(&menu.center()), "the menu button left its side");
     assert_eq!(words(&empty, "footer-open").as_deref(), Some("Open Application"));
     assert_eq!(words(&empty, "footer-esc"), None, "an Escape hint is drawn");
     assert!(launcher.cx.debug_bounds("footer-esc").is_none());
@@ -557,8 +561,81 @@ fn the_hints_pair_each_key_with_its_word_and_the_status_takes_navigates_room(
     );
     launcher.pressed("enter");
     let said = hints(&mut launcher);
-    assert_eq!(words(&said, "footer-navigate"), None, "Navigate beside the status line");
-    assert!(launcher.cx.debug_bounds("footer-status").is_some());
+    assert_eq!(words(&said, "footer-navigate"), None, "an arrow-key hint beside the status line");
+    let status = launcher.cx.debug_bounds("footer-status").expect("the status line");
+    assert!(status.origin.x > menu.origin.x, "the status line is not after the menu button");
+}
+
+/// A list long enough to scroll, in Spectral with its effects on.
+fn a_long_spectral_list(cx: &mut TestAppContext) -> Launcher<'_> {
+    let rows = (0..60)
+        .map(|n| crate::row("app", &format!("Program {n:02}"), "", "Application"))
+        .collect();
+    let mut launcher = open(cx, rows);
+    spectral(&mut launcher, flashrail_core::preferences::Effects::Full);
+    launcher
+}
+
+/// The scrollbar's thumb and track lie beside the rows, never over them: the selected row's slab
+/// and its kind label end before the track starts, in Spectral and in Frost (D287).
+#[gpui::test]
+fn the_scrollbar_never_lies_over_the_selected_row(cx: &mut TestAppContext) {
+    let mut launcher = a_long_spectral_list(cx);
+    let right = |b: gpui::Bounds<gpui::Pixels>| f32::from(b.origin.x + b.size.width);
+    for (theme, highlight) in [(Theme::Spectral, "slab"), (Theme::Frost, "row-0")] {
+        restyled(
+            &mut launcher,
+            Appearance {
+                theme,
+                ..Appearance::default()
+            },
+        );
+        let track = launcher.cx.debug_bounds("scroll-track").expect("the list scrolls");
+        let thumb = launcher.cx.debug_bounds("scroll-thumb").expect("the thumb");
+        let lit = launcher
+            .cx
+            .debug_bounds(highlight)
+            .unwrap_or_else(|| panic!("{theme:?}: the selected row's {highlight}"));
+        let kind = launcher.cx.debug_bounds("kind-0").expect("the selected row's kind");
+        let start = f32::from(track.origin.x);
+        assert!(
+            right(lit) <= start,
+            "{theme:?}: the selected row runs under the scrollbar ({} against its track at {start})",
+            right(lit)
+        );
+        assert!(
+            right(kind) <= start,
+            "{theme:?}: the kind label runs under the scrollbar ({} against {start})",
+            right(kind)
+        );
+        assert!(
+            f32::from(thumb.origin.x) >= start && right(thumb) <= right(track),
+            "{theme:?}: the thumb leaves its track"
+        );
+    }
+}
+
+/// The footer casts no shadow over the list in Spectral: rows running on under it are cut at its
+/// hairline with no darker band laid over them (D287); a theme of the other kind keeps its fade.
+#[gpui::test]
+fn the_footer_casts_no_shadow_over_the_list(cx: &mut TestAppContext) {
+    let mut launcher = a_long_spectral_list(cx);
+    assert!(launcher.cx.debug_bounds("scroll-thumb").is_some(), "the list does not run on");
+    assert!(
+        launcher.cx.debug_bounds("list-fade-foot").is_none(),
+        "a shadow along the footer's top edge in Spectral"
+    );
+    restyled(
+        &mut launcher,
+        Appearance {
+            theme: Theme::Frost,
+            ..Appearance::default()
+        },
+    );
+    assert!(
+        launcher.cx.debug_bounds("list-fade-foot").is_some(),
+        "Frost lost its fade into the footer"
+    );
 }
 
 /// The Enter hint names what Enter does on the row selected now, from the brain's words for its

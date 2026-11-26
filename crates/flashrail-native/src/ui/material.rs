@@ -135,7 +135,7 @@ pub const fn material(glass: usize, light: usize) -> Material {
     Material {
         glass: GLASS[glass],
         light: LIGHT[light],
-        bottom_reflection: 0.3,
+        bottom_reflection: 0.48,
         grain_scale: 1.0,
         grain_intensity: 0.07,
         grain_density: 0.24,
@@ -470,8 +470,13 @@ mod tests {
             (foot - m.light.intensity * m.bottom_reflection).abs() < 1e-3,
             "{foot}"
         );
+        // Clearly there, and still well under the upper light (D287): about half of it.
         assert!(
-            foot < 0.5 * at_head,
+            foot >= 0.45 * at_head,
+            "the reflection is too faint to read: {foot} against {at_head}"
+        );
+        assert!(
+            foot <= 0.5 * at_head,
             "the reflection is not the weaker light"
         );
         assert!(

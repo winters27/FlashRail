@@ -260,7 +260,7 @@ fn the_strip_stops_short_of_the_scrollbar_while_its_thumb_is_drawn(cx: &mut Test
         .update(|window, _| f32::from(window.viewport_size().width));
     assert_eq!(
         f32::from(strip.right()),
-        width - 10.0,
+        width - flashrail_native::ui::launcher::SCROLLBAR,
         "the strip is not at the track's edge"
     );
 }

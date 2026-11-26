@@ -55,11 +55,14 @@ pub const TRACK_MICRO: f32 = 0.02;
 /// The field's prompt while it is empty.
 pub const PLACEHOLDER: &str = "Search for apps and commands\u{2026}";
 
-/// The list's inset from the window's edges.
-pub const LIST_INSET: f32 = 4.0;
-/// A row: its height, its inset, the gap between its parts and its corners.
+/// The list's inset from the window's edges: the scrollbar's track ([`SCROLLBAR`]) fits in the
+/// right one, so the thumb is never drawn over a row, its slab or its kind label (D287).
+pub const LIST_INSET: f32 = SCROLLBAR;
+/// A row: its height, its inset, the gap between its parts and its corners. A row's words and
+/// icon start `LIST_INSET + ROW_INSET` (16 px) in from the window's edge, as the search row's
+/// and the footer's do.
 pub const ROW_HEIGHT: f32 = 40.0;
-pub const ROW_INSET: f32 = 12.0;
+pub const ROW_INSET: f32 = 8.0;
 pub const ROW_GAP: f32 = 12.0;
 pub const ROW_RADIUS: f32 = 8.0;
 /// A row's title, its source and its kind.
@@ -142,9 +145,9 @@ pub const DOT_GAP: f32 = 8.0;
 pub const UPDATE_BAR_WIDTH: f32 = 128.0;
 pub const UPDATE_BAR_HEIGHT: f32 = 2.0;
 pub const UPDATE_BAR_GAP: f32 = 4.0;
-/// The scrollbar: its track's width, and the thumb inside it.
-pub const SCROLLBAR: f32 = 10.0;
-pub const THUMB: f32 = 6.0;
+/// The scrollbar: its track's width, and the thumb centred inside it.
+pub const SCROLLBAR: f32 = 8.0;
+pub const THUMB: f32 = 4.0;
 /// What one line of a wheel's turn scrolls: a notch is three lines, a hundred pixels, as the
 /// browser scrolled.
 pub const WHEEL_LINE: f32 = 100.0 / 3.0;
@@ -5233,8 +5236,8 @@ impl LauncherView {
         let (tops, content) = list::tops(&self.lines);
         let range = list::visible(&self.lines, self.scroll_top, self.viewport);
         let mut drawn = Vec::with_capacity(range.len() + 1);
-        // Rows keep their width whether or not the list overflows: the thumb is drawn over
-        // their right padding, where no ink sits, so the kind labels never move.
+        // Rows keep their width whether or not the list overflows, so the kind labels never
+        // move: the thumb's track is the list's right inset, beside the rows, never over them.
         let right = LIST_INSET;
         for at in range {
             let top = tops[at] - self.scroll_top;
@@ -5253,12 +5256,23 @@ impl LauncherView {
         }
         // Rows running on under the footer fade into it, the thumb drawn over the fade. It ends
         // in the footer's own colour, and in full for the last few pixels, so no sliver of the
-        // next row shows against the footer's edge.
-        if list::runs_under(&self.lines, self.scroll_top, self.viewport) {
+        // next row shows against the footer's edge. Not in Spectral: its footer is darker than
+        // the glass, so the fade read as a shadow along the footer's top edge (D287); the list
+        // is clipped at the footer's hairline instead.
+        if self.colours.spectral.is_none()
+            && list::runs_under(&self.lines, self.scroll_top, self.viewport)
+        {
             let end = self.colours.fade;
             let clear = end.opacity(0.0);
-            let band =
-                |top: f32, tall: f32| div().absolute().top(px(top)).left_0().right_0().h(px(tall));
+            let band = |top: f32, tall: f32| {
+                div()
+                    .debug_selector(|| "list-fade-foot".to_string())
+                    .absolute()
+                    .top(px(top))
+                    .left_0()
+                    .right_0()
+                    .h(px(tall))
+            };
             let at = self.viewport - FADE;
             drawn.push(
                 band(at, FADE - FADE_HELD)
@@ -6233,8 +6247,9 @@ impl LauncherView {
         }
     }
 
-    /// Spectral's footer (SECTION-CE 4.6): Flashrail's mark, then `↑ ↓ Navigate` or the status
-    /// line in its room; on the right `Enter` and what it does on the selected row (the
+    /// Spectral's footer (SECTION-CE 4.6): the menu button, then the status line or the update
+    /// chip while one shows (no arrow-key hint, D287); on the right `Enter` and what it does on
+    /// the selected row (the
     /// footer's one loud line), then `Ctrl + K Actions` at the right edge, split by a 1 px rule;
     /// no Escape hint (D279). The Actions room is kept with nothing to act on and the Enter room
     /// with nothing selected, so the right edge never moves.
@@ -6292,7 +6307,7 @@ impl LauncherView {
                 guard("a press on the Flashrail menu", || view.toggle_menu(cx))
             }))
             .child(glyph);
-        // The status line takes Navigate's room while it shows, then the update chip.
+        // The status line while it shows, else the update chip.
         let status = (!self.status.is_empty()).then(|| {
             div()
                 .debug_selector(|| "footer-status".to_string())
@@ -6311,22 +6326,9 @@ impl LauncherView {
                 .cloned()
                 .map(|pill| self.update_pill(pill, cx))
         });
-        let left = match (status, pill.flatten()) {
-            (Some(status), _) => status,
-            (None, Some(pill)) => pill,
-            (None, None) => self
-                .hint_element(
-                    "footer-navigate",
-                    vec![footer::legend("Up"), footer::legend("Down")]
-                        .into_iter()
-                        .collect::<Vec<_>>(),
-                    "Navigate".into(),
-                    (colours.footer, FontWeight::NORMAL),
-                    None,
-                    cx,
-                )
-                .into_any_element(),
-        };
+        // Beside the menu button only the status line or the update chip: the arrow keys need
+        // no hint (D287).
+        let left = status.or(pill.flatten());
         let emoji = flashrail_core::emoji::Primary::default();
         let words = footer::enter_words(self.rows.get(self.selected), emoji)
             .filter(|_| self.search_failed.is_none() && self.not_drawn.is_none());
@@ -6401,7 +6403,7 @@ impl LauncherView {
                     .items_center()
                     .gap(px(CHIN_INSET))
                     .child(button)
-                    .child(left),
+                    .children(left),
             )
             .child(
                 div()

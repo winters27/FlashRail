@@ -7159,9 +7159,11 @@
         "look::the_empty_marks_contrast_is_the_same_on_light_and_dark",
         "look::the_enter_hint_names_each_rows_action_as_the_selection_moves",
         "look::the_field_leads_with_the_mark_and_the_menu_button_is_a_menu_glyph",
+        "look::the_footer_casts_no_shadow_over_the_list",
         "look::the_footer_mark_is_the_vector_in_the_themes_ink",
-        "look::the_hints_pair_each_key_with_its_word_and_the_status_takes_navigates_room",
+        "look::the_hints_pair_each_key_with_its_word_and_no_arrow_hint_is_drawn",
         "look::the_quick_ai_control_has_no_fill_and_always_offers_tab",
+        "look::the_scrollbar_never_lies_over_the_selected_row",
         "look::the_selected_row_is_a_clean_slab_with_a_delicate_edge_and_no_light_of_its_own",
         "look::the_window_is_lit_at_the_top_bevels_head_with_a_weaker_reflection_below",
         "motion::a_change_in_a_launcher_behind_another_window_runs_to_its_end",
@@ -7983,6 +7985,11 @@
       "binary": "flashrail-native/test/views",
       "name": "look::the_selected_row_is_a_neutral_slab_with_a_lit_top_and_left_edge",
       "reason": "C-e2 (D284): the grain tile, the frost and the slab light gave way to the smoked glass, the window light with its masked grain and a clean slab, each with a case of its own name"
+    },
+    {
+      "binary": "flashrail-native/test/views",
+      "name": "look::the_hints_pair_each_key_with_its_word_and_the_status_takes_navigates_room",
+      "reason": "D287: the footer draws no arrow-key hint, so the case names that instead of the status line taking its room"
     }
   ]
 }
