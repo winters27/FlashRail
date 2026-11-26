@@ -99,6 +99,22 @@ and by `measured`. The same run: `f` 3.8 ms, `se` 7.3 ms, `pow` 3.0 ms,
 `visual studio` 5.1 ms, `zzqx` 2.6 ms, the empty query 4.3 ms, every one under
 the 20 ms budget.
 
+**The Windows settings rows** (SECTION-CS2 9). Their records may hold at most
+`SETTINGS_ROWS_CEILING`, 991,232 bytes (`settings_rows.rs`): the embedded list
+with every check holding made 1,162 records of 898,266 bytes on 2026-11-26, plus
+10 %, rounded up to 4 KiB; `tests/memory.rs` M1 holds the records to it and M3
+holds the live read's remembered difference under 64 KiB. The settings step of
+an index build (the list, this PC's checks, the records; 1,093 rows here) was
+timed by `tests/probes/probe_settings_cost.rs` on the release profile, five
+processes of five builds each: a build that reads Windows' settings search cache
+and shell32's pages (a run's first, or one after Windows rewrote them) at worst
+33.9 ms, against a stop of 60 ms; a build whose stamps did not move at worst
+11.0 ms, against 25 ms. A read leaves the private bytes 0.05 to 2.6 MB above
+where they began once its records are dropped (the allocator keeps what it
+freed). The release pair at rest, `measure-native.ps1 -Hidden -Readout`, three
+runs each: 21.8 to 23.8 MB private working set before the rows (5ef1465), 25.7
+to 26.3 MB after, the Rust heap 4.6 MB then and 5.8 MB now.
+
 ### The one behavioural gate, and why it is the strongest one here
 
 **Network at rest has to be zero.** Unlike every other row, that is a claim
