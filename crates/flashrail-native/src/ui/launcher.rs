@@ -100,6 +100,12 @@ pub const LIGHT_BAND: f32 = 8.0;
 pub const RISE_MS: f32 = 120.0;
 /// The room between a row's own shortcut and its kind (SECTION-CE 4.9).
 pub const SHORTCUT_GAP: f32 = 12.0;
+/// Spectral's footer menu button's glyph (D281): three rounded lines on the 256-unit box
+/// [`Icons::mark`] fills, the middle one shorter, each 2 px on whole pixels at 16 px.
+pub const MENU_LINES: &str = "M48,48 L208,48 A16,16 0 0 1 208,80 L48,80 A16,16 0 0 1 48,48 Z \
+     M48,112 L160,112 A16,16 0 0 1 160,144 L48,144 A16,16 0 0 1 48,112 Z \
+     M48,176 L208,176 A16,16 0 0 1 208,208 L48,208 A16,16 0 0 1 48,176 Z";
+pub const MENU_LINES_SIZE: f32 = 16.0;
 /// A Windows page's bare line glyph in Spectral (SECTION-CE 4.3).
 pub const BARE_GLYPH: f32 = 20.0;
 /// Spectral's Quick AI mark, and how far its sparkle's coloured copies sit off the white.
@@ -5635,6 +5641,9 @@ impl LauncherView {
             .size_0()
         });
         let wash = self.wash(window, cx);
+        let lead_mark = colours
+            .spectral
+            .map(|s| self.icons.mark(MARK, LEAD_GLYPH as u32, fill_of(s.legend)));
         let face = self.face.clone();
         let root = div()
             .w_full()
@@ -5689,7 +5698,18 @@ impl LauncherView {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(magnifier(colours.lead)),
+                            // Spectral leads the field with Flashrail's mark in place of the
+                            // magnifier, its weight on the query's cap middle (D281).
+                            .map(|this| match lead_mark {
+                                Some(mark) => this.child(
+                                    img(mark)
+                                        .debug_selector(|| "lead-mark".to_string())
+                                        .size(px(LEAD_GLYPH))
+                                        .relative()
+                                        .top(px(MENU_MARK_DROP)),
+                                ),
+                                None => this.child(magnifier(colours.lead)),
+                            }),
                     )
                     .child(
                         div()
@@ -6007,11 +6027,20 @@ impl LauncherView {
         self.hints_drawn.clear();
         let open = self.menu.is_some();
         let (fill, _) = self.lit("flashrail-menu", open, cx);
-        let mark = self
-            .icons
-            .mark(MARK, MENU_MARK as u32, fill_of(s.heading));
+        // A menu glyph, quiet in `--text-3`, lit to the primary ink under the pointer or while
+        // its menu is open; Flashrail's mark lives in the search field alone (D281). Two inks,
+        // not an eased one, so a hover makes no new picture at every frame.
+        let on = open || self.pointer_over("flashrail-menu");
+        let glyph = self.icons.mark(
+            MENU_LINES,
+            MENU_LINES_SIZE as u32,
+            fill_of(if on { colours.text } else { s.heading }),
+        );
         let button = div()
             .id("flashrail-menu")
+            .debug_selector(|| "flashrail-menu".to_string())
+            .role(Role::Button)
+            .aria_label("Flashrail menu")
             .flex_none()
             .h(px(CONTROL_HEIGHT))
             .px(px(CONTROL_INSET))
@@ -6025,10 +6054,9 @@ impl LauncherView {
                 guard("a press on the Flashrail menu", || view.toggle_menu(cx))
             }))
             .child(
-                img(mark)
-                    .size(px(MENU_MARK))
-                    .relative()
-                    .top(px(MENU_MARK_DROP)),
+                img(glyph)
+                    .debug_selector(|| "menu-lines".to_string())
+                    .size(px(MENU_LINES_SIZE)),
             );
         // The status line takes Navigate's room while it shows, then the update chip.
         let status = (!self.status.is_empty()).then(|| {
