@@ -202,7 +202,12 @@ fn record(row: SettingsRow, id: Box<str>) -> CommandRecord {
 pub async fn open(core: &crate::core::Core, entrypoint: &str) -> Result<(), String> {
     match OpenCommand::parse(entrypoint) {
         Some(OpenCommand::Url(url)) => {
-            let url = checked_url(core.platform.as_ref(), &url)?;
+            let scheme = settings_scheme(core.platform.as_ref(), &url)?;
+            let url = if crate::reach::is_openable(&scheme) {
+                crate::reach::url(&url)?
+            } else {
+                url.to_string()
+            };
             core.platform.open(&url, None).map_err(|e| e.to_string())
         }
         Some(OpenCommand::Program {
@@ -219,16 +224,17 @@ pub async fn open(core: &crate::core::Core, entrypoint: &str) -> Result<(), Stri
     }
 }
 
-/// `url`, when the platform opens addresses of its scheme and shape as settings pages.
-pub fn checked_url(platform: &dyn crate::platform::Platform, url: &str) -> Result<String, String> {
+/// The scheme of `url`, when the platform opens addresses of that scheme and shape as settings
+/// pages.
+pub fn settings_scheme(
+    platform: &dyn crate::platform::Platform,
+    url: &str,
+) -> Result<String, String> {
     let scheme = crate::reach::scheme_of(url).ok_or_else(|| format!("{url} is not an address"))?;
     if !platform.settings_schemes().contains(&scheme.as_str()) || !platform.settings_url_ok(url) {
         return Err(format!("{url} is not a settings page"));
     }
-    if crate::reach::is_openable(&scheme) {
-        return crate::reach::url(url);
-    }
-    Ok(url.to_string())
+    Ok(scheme)
 }
 
 #[cfg(test)]

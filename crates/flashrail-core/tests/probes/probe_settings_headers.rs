@@ -13,19 +13,15 @@
 
 use std::time::{Duration, Instant};
 
-use windows::core::{Interface, HSTRING};
+use windows::core::Interface;
 use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
-use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED,
-};
+use windows::Win32::System::Com::{CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED};
 use windows::Win32::UI::Accessibility::{
     CUIAutomation8, IUIAutomation, IUIAutomationElement, TreeScope_Descendants,
     UIA_TextControlTypeId,
 };
-use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetWindowRect, GetWindowTextW, IsWindowVisible, PostMessageW, SW_SHOWNORMAL,
-    WM_CLOSE,
+    EnumWindows, GetWindowRect, GetWindowTextW, IsWindowVisible, PostMessageW, WM_CLOSE,
 };
 
 /// What the probe reads a page by: a window whose title is one of these.
@@ -158,17 +154,10 @@ const FRONT_PAGE: &str = "Home";
 /// Where a Windows Security page's title sits, in pixels below the window's top (the spike).
 const TITLE_BAND: (i32, i32) = (45, 70);
 
+/// The address through the product's own opener: the shell's default verb, as a row opens it.
 fn open(address: &str) {
-    // SAFETY: wide strings alive for the call; the shell's default verb on an address.
-    unsafe {
-        ShellExecuteW(
-            None,
-            None,
-            &HSTRING::from(address),
-            None,
-            None,
-            SW_SHOWNORMAL,
-        );
+    if let Err(error) = flashrail_core::opener::open(address, None) {
+        println!("{address}: {error}");
     }
 }
 
@@ -211,9 +200,8 @@ fn read_the_settings_headers() {
     }
     // SAFETY: COM up for the test thread, multi-threaded as `uia.rs` uses it.
     let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-    // SAFETY: an in-process automation client.
     let automation: IUIAutomation =
-        unsafe { CoCreateInstance(&CUIAutomation8, None, CLSCTX_ALL) }.expect("UI Automation");
+        flashrail_core::com::create(&CUIAutomation8, CLSCTX_ALL).expect("UI Automation");
     let _ = automation.cast::<IUIAutomation>();
     let read = std::env::var("FLASHRAIL_HEADERS_READ").unwrap_or_else(|_| "unknown".into());
     let mut out = Vec::new();
