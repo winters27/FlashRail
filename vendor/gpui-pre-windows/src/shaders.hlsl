@@ -1,3 +1,4 @@
+// Modified for Flashrail: H14. Pristine and patched hashes are in vendor/gpui.json.
 #include "alpha_correction.hlsl"
 
 cbuffer GlobalParams: register(b0) {
@@ -1183,7 +1184,11 @@ MonochromeSpriteVertexOutput monochrome_sprite_vertex(uint vertex_id: SV_VertexI
 
 float4 monochrome_sprite_fragment(MonochromeSpriteFragmentInput input): SV_Target {
     float sample = t_sprite.Sample(s_sprite, input.tile_position).r;
-    float alpha_corrected = apply_contrast_and_gamma_correction(sample, input.color.rgb, grayscale_enhanced_contrast, gamma_ratios);
+    // H14: a translucent ink is shaded as the tone it shows over a dark ground (its colour
+    // times its alpha), so white at 0.5 gets the contrast and gamma of a mid grey instead of
+    // those of white. Black ink and opaque ink come out exactly as before.
+    float3 shown = input.color.rgb * input.color.a;
+    float alpha_corrected = apply_contrast_and_gamma_correction(sample, shown, grayscale_enhanced_contrast, gamma_ratios);
     return float4(input.color.rgb, input.color.a * alpha_corrected);
 }
 

@@ -88,6 +88,245 @@ fn reference_advances(ttf: &[u8], wght: f32) -> Vec<i32> {
     }
 }
 
+/// Text drawn without subpixel rendering (every window that is not opaque) is rastered with
+/// many coverage levels (hunk H15): the glyphs of a secondary word in Satoshi at 13 px take
+/// more than three times the 17 a grayscale analysis's `ALIASED_1x1` texture can hold, through
+/// GPUI's own text system.
+#[test]
+fn text_without_subpixel_rendering_is_rastered_with_many_coverage_levels() {
+    let Some(woff2) = satoshi_woff2() else {
+        if std::env::var("FLASHRAIL_FONT").as_deref() == Ok("required") {
+            panic!("FLASHRAIL_FONT=required and this build has no Satoshi woff2 embedded");
+        }
+        eprintln!("skip: no Satoshi woff2 in this build (npm run fonts); FLASHRAIL_FONT=required fails here");
+        return;
+    };
+    let ttf = unpack_woff2(&woff2).expect("the embedded woff2 unpacks");
+    let platform = gpui_kit::platform::current_platform(false);
+    let text_system = platform.text_system();
+    text_system
+        .add_fonts(vec![std::borrow::Cow::Owned(ttf)])
+        .expect("the unpacked bytes load");
+    let font_id = text_system.font_id(&satoshi(400.0)).unwrap();
+    let mut levels = std::collections::BTreeSet::new();
+    for ch in "WebSearchesApplication".chars() {
+        let params = gpui_kit::RenderGlyphParams {
+            font_id,
+            glyph_id: text_system.glyph_for_char(font_id, ch).unwrap(),
+            font_size: px(13.),
+            subpixel_variant: gpui_kit::point(0, 0),
+            scale_factor: 1.0,
+            is_emoji: false,
+            subpixel_rendering: false,
+            dilation: 0,
+        };
+        let bounds = text_system.glyph_raster_bounds(&params).unwrap();
+        let (size, bytes) = text_system.rasterize_glyph(&params, bounds).unwrap();
+        assert_eq!(
+            bytes.len(),
+            (size.width.0 * size.height.0) as usize,
+            "{ch}: one byte a pixel in the atlas"
+        );
+        levels.extend(bytes);
+    }
+    assert!(
+        levels.len() > 3 * 17,
+        "{} coverage levels in the glyphs of a secondary word (a grayscale analysis holds 17)",
+        levels.len()
+    );
+}
+
+/// What one way of rastering a run of glyphs comes to: the coverage values its pixels take,
+/// its ink per glyph (coverage summed, 255 a whole pixel), and the share of its inked pixels
+/// that are only partly covered.
+#[derive(Debug, Default)]
+struct Raster {
+    levels: std::collections::BTreeSet<u8>,
+    ink: f64,
+    partial: usize,
+    inked: usize,
+    glyphs: usize,
+}
+
+impl Raster {
+    fn add(&mut self, coverage: impl Iterator<Item = u8>) {
+        self.glyphs += 1;
+        for value in coverage {
+            self.levels.insert(value);
+            self.ink += f64::from(value) / 255.0;
+            if value > 0 {
+                self.inked += 1;
+                if value < 255 {
+                    self.partial += 1;
+                }
+            }
+        }
+    }
+
+    fn line(&self) -> String {
+        format!(
+            "{:>3} values, ink {:>6.2} a glyph, {:>4.1} % partial",
+            self.levels.len(),
+            self.ink / self.glyphs.max(1) as f64,
+            100.0 * self.partial as f64 / self.inked.max(1) as f64
+        )
+    }
+}
+
+/// E0b (SECTION-CE 1.4): the coverage the glyph rasters GPUI can make hold, measured on
+/// DirectWrite directly with the embedded Satoshi. (a) is what GPUI draws without subpixel text
+/// (a grayscale analysis read as `ALIASED_1x1`); (b) a ClearType analysis read as
+/// `CLEARTYPE_3x1` and collapsed to one value a pixel by the mean of its three, as Skia's
+/// `rgb_to_a8` does, which hunk H15 draws. A measurement, not a check: its numbers are in PROOF.
+#[test]
+#[ignore = "a measurement: run with --ignored --nocapture"]
+fn grayscale_coverage_levels_against_cleartype_collapsed() {
+    let Some(woff2) = satoshi_woff2() else {
+        eprintln!("skip: no Satoshi woff2 in this build");
+        return;
+    };
+    let ttf = unpack_woff2(&woff2).expect("the embedded woff2 unpacks");
+    const WORDS: &str = "Google Search Web Searches Application Command";
+    unsafe {
+        let factory: IDWriteFactory5 = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).unwrap();
+        let params = factory.CreateRenderingParams().unwrap();
+        let params1: IDWriteRenderingParams1 = params.cast().unwrap();
+        println!(
+            "system: gamma {}, enhanced contrast {}, grayscale enhanced contrast {}, ClearType level {}, pixel geometry {:?}",
+            params.GetGamma(),
+            params.GetEnhancedContrast(),
+            params1.GetGrayscaleEnhancedContrast(),
+            params.GetClearTypeLevel(),
+            params.GetPixelGeometry()
+        );
+        let loader = factory.CreateInMemoryFontFileLoader().unwrap();
+        factory.RegisterFontFileLoader(&loader).unwrap();
+        let file = loader
+            .CreateInMemoryFontFileReference(&factory, ttf.as_ptr().cast(), ttf.len() as u32, None)
+            .unwrap();
+        let factory6: IDWriteFactory6 = factory.cast().unwrap();
+        let resource = factory6.CreateFontResource(&file, 0).unwrap();
+        for wght in [500.0f32, 400.0] {
+            let face = resource
+                .CreateFontFace(
+                    DWRITE_FONT_SIMULATIONS_NONE,
+                    &[DWRITE_FONT_AXIS_VALUE {
+                        axisTag: DWRITE_FONT_AXIS_TAG_WEIGHT,
+                        value: wght,
+                    }],
+                )
+                .unwrap();
+            let glyphs: Vec<u16> = WORDS
+                .chars()
+                .filter(|ch| !ch.is_whitespace())
+                .map(|ch| {
+                    let codepoint = ch as u32;
+                    let mut glyph = 0u16;
+                    face.GetGlyphIndices(&codepoint, 1, &mut glyph).unwrap();
+                    glyph
+                })
+                .collect();
+            let plain: IDWriteFontFace = face.cast().unwrap();
+            for size in [12.0f32, 13.0, 15.0, 18.0] {
+                for scale in [1.0f32, 1.25, 1.5] {
+                    let em = size * scale;
+                    let mut mode = DWRITE_RENDERING_MODE1::default();
+                    let mut fit = DWRITE_GRID_FIT_MODE::default();
+                    face.GetRecommendedRenderingMode(
+                        em,
+                        96.0,
+                        96.0,
+                        None,
+                        false,
+                        DWRITE_OUTLINE_THRESHOLD_ANTIALIASED,
+                        DWRITE_MEASURING_MODE_NATURAL,
+                        None,
+                        &mut mode,
+                        &mut fit,
+                    )
+                    .unwrap();
+                    if mode == DWRITE_RENDERING_MODE1_OUTLINE {
+                        mode = DWRITE_RENDERING_MODE1_NATURAL_SYMMETRIC;
+                    }
+                    let (mut gray, mut collapsed) = (Raster::default(), Raster::default());
+                    for variant in 0..4 {
+                        for glyph in &glyphs {
+                            let ids = [*glyph];
+                            let advance = [0.0f32];
+                            let offset = [DWRITE_GLYPH_OFFSET::default()];
+                            let run = DWRITE_GLYPH_RUN {
+                                fontFace: std::mem::ManuallyDrop::new(Some(plain.clone())),
+                                fontEmSize: em,
+                                glyphCount: 1,
+                                glyphIndices: ids.as_ptr(),
+                                glyphAdvances: advance.as_ptr(),
+                                glyphOffsets: offset.as_ptr(),
+                                isSideways: false.into(),
+                                bidiLevel: 0,
+                            };
+                            let x = variant as f32 / 4.0;
+                            for (antialias, texture, into) in [
+                                (
+                                    DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE,
+                                    DWRITE_TEXTURE_ALIASED_1x1,
+                                    &mut gray,
+                                ),
+                                (
+                                    DWRITE_TEXT_ANTIALIAS_MODE_CLEARTYPE,
+                                    DWRITE_TEXTURE_CLEARTYPE_3x1,
+                                    &mut collapsed,
+                                ),
+                            ] {
+                                let analysis = factory
+                                    .CreateGlyphRunAnalysis(
+                                        &run,
+                                        None,
+                                        mode,
+                                        DWRITE_MEASURING_MODE_NATURAL,
+                                        fit,
+                                        antialias,
+                                        x,
+                                        0.0,
+                                    )
+                                    .unwrap();
+                                let rect = analysis.GetAlphaTextureBounds(texture).unwrap();
+                                let (w, h) = (
+                                    (rect.right - rect.left).max(0) as usize,
+                                    (rect.bottom - rect.top).max(0) as usize,
+                                );
+                                let per = if texture == DWRITE_TEXTURE_CLEARTYPE_3x1 { 3 } else { 1 };
+                                let mut bytes = vec![0u8; w * h * per];
+                                if !bytes.is_empty() {
+                                    analysis.CreateAlphaTexture(texture, &rect, &mut bytes).unwrap();
+                                }
+                                if per == 3 {
+                                    into.add(bytes.chunks(3).map(|rgb| {
+                                        ((u16::from(rgb[0]) + u16::from(rgb[1]) + u16::from(rgb[2]) + 1) / 3) as u8
+                                    }));
+                                } else {
+                                    into.add(bytes.into_iter());
+                                }
+                            }
+                            std::mem::ManuallyDrop::into_inner(run.fontFace);
+                        }
+                    }
+                    let ratio = collapsed.levels.len() as f64 / gray.levels.len().max(1) as f64;
+                    let ink = (collapsed.ink - gray.ink) / gray.ink.max(1e-9);
+                    println!(
+                        "wght {wght} {size} px at {scale}: mode {} fit {}\n  (a) grayscale  {}\n  (b) collapsed  {}\n  (b)/(a) values {ratio:.1}x, ink {:+.1} %",
+                        mode.0,
+                        fit.0,
+                        gray.line(),
+                        collapsed.line(),
+                        100.0 * ink
+                    );
+                }
+            }
+        }
+        factory.UnregisterFontFileLoader(&loader).unwrap();
+    }
+}
+
 /// The same advances as GPUI's text system resolves them for `font`.
 fn resolved_advances(text_system: &dyn PlatformTextSystem, font: &Font) -> Vec<i32> {
     let font_id = text_system.font_id(font).unwrap();

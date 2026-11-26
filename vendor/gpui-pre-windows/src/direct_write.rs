@@ -1,4 +1,4 @@
-// Modified for Flashrail: H4, H5. Pristine and patched hashes are in vendor/gpui.json.
+// Modified for Flashrail: H4, H5, H15. Pristine and patched hashes are in vendor/gpui.json.
 use std::{
     borrow::Cow,
     ffi::{c_uint, c_void},
@@ -735,12 +735,53 @@ impl DirectWriteState {
         components: &DirectWriteComponents,
         params: &RenderGlyphParams,
     ) -> Result<IDWriteGlyphRunAnalysis> {
-        let (rendering_mode, grid_fit_mode) = self.rendering_mode(params)?;
         let antialias_mode = if params.subpixel_rendering {
             DWRITE_TEXT_ANTIALIAS_MODE_CLEARTYPE
         } else {
             DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE
         };
+        self.glyph_analysis_as(components, params, antialias_mode)
+    }
+
+    /// H15: the analysis a glyph's coverage is read from, and the texture it is read as.
+    /// Subpixel text as before. Other text from a ClearType analysis read as `CLEARTYPE_3x1`,
+    /// which [`Self::rasterize_monochrome`] collapses to one value a pixel by the mean of its
+    /// three, as Skia's `rgb_to_a8` does: a grayscale analysis read as `ALIASED_1x1` holds 17
+    /// coverage levels, the collapsed ClearType one about 240, at the same ink within 4 %
+    /// (measured on Satoshi at 12 to 18 px and 100 to 150 %, `tests/fonts.rs`). A rendering mode
+    /// with no ClearType texture (aliased) keeps the grayscale analysis.
+    fn coverage_analysis(
+        &self,
+        components: &DirectWriteComponents,
+        params: &RenderGlyphParams,
+    ) -> Result<(IDWriteGlyphRunAnalysis, DWRITE_TEXTURE_TYPE)> {
+        if params.subpixel_rendering {
+            return Ok((
+                self.glyph_analysis(components, params)?,
+                DWRITE_TEXTURE_CLEARTYPE_3x1,
+            ));
+        }
+        if let Ok(cleartype) =
+            self.glyph_analysis_as(components, params, DWRITE_TEXT_ANTIALIAS_MODE_CLEARTYPE)
+        {
+            let rect = unsafe { cleartype.GetAlphaTextureBounds(DWRITE_TEXTURE_CLEARTYPE_3x1) };
+            if rect.is_ok_and(|rect| rect.right > rect.left && rect.bottom > rect.top) {
+                return Ok((cleartype, DWRITE_TEXTURE_CLEARTYPE_3x1));
+            }
+        }
+        Ok((
+            self.glyph_analysis(components, params)?,
+            DWRITE_TEXTURE_ALIASED_1x1,
+        ))
+    }
+
+    fn glyph_analysis_as(
+        &self,
+        components: &DirectWriteComponents,
+        params: &RenderGlyphParams,
+        antialias_mode: DWRITE_TEXT_ANTIALIAS_MODE,
+    ) -> Result<IDWriteGlyphRunAnalysis> {
+        let (rendering_mode, grid_fit_mode) = self.rendering_mode(params)?;
         self.with_glyph_run(params, |glyph_run, origin| unsafe {
             Ok(components.factory.CreateGlyphRunAnalysis(
                 glyph_run,
@@ -826,22 +867,24 @@ impl DirectWriteState {
         } else {
             Vec::new()
         };
-        let analyses: SmallVec<[IDWriteGlyphRunAnalysis; 1]> = if color_layers.is_empty() {
-            smallvec::smallvec![self.glyph_analysis(components, params)?]
-        } else {
-            color_layers
-                .into_iter()
-                .map(|layer| layer.analysis)
-                .collect()
-        };
         let texture_type = if params.subpixel_rendering {
             DWRITE_TEXTURE_CLEARTYPE_3x1
         } else {
             DWRITE_TEXTURE_ALIASED_1x1
         };
+        // H15: a glyph's bounds come from the texture its coverage is read from.
+        let analyses: SmallVec<[(IDWriteGlyphRunAnalysis, DWRITE_TEXTURE_TYPE); 1]> =
+            if color_layers.is_empty() {
+                smallvec::smallvec![self.coverage_analysis(components, params)?]
+            } else {
+                color_layers
+                    .into_iter()
+                    .map(|layer| (layer.analysis, texture_type))
+                    .collect()
+            };
 
         let mut union: Option<Bounds<DevicePixels>> = None;
-        for analysis in analyses {
+        for (analysis, texture_type) in analyses {
             let rect = unsafe { analysis.GetAlphaTextureBounds(texture_type)? };
             let bounds = Bounds::from_corners(
                 point(rect.left.into(), rect.top.into()),
@@ -900,7 +943,31 @@ impl DirectWriteState {
         params: &RenderGlyphParams,
         glyph_bounds: Bounds<DevicePixels>,
     ) -> Result<Vec<u8>> {
-        let glyph_analysis = self.glyph_analysis(components, params)?;
+        let (glyph_analysis, texture_type) = self.coverage_analysis(components, params)?;
+        if !params.subpixel_rendering && texture_type == DWRITE_TEXTURE_CLEARTYPE_3x1 {
+            // H15: three values a pixel, collapsed to their mean, one byte a pixel in the atlas.
+            let pixel_count =
+                glyph_bounds.size.width.0 as usize * glyph_bounds.size.height.0 as usize;
+            let mut three = vec![0u8; pixel_count * 3];
+            unsafe {
+                glyph_analysis.CreateAlphaTexture(
+                    DWRITE_TEXTURE_CLEARTYPE_3x1,
+                    &RECT {
+                        left: glyph_bounds.origin.x.0,
+                        top: glyph_bounds.origin.y.0,
+                        right: glyph_bounds.size.width.0 + glyph_bounds.origin.x.0,
+                        bottom: glyph_bounds.size.height.0 + glyph_bounds.origin.y.0,
+                    },
+                    &mut three,
+                )?;
+            }
+            return Ok(three
+                .chunks_exact(3)
+                .map(|rgb| {
+                    ((u16::from(rgb[0]) + u16::from(rgb[1]) + u16::from(rgb[2]) + 1) / 3) as u8
+                })
+                .collect());
+        }
         if !params.subpixel_rendering {
             let mut bitmap_data =
                 vec![0u8; glyph_bounds.size.width.0 as usize * glyph_bounds.size.height.0 as usize];
