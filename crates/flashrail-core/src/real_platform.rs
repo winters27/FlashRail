@@ -402,6 +402,14 @@ impl Platform for RealPlatform {
         crate::opener::open_with_args(target, with, args)
     }
 
+    fn start_console(
+        &self,
+        spec: &crate::helper::Spec,
+        elevated: bool,
+    ) -> Result<(), PlatformError> {
+        crate::opener::start_console(spec, elevated)
+    }
+
     fn virtual_screen(&self) -> (i32, i32, i32, i32) {
         crate::capture::virtual_screen()
     }

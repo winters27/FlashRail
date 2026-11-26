@@ -160,7 +160,8 @@ impl Bridge for FlashrailBridge {
         Ok(index
             .commands
             .iter()
-            .filter(|command| command.mode == "app")
+            // A WinGet console tool is an installed application to an extension too.
+            .filter(|command| matches!(command.mode.as_str(), "app" | "cli"))
             .map(|command| AppInfo {
                 name: command.title.clone(),
                 path: command.entrypoint.clone(),

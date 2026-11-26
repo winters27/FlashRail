@@ -232,7 +232,17 @@ impl Action for Launch {
     }
 
     async fn run(&self, ctx: &ActionCtx, object: &Object) -> Result<Outcome, String> {
-        if object.target.starts_with(crate::games::GAME) {
+        if object.mode == "cli" {
+            // A console program run by the shell would open and close a window of its own
+            // before anyone read it. It gets a prompt that stays, and the one line
+            // `console_spec` says; a path that line cannot hold is refused, not mangled.
+            let spec = crate::opener::console_spec(&object.target)
+                .map_err(|why| format!("{} was not started: {why}", object.title))?;
+            ctx.core
+                .platform
+                .start_console(&spec, false)
+                .map_err(|err| format!("could not launch {}: {err}", object.title))?;
+        } else if object.target.starts_with(crate::games::GAME) {
             // A game is started by its own library rather than by the shell.
             // The target is an identifier, not a path, and `games::command` is
             // where it is checked: see that module's note on why this is not a

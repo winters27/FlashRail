@@ -4547,6 +4547,7 @@
         "launcher::preview::tests::a_late_answer_is_dropped_and_leaving_the_files_forgets",
         "launcher::preview::tests::a_look_is_read_into_what_it_shows",
         "launcher::preview::tests::only_a_file_row_is_previewed",
+        "launcher::rows::tests::a_console_tool_is_an_application_at_every_site_that_names_a_mode",
         "launcher::rows::tests::a_kind_is_a_word_or_the_name_of_what_it_comes_from",
         "launcher::rows::tests::a_launch_with_no_view_to_show_puts_the_launcher_away",
         "launcher::rows::tests::a_path_keeps_its_end_and_anything_else_its_start",
@@ -4641,7 +4642,10 @@
         "ocr::tests::enlarging_repeats_pixels_rather_than_blending_them",
         "ocr::tests::something_that_is_not_a_picture_says_so",
         "ocr::tests::the_size_comes_back_with_it",
+        "opener::tests::a_console_tool_starts_in_cmd_with_one_quoted_line_and_a_console_of_its_own",
         "opener::tests::a_named_program_is_started_by_the_shell_with_the_target_quoted",
+        "opener::tests::a_path_cmd_would_read_as_its_own_line_is_refused",
+        "opener::tests::an_elevated_console_tool_runs_the_same_line_through_runas",
         "opener::tests::arguments_go_before_the_target_each_quoted",
         "opener::tests::the_shells_small_numbers_are_said_in_words",
         "outside::tests::a_link_asks_whatever_it_names",
@@ -5992,7 +5996,8 @@
     },
     "flashrail-core/test/core": {
       "ignored": [
-        "helper::child_inside_the_session_job"
+        "helper::child_inside_the_session_job",
+        "helper::child_reporting_its_streams"
       ],
       "run": [
         "bus::a_callback_may_subscribe_and_publish_without_a_deadlock",
@@ -6028,6 +6033,7 @@
         "calls::actions::open::a_tabs_address_and_title_are_copied_and_opened",
         "calls::actions::open::a_web_search_opens_in_the_browser_picked_while_it_is_installed",
         "calls::actions::open::launch",
+        "calls::actions::open::launch_a_console_tool",
         "calls::actions::open::look_up_file",
         "calls::actions::open::open_url",
         "calls::actions::open::search_web",
@@ -6479,6 +6485,7 @@
         "helper::a_bare_name_is_searched_in_the_standard_order_and_never_in_the_current_folder",
         "helper::a_batch_command_line_is_the_standard_librarys",
         "helper::a_batch_helper_gets_the_arguments_std_would_give_it",
+        "helper::a_console_start_gives_the_program_the_consoles_own_streams",
         "helper::a_grandchild_holding_the_pipe_does_not_hold_the_wait",
         "helper::a_helper_inherits_no_handle_but_its_own",
         "helper::a_helper_past_its_limit_is_ended",

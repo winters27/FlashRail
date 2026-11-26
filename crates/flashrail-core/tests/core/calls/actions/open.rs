@@ -347,6 +347,58 @@ fn launch() {
     );
 }
 
+/// Enter on a console tool (mode `cli`) starts `cmd.exe` in a console of its own on the one
+/// line `/v:off /s /k ""<path>""`, through the platform and not the shell's open; an
+/// application of the same path is opened as it always was; a path the line cannot hold is
+/// refused with the words a status line shows, and starts nothing.
+#[test]
+fn launch_a_console_tool() {
+    use flashrail_core::helper::{command_prompt_path, Io, CREATE_NEW_CONSOLE};
+
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let tool = |mode: &str, path: &str| Object {
+        kind: ObjectKind::Application,
+        id: format!("app:{path}"),
+        target: path.into(),
+        title: "rg".into(),
+        mode: mode.into(),
+        address: None,
+        program: None,
+    };
+
+    let path = r"C:\Tools\a&b (c)\rg.exe";
+    assert_eq!(run(&built, "flashrail.launch", &tool("cli", path)), Ok("Opened rg".to_string()));
+    assert_eq!(
+        built.platform.calls(),
+        vec![PlatformCall::StartConsole {
+            program: command_prompt_path().expect("a system folder").to_string_lossy().into_owned(),
+            raw_arguments: vec![r#"/v:off /s /k ""C:\Tools\a&b (c)\rg.exe"""#.to_string()],
+            flags: CREATE_NEW_CONSOLE,
+            streams: [Io::Console; 3],
+            elevated: false,
+        }]
+    );
+
+    // The same path as an application: the shell's open, no console.
+    let before = built.platform.calls().len();
+    let real = temp.path().join("rg.exe");
+    std::fs::write(&real, b"x").expect("a file to open");
+    let real = real.to_string_lossy().into_owned();
+    assert!(run(&built, "flashrail.launch", &tool("app", &real)).is_ok());
+    assert_eq!(
+        built.platform.calls()[before..],
+        [PlatformCall::Open { target: real, with: None }]
+    );
+
+    // A percent sign cannot be written into the line: refused, and nothing is started.
+    let before = built.platform.calls().len();
+    let refused = run(&built, "flashrail.launch", &tool("cli", r"C:\Tools\100%\rg.exe"))
+        .expect_err("the path is refused");
+    assert!(refused.starts_with("rg was not started: its path holds a quote or a percent sign"), "{refused}");
+    assert_eq!(built.platform.calls().len(), before, "a refused start made no call");
+}
+
 /// A file is looked up by its SHA-256 alone.
 #[test]
 fn look_up_file() {

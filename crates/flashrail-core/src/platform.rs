@@ -183,6 +183,12 @@ pub trait Platform: Send + Sync {
         args: &[String],
     ) -> Result<(), PlatformError>;
 
+    /// Starts a console program's spec ([`crate::opener::console_spec`]) in a console window of
+    /// its own, or elevated through the shell's `runas` verb. Nothing says whether the program
+    /// ran: the window is the person's from here.
+    fn start_console(&self, spec: &crate::helper::Spec, elevated: bool)
+        -> Result<(), PlatformError>;
+
     /// The rectangle every screen together covers, as left, top, width and
     /// height in the screen's own pixels. It can start at a negative x and y.
     fn virtual_screen(&self) -> (i32, i32, i32, i32);
@@ -384,6 +390,15 @@ pub enum PlatformCall {
         target: String,
         with: String,
         args: Vec<String>,
+    },
+    /// A console program was started: the spec as built (program, arguments written as they are
+    /// handed over, creation flags, the three streams), and whether it was asked elevated.
+    StartConsole {
+        program: String,
+        raw_arguments: Vec<String>,
+        flags: u32,
+        streams: [crate::helper::Io; 3],
+        elevated: bool,
     },
     /// A rectangle of the screen was read: left, top, width, height.
     CaptureRegion((i32, i32, i32, i32)),
@@ -910,6 +925,25 @@ impl Platform for FakePlatform {
             target: target.to_string(),
             with: with.to_string(),
             args: args.to_vec(),
+        });
+        Ok(())
+    }
+
+    fn start_console(
+        &self,
+        spec: &crate::helper::Spec,
+        elevated: bool,
+    ) -> Result<(), PlatformError> {
+        self.record(PlatformCall::StartConsole {
+            program: spec.program().to_string_lossy().into_owned(),
+            raw_arguments: spec
+                .raw_arguments()
+                .iter()
+                .map(|part| part.to_string_lossy().into_owned())
+                .collect(),
+            flags: spec.flags(),
+            streams: spec.streams(),
+            elevated,
         });
         Ok(())
     }

@@ -67,7 +67,7 @@ use windows::Win32::System::Threading::{
     UnregisterWaitEx, UpdateProcThreadAttribute, WaitForSingleObject, CREATE_UNICODE_ENVIRONMENT,
     EXTENDED_STARTUPINFO_PRESENT, INFINITE, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_CREATION_FLAGS,
     PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST,
-    STARTF_USESTDHANDLES, STARTUPINFOEXW, WT_EXECUTEONLYONCE,
+    STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW, WT_EXECUTEONLYONCE,
 };
 
 use crate::job::{Job, SessionJob};
@@ -92,7 +92,15 @@ pub enum Io {
     Piped,
     /// This process's own stream. Only for a launch for the person.
     Inherit,
+    /// The console the program is given: no stream is handed over at all, so the program's own
+    /// are the console's, which `CREATE_NEW_CONSOLE` makes. All three streams or none, through
+    /// [`spawn_helper`]; the start sets no `STARTF_USESTDHANDLES` and passes no handle, since a
+    /// null device handed over in a console's place leaves a shell reading nothing.
+    Console,
 }
+
+/// A console window of its own for the program, which stays while the program runs.
+pub const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
 
 /// Everything about a program to start, built the way `std::process::Command` is.
 #[derive(Clone, Debug)]
@@ -243,6 +251,16 @@ impl Spec {
     pub fn flags(&self) -> u32 {
         self.flags
     }
+
+    /// The three streams, in order: stdin, stdout, stderr.
+    pub fn streams(&self) -> [Io; 3] {
+        [self.stdin, self.stdout, self.stderr]
+    }
+
+    /// Whether any stream is [`Io::Console`]. All three being so is what a start accepts.
+    fn has_console(&self) -> bool {
+        self.streams().contains(&Io::Console)
+    }
 }
 
 /// Why a helper did not start.
@@ -306,6 +324,12 @@ pub struct Output {
 pub fn spawn_person(spec: &Spec) -> io::Result<std::process::Child> {
     use std::os::windows::process::CommandExt;
 
+    if spec.has_console() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "a console start is made by spawn_helper: the standard library hands streams over",
+        ));
+    }
     let mut command = std::process::Command::new(&spec.program);
     command.args(&spec.args);
     for raw in &spec.raw {
@@ -331,7 +355,8 @@ pub fn spawn_person(spec: &Spec) -> io::Result<std::process::Child> {
 
 fn std_io(io: Io) -> std::process::Stdio {
     match io {
-        Io::Null => std::process::Stdio::null(),
+        // Never reached with a console: `spawn_person` refuses one before it builds anything.
+        Io::Null | Io::Console => std::process::Stdio::null(),
         Io::Piped => std::process::Stdio::piped(),
         Io::Inherit => std::process::Stdio::inherit(),
     }
@@ -357,9 +382,21 @@ pub fn spawn_helper(
     spec: &Spec,
 ) -> Result<Helper, SpawnError> {
     let mut ends = Ends::default();
-    ends.stdin = sync_end(spec.stdin, Direction::ToChild)?;
-    ends.stdout = sync_end(spec.stdout, Direction::FromChild)?;
-    ends.stderr = sync_end(spec.stderr, Direction::FromChild)?;
+    let console = spec.has_console();
+    if console {
+        // All three or none: a console for one stream and a pipe for another is two
+        // answers to what the program's streams are.
+        if spec.streams() != [Io::Console; 3] {
+            return Err(start_error(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "a console is for all three streams or none",
+            )));
+        }
+    } else {
+        ends.stdin = sync_end(spec.stdin, Direction::ToChild)?;
+        ends.stdout = sync_end(spec.stdout, Direction::FromChild)?;
+        ends.stderr = sync_end(spec.stderr, Direction::FromChild)?;
+    }
 
     let (process, pid) = create(session, tree, spec, &mut ends)?;
 
@@ -828,6 +865,10 @@ fn sync_end(io: Io, direction: Direction) -> Result<End, SpawnError> {
             io::ErrorKind::InvalidInput,
             "a helper never shares this process's own streams",
         ))),
+        Io::Console => Err(start_error(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "a console is made by `spawn_helper`, for a program with no pipe of ours",
+        ))),
         Io::Piped => {
             let mut read = HANDLE::default();
             let mut write = HANDLE::default();
@@ -943,7 +984,9 @@ struct Attributes {
 
 impl Attributes {
     fn new(handles: Vec<HANDLE>, jobs: Vec<HANDLE>) -> Result<Attributes, SpawnError> {
-        let count = 1 + u32::from(!jobs.is_empty());
+        // A handle list of no handles is refused by Windows, so a start that hands over
+        // nothing (a console) names none.
+        let count = u32::from(!handles.is_empty()) + u32::from(!jobs.is_empty());
         let mut size = 0usize;
         // SAFETY: the documented size query; it fails with the size set.
         let _ = unsafe { InitializeProcThreadAttributeList(None, count, None, &mut size) };
@@ -959,19 +1002,21 @@ impl Attributes {
         };
         let list = attributes.list();
 
-        // SAFETY: the value points at `_handles`, which lives as long as the list.
-        unsafe {
-            UpdateProcThreadAttribute(
-                list,
-                0,
-                PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
-                Some(attributes._handles.as_ptr().cast()),
-                std::mem::size_of_val(attributes._handles.as_slice()),
-                None,
-                None,
-            )
+        if !attributes._handles.is_empty() {
+            // SAFETY: the value points at `_handles`, which lives as long as the list.
+            unsafe {
+                UpdateProcThreadAttribute(
+                    list,
+                    0,
+                    PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
+                    Some(attributes._handles.as_ptr().cast()),
+                    std::mem::size_of_val(attributes._handles.as_slice()),
+                    None,
+                    None,
+                )
+            }
+            .map_err(|e| start_error(os_error(e)))?;
         }
-        .map_err(|e| start_error(os_error(e)))?;
 
         if !attributes._jobs.is_empty() {
             // SAFETY: as above, for `_jobs`.
@@ -1061,7 +1106,12 @@ fn create(
     };
     let jobs = job_order(session.map(SessionJob::raw), tree.map(Job::raw));
     let had_jobs = !jobs.is_empty();
-    let mut attributes = Attributes::new(child_handles, jobs)?;
+    // A console start hands over no handle, and with no job either there is no list to make.
+    let mut attributes = if child_handles.is_empty() && jobs.is_empty() {
+        None
+    } else {
+        Some(Attributes::new(child_handles, jobs)?)
+    };
 
     let std_handle = |end: &End| {
         end.child
@@ -1070,16 +1120,23 @@ fn create(
             .unwrap_or_default()
     };
     let mut info = STARTUPINFOEXW::default();
-    info.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
-    info.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-    info.StartupInfo.hStdInput = std_handle(&ends.stdin);
-    info.StartupInfo.hStdOutput = std_handle(&ends.stdout);
-    info.StartupInfo.hStdError = std_handle(&ends.stderr);
-    info.lpAttributeList = attributes.list();
-
-    let flags = PROCESS_CREATION_FLAGS(spec.flags)
-        | CREATE_UNICODE_ENVIRONMENT
-        | EXTENDED_STARTUPINFO_PRESENT;
+    let mut flags = PROCESS_CREATION_FLAGS(spec.flags) | CREATE_UNICODE_ENVIRONMENT;
+    if let Some(attributes) = attributes.as_mut() {
+        info.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
+        info.lpAttributeList = attributes.list();
+        flags |= EXTENDED_STARTUPINFO_PRESENT;
+    } else {
+        info.StartupInfo.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+    }
+    // **Never for a console.** The flag makes the program's streams the three handles named
+    // here, and a null one is a stream that is closed: the console's own are what it is
+    // given only while the flag is absent.
+    if !spec.has_console() {
+        info.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+        info.StartupInfo.hStdInput = std_handle(&ends.stdin);
+        info.StartupInfo.hStdOutput = std_handle(&ends.stdout);
+        info.StartupInfo.hStdError = std_handle(&ends.stderr);
+    }
     let mut process = PROCESS_INFORMATION::default();
 
     let held = spawn_lock();
@@ -1101,7 +1158,8 @@ fn create(
                 Some(windows::core::PWSTR(command_line.as_mut_ptr())),
                 None,
                 None,
-                true,
+                // Nothing to inherit when nothing is handed over.
+                !spec.has_console(),
                 flags,
                 Some(environment.as_ptr().cast()),
                 cwd.as_ref()
@@ -1329,6 +1387,12 @@ fn windows_directory() -> Option<PathBuf> {
     let len = unsafe { GetWindowsDirectoryW(Some(&mut buffer)) } as usize;
     (len > 0 && len < buffer.len())
         .then(|| PathBuf::from(OsString::from_wide(&buffer[..len])))
+}
+
+/// The full path of `cmd.exe` in the system folder, from `GetSystemDirectoryW`: never a
+/// `%SystemRoot%` left for something else to expand, which `CreateProcessW` does not.
+pub fn command_prompt_path() -> Option<PathBuf> {
+    system_directory().map(|dir| dir.join("cmd.exe"))
 }
 
 /// `cmd.exe` in the system folder, NUL-terminated.

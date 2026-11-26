@@ -494,3 +494,76 @@ fn a_raw_argument_reaches_the_program_as_written() {
         "a batch file took a raw argument its escaping cannot cover"
     );
 }
+
+/// Names the file the next case's child writes what its three streams are to.
+const CHILD_CONSOLE: &str = "FLASHRAIL_TEST_CONSOLE_STREAMS";
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetStdHandle(which: u32) -> *mut std::ffi::c_void;
+    fn GetConsoleMode(handle: *mut std::ffi::c_void, mode: *mut u32) -> i32;
+}
+
+/// Run only by the next case: writes whether each of its own standard streams is a console.
+#[test]
+#[ignore]
+fn child_reporting_its_streams() {
+    let Ok(out) = std::env::var(CHILD_CONSOLE) else {
+        return;
+    };
+    // STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE.
+    let report: Vec<String> = [-10i32, -11, -12]
+        .into_iter()
+        .map(|which| {
+            let mut mode = 0u32;
+            // SAFETY: the process's own standard handle, and one out-parameter.
+            let console =
+                unsafe { GetConsoleMode(GetStdHandle(which as u32), &mut mode) } != 0;
+            console.to_string()
+        })
+        .collect();
+    std::fs::write(out, report.join(" ")).expect("the report is written");
+}
+
+/// `Io::Console` gives the program the console's own streams: with no stream of ours handed
+/// over, all three of the child's are a console's, where handing over the null device (what
+/// `Io::Null` does) leaves none. The start sets no `STARTF_USESTDHANDLES` for it.
+#[test]
+fn a_console_start_gives_the_program_the_consoles_own_streams() {
+    let _alone = SPAWNING.lock().unwrap_or_else(|p| p.into_inner());
+    let folder = tempfile::tempdir().expect("a folder");
+    let report = folder.path().join("streams.txt");
+
+    let child = |io: Io| {
+        let mut spec = Spec::new(std::env::current_exe().expect("this test binary"));
+        spec.args([
+            "helper::child_reporting_its_streams",
+            "--exact",
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(CHILD_CONSOLE, &report)
+        // A console of the child's own that no window shows: the flag the product's start sets
+        // is checked where the spec is built.
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(io)
+        .stdout(io)
+        .stderr(io);
+        let _ = std::fs::remove_file(&report);
+        let mut helper = spawn_helper(None, None, &spec).expect("the child starts");
+        helper.wait().expect("the child ends");
+        std::fs::read_to_string(&report).expect("the child wrote its report")
+    };
+
+    assert_eq!(child(Io::Console), "true true true", "a console's streams are the child's own");
+    assert_eq!(child(Io::Null), "false false false", "the null device is not a console");
+
+    // All three or none: one of them a console is refused, and so is the standard library's start.
+    let mut mixed = Spec::new("cmd.exe");
+    mixed.stdin(Io::Console);
+    assert!(spawn_helper(None, None, &mixed).is_err(), "one console stream among others");
+    let mut whole = Spec::new("cmd.exe");
+    whole.stdin(Io::Console).stdout(Io::Console).stderr(Io::Console);
+    assert!(spawn_person(&whole).is_err(), "std cannot start a console program as asked");
+}

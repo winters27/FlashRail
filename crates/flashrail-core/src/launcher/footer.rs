@@ -101,6 +101,10 @@ pub fn open_word(row: Option<&crate::launcher::rows::Row>) -> Option<&'static st
     if row.mode == "file-setup" && row.verb.is_none() {
         return None;
     }
+    // A console tool opens in a terminal of its own, which is the word for it.
+    if row.mode == "cli" && row.verb.is_none() {
+        return Some("Run in Terminal");
+    }
     Some(row.verb.unwrap_or("Open"))
 }
 

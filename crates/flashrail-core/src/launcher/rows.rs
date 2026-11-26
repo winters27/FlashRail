@@ -119,7 +119,9 @@ pub fn group(heading: Option<&str>, mode: &str, extension_title: &str) -> String
 /// The heading each kind of row files under (v0.4.8's `HEADINGS`).
 pub fn heading_of(mode: &str) -> Option<&'static str> {
     Some(match mode {
-        "app" => "Applications",
+        // A WinGet console tool files with the applications: it is listed as one (kind
+        // "Application"), unlike the bare PATH executables under "Command Line".
+        "app" | "cli" => "Applications",
         "answer" => "Answer",
         "conversation" => "Continue",
         "past-conversation" => "Conversations",
@@ -922,6 +924,46 @@ mod tests {
         for mode in ["app", "builtin", "system", "quicklink", "view"] {
             assert_eq!(enter(&of("x", mode)), Enter::Launch, "{mode}");
         }
+    }
+
+    /// A `cli` row (a WinGet console tool) walks every site that names a mode and lands where an
+    /// application lands, except where it must differ: its footer word, and how Enter starts it.
+    /// One line per site, so a site added later that forgets `cli` is one more line here.
+    #[test]
+    fn a_console_tool_is_an_application_at_every_site_that_names_a_mode() {
+        use crate::launcher::footer::open_word;
+        use crate::launcher::marks::{icon_of, Icon};
+        use crate::object::ObjectKind;
+        use crate::registry::root_kind;
+
+        // The heading, what follows the title, the kind on the right.
+        assert_eq!(heading_of("cli"), Some("Applications"));
+        assert_eq!(heading_of("cli"), heading_of("app"));
+        assert_eq!(source("cli", "Application", "C:\\x\\rg.exe", "Applications"), "");
+        assert_eq!(kind("cli", "Application"), "Application");
+        // A path is not its source: the row says what it is and not where it lives.
+        assert!(!keeps_tail("cli"));
+        // Enter launches through the index; the Application kind's open action branches on
+        // the mode, so Enter is the same call as an application's.
+        assert_eq!(enter(&of("x", "cli")), Enter::Launch);
+        // The index mode's kind, and where the row sorts among the root rows.
+        assert_eq!(ObjectKind::from_mode("cli"), Some(ObjectKind::Application));
+        assert_eq!(root_kind("cli"), root_kind("app"));
+        assert_ne!(root_kind("cli"), root_kind("exe"));
+        // The icon: a file to draw from, as an application's.
+        assert_eq!(
+            icon_of("cli", Some("C:\\t\\rg.exe"), None, "", "C:\\l\\rg.exe", "rg"),
+            Icon::File {
+                path: "C:\\t\\rg.exe".into(),
+                letter: "R".into()
+            }
+        );
+        // The footer: the one site where it differs, and a row's own verb still wins.
+        assert_eq!(open_word(Some(&of("x", "cli"))), Some("Run in Terminal"));
+        assert_eq!(open_word(Some(&of("x", "app"))), Some("Open"));
+        let mut own = of("x", "cli");
+        own.verb = Some("Open in Browser");
+        assert_eq!(open_word(Some(&own)), Some("Open in Browser"));
     }
 
     /// Every route to Flashrail's settings names the Settings view the native launcher does not draw

@@ -318,7 +318,7 @@ fn has_icon(mode: &str, icon: Option<&str>) -> bool {
     icon.is_some()
         || matches!(
             mode,
-            "app" | "exe" | "setting" | "file" | "folder" | "destination"
+            "app" | "cli" | "exe" | "setting" | "file" | "folder" | "destination"
         )
 }
 

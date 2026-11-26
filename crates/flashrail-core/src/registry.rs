@@ -3845,7 +3845,7 @@ pub fn search_root<'a>(
     // D267 b: an extension's commands lead the program they are about at equal points.
     let mut programs: HashMap<(String, i16), usize> = HashMap::new();
     for (at, row) in rows.iter().enumerate() {
-        if row.command.mode == "app" && row.stated == 2 {
+        if matches!(row.command.mode.as_str(), "app" | "cli") && row.stated == 2 {
             // Two programs of one name: the one with the first id, whatever order they came in.
             programs
                 .entry((row.command.title.to_lowercase(), row.points))

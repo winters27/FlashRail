@@ -376,10 +376,12 @@ impl ObjectKind {
     /// to guess a kind and run the wrong action on it.
     pub fn from_mode(mode: &str) -> Option<Self> {
         Some(match mode {
-            // Two modes, one kind. They are told apart so ranking can push a
+            // Three modes, one kind. They are told apart so ranking can push a
             // command-line tool below a real application, which is a fact
-            // about search rather than about what you can do with it.
-            "app" | "exe" => Self::Application,
+            // about search rather than about what you can do with it, and so Enter
+            // can run a console program in a terminal of its own (`cli`, a WinGet
+            // console tool): the launch branches on the mode, not the kind.
+            "app" | "exe" | "cli" => Self::Application,
             "file" => Self::File,
             "folder" => Self::Folder,
             "view" | "no-view" => Self::ExtensionCommand,
@@ -613,6 +615,7 @@ mod tests {
         for mode in [
             "app",
             "exe",
+            "cli",
             "file",
             "folder",
             "view",
@@ -702,6 +705,11 @@ mod tests {
             ObjectKind::from_mode("app"),
             ObjectKind::from_mode("exe"),
             "an executable is launched exactly like an application"
+        );
+        assert_eq!(
+            ObjectKind::from_mode("app"),
+            ObjectKind::from_mode("cli"),
+            "a console tool is an application, started in a terminal"
         );
         assert_eq!(
             ObjectKind::from_mode("quicklink"),
