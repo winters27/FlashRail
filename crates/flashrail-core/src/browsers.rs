@@ -3987,8 +3987,11 @@ mod tests {
         let_go.join().expect("let go");
         drop(reading);
         assert!(found, "the page in the second profile's history was not found");
+        // Bounded by `LOCK_WAIT`, the wait a hold given up on costs: waiting on the page
+        // search's read would take that long and miss, and a wall-clock bound tighter than it
+        // measured the machine instead (1.3 s once beside another project's build).
         assert!(
-            took >= Duration::from_millis(250) && took < Duration::from_secs(1),
+            took >= Duration::from_millis(250) && took < LOCK_WAIT,
             "a tab's address check waited on something other than the second's making ({took:?})"
         );
     }
