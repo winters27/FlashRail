@@ -478,8 +478,20 @@ impl CatalogState {
         let scope = (*self.wanted.load_full()).clone();
         let mut added = Vec::new();
         let mut removed = Vec::new();
+        // Set when something gone was reported by an 8.3 alias: the long name the index holds it
+        // by cannot be asked any more, so only a walk can tell what went.
+        let mut alias_gone = false;
 
         for path in changed {
+            // Spelled as the walk spells it before anything judges it: a watch may report a part
+            // by its 8.3 alias, and the walk and the index hold long names.
+            let path = match crate::catalog::as_walked(path, &scope.roots) {
+                crate::catalog::Reported::Path(path) => path,
+                crate::catalog::Reported::GoneAlias => {
+                    alias_gone = true;
+                    continue;
+                }
+            };
             match path.try_exists() {
                 Ok(true) => {
                     // Checked per path rather than per event. An event can name
@@ -502,6 +514,14 @@ impl CatalogState {
                     path.display()
                 ),
             }
+        }
+
+        if alias_gone {
+            if !stop.requested() {
+                crate::say!("file index: a short name was reported gone; walking again");
+                self.walk(threads);
+            }
+            return;
         }
 
         if self.building.load(Ordering::Acquire) {
@@ -1740,6 +1760,101 @@ mod tests {
             state.walks.load(Ordering::Acquire),
             1,
             "the folders wanted now were not walked"
+        );
+    }
+
+    /// A change reported through 8.3 aliases is judged and held by its long names, the ones the
+    /// walk lists: a file made in a folder reported by its alias is added by its long name; one
+    /// gone and reported through the folder's alias is let go without a walk; one gone and
+    /// reported by its own alias, whose long name can no longer be asked, walks what is wanted,
+    /// which lets it go. NOT RUN on a volume that keeps no 8.3 names;
+    /// `FLASHRAIL_SHORT_NAMES=required` fails it.
+    #[test]
+    #[cfg(windows)]
+    fn a_change_reported_by_short_names_is_held_by_its_long_names() {
+        use crate::catalog::Scope;
+        let case = "a_change_reported_by_short_names_is_held_by_its_long_names";
+        let threads: &'static Threads = Box::leak(Box::new(Threads::new().expect("threads")));
+        let dir = tempfile::tempdir().expect("a temp folder");
+        let root = dir.path().join("root");
+        let folder = root.join("A folder with a long name");
+        std::fs::create_dir_all(&folder).expect("a folder");
+        let Some(folder_alias) = crate::catalog::short_spelling(&folder, case) else {
+            return;
+        };
+        // As the root's watch reports it: the root as watched, the folder by its alias.
+        let through_alias = |name: &str| {
+            root.join(folder_alias.file_name().expect("a name"))
+                .join(name)
+        };
+        let state = CatalogState::default();
+        let settled = |what: &str| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while state.building.load(Ordering::Acquire) {
+                assert!(std::time::Instant::now() < deadline, "{what} never ended");
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        };
+        state.rebuild(threads, Scope::roots(vec![root.clone()]));
+        settled("the first walk");
+
+        let report = folder.join("Quarterly report 2026.xlsx");
+        std::fs::write(&report, "").expect("a file");
+        state.patch(threads, vec![through_alias("Quarterly report 2026.xlsx")], &Stop::default());
+        let held: Vec<PathBuf> = state
+            .inner
+            .load()
+            .search("quarterly report", 5, &[])
+            .iter()
+            .map(|hit| PathBuf::from(&hit.path))
+            .collect();
+        assert_eq!(
+            held,
+            vec![report.clone()],
+            "a file reported through its folder's 8.3 name is not held by its long name"
+        );
+
+        let walks = state.walks.load(Ordering::Acquire);
+        std::fs::remove_file(&report).expect("deleted");
+        state.patch(threads, vec![through_alias("Quarterly report 2026.xlsx")], &Stop::default());
+        assert!(
+            state.inner.load().search("quarterly report", 5, &[]).is_empty(),
+            "a file gone, reported through its folder's 8.3 name, is still held"
+        );
+        assert_eq!(
+            state.walks.load(Ordering::Acquire),
+            walks,
+            "a file gone under its own long name walked"
+        );
+
+        let summary = folder.join("Annual summary 2026.docx");
+        std::fs::write(&summary, "").expect("a file");
+        state.patch(threads, vec![summary.clone()], &Stop::default());
+        assert_eq!(
+            state.inner.load().search("annual summary", 5, &[]).len(),
+            1,
+            "a file reported by its long name is not held"
+        );
+        let Some(own_alias) = crate::catalog::short_spelling(&summary, case) else {
+            return;
+        };
+        std::fs::remove_file(&summary).expect("deleted");
+        // As the root's watch reports it: the root and the folder as watched, the file by its
+        // own alias.
+        state.patch(
+            threads,
+            vec![folder.join(own_alias.file_name().expect("a name"))],
+            &Stop::default(),
+        );
+        assert_eq!(
+            state.walks.load(Ordering::Acquire),
+            walks + 1,
+            "a file gone and reported by its own 8.3 name walked nothing"
+        );
+        settled("the walk for the gone alias");
+        assert!(
+            state.inner.load().search("annual summary", 5, &[]).is_empty(),
+            "the index still holds a file reported gone by its 8.3 name"
         );
     }
 

@@ -291,6 +291,137 @@ fn on_a_fixed_drive(_folder: &str) -> Option<(String, String)> {
     None
 }
 
+/// What a path a watcher reported names, spelled as the walk meets it ([`as_walked`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reported {
+    /// The path, with each part below its root that exists and was reported by an 8.3 alias
+    /// given its long name.
+    Path(PathBuf),
+    /// A part below its root that no longer exists was reported by an 8.3 alias, so the long
+    /// name the index holds it by cannot be asked.
+    GoneAlias,
+}
+
+/// Whether `name` has the shape of an 8.3 alias Windows makes for a longer name
+/// (`QUARTE~1.XLS`, `AFOLDE~1`, `QU1A2B~1.XLS`): a base of at most eight characters ending in
+/// `~` and digits, with something before the `~`, and an extension of one to three. Office's
+/// `~$Report.docx` and `~WRL0001.tmp` are not.
+pub fn looks_like_an_alias(name: &str) -> bool {
+    let (base, extension) = match name.rsplit_once('.') {
+        Some((base, extension)) => (base, Some(extension)),
+        None => (name, None),
+    };
+    if base.len() > 8
+        || extension.is_some_and(|extension| extension.is_empty() || extension.len() > 3)
+    {
+        return false;
+    }
+    let Some((before, digits)) = base.rsplit_once('~') else {
+        return false;
+    };
+    !before.is_empty() && !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+/// What the watcher's `path` names, spelled as the walk meets it. A watch reports each part by
+/// the name the program that changed it used, an 8.3 alias included (measured 2026-11-27: a
+/// file made through `AFOLDE~1\` came as `AFOLDE~1\..`), while the walk lists long names and
+/// the index holds what the walk lists. Only the parts below the deepest root holding `path`
+/// are given long names; the root keeps its spelling, so [`root_of`] still finds it. The disk
+/// is asked only when a part has an alias's shape ([`looks_like_an_alias`]): one
+/// `GetLongPathNameW` of the longest part that exists.
+pub fn as_walked(path: PathBuf, roots: &[PathBuf]) -> Reported {
+    match respelled(&path, roots) {
+        Some(reported) => reported,
+        None => Reported::Path(path),
+    }
+}
+
+/// [`as_walked`] of a path that has a part to give a long name, or `None` when it stays as
+/// reported.
+fn respelled(path: &Path, roots: &[PathBuf]) -> Option<Reported> {
+    let root = root_of(roots, path)?;
+    let below = path.strip_prefix(root).ok()?;
+    let aliased = |part: &std::ffi::OsStr| part.to_str().is_some_and(looks_like_an_alias);
+    let parts: Vec<&std::ffi::OsStr> = below.iter().collect();
+    let first = parts.iter().position(|&part| aliased(part))?;
+    // The longest part that exists, from the whole path back to the first alias: above that
+    // nothing needs a long name.
+    for known in (first + 1..=parts.len()).rev() {
+        let asked = parts[..known].iter().fold(root.clone(), |at, part| at.join(part));
+        let Some(answered) = long_path(&asked) else {
+            continue;
+        };
+        if parts[known..].iter().any(|&part| aliased(part)) {
+            return Some(Reported::GoneAlias);
+        }
+        // One part answered for each part asked, so the last `known` are the long names of the
+        // parts below the root.
+        let long: Vec<&std::ffi::OsStr> = answered.iter().collect();
+        let long_below = &long[long.len().checked_sub(known)?..];
+        let mut spelled = root.clone();
+        for (at, &part) in parts.iter().enumerate() {
+            spelled.push(if at < known && aliased(part) { long_below[at] } else { part });
+        }
+        return Some(Reported::Path(spelled));
+    }
+    Some(Reported::GoneAlias)
+}
+
+/// `path`'s long name (`GetLongPathNameW`), or `None` when it does not exist or cannot be
+/// asked.
+#[cfg(windows)]
+fn long_path(path: &Path) -> Option<PathBuf> {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use windows::core::PCWSTR;
+    use windows::Win32::Storage::FileSystem::GetLongPathNameW;
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let mut buffer = vec![0u16; 1024];
+    // SAFETY: a NUL-ended wide path, and a buffer that outlives the call.
+    let length = unsafe { GetLongPathNameW(PCWSTR(wide.as_ptr()), Some(&mut buffer)) } as usize;
+    if length == 0 || length >= buffer.len() {
+        return None;
+    }
+    Some(PathBuf::from(std::ffi::OsString::from_wide(&buffer[..length])))
+}
+
+#[cfg(not(windows))]
+fn long_path(path: &Path) -> Option<PathBuf> {
+    path.exists().then(|| path.to_path_buf())
+}
+
+/// `path`'s 8.3 spelling, for a case about short names, when its own name has an alias.
+/// `None` on a volume that keeps no 8.3 names: the case prints `NOT RUN` and returns, and
+/// under `FLASHRAIL_SHORT_NAMES=required` it fails instead.
+#[cfg(all(test, windows))]
+pub(crate) fn short_spelling(path: &Path, case: &str) -> Option<PathBuf> {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use windows::core::PCWSTR;
+    use windows::Win32::Storage::FileSystem::GetShortPathNameW;
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let mut buffer = vec![0u16; 1024];
+    // SAFETY: a NUL-ended wide path, and a buffer that outlives the call.
+    let length = unsafe { GetShortPathNameW(PCWSTR(wide.as_ptr()), Some(&mut buffer)) } as usize;
+    let short = (length > 0 && length < buffer.len())
+        .then(|| PathBuf::from(std::ffi::OsString::from_wide(&buffer[..length])))
+        .filter(|short| {
+            short
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(looks_like_an_alias)
+        });
+    if short.is_none() {
+        assert_ne!(
+            std::env::var("FLASHRAIL_SHORT_NAMES").as_deref(),
+            Ok("required"),
+            "FLASHRAIL_SHORT_NAMES=required, and {} has no 8.3 name: this volume keeps none, so \
+             {case} tests nothing",
+            path.display()
+        );
+        println!("NOT RUN: {case}: {} has no 8.3 name on this volume", path.display());
+    }
+    short
+}
+
 /// What kind of thing a drive is, which decides whether indexing it is sane.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -3015,26 +3146,20 @@ mod tests {
     }
 
     /// A folder excluded before it exists, written through an 8.3 name of a folder above it, is
-    /// met by the long name the walk will meet it by once it is made.
+    /// met by the long name the walk will meet it by once it is made. NOT RUN on a volume that
+    /// keeps no 8.3 names; `FLASHRAIL_SHORT_NAMES=required` fails it.
     #[test]
     #[cfg(windows)]
     fn an_excluded_folder_not_made_yet_is_met_by_its_long_name() {
-        use windows::Win32::Storage::FileSystem::GetShortPathNameW;
         let dir = tempfile::tempdir().expect("temp dir");
         let long = dir.path().join("A folder with a long name");
         std::fs::create_dir_all(&long).unwrap();
-        let wide: Vec<u16> = long.to_str().unwrap().encode_utf16().chain([0]).collect();
-        let mut buffer = vec![0u16; 1024];
-        // SAFETY: a wide path and a buffer of its own length.
-        let length = unsafe {
-            GetShortPathNameW(windows::core::PCWSTR(wide.as_ptr()), Some(&mut buffer))
-        } as usize;
-        let short = String::from_utf16_lossy(&buffer[..length]);
-        if length == 0 || short.eq_ignore_ascii_case(long.to_str().unwrap()) {
-            println!("this volume keeps no 8.3 names; nothing to compare");
+        let Some(short) =
+            short_spelling(&long, "an_excluded_folder_not_made_yet_is_met_by_its_long_name")
+        else {
             return;
-        }
-        let excluded = format!(r"{short}\Scratch");
+        };
+        let excluded = format!(r"{}\Scratch", short.display());
         let found = spellings(&excluded, &[]);
         let wanted = long.join("Scratch");
         assert!(
@@ -3044,6 +3169,66 @@ mod tests {
             "{found:?} does not hold {}",
             wanted.display()
         );
+    }
+
+    /// An 8.3 alias is told by its shape. Names that only carry a `~` (Office's lock and
+    /// temporary files, an editor's backup) are not aliases, so their coming and going asks the
+    /// disk nothing and walks nothing.
+    #[test]
+    fn an_alias_is_told_by_its_shape() {
+        for name in ["QUARTE~1.XLS", "AFOLDE~1", "PROGRA~2", "QU1A2B~1.XLS", "A~1"] {
+            assert!(looks_like_an_alias(name), "{name} is an alias");
+        }
+        for name in [
+            "~$Report.docx",
+            "~WRL0001.tmp",
+            "file.txt~",
+            "notes~draft.txt",
+            "Quarterly report 2026.xlsx",
+            "LONGERNAME~1",
+            "A~1.LONG",
+            "NAME~.TXT",
+            "NAME~1.",
+            "~1.TXT",
+        ] {
+            assert!(!looks_like_an_alias(name), "{name} is not an alias");
+        }
+    }
+
+    /// A path reported through 8.3 aliases is given the long names of the parts below its root
+    /// and keeps the root as the root is written, even a root written by aliases, so
+    /// [`root_of`] still finds it. A part spelled as an alias that names nothing any more is
+    /// [`Reported::GoneAlias`]; a path with no alias in it stays as it is. NOT RUN on a volume
+    /// that keeps no 8.3 names; `FLASHRAIL_SHORT_NAMES=required` fails it.
+    #[test]
+    #[cfg(windows)]
+    fn a_reported_alias_is_given_its_long_name_below_the_root_only() {
+        let case = "a_reported_alias_is_given_its_long_name_below_the_root_only";
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = dir.path().join("The root folder");
+        let file = root.join(r"A folder with a long name\Quarterly report 2026.xlsx");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, b"").unwrap();
+        let (Some(short_root), Some(short_file)) =
+            (short_spelling(&root, case), short_spelling(&file, case))
+        else {
+            return;
+        };
+        assert!(
+            short_file.starts_with(&short_root),
+            "{} is not under {}",
+            short_file.display(),
+            short_root.display()
+        );
+        let roots = [short_root.clone()];
+        assert_eq!(
+            as_walked(short_file.clone(), &roots),
+            Reported::Path(short_root.join(r"A folder with a long name\Quarterly report 2026.xlsx")),
+            "the root lost the spelling it is written in, or a part below it kept its alias"
+        );
+        assert_eq!(as_walked(short_root.join("NOTHER~1.TXT"), &roots), Reported::GoneAlias);
+        let plain = root.join("plain.txt");
+        assert_eq!(as_walked(plain.clone(), &[root.clone()]), Reported::Path(plain));
     }
 
     /// What a watch that lost changes costs on this machine's home folder: the root's watch is
@@ -3147,20 +3332,11 @@ mod tests {
             plain.replace('\\', "/"),
             format!(r"{parent}\.\inside\..\Long folder name here"),
         ];
-        // SAFETY: the buffer outlives the call; a volume with no short names answers the long.
-        let short = unsafe {
-            let wide: Vec<u16> = plain.encode_utf16().chain([0]).collect();
-            let mut buffer = vec![0u16; 1024];
-            let length = windows::Win32::Storage::FileSystem::GetShortPathNameW(
-                windows::core::PCWSTR(wide.as_ptr()),
-                Some(&mut buffer),
-            ) as usize;
-            String::from_utf16_lossy(&buffer[..length])
-        };
-        if short != plain && !short.is_empty() {
-            written.push(short);
-        } else {
-            println!("this volume keeps no short names; the 8.3 spelling is not tried");
+        if let Some(short) = short_spelling(
+            &folder,
+            "an_excluded_folder_is_met_by_every_spelling, its 8.3 spelling",
+        ) {
+            written.push(short.to_str().expect("a plain path").to_string());
         }
         for text in written {
             let scope = Scope {
