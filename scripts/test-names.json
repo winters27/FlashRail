@@ -5192,6 +5192,7 @@
         "state::tests::a_file_from_a_newer_flashrail_refuses_every_save",
         "state::tests::a_patch_and_a_walk_never_overwrite_each_other",
         "state::tests::a_patch_overtaken_by_a_finished_walk_is_made_on_its_index",
+        "state::tests::a_patch_overtaken_by_a_walk_of_newer_folders_walks_them",
         "state::tests::a_patch_that_falls_back_to_a_walk_keeps_the_newer_scope",
         "state::tests::a_reading_past_its_window_is_still_handed_back",
         "state::tests::a_rebuild_asked_during_a_walk_walks_the_scope_wanted_last",

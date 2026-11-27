@@ -527,6 +527,10 @@ impl CatalogState {
     /// patch of the paths is right whatever stored it: a walk that began after the change
     /// already holds what it adds and lacks what it removes, and an index read from the last
     /// run is brought up to date.
+    ///
+    /// Only while the folders wanted are still `scope`, the ones the batch was judged by. Once
+    /// they are not, the index held may have been walked with the new ones (a folder excluded
+    /// meanwhile), so it walks what is wanted now instead, which holds the batch's changes too.
     fn patch_once(
         &self,
         threads: &'static Threads,
@@ -552,6 +556,17 @@ impl CatalogState {
         }
         #[cfg(not(test))]
         let _ = first;
+
+        // After `holding` is loaded: a walk that stores an index after this point began after
+        // its folders were wanted, so either this sees them or the swap below fails and the next
+        // attempt does.
+        if *self.wanted.load_full() != *scope {
+            if !stop.requested() {
+                crate::say!("file index: the folders changed while a patch was made; walking again");
+                self.walk(threads);
+            }
+            return true;
+        }
 
         match holding.apply_within(added, removed, scope, stop) {
             Some(patched) => {
@@ -1676,6 +1691,56 @@ mod tests {
         let held = state.inner.load_full();
         assert!(!Arc::ptr_eq(&held, &walked), "the patch was dropped");
         assert_eq!(held.search("arrived", 5, &[]).len(), 1, "the change is not held");
+    }
+
+    /// A patch overtaken by an index walked with newer folders (a folder excluded while it was
+    /// made) is not made again by the folders its batch was judged by: the folders wanted now
+    /// are walked, and a file in the folder excluded since is not added.
+    #[test]
+    fn a_patch_overtaken_by_a_walk_of_newer_folders_walks_them() {
+        use crate::catalog::Scope;
+        let threads: &'static Threads = Box::leak(Box::new(Threads::new().expect("threads")));
+        let dir = tempfile::tempdir().expect("a temp folder");
+        let private = dir.path().join("Private");
+        std::fs::create_dir_all(&private).expect("a folder");
+        let file = private.join("taxes 2026.pdf");
+        std::fs::write(&file, "").expect("a file");
+        let state = CatalogState::default();
+        state.want(Scope::roots(vec![dir.path().to_path_buf()]));
+        let newer = Scope {
+            roots: vec![dir.path().to_path_buf()],
+            excluded: vec![private.clone()],
+        };
+        {
+            let (inner, wanted, newer) = (
+                Arc::clone(&state.inner),
+                Arc::clone(&state.wanted),
+                newer.clone(),
+            );
+            // The folder excluded, and its walk ended, while the patch was made.
+            *state.between_load_and_store.lock().unwrap() = Some(Box::new(move || {
+                wanted.store(Arc::new(newer.clone()));
+                inner.store(Arc::new(crate::catalog::Catalog::build_within(
+                    &newer,
+                    &Stop::default(),
+                )));
+            }));
+        }
+        state.patch(threads, vec![file], &Stop::default());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while state.building.load(Ordering::Acquire) {
+            assert!(std::time::Instant::now() < deadline, "the walk never ended");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(
+            state.inner.load().search("taxes 2026", 5, &[]).is_empty(),
+            "a patch made again by the old folders added a file in a folder excluded since"
+        );
+        assert_eq!(
+            state.walks.load(Ordering::Acquire),
+            1,
+            "the folders wanted now were not walked"
+        );
     }
 
     /// The root is watched whole, so files made in the folders its walk skips (`AppData`, a
