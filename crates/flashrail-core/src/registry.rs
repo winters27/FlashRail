@@ -845,11 +845,11 @@ pub fn builtins() -> Vec<CommandRecord> {
         ),
         // The open bindings as switches, the list D293 describes until the native Settings
         // window draws it: each says whether it opens Flashrail now, and Enter flips it.
-        builtin_wearing(
+        builtin(
             WINDOWS_KEY,
-            &keyboard_icon(),
+            "general",
             "Open Flashrail with the Windows key",
-            "Tap it alone; Win + E, Win + R and every other shortcut still work",
+            "Tap it on its own; every Windows key shortcut still works",
             &[
                 "windows key",
                 "win key",
@@ -862,11 +862,11 @@ pub fn builtins() -> Vec<CommandRecord> {
                 "launch",
             ],
         ),
-        builtin_wearing(
+        builtin(
             ALT_SPACE,
-            &keyboard_icon(),
+            "general",
             "Open Flashrail with Alt + Space",
-            "Also works while a program run as administrator is in front",
+            "Also works with a program run as administrator in front",
             &[
                 "alt space",
                 "summon",

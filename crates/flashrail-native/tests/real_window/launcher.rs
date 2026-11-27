@@ -126,6 +126,15 @@ pub const CHILDREN: &[(&str, u32)] = &[
     (crate::crash::CHILD, 0xc000_0409),
     (crate::crash::CHILD_AFTER_CAUGHT, 0xc000_0409),
     ("a_screen_narrower_than_the_launcher_holds_it_whole", 0),
+    ("a_windows_key_tap_opens_flashrail_and_not_start", 0),
+    ("win_left_snaps_the_cases_own_window_and_opens_nothing", 0),
+    ("win_with_a_click_between_opens_nothing", 0),
+    ("a_held_windows_key_opens_nothing", 0),
+    ("the_mouse_hook_lives_only_while_the_windows_key_is_down", 0),
+    ("a_tap_with_the_launcher_up_puts_it_away", 0),
+    ("with_the_windows_key_off_start_opens", 0),
+    ("the_windows_key_down_is_handled_within_2_ms", 0),
+    ("the_tip_shows_on_an_empty_field_until_three_taps", 0),
 ];
 
 /// Runs `case` in a child process and fails unless it ends with its code. A
@@ -155,7 +164,9 @@ pub fn run_child_for_pid(case: &str) -> u32 {
     front.grant(child.id());
     let bound = if case == "a_thousand_dismissals_each_run_once" {
         Duration::from_secs(600)
-    } else if case == "twenty_summons_and_hides_come_back_to_where_they_began" {
+    } else if case == "twenty_summons_and_hides_come_back_to_where_they_began"
+        || case == "the_windows_key_down_is_handled_within_2_ms"
+    {
         Duration::from_secs(240)
     } else {
         Duration::from_secs(90)
@@ -301,7 +312,13 @@ pub fn german_keystrokes() {
 }
 
 /// A scripted row of mode `mode`, whose target is its title.
-fn scripted_row(id: &str, title: &str, source: &str, kind: &str, matched: &[usize]) -> Row {
+pub(crate) fn scripted_row(
+    id: &str,
+    title: &str,
+    source: &str,
+    kind: &str,
+    matched: &[usize],
+) -> Row {
     let mode = id.split(':').next().unwrap_or_default().to_string();
     // `kind` is where the row came from, as the brain's results carry it; the words drawn are
     // the core's own for that.
@@ -390,6 +407,9 @@ fn scripted(query: &str) -> Vec<Row> {
         behind.icon = flashrail_core::launcher::marks::Icon::Tile("extensions".to_string());
         let after = scripted_row("app:code", "Notepad", "", "Application", &[]);
         return vec![behind, after];
+    }
+    if query == crate::win_key::BINDINGS_QUERY {
+        return crate::win_key::binding_rows();
     }
     if query == "many" {
         return (1..=30)
@@ -1349,6 +1369,9 @@ impl Brain for Counting {
     fn answer_question(&self, id: u64, answer: flashrail_core::questions::Answer) {
         self.inner.answer_question(id, answer);
     }
+    fn windows_key_tip(&self) -> bool {
+        self.inner.windows_key_tip()
+    }
 }
 
 /// Where the shots' found file and folder are made: in the build's own scratch folder.
@@ -1521,7 +1544,7 @@ fn fake_link(
 }
 
 /// The data folder of the child `pid` running `case`, under the target folder.
-fn data_dir_of(case: &str, pid: u32) -> PathBuf {
+pub(crate) fn data_dir_of(case: &str, pid: u32) -> PathBuf {
     PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
         .join("native-real")
         .join(format!("{case}-{pid}"))
@@ -1833,6 +1856,9 @@ pub fn child(case: &str) {
                 "a_screen_narrower_than_the_launcher_holds_it_whole" => {
                     a_screen_narrower_than_the_launcher_holds_it_whole(&test, cx).await
                 }
+                windows_key if crate::win_key::CHILDREN.contains(&windows_key) => {
+                    crate::win_key::run(windows_key, &test, cx).await
+                }
                 other => panic!("no child case {other}"),
             }
             restore(before);
@@ -1847,12 +1873,12 @@ fn hwnd(raw: isize) -> HWND {
     HWND(raw as *mut core::ffi::c_void)
 }
 
-fn foreground() -> isize {
+pub(crate) fn foreground() -> isize {
     // SAFETY: takes nothing and returns a handle or null.
     unsafe { GetForegroundWindow() }.0 as isize
 }
 
-fn restore(window: isize) {
+pub(crate) fn restore(window: isize) {
     if window != 0 {
         flashrail_core::summon::force_foreground(hwnd(window));
     }
@@ -1888,7 +1914,7 @@ pub(crate) fn applied() -> String {
 
 /// Waits up to `seconds` for `holds`, checking every 10 ms; fails naming `what`, with the drain's
 /// last applied commands and the last losses of the keyboard, each with the window in front then.
-async fn within(
+pub(crate) async fn within(
     cx: &mut AsyncApp,
     seconds: u64,
     what: &str,
@@ -1949,7 +1975,11 @@ fn keyboard_said() -> String {
 }
 
 /// Waits up to 5 s for `holds`.
-async fn until(cx: &mut AsyncApp, what: &str, holds: impl FnMut(&mut AsyncApp) -> bool) {
+pub(crate) async fn until(
+    cx: &mut AsyncApp,
+    what: &str,
+    holds: impl FnMut(&mut AsyncApp) -> bool,
+) {
     within(cx, 5, what, holds).await;
 }
 
@@ -1996,7 +2026,7 @@ fn rows(cx: &mut AsyncApp) -> (Vec<String>, usize) {
 }
 
 /// Types `text` into the window `raw`, one posted character at a time.
-fn type_into(raw: isize, text: &str) {
+pub(crate) fn type_into(raw: isize, text: &str) {
     for unit in text.encode_utf16() {
         // SAFETY: posts to a window of this process.
         unsafe { PostMessageW(Some(hwnd(raw)), WM_CHAR, WPARAM(unit as usize), LPARAM(1)) }
@@ -2042,7 +2072,7 @@ fn press(raw: isize, vk: u16) {
 /// Puts `window`, one of this process's, in front, waiting out another program that takes the
 /// foreground meanwhile, and fails naming the window that kept it. Waits on GPUI's timers, so
 /// this thread keeps answering its windows: one that sleeps 5 s is ghosted by Windows.
-async fn in_front(window: isize, cx: &mut AsyncApp) {
+pub(crate) async fn in_front(window: isize, cx: &mut AsyncApp) {
     let mut bringing = crate::front::Bringing::holding(window, crate::front::BOUND, Duration::ZERO);
     loop {
         match bringing.step() {
@@ -2170,7 +2200,7 @@ fn within_its_screen(raw: isize) {
 
 /// Put away: hidden, and the field has let go of the keyboard, so its caret
 /// does not blink while nobody sees it.
-async fn put_away(test: &Case, cx: &mut AsyncApp, what: &str) {
+pub(crate) async fn put_away(test: &Case, cx: &mut AsyncApp, what: &str) {
     until(cx, what, |_| !shown(test)).await;
     until(cx, "the field lets go of the keyboard", |cx| !field(cx).2).await;
 }

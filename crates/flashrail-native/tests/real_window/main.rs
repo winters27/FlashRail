@@ -34,6 +34,7 @@ mod layouts;
 mod shot;
 mod steps;
 mod uia;
+mod win_key;
 
 /// The app's counting allocator, so a child case can read Rust's live bytes as the app does,
 /// noting each allocation's stack while a case arms it ([`notes`]).
@@ -92,6 +93,14 @@ in_child!(
     shots_oilslick,
     a_screen_narrower_than_the_launcher_holds_it_whole,
     the_message_loop_steps_twice_for_each_message,
+    a_windows_key_tap_opens_flashrail_and_not_start,
+    win_left_snaps_the_cases_own_window_and_opens_nothing,
+    win_with_a_click_between_opens_nothing,
+    a_held_windows_key_opens_nothing,
+    the_mouse_hook_lives_only_while_the_windows_key_is_down,
+    a_tap_with_the_launcher_up_puts_it_away,
+    the_windows_key_down_is_handled_within_2_ms,
+    the_tip_shows_on_an_empty_field_until_three_taps,
 );
 
 /// Every case: its name as `--list` prints it, and its body, which panics to fail.
@@ -263,6 +272,42 @@ const CASES: &[(&str, fn())] = &[
     (
         "steps::the_message_loop_steps_twice_for_each_message",
         the_message_loop_steps_twice_for_each_message,
+    ),
+    (
+        "win_key::a_windows_key_tap_opens_flashrail_and_not_start",
+        a_windows_key_tap_opens_flashrail_and_not_start,
+    ),
+    (
+        "win_key::win_left_snaps_the_cases_own_window_and_opens_nothing",
+        win_left_snaps_the_cases_own_window_and_opens_nothing,
+    ),
+    (
+        "win_key::win_with_a_click_between_opens_nothing",
+        win_with_a_click_between_opens_nothing,
+    ),
+    (
+        "win_key::a_held_windows_key_opens_nothing",
+        a_held_windows_key_opens_nothing,
+    ),
+    (
+        "win_key::the_mouse_hook_lives_only_while_the_windows_key_is_down",
+        the_mouse_hook_lives_only_while_the_windows_key_is_down,
+    ),
+    (
+        "win_key::a_tap_with_the_launcher_up_puts_it_away",
+        a_tap_with_the_launcher_up_puts_it_away,
+    ),
+    (
+        "win_key::with_the_windows_key_off_start_opens",
+        win_key::with_the_windows_key_off_start_opens,
+    ),
+    (
+        "win_key::the_windows_key_down_is_handled_within_2_ms",
+        the_windows_key_down_is_handled_within_2_ms,
+    ),
+    (
+        "win_key::the_tip_shows_on_an_empty_field_until_three_taps",
+        the_tip_shows_on_an_empty_field_until_three_taps,
     ),
     (
         "crash::a_panic_in_a_case_leaves_a_backtrace_and_a_dump",

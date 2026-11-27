@@ -227,8 +227,11 @@ pub mod os {
     const REMOTE_CLIENT: &str = "TscShellContainerClass";
     /// The class Start's and Search's windows have.
     const CORE_WINDOW: &str = "Windows.UI.Core.CoreWindow";
-    /// The programs whose core window is Start or Search.
-    const START_OR_SEARCH: [&str; 2] = ["StartMenuExperienceHost.exe", "SearchHost.exe"];
+    /// The programs whose core window is Start or Search. `ShellHost.exe` holds a core window of
+    /// the shell's own on Windows 11 26300 (read on this PC 2026-11-26, with Start closed and no
+    /// `StartMenuExperienceHost` window at all); a flyout of it in front keeps the key Windows'.
+    const START_OR_SEARCH: [&str; 3] =
+        ["StartMenuExperienceHost.exe", "SearchHost.exe", "ShellHost.exe"];
 
     /// What is in front now.
     pub fn front() -> Front {
