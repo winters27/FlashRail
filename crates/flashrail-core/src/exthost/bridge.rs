@@ -79,8 +79,8 @@ pub trait Bridge: Send + Sync {
     fn open(&self, target: &str, with: Option<&str>) -> Result<(), String>;
     /// Installed applications, from the index the launcher already holds.
     fn applications(&self) -> Result<Vec<AppInfo>, String>;
-    /// Blocks until the user answers.
-    fn confirm(&self, alert: &Alert) -> Result<bool, String>;
+    /// Asks the question of session `session`'s command, and blocks until the user answers.
+    fn confirm(&self, session: &str, alert: &Alert) -> Result<bool, String>;
     /// Whatever is selected in the window the launcher came up over.
     ///
     /// Nothing selected is not an error: an extension asking what is selected
@@ -88,6 +88,15 @@ pub trait Bridge: Send + Sync {
     fn selected_text(&self) -> Result<Option<String>, String>;
     /// The application Windows would use to open this path or address.
     fn default_application(&self, target: &str) -> Result<Option<AppInfo>, String>;
+}
+
+/// What the host tells Flashrail as commands end: nothing an extension can do, so not a
+/// [`Bridge`] method. A question a command asked and nobody answered is taken back with it.
+pub trait Ended: Send + Sync {
+    /// Session `session` ended or crashed.
+    fn session_ended(&self, session: &str);
+    /// The host stopped answering: every command it ran went with it.
+    fn host_ended(&self);
 }
 
 #[cfg(test)]

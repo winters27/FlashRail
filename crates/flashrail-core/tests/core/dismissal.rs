@@ -5,16 +5,16 @@ use flashrail_core::summon::{DismissOnBlur, Holder};
 
 use crate::support::core_in;
 
-/// The extension picker holds the launcher up and leaves the setting alone, so
-/// somebody who turned dismissing off does not find it turned back on.
+/// A hold keeps the launcher up and leaves the setting alone, so somebody who
+/// turned dismissing off does not find it turned back on.
 #[test]
-fn the_picker_leaves_the_setting_alone() {
+fn a_hold_leaves_the_setting_alone() {
     let blur = DismissOnBlur::new(false, false);
     {
-        let _held = blur.hold(Holder::Picker("one".to_string()));
+        let _held = blur.hold(Holder::Capture);
         assert!(!blur.dismisses());
     }
-    assert!(!blur.wanted(), "the picker wrote the setting");
+    assert!(!blur.wanted(), "the hold wrote the setting");
     assert!(!blur.dismisses());
 }
 
@@ -22,11 +22,8 @@ fn the_picker_leaves_the_setting_alone() {
 #[test]
 fn overlapping_holds_each_keep_the_launcher_up() {
     let blur = DismissOnBlur::new(true, false);
-    let capture = blur.hold(Holder::Capture);
-    let first = blur.hold(Holder::Picker("one".to_string()));
-    let again = blur.hold(Holder::Picker("one".to_string()));
-    drop(capture);
-    assert!(!blur.dismisses(), "two picker holds remain");
+    let first = blur.hold(Holder::Capture);
+    let again = blur.hold(Holder::Capture);
     drop(first);
     assert!(!blur.dismisses(), "the same holder twice is two holds");
     drop(again);

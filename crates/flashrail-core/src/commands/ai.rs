@@ -252,8 +252,10 @@ pub fn ai_limits() -> crate::ai::files::Limits {
 /// away would make the button one nobody dares press.
 pub fn ai_stop(core: &'static Core) {
     core.halt.stop();
-    // A card still waiting is part of the turn being stopped.
+    // A card still waiting is part of the turn being stopped, and so is a question one of its
+    // actions asked in the launcher.
     core.approval.refuse_everything();
+    core.questions.withdraw_model(core);
 }
 
 /// Reads a file into something that can be handed to a model.

@@ -285,14 +285,13 @@ The session is checked, though, and looked up rather than believed. An id that
 does not belong to a running command opens nothing, so this is not a way for
 anything else in the window to make dialogs appear.
 
-## Why the launcher stops dismissing while it is up
+## Why the launcher is put away first
 
-The main window closes when it loses focus, and a dialog takes focus. Without
-this the picker would appear, the launcher would vanish behind it, and pressing
-Open would answer a form that had already been closed. The picker holds the
-launcher for as long as the dialog is up and lets go whatever happens,
-including when the dialog is dismissed with nothing chosen; the setting itself
-is left as the person set it.
+An owned picker over the launcher disables it, and a click away then leaves a
+launcher nobody can type into in front of a picker hidden behind other windows.
+So the launcher goes away first and the picker is Windows' own, unowned, in the
+taskbar and in Alt+Tab (`pickers`). Once it answers, the launcher comes back to
+the form while its command still runs; the form's view is kept meanwhile.
 */
 pub async fn pick_files(
     core: &'static Core,
@@ -306,13 +305,6 @@ pub async fn pick_files(
         return Err("that picker does not belong to a running extension".to_string());
     }
 
-    // Held while the dialog is up, and let go when this returns, however it
-    // returns. The setting itself is never written here: switching it off and
-    // back on turned dismissal on for somebody who had turned it off.
-    let _held = core
-        .dismiss_on_blur
-        .hold(crate::summon::Holder::Picker(session.clone()));
-
     let request = if directories {
         DialogRequest::PickFolders {
             title: "Choose a folder".to_string(),
@@ -325,7 +317,9 @@ pub async fn pick_files(
             multiple,
         }
     };
-    let chosen = core.shell.dialog(request).await.paths();
+    let chosen = crate::pickers::pick(core, request, crate::pickers::Back::ToView(session))
+        .await
+        .paths();
 
     // Nothing chosen is an empty list rather than an error. Somebody opened the
     // dialog and changed their mind, which is an ordinary thing to do, and a

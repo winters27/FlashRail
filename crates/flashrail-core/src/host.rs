@@ -330,13 +330,16 @@ pub(crate) async fn host_of(core: &'static Core) -> Result<Arc<ExtHost>, String>
         return Err(NO_NODE.to_string());
     };
 
-    let api = Arc::new(crate::exthost::ApiLayer::new(
-        state.events.clone(),
-        crate::host_bridge::FlashrailBridge::new(core),
-        state.storage.clone(),
-        crate::exthost::grants::Granted::new(core),
-        core.timings.clone(),
-    ));
+    let api = Arc::new(
+        crate::exthost::ApiLayer::new(
+            state.events.clone(),
+            crate::host_bridge::FlashrailBridge::new(core),
+            state.storage.clone(),
+            crate::exthost::grants::Granted::new(core),
+            core.timings.clone(),
+        )
+        .with_ended(crate::host_bridge::FlashrailBridge::new(core)),
+    );
     let host = ExtHost::spawn(&node, &state.host_js, api, &|spec| {
         core.spawn_helper_async(spec, None)
     })
@@ -503,7 +506,10 @@ fn start_host_watchdog(core: &'static Core) {
             let host = host.clone();
             drop(slot);
 
-            match idle_pass(idle, core.shell.anything_visible(), host.session_count()) {
+            // An extension waiting on a person (its question, its picker) is in use, on screen
+            // or not: the form it asked from is let go of only once the answer is in.
+            let watched = core.shell.anything_visible() || crate::sleep::extension_waits(core);
+            match idle_pass(idle, watched, host.session_count()) {
                 Idle::TooSoon => continue,
 
                 Idle::Watched => {

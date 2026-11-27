@@ -187,16 +187,109 @@ pub fn modes(_device: &str, _display: usize) -> Vec<Mode> {
     Vec::new()
 }
 
-/// Sets a display's mode, and answers with the mode it was in.
+/// How a mode is applied.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Commit {
+    /// Changed dynamically and nothing written (`ChangeDisplaySettingsExW` flags 0): a mode being
+    /// tried, and a revert. A crash or a kill meanwhile leaves it only until the next sign-in.
+    Try,
+    /// Changed and saved in the registry (`CDS_UPDATEREGISTRY`): a mode kept, and an undo. It
+    /// applies as well, should a desktop switch have reset the mode being tried.
+    Keep,
+}
+
+/// What sets a display's mode: Windows, or a case's recording stand-in (m7).
+pub trait DisplaySet: Send + Sync {
+    /// Sets `device` to `wanted` as `commit` says, and answers with the mode it was in.
+    fn set(&self, device: &str, wanted: &Mode, commit: Commit) -> Result<Mode, String>;
+}
+
+/// Windows' own: [`set`].
+pub struct Windows;
+
+impl DisplaySet for Windows {
+    fn set(&self, device: &str, wanted: &Mode, commit: Commit) -> Result<Mode, String> {
+        set(device, wanted, commit)
+    }
+}
+
+/// The display seam the core holds: Windows' unless a case put its stand-in in.
+pub struct Displays(std::sync::RwLock<std::sync::Arc<dyn DisplaySet>>);
+
+impl Displays {
+    pub fn windows() -> Displays {
+        Displays(std::sync::RwLock::new(std::sync::Arc::new(Windows)))
+    }
+
+    /// Puts `with` in Windows' place, for a case.
+    pub fn replace(&self, with: std::sync::Arc<dyn DisplaySet>) {
+        *self.0.write().unwrap_or_else(|p| p.into_inner()) = with;
+    }
+
+    /// What sets a mode now.
+    pub fn get(&self) -> std::sync::Arc<dyn DisplaySet> {
+        self.0.read().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+}
+
+/// A stand-in that changes nothing: it records each call, device, mode and commit, and answers
+/// with the mode it was told the display is in.
+pub struct Recording {
+    calls: std::sync::Mutex<Vec<(String, Mode, Commit)>>,
+    current: std::sync::Mutex<Mode>,
+}
+
+impl Recording {
+    /// A display `\\.\DISPLAY1` in `width` x `height` at `hz`.
+    pub fn new(width: u32, height: u32, hz: u32) -> Recording {
+        Recording {
+            calls: std::sync::Mutex::new(Vec::new()),
+            current: std::sync::Mutex::new(Mode {
+                device: r"\\.\DISPLAY1".to_string(),
+                display: 1,
+                width,
+                height,
+                hz,
+                current: true,
+            }),
+        }
+    }
+
+    /// Every call so far: the mode asked for and how.
+    pub fn calls(&self) -> Vec<(String, Mode, Commit)> {
+        self.calls.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+}
+
+impl DisplaySet for Recording {
+    fn set(&self, device: &str, wanted: &Mode, commit: Commit) -> Result<Mode, String> {
+        self.calls
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push((device.to_string(), wanted.clone(), commit));
+        let mut current = self.current.lock().unwrap_or_else(|p| p.into_inner());
+        let was = Mode {
+            current: false,
+            ..current.clone()
+        };
+        *current = Mode {
+            current: true,
+            ..wanted.clone()
+        };
+        Ok(was)
+    }
+}
+
+/// Sets a display's mode as `commit` says, and answers with the mode it was in.
 ///
-/// Tested with `CDS_TEST` before it is applied, applied with the registry
-/// updated so it survives a sign-out, and a mode the driver says needs a
-/// restart is reported as exactly that rather than as done.
+/// Tested with `CDS_TEST` before it is applied. A tried mode changes dynamically and writes
+/// nothing; a kept one is saved in the registry so it survives a sign-out. A mode the driver says
+/// needs a restart is reported as exactly that rather than as done.
 #[cfg(windows)]
-pub fn set(device: &str, wanted: &Mode) -> Result<Mode, String> {
+pub fn set(device: &str, wanted: &Mode, commit: Commit) -> Result<Mode, String> {
     use windows::core::HSTRING;
     use windows::Win32::Graphics::Gdi::{
-        ChangeDisplaySettingsExW, CDS_TEST, CDS_UPDATEREGISTRY, DISP_CHANGE_BADMODE,
+        ChangeDisplaySettingsExW, CDS_TEST, CDS_TYPE, CDS_UPDATEREGISTRY, DISP_CHANGE_BADMODE,
         DISP_CHANGE_RESTART, DISP_CHANGE_SUCCESSFUL, DM_BITSPERPEL, DM_DISPLAYFREQUENCY,
         DM_PELSHEIGHT, DM_PELSWIDTH,
     };
@@ -228,8 +321,12 @@ pub fn set(device: &str, wanted: &Mode) -> Result<Mode, String> {
         });
     }
 
-    let applied =
-        unsafe { ChangeDisplaySettingsExW(&name, Some(&devmode), None, CDS_UPDATEREGISTRY, None) };
+    let flags = match commit {
+        Commit::Try => CDS_TYPE(0),
+        Commit::Keep => CDS_UPDATEREGISTRY,
+    };
+    // SAFETY: as above.
+    let applied = unsafe { ChangeDisplaySettingsExW(&name, Some(&devmode), None, flags, None) };
 
     match applied {
         DISP_CHANGE_SUCCESSFUL => Ok(Mode {
@@ -249,7 +346,7 @@ pub fn set(device: &str, wanted: &Mode) -> Result<Mode, String> {
 }
 
 #[cfg(not(windows))]
-pub fn set(_device: &str, _wanted: &Mode) -> Result<Mode, String> {
+pub fn set(_device: &str, _wanted: &Mode, _commit: Commit) -> Result<Mode, String> {
     Err("only on Windows".to_string())
 }
 

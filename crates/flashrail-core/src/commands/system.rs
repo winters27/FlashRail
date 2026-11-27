@@ -970,18 +970,20 @@ pub async fn save_markup(core: &'static Core, png: String) -> Result<Option<Stri
     // rather than after somebody has chosen where to put it.
     let bytes = png_bytes(&png)?;
 
-    let chosen = core
-        .shell
-        .dialog(crate::presenter::DialogRequest::save_file(
+    let chosen = crate::pickers::pick(
+        core,
+        crate::presenter::DialogRequest::save_file(
             "Save screenshot",
             // The stamp the diagnostics bundle already uses, rather than a
             // second date format in the same application.
             &format!("flashrail-{}.png", crate::bundle::filed()),
             "PNG picture",
             &["png"],
-        ))
-        .await
-        .path();
+        ),
+        crate::pickers::Back::Stay,
+    )
+    .await
+    .path();
 
     // Nothing chosen is not a failure. Somebody opened the dialog and changed
     // their mind, which is an ordinary thing to do and needs no message.

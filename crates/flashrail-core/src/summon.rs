@@ -822,8 +822,6 @@ impl Launcher {
 pub enum Holder {
     /// A capture overlay has the keyboard; a screenshot of Flashrail is a screenshot like any other.
     Capture,
-    /// An extension's file picker, for the session that opened it.
-    Picker(String),
 }
 
 /// Whether clicking away dismisses the launcher, asked at the moment it does.
@@ -842,8 +840,8 @@ pub enum Holder {
 /// picture somebody chose to take with Flashrail open, and the one screenshot it
 /// made impossible was a screenshot of Flashrail itself. The overlay takes the
 /// keyboard, which reads as clicking away, so the capture holds the launcher
-/// for as long as the overlay is up and lets go when it hides. An extension's
-/// file picker does the same while its dialog is up.
+/// for as long as the overlay is up and lets go when it hides. A picker holds
+/// nothing: the launcher is put away before one is shown (`pickers`).
 ///
 /// A hold is a guard, keyed by its holder, and dropping it lets go. Nothing
 /// but the settings save writes the setting: a holder that switched the
@@ -1078,10 +1076,9 @@ pub fn blurred(core: &'static Core, stamped: u64) -> bool {
 pub fn went_away(core: &'static Core) {
     core.launcher.went.fetch_add(1, Ordering::SeqCst);
 
-    // A question the launcher asked belongs to whoever was looking at the row.
-    // The window has gone, so nobody is answering it: leaving it open would
-    // mean coming back and pressing Enter once was enough to restart a machine.
-    core.asked.forget();
+    // A card about the row somebody was looking at (Shut Down, Empty Recycle Bin) lapses with
+    // the window. Every other question stays, and the next summon draws it again.
+    core.questions.withdraw_lapsing(core);
 
     /*
      * The documents read out of every jump list on the machine.
@@ -1329,7 +1326,7 @@ mod dismissal {
     #[test]
     fn releasing_does_not_switch_the_setting_on() {
         let blur = DismissOnBlur::new(false, false);
-        drop(blur.hold(Holder::Picker("session".to_string())));
+        drop(blur.hold(Holder::Capture));
         assert!(!blur.dismisses());
         assert!(!blur.wanted());
     }

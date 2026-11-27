@@ -215,24 +215,6 @@ pub enum Power {
     Shutdown,
 }
 
-/// How soon after the question an answer is too soon to be one.
-///
-/// Enter repeats while it is held, and the first repeat lands about thirty
-/// milliseconds after the press that asked. Without a floor, resting a finger
-/// on the key over a row called "Shut Down" would ask and answer in the same
-/// breath, which is the exact thing the question exists to prevent. Every
-/// too-early press restarts the wait, so a key held for a minute never matures
-/// into an answer.
-pub const SETTLE: std::time::Duration = std::time::Duration::from_millis(400);
-
-/// How long a question stays open.
-///
-/// Short, because it is asked in a launcher rather than in a dialog: the row
-/// is on screen, the answer is the next key, and a question still open half a
-/// minute later belongs to somebody who has gone to do something else. Nothing
-/// happens when it lapses. The next press asks it again.
-pub const STILL_ASKED: std::time::Duration = std::time::Duration::from_secs(10);
-
 impl Power {
     /// Every one of them, which is what the rows are built from.
     pub const ALL: &'static [Self] = &[
@@ -269,19 +251,15 @@ impl Power {
         Self::ALL.iter().copied().find(|power| power.id() == id)
     }
 
-    /// The question, in the words of the key that answers it.
-    ///
-    /// Naming the key rather than asking "are you sure" because the answer is
-    /// a keystroke and somebody who has just pressed Enter needs to be told
-    /// that Enter is also the answer. Anything else they do, including walking
-    /// away, leaves the machine alone.
-    pub fn question(self) -> &'static str {
+    /// The card that asks first, as its title and its confirm button's word, or `None` for the
+    /// two that lose nothing: a machine asleep or hibernated comes back with every program as
+    /// it was, so they ask no question (D294).
+    pub fn question(self) -> Option<&'static str> {
         match self {
-            Self::Sleep => "Press Enter again to sleep",
-            Self::Hibernate => "Press Enter again to hibernate",
-            Self::SignOut => "Press Enter again to sign out",
-            Self::Restart => "Press Enter again to restart",
-            Self::Shutdown => "Press Enter again to shut down",
+            Self::Sleep | Self::Hibernate => None,
+            Self::SignOut => Some("Sign Out"),
+            Self::Restart => Some("Restart"),
+            Self::Shutdown => Some("Shut Down"),
         }
     }
 
@@ -303,7 +281,7 @@ impl Power {
 
     /// Does it.
     ///
-    /// Nothing here asks anything. [`Asked`] is the asking, and this is only
+    /// Nothing here asks anything. The launcher's card is the asking, and this is only
     /// ever reached once it has been answered.
     ///
     /// **Private to this module, and that is the guarantee rather than a
@@ -443,25 +421,21 @@ pub fn ask_windows(
 
 /// Something the launcher does that nothing can take back.
 ///
-/// One type rather than one per feature, and that is the point of it. There is
-/// one question open at a time because there is one row in front of somebody,
-/// and [`press_means`] decides what a press answers by comparing what was
-/// asked against what is being pressed. Two separate `Asked` states would be
-/// two places to remember to forget, and a press on one could not tell that it
-/// was not answering the other.
+/// One type rather than one per feature, and that is the point of it: one
+/// card asks about each, worded here, and one function runs them.
 ///
-/// A variant here is a promise that it goes through [`Asked`]. Adding one
-/// stops [`Irreversible::apply`] compiling until somebody has written down
-/// what it does.
+/// A variant here is a promise that it goes through `actions::once_answered`.
+/// Adding one stops [`Irreversible::apply`] and [`Irreversible::question`]
+/// compiling until somebody has written down what it does and what it asks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Irreversible {
     /// One of the ways a session or a machine can be ended.
     Power(Power),
-    /// Everything in the recycle bin, for good.
+    /// Everything in the recycle bin, for good, with what it held when asked.
     ///
     /// The one thing Flashrail can do to a file that the recycle bin is not the
     /// undo for, because it is the recycle bin.
-    EmptyRecycleBin,
+    EmptyRecycleBin(crate::recycle_bin::Held),
 }
 
 impl From<Power> for Irreversible {
@@ -473,120 +447,46 @@ impl From<Power> for Irreversible {
 impl Irreversible {
     /// Does it, and says what happened.
     ///
-    /// **Nothing here asks anything.** [`Asked`] is the asking, and this is
+    /// **Nothing here asks anything.** The launcher's card is the asking, and this is
     /// only ever reached once it has been answered: `actions::once_answered`
-    /// is the single caller, from inside the arm that already holds the
-    /// answer.
+    /// is the single caller, from inside the arm that already holds a
+    /// confirmed answer.
     pub fn apply(self, core: &'static crate::core::Core) -> Result<String, String> {
         match self {
             Self::Power(power) => {
                 power.apply(core)?;
                 Ok(power.under_way().to_string())
             }
-            Self::EmptyRecycleBin => crate::recycle_bin::empty().map(|freed| freed.freed()),
+            // The empty reads the bin again: emptied meanwhile, there was nothing to delete.
+            Self::EmptyRecycleBin(_) => crate::recycle_bin::empty().map(|freed| {
+                if freed.is_empty() {
+                    "The recycle bin is already empty".to_string()
+                } else {
+                    freed.freed()
+                }
+            }),
         }
     }
-}
 
-/// What a press on a row that asks first means.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Press {
-    /// Nothing has been asked about this one, so ask.
-    Asks,
-    /// Too soon after the question to be the answer to it.
-    TooSoon,
-    /// Asked, waited, and pressed again.
-    Answers,
-}
-
-/// What a press means, given what was asked and when.
-///
-/// Its own function, taking the moment rather than reading it, so the one rule
-/// worth proving can be proved without a clock, a window, or a machine to shut
-/// down: no single press ever means yes.
-pub fn press_means(
-    asked: Option<(Irreversible, std::time::Instant)>,
-    about: Irreversible,
-    now: std::time::Instant,
-) -> Press {
-    let Some((open, when)) = asked else {
-        return Press::Asks;
-    };
-
-    // A question about something else. Letting it answer for this one is how
-    // "sleep" ends up shutting the machine down.
-    if open != about {
-        return Press::Asks;
-    }
-
-    match now.saturating_duration_since(when) {
-        waited if waited < SETTLE => Press::TooSoon,
-        waited if waited <= STILL_ASKED => Press::Answers,
-        // Long enough ago to belong to a different visit to the launcher.
-        _ => Press::Asks,
-    }
-}
-
-/// The irreversible thing that has been asked about and is waiting for an
-/// answer.
-///
-/// One at a time, because the question is about the row in front of somebody
-/// and there is only ever one of those.
-///
-/// Managed state rather than a static, which is rule 2, and also what lets a
-/// test hold one of its own instead of reaching into whatever the running
-/// launcher happens to have in it.
-///
-/// Idle cost is a lock around a `None`. Nothing wakes up and nothing expires
-/// on a timer: how long ago the question was asked is worked out from the
-/// stamp at the moment the next press arrives, and if no press ever arrives
-/// there is nothing to work out.
-#[derive(Default)]
-pub struct Asked {
-    open: std::sync::Mutex<Option<(Irreversible, std::time::Instant)>>,
-}
-
-impl Asked {
-    /// What this press means, remembering it for the next one.
-    pub fn press(&self, about: impl Into<Irreversible>) -> Press {
-        self.pressed_at(about, std::time::Instant::now())
-    }
-
-    /// The same, with the moment given rather than read.
-    pub fn pressed_at(&self, about: impl Into<Irreversible>, now: std::time::Instant) -> Press {
-        let about = about.into();
-
-        let mut open = match self.open.lock() {
-            Ok(open) => open,
-            // A panic somewhere else must not turn this into a lock nobody can
-            // take. Refusing here would leave every power row inert.
-            Err(poisoned) => poisoned.into_inner(),
-        };
-
-        let means = press_means(*open, about, now);
-
-        *open = match means {
-            // Stamped now rather than left where it was, so the repeats of a
-            // held key keep pushing the answer out of reach instead of walking
-            // up to it.
-            Press::Asks | Press::TooSoon => Some((about, now)),
-            // Spent. Whatever comes next is a new question.
-            Press::Answers => None,
-        };
-
-        means
-    }
-
-    /// Forgets whatever was asked.
-    ///
-    /// Called when the launcher goes away, because the question was asked of
-    /// somebody looking at a row and there is nobody looking any more. Without
-    /// it, asking about "Shut Down", dismissing, and coming back to press
-    /// Enter once would shut the machine down on a single press.
-    pub fn forget(&self) {
-        match self.open.lock() {
-            Ok(mut open) => *open = None,
-            Err(poisoned) => *poisoned.into_inner() = None,
+    /// The card asked first: its title, its text and its confirm button's word; `None` for a
+    /// sleep or a hibernation, which ask nothing. Every one is destructive, Cancel focused.
+    pub fn question(self) -> Option<(String, String, String)> {
+        match self {
+            Self::Power(power) => power.question().map(|confirm| {
+                (
+                    format!("{confirm}?"),
+                    "Unsaved work in open programs may be lost.".to_string(),
+                    confirm.to_string(),
+                )
+            }),
+            Self::EmptyRecycleBin(held) => Some((
+                "Empty Recycle Bin?".to_string(),
+                format!(
+                    "Permanently delete {}. This cannot be undone.",
+                    held.in_words()
+                ),
+                "Empty".to_string(),
+            )),
         }
     }
 }
@@ -933,216 +833,34 @@ mod tests {
         assert_eq!(dark(), Some(before));
     }
 
-    /// The five rows that cannot be taken back, and the question in front.
+    /// The five rows that cannot be taken back, and the card in front.
     ///
     /// Everything here is about the question rather than about the deed. The
     /// deed is `Power::apply`, and it cannot be run by a test at all: passing
-    /// would mean the machine it ran on had switched off. So what is proved is
-    /// the thing that stands between a mistyped query and that: no single
-    /// press, and no run of presses a held key can produce, ever means yes.
+    /// would mean the machine it ran on had switched off. What keeps a key from
+    /// answering the card is `launcher::question`'s, proved there.
     mod a_power_command {
         use super::*;
-        use std::time::{Duration, Instant};
 
+        /// Signing out, restarting and shutting down ask a destructive card in
+        /// their own words; sleeping and hibernating keep everything and ask
+        /// nothing (D294).
         #[test]
-        fn asks_rather_than_doing_anything_on_the_first_press() {
-            let asked = Asked::default();
-
-            for power in Power::ALL {
-                assert_eq!(
-                    asked.press(*power),
-                    Press::Asks,
-                    "{power:?} went ahead on the press that should have asked",
-                );
+        fn the_three_that_lose_work_ask_and_the_two_that_keep_it_do_not() {
+            let asked: Vec<Option<(String, String, String)>> = Power::ALL
+                .iter()
+                .map(|power| Irreversible::Power(*power).question())
+                .collect();
+            assert_eq!(asked[0], None, "sleeping asked");
+            assert_eq!(asked[1], None, "hibernating asked");
+            for (power, card) in Power::ALL.iter().zip(&asked).skip(2) {
+                let (title, text, confirm) = card.clone().expect("a card");
+                assert_eq!(title, format!("{confirm}?"), "{power:?}");
+                assert_eq!(text, "Unsaved work in open programs may be lost.");
             }
-        }
-
-        /// The property the whole row exists to have.
-        ///
-        /// A counter stands in for the machine, because the branch this
-        /// mirrors is the one in `actions::once_answered` that calls
-        /// `Irreversible::apply`, and a test that called the real one would
-        /// pass by switching off the computer it was running on.
-        #[test]
-        fn a_mistyped_query_cannot_reach_the_machine() {
-            let asked = Asked::default();
-            let mut done = 0;
-
-            // Somebody types something that happens to land on "Shut Down" and
-            // presses Enter, then gives up and tries another one.
-            for power in Power::ALL {
-                if asked.press(*power) == Press::Answers {
-                    done += 1;
-                }
-            }
-
-            assert_eq!(done, 0, "a first press ran a power command");
-        }
-
-        #[test]
-        fn is_run_by_the_second_press_and_not_the_first() {
-            let asked = Asked::default();
-            let at = Instant::now();
-
-            assert_eq!(asked.pressed_at(Power::Shutdown, at), Press::Asks);
             assert_eq!(
-                asked.pressed_at(Power::Shutdown, at + Duration::from_secs(1)),
-                Press::Answers,
-            );
-        }
-
-        #[test]
-        fn is_asked_about_again_once_it_has_been_answered() {
-            // Otherwise one answer would stand for the rest of the session and
-            // the next press would go straight through.
-            let asked = Asked::default();
-            let at = Instant::now();
-
-            asked.pressed_at(Power::Restart, at);
-            assert_eq!(
-                asked.pressed_at(Power::Restart, at + Duration::from_secs(1)),
-                Press::Answers,
-            );
-            assert_eq!(
-                asked.pressed_at(Power::Restart, at + Duration::from_secs(2)),
-                Press::Asks,
-                "the answer was spent and still let a single press through",
-            );
-        }
-
-        #[test]
-        fn does_not_take_the_repeats_of_a_held_key_for_an_answer() {
-            /*
-             * Enter repeats about thirty times a second while it is held, and
-             * every repeat arrives as another press on the selected row. A
-             * question that only checked "has it been asked already" would be
-             * answered by the first of them, roughly thirty milliseconds after
-             * it was asked, by somebody who has not let go of the key yet.
-             */
-            let asked = Asked::default();
-            let at = Instant::now();
-
-            assert_eq!(asked.pressed_at(Power::Shutdown, at), Press::Asks);
-
-            for repeat in 1..=200 {
-                let held = at + Duration::from_millis(repeat * 30);
-
-                assert_eq!(
-                    asked.pressed_at(Power::Shutdown, held),
-                    Press::TooSoon,
-                    "a key held for {} ms shut the machine down",
-                    repeat * 30,
-                );
-            }
-        }
-
-        #[test]
-        fn a_question_nobody_answered_is_asked_again_rather_than_left_open() {
-            let asked = Asked::default();
-            let at = Instant::now();
-
-            asked.pressed_at(Power::Shutdown, at);
-
-            // Long enough afterwards to be a different visit to the launcher.
-            assert_eq!(
-                asked.pressed_at(Power::Shutdown, at + STILL_ASKED + Duration::from_secs(1)),
-                Press::Asks,
-            );
-        }
-
-        #[test]
-        fn one_question_never_answers_for_another() {
-            // Asking about sleeping and then pressing Enter on the row below
-            // it must not inherit the open question. That is how "sleep" ends
-            // up shutting the machine down.
-            let asked = Asked::default();
-            let at = Instant::now();
-
-            asked.pressed_at(Power::Sleep, at);
-
-            assert_eq!(
-                asked.pressed_at(Power::Shutdown, at + Duration::from_secs(1)),
-                Press::Asks,
-            );
-            assert_eq!(
-                asked.pressed_at(Power::Shutdown, at + Duration::from_secs(2)),
-                Press::Answers,
-                "the new question could not be answered either",
-            );
-        }
-
-        /// Emptying the bin is asked about on exactly the same terms.
-        ///
-        /// It shares the state and the rule rather than carrying a
-        /// confirmation of its own, which is what makes "no single press ever
-        /// means yes" one property with one set of tests instead of two that
-        /// can drift.
-        #[test]
-        fn emptying_the_recycle_bin_takes_two_presses_like_everything_else() {
-            let asked = Asked::default();
-            let at = Instant::now();
-
-            assert_eq!(
-                asked.pressed_at(Irreversible::EmptyRecycleBin, at),
-                Press::Asks,
-                "the first press emptied the bin",
-            );
-            assert_eq!(
-                asked.pressed_at(
-                    Irreversible::EmptyRecycleBin,
-                    at + Duration::from_millis(30)
-                ),
-                Press::TooSoon,
-                "the repeat of a held key emptied the bin",
-            );
-            assert_eq!(
-                asked.pressed_at(Irreversible::EmptyRecycleBin, at + Duration::from_secs(1)),
-                Press::Answers,
-            );
-        }
-
-        /// The two kinds of question cannot answer for each other.
-        ///
-        /// One state holds one question, so the comparison inside it is the
-        /// only thing keeping "press Enter again to shut down" from being
-        /// answered by an Enter on the row underneath.
-        #[test]
-        fn a_question_about_the_machine_is_not_answered_by_one_about_the_bin() {
-            let asked = Asked::default();
-            let at = Instant::now();
-
-            asked.pressed_at(Power::Shutdown, at);
-
-            assert_eq!(
-                asked.pressed_at(Irreversible::EmptyRecycleBin, at + Duration::from_secs(1)),
-                Press::Asks,
-                "an open question about shutting down emptied the recycle bin",
-            );
-
-            let asked = Asked::default();
-            asked.pressed_at(Irreversible::EmptyRecycleBin, at);
-
-            assert_eq!(
-                asked.pressed_at(Power::Shutdown, at + Duration::from_secs(1)),
-                Press::Asks,
-                "an open question about the recycle bin shut the machine down",
-            );
-        }
-
-        #[test]
-        fn the_launcher_going_away_takes_the_question_with_it() {
-            // Dismissing and coming back is a new visit. Without this, asking
-            // about "Shut Down", pressing Escape, and finding the row again a
-            // moment later would need one press rather than two.
-            let asked = Asked::default();
-            let at = Instant::now();
-
-            asked.pressed_at(Power::Shutdown, at);
-            asked.forget();
-
-            assert_eq!(
-                asked.pressed_at(Power::Shutdown, at + Duration::from_secs(1)),
-                Press::Asks,
+                asked[4].as_ref().map(|card| card.2.as_str()),
+                Some("Shut Down")
             );
         }
 
@@ -1158,7 +876,6 @@ mod tests {
                 );
                 assert!(seen.insert(power.id()), "two of them share {}", power.id());
                 assert_eq!(Power::from_id(power.id()), Some(*power));
-                assert!(!power.question().is_empty());
                 assert!(!power.under_way().is_empty());
             }
 

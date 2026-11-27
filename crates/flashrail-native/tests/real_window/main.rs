@@ -58,7 +58,13 @@ in_child!(
     autohide_off_keeps_it_and_the_key_brings_it_forward,
     typing_searches_and_enter_opens_the_selected_row,
     the_brains_own_search_answers,
-    each_dialog_is_shown_and_answered,
+    a_picker_is_unowned_with_the_launcher_away,
+    a_question_hides_and_comes_back_with_the_launcher,
+    an_enter_held_from_the_row_does_not_answer,
+    the_summon_key_puts_a_card_away,
+    a_question_asked_hidden_summons_the_launcher,
+    quit_with_a_card_up_answers_it_and_runs_its_at_quit,
+    question_shots,
     the_tray_menu_runs_beside_the_drain_and_a_summon_closes_it,
     a_quit_ends_the_app_with_0,
     a_restart_ends_the_app_with_75,
@@ -66,7 +72,6 @@ in_child!(
     twenty_summons_and_hides_come_back_to_where_they_began,
     a_compact_launcher_opens_downward_from_its_top_edge,
     a_compact_launcher_opens_downward_with_the_blur_guard_on,
-    a_dialog_over_the_launcher_keeps_it_up,
     a_compact_launcher_folds_back_when_another_program_takes_the_keyboard,
     twenty_folds_come_back_to_where_they_began,
     a_launch_forwarded_while_a_quit_waits_is_left_for_the_next_app,
@@ -130,9 +135,30 @@ const CASES: &[(&str, fn())] = &[
         the_brains_own_search_answers,
     ),
     (
-        "launcher::each_dialog_is_shown_and_answered",
-        each_dialog_is_shown_and_answered,
+        "launcher::a_picker_is_unowned_with_the_launcher_away",
+        a_picker_is_unowned_with_the_launcher_away,
     ),
+    (
+        "launcher::a_question_hides_and_comes_back_with_the_launcher",
+        a_question_hides_and_comes_back_with_the_launcher,
+    ),
+    (
+        "launcher::an_enter_held_from_the_row_does_not_answer",
+        an_enter_held_from_the_row_does_not_answer,
+    ),
+    (
+        "launcher::the_summon_key_puts_a_card_away",
+        the_summon_key_puts_a_card_away,
+    ),
+    (
+        "launcher::a_question_asked_hidden_summons_the_launcher",
+        a_question_asked_hidden_summons_the_launcher,
+    ),
+    (
+        "launcher::quit_with_a_card_up_answers_it_and_runs_its_at_quit",
+        quit_with_a_card_up_answers_it_and_runs_its_at_quit,
+    ),
+    ("launcher::question_shots", question_shots),
     (
         "launcher::the_tray_menu_runs_beside_the_drain_and_a_summon_closes_it",
         the_tray_menu_runs_beside_the_drain_and_a_summon_closes_it,
@@ -160,10 +186,6 @@ const CASES: &[(&str, fn())] = &[
     (
         "launcher::a_compact_launcher_opens_downward_with_the_blur_guard_on",
         a_compact_launcher_opens_downward_with_the_blur_guard_on,
-    ),
-    (
-        "launcher::a_dialog_over_the_launcher_keeps_it_up",
-        a_dialog_over_the_launcher_keeps_it_up,
     ),
     (
         "launcher::a_compact_launcher_folds_back_when_another_program_takes_the_keyboard",

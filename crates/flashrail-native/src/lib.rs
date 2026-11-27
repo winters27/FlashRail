@@ -299,6 +299,9 @@ fn follow(events: Arc<ui::events::Events>, cx: &mut App) {
                         if let Some(progress) = &changes.store_install {
                             view.store_progress(progress, cx);
                         }
+                        if let Some(front) = changes.question {
+                            view.question_changed(front, cx);
+                        }
                     });
                 });
             }

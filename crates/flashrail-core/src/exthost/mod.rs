@@ -28,7 +28,7 @@ use crate::helper::{AsyncHelper, Io, SpawnError, Spec, CREATE_NO_WINDOW};
 use tokio_util::codec::{FramedRead, FramedWrite};
 
 pub use api::{ApiLayer, UiEvent};
-pub use bridge::{Alert, AppInfo, Bridge, Clip};
+pub use bridge::{Alert, AppInfo, Bridge, Clip, Ended};
 pub use manager::{CommandEnv, CommandMode, LaunchType, LoadOptions, ManagerClient, Reading};
 pub use rpc::{Incoming, RpcError, RpcPeer};
 pub use storage::Storage;
@@ -145,6 +145,7 @@ impl ExtHost {
         // Inbound: framed reads fed to the peer.
         let reader_peer = peer.clone();
         let reader_alive = alive.clone();
+        let reader_api = api.clone();
         let mut reader = FramedRead::new(stdout, framing::codec());
         tokio::spawn(async move {
             while let Some(frame) = reader.next().await {
@@ -170,6 +171,8 @@ impl ExtHost {
             reader_alive.store(false, std::sync::atomic::Ordering::Relaxed);
             crate::say!("extension host stopped answering");
             reader_peer.give_up_on_everything("the extension host stopped");
+            // Every command it ran went with it, and so does every question one asked.
+            reader_api.host_ended();
         });
 
         /*
@@ -455,6 +458,8 @@ impl ExtHost {
             .unwrap_or_else(|e| e.into_inner())
             .remove(session_id)
             .map(|session| session.extension);
+        // A question it asked has nobody left to act on its answer.
+        self.api.session_ended(session_id);
 
         let answered =
             match tokio::time::timeout(ANSWER_WITHIN, self.manager.unload(session_id)).await {

@@ -16,6 +16,7 @@ use flashrail_core::bus::{Bus, Event, Subscription};
 use flashrail_core::commands::extension_updates::ExtensionUpdatesChanged;
 use flashrail_core::commands::settings::PreferencesChanged;
 use flashrail_core::commands::store::StoreInstall;
+use flashrail_core::questions::{FrontQuestion, QuestionChanged};
 use flashrail_core::session::SystemSettingChanged;
 use flashrail_core::update::UpdateChanged;
 use flashrail_core::RegistryUpdated;
@@ -52,6 +53,8 @@ pub struct Changes {
     pub ai_asking: Option<Option<Asking>>,
     /// Less motion asked for, or the caret's blink changed.
     pub system_settings: Option<<SystemSettingChanged as Event>::Payload>,
+    /// The question in front: `Some(None)` means nothing is waiting any more.
+    pub question: Option<Option<FrontQuestion>>,
 }
 
 impl Changes {
@@ -64,6 +67,7 @@ impl Changes {
             && self.store_install.is_none()
             && self.ai_asking.is_none()
             && self.system_settings.is_none()
+            && self.question.is_none()
     }
 }
 
@@ -76,13 +80,14 @@ pub struct Events {
     store_install: Slot<StoreInstall>,
     ai_asking: Slot<AiAsking>,
     system_settings: Slot<SystemSettingChanged>,
+    question: Slot<QuestionChanged>,
     wake: async_channel::Sender<()>,
     woken: async_channel::Receiver<()>,
     subscriptions: Mutex<Vec<Subscription>>,
 }
 
 /// The names of the events [`Events::subscribe`] listens to, as the brain publishes them.
-pub const SUBSCRIBED: [&str; 7] = [
+pub const SUBSCRIBED: [&str; 8] = [
     PreferencesChanged::NAME,
     RegistryUpdated::NAME,
     UpdateChanged::NAME,
@@ -90,6 +95,7 @@ pub const SUBSCRIBED: [&str; 7] = [
     StoreInstall::NAME,
     AiAsking::NAME,
     SystemSettingChanged::NAME,
+    QuestionChanged::NAME,
 ];
 
 impl Events {
@@ -104,6 +110,7 @@ impl Events {
             store_install: Slot::default(),
             ai_asking: Slot::default(),
             system_settings: Slot::default(),
+            question: Slot::default(),
             wake,
             woken,
             subscriptions: Mutex::new(Vec::new()),
@@ -116,6 +123,7 @@ impl Events {
             follow::<StoreInstall>(bus, &events, |e| &e.store_install),
             follow::<AiAsking>(bus, &events, |e| &e.ai_asking),
             follow::<SystemSettingChanged>(bus, &events, |e| &e.system_settings),
+            follow::<QuestionChanged>(bus, &events, |e| &e.question),
         ];
         *events
             .subscriptions
@@ -144,6 +152,7 @@ impl Events {
             store_install: self.store_install.take(),
             ai_asking: self.ai_asking.take(),
             system_settings: self.system_settings.take(),
+            question: self.question.take(),
         }
     }
 
@@ -212,7 +221,7 @@ mod tests {
         let changes = events.take();
         assert_eq!(changes.system_settings, Some(settings));
         assert!(changes.registry.is_none() && changes.update.is_none());
-        assert_eq!(SUBSCRIBED.len(), 7);
+        assert_eq!(SUBSCRIBED.len(), 8);
         assert_eq!(bus.subscribers::<SystemSettingChanged>(), 1);
         events.unsubscribe();
         assert_eq!(bus.subscribers::<SystemSettingChanged>(), 0);

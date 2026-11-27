@@ -9,12 +9,15 @@ use flashrail_core::platform::FakePlatform;
 use flashrail_core::presenter::FakeShell;
 use flashrail_core::startup::FakeStartup;
 
-/// What a case gets: the core and the three fakes it was built on.
+/// What a case gets: the core and the fakes it was built on.
 pub struct Built {
     pub core: &'static Core,
     pub shell: Arc<FakeShell>,
     pub platform: Arc<FakePlatform>,
     pub startup: Arc<FakeStartup>,
+    /// What sets a display's mode: a recording stand-in on a 2560 x 1440 at 144 Hz display, so
+    /// no case changes this machine's screen (m7).
+    pub displays: Arc<flashrail_core::displays::Recording>,
 }
 
 /// A development core whose data folder is `data`, reading resources from the repository.
@@ -42,6 +45,8 @@ pub fn core_with(data: &Path, install: Install, startup: FakeStartup) -> Built {
         platform.clone(),
     )
     .expect("a core builds on the fakes");
+    let displays = Arc::new(flashrail_core::displays::Recording::new(2560, 1440, 144));
+    core.displays.replace(displays.clone());
     BUILT
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -51,6 +56,7 @@ pub fn core_with(data: &Path, install: Install, startup: FakeStartup) -> Built {
         shell,
         platform,
         startup,
+        displays,
     }
 }
 
@@ -290,6 +296,18 @@ impl Drop for EndsHost {
     fn drop(&mut self) {
         let core = self.0;
         drop(core.threads.handle().block_on(core.host.take_running()));
+    }
+}
+
+/// The question in front once one is, within [`HOST_WAIT`].
+pub fn front(core: &'static Core) -> flashrail_core::questions::FrontQuestion {
+    let deadline = std::time::Instant::now() + HOST_WAIT;
+    loop {
+        if let Some(front) = core.questions.front() {
+            return front;
+        }
+        assert!(std::time::Instant::now() < deadline, "no question was asked");
+        std::thread::sleep(std::time::Duration::from_millis(2));
     }
 }
 

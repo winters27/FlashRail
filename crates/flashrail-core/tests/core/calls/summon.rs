@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use flashrail_core::presenter::{Call, Dismiss};
-use flashrail_core::system::{Irreversible, Press};
+use flashrail_core::questions::{Answer, Asker, Question};
 
 use crate::support::core_in;
 
@@ -62,15 +62,31 @@ fn show() {
     );
 }
 
-/// However the launcher went away: the open question is dropped, the jump lists are
-/// let go, the release is armed, and the icons are written behind the caller.
+/// However the launcher went away: a card that lapses with it is taken back and one that stays
+/// is kept, the jump lists are let go, the release is armed, and the icons are written behind the
+/// caller.
 #[test]
 fn went_away() {
     let temp = crate::support::data_dir();
     let built = core_in(temp.path());
     let core = built.core;
 
-    assert_eq!(core.asked.press(Irreversible::EmptyRecycleBin), Press::Asks);
+    built.shell.show(flashrail_core::presenter::Window::Launcher);
+    let lapsing = core.questions.ask(
+        core,
+        Question {
+            lapses: true,
+            ..Question::new(Asker::Flashrail("power"), "Shut Down?", "", "Shut Down")
+        },
+        None,
+    );
+    let staying = core.questions.ask(
+        core,
+        Question::new(Asker::Flashrail("quit-all"), "Quit All Applications", "", "Close Them"),
+        None,
+    );
+    built.shell.hide(flashrail_core::presenter::Window::Launcher);
+    built.shell.clear();
     core.fresh_jumplists.renew(Vec::new());
     assert!(core.fresh_jumplists.held().0.is_some());
     // On a thread of its own: extracting an icon initialises COM on the thread it runs on.
@@ -89,10 +105,17 @@ fn went_away() {
         "the summon's history copies were kept for the next one"
     );
     assert_eq!(
-        core.asked.pressed_at(Irreversible::EmptyRecycleBin, Instant::now() + Duration::from_secs(1)),
-        Press::Asks,
-        "the question asked before the launcher went away is not answered after it"
+        crate::support::within(core, "the lapsing card's answer", lapsing),
+        Answer::Withdrawn,
+        "the card about the row outlived the launcher"
     );
+    assert_eq!(
+        core.questions.front().map(|front| front.id),
+        Some(staying.id),
+        "a question that stays through a hide went with it"
+    );
+    core.questions.withdraw(core, staying.id);
+    built.shell.clear();
     assert!(core.fresh_jumplists.held().0.is_none(), "the jump lists were let go");
     assert!(
         temp.path().join("icons.json").exists(),
@@ -144,7 +167,7 @@ fn blurred() {
 
     let held = core
         .dismiss_on_blur
-        .hold(flashrail_core::summon::Holder::Picker("session".to_string()));
+        .hold(flashrail_core::summon::Holder::Capture);
     assert!(!flashrail_core::summon::blurred(core, core.launcher.stamp()), "a hold keeps it up");
     drop(held);
 

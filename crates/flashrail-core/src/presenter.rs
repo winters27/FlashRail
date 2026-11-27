@@ -120,24 +120,6 @@ impl Look {
     }
 }
 
-/// A message dialog's tone.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MessageKind {
-    Info,
-    Warning,
-    Error,
-}
-
-/// A message dialog's buttons.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum MessageButtons {
-    Ok,
-    OkCancel,
-    YesNo,
-    /// An affirmative and a cancelling button with these labels.
-    OkCancelCustom(String, String),
-}
-
 /// A file type a picker offers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Filter {
@@ -145,15 +127,10 @@ pub struct Filter {
     pub extensions: Vec<String>,
 }
 
-/// A question only a dialog can ask.
+/// One of Windows' own pickers (D258). A question with buttons is a card in the launcher
+/// (`questions`), never a dialog.
 #[derive(Clone, Debug, PartialEq)]
 pub enum DialogRequest {
-    Message {
-        title: String,
-        text: String,
-        kind: MessageKind,
-        buttons: MessageButtons,
-    },
     PickFiles {
         title: String,
         filters: Vec<Filter>,
@@ -173,9 +150,7 @@ pub enum DialogRequest {
 /// What the person answered.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DialogAnswer {
-    /// A message dialog: whether the affirmative button was pressed.
-    Pressed(bool),
-    /// A picker: what was chosen, empty when cancelled.
+    /// What was chosen, empty when cancelled.
     Paths(Vec<PathBuf>),
 }
 
@@ -217,16 +192,10 @@ impl Filter {
 }
 
 impl DialogAnswer {
-    /// Whether a message dialog's affirmative button was pressed; never for a picker.
-    pub fn pressed(&self) -> bool {
-        matches!(self, DialogAnswer::Pressed(true))
-    }
-
-    /// What a picker chose, nothing when it was cancelled or was a message.
+    /// What a picker chose, nothing when it was cancelled.
     pub fn paths(self) -> Vec<PathBuf> {
         match self {
             DialogAnswer::Paths(paths) => paths,
-            DialogAnswer::Pressed(_) => Vec::new(),
         }
     }
 
@@ -237,20 +206,16 @@ impl DialogAnswer {
 }
 
 impl DialogRequest {
-    /// What the person answered by cancelling: no for a message, nothing chosen for a picker.
+    /// What the person answered by cancelling: nothing chosen.
     pub fn cancelled(&self) -> DialogAnswer {
-        match self {
-            DialogRequest::Message { .. } => DialogAnswer::Pressed(false),
-            _ => DialogAnswer::Paths(Vec::new()),
-        }
+        DialogAnswer::Paths(Vec::new())
     }
 }
 
-/// Asks, and waits for the answer on the calling thread.
+/// Shows a picker, and waits for the answer on the calling thread.
 ///
-/// For code that is not async, on a thread that may wait, such as the
-/// blocking pool the extension bridge runs on; async code awaits
-/// [`Shell::dialog`] itself. The presenter answers on the UI thread, so asked
+/// For code that is not async, on a thread that may wait; async code awaits
+/// [`crate::pickers::pick`] itself. The presenter answers on the UI thread, so asked
 /// from there the answer could never come: it is then cancelled at once,
 /// without asking, and said in the log.
 pub fn ask_and_wait(core: &'static crate::core::Core, request: DialogRequest) -> DialogAnswer {
@@ -333,6 +298,12 @@ pub enum Call {
     Restart,
 }
 
+/// An answer [`FakeShell`] gives the next dialog: at once, or when its case sends it.
+enum Queued {
+    Now(DialogAnswer),
+    Later(tokio::sync::oneshot::Receiver<DialogAnswer>),
+}
+
 /// A [`Shell`] that records every call and answers from what it was told.
 #[derive(Default)]
 pub struct FakeShell {
@@ -341,7 +312,7 @@ pub struct FakeShell {
     native: Mutex<Vec<Window>>,
     launcher: Mutex<Option<isize>>,
     owned: Mutex<Vec<isize>>,
-    answers: Mutex<Vec<DialogAnswer>>,
+    answers: Mutex<Vec<Queued>>,
     jobs: Mutex<Vec<MainJob>>,
     /// The dismissals not yet carried out: each is answered by the next [`FakeShell::run_pending`].
     put_aways: Mutex<Vec<tokio::sync::oneshot::Sender<()>>>,
@@ -393,7 +364,21 @@ impl FakeShell {
 
     /// Queues the answer the next dialog gets. Without one a dialog is cancelled.
     pub fn answer(&self, answer: DialogAnswer) {
-        self.answers.lock().unwrap_or_else(|p| p.into_inner()).push(answer);
+        self.answers
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(Queued::Now(answer));
+    }
+
+    /// Queues an answer the next dialog waits for: it stays open until the case sends it, and
+    /// answers cancelled if the sender is dropped.
+    pub fn answer_later(&self) -> tokio::sync::oneshot::Sender<DialogAnswer> {
+        let (send, later) = tokio::sync::oneshot::channel();
+        self.answers
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(Queued::Later(later));
+        send
     }
 
     /// Runs the queued UI-thread jobs, in order, on the calling thread, then
@@ -514,12 +499,17 @@ impl Shell for FakeShell {
         let cancelled = request.cancelled();
         self.record(Call::Dialog(request));
         let mut answers = self.answers.lock().unwrap_or_else(|p| p.into_inner());
-        let answer = if answers.is_empty() {
-            cancelled
+        let queued = if answers.is_empty() {
+            Queued::Now(cancelled.clone())
         } else {
             answers.remove(0)
         };
-        Box::pin(async move { answer })
+        Box::pin(async move {
+            match queued {
+                Queued::Now(answer) => answer,
+                Queued::Later(later) => later.await.unwrap_or(cancelled),
+            }
+        })
     }
 
     fn run_on_main(&self, job: MainJob) {

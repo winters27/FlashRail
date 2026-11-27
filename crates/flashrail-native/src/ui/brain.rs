@@ -161,6 +161,11 @@ pub trait Brain: Send + Sync + 'static {
     /// a second launch that asked for nothing brings the launcher up. Returns
     /// once it has been handed on.
     fn forwarded(&self, from_a_second_launch: bool, argv: Vec<String>);
+    /// The question in front as the brain holds it now, read when the launcher is made, at a
+    /// summon and when a change says nothing is in front.
+    fn question(&self) -> Option<flashrail_core::questions::FrontQuestion>;
+    /// Answers question `id` with a press of its card.
+    fn answer_question(&self, id: u64, answer: flashrail_core::questions::Answer);
 }
 
 /// The search outside the index under way: its files as soon as they are found, ahead of the
@@ -809,6 +814,14 @@ impl Brain for CoreBrain {
             flashrail_core::summon::toggle_main(self.0, Instant::now());
         }
     }
+
+    fn question(&self) -> Option<flashrail_core::questions::FrontQuestion> {
+        self.0.questions.front()
+    }
+
+    fn answer_question(&self, id: u64, answer: flashrail_core::questions::Answer) {
+        self.0.questions.answer(self.0, id, answer);
+    }
 }
 
 /// Whether a forwarded command line asks for the memory readout rather than a summon.
@@ -863,6 +876,7 @@ pub enum BrainCall {
     ForgetFilePreviews,
     Favorites,
     Forwarded(bool, Vec<String>),
+    AnswerQuestion(u64, flashrail_core::questions::Answer),
 }
 
 /// The asks a [`FakeBrain`] holds until they are let go, as a share that does not answer holds
@@ -917,6 +931,7 @@ pub struct FakeBrain {
     favorites: Mutex<Vec<Row>>,
     numeric: Mutex<bool>,
     emoji: Mutex<flashrail_core::emoji::Primary>,
+    question: Mutex<Option<flashrail_core::questions::FrontQuestion>>,
 }
 
 impl Default for FakeBrain {
@@ -952,11 +967,17 @@ impl Default for FakeBrain {
             favorites: Mutex::new(Vec::new()),
             numeric: Mutex::new(false),
             emoji: Mutex::new(flashrail_core::emoji::Primary::default()),
+            question: Mutex::new(None),
         }
     }
 }
 
 impl FakeBrain {
+    /// The question in front from now on, as `question` answers it; an answer takes it away.
+    pub fn set_question(&self, front: Option<flashrail_core::questions::FrontQuestion>) {
+        *self.question.lock().unwrap_or_else(|p| p.into_inner()) = front;
+    }
+
     /// Whether Ctrl and a digit pick a row, as the keys the next read answers from.
     pub fn set_numeric(&self, on: bool) {
         *self.numeric.lock().unwrap_or_else(|p| p.into_inner()) = on;
@@ -1602,6 +1623,19 @@ impl Brain for FakeBrain {
 
     fn forwarded(&self, from_a_second_launch: bool, argv: Vec<String>) {
         self.record(BrainCall::Forwarded(from_a_second_launch, argv));
+    }
+
+    // A read of state, as the system settings are, and not recorded.
+    fn question(&self) -> Option<flashrail_core::questions::FrontQuestion> {
+        self.question.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    fn answer_question(&self, id: u64, answer: flashrail_core::questions::Answer) {
+        self.record(BrainCall::AnswerQuestion(id, answer));
+        let mut front = self.question.lock().unwrap_or_else(|p| p.into_inner());
+        if front.as_ref().is_some_and(|front| front.id == id) {
+            *front = None;
+        }
     }
 }
 

@@ -170,6 +170,20 @@ fn every_event() -> Vec<Sample> {
                 id: "toast-1".to_string(),
             },
         ),
+        sample::<flashrail_core::questions::QuestionChanged>(
+            "QuestionChanged",
+            Some(flashrail_core::questions::FrontQuestion {
+                generation: 3,
+                id: 2,
+                title: "Quit All Applications".to_string(),
+                text: "Ask 7 programs to close? Any with unsaved work will ask you first.".to_string(),
+                confirm: "Close Them".to_string(),
+                cancel: "Cancel".to_string(),
+                destructive: true,
+                behind: 1,
+                deadline: None,
+            }),
+        ),
         sample::<flashrail_core::RegistryUpdated>("RegistryUpdated", 1234),
         sample::<flashrail_core::session::SystemSettingChanged>(
             "SystemSettingChanged",

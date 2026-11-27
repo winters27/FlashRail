@@ -11,8 +11,8 @@
 use std::sync::Arc;
 
 use crate::core::Core;
-use crate::presenter::{DialogRequest, MessageButtons, MessageKind};
 use crate::exthost::{Alert, AppInfo, Bridge, Clip};
+use crate::questions::{Asker, Question};
 
 pub struct FlashrailBridge {
     core: &'static Core,
@@ -170,39 +170,40 @@ impl Bridge for FlashrailBridge {
             .collect())
     }
 
-    fn confirm(&self, alert: &Alert) -> Result<bool, String> {
-        let buttons = match (alert.primary.as_deref(), alert.dismiss.as_deref()) {
-            (Some(yes), Some(no)) => {
-                MessageButtons::OkCancelCustom(yes.to_string(), no.to_string())
-            }
-            // Only one label given, so the other keeps the system's word for
-            // it. Inventing "Cancel" in English would be wrong on a machine
-            // that is not running in English.
-            (Some(yes), None) => {
-                MessageButtons::OkCancelCustom(yes.to_string(), "Cancel".to_string())
-            }
-            _ => MessageButtons::OkCancel,
-        };
-
-        let kind = if alert.destructive {
-            MessageKind::Warning
-        } else {
-            MessageKind::Info
+    fn confirm(&self, session: &str, alert: &Alert) -> Result<bool, String> {
+        // Raycast's own words where the alert gives none. The alert's icon and
+        // `rememberUserChoice` are not drawn: no command in use here needs them.
+        let question = Question {
+            cancel: alert.dismiss.clone().unwrap_or_else(|| "Cancel".to_string()),
+            destructive: alert.destructive,
+            ..Question::new(
+                Asker::Extension {
+                    session: session.to_string(),
+                },
+                &alert.title,
+                alert.message.as_deref().unwrap_or_default(),
+                alert.primary.as_deref().unwrap_or("OK"),
+            )
         };
 
         // Waiting is correct here and is why the API layer runs this off a
         // worker thread: the extension is awaiting an answer and there is
         // nothing to do until a person gives one.
-        Ok(crate::presenter::ask_and_wait(
-            self.core,
-            DialogRequest::Message {
-                title: alert.title.clone(),
-                text: alert.message.clone().unwrap_or_default(),
-                kind,
-                buttons,
-            },
-        )
-        .pressed())
+        Ok(self
+            .core
+            .questions
+            .ask_and_wait(self.core, question)
+            .confirmed())
+    }
+}
+
+impl crate::exthost::Ended for FlashrailBridge {
+    fn session_ended(&self, session: &str) {
+        self.core.questions.withdraw_session(self.core, session);
+    }
+
+    fn host_ended(&self) {
+        self.core.questions.withdraw_extensions(self.core);
     }
 }
 

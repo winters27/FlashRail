@@ -26,9 +26,11 @@ pub mod host_bridge;
 pub mod hotkey_host;
 pub mod load_registry;
 pub mod outside;
+pub mod pickers;
 pub mod placement;
 pub mod presenter;
 pub mod privacy;
+pub mod questions;
 pub mod quicklinks;
 pub mod reach;
 pub mod readopt_commands;
@@ -55,7 +57,6 @@ pub mod update;
 pub mod windowing;
 
 use flashrail_core::presenter::Call;
-use flashrail_core::summon::Holder;
 
 /// The crate root's: the launcher is sized from the appearance preference, its width
 /// kept between 560 and 1100.
@@ -130,14 +131,6 @@ fn capture_over() {
     );
     built.shell.run_pending();
     assert!(core.dismiss_on_blur.dismisses(), "the hold was never let go");
-
-    let picker = core.dismiss_on_blur.hold(Holder::Picker("session".to_string()));
-    flashrail_core::keep_main_through_capture(core);
-    flashrail_core::capture_over(core);
-    built.shell.run_pending();
-    assert!(core.dismiss_on_blur.held(), "another holder's hold is not the capture's to let go");
-    drop(picker);
-    assert!(core.dismiss_on_blur.dismisses());
 
     flashrail_core::capture_over(core);
     built.shell.run_pending();

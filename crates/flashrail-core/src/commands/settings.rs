@@ -1458,16 +1458,18 @@ pub async fn export_preferences(core: &'static crate::core::Core) -> Result<Opti
         preferences_transfer::to_json(&prefs)?
     };
 
-    let chosen = core
-        .shell
-        .dialog(crate::presenter::DialogRequest::save_file(
+    let chosen = crate::pickers::pick(
+        core,
+        crate::presenter::DialogRequest::save_file(
             "Export settings",
             "flashrail-settings.json",
             "Settings",
             &["json"],
-        ))
-        .await
-        .path();
+        ),
+        crate::pickers::Back::Stay,
+    )
+    .await
+    .path();
 
     // Nothing chosen is not a failure. Somebody opened the dialog and changed
     // their mind, which is an ordinary thing to do and needs no message.
@@ -1489,15 +1491,17 @@ pub async fn export_preferences(core: &'static crate::core::Core) -> Result<Opti
 /// goes through `set_preferences`, so an imported hotkey is rebound and an
 /// imported source list is rescanned, exactly as if it had been typed.
 pub async fn import_preferences(core: &'static crate::core::Core) -> Result<Option<Imported>, String> {
-    let chosen = core
-        .shell
-        .dialog(crate::presenter::DialogRequest::pick_file(
+    let chosen = crate::pickers::pick(
+        core,
+        crate::presenter::DialogRequest::pick_file(
             "Import settings",
             "Settings a launcher wrote",
             &["json", "rayconfig", "zip"],
-        ))
-        .await
-        .path();
+        ),
+        crate::pickers::Back::Stay,
+    )
+    .await
+    .path();
 
     let Some(path) = chosen else {
         return Ok(None);

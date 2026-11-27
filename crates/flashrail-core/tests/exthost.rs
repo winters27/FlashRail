@@ -274,7 +274,7 @@ impl Bridge for StubBridge {
         }])
     }
 
-    fn confirm(&self, alert: &Alert) -> Result<bool, String> {
+    fn confirm(&self, _session: &str, alert: &Alert) -> Result<bool, String> {
         if let Some(waiting) = &self.confirming {
             waiting.hold();
         }

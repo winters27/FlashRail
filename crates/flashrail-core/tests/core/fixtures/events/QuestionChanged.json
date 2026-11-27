@@ -1,0 +1,10 @@
+{
+  "generation": 3,
+  "id": 2,
+  "title": "Quit All Applications",
+  "text": "Ask 7 programs to close? Any with unsaved work will ask you first.",
+  "confirm": "Close Them",
+  "cancel": "Cancel",
+  "destructive": true,
+  "behind": 1
+}

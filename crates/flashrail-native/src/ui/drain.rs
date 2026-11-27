@@ -354,9 +354,7 @@ fn apply(driver: &mut Driver, presenter: &mut Presenter, command: Command, cx: &
                 );
             }
         }
-        Command::Dialog(request, answer) => {
-            crate::ui::dialog::ask(presenter.core, presenter.hwnd, request, answer)
-        }
+        Command::Dialog(request, answer) => crate::ui::dialog::ask(presenter.core, request, answer),
         Command::Quit { restart } => {
             presenter
                 .restart
@@ -391,8 +389,8 @@ fn hwnd(raw: isize) -> HWND {
     HWND(raw as *mut core::ffi::c_void)
 }
 
-/// Whether `window` belongs to this process: the launcher's own dialog, its tray menu, any
-/// window Flashrail made. No window (nothing in front) belongs to nobody.
+/// Whether `window` belongs to this process: its tray menu, the capture overlay, any window
+/// Flashrail made. No window (nothing in front) belongs to nobody.
 fn is_own_window(window: HWND) -> bool {
     if window.0.is_null() {
         return false;
@@ -497,7 +495,7 @@ fn refocus(presenter: &Presenter, cx: &mut AsyncApp) -> bool {
     took
 }
 
-/// Reports the summon's paint on the first frame drawn with the field focused
+/// Reports the summon's paint on the first frame drawn with the field (or a card up) focused
 /// in an active window, waiting at most [`PAINT_WAIT_FRAMES`] frames, and not
 /// at all once the window is hidden.
 fn await_paint(
@@ -509,7 +507,7 @@ fn await_paint(
 ) {
     window.on_next_frame(move |window, cx| {
         guard("the summon's paint", || {
-            if view.read(cx).field_focused(window, cx) && window.is_window_active() {
+            if view.read(cx).keyboard_taken(window, cx) && window.is_window_active() {
                 brain.painted();
             } else if left > 0 && is_visible(hwnd) {
                 await_paint(window, view, brain, hwnd, left - 1);
@@ -605,9 +603,9 @@ impl Ops for Effects<'_> {
         let front = unsafe { GetForegroundWindow() };
         let in_front = front.0 as isize == raw;
         let shown = raw != 0 && is_visible(raw) && !in_front;
-        // The keyboard gone to one of Flashrail's own windows (its dialog, which the launcher
-        // owns and would hide with it; its tray menu) is not the person going elsewhere: the
-        // launcher stays as it was, and nothing is counted.
+        // The keyboard gone to one of Flashrail's own windows (its tray menu, the capture
+        // overlay) is not the person going elsewhere: the launcher stays as it was, and nothing
+        // is counted.
         if !shown || is_own_window(front) {
             return false;
         }

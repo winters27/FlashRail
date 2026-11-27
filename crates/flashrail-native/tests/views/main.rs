@@ -24,6 +24,7 @@ mod not_drawn;
 mod panel;
 mod pointer;
 mod preview;
+mod question;
 mod route;
 mod scrollbar;
 mod tab;

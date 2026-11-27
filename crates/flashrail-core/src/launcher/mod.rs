@@ -20,5 +20,6 @@ pub mod panel;
 #[cfg(windows)]
 pub mod place;
 pub mod preview;
+pub mod question;
 pub mod rows;
 pub mod updates;

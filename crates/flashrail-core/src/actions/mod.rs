@@ -633,39 +633,7 @@ impl Action for RunBuiltin {
                 )
                 .len();
 
-                if targets == 0 {
-                    return Ok(Outcome::done("Nothing is open to close"));
-                }
-
-                crate::dismiss_main(ctx.core);
-
-                let agreed = ctx
-                    .core
-                    .shell
-                    .dialog(crate::presenter::DialogRequest::Message {
-                        title: "Quit All Applications".to_string(),
-                        text: format!(
-                            "Ask {targets} {} to close? Any with unsaved work will ask you first.",
-                            if targets == 1 { "program" } else { "programs" }
-                        ),
-                        kind: crate::presenter::MessageKind::Warning,
-                        buttons: crate::presenter::MessageButtons::OkCancelCustom(
-                            "Close them".to_string(),
-                            "Cancel".to_string(),
-                        ),
-                    })
-                    .await
-                    .pressed();
-
-                if !agreed {
-                    return Ok(Outcome::done("Left everything open"));
-                }
-
-                let said = tokio::task::spawn_blocking(crate::processes::quit_all)
-                    .await
-                    .map_err(|err| format!("could not ask programs to close: {err}"))??;
-
-                return Ok(Outcome::done(said));
+                return quit_all_asked(ctx, targets, crate::processes::quit_all).await;
             }
             // The launcher goes away first, or the confetti lands on it.
             "confetti" => {
@@ -699,16 +667,13 @@ impl Action for RunBuiltin {
                 return Ok(Outcome::done(said));
             }
             "install-extension" => {
-                crate::dismiss_main(ctx.core);
-
-                let chosen = ctx
-                    .core
-                    .shell
-                    .dialog(crate::presenter::DialogRequest::pick_folder(
-                        "Choose an extension folder",
-                    ))
-                    .await
-                    .path();
+                let chosen = crate::pickers::pick(
+                    ctx.core,
+                    crate::presenter::DialogRequest::pick_folder("Choose an extension folder"),
+                    crate::pickers::Back::Stay,
+                )
+                .await
+                .path();
 
                 // Nothing chosen is not a failure. Somebody opened the picker
                 // and changed their mind, which is an ordinary thing to do.
@@ -821,14 +786,15 @@ impl Action for ToggleSystem {
          *
          * Everything else on this list is one keystroke to put back: the
          * volume goes the other way, a radio goes back on, the theme goes back
-         * to light. Sleeping, signing out, restarting and switching off are
-         * not, and the second of them takes whatever was unsaved with it.
+         * to light. Signing out, restarting and switching off are not, and
+         * each takes whatever was unsaved with it. Sleeping and hibernating
+         * keep everything, so they ask nothing (D294).
          *
          * The gate is `from_id`, so a row that is not one of the five cannot
          * reach the asking and one that is cannot reach the line below it.
          */
         if let Some(power) = crate::system::Power::from_id(&object.target) {
-            return once_answered(ctx, power.into(), power.question().to_string()).await;
+            return once_answered(ctx, power.into()).await;
         }
 
         /*
@@ -839,7 +805,8 @@ impl Action for ToggleSystem {
          * than "3.7 GB in 412 items", and the second is what somebody needs to
          * decide. An empty bin is not asked about at all, because there is
          * nothing to lose and a question about nothing trains people to answer
-         * these without reading them.
+         * these without reading them. The empty reads the bin again as it
+         * runs, so a bin that changed meanwhile is the one it empties.
          */
         if object.target == EMPTY_RECYCLE_BIN {
             let held = crate::recycle_bin::held();
@@ -848,15 +815,7 @@ impl Action for ToggleSystem {
                 return Ok(Outcome::done("The recycle bin is already empty"));
             }
 
-            return once_answered(
-                ctx,
-                crate::system::Irreversible::EmptyRecycleBin,
-                format!(
-                    "Press Enter again to permanently delete {}",
-                    held.in_words()
-                ),
-            )
-            .await;
+            return once_answered(ctx, crate::system::Irreversible::EmptyRecycleBin(held)).await;
         }
 
         // Each says what it did rather than what it was asked to do, because
@@ -1459,34 +1418,67 @@ pub(crate) const AUDIO_OUTPUT: &str = "system.audio.output:";
 /// own commands, and it wears the bin's own mark for the same reason.
 pub(crate) const EMPTY_RECYCLE_BIN: &str = "system.recycle-bin.empty";
 
-/// Does something irreversible, but never on the press that asked about it.
+/// Asks in the launcher whether to ask `targets` programs to close, and only on a yes puts the
+/// launcher away and runs `close`: the programs' own save prompts must come forward, and the
+/// launcher stays up while it asks. `close` reads the programs again as it runs, so a count
+/// that changed meanwhile is the one it acts on.
+///
+/// `close` handed in, so a case can ask without closing every program on its machine.
+pub async fn quit_all_asked(
+    ctx: &ActionCtx,
+    targets: usize,
+    close: impl FnOnce() -> Result<String, String> + Send + 'static,
+) -> Result<Outcome, String> {
+    if targets == 0 {
+        return Ok(Outcome::done("Nothing is open to close"));
+    }
+    let core = ctx.core;
+    let question = crate::questions::Question {
+        destructive: true,
+        ..crate::questions::Question::new(
+            ctx.asker("quit-all"),
+            "Quit All Applications",
+            &format!(
+                "Ask {targets} {} to close? Any with unsaved work will ask you first.",
+                if targets == 1 { "program" } else { "programs" }
+            ),
+            "Close Them",
+        )
+    };
+    if !core.questions.ask(core, question, None).await.confirmed() {
+        return Ok(Outcome::done("Left everything open"));
+    }
+    crate::dismiss_main(core);
+    let said = tokio::task::spawn_blocking(close)
+        .await
+        .map_err(|err| format!("could not ask programs to close: {err}"))??;
+    Ok(Outcome::done(said))
+}
+
+/// Does something irreversible, but only once a card in the launcher was answered with its
+/// confirm button.
 ///
 /// **The only caller of [`crate::system::Irreversible::apply`], and it calls it
 /// from one arm.** That is the whole shape: everything destructive is a
 /// variant of one enum, the enum has one place that runs it, and that place is
-/// inside the branch that already holds the answer. There is no second route
-/// to any of it, which is what makes "no single press ever means yes" a fact
-/// about the code rather than about how carefully each call site was written.
+/// inside the branch that already holds a confirmed answer. There is no second
+/// route to any of it, which is what makes "no single key ever means yes" a fact
+/// about the code rather than about how carefully each call site was written:
+/// the card focuses Cancel and lets no Enter through inside its settle.
 ///
-/// The launcher deliberately stays open while a question is open. That is what
-/// makes a second press possible at all, and it is also the answer to "did it
-/// hear me": the row is still there with the question written under it.
+/// The card lapses when the launcher hides: it was asked of somebody looking at the row.
 ///
 /// The same gate covers the model, which reaches actions through this registry
 /// like everything else. Being told to shut the machine down, and having asked
-/// its own permission card, it still gets a question back rather than a
-/// shutdown, and it has to decide to say yes a second time.
+/// its own permission card, it still gets this card rather than a shutdown, and a
+/// person has to decide.
 ///
-/// The question is passed in rather than read off the enum, because one of
-/// them has to name what is about to go: "permanently delete 3.7 GB in 412
-/// items" is a different sentence every time it is asked, and a question that
-/// cannot say what it is about is a question nobody can answer properly.
+/// Sleeping and hibernating keep everything and ask nothing (D294).
 pub async fn once_answered(
     ctx: &ActionCtx,
     about: crate::system::Irreversible,
-    question: String,
 ) -> Result<Outcome, String> {
-    once_answered_by(ctx, about, question, move |core| about.apply(core)).await
+    once_answered_by(ctx, about, move |core| about.apply(core)).await
 }
 
 /// [`once_answered`], with what the answer does handed in.
@@ -1496,34 +1488,40 @@ pub async fn once_answered(
 pub async fn once_answered_by(
     ctx: &ActionCtx,
     about: crate::system::Irreversible,
-    question: String,
     apply: impl FnOnce(&'static crate::core::Core) -> Result<String, String> + Send + 'static,
 ) -> Result<Outcome, String> {
-    use crate::system::Press;
-
-    match ctx.core.asked.press(about) {
-        // A press that came too soon is the repeat of a held key rather than
-        // an answer, and repeating the question is the whole of the response
-        // to it: nothing has changed, and the question is still open.
-        Press::Asks | Press::TooSoon => Ok(Outcome::done(question)),
-
-        Press::Answers => {
-            // On a thread of its own, because one of these is not quick:
-            // emptying a bin holding tens of gigabytes takes as long as it
-            // takes, and an action that blocks the runtime while it runs takes
-            // every other answer down with it.
-            let core = ctx.core;
-            let said = tokio::task::spawn_blocking(move || apply(core))
-                .await
-                .map_err(|err| format!("that could not be started: {err}"))??;
-
-            // The screen is about to belong to a sign-in prompt or to nothing
-            // at all. Sitting on top of it until then helps nobody.
-            crate::dismiss_main(ctx.core);
-
-            Ok(Outcome::done(said))
+    let core = ctx.core;
+    if let Some((title, text, confirm)) = about.question() {
+        let question = crate::questions::Question {
+            destructive: true,
+            lapses: true,
+            ..crate::questions::Question::new(ctx.asker("power"), &title, &text, &confirm)
+        };
+        match core.questions.ask(core, question, None).await {
+            crate::questions::Answer::Confirmed => {}
+            // Put away with the launcher: nobody is looking, so nothing is said.
+            crate::questions::Answer::Withdrawn | crate::questions::Answer::Quit => {
+                return Ok(Outcome::done(String::new()));
+            }
+            crate::questions::Answer::Cancelled => {
+                return Ok(Outcome::done("Nothing was changed"));
+            }
         }
     }
+
+    // On a thread of its own, because one of these is not quick:
+    // emptying a bin holding tens of gigabytes takes as long as it
+    // takes, and an action that blocks the runtime while it runs takes
+    // every other answer down with it.
+    let said = tokio::task::spawn_blocking(move || apply(core))
+        .await
+        .map_err(|err| format!("that could not be started: {err}"))??;
+
+    // The screen is about to belong to a sign-in prompt or to nothing
+    // at all. Sitting on top of it until then helps nobody.
+    crate::dismiss_main(core);
+
+    Ok(Outcome::done(said))
 }
 
 fn run_system(id: &str) -> Result<String, String> {
@@ -4561,11 +4559,12 @@ impl Action for CopyFontName {
 
 /// Sets a display's resolution and refresh rate from its row.
 ///
-/// Applied, then asked about, then put back unless kept: a mode the driver
-/// accepts and the monitor does not is a black screen, and an undo nobody
-/// can see is no undo. The question is a native dialog raced against
-/// fifteen seconds. A "Keep" that arrives after the revert applies the mode
-/// again rather than being ignored, so the button on screen never lies.
+/// Tried, then asked about, then put back unless kept: a mode the driver accepts and the
+/// monitor does not is a black screen, and an undo nobody can see is no undo. The mode is tried
+/// dynamically and saved only on Keep, so a crash mid-question leaves it only until sign-in. The
+/// question is a card in the launcher, raced against fifteen seconds by this action, never by
+/// the view: at the deadline the action takes its card back and reverts, hidden or shown.
+/// Cancel is focused first, so an Enter on a black screen reverts.
 struct SetDisplayMode;
 
 #[async_trait]
@@ -4595,54 +4594,74 @@ impl Action for SetDisplayMode {
     }
 
     async fn run(&self, ctx: &ActionCtx, object: &Object) -> Result<Outcome, String> {
+        use crate::displays::Commit;
+        use crate::questions::{Answer, Asker, Question};
+
+        let core = ctx.core;
         let wanted = crate::displays::mode_from(&object.target)?;
         let said = crate::displays::said(&wanted);
+        let set = move |mode: crate::displays::Mode, commit: Commit| {
+            tokio::task::spawn_blocking(move || {
+                core.displays.get().set(&mode.device, &mode, commit)
+            })
+        };
 
-        let applying = wanted.clone();
-        let was = tokio::task::spawn_blocking(move || {
-            crate::displays::set(&applying.device, &applying)
-        })
-        .await
-        .map_err(|err| format!("could not change the display: {err}"))??;
+        let was = set(wanted.clone(), Commit::Try)
+            .await
+            .map_err(|err| format!("could not change the display: {err}"))??;
 
-        // The launcher goes away so the question is what is on screen.
-        crate::dismiss_main(ctx.core);
+        // The launcher stays, placed again on its display: a smaller mode can leave it off
+        // screen. The action moves what it just asked for; nothing listens for display changes.
+        let appearance = core.prefs.inner.lock().await.appearance.clone();
+        crate::apply_window_size(core, &appearance);
 
-        let mut answer = ctx.core.shell.dialog(crate::presenter::DialogRequest::Message {
-            title: "Keep these display settings?".to_string(),
-            text: format!("{said}. It goes back in fifteen seconds unless you keep it."),
-            kind: crate::presenter::MessageKind::Info,
-            buttons: crate::presenter::MessageButtons::OkCancelCustom(
-                "Keep".to_string(),
-                "Revert".to_string(),
-            ),
+        // Whichever comes first sets the mode back: this action's Revert or deadline, or the
+        // quit. The other finds it taken.
+        let back = was.clone();
+        let at_quit = crate::questions::at_quit(move || {
+            let _ = core.displays.get().set(&back.device, &back, Commit::Try);
         });
-
-        let kept = match tokio::time::timeout(crate::displays::KEEP_WITHIN, &mut answer).await {
-            Ok(answered) => answered.pressed(),
+        let asked = core.questions.ask(
+            core,
+            Question {
+                deadline: Some(std::time::Instant::now() + crate::displays::KEEP_WITHIN),
+                cancel: "Revert".to_string(),
+                ..Question::new(
+                    Asker::Flashrail("display-mode"),
+                    "Keep these display settings?",
+                    &said,
+                    "Keep",
+                )
+            },
+            Some(at_quit.clone()),
+        );
+        let id = asked.id;
+        let answer = match tokio::time::timeout(crate::displays::KEEP_WITHIN, asked).await {
+            Ok(answer) => answer,
+            // The deadline is the action's own: its card goes, whatever the window is doing.
             Err(_) => {
-                // No answer in time. The dialog is still on screen, and a
-                // late "Keep" is honoured by applying the mode again.
-                let again = wanted.clone();
-                tokio::spawn(async move {
-                    if answer.await.pressed() {
-                        let _ = tokio::task::spawn_blocking(move || {
-                            crate::displays::set(&again.device, &again)
-                        })
-                        .await;
-                    }
-                });
-                false
+                core.questions.withdraw(core, id);
+                Answer::Withdrawn
             }
         };
 
-        if !kept {
-            let back = was.clone();
-            tokio::task::spawn_blocking(move || crate::displays::set(&back.device, &back))
+        // The quit took it: the quit sets the mode back, and nothing is left to do here.
+        if crate::questions::take(&at_quit).is_none() {
+            return Ok(Outcome::done(String::new()));
+        }
+
+        if !answer.confirmed() {
+            set(was.clone(), Commit::Try)
                 .await
                 .map_err(|err| format!("could not put the display back: {err}"))??;
             return Ok(Outcome::done(format!("Put back {}", crate::displays::said(&was))));
         }
+
+        // Kept: applied again and saved. What this answers is the mode being kept, never the
+        // one to undo to, which stays the mode before the try (m6).
+        set(wanted.clone(), Commit::Keep)
+            .await
+            .map_err(|err| format!("could not keep the display mode: {err}"))??;
 
         Ok(Outcome::undoable(
             format!("Set {said}"),

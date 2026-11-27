@@ -1580,6 +1580,8 @@
   --surface: #111113;
   --elevated: #19191c;
   --selected-fill: #242427;
+  /* A button on --selected-fill under the pointer, one step lighter (SECTION-CS3 4.2). */
+  --button-hover: #2a2a2e;
   --hover-fill: #1a1a1d;
   --border: #2d2d31;
   --edge-lit: #3a3a3f;

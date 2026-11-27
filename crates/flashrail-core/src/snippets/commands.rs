@@ -69,16 +69,18 @@ pub async fn export(core: &'static crate::core::Core) -> Result<Option<String>, 
         return Err("There are no snippets to export.".to_string());
     }
 
-    let chosen = core
-        .shell
-        .dialog(crate::presenter::DialogRequest::save_file(
+    let chosen = crate::pickers::pick(
+        core,
+        crate::presenter::DialogRequest::save_file(
             "Export snippets",
             "snippets.json",
             "Snippets",
             &["json"],
-        ))
-        .await
-        .path();
+        ),
+        crate::pickers::Back::Stay,
+    )
+    .await
+    .path();
 
     // Nothing chosen is not a failure. Somebody opened the dialog and changed
     // their mind, which is an ordinary thing to do and needs no message.
@@ -100,15 +102,13 @@ pub async fn export(core: &'static crate::core::Core) -> Result<Option<String>, 
 pub async fn import_snippets(
     core: &'static Core,
 ) -> Result<Option<super::transfer::Summary>, String> {
-    let chosen = core
-        .shell
-        .dialog(crate::presenter::DialogRequest::pick_file(
-            "Import snippets",
-            "Snippets",
-            &["json"],
-        ))
-        .await
-        .path();
+    let chosen = crate::pickers::pick(
+        core,
+        crate::presenter::DialogRequest::pick_file("Import snippets", "Snippets", &["json"]),
+        crate::pickers::Back::Stay,
+    )
+    .await
+    .path();
 
     let Some(path) = chosen else {
         return Ok(None);

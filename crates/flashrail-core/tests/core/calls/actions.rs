@@ -270,51 +270,364 @@ fn open_extension_command() {
     );
 }
 
-/// An irreversible row asks first; only a second press after a pause does it, and
+/// What an irreversible row does, through the seam that never does it: a counter stands in for
+/// the machine, which a case that ran the real thing would switch off or empty.
+fn counting() -> (
+    std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    impl FnOnce(&'static flashrail_core::core::Core) -> Result<String, String> + Send + 'static,
+) {
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let saw = done.clone();
+    (done, move |_| {
+        saw.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok("Done.".to_string())
+    })
+}
+
+/// The launcher was put away since the case last cleared the shell's calls.
+fn dismissed(built: &crate::support::Built) -> bool {
+    built.shell.calls().contains(&flashrail_core::presenter::Call::Dismiss(
+        flashrail_core::presenter::Dismiss::Restore,
+    ))
+}
+
+/// An irreversible row asks a card first and does nothing until its confirm button is pressed;
 /// then the launcher is put away.
 #[test]
 fn once_answered() {
-    use flashrail_core::presenter::{Call, Dismiss};
+    use flashrail_core::questions::Answer;
+    use flashrail_core::recycle_bin::Held;
     use flashrail_core::system::Irreversible;
 
     let temp = crate::support::data_dir();
     let built = core_in(temp.path());
     let core = built.core;
-    let ctx = ActionCtx::new(core);
     let runtime = core.threads.handle();
+    let bin = Irreversible::EmptyRecycleBin(Held {
+        bytes: 4_000_000_000,
+        items: 412,
+    });
 
-    let asked = runtime.block_on(flashrail_core::actions::once_answered(
-        &ctx,
-        Irreversible::EmptyRecycleBin,
-        "Empty the recycle bin? Press again to confirm.".to_string(),
-    ))
-    .expect("asking does not fail");
-    assert_eq!(asked.message, "Empty the recycle bin? Press again to confirm.");
-    assert!(built.shell.calls().is_empty(), "a question keeps the launcher up to be answered");
+    let (done, apply) = counting();
+    let asking = runtime.spawn(async move {
+        flashrail_core::actions::once_answered_by(&ActionCtx::new(core), bin, apply).await
+    });
+    let front = crate::support::front(core);
+    assert_eq!(done.load(std::sync::atomic::Ordering::SeqCst), 0, "it ran before the answer");
+    assert!(!dismissed(&built), "the launcher went away before the answer");
+    core.questions.answer(core, front.id, Answer::Confirmed);
+    let answered = crate::support::within(core, "the asking", asking).expect("ran").expect("the answer is done");
+    assert_eq!(done.load(std::sync::atomic::Ordering::SeqCst), 1, "the confirm did it");
+    assert_eq!(answered.message, "Done.");
+    assert!(dismissed(&built), "and then the launcher got out of the way");
+}
 
-    // Asked long enough ago to be answered, as a second press after a pause is.
-    core.asked.pressed_at(
-        Irreversible::EmptyRecycleBin,
-        std::time::Instant::now() - std::time::Duration::from_secs(2),
-    );
-    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let saw = done.clone();
-    let answered = runtime.block_on(flashrail_core::actions::once_answered_by(
-        &ctx,
-        Irreversible::EmptyRecycleBin,
-        "Empty the recycle bin? Press again to confirm.".to_string(),
-        move |_| {
-            saw.store(true, std::sync::atomic::Ordering::SeqCst);
-            Ok("Emptied.".to_string())
-        },
-    ))
-    .expect("the answer is done");
-    assert!(done.load(std::sync::atomic::Ordering::SeqCst), "the second press did it");
-    assert_eq!(answered.message, "Emptied.");
+/// A power row asks a destructive card, Cancel focused, that lapses when the launcher hides;
+/// only its confirm button runs it. Sleep asks nothing (M4, D294).
+#[test]
+fn a_power_row_asks_a_card_and_only_confirm_runs_it() {
+    use flashrail_core::questions::Answer;
+    use flashrail_core::system::{Irreversible, Power};
+
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let core = built.core;
+    let runtime = core.threads.handle();
+    let ask = |power: Power| {
+        let (done, apply) = counting();
+        let asking = runtime.spawn(async move {
+            flashrail_core::actions::once_answered_by(&ActionCtx::new(core), Irreversible::Power(power), apply)
+                .await
+        });
+        (done, asking)
+    };
+
+    // Cancel: nothing happens, and the launcher stays.
+    let (done, asking) = ask(Power::Shutdown);
+    let front = crate::support::front(core);
     assert_eq!(
-        built.shell.calls(),
-        vec![Call::Dismiss(Dismiss::Restore)],
-        "and then the launcher got out of the way"
+        (front.title.as_str(), front.text.as_str(), front.confirm.as_str(), front.destructive),
+        ("Shut Down?", "Unsaved work in open programs may be lost.", "Shut Down", true)
+    );
+    core.questions.answer(core, front.id, Answer::Cancelled);
+    let said = crate::support::within(core, "the asking", asking).expect("ran").expect("asked");
+    assert_eq!(said.message, "Nothing was changed");
+    assert_eq!(done.load(std::sync::atomic::Ordering::SeqCst), 0, "a Cancel shut the machine down");
+    assert!(!dismissed(&built));
+
+    // The launcher hiding: the card lapses, and nothing happens.
+    let (done, asking) = ask(Power::Restart);
+    crate::support::front(core);
+    flashrail_core::summon::went_away(core);
+    crate::support::within(core, "the asking", asking).expect("ran").expect("asked");
+    assert_eq!(done.load(std::sync::atomic::Ordering::SeqCst), 0, "a hide restarted the machine");
+    assert!(core.questions.front().is_none(), "the card outlived the launcher");
+
+    // Confirm: it runs, once, and the launcher goes.
+    let (done, asking) = ask(Power::SignOut);
+    let front = crate::support::front(core);
+    core.questions.answer(core, front.id, Answer::Confirmed);
+    crate::support::within(core, "the asking", asking).expect("ran").expect("done");
+    assert_eq!(done.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert!(dismissed(&built));
+
+    // Sleep loses nothing and asks nothing.
+    let (done, asking) = ask(Power::Sleep);
+    crate::support::within(core, "the asking", asking).expect("ran").expect("done");
+    assert_eq!(done.load(std::sync::atomic::Ordering::SeqCst), 1, "sleep asked first");
+}
+
+/// Emptying the bin asks a card that names what goes (M4).
+#[test]
+fn the_bin_card_names_what_goes() {
+    use flashrail_core::questions::Answer;
+    use flashrail_core::recycle_bin::Held;
+    use flashrail_core::system::Irreversible;
+
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let core = built.core;
+    let runtime = core.threads.handle();
+    let (done, apply) = counting();
+    let bin = Irreversible::EmptyRecycleBin(Held {
+        bytes: 3_972_844_749,
+        items: 412,
+    });
+    let asking = runtime.spawn(async move {
+        flashrail_core::actions::once_answered_by(&ActionCtx::new(core), bin, apply).await
+    });
+    let front = crate::support::front(core);
+    assert_eq!(
+        (front.title.as_str(), front.text.as_str(), front.confirm.as_str(), front.destructive),
+        (
+            "Empty Recycle Bin?",
+            "Permanently delete 3.7 GB in 412 items. This cannot be undone.",
+            "Empty",
+            true
+        )
+    );
+    core.questions.answer(core, front.id, Answer::Cancelled);
+    crate::support::within(core, "the asking", asking).expect("ran").expect("asked");
+    assert_eq!(done.load(std::sync::atomic::Ordering::SeqCst), 0);
+    drop(built);
+}
+
+/// Quit All asks in the launcher, which stays up while it asks, and is put away only after a yes,
+/// so the programs' own save prompts come forward.
+#[test]
+fn quit_all_asks_in_the_launcher_and_dismisses_only_after_yes() {
+    use flashrail_core::questions::Answer;
+
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let core = built.core;
+    let runtime = core.threads.handle();
+    let ask = || {
+        let closed = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let saw = closed.clone();
+        let asking = runtime.spawn(async move {
+            flashrail_core::actions::quit_all_asked(&ActionCtx::new(core), 7, move || {
+                saw.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok("Asked 7 programs to close".to_string())
+            })
+            .await
+        });
+        (closed, asking)
+    };
+
+    let (closed, asking) = ask();
+    let front = crate::support::front(core);
+    assert_eq!(
+        (front.title.as_str(), front.text.as_str(), front.confirm.as_str(), front.destructive),
+        (
+            "Quit All Applications",
+            "Ask 7 programs to close? Any with unsaved work will ask you first.",
+            "Close Them",
+            true
+        )
+    );
+    assert!(!dismissed(&built), "the launcher went away before the question");
+    core.questions.answer(core, front.id, Answer::Cancelled);
+    let said = crate::support::within(core, "the asking", asking).expect("ran").expect("asked");
+    assert_eq!(said.message, "Left everything open");
+    assert_eq!(closed.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert!(!dismissed(&built), "a Cancel put the launcher away");
+
+    let (closed, asking) = ask();
+    let front = crate::support::front(core);
+    assert!(!dismissed(&built));
+    core.questions.answer(core, front.id, Answer::Confirmed);
+    let said = crate::support::within(core, "the asking", asking).expect("ran").expect("asked");
+    assert_eq!(said.message, "Asked 7 programs to close");
+    assert_eq!(closed.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert!(dismissed(&built), "a yes left the launcher over the programs' own prompts");
+}
+
+/// A display row, for the mode `width` x `height` at `hz` on the case's stand-in display.
+fn display_row(width: u32, height: u32, hz: u32) -> (flashrail_core::displays::Mode, Object) {
+    let mode = flashrail_core::displays::Mode {
+        device: r"\\.\DISPLAY1".to_string(),
+        display: 1,
+        width,
+        height,
+        hz,
+        current: false,
+    };
+    let row = Object {
+        kind: ObjectKind::DisplayMode,
+        id: "display-mode".into(),
+        target: flashrail_core::displays::target_of(&mode),
+        title: flashrail_core::displays::said(&mode),
+        mode: "display".into(),
+        address: None,
+        program: None,
+    };
+    (mode, row)
+}
+
+/// Runs the display row `row` through the registry, as Enter on it does.
+async fn use_mode(
+    core: &'static flashrail_core::core::Core,
+    row: Object,
+) -> Result<flashrail_core::action::Outcome, String> {
+    let registry = flashrail_core::actions::builtins();
+    let action = registry.get("flashrail.display.setMode").expect("the action is shipped");
+    registry.perform(&ActionCtx::new(core), action.as_ref(), &row).await
+}
+
+/// A mode is tried dynamically (flags 0, nothing written) and saved only on Keep
+/// (`CDS_UPDATEREGISTRY`); a Revert applies the mode before with flags 0. The launcher stays,
+/// placed again on its display, and the card counts down.
+#[test]
+fn a_display_mode_is_tried_dynamically_and_saved_only_on_keep() {
+    use flashrail_core::displays::Commit;
+    use flashrail_core::presenter::Call;
+    use flashrail_core::questions::Answer;
+
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let core = built.core;
+    let runtime = core.threads.handle();
+    let (wanted, row) = display_row(1920, 1080, 60);
+    let modes = |built: &crate::support::Built| -> Vec<(u32, Commit)> {
+        built.displays.calls().into_iter().map(|(_, mode, commit)| (mode.width, commit)).collect()
+    };
+
+    let trying = runtime.spawn(use_mode(core, row.clone()));
+    let front = crate::support::front(core);
+    assert_eq!(modes(&built), vec![(1920, Commit::Try)], "tried with the registry written");
+    assert_eq!(
+        (front.title.as_str(), front.text.as_str(), front.confirm.as_str(), front.cancel.as_str()),
+        ("Keep these display settings?", "1920 x 1080, 60 Hz", "Keep", "Revert")
+    );
+    assert!(!front.destructive && front.deadline.is_some());
+    assert!(
+        built.shell.calls().iter().any(|call| matches!(call, Call::ResizeLauncher(_))),
+        "the launcher was not placed again on its display"
+    );
+    assert!(!dismissed(&built), "the launcher went away to ask");
+    core.questions.answer(core, front.id, Answer::Confirmed);
+    let kept = crate::support::within(core, "the mode tried", trying).expect("ran").expect("kept");
+    assert_eq!(kept.message, "Set 1920 x 1080, 60 Hz");
+    assert_eq!(modes(&built), vec![(1920, Commit::Try), (1920, Commit::Keep)]);
+
+    let reverting = runtime.spawn(use_mode(core, row));
+    let front = crate::support::front(core);
+    core.questions.answer(core, front.id, Answer::Cancelled);
+    let reverted = crate::support::within(core, "the mode reverted", reverting).expect("ran").expect("reverted");
+    // The stand-in shows the kept mode now, so the try's revert puts that back, dynamically.
+    assert_eq!(
+        reverted.message,
+        format!("Put back {}", flashrail_core::displays::said(&wanted))
+    );
+    assert_eq!(
+        modes(&built)[2..],
+        [(1920, Commit::Try), (1920, Commit::Try)],
+        "a revert wrote the registry"
+    );
+}
+
+/// At its deadline the display question reverts the mode, hidden or shown, and says so; the
+/// late-Keep box is gone with the box. Paused time, so fifteen seconds pass at once.
+#[test]
+fn a_display_mode_reverts_at_its_deadline_with_the_launcher_hidden() {
+    use flashrail_core::displays::Commit;
+
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let core = built.core;
+    let (_, row) = display_row(1920, 1080, 60);
+    // The person clicked away: the launcher is hidden while the card counts.
+    drop(flashrail_core::summon::dismiss(core, flashrail_core::presenter::Dismiss::Blur));
+    let paused = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()
+        .expect("a paused runtime");
+    let outcome = paused.block_on(use_mode(core, row)).expect("reverted");
+    assert_eq!(outcome.message, "Put back 2560 x 1440, 144 Hz");
+    let commits: Vec<(u32, Commit)> = built
+        .displays
+        .calls()
+        .into_iter()
+        .map(|(_, mode, commit)| (mode.width, commit))
+        .collect();
+    assert_eq!(commits, vec![(1920, Commit::Try), (2560, Commit::Try)]);
+}
+
+/// At its deadline the display question takes its own card back: nothing is left on screen for
+/// a late Keep to press (R2-SOURCES m14).
+#[test]
+fn a_display_question_withdraws_itself_at_its_deadline() {
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let core = built.core;
+    let (_, row) = display_row(1920, 1080, 60);
+    let fronts = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let into = fronts.clone();
+    let _heard = core
+        .bus
+        .subscribe::<flashrail_core::questions::QuestionChanged>(move |front| {
+            into.lock().unwrap().push(front.as_ref().map(|front| front.title.clone()));
+        });
+    let paused = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()
+        .expect("a paused runtime");
+    paused.block_on(use_mode(core, row)).expect("reverted");
+    assert!(core.questions.front().is_none(), "the card outlived its deadline");
+    assert_eq!(
+        *fronts.lock().unwrap(),
+        vec![Some("Keep these display settings?".to_string()), None],
+        "the card was not taken back at its deadline"
+    );
+    drop(built);
+}
+
+/// Undoing a kept mode applies the mode before the try and saves it; what the Keep answered is
+/// never taken for the mode to go back to (m6).
+#[test]
+fn undoing_a_kept_mode_saves_the_old_one() {
+    use flashrail_core::displays::Commit;
+    use flashrail_core::questions::Answer;
+
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let core = built.core;
+    let runtime = core.threads.handle();
+    let (_, row) = display_row(1920, 1080, 60);
+    let trying = runtime.spawn(use_mode(core, row));
+    let front = crate::support::front(core);
+    core.questions.answer(core, front.id, Answer::Confirmed);
+    let kept = crate::support::within(core, "the mode tried", trying).expect("ran").expect("kept");
+    let undo = kept.undo.expect("a kept mode can be undone");
+    flashrail_core::action::undo(core, &undo).expect("undone");
+    let last = built.displays.calls().pop().expect("the undo set a mode");
+    assert_eq!(
+        (last.1.width, last.1.height, last.1.hz, last.2),
+        (2560, 1440, 144, Commit::Keep),
+        "the undo did not save the mode before the try"
     );
 }
 

@@ -123,13 +123,13 @@ pub fn held() -> Held {
 
 /// Empties every drive's bin, and says what was in it.
 ///
-/// **Nothing here asks anything.** `system::Asked` is the asking, and this is
+/// **Nothing here asks anything.** The launcher's card is the asking, and this is
 /// reached from exactly one place, inside the arm that has already been
 /// answered. Called on its own it deletes, which is why it is not called on
 /// its own anywhere.
 ///
 /// Windows' own confirmation is suppressed, and that is not an oversight. Flashrail
-/// has already asked, on the row, in the words of the key that answers; a
+/// has already asked, on a card in the launcher naming what goes; a
 /// second dialog arriving behind an always-on-top launcher is a dialog nobody
 /// can answer, which this codebase has already been bitten by once. The
 /// progress window goes with it for the same reason, and the line this returns

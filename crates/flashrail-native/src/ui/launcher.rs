@@ -19,7 +19,9 @@ use flashrail_core::launcher::list::{self, Line};
 use flashrail_core::launcher::marks::Icon;
 use flashrail_core::launcher::panel::{self, PanelKey};
 use flashrail_core::launcher::preview;
+use flashrail_core::launcher::question::{self, Button, CardStep};
 use flashrail_core::launcher::rows::{moved, selection_after, Row};
+use flashrail_core::questions::FrontQuestion;
 use flashrail_core::navigation::Move;
 use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::{
@@ -183,6 +185,25 @@ pub const MENU_GLYPH: f32 = 14.0;
 pub const MENU_GLYPH_BOX: f32 = 16.0;
 pub const MENU_CAP_GAP: f32 = 4.0;
 pub const SEPARATOR_MARGIN_Y: f32 = 4.0;
+/// The question card (SECTION-CS3 4.2): its width (a 750 px window less 155 either side), its
+/// corners and padding; its title, text and note and the room above the text and the note; the
+/// room above its buttons.
+pub const CARD_WIDTH: f32 = 440.0;
+pub const CARD_RADIUS: f32 = 10.0;
+pub const CARD_PADDING: f32 = 20.0;
+pub const CARD_TITLE_SIZE: f32 = 15.0;
+pub const CARD_TEXT_SIZE: f32 = 13.0;
+pub const CARD_TEXT_GAP: f32 = 8.0;
+pub const CARD_TEXT_LINES: usize = 4;
+pub const CARD_NOTE_SIZE: f32 = 12.0;
+pub const CARD_NOTE_GAP: f32 = 6.0;
+pub const CARD_BUTTONS_GAP: f32 = 20.0;
+/// A card's button: its height, corners, side padding, words and the room between two.
+pub const BUTTON_HEIGHT: f32 = 32.0;
+pub const BUTTON_RADIUS: f32 = 6.0;
+pub const BUTTON_INSET: f32 = 14.0;
+pub const BUTTON_SIZE: f32 = 13.0;
+pub const BUTTON_GAP: f32 = 8.0;
 /// The action panel's filter field, and how much of the window the panel may take.
 pub const FILTER_HEIGHT: f32 = 28.0;
 pub const PANEL_MAX_SHARE: f32 = 0.6;
@@ -363,6 +384,39 @@ pub struct RowColours {
     /// Spectral Monochrome's own (`[data-theme="spectral"]`); on the other themes each is the
     /// nearest of their own colours, and nothing draws them.
     pub spectral: Option<Spectral>,
+    /// The question card's inks (SECTION-CS3 4.2).
+    pub card: CardInks,
+}
+
+/// What a question card is drawn in: in Spectral its tokens (SECTION-CE 10 "Dialogs" and
+/// "Buttons"), in the other themes the same layout on their own raised and selected steps.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CardInks {
+    /// Laid over the search row and the list (`--canvas` at 0.6).
+    pub scrim: Hsla,
+    /// The card's face, its ring and its lit top edge.
+    pub face: Hsla,
+    pub ring: Hsla,
+    pub lit: Hsla,
+    /// The title, the text, and the countdown or the questions waiting.
+    pub title: Hsla,
+    pub text: Hsla,
+    pub note: Hsla,
+    /// The confirm button that takes nothing away: its face, under the pointer, and its words.
+    pub primary: Hsla,
+    pub primary_hover: Hsla,
+    pub primary_words: Hsla,
+    /// Cancel's face, and a destructive confirm's (`--selected-fill`), under the pointer, and
+    /// their words: Cancel's, and the destructive confirm's semantic red.
+    pub quiet: Hsla,
+    pub quiet_hover: Hsla,
+    pub quiet_words: Hsla,
+    pub danger_words: Hsla,
+    /// The focus ring outside the focused button, and with effects on the faint cyan and amber
+    /// of its left and right sides (SECTION-CE 4.4).
+    pub focus: Hsla,
+    pub focus_left: Hsla,
+    pub focus_right: Hsla,
 }
 
 /// What Spectral draws that no other theme does: smoked glass inside DWM's ring, lit at the top
@@ -395,6 +449,12 @@ pub struct Spectral {
     pub fringe: [Hsla; 5],
     /// The update chip's words (`--info-text`).
     pub info_text: Hsla,
+    /// The base canvas (`--canvas`), the window's surface (`--surface`), a pressed control's
+    /// face (`--selected-fill`) and that face under the pointer (`--button-hover`).
+    pub canvas: Hsla,
+    pub surface: Hsla,
+    pub selected_fill: Hsla,
+    pub button_hover: Hsla,
 }
 
 /// The launcher's view now, as the app holds it: replaced when a destroyed window is made again.
@@ -625,6 +685,17 @@ pub struct LauncherView {
     track_presses: u64,
     /// The window is not in front: the updates bar's sweep is drawn still.
     sweep_still: bool,
+    /// The question card on screen: the front question it draws, and its focus and settle.
+    card: Option<(FrontQuestion, question::Card)>,
+    /// The newest generation of the brain's questions drawn: an older change is not drawn.
+    card_generation: u64,
+    /// Holds the window's keyboard while a card is up, so the field shows no caret and no key
+    /// types into it.
+    card_focus: FocusHandle,
+    /// The countdown's repaint, once a second, while a card with a deadline is drawn shown.
+    countdown: Option<gpui_kit::Task<()>>,
+    /// The card's buttons as the last frame drew them: each one's id, face, words, and ring.
+    card_drawn: Vec<(&'static str, Hsla, Hsla, bool)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -991,6 +1062,11 @@ impl LauncherView {
             track_held: None,
             track_presses: 0,
             sweep_still: false,
+            card: None,
+            card_generation: 0,
+            card_focus: cx.focus_handle(),
+            countdown: None,
+            card_drawn: Vec::new(),
             _subscriptions: vec![changed, composed, filtered, activated],
         };
         view.read_keys(cx);
@@ -1590,6 +1666,10 @@ impl LauncherView {
         self.favorite_at = None;
         self.read_history(cx);
         self.ask_file_search_gap(cx);
+        // The question waiting, read afresh: a window made again draws the card it lost, and a
+        // card drawn before the hide comes back with Cancel focused and its settle to count.
+        let front = self.brain.question();
+        self.show_question(front, cx);
         // A favorite pinned or unpinned since the last summon is in the bar at this one.
         if self.compact.is_some_and(|compact| compact.favorites) {
             self.read_favorites(cx);
@@ -1650,6 +1730,12 @@ impl LauncherView {
     /// The field focused, and its text selected so the next key replaces it, unless
     /// `hotkey.selectQueryOnSummon` is off.
     pub fn take_keyboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A card up holds the keyboard: the field shows no caret and nothing types into it.
+        if self.card.is_some() {
+            window.focus(&self.card_focus, cx);
+            cx.notify();
+            return;
+        }
         let select = !self.keys.keep_query_unselected;
         self.field.update(cx, |field, cx| {
             field.focus(window, cx);
@@ -1706,6 +1792,12 @@ impl LauncherView {
         self.pointer_moved = false;
         self.thumb_drag = None;
         self.track_held = None;
+        // A card stays with the brain; it comes back on Cancel with its settle to count, and
+        // counts down nothing on screen meanwhile.
+        if let Some((_, card)) = self.card.as_mut() {
+            card.hidden();
+        }
+        self.countdown = None;
         // Nothing is said while it is away, and what it says when it is next up is said then.
         self.up = false;
         self.images_in_use
@@ -2486,7 +2578,8 @@ impl LauncherView {
     /// Whether the view has something to say under the bar: a view it does not draw, a status
     /// line, a failed search, the update pill, an open menu or panel.
     fn below(&self) -> bool {
-        self.not_drawn.is_some()
+        self.card.is_some()
+            || self.not_drawn.is_some()
             || !self.status.is_empty()
             || self.search_failed.is_some()
             || self.update_pill_shown().is_some()
@@ -3748,6 +3841,382 @@ impl LauncherView {
         Some(true)
     }
 
+    /// The brain's questions changed: `front` is the one in front then, or nothing. A change
+    /// older than one drawn is not drawn (m8), and "nothing" is read again from the brain, since a
+    /// newer question may have arrived after it was published.
+    pub fn question_changed(&mut self, front: Option<FrontQuestion>, cx: &mut Context<Self>) {
+        let front = match front {
+            Some(front) if front.generation < self.card_generation => return,
+            Some(front) => Some(front),
+            None => self.brain.question(),
+        };
+        self.show_question(front, cx);
+    }
+
+    /// Draws `front` as the card, or no card. The same question keeps its focus and settle; a
+    /// new one starts on Cancel. The menu and the action panel give way to a card.
+    fn show_question(&mut self, front: Option<FrontQuestion>, cx: &mut Context<Self>) {
+        let Some(front) = front else {
+            if self.card.take().is_some() {
+                self.countdown = None;
+                cx.notify();
+            }
+            return;
+        };
+        self.card_generation = self.card_generation.max(front.generation);
+        let card = match self.card.take() {
+            Some((_, card)) if card.id == front.id => card,
+            _ => question::Card::new(front.id),
+        };
+        self.card = Some((front, card));
+        self.menu = None;
+        self.panel = None;
+        self.hint = None;
+        cx.notify();
+    }
+
+    /// What a key or a click on the card did: a press answers its question.
+    fn card_step(&mut self, step: CardStep, cx: &mut Context<Self>) {
+        match step {
+            CardStep::Nothing => {}
+            CardStep::Focus(_) => cx.notify(),
+            CardStep::Press(answer) => {
+                if let Some((front, _)) = self.card.take() {
+                    self.countdown = None;
+                    self.brain.answer_question(front.id, answer);
+                    // The next question, if one waits, is in front at once.
+                    let next = self.brain.question();
+                    self.show_question(next, cx);
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    /// A click on one of the card's buttons: a press once the card has settled.
+    fn card_clicked(&mut self, button: Button, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        if let Some((_, card)) = self.card.as_mut() {
+            let step = card.click(button, now);
+            self.card_step(step, cx);
+        }
+    }
+
+    /// What a frame does for the card before it is drawn: the keyboard is the card's while one is
+    /// up and the field's again once it goes; the first frame in an active window starts the
+    /// card's settle; and a card with a deadline repaints once a second while shown, nothing
+    /// otherwise.
+    fn card_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.up {
+            if self.card.is_some() {
+                if !self.card_focus.is_focused(window) {
+                    window.focus(&self.card_focus, cx);
+                }
+            } else if self.card_focus.is_focused(window) {
+                self.field.update(cx, |field, cx| field.focus(window, cx));
+            }
+        }
+        let now = cx.background_executor().now();
+        let active = self.up && window.is_window_active();
+        let deadline = match self.card.as_mut() {
+            Some((front, card)) => {
+                if active {
+                    card.drawn(now);
+                }
+                front.deadline
+            }
+            None => None,
+        };
+        let Some(deadline) = deadline.filter(|_| self.up) else {
+            self.countdown = None;
+            return;
+        };
+        if self.countdown.is_some() {
+            return;
+        }
+        self.countdown = Some(cx.spawn(async move |view, cx| {
+            polled("the card's countdown", async move {
+                loop {
+                    let now = cx.background_executor().now();
+                    let left = deadline.saturating_duration_since(now);
+                    if left.is_zero() {
+                        return;
+                    }
+                    // Until the whole seconds shown drop by one, and a hair past it.
+                    let shown = left.as_millis().div_ceil(1000) as u64;
+                    let until = left.saturating_sub(std::time::Duration::from_secs(shown - 1));
+                    cx.background_executor()
+                        .timer(until + std::time::Duration::from_millis(5))
+                        .await;
+                    if view.update(cx, |_, cx| cx.notify()).is_err() {
+                        return;
+                    }
+                }
+            })
+            .await
+        }));
+    }
+
+    /// Whether what a summon gives the keyboard to has it: the field, or a card that is up.
+    pub fn keyboard_taken(&self, window: &Window, cx: &gpui_kit::App) -> bool {
+        if self.card.is_some() {
+            self.card_focus.is_focused(window)
+        } else {
+            self.field_focused(window, cx)
+        }
+    }
+
+    /// The question card drawn, and its state: the question's id and the focused button.
+    pub fn card(&self) -> Option<(u64, Button)> {
+        self.card.as_ref().map(|(front, card)| (front.id, card.focus))
+    }
+
+    /// The card's buttons as the last frame drew them: each one's id, face, words, and whether
+    /// it wore the focus ring.
+    pub fn card_drawn(&self) -> &[(&'static str, Hsla, Hsla, bool)] {
+        &self.card_drawn
+    }
+
+    /// Whether the card's countdown repaint is running.
+    pub fn counting(&self) -> bool {
+        self.countdown.is_some()
+    }
+
+    /// The card over the search row and the list, on its scrim (SECTION-CS3 4.2): its title,
+    /// its text, the countdown or the questions waiting behind it, and its two buttons in
+    /// Windows' order. Nothing about it animates.
+    fn card_element(&mut self, frame_height: f32, across: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (front, card) = self.card.clone()?;
+        let inks = self.colours.card;
+        let now = cx.background_executor().now();
+        let note = front
+            .deadline
+            .map(|deadline| question::countdown(deadline, now))
+            .or_else(|| question::behind(front.behind));
+        let effects = self.effects_on() && self.colours.spectral.is_some();
+        self.card_drawn.clear();
+        let confirm = self.card_button(Button::Confirm, &front, card.focus, effects, cx);
+        let cancel = self.card_button(Button::Cancel, &front, card.focus, effects, cx);
+        let width = CARD_WIDTH.min(across - 2.0 * SEARCH_INSET).max(0.0);
+        let face = div()
+            .id("card")
+            .debug_selector(|| "card".to_string())
+            .track_focus(&self.card_focus)
+            .role(Role::Dialog)
+            .aria_label(question::announced(&front.title, &front.text, &front.cancel))
+            .w(px(width))
+            .relative()
+            .flex()
+            .flex_col()
+            .p(px(CARD_PADDING))
+            .rounded(px(CARD_RADIUS))
+            .bg(inks.face)
+            .border_1()
+            .border_color(inks.ring)
+            // A press on the card's body answers nothing, and reaches nothing under it.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                guard("a press on the card", || cx.stop_propagation())
+            })
+            // The lit top edge over the ring's top, short of the corners.
+            .child(
+                div()
+                    .debug_selector(|| "card-lit".to_string())
+                    .absolute()
+                    .top(px(-1.))
+                    .left(px(CARD_RADIUS))
+                    .right(px(CARD_RADIUS))
+                    .h(px(1.))
+                    .bg(inks.lit),
+            )
+            .child(
+                div()
+                    .debug_selector(|| "card-title".to_string())
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_size(px(CARD_TITLE_SIZE))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(inks.title)
+                    .child(front.title.clone()),
+            )
+            .when(!front.text.is_empty(), |this| {
+                this.child(
+                    div()
+                        .debug_selector(|| "card-text".to_string())
+                        .mt(px(CARD_TEXT_GAP))
+                        .line_clamp(CARD_TEXT_LINES)
+                        .text_size(px(CARD_TEXT_SIZE))
+                        .text_color(inks.text)
+                        .child(front.text.clone()),
+                )
+            })
+            .children(note.map(|note| {
+                div()
+                    .debug_selector(|| "card-note".to_string())
+                    .mt(px(CARD_NOTE_GAP))
+                    .text_size(px(CARD_NOTE_SIZE))
+                    .text_color(inks.note)
+                    .child(note)
+            }))
+            .child(
+                div()
+                    .mt(px(CARD_BUTTONS_GAP))
+                    .flex()
+                    .justify_end()
+                    .gap(px(BUTTON_GAP))
+                    .child(confirm)
+                    .child(cancel),
+            );
+        Some(
+            div()
+                .id("card-scrim")
+                .debug_selector(|| "card-scrim".to_string())
+                .absolute()
+                .top_0()
+                .left_0()
+                .w_full()
+                // The footer is not covered: it carries the card's keys.
+                .h(px((frame_height - CHIN_HEIGHT).max(0.0)))
+                .bg(inks.scrim)
+                .occlude()
+                // A press on the scrim answers nothing (a stray click never answers).
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    guard("a press beside the card", || cx.stop_propagation())
+                })
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(SEARCH_HEIGHT + 1.))
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(face),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// One of the card's buttons: the confirm button's face is `--text-1` (or Cancel's step with
+    /// red words when it takes something away), Cancel's `--selected-fill`; a step lighter under
+    /// the pointer; the focus ring outside the focused one.
+    fn card_button(
+        &mut self,
+        which: Button,
+        front: &FrontQuestion,
+        focus: Button,
+        effects: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::Stateful<gpui_kit::Div> {
+        let inks = self.colours.card;
+        let (id, words) = match which {
+            Button::Confirm => ("card-confirm", front.confirm.clone()),
+            Button::Cancel => ("card-cancel", front.cancel.clone()),
+        };
+        let (face, hover, ink) = match which {
+            Button::Confirm if !front.destructive => {
+                (inks.primary, inks.primary_hover, inks.primary_words)
+            }
+            Button::Confirm => (inks.quiet, inks.quiet_hover, inks.danger_words),
+            Button::Cancel => (inks.quiet, inks.quiet_hover, inks.quiet_words),
+        };
+        let fill = if self.pointer_over(id) { hover } else { face };
+        let focused = which == focus;
+        let mut ring = Vec::new();
+        if focused {
+            ring.push(BoxShadow::new(px(0.), px(0.), inks.focus).spread_radius(px(1.)));
+            if effects {
+                ring.push(BoxShadow::new(px(-1.), px(0.), inks.focus_left));
+                ring.push(BoxShadow::new(px(1.), px(0.), inks.focus_right));
+            }
+        }
+        self.card_drawn.push((id, fill, ink, focused));
+        let element = div()
+            .id(id)
+            .debug_selector(move || id.to_string())
+            .role(Role::Button)
+            .aria_label(words.clone())
+            .flex_none()
+            .h(px(BUTTON_HEIGHT))
+            .px(px(BUTTON_INSET))
+            .flex()
+            .items_center()
+            .rounded(px(BUTTON_RADIUS))
+            .bg(fill)
+            .shadow(ring)
+            .text_size(px(BUTTON_SIZE))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(ink)
+            .whitespace_nowrap()
+            .child(words);
+        self.pointed_at(id, element, cx)
+            .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
+                guard("a press on the card's button", || view.card_clicked(which, cx))
+            }))
+    }
+
+    /// The footer while a card is up: `Tab` Choose, then `Enter` and the focused button's word,
+    /// the footer's one loud line (SECTION-CE 4.6). The menu button and `Ctrl + K` Actions are
+    /// not drawn: no key reaches them.
+    fn card_chin(
+        &mut self,
+        light: Option<gpui_kit::Div>,
+        focused: SharedString,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::Div {
+        let colours = self.colours;
+        let split = colours.spectral.map_or(colours.hairline_strong, |s| s.border);
+        let choose = self.hint_element(
+            "card-tab",
+            vec![footer::legend("Tab")],
+            "Choose".into(),
+            (colours.footer, FontWeight::NORMAL),
+            None,
+            cx,
+        );
+        let enter = self.hint_element(
+            "card-enter",
+            vec![footer::legend("Enter")],
+            focused,
+            (colours.text, FontWeight::MEDIUM),
+            None,
+            cx,
+        );
+        div()
+            .h(px(CHIN_HEIGHT))
+            .flex_none()
+            .relative()
+            .px(px(CHIN_INSET))
+            .flex()
+            .items_center()
+            .justify_end()
+            .gap(px(CHIN_INSET))
+            .bg(colours.chin)
+            .children(light)
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(1.))
+                    .bg(colours.hairline),
+            )
+            .child(
+                div()
+                    .debug_selector(|| "footer-keys".to_string())
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(CHIN_INSET))
+                    .child(choose)
+                    .child(div().w(px(1.)).h(px(SPLIT_HEIGHT)).flex_none().bg(split))
+                    .child(enter),
+            )
+    }
+
     /// A keystroke in the launcher's window, before anything else sees it.
     /// Answers whether it was taken.
     pub fn key(
@@ -3757,6 +4226,13 @@ impl LauncherView {
         cx: &mut Context<Self>,
     ) -> bool {
         let input = (self.read_key)(event);
+        // A card up takes every key first, before the IME, the menu and the panel, and passes
+        // none on: no key it does not use reaches the field or a row (SECTION-CS3 4.3).
+        if let Some((_, card)) = self.card.as_mut() {
+            let step = card.key(&input, cx.background_executor().now());
+            self.card_step(step, cx);
+            return true;
+        }
         // A view's name drawn in place of the list gives way to any key, which is then routed
         // as it would have been.
         self.clear_not_drawn(cx);
@@ -5607,6 +6083,7 @@ impl LauncherView {
         self.scale = window.scale_factor();
         self.tweens.begin();
         self.sweep_still = !window.is_window_active();
+        self.card_frame(window, cx);
         // The panel's filter field: emptied with a panel that opens empty, the keyboard's while
         // the panel draws it, and the search field's again once the panel has gone.
         match &self.panel {
@@ -5743,9 +6220,19 @@ impl LauncherView {
             .favorite_at
             .and_then(|at| self.favorites.get(at))
             .map(|favorite| favorite.title.clone());
+        let card_said = self.card.as_ref().map(|(front, card)| {
+            let focused = match card.focus {
+                Button::Confirm => &front.confirm,
+                Button::Cancel => &front.cancel,
+            };
+            question::announced(&front.title, &front.text, focused)
+        });
         let saying = self.up.then(|| {
+            // A card is said first: it holds the keyboard, and its focused button is the answer.
+            if card_said.is_some() {
+                card_said.clone()
             // The favorite the keyboard is on is named, for a screen reader, as it is reached.
-            if on_favorite.is_some() {
+            } else if on_favorite.is_some() {
                 on_favorite.clone()
             } else if self.status.is_empty() {
                 pane.as_ref().map(|(_, headline, _)| headline.clone())
@@ -5815,6 +6302,7 @@ impl LauncherView {
         let action_panel = panel_drawn
             .map(|drawn| self.panel_element(height, across, drawn.state, drawn.shown, cx));
         let tooltip = self.tooltip(window, cx);
+        let card = self.card_element(height, f32::from(window.viewport_size().width), cx);
         let asker = self.ai_chip(window, cx);
         // In the bar while the field is empty, and still there when something said below it
         // opened the fold.
@@ -6104,6 +6592,8 @@ impl LauncherView {
                 )
             })
             .when(!bar, |this| this.children(menu).children(action_panel))
+            // Over the rows and the popovers, under nothing but the tooltip.
+            .children(card)
             // Over everything, and taking no press.
             .children(tooltip)
             .children(holding);
@@ -6467,6 +6957,13 @@ impl LauncherView {
     fn chin(&mut self, light: Option<gpui_kit::Div>, cx: &mut Context<Self>) -> gpui_kit::Div {
         let colours = self.colours;
         self.hints_drawn.clear();
+        if let Some((front, card)) = &self.card {
+            let focused = match card.focus {
+                Button::Confirm => front.confirm.clone(),
+                Button::Cancel => front.cancel.clone(),
+            };
+            return self.card_chin(light, focused.into(), cx);
+        }
         if let Some(s) = colours.spectral {
             return self.spectral_chin(s, light, cx);
         }

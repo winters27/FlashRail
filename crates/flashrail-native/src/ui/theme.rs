@@ -20,7 +20,7 @@ use gpui_kit::base::input::CursorBlink;
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::{hsla, App, Hsla};
 
-use crate::ui::launcher::RowColours;
+use crate::ui::launcher::{CardInks, RowColours};
 
 /// Whether `theme` is drawn light.
 pub fn is_light(theme: flashrail_core::preferences::Theme) -> bool {
@@ -353,6 +353,35 @@ pub fn spectral_of(m: crate::ui::material::Material) -> crate::ui::launcher::Spe
             hex(0xff7a66),
         ],
         info_text: hex(0xd8d8dc),
+        canvas: hex(0x09090b),
+        surface: hex(SPECTRAL_SURFACE),
+        selected_fill: hex(0x242427),
+        button_hover: hex(0x2a2a2e),
+    }
+}
+
+/// Spectral's question card: `--elevated` over a `--canvas` scrim at 0.6, a `--text-1` face for
+/// a confirm that takes nothing away, `--selected-fill` faces for Cancel and a destructive
+/// confirm, whose words are the semantic red (SECTION-CS3 4.2, SECTION-CE 10).
+fn spectral_card(s: &crate::ui::launcher::Spectral, text_1: Hsla, text_2: Hsla, danger: Hsla) -> CardInks {
+    CardInks {
+        scrim: s.canvas.opacity(0.6),
+        face: s.elevated,
+        ring: s.border,
+        lit: s.edge_lit,
+        title: text_1,
+        text: text_2,
+        note: s.heading,
+        primary: text_1,
+        primary_hover: s.light,
+        primary_words: s.surface,
+        quiet: s.selected_fill,
+        quiet_hover: s.button_hover,
+        quiet_words: text_1,
+        danger_words: danger,
+        focus: text_1.opacity(0.85),
+        focus_left: s.fringe[0].opacity(0.22),
+        focus_right: s.fringe[3].opacity(0.18),
     }
 }
 
@@ -440,6 +469,7 @@ pub fn spectral_colours_of(frosted: bool, m: crate::ui::material::Material) -> R
         tile: step(0x19191c, LIGHTER_STEP),
         tile_text: s.legend,
         text_2,
+        card: spectral_card(&s, text_1, text_2, hex(0xfca5a5)),
         spectral: Some(s),
     }
 }
@@ -522,6 +552,27 @@ pub fn row_colours(theme: flashrail_core::preferences::Theme, glass: f32) -> Row
         keycap_shade: black(if light { 0.12 } else { 0.35 }),
         keycap_drop: black(if light { 0.12 } else { 0.45 }),
         keycap_drop_raised: black(if light { 0.16 } else { 0.45 }),
+        // The card on the theme's own steps: its popover face and edge, its selected step for
+        // Cancel, the text ink for a confirm that takes nothing away, its accent for focus.
+        card: CardInks {
+            scrim: black(if light { 0.2 } else { 0.35 }),
+            face: menu_fill(p),
+            ring: ink(light, if light { 0.16 } else { 0.12 }),
+            lit: white(if light { 0.8 } else { 0.1 }),
+            title: text(light),
+            text: text_secondary(light),
+            note: text_muted(light),
+            primary: text(light),
+            primary_hover: text(light),
+            primary_words: core_background(p),
+            quiet: ink(light, 0.08),
+            quiet_hover: ink(light, 0.12),
+            quiet_words: text(light),
+            danger_words: gpui_kit::rgb(if light { 0xb91c1c } else { 0xfca5a5 }).into(),
+            focus: accent(p, 1.0),
+            focus_left: hsla(0., 0., 0., 0.),
+            focus_right: hsla(0., 0., 0., 0.),
+        },
         spectral: None,
     }
 }

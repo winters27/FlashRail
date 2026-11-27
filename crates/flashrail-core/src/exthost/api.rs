@@ -175,6 +175,8 @@ pub struct ApiLayer {
     open_lane: crate::threads::Lane,
     /// Confirmations, which wait for a person.
     confirm_lane: crate::threads::Lane,
+    /// Who hears a command end, so a question it asked is taken back with it.
+    ended: Option<Arc<dyn crate::exthost::Ended>>,
 }
 
 /// How many clipboard and selection calls run at once.
@@ -238,7 +240,14 @@ impl ApiLayer {
                 "extension confirmation",
                 CONFIRMATIONS_AT_ONCE,
             ),
+            ended: None,
         }
+    }
+
+    /// The same layer, with `ended` told as each command ends and when the host stops.
+    pub fn with_ended(mut self, ended: Arc<dyn crate::exthost::Ended>) -> Self {
+        self.ended = Some(ended);
+        self
     }
 
     /// Who decides whether a capability may be used.
@@ -550,8 +559,9 @@ impl ApiLayer {
 
             "UI/confirmAlert" => {
                 let alert = alert_from(params.get("payload").unwrap_or(params));
+                let session = session.to_string();
                 let answered = self
-                    .blocking(&self.confirm_lane, move |bridge| bridge.confirm(&alert))
+                    .blocking(&self.confirm_lane, move |bridge| bridge.confirm(&session, &alert))
                     .await?;
                 Ok(Value::Bool(answered))
             }
@@ -590,10 +600,25 @@ impl ApiLayer {
     /// Not part of `dispatch`, because a crash is the one thing an extension
     /// cannot report about itself.
     pub fn report_crash(&self, session: &str, reason: &str) {
+        self.session_ended(session);
         self.emit(UiEvent::Crashed {
             session: session.to_string(),
             reason: reason.to_string(),
         });
+    }
+
+    /// A session was let go: what it asked and nobody answered is taken back.
+    pub fn session_ended(&self, session: &str) {
+        if let Some(ended) = &self.ended {
+            ended.session_ended(session);
+        }
+    }
+
+    /// The host stopped answering: every extension's question is taken back.
+    pub fn host_ended(&self) {
+        if let Some(ended) = &self.ended {
+            ended.host_ended();
+        }
     }
 
     fn emit(&self, event: UiEvent) {

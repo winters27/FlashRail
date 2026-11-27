@@ -168,8 +168,12 @@ pub struct Core {
     pub clipboard_history: Option<crate::clipboard::monitor::Clipboard>,
     /// The icons extracted for rows, kept in the data folder between runs.
     pub icons: Arc<crate::icons::Icons>,
-    /// The question an irreversible row asked, waiting for its second press.
-    pub asked: crate::system::Asked,
+    /// The questions waiting on a person, drawn as a card in the launcher.
+    pub questions: crate::questions::Questions,
+    /// How many of Windows' pickers are open.
+    pub pickers: crate::pickers::Open,
+    /// What sets a display's mode: Windows, or a case's recording stand-in.
+    pub displays: crate::displays::Displays,
     /// The documents every application remembers opening, from the last reading.
     pub fresh_jumplists: crate::state::Fresh<Vec<crate::jumplists::Recent>>,
     /// Whether clicking away dismisses the launcher, and what holds it on screen.
@@ -380,7 +384,9 @@ impl Core {
             engine_updates: crate::dictation::engine_update::EngineUpdates::default(),
             clipboard_history,
             icons,
-            asked: crate::system::Asked::default(),
+            questions: crate::questions::Questions::default(),
+            pickers: crate::pickers::Open::default(),
+            displays: crate::displays::Displays::windows(),
             fresh_jumplists: crate::state::Fresh::new(crate::jumplists::FRESH_FOR),
             dismiss_on_blur,
             launcher: crate::summon::Launcher::new(),
@@ -459,7 +465,33 @@ impl Core {
         self.stopping.store(true, Ordering::SeqCst);
         self.stopped.get_or_init(|| {
             let deadline = Instant::now() + SHUTDOWN_BOUND;
+            // Every question first: each asker hears Quit, and what each owes at a quit (a
+            // display mode set back) runs on a thread of its own beside the threads' stop,
+            // joined against the same deadline, so a slow one never holds the quit past it.
+            // Abandonable: a display mode set back cannot be cancelled, so the quit waits for it
+            // only within the bound, on a stop of its own that the threads' stop does not raise.
+            let owed = self.questions.end_all();
+            let never = crate::threads::Stop::default();
+            let paying = (!owed.is_empty())
+                .then(|| {
+                    crate::threads::abandonable(&never, "flashrail-question-quit", move || {
+                        for work in owed {
+                            work();
+                        }
+                    })
+                    .map_err(|why| {
+                        crate::say!("what the questions owed at the quit could not run: {why}")
+                    })
+                    .ok()
+                })
+                .flatten();
             let report = self.threads.stop_all(deadline);
+            if let Some(paying) = paying {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if paying.wait(&never, Some(left)).is_none() {
+                    crate::say!("what a question owed at the quit had not finished by the shutdown's bound");
+                }
+            }
             if !report.not_stopped.is_empty() || report.workers_left > 0 {
                 crate::say!(
                     "shutdown left {} thread(s) running ({}), {} of them writing, and {} runtime worker(s)",

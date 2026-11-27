@@ -21,6 +21,7 @@
     { "name": "dictation:message", "type": "DictationMessage", "file": "crates/flashrail-core/src/dictation/service.rs", "class": "change" },
     { "name": "dictation:recorded", "type": "DictationRecorded", "file": "crates/flashrail-core/src/dictation/service.rs", "class": "change" },
     { "name": "dictation:setup", "type": "DictationSetup", "file": "crates/flashrail-core/src/dictation/models.rs", "class": "change" },
+    { "name": "flashrail://question-changed", "type": "QuestionChanged", "file": "crates/flashrail-core/src/questions.rs", "class": "change" },
     { "name": "flashrail://registry-updated", "type": "RegistryUpdated", "file": "crates/flashrail-core/src/lib.rs", "class": "change" },
     { "name": "flashrail://ui", "type": "ExtensionUi", "file": "crates/flashrail-core/src/host.rs", "class": "change" },
     { "name": "flashrail://status-changed", "type": "StatusChanged", "file": "crates/flashrail-core/src/status.rs", "class": "change" },

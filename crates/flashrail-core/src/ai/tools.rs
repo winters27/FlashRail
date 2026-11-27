@@ -1126,7 +1126,8 @@ pub async fn run_action(
     // The answer to whatever the action asks for, when the model gave one.
     // Renaming and moving are reachable from here at all because of this: they
     // were commands the window called, so the model had no way to run them.
-    let ctx = crate::action::ActionCtx::answering(core, Some(argument.to_string()));
+    // The model's: a card this action asks is withdrawn when the turn is stopped.
+    let ctx = crate::action::ActionCtx::for_model(core, Some(argument.to_string()));
 
     /*
      * Through the registry, exactly as the launcher and a bound key are.

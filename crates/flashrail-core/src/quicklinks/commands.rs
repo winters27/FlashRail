@@ -147,16 +147,18 @@ pub async fn export_quicklinks(core: &'static Core) -> Result<Option<String>, St
         return Err("There are no quicklinks to export.".to_string());
     }
 
-    let chosen = core
-        .shell
-        .dialog(crate::presenter::DialogRequest::save_file(
+    let chosen = crate::pickers::pick(
+        core,
+        crate::presenter::DialogRequest::save_file(
             "Export quicklinks",
             "quicklinks.json",
             "Quicklinks",
             &["json"],
-        ))
-        .await
-        .path();
+        ),
+        crate::pickers::Back::Stay,
+    )
+    .await
+    .path();
 
     // Nothing chosen is not a failure. Somebody opened the dialog and changed
     // their mind, which is an ordinary thing to do and needs no message.
@@ -178,15 +180,13 @@ pub async fn export_quicklinks(core: &'static Core) -> Result<Option<String>, St
 pub async fn import_quicklinks(
     core: &'static Core,
 ) -> Result<Option<super::transfer::Summary>, String> {
-    let chosen = core
-        .shell
-        .dialog(crate::presenter::DialogRequest::pick_file(
-            "Import quicklinks",
-            "Quicklinks",
-            &["json"],
-        ))
-        .await
-        .path();
+    let chosen = crate::pickers::pick(
+        core,
+        crate::presenter::DialogRequest::pick_file("Import quicklinks", "Quicklinks", &["json"]),
+        crate::pickers::Back::Stay,
+    )
+    .await
+    .path();
 
     let Some(path) = chosen else {
         return Ok(None);

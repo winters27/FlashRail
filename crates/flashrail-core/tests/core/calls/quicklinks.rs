@@ -169,14 +169,18 @@ pub mod commands {
         assert!(std::fs::read_to_string(&out).expect("written").contains("https://docs.example.org/"));
         assert_eq!(
             built.shell.calls(),
-            vec![Call::Dialog(DialogRequest::SaveFile {
-                title: "Export quicklinks".into(),
-                file_name: Some("quicklinks.json".into()),
-                filters: vec![Filter {
-                    name: "Quicklinks".into(),
-                    extensions: vec!["json".into()]
-                }],
-            })]
+            vec![
+                // The launcher put away first, then the picker, unowned (SECTION-CS3 6).
+                Call::Dismiss(flashrail_core::presenter::Dismiss::Restore),
+                Call::Dialog(DialogRequest::SaveFile {
+                    title: "Export quicklinks".into(),
+                    file_name: Some("quicklinks.json".into()),
+                    filters: vec![Filter {
+                        name: "Quicklinks".into(),
+                        extensions: vec!["json".into()]
+                    }],
+                })
+            ]
         );
     }
 

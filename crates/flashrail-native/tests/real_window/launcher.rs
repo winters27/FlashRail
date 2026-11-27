@@ -20,9 +20,7 @@ use flashrail_core::launcher::enter::{Follow, Opened};
 use flashrail_core::launcher::rows::Row;
 use flashrail_core::paths::{Install, Paths};
 use flashrail_core::platform::FakePlatform;
-use flashrail_core::presenter::{
-    DialogAnswer, DialogRequest, Dismiss, MessageButtons, MessageKind, Shell, Summon,
-};
+use flashrail_core::presenter::{DialogAnswer, DialogRequest, Dismiss, Shell, Summon};
 use flashrail_native::link::In;
 use flashrail_native::shell::NativeShell;
 use flashrail_native::ui::brain::{
@@ -35,8 +33,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_BACK, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_NEXT, VK_RETURN, VK_TAB,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DestroyWindow, FindWindowW, GetForegroundWindow, IsWindow, IsWindowVisible, PostMessageW, IDOK,
-    WM_CHAR, WM_CLOSE, WM_COMMAND, WM_KEYDOWN, WM_KEYUP,
+    DestroyWindow, FindWindowW, GetForegroundWindow, IsWindow, IsWindowVisible, PostMessageW,
+    WM_CHAR, WM_CLOSE, WM_KEYDOWN, WM_KEYUP,
 };
 
 /// The child cases, by name, and the code each ends its process with.
@@ -54,7 +52,16 @@ pub const CHILDREN: &[(&str, u32)] = &[
     ("autohide_off_keeps_it_and_the_key_brings_it_forward", 0),
     ("typing_searches_and_enter_opens_the_selected_row", 0),
     ("the_brains_own_search_answers", 0),
-    ("each_dialog_is_shown_and_answered", 0),
+    ("a_picker_is_unowned_with_the_launcher_away", 0),
+    ("a_question_hides_and_comes_back_with_the_launcher", 0),
+    ("an_enter_held_from_the_row_does_not_answer", 0),
+    ("the_summon_key_puts_a_card_away", 0),
+    ("a_question_asked_hidden_summons_the_launcher", 0),
+    (
+        "quit_with_a_card_up_answers_it_and_runs_its_at_quit",
+        flashrail_supervisor::code::QUIT,
+    ),
+    ("question_shots", 0),
     (
         "the_tray_menu_runs_beside_the_drain_and_a_summon_closes_it",
         0,
@@ -68,7 +75,6 @@ pub const CHILDREN: &[(&str, u32)] = &[
     ("twenty_summons_and_hides_come_back_to_where_they_began", 0),
     ("a_compact_launcher_opens_downward_from_its_top_edge", 0),
     ("a_compact_launcher_opens_downward_with_the_blur_guard_on", 0),
-    ("a_dialog_over_the_launcher_keeps_it_up", 0),
     (
         "a_compact_launcher_folds_back_when_another_program_takes_the_keyboard",
         0,
@@ -223,6 +229,29 @@ pub fn run_child_for_pid(case: &str) -> u32 {
             !written.contains("Ack { id: 7 }"),
             "a launch that arrived while the quit waited was acknowledged, so the supervisor would \
              give it to nobody: {written:?}"
+        );
+    }
+    if case == "quit_with_a_card_up_answers_it_and_runs_its_at_quit" {
+        let ended = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("after the epoch")
+            .as_millis();
+        let data = data_dir_of(case, child.id());
+        let reverted = std::fs::read_to_string(data.join(AT_QUIT_MARKER)).unwrap_or_default();
+        assert_eq!(
+            reverted.lines().count(),
+            1,
+            "what the card owed at the quit ran other than once: {reverted:?}"
+        );
+        let asked: u128 = std::fs::read_to_string(data.join(QUIT_ASKED))
+            .ok()
+            .and_then(|said| said.trim().parse().ok())
+            .expect("the quit's moment was written");
+        let took = Duration::from_millis(ended.saturating_sub(asked) as u64);
+        println!("{case}: the app ended {} ms after the quit was asked", took.as_millis());
+        assert!(
+            took <= flashrail_supervisor::QUIT_BOUND,
+            "the app took {took:?} to end after the quit, over its bound"
         );
     }
     // The child's core held its data folder open until it ended.
@@ -1314,6 +1343,12 @@ impl Brain for Counting {
     fn forwarded(&self, from_a_second_launch: bool, argv: Vec<String>) {
         self.inner.forwarded(from_a_second_launch, argv);
     }
+    fn question(&self) -> Option<flashrail_core::questions::FrontQuestion> {
+        self.inner.question()
+    }
+    fn answer_question(&self, id: u64, answer: flashrail_core::questions::Answer) {
+        self.inner.answer_question(id, answer);
+    }
 }
 
 /// Where the shots' found file and folder are made: in the build's own scratch folder.
@@ -1518,6 +1553,12 @@ const BLUR_GUARD_OFF: &[&str] = &[
     "a_summon_keeps_the_query_unselected_when_asked",
     "shots",
     "shots_oilslick",
+    // A card's cases keep the launcher up through their keys; the one about a hide is not here.
+    "an_enter_held_from_the_row_does_not_answer",
+    "the_summon_key_puts_a_card_away",
+    "a_question_asked_hidden_summons_the_launcher",
+    "quit_with_a_card_up_answers_it_and_runs_its_at_quit",
+    "question_shots",
 ];
 
 /// Runs the child case `case` to its end, which ends the process.
@@ -1689,7 +1730,23 @@ pub fn child(case: &str) {
                     typing_searches_and_enter_opens(&test, cx).await
                 }
                 "the_brains_own_search_answers" => the_brains_own_search_answers(&test, cx).await,
-                "each_dialog_is_shown_and_answered" => each_dialog_is_answered(&test, cx).await,
+                "a_picker_is_unowned_with_the_launcher_away" => {
+                    a_picker_is_unowned_with_the_launcher_away(&test, cx).await
+                }
+                "a_question_hides_and_comes_back_with_the_launcher" => {
+                    a_question_hides_and_comes_back_with_the_launcher(&test, cx).await
+                }
+                "an_enter_held_from_the_row_does_not_answer" => {
+                    an_enter_held_from_the_row_does_not_answer(&test, cx).await
+                }
+                "the_summon_key_puts_a_card_away" => the_summon_key_puts_a_card_away(&test, cx).await,
+                "a_question_asked_hidden_summons_the_launcher" => {
+                    a_question_asked_hidden_summons_the_launcher(&test, cx).await
+                }
+                "quit_with_a_card_up_answers_it_and_runs_its_at_quit" => {
+                    quit_with_a_card_up_answers_it_and_runs_its_at_quit(&test, cx).await
+                }
+                "question_shots" => question_shots(&test, cx).await,
                 "the_tray_menu_runs_beside_the_drain_and_a_summon_closes_it" => {
                     the_tray_menu(&test, cx).await
                 }
@@ -1714,9 +1771,6 @@ pub fn child(case: &str) {
                 }
                 "a_compact_launcher_opens_downward_with_the_blur_guard_on" => {
                     a_compact_launcher_opens_downward(&test, cx, true).await
-                }
-                "a_dialog_over_the_launcher_keeps_it_up" => {
-                    a_dialog_over_the_launcher_keeps_it_up(&test, cx).await
                 }
                 "a_compact_launcher_folds_back_when_another_program_takes_the_keyboard" => {
                     a_compact_launcher_folds_back_when_another_program_takes_the_keyboard(
@@ -2447,57 +2501,475 @@ fn launcher_has_the_keyboard(test: &Case) -> bool {
     raw != 0 && foreground() == raw && read.is_ok() && info.hwndActive.0 as isize == raw
 }
 
-/// A dialog the brain asks for while the launcher is up is shown over it, owned by it, and
-/// takes the keyboard: with the blur guard on, the launcher stays up under it (one of
-/// Flashrail's own windows has the keyboard, not another program), so the dialog, which a hidden
-/// owner would hide, is seen; answered, it is gone and the launcher is still up.
-async fn a_dialog_over_the_launcher_keeps_it_up(test: &Case, cx: &mut AsyncApp) {
-    const TITLE: &str = "Flashrail real-window: a dialog over the launcher";
-    toggle(test, cx).await;
-    summoned(test, cx, 0).await;
-    let went = test.core.launcher.went_away_count();
-    let core = test.core;
-    let asked = std::thread::spawn(move || {
-        flashrail_core::presenter::ask_and_wait(
-            core,
-            DialogRequest::Message {
-                title: TITLE.into(),
-                text: "Press OK.".into(),
-                kind: MessageKind::Info,
-                buttons: MessageButtons::OkCancel,
-            },
-        )
-    });
-    within(cx, 10, "the dialog takes the keyboard", |_| {
-        dialog(TITLE) != 0 && foreground() == dialog(TITLE)
-    })
-    .await;
-    pause(cx, 300).await;
-    assert!(
-        shown(test) && test.core.launcher.went_away_count() == went,
-        "the dialog taking the keyboard put the launcher away (and the dialog with it)\nthe \
-         last losses of the keyboard:\n{}",
-        blurs_said(0)
-    );
-    assert!(dialog(TITLE) != 0, "the dialog is not on the screen");
-    // SAFETY: posts to a dialog of this process.
-    unsafe {
-        PostMessageW(
-            Some(hwnd(dialog(TITLE))),
-            WM_COMMAND,
-            WPARAM(IDOK.0 as usize),
-            LPARAM(0),
+/// A question's answer as the case hears it, once it comes.
+struct Answered {
+    heard: std::sync::mpsc::Receiver<flashrail_core::questions::Answer>,
+    kept: std::cell::Cell<Option<flashrail_core::questions::Answer>>,
+}
+
+impl Answered {
+    /// The answer, once it has come.
+    fn heard(&self) -> Option<flashrail_core::questions::Answer> {
+        if self.kept.get().is_none() {
+            self.kept.set(self.heard.try_recv().ok());
+        }
+        self.kept.get()
+    }
+}
+
+/// A question asked of the case's core, its answer awaited on the core's runtime: the ask is kept
+/// by that task, so it is not withdrawn by being dropped.
+fn ask(
+    test: &Case,
+    question: flashrail_core::questions::Question,
+    at_quit: Option<flashrail_core::questions::AtQuit>,
+) -> (u64, Answered) {
+    let asked = test.core.questions.ask(test.core, question, at_quit);
+    let id = asked.id;
+    let (send, heard) = std::sync::mpsc::channel();
+    drop(test.core.run(async move {
+        let _ = send.send(asked.await);
+    }));
+    (
+        id,
+        Answered {
+            heard,
+            kept: std::cell::Cell::new(None),
+        },
+    )
+}
+
+/// A question as the cases ask it: destructive, Cancel focused.
+fn case_question(title: &str) -> flashrail_core::questions::Question {
+    flashrail_core::questions::Question {
+        destructive: true,
+        ..flashrail_core::questions::Question::new(
+            flashrail_core::questions::Asker::Flashrail("case"),
+            title,
+            "Nothing happens whatever is pressed.",
+            "Do It",
         )
     }
-    .expect("OK is pressed");
-    within(cx, 10, "the dialog answers", |_| asked.is_finished()).await;
-    assert_eq!(asked.join().unwrap(), DialogAnswer::Pressed(true));
-    assert!(
-        shown(test) && test.core.launcher.went_away_count() == went,
-        "the launcher was put away once the dialog was answered"
+}
+
+/// The card the launcher's view draws: its question and its focused button.
+fn card(cx: &mut AsyncApp) -> Option<(u64, flashrail_core::launcher::question::Button)> {
+    cx.update(|cx| current(cx).and_then(|view| view.read(cx).card()))
+}
+
+/// The launcher up and in front, the active window of its thread, drawing question `id` with
+/// Cancel focused and holding the keyboard (judged by the thread's active window, not by the
+/// foreground alone, Plan_Traps 2157).
+async fn card_up(test: &Case, cx: &mut AsyncApp, id: u64, what: &str) {
+    use flashrail_core::launcher::question::Button;
+    within(cx, 10, what, |cx| {
+        shown(test) && launcher_has_the_keyboard(test) && card(cx) == Some((id, Button::Cancel))
+    })
+    .await;
+    assert!(!field(cx).2, "the field kept the keyboard under a card");
+}
+
+/// A question hides and comes back with the launcher: another program taking the keyboard puts
+/// the launcher away and the question stays; the next summon draws it again, Cancel focused, and
+/// an Enter after the settle answers Cancel (D252 a "Stays, comes back").
+async fn a_question_hides_and_comes_back_with_the_launcher(test: &Case, cx: &mut AsyncApp) {
+    use flashrail_core::questions::Answer;
+    let foreign = Foreign::start(cx).await;
+    toggle(test, cx).await;
+    summoned(test, cx, 0).await;
+    let (id, answer) = ask(test, case_question("Flashrail real-window: a card"), None);
+    card_up(test, cx, id, "the card is drawn over the launcher").await;
+    flashrail_core::summon::force_foreground(hwnd(foreign.window));
+    until(cx, "losing the keyboard hides the launcher", |_| !shown(test)).await;
+    pause(cx, 300).await;
+    assert_eq!(
+        test.core.questions.front().map(|front| front.id),
+        Some(id),
+        "the question went with the launcher"
     );
+    assert!(answer.heard().is_none(), "the hide answered the question");
+    toggle(test, cx).await;
+    card_up(test, cx, id, "the summon draws the card again").await;
+    pause(cx, 600).await;
+    press(launcher(test), VK_RETURN.0);
+    within(cx, 5, "Enter after the settle answers", |_| answer.heard().is_some()).await;
+    assert_eq!(
+        answer.heard(),
+        Some(Answer::Cancelled),
+        "Enter on a fresh card pressed something else"
+    );
+    assert!(shown(test), "Cancel put the launcher away");
     toggle(test, cx).await;
     put_away(test, cx, "hidden").await;
+    drop(foreign);
+}
+
+/// An Enter held down as the card appears, its repeats arriving thirty times a second, answers
+/// nothing; let go and pressed again after the settle, it presses the focused Cancel.
+async fn an_enter_held_from_the_row_does_not_answer(test: &Case, cx: &mut AsyncApp) {
+    use flashrail_core::questions::Answer;
+    toggle(test, cx).await;
+    summoned(test, cx, 0).await;
+    let raw = launcher(test);
+    let down = |repeat: bool| {
+        // Bit 30 of a key's message says the key was already down: a repeat.
+        let lparam = if repeat { 0x4000_0001 } else { 1 };
+        // SAFETY: posts to a window of this process.
+        unsafe { PostMessageW(Some(hwnd(raw)), WM_KEYDOWN, WPARAM(VK_RETURN.0 as usize), LPARAM(lparam)) }
+            .expect("the key is posted");
+    };
+    down(false);
+    let (id, answer) = ask(test, case_question("Flashrail real-window: a held Enter"), None);
+    for _ in 0..36 {
+        pause(cx, 33).await;
+        down(true);
+    }
+    assert!(card(cx).is_some_and(|(drawn, _)| drawn == id), "the card was not drawn");
+    assert!(answer.heard().is_none(), "a held Enter answered the card");
+    // SAFETY: posts to a window of this process.
+    unsafe {
+        PostMessageW(
+            Some(hwnd(raw)),
+            WM_KEYUP,
+            WPARAM(VK_RETURN.0 as usize),
+            LPARAM(0xC000_0001u32 as i32 as isize),
+        )
+    }
+    .expect("the key is let go");
+    pause(cx, 600).await;
+    assert!(answer.heard().is_none(), "letting go of Enter answered the card");
+    press(raw, VK_RETURN.0);
+    within(cx, 5, "Enter pressed again answers", |_| answer.heard().is_some()).await;
+    assert_eq!(answer.heard(), Some(Answer::Cancelled));
+    toggle(test, cx).await;
+    put_away(test, cx, "hidden").await;
+}
+
+/// The summon key with a card up puts the launcher away like any other time; the question stays.
+async fn the_summon_key_puts_a_card_away(test: &Case, cx: &mut AsyncApp) {
+    toggle(test, cx).await;
+    summoned(test, cx, 0).await;
+    let (id, answer) = ask(test, case_question("Flashrail real-window: the summon key"), None);
+    card_up(test, cx, id, "the card is drawn").await;
+    in_front_still(test, cx, "before the summon key").await;
+    flashrail_core::summon::toggle_main(test.core, Instant::now());
+    put_away(test, cx, "the summon key puts the launcher away").await;
+    pause(cx, 300).await;
+    assert_eq!(test.core.questions.front().map(|front| front.id), Some(id));
+    assert!(answer.heard().is_none(), "the summon key answered the card");
+    test.core.questions.withdraw(test.core, id);
+}
+
+/// A question asked while the launcher is hidden summons it, with the card in front and the
+/// keyboard; Escape cancels it and the launcher stays.
+async fn a_question_asked_hidden_summons_the_launcher(test: &Case, cx: &mut AsyncApp) {
+    use flashrail_core::questions::Answer;
+    until(cx, "the window is made", |_| launcher(test) != 0).await;
+    until_still(cx).await;
+    in_front(test.other, cx).await;
+    assert!(!shown(test), "the launcher was up before the question");
+    let (id, answer) = ask(test, case_question("Flashrail real-window: asked hidden"), None);
+    card_up(test, cx, id, "the question summons the launcher with its card").await;
+    press(launcher(test), VK_ESCAPE.0);
+    within(cx, 5, "Escape answers", |_| answer.heard().is_some()).await;
+    assert_eq!(answer.heard(), Some(Answer::Cancelled));
+    pause(cx, 200).await;
+    assert!(shown(test), "Escape on a card put the launcher away");
+    toggle(test, cx).await;
+    put_away(test, cx, "hidden").await;
+}
+
+/// The marker the quit case's question owes at the quit, in its data folder.
+const AT_QUIT_MARKER: &str = "at-quit.txt";
+/// When the quit case asked to quit, in milliseconds since the epoch, in its data folder.
+const QUIT_ASKED: &str = "quit-asked.txt";
+
+/// A quit with a card up answers it Quit and runs what it owes, once, inside the quit's bound.
+async fn quit_with_a_card_up_answers_it_and_runs_its_at_quit(test: &Case, cx: &mut AsyncApp) {
+    toggle(test, cx).await;
+    summoned(test, cx, 0).await;
+    let marker = test.core.paths.data_dir().join(AT_QUIT_MARKER);
+    let (id, _answer) = ask(
+        test,
+        case_question("Flashrail real-window: a card at the quit"),
+        Some(flashrail_core::questions::at_quit(move || {
+            use std::io::Write;
+            let mut file = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&marker)
+                .expect("the marker opens");
+            let _ = writeln!(file, "reverted");
+        })),
+    );
+    card_up(test, cx, id, "the card is drawn").await;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("after the epoch")
+        .as_millis();
+    std::fs::write(test.core.paths.data_dir().join(QUIT_ASKED), now.to_string())
+        .expect("the quit's moment is written");
+    restore(test.before);
+    test.shell.exit(0);
+    pause(cx, 10_000).await;
+    panic!("the quit did not end the app");
+}
+
+/// Every state of the question card drawn over real rows, each held to its card being up with
+/// Cancel focused (or Confirm, where it says); with `FLASHRAIL_SHOTS_DIR` set, a picture of each,
+/// named `card-<n>-<state>`, for the polish pass.
+async fn question_shots(test: &Case, cx: &mut AsyncApp) {
+    use flashrail_core::launcher::question::Button;
+    use flashrail_core::questions::{Asker, Question};
+    let _watch = ForeignForeground::watch();
+    let dir = std::env::var_os("FLASHRAIL_SHOTS_DIR").map(PathBuf::from);
+    let take = |test: &Case, name: &str| {
+        if let Some(dir) = &dir {
+            let rect = crate::shot::window_rect(launcher(test));
+            crate::shot::take(rect, &dir.join(format!("card-{name}.bmp")));
+        }
+    };
+    toggle(test, cx).await;
+    summoned(test, cx, 0).await;
+    on_view(cx, |view, window, cx| view.set_query("fire", window, cx));
+    until(cx, "the rows are drawn", |cx| rows(cx).0.len() == 4).await;
+    let states: Vec<(&str, Question, bool)> = vec![
+        (
+            "1-quit-all",
+            Question {
+                destructive: true,
+                ..Question::new(
+                    Asker::Flashrail("quit-all"),
+                    "Quit All Applications",
+                    "Ask 7 programs to close? Any with unsaved work will ask you first.",
+                    "Close Them",
+                )
+            },
+            false,
+        ),
+        (
+            "2-quit-all-confirm-focused",
+            Question {
+                destructive: true,
+                ..Question::new(
+                    Asker::Flashrail("quit-all"),
+                    "Quit All Applications",
+                    "Ask 7 programs to close? Any with unsaved work will ask you first.",
+                    "Close Them",
+                )
+            },
+            true,
+        ),
+        (
+            "3-display-countdown",
+            Question {
+                deadline: Some(Instant::now() + Duration::from_secs(15)),
+                cancel: "Revert".into(),
+                ..Question::new(
+                    Asker::Flashrail("display-mode"),
+                    "Keep these display settings?",
+                    "2560 x 1440, 144 Hz",
+                    "Keep",
+                )
+            },
+            false,
+        ),
+        (
+            "4-display-keep-focused",
+            Question {
+                deadline: Some(Instant::now() + Duration::from_secs(15)),
+                cancel: "Revert".into(),
+                ..Question::new(
+                    Asker::Flashrail("display-mode"),
+                    "Keep these display settings?",
+                    "2560 x 1440, 144 Hz",
+                    "Keep",
+                )
+            },
+            true,
+        ),
+        (
+            "6-extension-plain",
+            Question::new(
+                Asker::Extension {
+                    session: "shots".into(),
+                },
+                "Close these tabs?",
+                "3 tabs in this window will close.",
+                "Close Tabs",
+            ),
+            false,
+        ),
+        (
+            "7-power-shut-down",
+            Question {
+                destructive: true,
+                lapses: true,
+                ..Question::new(
+                    Asker::Flashrail("power"),
+                    "Shut Down?",
+                    "Unsaved work in open programs may be lost.",
+                    "Shut Down",
+                )
+            },
+            false,
+        ),
+        (
+            "8-empty-recycle-bin",
+            Question {
+                destructive: true,
+                lapses: true,
+                ..Question::new(
+                    Asker::Flashrail("power"),
+                    "Empty Recycle Bin?",
+                    "Permanently delete 3.7 GB in 412 items. This cannot be undone.",
+                    "Empty",
+                )
+            },
+            false,
+        ),
+    ];
+    for (name, question, confirm_focused) in states {
+        let (id, _answer) = ask(test, question, None);
+        card_up(test, cx, id, &format!("the {name} card is drawn")).await;
+        if confirm_focused {
+            pause(cx, 450).await;
+            press(launcher(test), VK_TAB.0);
+            until(cx, "Tab moves to the confirm button", |cx| {
+                card(cx) == Some((id, Button::Confirm))
+            })
+            .await;
+        }
+        pause(cx, 1_200).await;
+        in_front_still(test, cx, &format!("before the {name} shot")).await;
+        take(test, name);
+        test.core.questions.withdraw(test.core, id);
+        until(cx, "the card goes", |cx| card(cx).is_none()).await;
+    }
+    // An extension's destructive question with one more waiting behind it.
+    let destructive = Question {
+        destructive: true,
+        ..Question::new(
+            Asker::Extension {
+                session: "shots".into(),
+            },
+            "Delete this note?",
+            "\"Groceries\" will be removed for good.",
+            "Delete",
+        )
+    };
+    let behind = Question::new(
+        Asker::Extension {
+            session: "shots".into(),
+        },
+        "Delete these 4 notes?",
+        "",
+        "Delete",
+    );
+    let (first, _a) = ask(test, destructive, None);
+    let (_second, _b) = ask(test, behind, None);
+    card_up(test, cx, first, "the extension's card is drawn").await;
+    pause(cx, 1_200).await;
+    in_front_still(test, cx, "before the extension shot").await;
+    take(test, "5-extension-destructive-one-behind");
+    // Reduce effects: the same card without the focus ring's coloured sides.
+    let look = flashrail_core::presenter::Look::of(&flashrail_core::preferences::Appearance {
+        effects: flashrail_core::preferences::Effects::Reduced,
+        ..Default::default()
+    });
+    on_view(cx, |view, _, cx| {
+        let face = view.face().clone();
+        view.set_colours(flashrail_native::ui::theme::colours_of(&look), cx);
+        view.set_look(look, face, cx);
+    });
+    pause(cx, 800).await;
+    take(test, "9-effects-off");
+    test.core.questions.withdraw_extensions(test.core);
+    let look = flashrail_core::presenter::Look::of(&Default::default());
+    on_view(cx, |view, _, cx| {
+        let face = view.face().clone();
+        view.set_colours(flashrail_native::ui::theme::colours_of(&look), cx);
+        view.set_look(look, face, cx);
+    });
+    until(cx, "the cards go", |cx| card(cx).is_none()).await;
+    toggle(test, cx).await;
+    put_away(test, cx, "hidden").await;
+}
+
+/// Waits for the picker titled `title` of this process to be shown, up to 15 s.
+async fn picker_shown(cx: &mut AsyncApp, title: &str) -> isize {
+    within(cx, 15, "the picker is shown", |_| dialog(title) != 0).await;
+    dialog(title)
+}
+
+/// Each of Windows' pickers is shown unowned with the launcher put away first: no owner, the
+/// launcher hidden, and a window Alt+Tab lists (no tool-window style, visible, top-level).
+/// Closed, it answers nothing chosen.
+async fn a_picker_is_unowned_with_the_launcher_away(test: &Case, cx: &mut AsyncApp) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindow, GetWindowLongPtrW, GWL_EXSTYLE, GW_OWNER, WS_EX_TOOLWINDOW,
+    };
+    for (title, request) in [
+        (
+            "Flashrail real-window: a folder",
+            DialogRequest::PickFolders {
+                title: "Flashrail real-window: a folder".into(),
+                multiple: false,
+            },
+        ),
+        (
+            "Flashrail real-window: files",
+            DialogRequest::PickFiles {
+                title: "Flashrail real-window: files".into(),
+                filters: vec![flashrail_core::presenter::Filter {
+                    name: "Text".into(),
+                    extensions: vec!["txt".into()],
+                }],
+                multiple: true,
+            },
+        ),
+        (
+            "Flashrail real-window: save",
+            DialogRequest::SaveFile {
+                title: "Flashrail real-window: save".into(),
+                file_name: Some("notes.txt".into()),
+                filters: Vec::new(),
+            },
+        ),
+    ] {
+        let painted = test.brain.painted.load(Ordering::SeqCst);
+        toggle(test, cx).await;
+        summoned(test, cx, painted).await;
+        let picking = test.core.threads.handle().spawn(flashrail_core::pickers::pick(
+            test.core,
+            request,
+            flashrail_core::pickers::Back::Stay,
+        ));
+        let picker = picker_shown(cx, title).await;
+        until(cx, "the launcher is put away before the picker", |_| !shown(test)).await;
+        // SAFETY: reads of a window of this process.
+        let (owner, extended) = unsafe {
+            (
+                GetWindow(hwnd(picker), GW_OWNER).map(|owner| owner.0 as isize).unwrap_or(0),
+                GetWindowLongPtrW(hwnd(picker), GWL_EXSTYLE) as u32,
+            )
+        };
+        assert_eq!(owner, 0, "{title} is owned");
+        assert_eq!(
+            extended & WS_EX_TOOLWINDOW.0,
+            0,
+            "{title} is a tool window, which Alt+Tab leaves out"
+        );
+        // SAFETY: posts to a dialog of this process.
+        unsafe { PostMessageW(Some(hwnd(picker)), WM_CLOSE, WPARAM(0), LPARAM(0)) }
+            .expect("the picker is closed");
+        within(cx, 10, "the picker answers", |_| picking.is_finished()).await;
+        assert_eq!(
+            test.core.threads.handle().block_on(picking).expect("the pick ended"),
+            DialogAnswer::Paths(Vec::new()),
+            "{title} closed answered something chosen"
+        );
+    }
 }
 
 /// With dismissal on blur forced off, the launcher stays behind another
@@ -2671,75 +3143,6 @@ fn dialog(title: &str) -> isize {
     }
 }
 
-/// Each kind of dialog the brain asks for is shown and answers what the person did.
-async fn each_dialog_is_answered(test: &Case, cx: &mut AsyncApp) {
-    let core = test.core;
-    let ask = |request: DialogRequest| {
-        std::thread::spawn(move || flashrail_core::presenter::ask_and_wait(core, request))
-    };
-    let message = ask(DialogRequest::Message {
-        title: "Flashrail real-window: a message".into(),
-        text: "Press OK.".into(),
-        kind: MessageKind::Info,
-        buttons: MessageButtons::OkCancel,
-    });
-    within(cx, 10, "the message is shown", |_| {
-        dialog("Flashrail real-window: a message") != 0
-    })
-    .await;
-    // SAFETY: posts to a dialog of this process.
-    unsafe {
-        PostMessageW(
-            Some(hwnd(dialog("Flashrail real-window: a message"))),
-            WM_COMMAND,
-            WPARAM(IDOK.0 as usize),
-            LPARAM(0),
-        )
-    }
-    .expect("OK is pressed");
-    within(cx, 10, "the message answers", |_| message.is_finished()).await;
-    assert_eq!(message.join().unwrap(), DialogAnswer::Pressed(true));
-    for (title, request) in [
-        (
-            "Flashrail real-window: a folder",
-            DialogRequest::PickFolders {
-                title: "Flashrail real-window: a folder".into(),
-                multiple: false,
-            },
-        ),
-        (
-            "Flashrail real-window: files",
-            DialogRequest::PickFiles {
-                title: "Flashrail real-window: files".into(),
-                filters: vec![flashrail_core::presenter::Filter {
-                    name: "Text".into(),
-                    extensions: vec!["txt".into()],
-                }],
-                multiple: true,
-            },
-        ),
-        (
-            "Flashrail real-window: save",
-            DialogRequest::SaveFile {
-                title: "Flashrail real-window: save".into(),
-                file_name: Some("notes.txt".into()),
-                filters: Vec::new(),
-            },
-        ),
-    ] {
-        let picker = ask(request);
-        within(cx, 15, "the picker is shown", |_| dialog(title) != 0).await;
-        // SAFETY: posts to a dialog of this process.
-        unsafe { PostMessageW(Some(hwnd(dialog(title))), WM_CLOSE, WPARAM(0), LPARAM(0)) }
-            .expect("the picker is closed");
-        within(cx, 10, "the picker answers", |_| picker.is_finished()).await;
-        assert_eq!(
-            picker.join().unwrap(),
-            DialogAnswer::Paths(Vec::new()),
-            "{title} closed answered something chosen"
-        );
-    }
-}
 
 /// The tray menu of this process, while it is on the screen.
 fn tray_menu() -> isize {

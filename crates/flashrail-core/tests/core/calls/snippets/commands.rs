@@ -72,9 +72,11 @@ fn export() {
             extensions: vec!["json".into()],
         }],
     };
+    // The launcher put away before each picker, which is shown unowned (SECTION-CS3 6).
+    let away = Call::Dismiss(Dismiss::Restore);
     assert_eq!(
         built.shell.calls(),
-        vec![Call::Dialog(asked.clone()), Call::Dialog(asked)]
+        vec![away.clone(), Call::Dialog(asked.clone()), away, Call::Dialog(asked)]
     );
 }
 
@@ -171,8 +173,9 @@ fn import_snippets() {
     assert_eq!((summary.added, summary.keywords_taken), (2, 1));
     assert_eq!(store::load(&store::path(core)).len(), 3);
     assert_eq!(indexed(core).len(), 3, "the index has them");
+    assert_eq!(built.shell.calls()[0], Call::Dismiss(Dismiss::Restore));
     assert_eq!(
-        built.shell.calls()[0],
+        built.shell.calls()[1],
         Call::Dialog(DialogRequest::PickFiles {
             title: "Import snippets".into(),
             filters: vec![Filter {

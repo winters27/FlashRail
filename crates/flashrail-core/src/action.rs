@@ -279,6 +279,8 @@ pub struct ActionCtx {
     something or knows to say what it needed.
     */
     argument: Option<String>,
+    /// The model ran this: a question it asks is the model's, taken back when its turn stops.
+    by_model: bool,
 }
 
 impl ActionCtx {
@@ -287,6 +289,24 @@ impl ActionCtx {
         Self {
             core,
             argument: None,
+            by_model: false,
+        }
+    }
+
+    /// For an action the model runs, with what it answered.
+    pub fn for_model(core: &'static Core, argument: Option<String>) -> Self {
+        Self {
+            by_model: true,
+            ..Self::answering(core, argument)
+        }
+    }
+
+    /// Who a question this action asks is from: the model, or Flashrail's own `asker`.
+    pub fn asker(&self, asker: &'static str) -> crate::questions::Asker {
+        if self.by_model {
+            crate::questions::Asker::Model
+        } else {
+            crate::questions::Asker::Flashrail(asker)
         }
     }
 
@@ -299,6 +319,7 @@ impl ActionCtx {
         Self {
             core,
             argument: meant(argument),
+            by_model: false,
         }
     }
 
@@ -773,7 +794,10 @@ pub fn undo(core: &Core, undo: &Undo) -> Result<String, String> {
                 current: false,
             };
 
-            crate::displays::set(device, &mode)?;
+            // Saved, as the mode it undoes was: an undo is a mode somebody chose to keep.
+            core.displays
+                .get()
+                .set(device, &mode, crate::displays::Commit::Keep)?;
             Ok(format!("Display {display} put back to {}", crate::displays::said(&mode)))
         }
     }

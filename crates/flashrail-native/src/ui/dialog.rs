@@ -1,21 +1,18 @@
-//! The dialogs the brain asks for: a message with its buttons, and Windows'
-//! own file and folder pickers.
+//! Windows' own file and folder pickers, the brain's only dialogs: a question with buttons is a
+//! card in the launcher (`flashrail_core::questions`).
 //!
-//! Each is shown on a thread of its own, never on the UI thread: a modal
-//! dialog runs its own message loop until it closes, and the pickers are COM
-//! objects, which are never made on the UI thread. The thread is one the
-//! brain's register does not wait for, so a quit while a dialog is up never
-//! waits on the person; the process ending closes it. The answer goes back on
-//! the request's own channel, and a dialog that could not be shown answers as
-//! if the person had cancelled it.
-//!
-//! A message's own button labels are not drawn: Windows' message box has OK
-//! and Cancel, which keep the meaning of the two labels asked for.
+//! Each is shown on a thread of its own, never on the UI thread: the pickers are COM objects,
+//! which are never made on the UI thread, and a modal picker runs its own message loop until it
+//! closes. Each is unowned, shown after the brain put the launcher away (`pickers::pick`): an
+//! owned picker would disable the launcher behind it. The thread is one the brain's register
+//! does not wait for, so a quit while a picker is up never waits on the person; the process
+//! ending closes it, and its asker has changed nothing yet. The answer goes back on the
+//! request's own channel, and a picker that could not be shown answers as if the person had
+//! cancelled it.
 
 use flashrail_core::core::Core;
-use flashrail_core::presenter::{DialogAnswer, DialogRequest, Filter, MessageButtons, MessageKind};
+use flashrail_core::presenter::{DialogAnswer, DialogRequest, Filter};
 use windows::core::{HSTRING, PCWSTR};
-use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{
     CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
 };
@@ -24,16 +21,10 @@ use windows::Win32::UI::Shell::{
     FileOpenDialog, FileSaveDialog, IFileOpenDialog, IFileSaveDialog, IShellItem,
     FOS_ALLOWMULTISELECT, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
 };
-use windows::Win32::UI::WindowsAndMessaging::{
-    MessageBoxW, IDOK, IDYES, MB_ICONERROR, MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MB_OKCANCEL,
-    MB_SETFOREGROUND, MB_YESNO, MESSAGEBOX_STYLE,
-};
 
-/// Shows `request` over the launcher's window `owner` (0 for none) and sends
-/// the answer on `answer`. Returns at once.
+/// Shows `request`, unowned, and sends the answer on `answer`. Returns at once.
 pub fn ask(
     core: Option<&'static Core>,
-    owner: isize,
     request: DialogRequest,
     answer: async_channel::Sender<DialogAnswer>,
 ) {
@@ -41,72 +32,33 @@ pub fn ask(
         let _ = answer.try_send(request.cancelled());
         return;
     };
-    // The owner only while it is on the screen: a dialog owned by a hidden
-    // window would be hidden with it.
-    let owner = if owner != 0 && crate::shell::is_visible(owner) {
-        owner
-    } else {
-        0
-    };
     let started =
         flashrail_core::threads::abandonable(&core.threads.quitting(), "flashrail-dialog", move || {
-            let answered = show(owner, &request);
+            let answered = show(&request);
             let _ = answer.try_send(answered);
         });
     if let Err(why) = started {
         // The answer's sender went with the call: the asker reads a cancel.
-        flashrail_core::say!("a dialog could not be shown: {why}");
+        flashrail_core::say!("a picker could not be shown: {why}");
     }
 }
 
-/// The dialog itself, on the calling thread, until the person answers.
-pub fn show(owner: isize, request: &DialogRequest) -> DialogAnswer {
-    let owner = (owner != 0).then(|| HWND(owner as *mut core::ffi::c_void));
+/// The picker itself, unowned, on the calling thread, until the person answers.
+pub fn show(request: &DialogRequest) -> DialogAnswer {
     match request {
-        DialogRequest::Message {
-            title,
-            text,
-            kind,
-            buttons,
-        } => {
-            let icon = match kind {
-                MessageKind::Info => MB_ICONINFORMATION,
-                MessageKind::Warning => MB_ICONWARNING,
-                MessageKind::Error => MB_ICONERROR,
-            };
-            let choice = match buttons {
-                MessageButtons::Ok => MB_OK,
-                MessageButtons::OkCancel | MessageButtons::OkCancelCustom(..) => MB_OKCANCEL,
-                MessageButtons::YesNo => MB_YESNO,
-            };
-            // SAFETY: two strings that outlive the call and a window or none.
-            let pressed = unsafe {
-                MessageBoxW(
-                    owner,
-                    &HSTRING::from(text.as_str()),
-                    &HSTRING::from(title.as_str()),
-                    MESSAGEBOX_STYLE(icon.0 | choice.0 | MB_SETFOREGROUND.0),
-                )
-            };
-            DialogAnswer::Pressed(pressed == IDOK || pressed == IDYES)
-        }
         DialogRequest::PickFiles {
             title,
             filters,
             multiple,
-        } => DialogAnswer::Paths(in_apartment(|| {
-            pick(owner, title, filters, false, *multiple)
-        })),
+        } => DialogAnswer::Paths(in_apartment(|| pick(title, filters, false, *multiple))),
         DialogRequest::PickFolders { title, multiple } => {
-            DialogAnswer::Paths(in_apartment(|| pick(owner, title, &[], true, *multiple)))
+            DialogAnswer::Paths(in_apartment(|| pick(title, &[], true, *multiple)))
         }
         DialogRequest::SaveFile {
             title,
             file_name,
             filters,
-        } => DialogAnswer::Paths(in_apartment(|| {
-            save(owner, title, file_name.as_deref(), filters)
-        })),
+        } => DialogAnswer::Paths(in_apartment(|| save(title, file_name.as_deref(), filters))),
     }
 }
 
@@ -172,7 +124,6 @@ fn path_of(item: &IShellItem) -> windows::core::Result<std::path::PathBuf> {
 }
 
 fn pick(
-    owner: Option<HWND>,
     title: &str,
     filters: &[Filter],
     folders: bool,
@@ -194,7 +145,7 @@ fn pick(
         if !specs.is_empty() {
             dialog.SetFileTypes(&specs)?;
         }
-        dialog.Show(owner)?;
+        dialog.Show(None)?;
         let chosen = dialog.GetResults()?;
         let mut paths = Vec::new();
         for at in 0..chosen.GetCount()? {
@@ -205,7 +156,6 @@ fn pick(
 }
 
 fn save(
-    owner: Option<HWND>,
     title: &str,
     file_name: Option<&str>,
     filters: &[Filter],
@@ -222,7 +172,7 @@ fn save(
         if let Some(name) = file_name {
             dialog.SetFileName(&HSTRING::from(name))?;
         }
-        dialog.Show(owner)?;
+        dialog.Show(None)?;
         Ok(vec![path_of(&dialog.GetResult()?)?])
     }
 }
@@ -246,7 +196,6 @@ mod tests {
         let (answer, answered) = async_channel::bounded(1);
         ask(
             None,
-            0,
             DialogRequest::PickFolders {
                 title: "x".into(),
                 multiple: false,

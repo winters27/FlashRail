@@ -63,6 +63,12 @@ pub fn release_when(
             return false;
         }
 
+        // An extension still waits on a person, for its question or its picker: its view is
+        // kept, and the release is armed again when the last of them ends (`waited_on`).
+        if extension_waits(core) {
+            return false;
+        }
+
         /*
          * And the extension views go with it.
          *
@@ -89,6 +95,22 @@ pub fn release_when(
             .await
             .is_ok()
     })
+}
+
+/// Whether an extension waits on a person: a question it asked, or a picker open.
+pub fn extension_waits(core: &Core) -> bool {
+    core.questions.an_extension_waits() || core.pickers.count() > 0
+}
+
+/// Something an extension waited on a person for has ended: with nothing else waiting, the
+/// release a hide arms is armed again, since the one that hide armed found the extension waiting
+/// and let go of nothing. Armed whether the launcher shows or not: the release lets go only once
+/// nothing of Flashrail's is on screen, and a summon disarms it.
+pub fn waited_on(core: &'static Core) {
+    if extension_waits(core) {
+        return;
+    }
+    sleep_soon(core);
 }
 
 #[cfg(test)]

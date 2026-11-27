@@ -878,7 +878,8 @@ fn save_markup() {
     );
     assert!(built.shell.calls().is_empty(), "no dialog");
     assert_eq!(block(core, flashrail_core::commands::system::save_markup(core, uri.clone())), Ok(None));
-    assert!(matches!(built.shell.calls().as_slice(), [Call::Dialog(_)]));
+    // The launcher put away first, then the picker, unowned (SECTION-CS3 6).
+    assert!(matches!(built.shell.calls().as_slice(), [Call::Dismiss(_), Call::Dialog(_)]));
 
     let chosen = temp.path().join("shot.png");
     built.shell.answer(DialogAnswer::Paths(vec![chosen.clone()]));
