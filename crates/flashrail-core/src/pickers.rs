@@ -23,7 +23,9 @@ pub enum Back {
     ToView(String),
 }
 
-/// How many pickers are open: while one is, an extension's view is not let go (M2).
+/// How many pickers an extension's form opened are open: while one is, its view and the extension
+/// host are not let go (M2). A picker of Flashrail's own (Export or Import Settings, Install
+/// Extension, Save Screenshot) holds neither, so one left open keeps nothing resident.
 #[derive(Default)]
 pub struct Open(AtomicUsize);
 
@@ -45,8 +47,10 @@ impl Drop for Opened {
 
 /// Puts the launcher away, shows `request` unowned, and answers what was chosen; then goes `back`.
 pub async fn pick(core: &'static Core, request: DialogRequest, back: Back) -> DialogAnswer {
-    core.pickers.0.fetch_add(1, Ordering::SeqCst);
-    let opened = Opened(core);
+    let opened = matches!(back, Back::ToView(_)).then(|| {
+        core.pickers.0.fetch_add(1, Ordering::SeqCst);
+        Opened(core)
+    });
     crate::dismiss_main(core);
     let answer = core.shell.dialog(request).await;
     if let Back::ToView(session) = &back {

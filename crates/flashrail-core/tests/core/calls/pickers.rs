@@ -30,6 +30,9 @@ fn a_picker_puts_the_launcher_away_first() {
     );
 }
 
+/// A session no command runs: a form's picker for it counts as open and summons nothing after.
+const FORM: &str = "form";
+
 /// A picker open holds nothing on screen: the launcher is away, and no hold stops a click away
 /// from dismissing it (m10).
 #[test]
@@ -41,7 +44,7 @@ fn a_form_picker_holds_nothing() {
     let picking = core.threads.handle().spawn(pick(
         core,
         DialogRequest::pick_folder("Choose a folder"),
-        Back::Stay,
+        Back::ToView(FORM.into()),
     ));
     let deadline = Instant::now() + Duration::from_secs(5);
     while core.pickers.count() == 0 {
@@ -135,6 +138,44 @@ fn an_extension_form_picker_brings_its_view_back() {
     );
 }
 
+/// W1b (CHECK-DELTA-DIFF-CS3 m3): a picker of Flashrail's own left open (Import Settings here)
+/// holds neither the views' release nor the extension host: no extension waits on it.
+#[test]
+fn flashrails_own_picker_left_open_holds_nothing_resident() {
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let core = built.core;
+    let runtime = core.threads.handle();
+    core.launcher.set_release_after(Duration::from_millis(50));
+    let answer = built.shell.answer_later();
+    let picking = runtime.spawn(pick(
+        core,
+        DialogRequest::pick_file("Import Settings", "Settings", &["json"]),
+        Back::Stay,
+    ));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !built
+        .shell
+        .calls()
+        .iter()
+        .any(|call| matches!(call, Call::Dialog(_)))
+    {
+        assert!(Instant::now() < deadline, "the picker never opened");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(
+        !flashrail_core::sleep::extension_waits(core),
+        "Flashrail's own picker counts as an extension waiting"
+    );
+    let release = flashrail_core::sleep::release_after(core, Duration::from_millis(50));
+    assert!(
+        runtime.block_on(release).expect("the timer ran"),
+        "the views were kept while Flashrail's own picker was open"
+    );
+    let _ = answer.send(DialogAnswer::Paths(Vec::new()));
+    crate::support::within(core, "the pick", picking).expect("the pick ended");
+}
+
 /// While a picker is open, a hide's release lets go of no view; once it closes with the
 /// launcher hidden, the release is armed again (M2).
 #[test]
@@ -148,7 +189,7 @@ fn a_form_outlives_the_release_while_its_picker_is_open() {
     let picking = runtime.spawn(pick(
         core,
         DialogRequest::pick_file("Choose a file", "Files", &["txt"]),
-        Back::Stay,
+        Back::ToView(FORM.into()),
     ));
     let deadline = Instant::now() + Duration::from_secs(5);
     while core.pickers.count() == 0 {

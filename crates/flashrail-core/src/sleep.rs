@@ -97,7 +97,7 @@ pub fn release_when(
     })
 }
 
-/// Whether an extension waits on a person: a question it asked, or a picker open.
+/// Whether an extension waits on a person: a question it asked, or a picker its form opened.
 pub fn extension_waits(core: &Core) -> bool {
     core.questions.an_extension_waits() || core.pickers.count() > 0
 }
