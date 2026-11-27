@@ -15,7 +15,8 @@
     "H12",
     "H13",
     "H14",
-    "H15"
+    "H15",
+    "H16"
   ],
   "crates": [
     {
@@ -627,7 +628,7 @@
         },
         "src/direct_write.rs": {
           "pristine": "ecac3afb76ab93fef713464cca43ef4326e4674f717cf0c2fb50427075e175e9",
-          "patched": "fe68cd4f5f218c4cc2e398fc044423940df019487cf6583b0f719ec3b51237ef"
+          "patched": "5a92cc443ebb4ee35722c6be07a5735dd7f99d6356736d7a9327d027e268ffeb"
         },
         "src/directx_atlas.rs": {
           "pristine": "eff897707e3b8b4e549cd247725a6cee9c14b6a8188e32d32ad6360d693ce455"
@@ -1545,6 +1546,14 @@
       "kind": "replace",
       "old": "        let glyph_analysis = self.glyph_analysis(components, params)?;\n        if !params.subpixel_rendering {\n            let mut bitmap_data =\n                vec![0u8; glyph_bounds.size.width.0 as usize * glyph_bounds.size.height.0 as usize];\n            unsafe {\n                glyph_analysis.CreateAlphaTexture(\n                    DWRITE_TEXTURE_ALIASED_1x1,\n",
       "new": "        let (glyph_analysis, texture_type) = self.coverage_analysis(components, params)?;\n        if !params.subpixel_rendering && texture_type == DWRITE_TEXTURE_CLEARTYPE_3x1 {\n            // H15: three values a pixel, collapsed to their mean, one byte a pixel in the atlas.\n            let pixel_count =\n                glyph_bounds.size.width.0 as usize * glyph_bounds.size.height.0 as usize;\n            let mut three = vec![0u8; pixel_count * 3];\n            unsafe {\n                glyph_analysis.CreateAlphaTexture(\n                    DWRITE_TEXTURE_CLEARTYPE_3x1,\n                    &RECT {\n                        left: glyph_bounds.origin.x.0,\n                        top: glyph_bounds.origin.y.0,\n                        right: glyph_bounds.size.width.0 + glyph_bounds.origin.x.0,\n                        bottom: glyph_bounds.size.height.0 + glyph_bounds.origin.y.0,\n                    },\n                    &mut three,\n                )?;\n            }\n            return Ok(three\n                .chunks_exact(3)\n                .map(|rgb| {\n                    ((u16::from(rgb[0]) + u16::from(rgb[1]) + u16::from(rgb[2]) + 1) / 3) as u8\n                })\n                .collect());\n        }\n        if !params.subpixel_rendering {\n            let mut bitmap_data =\n                vec![0u8; glyph_bounds.size.width.0 as usize * glyph_bounds.size.height.0 as usize];\n            unsafe {\n                glyph_analysis.CreateAlphaTexture(\n                    DWRITE_TEXTURE_ALIASED_1x1,\n"
+    },
+    {
+      "id": "H16",
+      "crate": "gpui-pre-windows",
+      "file": "src/direct_write.rs",
+      "kind": "replace",
+      "old": "            let (ascent, descent) = {\n                let mut first_metrics = [DWRITE_LINE_METRICS::default(); 4];\n                let mut line_count = 0u32;\n                text_layout.GetLineMetrics(Some(&mut first_metrics), &mut line_count)?;\n                (\n                    px(first_metrics[0].baseline),\n                    px(first_metrics[0].height - first_metrics[0].baseline),\n                )\n            };\n",
+      "new": "            // H16: DirectWrite's default line spacing puts the font's line gap above its\n            // ascent, so the baseline it reports is the gap plus the ascent. GPUI centres\n            // ascent plus descent in the line box (text_system/line.rs), the content area a\n            // browser centres, which holds no gap. The first run's gap comes off the ascent,\n            // never below that font's own ascent, so a face with a gap (Satoshi's is 0.1 em)\n            // sits where a browser sets it instead of half a gap lower.\n            let (ascent, descent) = {\n                let mut first_metrics = [DWRITE_LINE_METRICS::default(); 4];\n                let mut line_count = 0u32;\n                text_layout.GetLineMetrics(Some(&mut first_metrics), &mut line_count)?;\n                let mut face_metrics = std::mem::zeroed::<DWRITE_FONT_METRICS1>();\n                self.fonts[font_runs[0].font_id.0]\n                    .font_face\n                    .GetMetrics(&mut face_metrics);\n                let per_unit = font_size.as_f32() / face_metrics.Base.designUnitsPerEm.max(1) as f32;\n                let gap = (face_metrics.Base.lineGap as f32 * per_unit).max(0.0);\n                let face_ascent = face_metrics.Base.ascent as f32 * per_unit;\n                let baseline = first_metrics[0].baseline;\n                (\n                    px((baseline - gap).max(face_ascent.min(baseline))),\n                    px(first_metrics[0].height - baseline),\n                )\n            };\n"
     }
   ]
 }

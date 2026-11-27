@@ -1,4 +1,4 @@
-// Modified for Flashrail: H4, H5, H15. Pristine and patched hashes are in vendor/gpui.json.
+// Modified for Flashrail: H4, H5, H15, H16. Pristine and patched hashes are in vendor/gpui.json.
 use std::{
     borrow::Cow,
     ffi::{c_uint, c_void},
@@ -580,13 +580,27 @@ impl DirectWriteState {
                 layout
             };
 
+            // H16: DirectWrite's default line spacing puts the font's line gap above its
+            // ascent, so the baseline it reports is the gap plus the ascent. GPUI centres
+            // ascent plus descent in the line box (text_system/line.rs), the content area a
+            // browser centres, which holds no gap. The first run's gap comes off the ascent,
+            // never below that font's own ascent, so a face with a gap (Satoshi's is 0.1 em)
+            // sits where a browser sets it instead of half a gap lower.
             let (ascent, descent) = {
                 let mut first_metrics = [DWRITE_LINE_METRICS::default(); 4];
                 let mut line_count = 0u32;
                 text_layout.GetLineMetrics(Some(&mut first_metrics), &mut line_count)?;
+                let mut face_metrics = std::mem::zeroed::<DWRITE_FONT_METRICS1>();
+                self.fonts[font_runs[0].font_id.0]
+                    .font_face
+                    .GetMetrics(&mut face_metrics);
+                let per_unit = font_size.as_f32() / face_metrics.Base.designUnitsPerEm.max(1) as f32;
+                let gap = (face_metrics.Base.lineGap as f32 * per_unit).max(0.0);
+                let face_ascent = face_metrics.Base.ascent as f32 * per_unit;
+                let baseline = first_metrics[0].baseline;
                 (
-                    px(first_metrics[0].baseline),
-                    px(first_metrics[0].height - first_metrics[0].baseline),
+                    px((baseline - gap).max(face_ascent.min(baseline))),
+                    px(first_metrics[0].height - baseline),
                 )
             };
             let mut break_ligatures = true;

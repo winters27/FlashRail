@@ -136,6 +136,80 @@ fn text_without_subpixel_rendering_is_rastered_with_many_coverage_levels() {
     );
 }
 
+/// A line of Satoshi sits in its box where a browser sets it (hunk H16): GPUI's baseline, from
+/// the ascent and descent its DirectWrite layout gives, equals the one centring the face's own
+/// ascent plus descent in the box, at a row title's size and line and at Spectral's row meta.
+/// A row title's descenders then end inside its 20 px box, which clips them. DirectWrite counts
+/// Satoshi's 0.1 em line gap into the ascent, which set every line half a gap low.
+#[test]
+fn satoshi_lines_sit_where_a_browser_sets_them_and_keep_their_descenders() {
+    use flashrail_native::ui::launcher::{
+        SPECTRAL_META_LINE, SPECTRAL_META_SIZE, TITLE_LINE, TITLE_SIZE,
+    };
+    let Some(woff2) = satoshi_woff2() else {
+        if std::env::var("FLASHRAIL_FONT").as_deref() == Ok("required") {
+            panic!("FLASHRAIL_FONT=required and this build has no Satoshi woff2 embedded");
+        }
+        eprintln!("skip: no Satoshi woff2 in this build (npm run fonts); FLASHRAIL_FONT=required fails here");
+        return;
+    };
+    let ttf = unpack_woff2(&woff2).expect("the embedded woff2 unpacks");
+    let platform = gpui_kit::platform::current_platform(false);
+    let text_system = platform.text_system();
+    text_system
+        .add_fonts(vec![std::borrow::Cow::Owned(ttf)])
+        .expect("the unpacked bytes load");
+    const TEXT: &str = "Everything you copied";
+    for (what, weight, size, line) in [
+        ("a row title", 500.0, TITLE_SIZE, TITLE_LINE),
+        ("Spectral's row meta", 400.0, SPECTRAL_META_SIZE, SPECTRAL_META_LINE),
+    ] {
+        let font_id = text_system.font_id(&satoshi(weight)).unwrap();
+        let metrics = text_system.font_metrics(font_id);
+        let per_unit = size / metrics.units_per_em as f32;
+        assert!(
+            metrics.line_gap > 0.0,
+            "Satoshi carries a line gap, the case this guards"
+        );
+        let layout = text_system.layout_line(
+            TEXT,
+            px(size),
+            &[FontRun {
+                len: TEXT.len(),
+                font_id,
+            }],
+        );
+        let (ascent, descent) = (layout.ascent.as_f32(), layout.descent.as_f32());
+        // GPUI's baseline in a box `line` tall (text_system/line.rs, `paint_line`).
+        let baseline = (line - ascent - descent) / 2.0 + ascent;
+        let (face_ascent, face_descent) = (metrics.ascent * per_unit, -metrics.descent * per_unit);
+        let browser = (line - face_ascent - face_descent) / 2.0 + face_ascent;
+        assert!(
+            (baseline - browser).abs() < 0.05,
+            "{what}: baseline {baseline:.2} px into its {line} px box, a browser's {browser:.2}"
+        );
+        if what == "a row title" {
+            let lowest = "gjpqy"
+                .chars()
+                .map(|ch| {
+                    let glyph = text_system.glyph_for_char(font_id, ch).unwrap();
+                    let bounds = text_system.typographic_bounds(font_id, glyph).unwrap();
+                    -bounds.origin.y * per_unit
+                })
+                .fold(0.0_f32, f32::max);
+            assert!(
+                lowest > 0.2 * size,
+                "the descenders reach {lowest:.2} px below the baseline (design units read upside down?)"
+            );
+            assert!(
+                baseline + lowest <= line,
+                "{what}: its descenders end {:.2} px into a {line} px box",
+                baseline + lowest
+            );
+        }
+    }
+}
+
 /// What one way of rastering a run of glyphs comes to: the coverage values its pixels take,
 /// its ink per glyph (coverage summed, 255 a whole pixel), and the share of its inked pixels
 /// that are only partly covered.
