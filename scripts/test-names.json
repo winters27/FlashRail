@@ -6290,6 +6290,7 @@
         "calls::commands::search::summon_painted",
         "calls::commands::search::system_states",
         "calls::commands::search::timings",
+        "calls::commands::search::turning_the_index_on_watches_its_folders",
         "calls::commands::search::window_preview",
         "calls::commands::settings::a_change_to_how_the_launcher_is_drawn_restyles_it",
         "calls::commands::settings::a_settings_file_from_a_newer_flashrail_is_never_saved_over",

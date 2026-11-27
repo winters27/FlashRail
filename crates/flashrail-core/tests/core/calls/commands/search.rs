@@ -470,6 +470,37 @@ fn index_building() {
     assert!(search::index_building(built.core), "a core that has read nothing is still reading");
 }
 
+/// Turning Flashrail's own index on, as the row offered when it indexes no folders does, saves
+/// it on and watches the folders it walks; switched off again, nothing is watched.
+#[test]
+fn turning_the_index_on_watches_its_folders() {
+    let temp = crate::support::data_dir();
+    let built = core_in(temp.path());
+    let core = built.core;
+    let root = temp.path().join("indexed");
+    std::fs::create_dir_all(&root).expect("a folder");
+    quiet(&built, |prefs| {
+        prefs.files.enabled = true;
+        prefs.files.index = false;
+        prefs.files.roots = vec![root.to_string_lossy().into_owned()];
+    });
+    let runtime = core.threads.handle();
+
+    assert_eq!(
+        runtime.block_on(search::turn_the_index_on(core)),
+        Ok("Reading your files. This happens once.".to_string())
+    );
+    let on_disk = flashrail_core::preferences::Preferences::load(
+        &flashrail_core::preferences::path(temp.path()),
+    )
+    .files;
+    assert!(on_disk.enabled && on_disk.index, "the index was not saved on");
+    assert!(core.watching.watches(), "turning the index on left its folders unwatched");
+
+    quiet(&built, |prefs| prefs.files.index = false);
+    assert!(!core.watching.watches(), "the index switched off is still watched");
+}
+
 /// Everything is started through the platform when it is installed, and refused when it is not.
 #[test]
 fn start_everything() {

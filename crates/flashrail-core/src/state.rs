@@ -859,6 +859,12 @@ pub struct Watching {
 }
 
 impl Watching {
+    /// Whether a watcher is held, for a case that says a change left the index watched.
+    #[doc(hidden)]
+    pub fn watches(&self) -> bool {
+        self.held.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+    }
+
     /// Watches these folders instead of whatever it was watching.
     ///
     /// The old watcher is dropped before the new one starts, so the two never

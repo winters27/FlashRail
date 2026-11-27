@@ -2299,35 +2299,38 @@ pub async fn start_file_search(core: &'static crate::core::Core) -> Result<Strin
          * choice somebody can make in Settings, where the drive list already
          * lives and where it can be described honestly.
          */
-        Some(files::Missing::Absent) => {
-            let (files, change) = {
-                let mut prefs = state.inner.lock().await;
-                let change = state
-                    .stamp(&prefs)
-                    .map_err(|err| format!("Could not save: {err}"))?;
-                prefs.files.enabled = true;
-                prefs.files.index = true;
-
-                state
-                    .save(&prefs, change)
-                    .map_err(|err| format!("Could not save: {err}"))?;
-
-                (prefs.files.clone(), change)
-            };
-            // Resolved against the disk off the preferences' lock and the runtime's workers, and
-            // walked unless a later change's scope already is.
-            tokio::task::spawn_blocking(move || {
-                let scope = files.indexed_scope();
-                catalog.settle(change, &scope, || {
-                    catalog.rebuild(&core.threads, scope.clone())
-                });
-            })
-            .await
-            .map_err(|err| format!("Could not read the folders: {err}"))?;
-
-            Ok("Reading your files. This happens once.".to_string())
-        }
+        Some(files::Missing::Absent) => turn_the_index_on(core).await,
     }
+}
+
+/// Turns Flashrail's own index on, as the row offered when it indexes no folders does: saved,
+/// then the folders it covers watched and walked (`CatalogState::re_scope`, the watcher first),
+/// unless a later change's scope already is applied.
+#[doc(hidden)]
+pub async fn turn_the_index_on(core: &'static crate::core::Core) -> Result<String, String> {
+    let (state, catalog, watching) = (&core.prefs, &core.catalog, &core.watching);
+    let (files, change) = {
+        let mut prefs = state.inner.lock().await;
+        let change = state
+            .stamp(&prefs)
+            .map_err(|err| format!("Could not save: {err}"))?;
+        prefs.files.enabled = true;
+        prefs.files.index = true;
+
+        state
+            .save(&prefs, change)
+            .map_err(|err| format!("Could not save: {err}"))?;
+
+        (prefs.files.clone(), change)
+    };
+    // Resolved against the disk off the preferences' lock and the runtime's workers.
+    tokio::task::spawn_blocking(move || {
+        catalog.re_scope(&core.threads, watching, change, files.indexed_scope());
+    })
+    .await
+    .map_err(|err| format!("Could not read the folders: {err}"))?;
+
+    Ok("Reading your files. This happens once.".to_string())
 }
 
 /// Every mounted drive, and whether Flashrail is indexing it.
