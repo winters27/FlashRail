@@ -730,6 +730,16 @@ impl Action for RunBuiltin {
                      are back."
                 }));
             }
+            // The open bindings' switches, through the one settings save, as private mode is.
+            crate::registry::WINDOWS_KEY | crate::registry::ALT_SPACE => {
+                let binding = if object.target == crate::registry::WINDOWS_KEY {
+                    crate::commands::settings::OpenBinding::WindowsKey
+                } else {
+                    crate::commands::settings::OpenBinding::AltSpace
+                };
+                let said = crate::commands::settings::flip_open_binding(ctx.core, binding).await?;
+                return Ok(Outcome::done(said));
+            }
             "last-transcription" => {
                 let Some(entry) = crate::dictation::history::last(core) else {
                     return Err("Nothing has been dictated yet".to_string());

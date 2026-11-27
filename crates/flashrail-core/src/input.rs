@@ -135,9 +135,12 @@ pub fn hyper(_key: u16) -> bool {
 /// seeing the Windows key go down and come up with nothing between, which is
 /// the gesture that opens the Start menu. Every hook-driven hotkey tool sends
 /// a key that means nothing while the modifier is held, so the release is a
-/// chord's release rather than a tap. `0xFF` is the virtual key Windows
-/// reserves for exactly that: it is delivered and it does nothing. Marked as
-/// Flashrail's own, so the hook ignores it the way it ignores every other key Flashrail
+/// chord's release rather than a tap. `0xFF` is the key Microsoft's own
+/// PowerToys Keyboard Manager sends for this (`DUMMY_KEY` in
+/// `KeyboardManagerConstants.h`): Microsoft Learn's virtual-key table lists no
+/// key at `0xFF`, so it is delivered and types nothing. The Windows-key tap
+/// sends it at the key's first down (`crate::win_tap`). Marked as Flashrail's
+/// own, so the hook ignores it the way it ignores every other key Flashrail
 /// sends.
 #[cfg(windows)]
 pub fn blank() -> bool {

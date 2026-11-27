@@ -61,7 +61,10 @@
     "clocks": []
   },
   "hotkey": {
-    "summon": "Alt+Space",
+    "open": [
+      "Win",
+      "Alt+Space"
+    ],
     "switcher": "Ctrl+Alt+W",
     "capture": "",
     "captureScreen": "",
@@ -244,5 +247,5 @@
   },
   "layouts": [],
   "version": 1,
-  "migrated": 6
+  "migrated": 7
 }

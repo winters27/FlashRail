@@ -938,6 +938,9 @@ pub fn show(core: &'static Core) {
 
     core.launcher.disarm();
 
+    // Whether this summon shows the Windows-key tip, and the count toward retiring it.
+    crate::windows_key_tip::shown(core);
+
     /*
      * The window list, read while somebody is deciding what to type.
      *
@@ -1075,6 +1078,7 @@ pub fn blurred(core: &'static Core, stamped: u64) -> bool {
 /// disk.
 pub fn went_away(core: &'static Core) {
     core.launcher.went.fetch_add(1, Ordering::SeqCst);
+    crate::windows_key_tip::went_away(core);
 
     // A card about the row somebody was looking at (Shut Down, Empty Recycle Bin) lapses with
     // the window. Every other question stays, and the next summon draws it again.
@@ -1166,6 +1170,17 @@ pub fn anything_visible(core: &'static Core) -> bool {
 /// here". `pressed_at` is stamped by whoever saw the key or the click.
 pub fn toggle_main(core: &'static Core, pressed_at: Instant) {
     core.shell.summon(Summon::Toggle { pressed_at });
+}
+
+/// Flashrail was launched again while it runs, and the launch asked for nothing else: the summon
+/// it forwards, which checks the keyboard hook afterwards (`hotkeys::Heard::BySecondLaunch`).
+pub fn from_a_second_launch(core: &'static Core) {
+    crate::hotkeys::dispatch(
+        core,
+        crate::hotkeys::Target::Summon,
+        crate::hotkeys::Heard::BySecondLaunch,
+        Instant::now(),
+    );
 }
 
 #[cfg(all(test, windows))]

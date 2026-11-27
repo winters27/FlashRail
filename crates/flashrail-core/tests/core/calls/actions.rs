@@ -638,12 +638,9 @@ fn run() {
     let built = core_in(temp.path());
     let core = built.core;
     let runtime = core.threads.handle();
-    // Every hotkey off first, so the save this row makes installs no keyboard hook here.
-    let mut prefs = runtime.block_on(async { core.prefs.inner.lock().await.clone() });
-    prefs.hotkey.summon.clear();
-    prefs.hotkey.switcher.clear();
-    prefs.hotkey.capture.clear();
-    prefs.hotkey.capture_screen.clear();
+    // Everything the hook serves off first, so the save this row makes installs no keyboard hook
+    // here.
+    let prefs = crate::support::quiet_prefs(core);
     runtime
         .block_on(flashrail_core::commands::settings::set_preferences(core, prefs))
         .expect("the hotkeys are off");

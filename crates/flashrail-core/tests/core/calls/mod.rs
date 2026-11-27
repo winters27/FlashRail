@@ -24,10 +24,12 @@ pub mod exthost;
 pub mod host;
 pub mod host_bridge;
 pub mod hotkey_host;
+pub mod hotkeys;
 pub mod load_registry;
 pub mod outside;
 pub mod pickers;
 pub mod placement;
+pub mod preferences;
 pub mod presenter;
 pub mod privacy;
 pub mod questions;
@@ -141,21 +143,22 @@ fn capture_over() {
 }
 
 /// The crate root's: a summon key Windows refused is a trouble, and the settings
-/// open at its row, except on a first run, where the welcome says it.
+/// open at its row, except on a first run, where the welcome says it, and while the Windows key
+/// opens Flashrail too, which leaves a way in.
 #[test]
 fn report_summon_trouble() {
     use flashrail_core::hotkeys::Target;
     use flashrail_core::presenter::Window;
 
     // A data folder with no settings file is a first run; one with a file is not.
-    let refused = |first: bool| {
+    let refused = |first: bool, windows_key: bool| {
         let temp = crate::support::data_dir();
         if !first {
             std::fs::write(temp.path().join("preferences.json"), "{}").expect("a settings file");
         }
         let built = crate::support::core_in(temp.path());
         assert_eq!(built.core.first_run.owed(), first);
-        flashrail_core::report_summon_trouble(built.core, "Alt+Space");
+        flashrail_core::report_summon_trouble(built.core, "Alt+Space", windows_key);
         assert!(built.shell.calls().is_empty(), "a key that was never refused reported something");
 
         built.platform.refuse("Alt+Space");
@@ -163,7 +166,7 @@ fn report_summon_trouble() {
         built.shell.run_pending();
         built.shell.clear();
 
-        flashrail_core::report_summon_trouble(built.core, "Alt+Space");
+        flashrail_core::report_summon_trouble(built.core, "Alt+Space", windows_key);
         assert!(
             built.core.status.all().iter().any(|one| one.id == "summon-hotkey"),
             "the refused summon key raised no trouble"
@@ -178,14 +181,17 @@ fn report_summon_trouble() {
         (temp, opened)
     };
 
-    let (_first, opened) = refused(true);
+    let (_first, opened) = refused(true, false);
     assert!(opened.is_empty(), "a first run opened settings over the welcome");
 
-    let (_later, opened) = refused(false);
+    let (_later, opened) = refused(false, false);
     assert_eq!(
         opened,
         vec![Call::Open(Window::Settings, "settings?section=general".to_string())]
     );
+
+    let (_beside, opened) = refused(false, true);
+    assert!(opened.is_empty(), "settings opened over a refused chord with the Windows key working");
 }
 
 /// The crate root's `FirstRun`, as the core holds it: a folder with no settings file owes a

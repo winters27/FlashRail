@@ -1217,7 +1217,16 @@ else if (Number(css[1]) !== Number(rust[1])) {
       "TRIGGERS_SEEN",
       "TRIGGER_HELD",
     ],
-    "snippets/expander.rs": ["KEYS_SEEN", "START"],
+    // The Windows-key watcher's mouse hook and its timer live on the keyboard hook's thread and
+    // are counted from its callbacks and pump; its handling times are taken inside the callback.
+    "snippets/expander.rs": [
+      "COSTS",
+      "COSTS_TAKEN",
+      "KEYS_SEEN",
+      "LIVE_MOUSE_HOOKS",
+      "START",
+      "STRAY_TIMERS",
+    ],
 
     // The hotkey crate's event handler is the process's and can be installed
     // once, so whether this process has made its platform is the process's
@@ -5953,6 +5962,45 @@ if (tracked.status !== 0) {
 }
 
 /*
+ * A test that saves preferences starts from `support::quiet_prefs` (W1 M5). A save applies what
+ * it holds, and a save whose preferences want the keyboard hook puts a real `WH_KEYBOARD_LL` hook
+ * on the machine running the tests: with the Windows-key tap an open binding, that hook masks the
+ * person's Windows key, and with a chord it takes the chord. The helper clears every consumer the
+ * hook's `wanted()` reads, in one place.
+ */
+{
+  const SUPPORT = pin(`${CORE_CRATE}/tests/core/support.rs`);
+  const bare = (text) => text.replace(/\r\n/g, "\n").replace(/\/\/[^\n]*/g, "");
+  /** Problems in one test file: [line, what]. */
+  const saves = (text) => {
+    const body = bare(text);
+    if (/\bquiet_prefs\s*\(/.test(body)) return [];
+    return [...body.matchAll(/\bset_preferences\s*\(/g)].map((m) => [
+      lineOf(body, m.index),
+      "saves preferences without support::quiet_prefs: a save that wants the keyboard hook " +
+        "installs a real one here, masking the Windows key of whoever is at this machine",
+    ]);
+  };
+  if (
+    saves("fn f() { set_preferences(core, prefs); }").length !== 1 ||
+    saves("fn f() { set_preferences(core, quiet_prefs(core)); }").length !== 0 ||
+    saves("// set_preferences(core, prefs)\nfn f() {}").length !== 0
+  ) {
+    fail("scripts/verify-source.mjs", null, "the quiet-preferences rule no longer tells a quiet save from a loud one (self-test)");
+  }
+  if (!/pub fn quiet_prefs\s*\(/.test(readFileSync(SUPPORT, "utf8"))) {
+    fail(SUPPORT, null, "no longer defines quiet_prefs, which every test that saves preferences starts from");
+  }
+  for (const root of [CORE_CRATE, NATIVE_CRATE]) {
+    for (const file of walked(root)) {
+      const path = file.split(sep).join("/");
+      if (extname(path) !== ".rs" || !path.includes("/tests/")) continue;
+      for (const [line, what] of saves(readFileSync(file, "utf8"))) fail(path, line, what);
+    }
+  }
+}
+
+/*
  * The pins that ran, and the helpers refusing what they exist to refuse.
  *
  * A rule that stops reading its file checks nothing and stays green, so the
@@ -5962,7 +6010,7 @@ if (tracked.status !== 0) {
  * went.
  */
 {
-  const PINS_EXPECTED = 48;
+  const PINS_EXPECTED = 49;
   const RETIRED = [
     "the renderer-exemption rule (`suspend` asks `may_suspend`): the renderer timer it guarded " +
       "left sleep.rs with the webview, and whatever draws the dictation panel keeps it painted",

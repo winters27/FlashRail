@@ -576,6 +576,28 @@ mod tests {
         crate::navigation::chords(&crate::navigation::Navigation::default())
     }
 
+    /// The key the Windows-key tap sends at its first down (`0xFF`, which types nothing) reaches
+    /// the launcher when it is in front: GPUI has no name for it, and it does nothing, with the
+    /// Windows key held (as it is when the mask arrives) or not, the field empty or not.
+    #[test]
+    fn the_blank_key_does_nothing_in_the_launcher() {
+        let map = standard();
+        let hotkeys = ["Alt+Space".to_string()];
+        for (meta, has_query) in [(true, false), (false, false), (true, true)] {
+            let blank = adapt(&RawKey {
+                vk: 0xFF,
+                meta,
+                ..RawKey::default()
+            });
+            assert_eq!(blank.produced, None, "the blank key typed something");
+            let s = KeyState {
+                has_query,
+                ..state(&map, &hotkeys)
+            };
+            assert_eq!(route(&blank, &s), Outcome::Pass, "meta {meta}, query {has_query}");
+        }
+    }
+
     #[test]
     fn the_arrows_enter_and_escape_move_open_and_go_back() {
         let map = standard();

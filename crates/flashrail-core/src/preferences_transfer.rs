@@ -108,7 +108,7 @@ pub const PANELS: &[Panel] = &[
         // The rows General draws from the hotkey section: the two keys that
         // open the launcher and the three switches about what a summon does.
         fields: &[
-            ("hotkey", "summon"),
+            ("hotkey", "open"),
             ("hotkey", "switcher"),
             ("hotkey", "dismissOnBlur"),
             ("hotkey", "selectQueryOnSummon"),
@@ -872,8 +872,15 @@ pub fn from_power_toys(files: &PowerToys<'_>) -> Result<Value, String> {
     let mut appearance = Map::new();
 
     if let Some(chord) = fields.get("Hotkey").and_then(Value::as_str) {
+        // PowerToys Run's key opens Flashrail beside the Windows-key tap, in place of Alt+Space.
         if let Some(accelerator) = accelerator(chord) {
-            hotkey.insert("summon".to_string(), Value::from(accelerator));
+            hotkey.insert(
+                "open".to_string(),
+                Value::from(vec![
+                    Value::from(crate::preferences::WINDOWS_KEY_TAP),
+                    Value::from(accelerator),
+                ]),
+            );
         }
     }
 
@@ -1153,12 +1160,12 @@ mod tests {
     #[test]
     fn general_resets_the_summon_key_it_shows() {
         let mut mine = nothing_default();
-        mine.hotkey.summon = "Alt+Home".into();
+        mine.hotkey.open = vec!["Alt+Home".into()];
         mine.hotkey.capture = "Ctrl+Alt+S".into();
 
         let after = reset(&mine, "general").expect("general resets");
 
-        assert_eq!(after.hotkey.summon, Preferences::default().hotkey.summon);
+        assert_eq!(after.hotkey.open, Preferences::default().hotkey.open);
         assert_eq!(after.hotkey.capture, "Ctrl+Alt+S");
     }
 
@@ -1233,7 +1240,7 @@ mod tests {
         prefs.snippets.expand_keywords = !prefs.snippets.expand_keywords;
         prefs.clipboard.retain_days = 99;
         prefs.emoji.primary = crate::emoji::Primary::Copy;
-        prefs.hotkey.summon = "Ctrl+Alt+K".into();
+        prefs.hotkey.open = vec!["Ctrl+Alt+K".into()];
         prefs.bindings = vec![crate::bindings::Binding {
             accelerator: "Ctrl+Alt+B".into(),
             action: "uppercase".into(),
@@ -1576,7 +1583,7 @@ mod tests {
         let (back, summary) = apply(&mine, &patch).expect("it applies");
 
         assert_eq!(back.appearance.visible_rows, 6);
-        assert_eq!(back.hotkey.summon, mine.hotkey.summon);
+        assert_eq!(back.hotkey.open, mine.hotkey.open);
         assert_eq!(back.files.max_results, mine.files.max_results);
         assert_eq!(back.scripts.timeout_seconds, mine.scripts.timeout_seconds);
         assert_eq!(summary.sections, vec!["appearance".to_string()]);
@@ -1842,7 +1849,7 @@ mod tests {
         let landed = Preferences::load(&store);
 
         assert_eq!(landed.appearance.visible_rows, 12);
-        assert_eq!(landed.hotkey.summon, "Ctrl+Alt+K");
+        assert_eq!(landed.hotkey.open, ["Ctrl+Alt+K"]);
         assert_eq!(landed.files.max_results, 42);
         assert_eq!(
             landed.files.excluded_folders,
@@ -2050,7 +2057,7 @@ mod tests {
 
         let (back, summary) = apply(&Preferences::default(), &patch).expect("it applies");
 
-        assert_eq!(back.hotkey.summon, "Alt+Space");
+        assert_eq!(back.hotkey.open, ["Win", "Alt+Space"]);
         assert!(back.hotkey.dismiss_on_blur);
         assert!(!back.hotkey.reset_on_summon);
         // Four is below the smallest window Flashrail draws, so it arrives clamped

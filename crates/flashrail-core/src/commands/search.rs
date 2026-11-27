@@ -212,6 +212,16 @@ pub async fn search_commands(
         }
     }
 
+    // The open bindings' switches, read from what the hook answers to now: an atomic and a
+    // swap of the chords, and only when one of the rows matched.
+    if results.iter().any(|hit| registry::is_open_binding(&hit.command.id)) {
+        for hit in results.iter_mut() {
+            if registry::is_open_binding(&hit.command.id) {
+                hit.command.toggle = Some(open_binding_on(core, &hit.command.id));
+            }
+        }
+    }
+
     /*
      * Emoji, ranked here rather than fetched by a second round trip.
      *
@@ -687,8 +697,25 @@ pub async fn system_states(
     Ok(states
         .into_iter()
         .zip(ids.iter())
-        .map(|(state, id)| if *id == private { Some(paused) } else { state })
+        .map(|(state, id)| {
+            if *id == private {
+                Some(paused)
+            } else if registry::is_open_binding(id) {
+                Some(open_binding_on(core, id))
+            } else {
+                state
+            }
+        })
         .collect())
+}
+
+/// Whether the open binding whose switch row is `id` opens Flashrail now.
+fn open_binding_on(core: &'static crate::core::Core, id: &str) -> bool {
+    if id == registry::builtin_id(registry::WINDOWS_KEY) {
+        core.expander.windows_key()
+    } else {
+        core.expander.opens_with(crate::preferences::ALT_SPACE)
+    }
 }
 
 /// A picture of one open window, for the switcher.

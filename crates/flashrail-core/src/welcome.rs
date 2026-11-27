@@ -86,7 +86,10 @@ pub struct Welcome {
 /// What the machine says about itself, which is all this decides from.
 #[derive(Debug, Clone)]
 pub struct Facts<'a> {
-    /// The key the settings file names.
+    /// Whether a tap of the Windows key opens Flashrail, which needs no registration and so is
+    /// never refused.
+    pub windows_key: bool,
+    /// The first chord that opens Flashrail, as the settings file names it.
     pub summon: &'a str,
     /// Whether registering that key was refused.
     ///
@@ -108,12 +111,28 @@ pub struct Facts<'a> {
 pub fn greeting(facts: &Facts<'_>) -> Welcome {
     let chord = facts.summon.trim();
     let taken = facts.summon_taken && !chord.is_empty();
+    // With the Windows key a way in, a chord Windows refused is not the welcome's first word.
+    let (opening, taken) = if facts.windows_key {
+        (windows_key_opening(), false)
+    } else {
+        (opening(chord, taken), taken)
+    };
 
     Welcome {
-        opening: opening(chord, taken),
+        opening,
         summon_taken: taken,
         tray: tray(facts.tray),
-        steps: steps(facts, chord, taken),
+        steps: steps(facts, if facts.windows_key { "Win" } else { chord }, taken),
+    }
+}
+
+/// How Flashrail is opened when the Windows key does it.
+fn windows_key_opening() -> Said {
+    Said {
+        headline: "Tap the Windows key to open Flashrail".to_string(),
+        body: "Tap it again to put Flashrail away. Win + E, Win + R and every other Windows key \
+               shortcut still work as they always have."
+            .to_string(),
     }
 }
 
@@ -323,12 +342,33 @@ mod tests {
 
     fn facts() -> Facts<'static> {
         Facts {
+            windows_key: false,
             summon: "Alt+Space",
             summon_taken: false,
             tray: true,
             roots: vec![r"C:\Users\someone".to_string()],
             everything_running: false,
             everything_installed: false,
+        }
+    }
+
+    /// With the Windows key a way in, the welcome leads with it and asks for no key, even with
+    /// every chord refused or none set.
+    #[test]
+    fn the_windows_key_is_the_welcomes_first_word() {
+        for (summon, taken) in [("Alt+Space", false), ("Alt+Space", true), ("", false)] {
+            let welcome = greeting(&Facts {
+                windows_key: true,
+                summon,
+                summon_taken: taken,
+                ..facts()
+            });
+            assert_eq!(welcome.opening.headline, "Tap the Windows key to open Flashrail");
+            assert!(!welcome.summon_taken, "{summon:?}: a refused chord marked the line");
+            assert!(
+                welcome.steps.iter().all(|step| step.does != Does::ChooseKey),
+                "{summon:?}: the welcome asked for a key with the Windows key working"
+            );
         }
     }
 

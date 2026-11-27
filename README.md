@@ -55,8 +55,9 @@
     alt="The Flashrail launcher over a desktop, searching for an application">
 </p>
 
-Flashrail is a keyboard-first app launcher for Windows 11. Press **Alt+Space** to
-open it, then search applications, files, Windows settings, open windows,
+Flashrail is a keyboard-first app launcher for Windows 11. Tap the **Windows key**
+on its own, or press **Alt+Space**, to open it, then search applications, files,
+Windows settings, open windows,
 snippets, quicklinks, clipboard history, emoji, and system controls. Open the
 selected result with Enter or use its action menu for additional commands.
 

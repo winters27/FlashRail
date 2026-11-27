@@ -181,6 +181,10 @@ fn start() {
         Some("Alt+Space")
     );
 
+    // A press a registration heard checks the hook afterwards: with nothing wanting it, that
+    // check installs no real hook here (M5), which with the defaults would mask the Windows key.
+    built.core.expander.set_windows_key(false);
+    built.core.expander.set_hotkeys(Vec::new());
     // Pressed a while before it is read: the summon is timed from the press.
     let at = std::time::Instant::now() - std::time::Duration::from_millis(250);
     built.platform.raise(PlatformEvent::Hotkey(1, at));

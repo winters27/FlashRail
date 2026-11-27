@@ -129,7 +129,9 @@ pub mod utilities;
 pub mod weather;
 pub mod websearch;
 pub mod welcome;
+pub mod win_tap;
 pub mod windowing;
+pub mod windows_key_tip;
 pub mod zones;
 
 use std::path::PathBuf;
@@ -344,8 +346,16 @@ fn settings_records(
 ///
 /// One translation, used by startup and by the settings window, so the two
 /// cannot disagree about what is bound.
-pub(crate) fn tap_binding(taps: &preferences::Taps) -> Option<snippets::expander::TapBinding> {
+///
+/// A double tap of Win is set aside while a Windows-key tap opens Flashrail (`windows_key`): its
+/// first tap would already open Flashrail and its second put it away. Other modifiers' double
+/// taps are untouched.
+pub(crate) fn tap_binding(
+    taps: &preferences::Taps,
+    windows_key: bool,
+) -> Option<snippets::expander::TapBinding> {
     taps.modifier
+        .filter(|modifier| !(windows_key && *modifier == taps::Modifier::Win))
         .map(|modifier| snippets::expander::TapBinding {
             modifier,
             // A window of nothing would mean the second tap has to arrive in the
@@ -1136,7 +1146,10 @@ const SUMMON_SECTION: &str = "general";
 /// What Windows answered is recorded when the registration job runs on the UI
 /// thread, so the start calls this as a job queued behind it. Whether this is
 /// a first run is the core's own `first_run`.
-pub fn report_summon_trouble(core: &'static core::Core, summon: &str) {
+///
+/// While a tap of the Windows key opens Flashrail too (`windows_key`), a refused chord leaves a
+/// way in: it is said, and no window opens over it.
+pub fn report_summon_trouble(core: &'static core::Core, summon: &str, windows_key: bool) {
     let first_run = core.first_run.owed();
     let taken = core
         .hotkeys
@@ -1146,6 +1159,19 @@ pub fn report_summon_trouble(core: &'static core::Core, summon: &str) {
         .any(|key| key == summon);
 
     if !taken {
+        return;
+    }
+
+    if windows_key {
+        status::report(
+            core,
+            "summon-hotkey",
+            format!(
+                "{summon} is taken by another application, so it does not open Flashrail. The \
+                 Windows key still does."
+            ),
+            Some(SUMMON_SECTION),
+        );
         return;
     }
 

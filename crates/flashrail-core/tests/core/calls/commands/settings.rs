@@ -7,24 +7,54 @@ use flashrail_core::presenter::{Call, Look};
 
 use crate::support::{core_in, Built};
 
-/// The core's preferences with every hotkey switched off, so no save installs the keyboard hook.
+/// The core's preferences with everything the keyboard hook serves switched off, so no save
+/// installs it.
 fn quiet(built: &Built) -> Preferences {
-    let mut prefs = built
-        .core
-        .threads
-        .handle()
-        .block_on(async { built.core.prefs.inner.lock().await.clone() });
-    prefs.hotkey.summon.clear();
-    prefs.hotkey.switcher.clear();
-    prefs.hotkey.capture.clear();
-    prefs.hotkey.capture_screen.clear();
-    prefs.bindings.clear();
-    prefs
+    crate::support::quiet_prefs(built.core)
 }
 
 /// What the preferences file in the core's data folder says now.
 fn on_disk(built: &Built) -> Preferences {
     Preferences::load(&flashrail_core::preferences::path(built.core.paths.data_dir()))
+}
+
+/// The open bindings' switches keep a way in (D293): turning the Windows key off with no chord
+/// left sets Alt+Space and says so; turning Alt+Space off with nothing else sets the Windows key;
+/// turning either on adds it, and turning one off beside the other takes only it.
+#[test]
+fn turning_the_windows_key_off_with_no_chord_sets_alt_space() {
+    use flashrail_core::commands::settings::{flip_open, OpenBinding};
+
+    let flipped = |open: &[&str], binding: OpenBinding| {
+        let mut hotkey = flashrail_core::preferences::Hotkey {
+            open: open.iter().map(|one| one.to_string()).collect(),
+            ..Default::default()
+        };
+        let said = flip_open(&mut hotkey, binding);
+        (hotkey.open, said)
+    };
+
+    let (open, said) = flipped(&["Win"], OpenBinding::WindowsKey);
+    assert_eq!(open, ["Alt+Space"], "no way in was left");
+    assert_eq!(said, "The Windows key opens Start again. Alt + Space opens Flashrail now.");
+
+    let (open, said) = flipped(&["Win", "Ctrl+Alt+K"], OpenBinding::WindowsKey);
+    assert_eq!(open, ["Ctrl+Alt+K"], "a chord of the person's own was replaced");
+    assert_eq!(said, "The Windows key opens Start again.");
+
+    let (open, _) = flipped(&["Alt+Space"], OpenBinding::WindowsKey);
+    assert_eq!(open, ["Win", "Alt+Space"]);
+
+    let (open, said) = flipped(&["alt + space"], OpenBinding::AltSpace);
+    assert_eq!(open, ["Win"], "no way in was left");
+    assert_eq!(said, "Alt + Space no longer opens Flashrail. Tap the Windows key to open it.");
+
+    let (open, _) = flipped(&["Win", "Alt+Space"], OpenBinding::AltSpace);
+    assert_eq!(open, ["Win"]);
+
+    let (open, said) = flipped(&["Win"], OpenBinding::AltSpace);
+    assert_eq!(open, ["Win", "Alt+Space"]);
+    assert_eq!(said, "Alt + Space opens Flashrail now.");
 }
 
 /// A save writes the file, applies the size, the look, the names and the blur rule, and says so.
@@ -811,7 +841,7 @@ fn press_hotkey() {
     // Written before the core reads it, so no save arms the keyboard hook.
     std::fs::write(
         temp.path().join("preferences.json"),
-        r#"{ "hotkey": { "summon": "", "switcher": "Ctrl+Alt+Shift+F21", "capture": "", "captureScreen": "" } }"#,
+        r#"{ "hotkey": { "open": [], "switcher": "Ctrl+Alt+Shift+F21", "capture": "", "captureScreen": "" } }"#,
     )
     .expect("the preferences are written");
     let built = core_in(temp.path());

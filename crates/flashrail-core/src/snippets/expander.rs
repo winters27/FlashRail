@@ -365,6 +365,8 @@ struct Inner {
     /// The key a hotkey is holding down, so its auto-repeat and its release
     /// are swallowed with it rather than fed to the program behind Flashrail.
     hotkey_held: std::sync::atomic::AtomicU32,
+    /// Whether a lone Windows-key tap is one of the open bindings (`crate::win_tap`).
+    windows_key: AtomicBool,
 }
 
 /// Which modifier opens what, when it is tapped twice.
@@ -398,6 +400,11 @@ impl Expander {
         self.inner.tap_binding.load()
     }
 
+    /// The modifier whose double tap the hook answers to now, if any.
+    pub fn tap_modifier(&self) -> Option<crate::taps::Modifier> {
+        self.tap_binding().as_ref().as_ref().map(|binding| binding.modifier)
+    }
+
     /// Whether the hook is worth having installed at all.
     ///
     /// **One answer, asked in both places that decide.** Startup and the
@@ -410,6 +417,30 @@ impl Expander {
             || self.tap_binding().is_some()
             || self.hyper_on()
             || !self.inner.hotkeys.load().is_empty()
+            || self.windows_key()
+    }
+
+    /// Whether a lone tap of the Windows key opens Flashrail. Read at each Windows-key press's
+    /// first down, so a change takes effect at the next press.
+    pub fn set_windows_key(&self, on: bool) {
+        self.inner.windows_key.store(on, Ordering::Relaxed);
+    }
+
+    pub fn windows_key(&self) -> bool {
+        self.inner.windows_key.load(Ordering::Relaxed)
+    }
+
+    /// Whether the hook answers to `accelerator` as an open binding: for the settings row that
+    /// shows it as a switch.
+    pub fn opens_with(&self, accelerator: &str) -> bool {
+        let Some(chord) = crate::hotkeys::parse(accelerator) else {
+            return false;
+        };
+        self.inner
+            .hotkeys
+            .load()
+            .iter()
+            .any(|one| matches!(one.target, crate::hotkeys::Target::Summon) && one.chord == chord)
     }
 
     /// The global hotkeys the hook answers to. Replaced whole on every
@@ -490,7 +521,10 @@ impl Expander {
 }
 
 #[cfg(windows)]
-pub use windows_impl::{arm, armed, facts, move_caret_back, rearm, replace, settled, stop};
+pub use windows_impl::{
+    arm, armed, facts, live_mouse_hooks, move_caret_back, rearm, replace, settled, stop,
+    stray_timers, windows_key_costs,
+};
 
 #[cfg(windows)]
 mod windows_impl {
@@ -505,9 +539,10 @@ mod windows_impl {
         VK_BACK, VK_CAPITAL, VK_CONTROL, VK_MENU, VK_SHIFT,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        CallNextHookEx, GetMessageW, PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx,
-        KBDLLHOOKSTRUCT, MSG, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN,
-        WM_SYSKEYUP,
+        CallNextHookEx, GetMessageW, KillTimer, PostThreadMessageW, SetTimer, SetWindowsHookExW,
+        UnhookWindowsHookEx, HHOOK, KBDLLHOOKSTRUCT, MSG, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_APP,
+        WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_MOUSEHWHEEL, WM_MOUSEWHEEL,
+        WM_QUIT, WM_RBUTTONDOWN, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WM_XBUTTONDOWN,
     };
 
     thread_local! {
@@ -519,6 +554,185 @@ mod windows_impl {
         /// thread starts, before the hook is installed, and gone with it. The
         /// core holds the expander, so the one value reaches both.
         static HOOKED: std::cell::OnceCell<&'static Core> = const { std::cell::OnceCell::new() };
+
+        /// The Windows-key press under way, on the hook's thread: both hooks that feed it run
+        /// here, and a new hook thread (a reinstall, a session reconnect) starts it idle.
+        static TAP: std::cell::RefCell<crate::win_tap::WinTap> =
+            std::cell::RefCell::new(crate::win_tap::WinTap::default());
+
+        /// The mouse hook and its thread timer, while a tap is armed.
+        static MOUSE: std::cell::Cell<Option<(isize, usize)>> = const { std::cell::Cell::new(None) };
+    }
+
+    /// Posted to the hook's own thread: a tap was armed, so the mouse is watched until it ends.
+    const MOUSE_ON: u32 = WM_APP + 1;
+    /// Posted to the hook's own thread: the tap ended, so the mouse is let go.
+    const MOUSE_OFF: u32 = WM_APP + 2;
+
+    /// Mouse hooks installed now, in this process: 0 at rest, 1 while a tap is armed.
+    static LIVE_MOUSE_HOOKS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    /// `WM_TIMER`s that reached the hook's thread with no mouse hook to take out: a thread
+    /// timer is periodic, so one left running would keep waking the thread at rest.
+    static STRAY_TIMERS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+    /// How long the latest Windows-key first downs took to handle inside the callback, in
+    /// microseconds: what is in front, Sticky Keys, the modifiers held and the mask.
+    static COSTS: [std::sync::atomic::AtomicU32; 256] =
+        [const { std::sync::atomic::AtomicU32::new(0) }; 256];
+    static COSTS_TAKEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    pub fn live_mouse_hooks() -> u32 {
+        LIVE_MOUSE_HOOKS.load(Ordering::SeqCst)
+    }
+
+    pub fn stray_timers() -> u32 {
+        STRAY_TIMERS.load(Ordering::SeqCst)
+    }
+
+    /// The handling times recorded since the process started, the latest 256 at most.
+    pub fn windows_key_costs() -> Vec<u32> {
+        let taken = COSTS_TAKEN.load(Ordering::SeqCst).min(COSTS.len());
+        COSTS[..taken]
+            .iter()
+            .map(|cost| cost.load(Ordering::Relaxed))
+            .collect()
+    }
+
+    /// The Windows-key watcher's share of one key event: before anything else looks at it, so it
+    /// sees keys the hyper key or a chord then swallows. Never swallows anything itself.
+    fn watch_windows_key(core: &'static Core, vk: u32, down: bool, time: u32) {
+        use crate::win_tap::{DownStep, UpStep};
+
+        // Another key with no press under way costs a comparison and a borrow.
+        TAP.with(|tap| {
+            let Ok(mut tap) = tap.try_borrow_mut() else {
+                return;
+            };
+            if !crate::win_tap::is_windows_key(vk) && !tap.armed() {
+                return;
+            }
+            let was = tap.armed();
+            if down {
+                let began = std::time::Instant::now();
+                let mut asked = false;
+                let step = tap.down(vk, time, || {
+                    asked = true;
+                    readiness(core, vk)
+                });
+                if step == DownStep::PassAndMask {
+                    // Queued behind the down being handled, so Windows sees Win, then a key that
+                    // types nothing, then whatever comes next: never a lone Windows key.
+                    let sent = crate::input::blank();
+                    tap.masked(sent);
+                    if !sent {
+                        core.threads.handle().spawn(async {
+                            crate::say!("the Windows key's mask was not sent; Start opens this time")
+                        });
+                    }
+                }
+                if asked {
+                    let at = COSTS_TAKEN.fetch_add(1, Ordering::SeqCst) % COSTS.len();
+                    COSTS[at].store(
+                        began.elapsed().as_micros().min(u128::from(u32::MAX)) as u32,
+                        Ordering::Relaxed,
+                    );
+                }
+            } else if tap.up(vk, time) == UpStep::Summon {
+                crate::hotkeys::dispatch(
+                    core,
+                    crate::hotkeys::Target::Summon,
+                    crate::hotkeys::Heard::ByWindowsKey,
+                    std::time::Instant::now(),
+                );
+            }
+            let now = tap.armed();
+            if now != was {
+                // SAFETY: posts to this hook's own thread, which reads it in its pump.
+                unsafe {
+                    let _ = PostThreadMessageW(
+                        GetCurrentThreadId(),
+                        if now { MOUSE_ON } else { MOUSE_OFF },
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
+                }
+            }
+        });
+    }
+
+    /// What decides whether this press is Flashrail's, asked of Windows once, at its first down.
+    fn readiness(core: &'static Core, vk: u32) -> crate::win_tap::Ready {
+        if !core.expander.windows_key() {
+            return crate::win_tap::Ready::LEFT_TO_WINDOWS;
+        }
+        crate::win_tap::Ready {
+            enabled: true,
+            sticky_keys: crate::win_tap::os::sticky_keys(),
+            others_held: crate::win_tap::os::others_held(vk),
+            front: crate::win_tap::os::front(),
+        }
+    }
+
+    /// Puts the mouse hook in for an armed tap, with a timer that takes it out at the bound.
+    fn mouse_on() {
+        if MOUSE.get().is_some() {
+            return;
+        }
+        // SAFETY: installed and pumped on this thread, and taken out by `mouse_off` on it.
+        unsafe {
+            let Ok(hook) = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), None, 0) else {
+                return;
+            };
+            let timer = SetTimer(None, 0, crate::win_tap::TAP_WITHIN, None);
+            MOUSE.set(Some((hook.0 as isize, timer)));
+            LIVE_MOUSE_HOOKS.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    /// Takes the mouse hook and its timer out. A thread timer repeats until killed.
+    fn mouse_off() {
+        let Some((hook, timer)) = MOUSE.take() else {
+            return;
+        };
+        // SAFETY: the hook and timer `mouse_on` made on this thread.
+        unsafe {
+            if timer != 0 {
+                let _ = KillTimer(None, timer);
+            }
+            let _ = UnhookWindowsHookEx(HHOOK(hook as *mut core::ffi::c_void));
+        }
+        LIVE_MOUSE_HOOKS.fetch_sub(1, Ordering::SeqCst);
+    }
+
+    /// A press, a click or a wheel turn while a tap is armed disarms it. Moves are ignored, and
+    /// nothing is swallowed.
+    unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        if code >= 0 {
+            let message = wparam.0 as u32;
+            let pressed = matches!(
+                message,
+                WM_LBUTTONDOWN
+                    | WM_RBUTTONDOWN
+                    | WM_MBUTTONDOWN
+                    | WM_XBUTTONDOWN
+                    | WM_MOUSEWHEEL
+                    | WM_MOUSEHWHEEL
+            );
+            if pressed {
+                TAP.with(|tap| {
+                    if let Ok(mut tap) = tap.try_borrow_mut() {
+                        tap.mouse_button();
+                    }
+                });
+                // SAFETY: posts to this hook's own thread.
+                unsafe {
+                    let _ =
+                        PostThreadMessageW(GetCurrentThreadId(), MOUSE_OFF, WPARAM(0), LPARAM(0));
+                }
+            }
+        }
+        // SAFETY: the chain is always continued with what Windows handed in.
+        unsafe { CallNextHookEx(None, code, wparam, lparam) }
     }
 
     /// Installs the core's hook on a registered thread, once.
@@ -584,9 +798,23 @@ mod windows_impl {
 
                 let _clear = ClearOnExit(expander.clone());
 
+                // The two messages the Windows-key watcher posts itself, and its timer's tick.
                 let mut message = MSG::default();
-                while GetMessageW(&mut message, None, 0, 0).as_bool() {}
+                while GetMessageW(&mut message, None, 0, 0).as_bool() {
+                    match message.message {
+                        MOUSE_ON => mouse_on(),
+                        MOUSE_OFF => mouse_off(),
+                        WM_TIMER => {
+                            if MOUSE.get().is_none() {
+                                STRAY_TIMERS.fetch_add(1, Ordering::SeqCst);
+                            }
+                            mouse_off();
+                        }
+                        _ => {}
+                    }
+                }
 
+                mouse_off();
                 let _ = UnhookWindowsHookEx(hook);
             }
         });
@@ -770,11 +998,15 @@ mod windows_impl {
          * hook already follows it. This one stamped its own keys correctly
          * and then asked the wrong question about them.
          */
-        if event.dwExtraInfo == crate::synthetic::FLASHRAIL_SYNTHETIC {
+        if !crate::win_tap::seen(event.flags.0, event.dwExtraInfo) {
             return next();
         }
 
         let vk = event.vkCode;
+
+        // The Windows key alone opens Flashrail. First, so it sees every key the person pressed,
+        // the ones the hyper key or a chord swallow below included; it swallows nothing.
+        watch_windows_key(core, vk, down, event.time);
 
         /*
          * The hyper key, before anything else looks at the keystroke.

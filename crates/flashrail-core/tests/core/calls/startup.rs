@@ -73,7 +73,7 @@ fn a_busy_preferences_lock_still_registers_the_keys() {
     let temp = crate::support::data_dir();
     std::fs::write(
         temp.path().join("preferences.json"),
-        r#"{ "hotkey": { "summon": "Ctrl+Alt+F20" } }"#,
+        r#"{ "hotkey": { "open": ["Ctrl+Alt+F20"] } }"#,
     )
     .expect("the preferences");
     let built = core_in(temp.path());
@@ -133,7 +133,7 @@ fn summon_answer_and_first_settings() {
     until("a first run wrote no settings file", || file.exists());
 
     // A file already as this build writes its stamps, so reading it writes nothing back.
-    let current = r#"{"appearance":{"visibleRows":7},"version":1,"migrated":6}"#;
+    let current = r#"{"appearance":{"visibleRows":7},"version":1,"migrated":7}"#;
     let (later, built) = started_on(current);
     assert!(!built.shell.calls().contains(&Call::Summon(Summon::Welcome)));
     std::thread::sleep(Duration::from_millis(200));
@@ -145,24 +145,32 @@ fn summon_answer_and_first_settings() {
     assert!(!trouble(&built, flashrail_core::startup::SETTINGS_REFUSED));
 }
 
-/// A summon key Windows refused is said, and the settings open at its row.
+/// A summon key Windows refused is said, and the settings open at its row; with the Windows key
+/// a way in too, it is said and nothing opens over it.
 #[test]
 fn summon_answer_refused() {
-    let temp = crate::support::data_dir();
-    std::fs::write(temp.path().join("preferences.json"), "{}").expect("the preferences");
-    let built = core_in(temp.path());
-    built.platform.refuse("Alt+Space");
-    assert!(built.core.start());
-    built.shell.run_pending();
+    let refused = |file: &str| {
+        let temp = crate::support::data_dir();
+        std::fs::write(temp.path().join("preferences.json"), file).expect("the preferences");
+        let built = core_in(temp.path());
+        built.platform.refuse("Alt+Space");
+        assert!(built.core.start());
+        built.shell.run_pending();
+        assert!(
+            trouble(&built, "summon-hotkey"),
+            "the refused key raised nothing"
+        );
+        let opened = built.shell.calls().contains(&Call::Open(
+            Window::Settings,
+            "settings?section=general".to_string(),
+        ));
+        (temp, opened)
+    };
 
-    assert!(
-        trouble(&built, "summon-hotkey"),
-        "the refused key raised nothing"
-    );
-    assert!(built.shell.calls().contains(&Call::Open(
-        Window::Settings,
-        "settings?section=general".to_string()
-    )));
+    let (_alone, opened) = refused(r#"{ "hotkey": { "open": ["Alt+Space"] } }"#);
+    assert!(opened, "the only way in was refused and nothing said where to fix it");
+    let (_beside, opened) = refused("{}");
+    assert!(!opened, "the settings opened over a refused chord with the Windows key working");
 }
 
 /// The keyboard hook is asked for when something wants it (the summon key
@@ -176,7 +184,7 @@ fn keyboard_hook() {
         .contains(&StartupCall::ArmKeyboardHook));
 
     let (_temp, unwanted) = started_on(
-        r#"{ "hotkey": { "summon": "", "switcher": "", "capture": "", "captureScreen": "" } }"#,
+        r#"{ "hotkey": { "open": [], "switcher": "", "capture": "", "captureScreen": "" } }"#,
     );
     assert!(!unwanted
         .startup

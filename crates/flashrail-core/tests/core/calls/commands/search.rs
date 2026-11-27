@@ -10,12 +10,8 @@ use crate::support::{core_in, Built};
 fn quiet(built: &Built, change: impl FnOnce(&mut flashrail_core::preferences::Preferences)) {
     let core = built.core;
     let runtime = core.threads.handle();
-    let mut prefs = runtime.block_on(async { core.prefs.inner.lock().await.clone() });
-    // Every hotkey off, so the save installs no keyboard hook in this binary.
-    prefs.hotkey.summon.clear();
-    prefs.hotkey.switcher.clear();
-    prefs.hotkey.capture.clear();
-    prefs.hotkey.capture_screen.clear();
+    // Everything the hook serves off, so the save installs no keyboard hook in this binary.
+    let mut prefs = crate::support::quiet_prefs(core);
     change(&mut prefs);
     runtime
         .block_on(flashrail_core::commands::settings::set_preferences(core, prefs))

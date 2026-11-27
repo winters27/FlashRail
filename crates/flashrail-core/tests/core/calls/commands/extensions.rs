@@ -11,7 +11,7 @@ use crate::support::{core_in, Built, EndsHost};
 fn quiet_core(temp: &crate::support::DataDir) -> Built {
     std::fs::write(
         temp.path().join("preferences.json"),
-        r#"{ "hotkey": { "summon": "", "switcher": "", "capture": "", "captureScreen": "" } }"#,
+        r#"{ "hotkey": { "open": [], "switcher": "", "capture": "", "captureScreen": "" } }"#,
     )
     .expect("the preferences are written");
     core_in(temp.path())

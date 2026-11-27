@@ -73,7 +73,7 @@ fn an_extension_form_picker_brings_its_view_back() {
     let temp = crate::support::data_dir();
     std::fs::write(
         temp.path().join("preferences.json"),
-        r#"{ "hotkey": { "summon": "", "switcher": "", "capture": "", "captureScreen": "" } }"#,
+        r#"{ "hotkey": { "open": [], "switcher": "", "capture": "", "captureScreen": "" } }"#,
     )
     .expect("the preferences are written");
     let built = core_in(temp.path());

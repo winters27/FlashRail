@@ -1,7 +1,7 @@
 {
   "flashrail": "flashrail-preferences",
   "format": 1,
-  "schema": 6,
+  "schema": 7,
   "app": "0.4.8",
   "withheld": [],
   "preferences": {
@@ -65,7 +65,10 @@
       "clocks": []
     },
     "hotkey": {
-      "summon": "Alt+Space",
+      "open": [
+        "Win",
+        "Alt+Space"
+      ],
       "switcher": "Ctrl+Alt+W",
       "capture": "",
       "captureScreen": "",

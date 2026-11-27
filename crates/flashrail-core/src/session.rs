@@ -152,7 +152,8 @@ mod windows_impl {
         GetCaretBlinkTime, RegisterWindowMessageW, SystemParametersInfoW, PBT_APMRESUMEAUTOMATIC,
         PBT_APMRESUMESUSPEND, SPI_GETCARETTIMEOUT, SPI_GETCLIENTAREAANIMATION,
         SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_POWERBROADCAST,
-        WM_SETTINGCHANGE, WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK,
+        WM_SETTINGCHANGE, WM_WTSSESSION_CHANGE, WTS_CONSOLE_CONNECT, WTS_REMOTE_CONNECT,
+        WTS_SESSION_UNLOCK,
     };
 
     use super::{SystemSettingChanged, SystemSettings};
@@ -340,7 +341,12 @@ mod windows_impl {
                  */
                 event == PBT_APMRESUMEAUTOMATIC || event == PBT_APMRESUMESUSPEND
             }
-            WM_WTSSESSION_CHANGE => wparam.0 as u32 == WTS_SESSION_UNLOCK,
+            // A reconnect, at the console or from a remote client, is a return too: the check
+            // puts the hook back on a new thread, so the Windows-key watcher starts it idle.
+            WM_WTSSESSION_CHANGE => matches!(
+                wparam.0 as u32,
+                WTS_SESSION_UNLOCK | WTS_REMOTE_CONNECT | WTS_CONSOLE_CONNECT
+            ),
             _ => return next(),
         };
 

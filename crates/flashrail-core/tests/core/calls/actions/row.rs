@@ -27,17 +27,13 @@ fn perform(built: &Built, id: &str, argument: Option<&str>) -> Result<Outcome, S
     ))
 }
 
-/// A core whose hotkeys are all off, so a save installs no keyboard hook in this binary.
+/// A core with everything the hook serves off, so a save installs no keyboard hook in this binary.
 fn quiet() -> (crate::support::DataDir, Built) {
     let temp = crate::support::data_dir();
     let built = core_in(temp.path());
     let core = built.core;
     let runtime = core.threads.handle();
-    let mut prefs = runtime.block_on(async { core.prefs.inner.lock().await.clone() });
-    prefs.hotkey.summon.clear();
-    prefs.hotkey.switcher.clear();
-    prefs.hotkey.capture.clear();
-    prefs.hotkey.capture_screen.clear();
+    let prefs = crate::support::quiet_prefs(core);
     runtime
         .block_on(flashrail_core::commands::settings::set_preferences(core, prefs))
         .expect("the hotkeys are off");

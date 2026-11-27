@@ -26,8 +26,8 @@
 //! One virtual-key comparison per keystroke against a list of a few entries,
 //! inside a callback that already runs for the features above. The modifier
 //! state is only read when the key itself matches. The hook is armed whenever
-//! any hotkey is set, which is always, because the summon key is one; that
-//! was already true on any machine with snippet expansion on.
+//! any hotkey is set or the Windows-key tap is an open binding, which on a
+//! default install is both (`hotkey.open` is the tap and Alt+Space).
 
 use crate::core::Core;
 
@@ -73,6 +73,20 @@ pub enum Heard {
     ByRegistration,
     /// One of Flashrail's own windows, which handed the key over.
     ByFlashrailsWindow,
+    /// A lone tap of the Windows key, which only the hook can see (`crate::win_tap`).
+    ByWindowsKey,
+    /// Flashrail launched again while running, which forwards a summon. A tap that opened Start
+    /// instead of Flashrail is the sign of a dead hook, and launching Flashrail from Start is the
+    /// usual answer, so this summon checks the hook as a registration's does.
+    BySecondLaunch,
+}
+
+impl Heard {
+    /// Whether the key reached Flashrail some way other than the hook, while the keyboard was
+    /// demonstrably in use: the moment to check the hook is alive.
+    pub fn checks_the_hook(self) -> bool {
+        matches!(self, Heard::ByRegistration | Heard::BySecondLaunch)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -91,10 +105,13 @@ pub struct Held {
     pub win: bool,
 }
 
-/// Every hotkey the preferences name, in the order they are checked.
+/// Every hotkey the preferences name, in the order they are checked: each open binding that is a
+/// chord (the Windows-key tap is not one, and is watched apart), then the others.
 pub fn from_prefs(prefs: &crate::preferences::Preferences) -> Vec<Hotkey> {
     let mut out = Vec::new();
-    push(&mut out, &prefs.hotkey.summon, Target::Summon);
+    for chord in prefs.hotkey.open_chords() {
+        push(&mut out, chord, Target::Summon);
+    }
     push(&mut out, &prefs.hotkey.switcher, Target::Switcher);
     push(&mut out, &prefs.hotkey.capture, Target::Capture);
     push(&mut out, &prefs.hotkey.capture_screen, Target::CaptureScreen);
@@ -195,12 +212,14 @@ pub fn dispatch(core: &'static Core, target: Target, heard: Heard, pressed_at: s
     let said = target.name().to_string();
     runtime.spawn(async move { crate::say!("hotkey {said} ({heard:?})") });
     let check = move || {
-        if heard == Heard::ByRegistration {
+        if heard.checks_the_hook() {
             crate::hooks::check(core, crate::hooks::Cause::Typed);
         }
     };
     match target {
         Target::Summon => {
+            // Said before the toggle, so the show it may become knows how it was asked for.
+            crate::windows_key_tip::heard(core, heard);
             runtime.spawn(async move {
                 crate::summon::toggle_main(core, pressed_at);
                 check();

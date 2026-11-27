@@ -49,3 +49,7 @@ mod probe_settings_headers;
 mod probe_switch_rank;
 mod probe_tts;
 mod probe_walk;
+/// The core binary's helpers, for `quiet_prefs`: a probe that saves preferences starts from them.
+#[allow(dead_code)]
+#[path = "../core/support.rs"]
+mod support;

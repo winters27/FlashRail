@@ -310,11 +310,7 @@ fn how_late_the_pages_answer_on_scratch_browsers() {
     .expect("a core");
     let runtime = core.threads.handle().clone();
     let indexed = r"C:\Sill\crates".to_string();
-    let mut prefs = runtime.block_on(async { core.prefs.inner.lock().await.clone() });
-    prefs.hotkey.summon.clear();
-    prefs.hotkey.switcher.clear();
-    prefs.hotkey.capture.clear();
-    prefs.hotkey.capture_screen.clear();
+    let mut prefs = crate::support::quiet_prefs(core);
     prefs.files.enabled = true;
     prefs.files.roots.clear();
     prefs.files.only_in = vec![indexed.clone()];

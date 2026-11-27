@@ -278,9 +278,10 @@ fn extension_events(core: &'static Core, _prefs: &Preferences) {
 ///
 /// A job queued behind the registration, so it runs once the answer is in.
 fn summon_answer(core: &'static Core, prefs: &Preferences) {
-    let summon = prefs.hotkey.summon.trim().to_string();
+    let summon = prefs.hotkey.open_chords().next().unwrap_or_default().to_string();
+    let windows_key = prefs.hotkey.windows_key();
     core.shell.run_on_main(Box::new(move || {
-        crate::report_summon_trouble(core, &summon);
+        crate::report_summon_trouble(core, &summon, windows_key);
         if core.first_run.owed() {
             crate::summon::show_welcome(core);
         }

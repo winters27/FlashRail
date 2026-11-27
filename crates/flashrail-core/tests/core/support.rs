@@ -60,6 +60,38 @@ pub fn core_with(data: &Path, install: Install, startup: FakeStartup) -> Built {
     }
 }
 
+/// The core's preferences with everything the keyboard hook serves switched off (M5): no open
+/// binding (so no Windows-key tap and no summon chord), no other global key, no binding, no
+/// snippet expansion, no double tap, no hyper key. A save of these takes the hook out, so a case
+/// never puts a hook on this machine that masks the person's Windows key or takes a chord.
+///
+/// Every case that saves preferences starts from these (`verify-source` holds every test that
+/// calls `set_preferences` to name this).
+pub fn quiet_prefs(core: &'static Core) -> flashrail_core::preferences::Preferences {
+    let mut prefs = core
+        .threads
+        .handle()
+        .block_on(async { core.prefs.inner.lock().await.clone() });
+    prefs.hotkey.open.clear();
+    prefs.hotkey.switcher.clear();
+    prefs.hotkey.capture.clear();
+    prefs.hotkey.capture_screen.clear();
+    prefs.bindings.clear();
+    prefs.snippets.expand_keywords = false;
+    prefs.taps.modifier = None;
+    prefs.hyper.key = None;
+    prefs
+}
+
+/// A preferences file with everything the keyboard hook serves switched off, as
+/// [`quiet_prefs`] holds them, for a case that writes the file before its core is built.
+pub const QUIET_PREFS_JSON: &str = r#"{
+    "hotkey": { "open": [], "switcher": "", "capture": "", "captureScreen": "" },
+    "snippets": { "expandKeywords": false },
+    "taps": { "modifier": null },
+    "hyper": { "key": null }
+}"#;
+
 /// The fake shell's UI-thread jobs and dismissals carried out on a thread of
 /// their own while this is held, as a presenter's drain would; for a case
 /// whose brain call waits for the launcher to be put away.

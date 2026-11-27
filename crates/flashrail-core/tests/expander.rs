@@ -33,8 +33,18 @@ mod support;
 /// The hook belongs to the core it reaches through, so each case gets one.
 fn fresh_core() -> (support::DataDir, &'static Core) {
     let data = support::data_dir();
-    let core = support::core_in(data.path()).core;
+    let core = quiet_core_in(data.path()).core;
     (data, core)
+}
+
+/// A core whose preferences file has everything the hook serves off (M5): a hook a case arms
+/// here passes the Windows key straight through, unmasked, and answers to no chord.
+fn quiet_core_in(data: &std::path::Path) -> support::Built {
+    std::fs::write(data.join("preferences.json"), support::QUIET_PREFS_JSON)
+        .expect("the preferences are written");
+    let built = support::core_in(data);
+    assert!(!built.core.expander.windows_key(), "the Windows-key tap is on in a case's hook");
+    built
 }
 
 /// Hook cases that install the dictation hook take turns: it is one per process.
@@ -265,8 +275,7 @@ mod calls {
         fn check() {
             let _one = ONE_HOOK.lock().unwrap_or_else(|p| p.into_inner());
             let (_data, core) = fresh_core();
-            // The summon key is one of the hook's hotkeys by default, which
-            // alone makes the hook wanted.
+            // Its preferences already want nothing; no hotkey either, whatever they say.
             core.expander.set_hotkeys(Vec::new());
             assert!(!core.expander.wanted());
 
@@ -360,16 +369,12 @@ mod calls {
                     "the hook answers to the new key"
                 );
 
-                let mut quiet = runtime
+                let unbound = runtime
                     .block_on(set_command_hotkey(core, "app:editor".into(), "".into()))
                     .expect("the key is unbound");
-                assert!(quiet.bindings.is_empty());
-                quiet.hotkey.summon.clear();
-                quiet.hotkey.switcher.clear();
-                quiet.hotkey.capture.clear();
-                quiet.hotkey.capture_screen.clear();
+                assert!(unbound.bindings.is_empty());
                 runtime
-                    .block_on(set_preferences(core, quiet))
+                    .block_on(set_preferences(core, support::quiet_prefs(core)))
                     .expect("every key off");
                 assert!(settle(&core.expander, false), "nothing wants the hook");
             }
@@ -383,7 +388,7 @@ mod calls {
 
                 let _one = ONE_HOOK.lock().unwrap_or_else(|p| p.into_inner());
                 let data = support::data_dir();
-                let built = support::core_in(data.path());
+                let built = quiet_core_in(data.path());
                 let core = built.core;
                 let runtime = core.threads.handle();
 

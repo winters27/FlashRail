@@ -54,13 +54,27 @@ fn the_preferences_on_this_machine_still_read() {
     );
 
     // A value nobody would get by accident: the summon key this machine has
-    // actually been configured with.
+    // actually been configured with, a chord of the open bindings now (or the
+    // bindings themselves, in a file written since).
     let on_disk: serde_json::Value = serde_json::from_str(&before).expect("json");
-    let summon = on_disk["hotkey"]["summon"].as_str().unwrap_or("Alt+Space");
-    assert_eq!(prefs.hotkey.summon, summon, "the summon key was lost");
+    match on_disk["hotkey"]["open"].as_array() {
+        Some(open) => {
+            let open: Vec<&str> = open.iter().filter_map(serde_json::Value::as_str).collect();
+            assert_eq!(prefs.hotkey.open, open, "the open bindings were lost");
+        }
+        None => {
+            let summon = on_disk["hotkey"]["summon"].as_str().unwrap_or("Alt+Space");
+            assert!(
+                summon.trim().is_empty() || prefs.hotkey.open.iter().any(|one| one == summon),
+                "the summon key was lost: {:?}",
+                prefs.hotkey.open
+            );
+        }
+    }
 
     println!(
-        "preferences read: summon {summon}, {} bindings",
+        "preferences read: open {:?}, {} bindings",
+        prefs.hotkey.open,
         prefs.bindings.len()
     );
 }

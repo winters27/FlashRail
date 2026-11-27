@@ -70,7 +70,11 @@ impl Host {
 /// Windows answered.
 pub fn start(core: &'static Core, prefs: &crate::preferences::Preferences) {
     serve(core);
-    register(core, &prefs.hotkey.summon, Target::Summon);
+    // Every open binding that is a chord. The Windows-key tap is the hook's alone: a lone Windows
+    // key cannot be registered, so it has no backstop.
+    for chord in prefs.hotkey.open_chords() {
+        register(core, chord, Target::Summon);
+    }
     // Queued behind the registration, so it runs once Windows has answered.
     core.shell
         .run_on_main(Box::new(move || core.first_run.key_was_asked_for()));

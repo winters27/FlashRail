@@ -128,7 +128,7 @@ fn without_hello() -> crate::support::DataDir {
     std::fs::write(
         temp.path().join("preferences.json"),
         r#"{ "ai": { "helloForHeavyActions": false },
-             "hotkey": { "summon": "", "switcher": "", "capture": "", "captureScreen": "" } }"#,
+             "hotkey": { "open": [], "switcher": "", "capture": "", "captureScreen": "" } }"#,
     )
     .expect("the preferences are written");
     temp

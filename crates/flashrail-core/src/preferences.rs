@@ -67,12 +67,22 @@ impl Default for General {
     }
 }
 
+/// The open binding that is a lone tap of the Windows key, as `hotkey.open` spells it.
+pub const WINDOWS_KEY_TAP: &str = "Win";
+
+/// Whether an open binding is the Windows-key tap (any case, any spacing around it).
+pub fn is_windows_key_tap(binding: &str) -> bool {
+    binding.trim().eq_ignore_ascii_case(WINDOWS_KEY_TAP)
+}
+
 /// How the launcher is summoned.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Hotkey {
-    /// An accelerator like "Alt+Space".
-    pub summon: String,
+    /// Every way the launcher opens (D293): [`WINDOWS_KEY_TAP`] for a lone tap of the Windows
+    /// key, or an accelerator like "Alt+Space". A new install has both (D294); either can be
+    /// removed, and turning off the last one leaves the other on (`commands::settings`).
+    pub open: Vec<String>,
     /// Opens the launcher straight into the window switcher.
     ///
     /// Its own key rather than a mode you type into: the value of a switcher
@@ -112,12 +122,40 @@ fn default_switcher() -> String {
     "Ctrl+Alt+W".to_string()
 }
 
+/// The chord every install opens Flashrail with beside the Windows key (D294): Raycast's on
+/// Windows, and the one way in while an elevated window has the keyboard, which a low-level hook
+/// is not told about and a registration still is.
+pub const ALT_SPACE: &str = "Alt+Space";
+
+impl Hotkey {
+    /// Whether a lone tap of the Windows key opens Flashrail.
+    pub fn windows_key(&self) -> bool {
+        self.open.iter().any(|binding| is_windows_key_tap(binding))
+    }
+
+    /// The open bindings that are chords, as written, the empty ones left out.
+    pub fn open_chords(&self) -> impl Iterator<Item = &str> {
+        self.open
+            .iter()
+            .map(|binding| binding.trim())
+            .filter(|binding| !binding.is_empty() && !is_windows_key_tap(binding))
+    }
+
+    /// Whether `chord` is one of the open bindings, matched by what it presses rather than by
+    /// its spelling.
+    pub fn opens_with(&self, chord: &str) -> bool {
+        let Some(wanted) = crate::hotkeys::parse(chord) else {
+            return false;
+        };
+        self.open_chords()
+            .any(|one| crate::hotkeys::parse(one) == Some(wanted))
+    }
+}
+
 impl Default for Hotkey {
     fn default() -> Self {
         Self {
-            // Matches Raycast on Windows, which is the muscle memory being
-            // replaced.
-            summon: "Alt+Space".to_string(),
+            open: vec![WINDOWS_KEY_TAP.to_string(), ALT_SPACE.to_string()],
             switcher: default_switcher(),
             // Empty: there is no obviously free combination for these, and a
             // default that collides is worse than asking somebody to choose.
@@ -1669,9 +1707,42 @@ pub(crate) const MIGRATIONS: crate::json_store::Migrations = crate::json_store::
             what: "the fallback commands replace the one web search row, keeping the engine or address chosen for it",
             apply: fallback_commands_given,
         },
+        crate::json_store::Migration {
+            to: 7,
+            what: "the open bindings: a tap of the Windows key, beside the summon key the file named",
+            apply: open_bindings_given,
+        },
     ],
     legacy: 3,
 };
+
+/// Level 7 (D293, D294): `hotkey.open` written into a file from before it, as the Windows-key tap
+/// and the file's own summon key: `hotkey.summon` as it was, Alt+Space (the old default) when the
+/// file names none, nothing beside the tap when it named an empty one. `summon` itself is taken
+/// out, since nothing reads it now. A file with `open` keeps it, and a file with no `hotkey`
+/// section reads the default, which is both.
+fn open_bindings_given(payload: &mut serde_json::Value) -> bool {
+    use serde_json::Value;
+    let Some(hotkey) = payload
+        .get_mut("hotkey")
+        .and_then(Value::as_object_mut)
+    else {
+        return false;
+    };
+    if hotkey.contains_key("open") {
+        return hotkey.remove("summon").is_some();
+    }
+    let summon = match hotkey.remove("summon") {
+        Some(Value::String(chord)) => chord.trim().to_string(),
+        Some(_) | None => ALT_SPACE.to_string(),
+    };
+    let mut open = vec![Value::from(WINDOWS_KEY_TAP)];
+    if !summon.is_empty() && !is_windows_key_tap(&summon) {
+        open.push(Value::from(summon));
+    }
+    hotkey.insert("open".to_string(), Value::from(open));
+    true
+}
 
 /// Level 6 (D235 b): `search.fallbacks` written into a file from before them, as the defaults
 /// (Google, DuckDuckGo, Quick AI) with the one web search row's own choice first, always (CB3 M7):
@@ -2004,10 +2075,10 @@ mod tests {
     #[test]
     fn defaults_are_sensible() {
         let p = Preferences::default();
-        assert_eq!(p.hotkey.summon, "Alt+Space");
+        assert_eq!(p.hotkey.open, ["Win", "Alt+Space"]);
         assert_eq!(p.hotkey.switcher, "Ctrl+Alt+W");
-        assert_ne!(
-            p.hotkey.switcher, p.hotkey.summon,
+        assert!(
+            !p.hotkey.opens_with(&p.hotkey.switcher),
             "two keys that mean different things cannot start out the same"
         );
         assert!(p.sources.shortcuts);
@@ -2271,7 +2342,7 @@ mod tests {
             levels.windows(2).all(|pair| pair[0] < pair[1]),
             "{levels:?}"
         );
-        assert_eq!(MIGRATIONS.latest(), 6);
+        assert_eq!(MIGRATIONS.latest(), 7);
         assert!(
             SCHEMA.version == 1 || SCHEMA.version > MIGRATIONS.legacy,
             "version {} is a number an earlier build wrote as a migration level",
@@ -2705,10 +2776,10 @@ mod tests {
         // about fields added since, and must not reset them.
         // No switcher key in the stored file, which is every preferences
         // file written before the switcher existed.
-        let json = r#"{"hotkey":{"summon":"Ctrl+Space"}}"#;
+        let json = r#"{"hotkey":{"open":["Ctrl+Space"]}}"#;
         let parsed: Preferences = serde_json::from_str(json).expect("partial input parses");
 
-        assert_eq!(parsed.hotkey.summon, "Ctrl+Space", "the stated value wins");
+        assert_eq!(parsed.hotkey.open, ["Ctrl+Space"], "the stated value wins");
         assert_eq!(
             parsed.hotkey.switcher, "Ctrl+Alt+W",
             "a field added later has to default rather than come back empty"
@@ -2814,7 +2885,7 @@ mod tests {
     #[test]
     fn a_round_trip_preserves_everything() {
         let mut original = Preferences::default();
-        original.hotkey.summon = "Ctrl+Alt+K".to_string();
+        original.hotkey.open = vec!["Ctrl+Alt+K".to_string()];
         original.appearance.backdrop = Backdrop::None;
         original.sources.path_executables = false;
         original.files.only_in = vec![r"C:\work".to_string()];
@@ -2822,7 +2893,7 @@ mod tests {
         let text = serde_json::to_string(&original).expect("serialises");
         let back: Preferences = serde_json::from_str(&text).expect("deserialises");
 
-        assert_eq!(back.hotkey.summon, "Ctrl+Alt+K");
+        assert_eq!(back.hotkey.open, ["Ctrl+Alt+K"]);
         assert_eq!(back.appearance.backdrop, Backdrop::None);
         assert!(!back.sources.path_executables);
         assert_eq!(back.files.only_in, vec![r"C:\work".to_string()]);
@@ -2926,11 +2997,11 @@ mod tests {
     fn a_file_from_before_action_keys_existed_still_reads() {
         // Every preferences file on a machine today. Adding a section must
         // not be the upgrade that resets somebody's settings.
-        let json = r#"{"hotkey":{"summon":"Ctrl+Space"}}"#;
+        let json = r#"{"hotkey":{"open":["Ctrl+Space"]}}"#;
         let parsed: Preferences = serde_json::from_str(json).expect("it parses");
 
         assert!(parsed.action_keys.overrides.is_empty());
-        assert_eq!(parsed.hotkey.summon, "Ctrl+Space");
+        assert_eq!(parsed.hotkey.open, ["Ctrl+Space"]);
     }
 
     /// A key set in memory must not be readable in the file.
@@ -3330,7 +3401,8 @@ mod sealed_paths {
         let prefs = Preferences::load(&path);
 
         assert_eq!(
-            prefs.hotkey.summon, "Alt+Space",
+            prefs.hotkey.open,
+            ["Win", "Alt+Space"],
             "one unreadable modifier threw away the whole file"
         );
         assert!(
@@ -3350,7 +3422,8 @@ mod sealed_paths {
         let prefs = Preferences::load(&path);
 
         assert_eq!(
-            prefs.hotkey.summon, "Ctrl+Alt+F9",
+            prefs.hotkey.open,
+            ["Win", "Ctrl+Alt+F9"],
             "a byte order mark threw away the whole file"
         );
         assert!(
@@ -3366,7 +3439,7 @@ mod sealed_paths {
         // default. This is what a hand edit, or a field added to `Binding` in
         // a later version, looks like from an older file's point of view.
         let json = r#"{
-            "hotkey": { "summon": "Ctrl+Space" },
+            "hotkey": { "open": ["Ctrl+Space"] },
             "bindings": [
                 { "accelerator": "Ctrl+Alt+U", "action": "flashrail.text.upper", "source": { "from": "selection" } },
                 { "accelerator": "Ctrl+Alt+B" },
@@ -3380,7 +3453,8 @@ mod sealed_paths {
         assert_eq!(parsed.bindings[0].accelerator, "Ctrl+Alt+U");
         assert_eq!(parsed.bindings[1].accelerator, "Ctrl+Alt+L");
         assert_eq!(
-            parsed.hotkey.summon, "Ctrl+Space",
+            parsed.hotkey.open,
+            ["Ctrl+Space"],
             "and the rest of the file is untouched, which is the whole point"
         );
     }

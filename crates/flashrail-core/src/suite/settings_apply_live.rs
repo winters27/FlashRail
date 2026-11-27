@@ -22,7 +22,7 @@ fn a_change_the_index_does_not_care_about_redoes_nothing() {
     let mut after = before.clone();
 
     after.appearance.visible_rows = 12;
-    after.hotkey.summon = "Ctrl+Space".to_string();
+    after.hotkey.open = vec!["Ctrl+Space".to_string()];
     // Read on every query rather than at scan time, so a word added here is in
     // effect on the next keystroke and a rescan would be a minute of work to
     // change nothing.

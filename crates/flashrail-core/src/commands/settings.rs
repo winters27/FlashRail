@@ -177,10 +177,11 @@ pub(crate) async fn change_preferences(
     {
         let expander = &core.expander;
         expander.set_enabled(prefs.snippets.expand_keywords);
-        expander.set_tap_binding(crate::tap_binding(&prefs.taps));
+        expander.set_tap_binding(crate::tap_binding(&prefs.taps, prefs.hotkey.windows_key()));
         expander.set_hyper(prefs.hyper.key);
         // Every global hotkey goes through the hook first; see hotkeys.rs.
         expander.set_hotkeys(crate::hotkeys::from_prefs(&prefs));
+        expander.set_windows_key(prefs.hotkey.windows_key());
 
         // Switched off means taken out, not told to ignore everything. A
         // low-level keyboard hook is called for every keystroke on the
@@ -283,8 +284,20 @@ pub(crate) async fn change_preferences(
         );
     }
 
+    // The open bindings that are chords: one gone is released, one new is registered, one kept
+    // is left registered, so it never has a moment of doing nothing.
+    let (before, now): (Vec<&str>, Vec<&str>) = (
+        previous.hotkey.open_chords().collect(),
+        prefs.hotkey.open_chords().collect(),
+    );
+    for gone in before.iter().filter(|chord| !now.contains(chord)) {
+        crate::hotkey_host::release(core, gone);
+    }
+    for new in now.iter().filter(|chord| !before.contains(chord)) {
+        crate::hotkey_host::register(core, new, Target::Summon);
+    }
+
     let keys = [
-        (&previous.hotkey.summon, &prefs.hotkey.summon, Target::Summon),
         (&previous.hotkey.switcher, &prefs.hotkey.switcher, Target::Switcher),
         (&previous.hotkey.capture, &prefs.hotkey.capture, Target::Capture),
         (
@@ -367,6 +380,61 @@ pub(crate) async fn change_preferences(
     // The launcher window re-reads whatever it renders from.
     core.bus.publish::<PreferencesChanged>(prefs.clone());
     Ok(prefs)
+}
+
+/// One of the open bindings a switch row flips.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenBinding {
+    WindowsKey,
+    AltSpace,
+}
+
+/// Flips one open binding, keeping a way in (D293): the last binding turned off leaves the other
+/// one on. Answers what is true now, as the status line says it.
+pub async fn flip_open_binding(
+    core: &'static crate::core::Core,
+    binding: OpenBinding,
+) -> Result<String, String> {
+    let mut said = String::new();
+    change_preferences(core, |prefs| said = flip_open(&mut prefs.hotkey, binding)).await?;
+    Ok(said)
+}
+
+/// The flip itself, on the hotkey section.
+pub fn flip_open(hotkey: &mut preferences::Hotkey, binding: OpenBinding) -> String {
+    let alt_space = |one: &String| {
+        crate::hotkeys::parse(one).is_some()
+            && crate::hotkeys::parse(one) == crate::hotkeys::parse(preferences::ALT_SPACE)
+    };
+    match binding {
+        OpenBinding::WindowsKey if hotkey.windows_key() => {
+            hotkey.open.retain(|one| !preferences::is_windows_key_tap(one));
+            if hotkey.open_chords().next().is_none() {
+                hotkey.open.push(preferences::ALT_SPACE.to_string());
+                return "The Windows key opens Start again. Alt + Space opens Flashrail now."
+                    .to_string();
+            }
+            "The Windows key opens Start again.".to_string()
+        }
+        OpenBinding::WindowsKey => {
+            hotkey.open.insert(0, preferences::WINDOWS_KEY_TAP.to_string());
+            "Tap the Windows key to open Flashrail. Every Windows key shortcut still works."
+                .to_string()
+        }
+        OpenBinding::AltSpace if hotkey.opens_with(preferences::ALT_SPACE) => {
+            hotkey.open.retain(|one| !alt_space(one));
+            if !hotkey.windows_key() && hotkey.open_chords().next().is_none() {
+                hotkey.open.insert(0, preferences::WINDOWS_KEY_TAP.to_string());
+                return "Alt + Space no longer opens Flashrail. Tap the Windows key to open it."
+                    .to_string();
+            }
+            "Alt + Space no longer opens Flashrail.".to_string()
+        }
+        OpenBinding::AltSpace => {
+            hotkey.open.push(preferences::ALT_SPACE.to_string());
+            "Alt + Space opens Flashrail now.".to_string()
+        }
+    }
 }
 
 /// Remembers what the screenshot editor was last drawing with.
@@ -922,8 +990,15 @@ pub async fn reference_sections(
         ));
     }
 
-    let summon = hotkey.summon.clone();
+    // The reference leads with the first chord that opens Flashrail; the others are listed with
+    // the keys that work anywhere.
+    let mut chords = hotkey.open_chords().map(str::to_string);
+    let summon = chords.next().unwrap_or_default();
     let summon_refused = refused.contains(&summon);
+    for (at, chord) in chords.enumerate() {
+        let taken = refused.contains(&chord);
+        anywhere.insert(at, (chord, "Open Flashrail".to_string(), taken));
+    }
 
     let moving: Vec<(String, String, bool)> = crate::navigation::Move::ALL
         .into_iter()
@@ -1010,10 +1085,12 @@ pub async fn welcome(
         return Ok(None);
     }
 
-    let (summon, tray, roots) = {
+    let (windows_key, summon, tray, roots) = {
         let current = prefs.inner.lock().await;
+        let summon: String = current.hotkey.open_chords().next().unwrap_or_default().into();
         (
-            current.hotkey.summon.clone(),
+            current.hotkey.windows_key(),
+            summon,
             current.general.show_in_tray,
             current.files.indexed_roots(),
         )
@@ -1023,6 +1100,7 @@ pub async fn welcome(
     let summon_taken = conflicts.all().iter().any(|key| key == &summon);
 
     Ok(Some(crate::welcome::greeting(&crate::welcome::Facts {
+        windows_key,
         summon: &summon,
         summon_taken,
         tray,

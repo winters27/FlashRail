@@ -1,7 +1,8 @@
 # Using Flashrail
 
-Flashrail is a keyboard-first launcher and command palette for Windows 11. Press
-**Alt+Space** to search applications, files, settings, snippets, quicklinks,
+Flashrail is a keyboard-first launcher and command palette for Windows 11. Tap
+the **Windows key** on its own, or press **Alt+Space**, to search applications,
+files, settings, snippets, quicklinks,
 clipboard history, open windows, emoji, and system controls. Press Enter to
 open the selected result, use its action menu for more commands, or press
 Escape to close the launcher.
@@ -12,10 +13,16 @@ This page is about using it. Building it is in the
 
 ## Opening it
 
-The summon key is **Alt+Space** unless you have changed it, and Settings,
-under Shortcuts, is where you change it.
+Two ways open Flashrail out of the box: a tap of the **Windows key** on its own,
+and **Alt+Space**. Every Windows key shortcut (Win+E, Win+R, Win+Left and the
+rest) still does what Windows makes it do, and Start stays shut on a tap. Search
+for "Open Flashrail with" to switch either off; the last one left stays on, so
+there is always a way in. The preferences file's `hotkey.open` lists them, `Win`
+for the tap and a chord for any other. While a program run as administrator is
+in front, Windows does not tell Flashrail about the Windows key, so the tap opens
+Start there, and Alt+Space still opens Flashrail.
 
-If pressing it does nothing, something else on the machine already owns that
+If a chord does nothing, something else on the machine already owns that
 combination. Windows does not say which program, and it refuses the
 registration silently, so Flashrail checks at startup and opens Settings at the
 row that needs a different key. A launcher you cannot summon is not a small

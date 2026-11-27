@@ -843,6 +843,39 @@ pub fn builtins() -> Vec<CommandRecord> {
                 "meeting",
             ],
         ),
+        // The open bindings as switches, the list D293 describes until the native Settings
+        // window draws it: each says whether it opens Flashrail now, and Enter flips it.
+        builtin_wearing(
+            WINDOWS_KEY,
+            &keyboard_icon(),
+            "Open Flashrail with the Windows key",
+            "Tap it alone; Win + E, Win + R and every other shortcut still work",
+            &[
+                "windows key",
+                "win key",
+                "start menu",
+                "start",
+                "summon",
+                "shortcut",
+                "hotkey",
+                "open",
+                "launch",
+            ],
+        ),
+        builtin_wearing(
+            ALT_SPACE,
+            &keyboard_icon(),
+            "Open Flashrail with Alt + Space",
+            "Also works while a program run as administrator is in front",
+            &[
+                "alt space",
+                "summon",
+                "shortcut",
+                "hotkey",
+                "open",
+                "launch",
+            ],
+        ),
         builtin(
             "emoji",
             "emoji",
@@ -1281,6 +1314,16 @@ fn task_manager_icon() -> String {
 /// the row would silently stop showing its state, or stop working, with
 /// nothing failing to compile.
 pub const PRIVATE_MODE: &str = "private-mode";
+
+/// The open bindings, each a switch row named once for the same reason: whether a tap of the
+/// Windows key opens Flashrail, and whether Alt+Space does (D293, D294).
+pub const WINDOWS_KEY: &str = "open-with-windows-key";
+pub const ALT_SPACE: &str = "open-with-alt-space";
+
+/// Whether `id` is one of the open bindings' switch rows.
+pub fn is_open_binding(id: &str) -> bool {
+    id == builtin_id(WINDOWS_KEY) || id == builtin_id(ALT_SPACE)
+}
 
 /// The shell's on-screen keyboard, which the control list wears.
 ///
