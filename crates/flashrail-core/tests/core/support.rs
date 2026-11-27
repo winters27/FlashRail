@@ -45,6 +45,9 @@ pub fn core_with(data: &Path, install: Install, startup: FakeStartup) -> Built {
         platform.clone(),
     )
     .expect("a core builds on the fakes");
+    // No path this core takes puts the real keyboard hook on the machine (W1b m1); the hook's
+    // own cases clear it on their core.
+    core.expander.forbid_real_hook(true);
     let displays = Arc::new(flashrail_core::displays::Recording::new(2560, 1440, 144));
     core.displays.replace(displays.clone());
     BUILT

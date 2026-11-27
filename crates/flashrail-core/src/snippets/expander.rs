@@ -367,6 +367,8 @@ struct Inner {
     hotkey_held: std::sync::atomic::AtomicU32,
     /// Whether a lone Windows-key tap is one of the open bindings (`crate::win_tap`).
     windows_key: AtomicBool,
+    /// Set for a test core: [`arm`] then panics instead of putting a hook on the machine.
+    real_hook_forbidden: AtomicBool,
 }
 
 /// Which modifier opens what, when it is tapped twice.
@@ -428,6 +430,22 @@ impl Expander {
 
     pub fn windows_key(&self) -> bool {
         self.inner.windows_key.load(Ordering::Relaxed)
+    }
+
+    /// For tests: while set, [`arm`] panics, naming its caller, rather than install the keyboard
+    /// hook, so no path a test core takes (a save, a dispatch, a session wake) puts a hook on the
+    /// machine that masks the person's Windows key or takes a chord. `support::core_in` sets it
+    /// for every case's core; a case that means to arm the hook clears it on its own core.
+    #[doc(hidden)]
+    pub fn forbid_real_hook(&self, forbidden: bool) {
+        self.inner
+            .real_hook_forbidden
+            .store(forbidden, Ordering::SeqCst);
+    }
+
+    #[cfg_attr(not(windows), allow(dead_code))]
+    fn real_hook_forbidden(&self) -> bool {
+        self.inner.real_hook_forbidden.load(Ordering::SeqCst)
     }
 
     /// Whether the hook answers to `accelerator` as an open binding: for the settings row that
@@ -738,7 +756,18 @@ mod windows_impl {
     /// Installs the core's hook on a registered thread, once.
     ///
     /// A quit ends the thread's pump the way switching expansion off does.
+    ///
+    /// The one place the hook is put in, so a test core's guard lives here
+    /// ([`Expander::forbid_real_hook`]): the panic names the caller and the path that led to it.
+    #[track_caller]
     pub fn arm(core: &'static Core) {
+        if core.expander.real_hook_forbidden() {
+            panic!(
+                "a test core armed the real keyboard hook, from {}:\n{}",
+                std::panic::Location::caller(),
+                std::backtrace::Backtrace::force_capture()
+            );
+        }
         let expander = core.expander.clone();
         if expander.inner.running.swap(true, Ordering::SeqCst) {
             return;

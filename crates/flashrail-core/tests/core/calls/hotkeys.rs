@@ -57,3 +57,36 @@ fn a_second_launch_summon_checks_the_hook() {
     std::thread::sleep(Duration::from_millis(200));
     assert_eq!(tap.core.hook_watch.last_seen(), (None, None), "a Windows-key summon checked");
 }
+
+/// W1b m1: a case's core never puts the real keyboard hook on the machine, by whatever path it
+/// arms: `arm` itself refuses, naming its caller, and so does a second launch's hook check with
+/// the hook wanted, the path that armed one in W1.
+#[cfg(windows)]
+#[test]
+fn a_cases_core_never_arms_the_real_keyboard_hook() {
+    use flashrail_core::snippets::expander::{arm, armed, stop};
+    let (_temp, built) = quiet();
+    let core = built.core;
+    let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| arm(core)));
+    let Err(refused) = refused else {
+        stop(&core.expander);
+        panic!("a case's core armed the real keyboard hook");
+    };
+    let said = refused
+        .downcast_ref::<String>()
+        .cloned()
+        .unwrap_or_default();
+    assert!(said.contains("hotkeys.rs"), "the refusal names no caller: {said}");
+
+    core.expander.set_enabled(true);
+    assert!(core.expander.wanted());
+    flashrail_core::summon::from_a_second_launch(core);
+    within("the second launch checked the hook", || {
+        core.hook_watch.last_seen().0.is_some()
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    let installed = armed(&core.expander);
+    core.expander.set_enabled(false);
+    stop(&core.expander);
+    assert!(!installed, "a second launch's hook check armed the real keyboard hook");
+}

@@ -44,6 +44,8 @@ fn quiet_core_in(data: &std::path::Path) -> support::Built {
         .expect("the preferences are written");
     let built = support::core_in(data);
     assert!(!built.core.expander.windows_key(), "the Windows-key tap is on in a case's hook");
+    // The hook is what these cases are about, so this core may arm it (W1b m1).
+    built.core.expander.forbid_real_hook(false);
     built
 }
 
