@@ -53,6 +53,31 @@ pub enum Front {
     StartOrSearch,
 }
 
+/// The class of a remote desktop client's session window: mstsc's, the Windows App's and WSLg's
+/// `msrdc.exe` (read on this PC 2026-11-26).
+pub const REMOTE_CLIENT: &str = "TscShellContainerClass";
+/// The class Start's and Search's windows have.
+pub const CORE_WINDOW: &str = "Windows.UI.Core.CoreWindow";
+
+/// What a window in front is, from its class. `shown` (visible and not cloaked) and
+/// `start_or_search` (its program is Start's or Search's) are asked only of a core window, the one
+/// rare branch that asks: `ShellHost.exe` keeps a core window that is hidden while Start is shut
+/// (read on this PC 2026-11-26, `visible=False cloaked=0`), and that one in front is not Start.
+pub fn front_of(
+    class: &[u16],
+    shown: impl FnOnce() -> bool,
+    start_or_search: impl FnOnce() -> bool,
+) -> Front {
+    let is = |name: &str| class.iter().copied().eq(name.encode_utf16());
+    if is(REMOTE_CLIENT) {
+        return Front::RemoteClient;
+    }
+    if is(CORE_WINDOW) && shown() && start_or_search() {
+        return Front::StartOrSearch;
+    }
+    Front::Ordinary
+}
+
 /// What decides whether a press is Flashrail's, asked once, at its first down.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Ready {
@@ -209,6 +234,7 @@ impl WinTap {
 pub mod os {
     use super::Front;
     use windows::Win32::Foundation::{CloseHandle, HWND};
+    use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
     use windows::Win32::System::Threading::{
         OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
         PROCESS_QUERY_LIMITED_INFORMATION,
@@ -218,15 +244,10 @@ pub mod os {
         GetAsyncKeyState, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetClassNameW, GetForegroundWindow, GetWindowThreadProcessId, SystemParametersInfoW,
-        SPI_GETSTICKYKEYS, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+        GetClassNameW, GetForegroundWindow, GetWindowThreadProcessId, IsWindowVisible,
+        SystemParametersInfoW, SPI_GETSTICKYKEYS, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
     };
 
-    /// The class of a remote desktop client's session window: mstsc's, the Windows App's and
-    /// WSLg's `msrdc.exe` (read on this PC 2026-11-26).
-    const REMOTE_CLIENT: &str = "TscShellContainerClass";
-    /// The class Start's and Search's windows have.
-    const CORE_WINDOW: &str = "Windows.UI.Core.CoreWindow";
     /// The programs whose core window is Start or Search. `ShellHost.exe` holds a core window of
     /// the shell's own on Windows 11 26300 (read on this PC 2026-11-26, with Start closed and no
     /// `StartMenuExperienceHost` window at all); a flyout of it in front keeps the key Windows'.
@@ -240,21 +261,49 @@ pub mod os {
         if window.0.is_null() {
             return Front::Ordinary;
         }
+        front_window(window)
+    }
+
+    /// What `window` would be, in front.
+    pub fn front_window(window: HWND) -> Front {
         let mut class = [0u16; 64];
         // SAFETY: the buffer is a local of the length passed.
         let length = unsafe { GetClassNameW(window, &mut class) };
         let class = &class[..length.max(0) as usize];
-        if is(class, REMOTE_CLIENT) {
-            return Front::RemoteClient;
-        }
-        if is(class, CORE_WINDOW) && start_or_search(window) {
-            return Front::StartOrSearch;
-        }
-        Front::Ordinary
+        super::front_of(class, || shown(window), || start_or_search(window))
     }
 
-    fn is(units: &[u16], name: &str) -> bool {
-        units.iter().copied().eq(name.encode_utf16())
+    /// Whether `window` is a core window of Start's or Search's program that is hidden or cloaked
+    /// now: for the case that reads this machine's.
+    #[doc(hidden)]
+    pub fn hidden_start_window(window: HWND) -> bool {
+        let mut class = [0u16; 64];
+        // SAFETY: the buffer is a local of the length passed.
+        let length = unsafe { GetClassNameW(window, &mut class) };
+        let class = &class[..length.max(0) as usize];
+        class.iter().copied().eq(super::CORE_WINDOW.encode_utf16())
+            && !shown(window)
+            && start_or_search(window)
+    }
+
+    /// Whether `window` is visible and not cloaked. A failed cloak read means DWM has nothing to
+    /// say about the window, which is not the same as it being cloaked.
+    fn shown(window: HWND) -> bool {
+        // SAFETY: a plain read of a window's style.
+        if !unsafe { IsWindowVisible(window) }.as_bool() {
+            return false;
+        }
+        let mut cloaked = 0u32;
+        // SAFETY: writes a u32 of the size passed into a local.
+        let read = unsafe {
+            DwmGetWindowAttribute(
+                window,
+                DWMWA_CLOAKED,
+                &mut cloaked as *mut u32 as *mut core::ffi::c_void,
+                std::mem::size_of::<u32>() as u32,
+            )
+        };
+        !(read.is_ok() && cloaked != 0)
     }
 
     /// Whether the program that owns `window` is Start or Search, by its image's file name: read
@@ -616,6 +665,69 @@ mod tests {
             );
             assert_eq!((masks, summons), (0, 0), "{front:?}");
         }
+    }
+
+    /// W1b m4: a core window counts as Start or Search only while it is shown; `ShellHost.exe`'s
+    /// hidden one in front leaves the tap Flashrail's. Only a core window is asked anything.
+    #[test]
+    fn a_hidden_or_cloaked_core_window_in_front_is_not_start() {
+        let units = |name: &str| name.encode_utf16().collect::<Vec<u16>>();
+        let core = units(CORE_WINDOW);
+        assert_eq!(front_of(&core, || true, || true), Front::StartOrSearch);
+        assert_eq!(
+            front_of(&core, || false, || true),
+            Front::Ordinary,
+            "a hidden or cloaked core window of Start's program read as Start"
+        );
+        assert_eq!(front_of(&core, || true, || false), Front::Ordinary);
+        assert_eq!(front_of(&units(REMOTE_CLIENT), || true, || true), Front::RemoteClient);
+        let asked = Cell::new(false);
+        let front = front_of(
+            &units("Notepad"),
+            || {
+                asked.set(true);
+                true
+            },
+            || {
+                asked.set(true);
+                true
+            },
+        );
+        assert_eq!(front, Front::Ordinary);
+        assert!(!asked.get(), "an ordinary window was asked what a core window is");
+    }
+
+    /// The same on this machine: every core window of Start's or Search's program that is hidden
+    /// or cloaked now (ShellHost keeps one while Start is shut) reads as ordinary in front. Reads
+    /// windows only; a machine with no such window has nothing to show.
+    #[cfg(windows)]
+    #[test]
+    fn this_machines_hidden_core_windows_are_not_start() {
+        use windows::core::BOOL;
+        use windows::Win32::Foundation::{HWND, LPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::EnumWindows;
+        unsafe extern "system" fn each(window: HWND, found: LPARAM) -> BOOL {
+            // SAFETY: the Vec passed by the call below, alive for its length.
+            let found = unsafe { &mut *(found.0 as *mut Vec<isize>) };
+            found.push(window.0 as isize);
+            BOOL(1)
+        }
+        let mut windows: Vec<isize> = Vec::new();
+        // SAFETY: the callback writes only into the Vec passed, during the call.
+        let _ = unsafe { EnumWindows(Some(each), LPARAM(&mut windows as *mut Vec<isize> as isize)) };
+        let mut hidden = 0;
+        for window in windows {
+            let window = HWND(window as *mut core::ffi::c_void);
+            if os::hidden_start_window(window) {
+                hidden += 1;
+                assert_eq!(
+                    os::front_window(window),
+                    Front::Ordinary,
+                    "a hidden core window of Start's or Search's program read as Start"
+                );
+            }
+        }
+        println!("win_tap: {hidden} hidden core windows of Start's or Search's program");
     }
 
     /// What Windows is asked is asked once a press, at its first down, never for a repeat.
