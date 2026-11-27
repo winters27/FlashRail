@@ -70,6 +70,8 @@ pub struct Tip {
     by_windows_key: AtomicBool,
     /// The tip shows on the summon on screen now.
     showing: AtomicBool,
+    /// The counts changed since they were last written.
+    unwritten: AtomicBool,
 }
 
 impl Tip {
@@ -81,6 +83,19 @@ impl Tip {
             file,
             by_windows_key: AtomicBool::new(false),
             showing: AtomicBool::new(false),
+            unwritten: AtomicBool::new(false),
+        }
+    }
+
+    /// Writes the counts when they changed since the last write. Blocking: the hide's own
+    /// blocking task calls it (`summon::save_icons`), so a summon starts no task of its own.
+    pub fn write_if_changed(&self) {
+        if !self.unwritten.swap(false, Ordering::Relaxed) {
+            return;
+        }
+        let counts = self.counts();
+        if let Err(why) = crate::json_store::save_atomic(&self.file, &counts, &SCHEMA) {
+            crate::say!("the Windows-key tip's counts were not written: {why}");
         }
     }
 
@@ -108,27 +123,21 @@ pub fn went_away(core: &'static Core) {
     core.tip.by_windows_key.store(false, Ordering::Relaxed);
 }
 
-/// The launcher is about to be shown: whether the tip shows on it, decided and counted, the
-/// counts written behind the summon when they changed.
+/// The launcher is about to be shown: whether the tip shows on it, decided and counted. Counts
+/// that changed are written when the launcher is put away, with the icons (`summon::went_away`).
 pub fn shown(core: &'static Core) {
     let tip = &core.tip;
     let by_windows_key = tip.by_windows_key.swap(false, Ordering::Relaxed);
     let on = core.expander.windows_key();
-    let (shows, changed, counts) = {
-        let mut counts = tip.counts.lock().unwrap_or_else(|p| p.into_inner());
-        let (shows, changed) = counts.shown(on, by_windows_key);
-        (shows, changed, *counts)
-    };
+    let (shows, changed) = tip
+        .counts
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .shown(on, by_windows_key);
     tip.showing.store(shows, Ordering::Relaxed);
-    if !changed {
-        return;
+    if changed {
+        tip.unwritten.store(true, Ordering::Relaxed);
     }
-    let file = tip.file.clone();
-    core.threads.handle().spawn_blocking(move || {
-        if let Err(why) = crate::json_store::save_atomic(&file, &counts, &SCHEMA) {
-            crate::say!("the Windows-key tip's counts were not written: {why}");
-        }
-    });
 }
 
 #[cfg(test)]

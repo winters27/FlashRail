@@ -124,6 +124,8 @@ fn the_windows_key_tip_stops_after_three_uses_or_twenty_summons() {
     }
     assert!(!summon(&built, Heard::ByTheHook), "the tip showed after three Windows-key opens");
     assert!(built.core.tip.counts().retired());
+    // Written as the launcher is put away, with the icons.
+    flashrail_core::summon::went_away(built.core);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while on_disk(&temp) != built.core.tip.counts() {
         assert!(std::time::Instant::now() < deadline, "the last counts were never written");
@@ -140,6 +142,7 @@ fn the_windows_key_tip_stops_after_three_uses_or_twenty_summons() {
     let (off_temp, built) = on(r#"["Alt+Space"]"#);
     assert!(!summon(&built, Heard::ByTheHook), "the tip showed with the Windows key off");
     assert_eq!(built.core.tip.counts(), Counts::default());
+    flashrail_core::summon::went_away(built.core);
     std::thread::sleep(std::time::Duration::from_millis(100));
     assert!(
         !flashrail_core::windows_key_tip::path(off_temp.path()).exists(),

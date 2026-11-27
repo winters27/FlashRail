@@ -1133,6 +1133,9 @@ fn save_icons(core: &'static Core) {
     core.threads.handle().spawn_blocking(move || loop {
         launcher.again.store(false, Ordering::SeqCst);
         core.icons.save();
+        // The Windows-key tip's counts, when the summon just put away changed them: here so a
+        // summon starts no blocking task of its own (the cycle gate counts whose threads exist).
+        core.tip.write_if_changed();
         launcher.saving.store(false, Ordering::SeqCst);
 
         // Asked again while that one ran, and nobody else has taken it up.
