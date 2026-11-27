@@ -586,6 +586,8 @@ mod windows_impl {
     const MOUSE_ON: u32 = WM_APP + 1;
     /// Posted to the hook's own thread: the tap ended, so the mouse is let go.
     const MOUSE_OFF: u32 = WM_APP + 2;
+    /// Posted to the hook's own thread: a press's first down asked for the mask.
+    const MASK: u32 = WM_APP + 3;
 
     /// Mouse hooks installed now, in this process: 0 at rest, 1 while a tap is armed.
     static LIVE_MOUSE_HOOKS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -594,7 +596,7 @@ mod windows_impl {
     static STRAY_TIMERS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
     /// How long the latest Windows-key first downs took to handle inside the callback, in
-    /// microseconds: what is in front, Sticky Keys, the modifiers held and the mask.
+    /// microseconds: what is in front, Sticky Keys, the modifiers held and posting the mask.
     static COSTS: [std::sync::atomic::AtomicU32; 256] =
         [const { std::sync::atomic::AtomicU32::new(0) }; 256];
     static COSTS_TAKEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -638,14 +640,17 @@ mod windows_impl {
                     readiness(core, vk)
                 });
                 if step == DownStep::PassAndMask {
-                    // Queued behind the down being handled, so Windows sees Win, then a key that
-                    // types nothing, then whatever comes next: never a lone Windows key.
-                    let sent = crate::input::blank();
-                    tap.masked(sent);
-                    if !sent {
-                        core.threads.handle().spawn(async {
-                            crate::say!("the Windows key's mask was not sent; Start opens this time")
-                        });
+                    // Sent from the pump once this callback has returned (`send_mask`), so it
+                    // comes after the down in the input stream: a key sent from inside the
+                    // callback reaches every hook installed before this one ahead of the down
+                    // being handled (read on 26300 by the real-window recorder, W1b).
+                    // SAFETY: posts to this hook's own thread, which reads it in its pump.
+                    let posted = unsafe {
+                        PostThreadMessageW(GetCurrentThreadId(), MASK, WPARAM(0), LPARAM(0))
+                    };
+                    if posted.is_err() {
+                        tap.masked(false);
+                        say_unmasked(core);
                     }
                 }
                 if asked {
@@ -678,6 +683,34 @@ mod windows_impl {
         });
     }
 
+    /// The mask a press's first down asked for, sent from the hook thread's pump after the
+    /// callback that asked returned. A mask that could not be sent spends the press, so Windows
+    /// opens Start and Flashrail does not open beside it.
+    fn send_mask(core: &'static Core) {
+        let sent = crate::input::blank();
+        let spent = TAP.with(|tap| {
+            let Ok(mut tap) = tap.try_borrow_mut() else {
+                return false;
+            };
+            let was = tap.armed();
+            tap.masked(sent);
+            was && !tap.armed()
+        });
+        if spent {
+            mouse_off();
+        }
+        if !sent {
+            say_unmasked(core);
+        }
+    }
+
+    /// Said off the hook's thread, which must stay free for the next key.
+    fn say_unmasked(core: &'static Core) {
+        core.threads.handle().spawn(async {
+            crate::say!("the Windows key's mask was not sent; Start opens this time")
+        });
+    }
+
     /// What decides whether this press is Flashrail's, asked of Windows once, at its first down.
     fn readiness(core: &'static Core, vk: u32) -> crate::win_tap::Ready {
         if !core.expander.windows_key() {
@@ -693,7 +726,9 @@ mod windows_impl {
 
     /// Puts the mouse hook in for an armed tap, with a timer that takes it out at the bound.
     fn mouse_on() {
-        if MOUSE.get().is_some() {
+        // A press spent before this was read (its mask not sent) needs no mouse watched.
+        let armed = TAP.with(|tap| tap.try_borrow().is_ok_and(|tap| tap.armed()));
+        if MOUSE.get().is_some() || !armed {
             return;
         }
         // SAFETY: installed and pumped on this thread, and taken out by `mouse_off` on it.
@@ -827,10 +862,11 @@ mod windows_impl {
 
                 let _clear = ClearOnExit(expander.clone());
 
-                // The two messages the Windows-key watcher posts itself, and its timer's tick.
+                // The messages the Windows-key watcher posts itself, and its timer's tick.
                 let mut message = MSG::default();
                 while GetMessageW(&mut message, None, 0, 0).as_bool() {
                     match message.message {
+                        MASK => send_mask(core),
                         MOUSE_ON => mouse_on(),
                         MOUSE_OFF => mouse_off(),
                         WM_TIMER => {
