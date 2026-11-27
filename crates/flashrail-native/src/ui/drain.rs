@@ -327,6 +327,14 @@ fn apply(driver: &mut Driver, presenter: &mut Presenter, command: Command, cx: &
                 refocus(presenter, cx);
             }
         }
+        Command::Forward => {
+            // The window's own activation, as GPUI heard it, and not the foreground window.
+            let active =
+                with_view(presenter, cx, |_, window, _| window.is_window_active()).unwrap_or(false);
+            if presenter.hwnd != 0 && is_visible(presenter.hwnd) && !active {
+                refocus(presenter, cx);
+            }
+        }
         Command::TrayMenu(at) => match &presenter.tray {
             Some(tray) => tray.show(at),
             None => flashrail_core::say!("the tray menu has no window to open from"),

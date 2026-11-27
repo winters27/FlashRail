@@ -185,7 +185,9 @@ fn a_withdrawn_question_leaves_the_front_and_answers_withdrawn() {
 }
 
 /// A question asked while the launcher is hidden summons it: the person who asked is waiting.
-/// One asked over a shown launcher summons nothing.
+/// One asked over a shown launcher summons nothing, and asks the presenter to bring it in front
+/// (W1b, CHECK-DELTA-DIFF-CS3 m4): with dismissal on focus loss off it can be up behind another
+/// window.
 #[test]
 fn a_question_asked_while_hidden_summons_the_launcher() {
     let temp = crate::support::data_dir();
@@ -212,6 +214,10 @@ fn a_question_asked_while_hidden_summons_the_launcher() {
         summoned(built.shell.calls()),
         0,
         "a shown launcher was summoned again"
+    );
+    assert!(
+        built.shell.calls().contains(&Call::ForwardLauncher),
+        "a question over a shown launcher, perhaps covered, did not bring it in front"
     );
     core.questions.withdraw(core, hidden.id);
     core.questions.withdraw(core, shown.id);

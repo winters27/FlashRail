@@ -213,7 +213,11 @@ impl Questions {
         // Published once the lock is let go (m8): a subscriber that reads the front again
         // never waits on the queue's own lock.
         self.publish(core);
-        if !core.shell.visible(crate::presenter::Window::Launcher) {
+        // A shown launcher can be behind another window (dismissal on focus loss off): the
+        // presenter brings it in front unless it is the active window already.
+        if core.shell.visible(crate::presenter::Window::Launcher) {
+            core.shell.forward_launcher();
+        } else {
             crate::summon::show_with(core, None);
         }
         Asked {

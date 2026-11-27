@@ -41,6 +41,8 @@ pub enum Command {
     Restyle(Look),
     /// Give the launcher the keyboard back if it is shown.
     Refocus,
+    /// Bring the launcher in front if it is shown and its window is not active.
+    Forward,
     /// Show the tray menu at this screen point.
     TrayMenu((i32, i32)),
     /// Run this on the UI thread.
@@ -76,6 +78,7 @@ impl Command {
             Command::Resize(_) => "resize",
             Command::Restyle(_) => "restyle",
             Command::Refocus => "refocus",
+            Command::Forward => "forward",
             Command::TrayMenu(_) => "tray menu",
             Command::Job(_) => "job",
             Command::Dialog(..) => "dialog",
@@ -98,6 +101,7 @@ impl std::fmt::Debug for Command {
             Command::Resize(size) => write!(f, "Resize({size:?})"),
             Command::Restyle(look) => write!(f, "Restyle({look:?})"),
             Command::Refocus => f.write_str("Refocus"),
+            Command::Forward => f.write_str("Forward"),
             Command::TrayMenu(at) => write!(f, "TrayMenu({at:?})"),
             Command::Job(_) => f.write_str("Job"),
             Command::Dialog(request, _) => write!(f, "Dialog({request:?})"),
@@ -296,6 +300,10 @@ impl Shell for NativeShell {
 
     fn refocus_launcher(&self) {
         self.send.send(Command::Refocus);
+    }
+
+    fn forward_launcher(&self) {
+        self.send.send(Command::Forward);
     }
 
     fn tray_menu(&self, at: (i32, i32)) {

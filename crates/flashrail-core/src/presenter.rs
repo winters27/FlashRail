@@ -258,6 +258,12 @@ pub trait Shell: Send + Sync {
     /// of the capture hold in a job it queues behind this, so the presenter
     /// runs this before any job queued after it.
     fn refocus_launcher(&self);
+    /// Brings the launcher in front and gives it the keyboard if it is shown but not the active
+    /// window, as the presenter's own activation state reads on its UI thread (never
+    /// `GetForegroundWindow`, which still names a window that has just been told it is
+    /// inactive): a shown launcher left behind another window, with dismissal on focus loss off.
+    /// An active launcher is left as it is.
+    fn forward_launcher(&self);
     /// Shows the tray menu at a screen point.
     fn tray_menu(&self, at: (i32, i32));
     /// Whether [`Shell::open`] would draw `window`; asked before anything is done.
@@ -288,6 +294,7 @@ pub enum Call {
     ResizeLauncher(LauncherSize),
     Restyle(Look),
     RefocusLauncher,
+    ForwardLauncher,
     TrayMenu((i32, i32)),
     CanOpen(Window),
     Open(Window, String),
@@ -461,6 +468,10 @@ impl Shell for FakeShell {
 
     fn refocus_launcher(&self) {
         self.record(Call::RefocusLauncher);
+    }
+
+    fn forward_launcher(&self) {
+        self.record(Call::ForwardLauncher);
     }
 
     fn tray_menu(&self, at: (i32, i32)) {
