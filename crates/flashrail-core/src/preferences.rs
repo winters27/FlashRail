@@ -1721,8 +1721,23 @@ pub(crate) const MIGRATIONS: crate::json_store::Migrations = crate::json_store::
 /// file names none, nothing beside the tap when it named an empty one. `summon` itself is taken
 /// out, since nothing reads it now. A file with `open` keeps it, and a file with no `hotkey`
 /// section reads the default, which is both.
+///
+/// A file whose double tap is the Windows key's (`taps.modifier` `"win"`) is not given the tap: a
+/// tap that opens Flashrail sets that double tap aside (`tap_binding`), and the person chose it.
+/// Its summon key alone is written, Alt+Space when it named none, a missing `hotkey` section
+/// included.
 fn open_bindings_given(payload: &mut serde_json::Value) -> bool {
     use serde_json::Value;
+    let win_double_tap = payload
+        .get("taps")
+        .and_then(|taps| taps.get("modifier"))
+        .and_then(Value::as_str)
+        == Some("win");
+    if win_double_tap && payload.get("hotkey").is_none() {
+        if let Some(document) = payload.as_object_mut() {
+            document.insert("hotkey".to_string(), Value::Object(Default::default()));
+        }
+    }
     let Some(hotkey) = payload
         .get_mut("hotkey")
         .and_then(Value::as_object_mut)
@@ -1736,7 +1751,10 @@ fn open_bindings_given(payload: &mut serde_json::Value) -> bool {
         Some(Value::String(chord)) => chord.trim().to_string(),
         Some(_) | None => ALT_SPACE.to_string(),
     };
-    let mut open = vec![Value::from(WINDOWS_KEY_TAP)];
+    let mut open = Vec::new();
+    if !win_double_tap {
+        open.push(Value::from(WINDOWS_KEY_TAP));
+    }
     if !summon.is_empty() && !is_windows_key_tap(&summon) {
         open.push(Value::from(summon));
     }

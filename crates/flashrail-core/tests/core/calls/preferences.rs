@@ -50,12 +50,22 @@ fn a_file_from_before_w1_gets_both_bindings() {
         (r#"{ "version": 1, "migrated": 6, "hotkey": { "switcher": "Ctrl+Alt+W" } }"#, vec!["Win", "Alt+Space"]),
         (r#"{ "version": 1, "migrated": 3, "hotkey": { "summon": "Ctrl+Space" } }"#, vec!["Win", "Ctrl+Space"]),
         (r#"{ "version": 1, "migrated": 6, "hotkey": { "summon": "" } }"#, vec!["Win"]),
+        // W1b m3: a Win double tap keeps its binding, so the tap is not added beside it.
+        (r#"{ "version": 1, "migrated": 6, "hotkey": { "summon": "Ctrl+Space" }, "taps": { "modifier": "win" } }"#, vec!["Ctrl+Space"]),
+        (r#"{ "version": 1, "migrated": 6, "hotkey": { "switcher": "Ctrl+Alt+W" }, "taps": { "modifier": "win" } }"#, vec!["Alt+Space"]),
+        (r#"{ "version": 1, "migrated": 6, "taps": { "modifier": "win" } }"#, vec!["Alt+Space"]),
     ] {
         let (read, on_disk) = read(file);
         assert_eq!(read.hotkey.open, open, "{file}");
         assert_eq!(on_disk["hotkey"]["open"], serde_json::json!(open), "{file}: not written back");
         assert!(on_disk["hotkey"].get("summon").is_none(), "{file}: summon is still in the file");
         assert_eq!(on_disk["migrated"], 7, "{file}");
+        if read.taps.modifier == Some(flashrail_core::taps::Modifier::Win) {
+            assert!(
+                !read.hotkey.windows_key(),
+                "{file}: the Windows-key tap took the Win double tap's place"
+            );
+        }
     }
     let (kept, _) = read(r#"{ "version": 1, "migrated": 7, "hotkey": { "open": [] } }"#);
     assert!(kept.hotkey.open.is_empty(), "a list of the file's own was given bindings");
