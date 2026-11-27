@@ -3990,16 +3990,11 @@ impl LauncherView {
             polled("the card's countdown", async move {
                 loop {
                     let now = cx.background_executor().now();
-                    let left = deadline.saturating_duration_since(now);
-                    if left.is_zero() {
+                    let Some(until) = flashrail_core::launcher::question::next_tick(deadline, now)
+                    else {
                         return;
-                    }
-                    // Until the whole seconds shown drop by one, and a hair past it.
-                    let shown = left.as_millis().div_ceil(1000) as u64;
-                    let until = left.saturating_sub(std::time::Duration::from_secs(shown - 1));
-                    cx.background_executor()
-                        .timer(until + std::time::Duration::from_millis(5))
-                        .await;
+                    };
+                    cx.background_executor().timer(until).await;
                     if view.update(cx, |_, cx| cx.notify()).is_err() {
                         return;
                     }

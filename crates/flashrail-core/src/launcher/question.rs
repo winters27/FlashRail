@@ -149,6 +149,17 @@ pub fn countdown(deadline: Instant, now: Instant) -> String {
     )
 }
 
+/// How long until [`countdown`]'s whole seconds drop by one, and a hair past it; `None` once less
+/// than a millisecond is left, which shows no second to count down from.
+pub fn next_tick(deadline: Instant, now: Instant) -> Option<Duration> {
+    let left = deadline.saturating_duration_since(now);
+    let shown = left.as_millis().div_ceil(1000) as u64;
+    if shown == 0 {
+        return None;
+    }
+    Some(left.saturating_sub(Duration::from_secs(shown - 1)) + Duration::from_millis(5))
+}
+
 /// The line saying how many questions wait behind this one, `None` for none.
 pub fn behind(count: usize) -> Option<String> {
     match count {
@@ -385,6 +396,45 @@ mod tests {
         );
     }
 
+    /// W1b (CHECK-DELTA-DIFF-CS3 m2): under a millisecond before the deadline there is no whole
+    /// second left to count down from, and nothing more to wait for.
+    #[test]
+    fn the_countdown_under_a_millisecond_from_its_deadline_waits_no_more() {
+        let at = Instant::now();
+        let deadline = at + Duration::from_secs(15);
+        let near = deadline - Duration::from_micros(500);
+        let tick = std::panic::catch_unwind(|| next_tick(deadline, near));
+        assert!(tick.is_ok(), "the countdown underflowed under a millisecond from its deadline");
+        assert_eq!(tick.ok().flatten(), None);
+        assert_eq!(next_tick(deadline, deadline), None);
+    }
+
+    /// W1b (CHECK-DELTA-DIFF-CS3 m1): Tab to Confirm and hold Enter. The first repeat comes about
+    /// a second after the press, past the settle of every key before it, so only the repeat rule
+    /// stands between it and a press.
+    #[test]
+    fn a_held_enter_after_a_tab_never_confirms() {
+        let at = Instant::now();
+        let mut card = drawn(at);
+        assert_eq!(
+            card.key(&key("Tab"), at + Duration::from_millis(450)),
+            CardStep::Focus(Button::Confirm)
+        );
+        assert_eq!(
+            card.key(&key("Enter"), at + Duration::from_millis(500)),
+            CardStep::Nothing
+        );
+        let repeat = KeyInput {
+            repeat: true,
+            ..key("Enter")
+        };
+        assert_eq!(
+            card.key(&repeat, at + Duration::from_millis(1_500)),
+            CardStep::Nothing,
+            "a held Enter's first repeat confirmed"
+        );
+    }
+
     #[test]
     fn a_card_that_hid_comes_back_on_cancel_and_settles_again() {
         let at = Instant::now();
@@ -414,6 +464,10 @@ mod tests {
         assert_eq!(
             countdown(deadline, at + Duration::from_millis(14_200)),
             "Reverting in 1 second"
+        );
+        assert_eq!(
+            next_tick(deadline, at + Duration::from_millis(2_500)),
+            Some(Duration::from_millis(505))
         );
         assert_eq!(behind(0), None);
         assert_eq!(behind(1).as_deref(), Some("1 more question after this"));

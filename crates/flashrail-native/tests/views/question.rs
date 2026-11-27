@@ -338,6 +338,39 @@ fn nothing_animates_with_a_card_up(cx: &mut TestAppContext) {
     assert!(!moving && !rising, "something moves with a card up");
 }
 
+/// W1b (CHECK-DELTA-DIFF-CS3 m1): a card Tabbed to Confirm and put away comes back on Cancel with
+/// its settle to count again, so an Enter the moment the launcher is summoned answers nothing,
+/// however long it was away.
+#[gpui::test]
+fn a_card_tabbed_to_confirm_and_put_away_comes_back_on_cancel(cx: &mut TestAppContext) {
+    let mut launcher = open(cx, vec![row("app", "Firefox", "", "Application")]);
+    spectral(&mut launcher);
+    asked(&mut launcher, front(1, "Shut Down?", true));
+    settled(&mut launcher);
+    launcher.pressed("tab");
+    drawn(&mut launcher);
+    assert_eq!(card(&mut launcher), Some((1, Button::Confirm)));
+    let view = launcher.view.clone();
+    launcher
+        .cx
+        .update(|window, cx| view.update(cx, |view, cx| view.put_away(window, cx)));
+    drawn(&mut launcher);
+    // Away past the settle of every key before the hide.
+    settled(&mut launcher);
+    launcher
+        .cx
+        .update(|window, cx| view.update(cx, |view, cx| view.summoned(window, cx)));
+    drawn(&mut launcher);
+    launcher.pressed("enter");
+    drawn(&mut launcher);
+    assert_eq!(
+        answers(&launcher),
+        Vec::new(),
+        "an Enter at the summon answered a card put away on Confirm"
+    );
+    assert_eq!(card(&mut launcher), Some((1, Button::Cancel)));
+}
+
 /// A click on the confirm button inside the settle presses nothing; after it, it confirms.
 #[gpui::test]
 fn a_click_on_confirm_presses_only_after_the_settle(cx: &mut TestAppContext) {
