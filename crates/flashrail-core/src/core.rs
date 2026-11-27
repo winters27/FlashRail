@@ -146,8 +146,6 @@ pub struct Core {
     /// What the keyboard hook answers to: snippets, double taps, the hyper key
     /// and the hook's hotkeys, as the preferences set them.
     pub expander: crate::snippets::expander::Expander,
-    /// How far the Windows-key tip has come, and whether it shows on the summon on screen.
-    pub tip: crate::windows_key_tip::Tip,
     /// What each keyboard hook looked like the last time anybody asked whether it is alive.
     pub hook_watch: crate::hooks::Watch,
     /// The system settings a launcher draws with, as last read.
@@ -283,7 +281,6 @@ impl Core {
         expander.set_hyper(read.hyper.key);
         expander.set_hotkeys(crate::hotkeys::from_prefs(&read));
         expander.set_windows_key(read.hotkey.windows_key());
-        let tip = crate::windows_key_tip::Tip::of(config.paths.data_dir());
         let dismiss_on_blur = {
             let wanted = read.hotkey.dismiss_on_blur;
             // Opening devtools takes focus, which would dismiss the launcher
@@ -379,7 +376,6 @@ impl Core {
             grants,
             host,
             expander,
-            tip,
             hook_watch: crate::hooks::Watch::default(),
             system_settings: crate::session::Seen::default(),
             sapi: crate::tts::sapi::Sapi::default(),

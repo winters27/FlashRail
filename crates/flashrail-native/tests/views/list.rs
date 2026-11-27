@@ -476,6 +476,44 @@ fn a_rows_right_edge_stays_put_when_the_list_starts_to_scroll(cx: &mut TestAppCo
     );
 }
 
+/// The list starts right under the search row and its 1 px line, over an empty field as with a
+/// letter typed: its first line is the list's own inset below it, and nothing is drawn between.
+/// Over the empty field that line is the first row; with a letter typed it is the results'
+/// heading, with the first row under it.
+#[gpui::test]
+fn the_first_row_starts_right_under_the_search_rows_line(cx: &mut TestAppContext) {
+    use flashrail_core::launcher::list::{HEADING_FIRST, INSET};
+    use flashrail_native::ui::launcher::SEARCH_HEIGHT;
+    let under = SEARCH_HEIGHT + 1.0 + INSET;
+    let mut launcher = open(
+        cx,
+        vec![
+            row("app", "Firefox", "", "Application"),
+            row("app", "Files", "", "Application"),
+        ],
+    );
+    at_default_size(&mut launcher);
+    let top = |launcher: &mut Launcher| {
+        launcher.cx.run_until_parked();
+        launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
+        let first = launcher.cx.debug_bounds("row-0").expect("the first row");
+        f32::from(first.origin.y)
+    };
+    let first_line = |launcher: &mut Launcher| {
+        launcher
+            .view
+            .read_with(launcher.cx, |view, _| view.lines().first().cloned())
+    };
+    assert_eq!(first_line(&mut launcher), Some(Line::Row(0)));
+    assert_eq!(top(&mut launcher), under, "over the empty field");
+    launcher.typed("f");
+    assert!(
+        matches!(first_line(&mut launcher), Some(Line::Heading(_))),
+        "the results start with no heading"
+    );
+    assert_eq!(top(&mut launcher), under + HEADING_FIRST, "with a letter typed");
+}
+
 /// The footer offers Open only with something for Enter to do: not with no row, and not on the
 /// notice that the files are being read, where Enter asks nothing of the brain.
 #[gpui::test]

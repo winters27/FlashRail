@@ -57,19 +57,6 @@ pub const TRACK_MICRO: f32 = 0.02;
 /// The field's prompt while it is empty.
 pub const PLACEHOLDER: &str = "Search for apps and commands\u{2026}";
 
-/// The Windows-key tip under the search row (E5b, SECTION-CE 4.10): its height, its words' size,
-/// the four-pane mark's squares and the gap between them, the gap after the mark, and the room
-/// either side of the 1 px split between its two halves.
-pub const TIP_HEIGHT: f32 = 36.0;
-pub const TIP_SIZE: f32 = 12.0;
-pub const TIP_PANE: f32 = 5.0;
-pub const TIP_PANE_GAP: f32 = 1.5;
-pub const TIP_MARK_GAP: f32 = 8.0;
-pub const TIP_SPLIT_ROOM: f32 = 12.0;
-pub const TIP_SPLIT_HEIGHT: f32 = 14.0;
-/// The gap between the tip's two keycaps, and before the words after them.
-pub const TIP_KEY_GAP: f32 = 6.0;
-
 /// The list's inset from the window's edges: the scrollbar's track ([`SCROLLBAR`]) fits in the
 /// right one, so the thumb is never drawn over a row, its slab or its kind label (D287).
 pub const LIST_INSET: f32 = SCROLLBAR;
@@ -703,10 +690,6 @@ pub struct LauncherView {
     sweep_still: bool,
     /// The question card on screen: the front question it draws, and its focus and settle.
     card: Option<(FrontQuestion, question::Card)>,
-    /// The brain said this summon shows the Windows-key tip (E5b), read once as it begins.
-    tip: bool,
-    /// The tip was drawn in the last frame, which moves the list down by its height and line.
-    tip_drawn: bool,
     /// The newest generation of the brain's questions drawn: an older change is not drawn.
     card_generation: u64,
     /// Holds the window's keyboard while a card is up, so the field shows no caret and no key
@@ -1083,8 +1066,6 @@ impl LauncherView {
             track_presses: 0,
             sweep_still: false,
             card: None,
-            tip: false,
-            tip_drawn: false,
             card_generation: 0,
             card_focus: cx.focus_handle(),
             countdown: None,
@@ -1676,7 +1657,6 @@ impl LauncherView {
         // A launch's words are cleared on the next summon, never at a dismissal; a restart's
         // notice takes their place once.
         self.status = self.brain.notice().unwrap_or_default();
-        self.tip = self.brain.windows_key_tip();
         self.up = true;
         // The light rises from the summon's first frame.
         self.light_since = None;
@@ -2598,35 +2578,6 @@ impl LauncherView {
             && flashrail_core::launcher::fold::shows_bar(&self.query(cx), self.below(), self.away)
     }
 
-    /// Whether the Windows-key tip is drawn now: the brain chose it for this summon, and the
-    /// field is empty, the launcher is not compact, and no card or view's name is in its place.
-    pub fn tip_wanted(&self, cx: &gpui_kit::App) -> bool {
-        self.tip
-            && self.compact.is_none()
-            && self.card.is_none()
-            && self.not_drawn.is_none()
-            && self.query(cx).is_empty()
-    }
-
-    /// Whether the tip was drawn in the last frame.
-    pub fn tip_drawn(&self) -> bool {
-        self.tip_drawn
-    }
-
-    /// The room the tip takes above the list: its height and its line, or nothing.
-    fn tip_room(&self) -> f32 {
-        if self.tip_drawn {
-            TIP_HEIGHT + 1.0
-        } else {
-            0.0
-        }
-    }
-
-    /// Where the list starts down the window: under the search row, its line and the tip.
-    fn list_top(&self) -> f32 {
-        SEARCH_HEIGHT + 1.0 + self.tip_room()
-    }
-
     /// Whether the view has something to say under the bar: a view it does not draw, a status
     /// line, a failed search, the update pill, an open menu or panel.
     fn below(&self) -> bool {
@@ -2982,7 +2933,7 @@ impl LauncherView {
             return None;
         }
         let at = window.mouse_position();
-        let (x, y) = (f32::from(at.x), f32::from(at.y) - self.list_top());
+        let (x, y) = (f32::from(at.x), f32::from(at.y) - SEARCH_HEIGHT - 1.0);
         let width = f32::from(window.viewport_size().width);
         if x < LIST_INSET || x >= width - LIST_INSET || y < 0.0 || y >= self.viewport {
             return None;
@@ -5937,7 +5888,7 @@ impl LauncherView {
     fn track_pressed(&mut self, y: f32, cx: &mut Context<Self>) {
         self.track_presses += 1;
         let press = self.track_presses;
-        let at = y - self.list_top();
+        let at = y - SEARCH_HEIGHT - 1.0;
         self.track_held = Some((press, at));
         if !self.track_paged() {
             return;
@@ -6015,79 +5966,6 @@ pub fn popover_width(width: f32) -> f32 {
 /// footer leave.
 pub fn list_height(height: f32) -> f32 {
     (height - SEARCH_HEIGHT - 1.0 - CHIN_HEIGHT).max(0.0)
-}
-
-/// The four-pane mark the Windows key is drawn as where it stands alone in a sentence (SECTION-CE
-/// 2.3): four squares, a hair apart, in the keycap legend's ink.
-fn four_panes(ink: Hsla) -> gpui_kit::Div {
-    let pane = || div().size(px(TIP_PANE)).bg(ink);
-    let pair = || div().flex().gap(px(TIP_PANE_GAP)).child(pane()).child(pane());
-    div()
-        .debug_selector(|| "four-panes".to_string())
-        .flex_none()
-        .flex()
-        .flex_col()
-        .gap(px(TIP_PANE_GAP))
-        .child(pair())
-        .child(pair())
-}
-
-/// The Windows-key tip (E5b, SECTION-CE 4.10): one quiet line between the search row and the
-/// list, "Tap the Windows key to open Flashrail", a 1 px split, then Win + E and Win + R "still
-/// work"; 12 px `--text-3` with "Windows key" in `--text-2` at 500, a `--hairline` under it. No
-/// tile, no info and no close button: it retires on its own (`flashrail_core::windows_key_tip`).
-fn windows_key_tip(colours: RowColours) -> AnyElement {
-    let (quiet, named, mark, split) = match colours.spectral {
-        Some(s) => (s.heading, colours.text_2, s.legend, s.border),
-        None => (colours.footer, colours.meta, colours.meta, colours.hairline_strong),
-    };
-    let caps = |key: &str| chord_caps(&["Win".to_string(), key.to_string()], colours, false);
-    div()
-        .debug_selector(|| "windows-key-tip".to_string())
-        .flex_none()
-        .w_full()
-        .child(
-            div()
-                .h(px(TIP_HEIGHT))
-                .px(px(SEARCH_INSET))
-                .flex()
-                .items_center()
-                .text_size(px(TIP_SIZE))
-                .text_color(quiet)
-                .whitespace_nowrap()
-                .child(four_panes(mark))
-                .child(
-                    div()
-                        .ml(px(TIP_MARK_GAP))
-                        .flex()
-                        .child("Tap the\u{a0}")
-                        .child(
-                            div()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(named)
-                                .child("Windows key"),
-                        )
-                        .child("\u{a0}to open Flashrail"),
-                )
-                .child(
-                    div()
-                        .mx(px(TIP_SPLIT_ROOM))
-                        .w(px(1.))
-                        .h(px(TIP_SPLIT_HEIGHT))
-                        .bg(split),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(TIP_KEY_GAP))
-                        .children(caps("E"))
-                        .children(caps("R"))
-                        .child("still work"),
-                ),
-        )
-        .child(div().h(px(1.)).w_full().bg(colours.hairline))
-        .into_any_element()
 }
 
 /// A favorite in the compact bar: its icon, drawn a step smaller and quieter than a row's so
@@ -6261,8 +6139,7 @@ impl LauncherView {
         }
         let bar = self.bar_only(cx) && self.closing.is_none();
         let frame_height = self.frame_height(window, cx);
-        self.tip_drawn = !bar && self.tip_wanted(cx);
-        let viewport = (list_height(frame_height) - self.tip_room()).max(0.0);
+        let viewport = list_height(frame_height);
         if viewport != self.viewport {
             self.viewport = viewport;
             self.scroll_top = list::wheeled(&self.lines, self.scroll_top, 0.0, viewport);
@@ -6606,7 +6483,6 @@ impl LauncherView {
             .when(!bar, |this| {
                 this.child(div().h(px(1.)).w_full().flex_none().bg(colours.hairline))
             })
-            .when(self.tip_drawn, |this| this.child(windows_key_tip(colours)))
             .when(!bar, |this| {
                 this.child(
                     div()

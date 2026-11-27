@@ -938,9 +938,6 @@ pub fn show(core: &'static Core) {
 
     core.launcher.disarm();
 
-    // Whether this summon shows the Windows-key tip, and the count toward retiring it.
-    crate::windows_key_tip::shown(core);
-
     /*
      * The window list, read while somebody is deciding what to type.
      *
@@ -1078,7 +1075,6 @@ pub fn blurred(core: &'static Core, stamped: u64) -> bool {
 /// disk.
 pub fn went_away(core: &'static Core) {
     core.launcher.went.fetch_add(1, Ordering::SeqCst);
-    crate::windows_key_tip::went_away(core);
 
     // A card about the row somebody was looking at (Shut Down, Empty Recycle Bin) lapses with
     // the window. Every other question stays, and the next summon draws it again.
@@ -1133,9 +1129,6 @@ fn save_icons(core: &'static Core) {
     core.threads.handle().spawn_blocking(move || loop {
         launcher.again.store(false, Ordering::SeqCst);
         core.icons.save();
-        // The Windows-key tip's counts, when the summon just put away changed them: here so a
-        // summon starts no blocking task of its own (the cycle gate counts whose threads exist).
-        core.tip.write_if_changed();
         launcher.saving.store(false, Ordering::SeqCst);
 
         // Asked again while that one ran, and nobody else has taken it up.

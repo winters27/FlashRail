@@ -100,7 +100,6 @@ in_child!(
     the_mouse_hook_lives_only_while_the_windows_key_is_down,
     a_tap_with_the_launcher_up_puts_it_away,
     the_windows_key_down_is_handled_within_2_ms,
-    the_tip_shows_on_an_empty_field_until_three_taps,
 );
 
 /// Every case: its name as `--list` prints it, and its body, which panics to fail.
@@ -304,10 +303,6 @@ const CASES: &[(&str, fn())] = &[
     (
         "win_key::the_windows_key_down_is_handled_within_2_ms",
         the_windows_key_down_is_handled_within_2_ms,
-    ),
-    (
-        "win_key::the_tip_shows_on_an_empty_field_until_three_taps",
-        the_tip_shows_on_an_empty_field_until_three_taps,
     ),
     (
         "crash::a_panic_in_a_case_leaves_a_backtrace_and_a_dump",

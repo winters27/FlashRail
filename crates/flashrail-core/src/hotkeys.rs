@@ -218,8 +218,6 @@ pub fn dispatch(core: &'static Core, target: Target, heard: Heard, pressed_at: s
     };
     match target {
         Target::Summon => {
-            // Said before the toggle, so the show it may become knows how it was asked for.
-            crate::windows_key_tip::heard(core, heard);
             runtime.spawn(async move {
                 crate::summon::toggle_main(core, pressed_at);
                 check();

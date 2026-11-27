@@ -78,76 +78,47 @@ fn unlock_and_reconnect_are_heard() {
     }
 }
 
-/// E5b: the tip shows on a summon not made with the Windows key while the tap opens Flashrail,
-/// and stops after three Windows-key opens or twenty summons, its counts in the data folder; with
-/// the tap off it neither shows nor counts.
+/// A data folder holding the `windows-key-tip.json` an install from before the tip was taken out
+/// left behind: the core starts over it, and summons and puts the launcher away with the Windows
+/// key an open binding, as when the counts were written, and the file stays as it was, unread,
+/// unwritten and not moved aside.
 #[test]
-fn the_windows_key_tip_stops_after_three_uses_or_twenty_summons() {
-    use flashrail_core::hotkeys::Heard;
-    use flashrail_core::windows_key_tip::Counts;
+fn a_windows_key_tip_file_left_behind_stays_as_it_was() {
+    let temp = crate::support::data_dir();
+    let mut prefs: serde_json::Value =
+        serde_json::from_str(crate::support::QUIET_PREFS_JSON).expect("the quiet preferences");
+    prefs["hotkey"]["open"] = serde_json::json!(["Win", "Alt+Space"]);
+    std::fs::write(temp.path().join("preferences.json"), prefs.to_string()).expect("written");
+    // As the tip's store wrote it: readable, its counts inside the version's wrapper.
+    let old = "{\n  \"version\": 1,\n  \"items\": {\n    \"summons\": 4,\n    \"tapOpens\": 1\n  }\n}";
+    let file = temp.path().join("windows-key-tip.json");
+    std::fs::write(&file, old).expect("the old counts are written");
+    let tips = || {
+        let mut names: Vec<String> = std::fs::read_dir(temp.path())
+            .expect("the data folder is read")
+            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+            .filter(|name| name.starts_with("windows-key-tip"))
+            .collect();
+        names.sort();
+        names
+    };
 
-    let on = |open: &str| {
-        let temp = crate::support::data_dir();
-        let mut file: serde_json::Value =
-            serde_json::from_str(crate::support::QUIET_PREFS_JSON).expect("the quiet preferences");
-        file["hotkey"]["open"] = serde_json::from_str(open).expect("the bindings");
-        std::fs::write(temp.path().join("preferences.json"), file.to_string()).expect("written");
-        let built = core_in(temp.path());
-        (temp, built)
-    };
-    let summon = |built: &crate::support::Built, heard: Heard| {
-        flashrail_core::windows_key_tip::heard(built.core, heard);
+    let built = core_in(temp.path());
+    for at in 1..=3 {
         flashrail_core::summon::show(built.core);
-        built.core.tip.showing()
-    };
-    let on_disk = |temp: &crate::support::DataDir| -> Counts {
-        let file = flashrail_core::windows_key_tip::path(temp.path());
+        flashrail_core::summon::went_away(built.core);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-        loop {
-            if let Ok(text) = std::fs::read_to_string(&file) {
-                if let Ok(counts) = serde_json::from_str::<serde_json::Value>(&text)
-                    .map(|value| value.get("items").cloned().unwrap_or(value))
-                    .and_then(serde_json::from_value::<Counts>)
-                {
-                    return counts;
-                }
-            }
-            assert!(std::time::Instant::now() < deadline, "the counts were never written");
+        while flashrail_core::summon::saving_icons(built.core) {
+            assert!(std::time::Instant::now() < deadline, "hide {at}'s save never ended");
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-    };
-
-    let (temp, built) = on(r#"["Win", "Alt+Space"]"#);
-    assert!(summon(&built, Heard::ByTheHook), "an Alt+Space summon showed no tip");
-    for open in 1..=3 {
-        assert!(!summon(&built, Heard::ByWindowsKey), "the tip showed on Windows-key open {open}");
     }
-    assert!(!summon(&built, Heard::ByTheHook), "the tip showed after three Windows-key opens");
-    assert!(built.core.tip.counts().retired());
-    // Written as the launcher is put away, with the icons.
-    flashrail_core::summon::went_away(built.core);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while on_disk(&temp) != built.core.tip.counts() {
-        assert!(std::time::Instant::now() < deadline, "the last counts were never written");
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    assert_eq!(on_disk(&temp), Counts { summons: 4, tap_opens: 3 });
-
-    let (_twenty, built) = on(r#"["Win"]"#);
-    for at in 1..=20 {
-        assert!(summon(&built, Heard::ByRegistration), "summon {at} showed no tip");
-    }
-    assert!(!summon(&built, Heard::ByRegistration), "the tip showed on summon 21");
-
-    let (off_temp, built) = on(r#"["Alt+Space"]"#);
-    assert!(!summon(&built, Heard::ByTheHook), "the tip showed with the Windows key off");
-    assert_eq!(built.core.tip.counts(), Counts::default());
-    flashrail_core::summon::went_away(built.core);
-    std::thread::sleep(std::time::Duration::from_millis(100));
-    assert!(
-        !flashrail_core::windows_key_tip::path(off_temp.path()).exists(),
-        "counts were written with the Windows key off"
+    assert_eq!(
+        std::fs::read_to_string(&file).expect("the old file is still there"),
+        old,
+        "the old counts were written over"
     );
+    assert_eq!(tips(), ["windows-key-tip.json"], "the old file was moved aside or copied");
 }
 
 /// Explorer starting again broadcasts `TaskbarCreated`, the message registered by that name: the

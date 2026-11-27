@@ -131,7 +131,6 @@ pub mod websearch;
 pub mod welcome;
 pub mod win_tap;
 pub mod windowing;
-pub mod windows_key_tip;
 pub mod zones;
 
 use std::path::PathBuf;

@@ -166,11 +166,6 @@ pub trait Brain: Send + Sync + 'static {
     fn question(&self) -> Option<flashrail_core::questions::FrontQuestion>;
     /// Answers question `id` with a press of its card.
     fn answer_question(&self, id: u64, answer: flashrail_core::questions::Answer);
-    /// Whether the summon on screen shows the Windows-key tip (E5b), as the brain decided at the
-    /// show; the launcher adds its own conditions (an empty field, not the compact bar, no card).
-    fn windows_key_tip(&self) -> bool {
-        false
-    }
 }
 
 /// The search outside the index under way: its files as soon as they are found, ahead of the
@@ -827,10 +822,6 @@ impl Brain for CoreBrain {
     fn answer_question(&self, id: u64, answer: flashrail_core::questions::Answer) {
         self.0.questions.answer(self.0, id, answer);
     }
-
-    fn windows_key_tip(&self) -> bool {
-        self.0.tip.showing()
-    }
 }
 
 /// Whether a forwarded command line asks for the memory readout rather than a summon.
@@ -941,7 +932,6 @@ pub struct FakeBrain {
     numeric: Mutex<bool>,
     emoji: Mutex<flashrail_core::emoji::Primary>,
     question: Mutex<Option<flashrail_core::questions::FrontQuestion>>,
-    windows_key_tip: std::sync::atomic::AtomicBool,
 }
 
 impl Default for FakeBrain {
@@ -978,18 +968,11 @@ impl Default for FakeBrain {
             numeric: Mutex::new(false),
             emoji: Mutex::new(flashrail_core::emoji::Primary::default()),
             question: Mutex::new(None),
-            windows_key_tip: std::sync::atomic::AtomicBool::new(false),
         }
     }
 }
 
 impl FakeBrain {
-    /// Whether the summon on screen shows the Windows-key tip, as `windows_key_tip` answers.
-    pub fn set_windows_key_tip(&self, shows: bool) {
-        self.windows_key_tip
-            .store(shows, std::sync::atomic::Ordering::Relaxed);
-    }
-
     /// The question in front from now on, as `question` answers it; an answer takes it away.
     pub fn set_question(&self, front: Option<flashrail_core::questions::FrontQuestion>) {
         *self.question.lock().unwrap_or_else(|p| p.into_inner()) = front;
@@ -1653,11 +1636,6 @@ impl Brain for FakeBrain {
         if front.as_ref().is_some_and(|front| front.id == id) {
             *front = None;
         }
-    }
-
-    fn windows_key_tip(&self) -> bool {
-        self.windows_key_tip
-            .load(std::sync::atomic::Ordering::Relaxed)
     }
 }
 

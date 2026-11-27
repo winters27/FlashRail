@@ -20,7 +20,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 
 use crate::launcher::{
-    field, foreground, in_front, launcher, on_view, pause, put_away, shown, toggle, until, Case,
+    foreground, in_front, launcher, pause, put_away, shown, toggle, until, Case,
 };
 
 /// The child cases of this file, each ending its process with 0.
@@ -33,7 +33,6 @@ pub const CHILDREN: &[&str] = &[
     "a_tap_with_the_launcher_up_puts_it_away",
     "with_the_windows_key_off_start_opens",
     "the_windows_key_down_is_handled_within_2_ms",
-    "the_tip_shows_on_an_empty_field_until_three_taps",
 ];
 
 /// The file a child leaves when an injected Windows key opened no Start with the tap off.
@@ -55,7 +54,7 @@ pub fn with_the_windows_key_off_start_opens() {
     }
 }
 
-/// What the scripted search answers with the open bindings' switch rows, for the tip's shots.
+/// What the scripted search answers with the open bindings' switch rows, for a shot of them.
 pub const BINDINGS_QUERY: &str = "open flashrail";
 
 /// The open bindings' two switch rows, as the core builds them, both on.
@@ -524,9 +523,6 @@ pub async fn run(name: &str, test: &Case, cx: &mut AsyncApp) {
         "the_windows_key_down_is_handled_within_2_ms" => {
             within_2_ms(test, cx).await;
         }
-        "the_tip_shows_on_an_empty_field_until_three_taps" => {
-            the_tip(test, cx).await;
-        }
         other => panic!("no Windows-key case {other}"),
     }
     flashrail_core::snippets::expander::stop(&test.core.expander);
@@ -644,56 +640,4 @@ async fn within_2_ms(test: &Case, cx: &mut AsyncApp) {
         toggle(test, cx).await;
         put_away(test, cx, "the launcher is put away").await;
     }
-}
-
-/// E5b: a summon not made with the Windows key shows the tip over an empty field and not over a
-/// typed one; three Windows-key opens retire it. With `FLASHRAIL_SHOTS_DIR` set, a picture of
-/// each state (`tip-<n>-<state>`), for the polish pass.
-async fn the_tip(test: &Case, cx: &mut AsyncApp) {
-    let dir = std::env::var_os("FLASHRAIL_SHOTS_DIR").map(std::path::PathBuf::from);
-    let take = |test: &Case, name: &str| {
-        if let Some(dir) = &dir {
-            let rect = crate::shot::window_rect(launcher(test));
-            crate::shot::take(rect, &dir.join(format!("tip-{name}.bmp")));
-        }
-    };
-    let drawn = |cx: &mut AsyncApp| {
-        cx.update(|cx| {
-            flashrail_native::ui::launcher::current(cx)
-                .is_some_and(|view| view.read(cx).tip_drawn())
-        })
-    };
-    toggle(test, cx).await;
-    launcher_up(test, cx, "the launcher is summoned").await;
-    until(cx, "the tip is drawn over the empty field", |cx| drawn(cx)).await;
-    pause(cx, 400).await;
-    take(test, "1-root");
-    on_view(cx, |view, window, cx| view.set_query("f", window, cx));
-    until(cx, "the tip goes with a letter typed", |cx| !drawn(cx)).await;
-    pause(cx, 400).await;
-    take(test, "2-typed");
-    on_view(cx, |view, window, cx| view.set_query(BINDINGS_QUERY, window, cx));
-    pause(cx, 600).await;
-    take(test, "3-bindings");
-    on_view(cx, |view, window, cx| view.set_query("", window, cx));
-    until(cx, "the tip is back over the empty field", |cx| drawn(cx)).await;
-    assert!(field(cx).0.is_empty());
-    toggle(test, cx).await;
-    put_away(test, cx, "the launcher is put away").await;
-
-    for open in 1..=3 {
-        tap(test, cx).await;
-        launcher_up(test, cx, "the tap opened Flashrail").await;
-        pause(cx, 100).await;
-        assert!(!drawn(cx), "the tip showed on Windows-key open {open}");
-        toggle(test, cx).await;
-        put_away(test, cx, "the launcher is put away").await;
-    }
-    toggle(test, cx).await;
-    launcher_up(test, cx, "the launcher is summoned").await;
-    pause(cx, 200).await;
-    assert!(!drawn(cx), "the tip showed after three Windows-key opens");
-    assert!(test.core.tip.counts().retired());
-    toggle(test, cx).await;
-    put_away(test, cx, "the launcher is put away").await;
 }

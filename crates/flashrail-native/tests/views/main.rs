@@ -28,7 +28,6 @@ mod question;
 mod route;
 mod scrollbar;
 mod tab;
-mod tip;
 
 use std::sync::Arc;
 

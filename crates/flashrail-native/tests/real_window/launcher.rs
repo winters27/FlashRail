@@ -134,7 +134,6 @@ pub const CHILDREN: &[(&str, u32)] = &[
     ("a_tap_with_the_launcher_up_puts_it_away", 0),
     ("with_the_windows_key_off_start_opens", 0),
     ("the_windows_key_down_is_handled_within_2_ms", 0),
-    ("the_tip_shows_on_an_empty_field_until_three_taps", 0),
 ];
 
 /// Runs `case` in a child process and fails unless it ends with its code. A
@@ -1368,9 +1367,6 @@ impl Brain for Counting {
     }
     fn answer_question(&self, id: u64, answer: flashrail_core::questions::Answer) {
         self.inner.answer_question(id, answer);
-    }
-    fn windows_key_tip(&self) -> bool {
-        self.inner.windows_key_tip()
     }
 }
 
